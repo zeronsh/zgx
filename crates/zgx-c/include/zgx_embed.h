@@ -77,12 +77,38 @@ void zgx_term_processes_changed(void);
  * terminal is. Options: `profile` empty (the app's store), "ephemeral" or a
  * name; `user_agent` empty for the platform's; inspectable, messages,
  * new_windows, accelerated each 0 default, 1 off, 2 on; engine 0 the
- * platform's, 1 Ladybird. */
+ * platform's, 1 Ladybird; `scripts` run in each page before its own (the
+ * top frame alone with main_frame_only), `schemes` the app serves (both
+ * may be NULL with a count of 0). A scheme's `f` gets each request (lent
+ * for the call, `headers` one "Name: value" a line) and a responder it
+ * answers once, now or later from any thread: zgx_scheme_respond, or
+ * zgx_scheme_fail as a network error. */
+typedef struct zgx_user_script {
+    zgx_str source;
+    bool main_frame_only;
+} zgx_user_script;
+typedef struct zgx_scheme_request {
+    uint64_t web_view;
+    zgx_str url, main_document_url, method, headers;
+    const uint8_t *body;
+    size_t body_len;
+} zgx_scheme_request;
+typedef void (*zgx_scheme_fn)(void *data, void *user, const zgx_scheme_request *request, void *responder);
+typedef struct zgx_scheme {
+    zgx_str scheme;
+    zgx_scheme_fn f;
+    void *data, *user;
+    zgx_free free;
+} zgx_scheme;
 typedef struct zgx_web_options {
     zgx_str profile, user_agent;
     bool transparent, favicons;
     uint8_t inspectable, messages, new_windows, accelerated;
     uint32_t engine;
+    const zgx_user_script *scripts;
+    size_t script_count;
+    const zgx_scheme *schemes;
+    size_t scheme_count;
 } zgx_web_options;
 /* kind: 0 started, 1 committed, 2 finished, 3 failed (text the error), 4
  * URL changed, 5 title (text), 6 message (text its JSON, origin,
@@ -114,7 +140,8 @@ bool zgx_web_pointer(const void *web, float out[2]);
 bool zgx_web_favicon(const void *web, zgx_pixels_fn f, void *data, void *user);
 /* 0 back, 1 forward, 2 reload, 3 stop, 4 focus, 5 blur, 6 inspector, 7 end
  * full screen, 8 close, 9 reload ignoring cache, 10 copy, 11 cut, 12
- * paste, 13 select all, 14 undo, 15 redo; false where the engine can't.
+ * paste, 13 select all, 14 undo, 15 redo, 16 print, 17 end a find; false
+ * where the engine can't.
  * Send: 0 load the URL, 1 show the HTML (base), 2 run the script. */
 bool zgx_web_do(const void *web, uint32_t what);
 void zgx_web_send(const void *web, uint32_t how, zgx_str text, zgx_str base);
@@ -125,6 +152,23 @@ void zgx_web_snapshot(const void *web, bool full_page, zgx_snapshot_fn f, void *
 void zgx_web_on_download(const void *web, zgx_download_fn f, void *data, void *user, zgx_free free);
 void zgx_web_download_save(void *request, zgx_str path, zgx_download_status_fn f, void *data, void *user, zgx_free free);
 void zgx_web_download_cancel(void *request);
+void zgx_scheme_respond(void *responder, uint16_t status, zgx_str headers, const uint8_t *body, size_t len);
+void zgx_scheme_fail(void *responder);
+/* Its history: go `n` pages (-1 back); the pages back (or forward), nearest
+ * first, each to `f` during the call, how many returned (reactive). */
+typedef void (*zgx_history_fn)(void *data, void *user, zgx_str url, zgx_str title);
+void zgx_web_go_to_history(const void *web, int32_t n);
+size_t zgx_web_history(const void *web, bool forward, zgx_history_fn f, void *data, void *user);
+/* Find `text` as a find bar does; `f` gets whether there is a match (ok)
+ * and how many (text, empty where uncounted), once, later. */
+void zgx_web_find(const void *web, zgx_str text, bool backwards, bool case_sensitive, zgx_reply_fn f, void *data,
+                  void *user, zgx_free free);
+/* Decide each navigation before it starts (false cancels it; NULL lets all
+ * go): kind 0 link, 1 form, 2 back or forward, 3 reload, 4 form again, 5
+ * other. */
+typedef bool (*zgx_navigation_fn)(void *data, void *user, zgx_str url, bool main_frame, uint32_t kind,
+                                  zgx_str source);
+void zgx_web_navigation_policy(const void *web, zgx_navigation_fn f, void *data, void *user, zgx_free free);
 
 /* Terminal sessions of the app's own, with no view: a shell on a
  * pseudoterminal and its screen. `wake` comes from the session's thread. */

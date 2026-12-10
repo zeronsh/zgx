@@ -182,9 +182,11 @@ Voice.pitch                                         voice_pitch
 Voice.playing                                       voice_playing
 Voice.stop                                          voice_stop
 Web.back                                            web_back
+Web.back_list                                       web_history
 Web.blur                                            blur_web
 Web.can_go_back                                     web_can_go_back
 Web.can_go_forward                                  web_can_go_forward
+Web.clear_find                                      web_clear_find
 Web.clear_site_data                                 web_clear_site_data
 Web.close                                           close_web
 Web.devtools                                        web_devtools
@@ -193,19 +195,24 @@ Web.error                                           web_error
 Web.eval                                            web_eval
 Web.exit_full_screen                                web_exit_full_screen
 Web.favicon                                         web_favicon
+Web.find                                            web_find
 Web.focus                                           focus_web
 Web.focused                                         web_focused
 Web.forward                                         web_forward
+Web.forward_list                                    web_history
 Web.full_screen                                     web_full_screen
+Web.go_to_history                                   web_go_to_history
 Web.hovered_link                                    web_hovered_link
 Web.html                                            web_html
 Web.load                                            web_load
 Web.loading                                         web_loading
 Web.pointer                                         web_pointer
+Web.print                                           web_print
 Web.progress                                        web_progress
 Web.reload                                          web_reload
 Web.reload_ignoring_cache                           web_reload_ignoring_cache
 Web.run                                             web_run
+Web.set_navigation_policy                           web_navigation_policy
 Web.snapshot                                        web_snapshot
 Web.stop                                            web_stop
 Web.termination                                     web_termination
@@ -214,6 +221,10 @@ Web.title                                           web_title
 Web.unresponsive                                    web_unresponsive
 Web.url                                             web_url
 Web.zoom                                            web_zoom
+WebNavigation.kind                                  Navigation.kind
+WebNavigation.main_frame                            Navigation.main_frame
+WebNavigation.source_url                            Navigation.source
+WebNavigation.url                                   Navigation.url
 WebOptions.accelerated                              Web_Options.accelerated
 WebOptions.engine                                   Web_Options.ladybird
 WebOptions.favicons                                 Web_Options.favicons
@@ -221,8 +232,15 @@ WebOptions.inspectable                              Web_Options.inspectable
 WebOptions.messages                                 Web_Options.messages
 WebOptions.new_windows                              Web_Options.new_windows
 WebOptions.profile                                  Web_Options.profile
+WebOptions.schemes                                  Web_Options.schemes
+WebOptions.scripts                                  Web_Options.scripts
 WebOptions.transparent                              Web_Options.transparent
 WebOptions.user_agent                               Web_Options.user_agent
+WebSchemeRequest.body                               Scheme_Request.body
+WebSchemeRequest.headers                            Scheme_Request.headers
+WebSchemeRequest.main_document_url                  Scheme_Request.main_document_url
+WebSchemeRequest.method                             Scheme_Request.method
+WebSchemeRequest.url                                Scheme_Request.url
 WebViewProps.base_url                               webview
 WebViewProps.html                                   webview
 WebViewProps.on_download                            on_web_download
@@ -792,3 +810,152 @@ ui.term                                             term
 ui.terminal                                         terminal
 ui.web                                              web
 ui.webview                                          webview
+
+rust:zgx::web_view                                 webview
+rust:zgx::web_view::DownloadRequest                      Download
+rust:zgx::web_view::DownloadRequest::new                 not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::DownloadResponder                    save_download
+rust:zgx::web_view::DownloadResponder::cancel            cancel_download
+rust:zgx::web_view::DownloadResponder::new               not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::DownloadResponder::save_to           save_download
+rust:zgx::web_view::DownloadStatus                       Download_State
+rust:zgx::web_view::DownloadStatusFn                     save_download
+rust:zgx::web_view::FindOptions                          web_find
+rust:zgx::web_view::FindOptions::backwards               web_find
+rust:zgx::web_view::FindOptions::case_sensitive          web_find
+rust:zgx::web_view::FindResult                           web_find
+rust:zgx::web_view::HistoryItem                          History_Item
+rust:zgx::web_view::NavigationKind                       Navigation_Kind
+rust:zgx::web_view::NavigationRequest                    Navigation
+rust:zgx::web_view::PageViews                            not-for-apps: how a desktop host makes the platform's page for a web view node (WebKit, WebView2, WebKitGTK) before it mounts
+rust:zgx::web_view::PageViews::new                       not-for-apps: how a desktop host makes the platform's page for a web view node (WebKit, WebView2, WebKitGTK) before it mounts
+rust:zgx::web_view::SchemeHandler                        Scheme
+rust:zgx::web_view::SchemeHandler::new                   Scheme
+rust:zgx::web_view::SchemeRequest                        Scheme_Request
+rust:zgx::web_view::SchemeResponder                      Scheme_Answer
+rust:zgx::web_view::SchemeResponder::new                 not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::SchemeResponder::respond             scheme_respond
+rust:zgx::web_view::SchemeResponse                       scheme_respond
+rust:zgx::web_view::ScriptResult                         web_eval
+rust:zgx::web_view::UserScript                           User_Script
+rust:zgx::web_view::WeakWebView                          Web
+rust:zgx::web_view::WeakWebView::upgrade                 Web
+rust:zgx::web_view::WebProfile                           Web_Options.profile
+rust:zgx::web_view::WebView                              Web
+rust:zgx::web_view::WebView::allows                      not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::attach                      not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::back_list                   web_history
+rust:zgx::web_view::WebView::backend                     not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::blur                        blur_web
+rust:zgx::web_view::WebView::can_go_back                 web_can_go_back
+rust:zgx::web_view::WebView::can_go_forward              web_can_go_forward
+rust:zgx::web_view::WebView::choose_files                not-for-apps: the window's file dialog a desktop host shows for a page's file input, as the platform asks
+rust:zgx::web_view::WebView::clear_find                  web_clear_find
+rust:zgx::web_view::WebView::close                       close_web
+rust:zgx::web_view::WebView::detach                      not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::downgrade                   Web
+rust:zgx::web_view::WebView::download                    not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::emit                        not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::evaluate_js                 web_eval
+rust:zgx::web_view::WebView::exit_full_screen            web_exit_full_screen
+rust:zgx::web_view::WebView::find                        web_find
+rust:zgx::web_view::WebView::focus                       focus_web
+rust:zgx::web_view::WebView::focused                     web_focused
+rust:zgx::web_view::WebView::forward_list                web_history
+rust:zgx::web_view::WebView::go_back                     web_back
+rust:zgx::web_view::WebView::go_forward                  web_forward
+rust:zgx::web_view::WebView::go_to_history               web_go_to_history
+rust:zgx::web_view::WebView::id                          web_id
+rust:zgx::web_view::WebView::is_attached                 not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::is_closed                   close_web
+rust:zgx::web_view::WebView::load_html                   web_html
+rust:zgx::web_view::WebView::load_url                    web_load
+rust:zgx::web_view::WebView::loading                     web_loading
+rust:zgx::web_view::WebView::new                         web
+rust:zgx::web_view::WebView::on_event                    on_web_event
+rust:zgx::web_view::WebView::open_devtools               web_devtools
+rust:zgx::web_view::WebView::options                     web
+rust:zgx::web_view::WebView::pointer                     web_pointer
+rust:zgx::web_view::WebView::print                       web_print
+rust:zgx::web_view::WebView::progress                    web_progress
+rust:zgx::web_view::WebView::reload                      web_reload
+rust:zgx::web_view::WebView::run_js                      web_run
+rust:zgx::web_view::WebView::set_download_handler        on_web_download
+rust:zgx::web_view::WebView::set_navigation_policy       web_navigation_policy
+rust:zgx::web_view::WebView::set_pointer                 not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::set_src                     web_load
+rust:zgx::web_view::WebView::set_zoom                    web_zoom
+rust:zgx::web_view::WebView::state                       web_url
+rust:zgx::web_view::WebView::stop                        web_stop
+rust:zgx::web_view::WebView::title                       web_title
+rust:zgx::web_view::WebView::update_state                not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::url                         web_url
+rust:zgx::web_view::WebViewBackend                       not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebViewCommand                       not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebViewEvent                         Web_Event
+rust:zgx::web_view::WebViewOptions                       Web_Options
+rust:zgx::web_view::WebViewState                         web_url
+rust:zgx::web_view::WebViewSubscription                  on_web_event
+rust:zgx::web_view::is_app_scheme                        Scheme
+rust:zgx::web_view::web_view_src                         webview
+rust:zgx::native_view                              webview
+rust:zgx::native_view::BackdropPlacement                 not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::BackdropPlacement::visible        not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeContent                     webview
+rust:zgx::native_view::NativeContent::label              webview
+rust:zgx::native_view::NativeContent::same               not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativePlacement                   not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativePlacement::visible          not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativePointer                     not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativePointer::left               not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativePointer::moved              not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativePointer::new                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativePointer::over               not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeRegistration                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews                       not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::contains             not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::content              not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::glass_supported      not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::is_empty             not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::new                  not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::nodes                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::register             not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::revision             not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::set_glass_supported  not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::set_split            not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::set_supported        not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::shown_nodes          not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::split                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::supported            not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::views                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PageReport                        not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PageReport::apply                 not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PageReport::is_empty              not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::Plane                             not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit                        not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::adjust                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::backdrops             not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::changed_layers        not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::compute               not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::filter                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::has_overlay           not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::in_overlay            not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::is_empty              not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::is_native             not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::keeps                 not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::native                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::native_zoom           not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::natives               not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::overlay_bounds        not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::route                 not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::route_explained       not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::zoomed                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PointerRoute                      not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PointerStep                       not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::RouteWhy                          not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::WakerGuard                        not-for-apps: the host's own event loop, which runs what is posted where no zgx state is borrowed
+rust:zgx::native_view::corner_radii                      not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::deliver_posted                    not-for-apps: the host's own event loop, which runs what is posted where no zgx state is borrowed
+rust:zgx::native_view::post                              post
+rust:zgx::native_view::set_waker                         not-for-apps: the host's own event loop, which runs what is posted where no zgx state is borrowed
+rust:zgx::native_view::wake                              post

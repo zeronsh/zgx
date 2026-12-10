@@ -1762,12 +1762,28 @@ declare extern type Web with
 	unresponsive: boolean
 	-- Why the page's process last ended; nil while it hasn't.
 	termination: ("crashed" | "out_of_memory" | "killed" | "unknown")?
+	-- The pages back from this one, and forward, nearest first.
+	back_list: { WebHistoryItem }
+	forward_list: { WebHistoryItem }
 	function load(self, url: string): ()
 	function html(self, html: string, base_url: string?): ()
 	function back(self): ()
 	function forward(self): ()
+	-- `n` pages through its history (-1 back, 1 forward).
+	function go_to_history(self, n: number): ()
 	function reload(self): ()
 	function stop(self): ()
+	-- The platform's print dialog for the page, as its `window.print()`.
+	function print(self): ()
+	-- Find `text` as a browser's find bar does: the next match (the
+	-- previous with `backwards`) selected and in view, wrapping; asking
+	-- again steps on. `matches` is nil where the platform doesn't count.
+	function find(self, text: string, opts: { backwards: boolean?, case_sensitive: boolean? }?): Promise<{ found: boolean, matches: number? }>
+	-- The find's match unselected, its highlights gone.
+	function clear_find(self): ()
+	-- Decide each navigation before it starts, answering at once (false
+	-- cancels it); nil lets every one go.
+	function set_navigation_policy(self, policy: ((nav: WebNavigation) -> boolean)?): ()
 	function focus(self): ()
 	function blur(self): ()
 	function devtools(self): ()
@@ -1816,8 +1832,33 @@ export type WebOptions = {
 	engine: ("platform" | "ladybird")?,
 	-- Keep each page's icon in `web.favicon`, as a browser's tab shows it.
 	favicons: boolean?,
+	-- Scripts run in each page before its own: in every frame, or the top
+	-- one alone with `main_frame_only`.
+	scripts: { string | { source: string, main_frame_only: boolean? } }?,
+	-- Schemes the app serves (`myapp = function(request) … end`, for
+	-- `myapp://…`): each request answered at once, nil failing it as a
+	-- network error does. Any page in the view can ask (an `<img>`, a
+	-- `fetch`): a scheme that does more than read checks
+	-- `main_document_url`.
+	schemes: { [string]: (request: WebSchemeRequest) -> WebSchemeResponse? }?,
 	[number]: never,
 }
+export type WebHistoryItem = { url: string, title: string }
+export type WebNavigation = {
+	url: string,
+	main_frame: boolean,
+	kind: "link" | "form" | "back_forward" | "reload" | "form_again" | "other",
+	-- The page of the frame that started it ("" for the app's own).
+	source_url: string,
+}
+export type WebSchemeRequest = {
+	url: string,
+	main_document_url: string,
+	method: string,
+	headers: { [string]: string },
+	body: string,
+}
+export type WebSchemeResponse = { status: number?, headers: { [string]: string }?, body: string? }
 export type WebEvent = { kind: "started" | "committed" | "finished" | "failed" | "changed", url: string }
 
 -- `ui.term(id, opts)`: a terminal session (a Ghostty surface with the
@@ -21907,6 +21948,15 @@ export type WebViewProps = {
 	engine: ("platform" | "ladybird")?,
 	-- Keep each page's icon in `web.favicon`, as a browser's tab shows it.
 	favicons: boolean?,
+	-- Scripts run in each page before its own: in every frame, or the top
+	-- one alone with `main_frame_only`.
+	scripts: { string | { source: string, main_frame_only: boolean? } }?,
+	-- Schemes the app serves (`myapp = function(request) … end`, for
+	-- `myapp://…`): each request answered at once, nil failing it as a
+	-- network error does. Any page in the view can ask (an `<img>`, a
+	-- `fetch`): a scheme that does more than read checks
+	-- `main_document_url`.
+	schemes: { [string]: (request: WebSchemeRequest) -> WebSchemeResponse? }?,
 	[number]: never,
 	-- A `ui.web()` controller, so the page outlives the node; the options
 	-- above make one otherwise.

@@ -482,6 +482,12 @@ foreign lib {
 	zgx_web_send :: proc(web: rawptr, how: u32, text, base: Raw_Str) ---
 	zgx_web_zoom :: proc(web: rawptr, zoom: f64) ---
 	zgx_web_eval :: proc(web: rawptr, js: Raw_Str, f: proc "c" (data, user: rawptr, ok: bool, text: Raw_Str), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_scheme_respond :: proc(answer: rawptr, status: u16, headers: Raw_Str, body: [^]u8, len: uint) ---
+	zgx_scheme_fail :: proc(answer: rawptr) ---
+	zgx_web_go_to_history :: proc(web: rawptr, n: i32) ---
+	zgx_web_history :: proc(web: rawptr, forward: bool, f: proc "c" (data, user: rawptr, url, title: Raw_Str), data, user: rawptr) -> uint ---
+	zgx_web_find :: proc(web: rawptr, text: Raw_Str, backwards, case_sensitive: bool, f: proc "c" (data, user: rawptr, ok: bool, text: Raw_Str), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_navigation_policy :: proc(web: rawptr, f: proc "c" (data, user: rawptr, url: Raw_Str, main_frame: bool, kind: u32, source: Raw_Str) -> bool, data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
 	zgx_web_clear_site_data :: proc(web: rawptr, url: Raw_Str, f: proc "c" (data, user: rawptr, ok: bool, text: Raw_Str), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
 	zgx_web_snapshot :: proc(web: rawptr, full_page: bool, f: proc "c" (data, user: rawptr, ok: bool, width, height: u32, rgba: [^]u8, n: uint), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
 	zgx_web_on_download :: proc(web: rawptr, f: proc "c" (data, user: rawptr, request: rawptr, url, name, mime: Raw_Str), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
