@@ -573,19 +573,23 @@ def use_xeon(jobs: dict[str, bool], why: dict[str, str], reason: str) -> None:
 # they wait for nothing in GitHub's queue, at a share of xeon that yields to
 # perf and to Wing (systemd weights): slower a job, but never queued an hour.
 XEON_LINUX_LABEL = "xeon-linux"
+# Batch branches (~/sol-tools/zgx-batch): their Linux jobs wait for xeon-linux.
+BATCH_PREFIX = "batch/"
 XEON_LINUX_BEHIND = 6  # Linux jobs already waiting for xeon-linux: past this, hosted
 
 
 def linux_runner(enabled: bool, own: bool, image: bool | None, jobs: list[dict], now: float,
-                 seed: bool = False) -> tuple[bool, str]:
+                 waits: str = "") -> tuple[bool, str]:
     """Whether the Linux jobs run on xeon-linux, and why (or why not).
 
     `image`: whether ghcr has the CI image of this tree's tag (None: couldn't
     tell). `jobs`: recent jobs that asked for xeon-linux, as perf_runner's.
-    `seed`: a push to main, whose jobs there write xeon's warm caches (its
-    job-end hook, zgx-xeon-cache): it waits its turn rather than go hosted, or
-    the caches age while xeon is busy (Dec 10: gpu, wasm and probes never
-    written in a day)."""
+    `waits`: why this run waits its turn there rather than go hosted, behind
+    or not (as long as xeon-linux is up): a push to main, whose jobs there
+    write xeon's warm caches (its job-end hook, zgx-xeon-cache; Dec 10: gpu,
+    wasm and probes never written in a day while main's pushes went hosted),
+    or a batch (~/sol-tools/zgx-batch: one run landing many pull requests,
+    whose Linux jobs waited two hours in the hosted queue with xeon idle)."""
     if not enabled:
         return False, "hosted: the ZGX_LINUX_XEON variable isn't 1"
     if not own:
@@ -596,8 +600,8 @@ def linux_runner(enabled: bool, own: bool, image: bool | None, jobs: list[dict],
         return False, "hosted: the CI image of this tree isn't built (main builds it: linux-image.yml)"
     late = [j for j in jobs if j["status"] == "queued" and now - j["created"] > XEON_LATE]
     started = [j["started"] for j in jobs if j["started"]]
-    if seed and started and now - max(started) <= XEON_ALIVE:
-        return True, "xeon-linux: main's push writes its warm caches"
+    if waits and started and now - max(started) <= XEON_ALIVE:
+        return True, f"xeon-linux: {waits}"
     if late:
         return False, f"hosted: xeon-linux left `{late[0]['name']}` queued {int((now - late[0]['created']) // 60)} min"
     if not started or now - max(started) > XEON_ALIVE:
@@ -879,7 +883,10 @@ def main() -> int:
             why["perf"] = f"{why['perf']}; {reason}"
     image_ref = ""
     linux_xeon = False
-    seed = event == "push" and payload.get("ref") == "refs/heads/main"
+    head_ref = (payload.get("pull_request") or {}).get("head", {}).get("ref", "")
+    waits = ("main's push writes its warm caches" if event == "push" and payload.get("ref") == "refs/heads/main"
+             else "a batch lands many pull requests" if event == "pull_request" and own
+             and head_ref.startswith(BATCH_PREFIX) else "")
     if linux:
         image = None
         if linux_on and own and read_error is None:
@@ -891,8 +898,8 @@ def main() -> int:
         if read_error is not None and linux_on and own:
             linux_xeon, reason = False, f"hosted: couldn't read xeon's jobs ({read_error})"
         else:
-            linux_xeon, reason = linux_runner(linux_on, own, image, seen[XEON_LINUX_LABEL], time.time(), seed=seed)
-        if linux_xeon and not seed:
+            linux_xeon, reason = linux_runner(linux_on, own, image, seen[XEON_LINUX_LABEL], time.time(), waits=waits)
+        if linux_xeon and not waits:
             try:
                 queued = queued_runs(repo)
             except (OSError, KeyError, ValueError):
