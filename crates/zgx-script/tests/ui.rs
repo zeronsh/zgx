@@ -763,6 +763,62 @@ fn gradient_masks_reach_the_scene() {
 /// `mask_mode` reads its luminance, an image's or a gradient's; a mask
 /// without them has none, and a `size` or `tile` the mask doesn't take is
 /// an error naming the ones it does.
+/// `mask_layers` reach the scene in order, each its picture, layout, mode
+/// and composite; a layer of none of the three pictures, or a composite it
+/// doesn't know, is an error saying what a layer takes.
+#[test]
+fn mask_layers_reach_the_scene() {
+    use zgx::decoration::{Gradient, ImageRepeat};
+    use zgx::scene::{MaskComposite, MaskImage, MaskMode, MaskSize};
+    let mut h = Harness::inline(
+        r##"local dots = ui.bitmap(4, 4, function() return 1 end)
+        return ui.div { id = "holed", w = 20, h = 20, mask_layers = {
+            { radial = { "#000f", "#0000" } },
+            { gradient = { angle = 90, stops = { "#000", "#fff" } }, mode = "luminance",
+                composite = "subtract" },
+            { image = dots, size = { 0.5, 1 }, tile = "repeat_x", composite = "exclude" } } }"##,
+    );
+    h.ui.prepare_frame();
+    let id = h.find("holed").unwrap();
+    {
+        let scene = h.ui.scene.borrow();
+        let layers = scene.mask_layers(id).expect("three layers");
+        assert_eq!(layers.len(), 3);
+        assert!(matches!(
+            layers[0].image,
+            MaskImage::Gradient(Gradient::Radial { .. })
+        ));
+        assert_eq!(layers[0].composite, MaskComposite::Add);
+        assert!(matches!(
+            layers[1].image,
+            MaskImage::Gradient(Gradient::Linear { .. })
+        ));
+        assert_eq!(layers[1].layout.mode, MaskMode::Luminance);
+        assert_eq!(layers[1].composite, MaskComposite::Subtract);
+        assert!(matches!(layers[2].image, MaskImage::Image(_)));
+        assert_eq!(layers[2].layout.size, MaskSize::Fraction(0.5, 1.));
+        assert_eq!(layers[2].layout.repeat, ImageRepeat::RepeatX);
+        assert_eq!(layers[2].composite, MaskComposite::Exclude);
+    }
+    h.ui.scene.borrow_mut().flush();
+    assert!(
+        h.ui.scene.borrow().mask(id).is_some(),
+        "composited into its mask"
+    );
+    for code in [
+        r##"return ui.div { w = 20, h = 20, mask_layers = { { size = "cover" } } }"##,
+        r##"return ui.div { w = 20, h = 20,
+            mask_layers = { { radial = { "#000f", "#0000" }, composite = "xor" } } }"##,
+    ] {
+        let error = zgx_script::testing::TestApp::try_new(|runtime| {
+            zgx_script::ScriptHost::inline(runtime, "app", code)
+        })
+        .err()
+        .expect("a layer it can't make is an error");
+        assert!(error.contains("each of `mask_layers` takes"), "{error}");
+    }
+}
+
 #[test]
 fn mask_size_and_position_reach_the_scene() {
     use zgx::decoration::ImageRepeat;

@@ -2496,6 +2496,8 @@ struct ColdMaps {
     mask_gradients: NodeMap<(crate::decoration::Gradient, (f32, f32))>,
     /// Masks' sizes and places in their boxes (`set_mask_layout`).
     mask_layouts: NodeMap<MaskLayout>,
+    /// Masks of several layers (`set_mask_layers`).
+    mask_layers: NodeMap<mask_layers::MaskLayers>,
     /// The languages nodes say their text is in (`set_language`), for what
     /// they hold.
     languages: NodeMap<Arc<str>>,
@@ -9761,6 +9763,7 @@ impl Scene {
                 || cold.contained.contains_key(&id)
                 || cold.mask_gradients.contains_key(&id)
                 || cold.mask_layouts.contains_key(&id)
+                || cold.mask_layers.contains_key(&id)
                 || cold.text_gradients.contains_key(&id)
                 || cold.languages.contains_key(&id)
                 || cold.drop_shadows.contains_key(&id)
@@ -10516,6 +10519,7 @@ impl Scene {
             maps.contained.remove(&id);
             maps.mask_gradients.remove(&id);
             maps.mask_layouts.remove(&id);
+            maps.mask_layers.remove(&id);
             maps.text_gradients.remove(&id);
             if maps.languages.remove(&id).is_some() {
                 maps.language_revision += 1;
@@ -16781,6 +16785,9 @@ impl Scene {
             .is_some_and(|cold| !cold.mask_gradients.is_empty() || !cold.text_gradients.is_empty())
         {
             self.place_mask_gradients();
+        }
+        if (self.cold.as_ref()).is_some_and(|cold| !cold.mask_layers.is_empty()) {
+            self.place_mask_layers();
         }
         // (Drop shadows and layer shaders both count in `filtered`.)
         if self.filtered.get() != 0 {
@@ -27029,6 +27036,9 @@ mod nonfinite_transform_tests {
 
 #[path = "scene_layout.rs"]
 mod advanced_layout;
+#[path = "scene_mask.rs"]
+mod mask_layers;
+pub use mask_layers::{MaskComposite, MaskImage, MaskLayer};
 #[path = "scene_select.rs"]
 mod select;
 pub use select::{DropShadow, HighlightPiece, TextHighlight, TextLeaf, TextMark, TextShadow};

@@ -182,6 +182,34 @@ pub struct RawStop {
     pub offset: f32,
     pub rgba: u32,
 }
+/// One of a mask's layers (`extra::MASK_LAYERS`): a bitmap's handle in
+/// `image`, or else a gradient, its `stops_len` `RawStop`s at `stops`,
+/// linear at CSS's `angle` (degrees, 0 up, clockwise) unless `radial` is
+/// 1, then about `center` (fractions of the box) reaching `radius` (1 the
+/// farthest corner). Its size as `extra::MASK_SIZE`'s kinds (`size_kind`,
+/// `size` the fractions), where it lies (`position`, fractions of the room
+/// to spare, if `positioned`), how it tiles as `extra::MASK_REPEAT`'s
+/// kinds, `luminance` 1 to show by it, and how it goes over the layers
+/// after it: `composite` 0 add, 1 subtract, 2 intersect, 3 exclude.
+#[doc(hidden)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RawMaskLayer {
+    pub image: u64,
+    pub stops: u64,
+    pub stops_len: u64,
+    pub angle: f32,
+    pub center: [f32; 2],
+    pub radius: f32,
+    pub size: [f32; 2],
+    pub position: [f32; 2],
+    pub radial: u32,
+    pub size_kind: u32,
+    pub positioned: u32,
+    pub repeat: u32,
+    pub luminance: u32,
+    pub composite: u32,
+}
 /// A shadow: its offset, blur (CSS's, twice the Gaussian's sigma) and
 /// spread in points, and its colour, 0xRRGGBBAA.
 #[doc(hidden)]
@@ -1434,7 +1462,7 @@ fn rgba(word: u32) -> Color {
 ///
 /// # Safety
 /// `p`'s stops (and a radial's centre) are live.
-unsafe fn gradient_lit(p: &RawProp) -> Option<Lit> {
+pub(crate) unsafe fn gradient_lit(p: &RawProp) -> Option<Lit> {
     use crate::node::{GradientLit, RadialLit};
     use zgx::canvas::GradientStop;
     if p.a == 0 || p.b < 2 {

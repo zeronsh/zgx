@@ -294,3 +294,120 @@ fn a_masks_size_and_position_from_a_binding_reach_the_scene() {
         ]
     );
 }
+
+/// Mask layers as a binding writes them (`MASK_LAYERS`, an array of
+/// `RawMaskLayer`s): a bitmap, a linear gradient and a radial one, each its
+/// layout, mode and composite, reach the scene in order.
+#[test]
+fn mask_layers_from_a_binding_reach_the_scene() {
+    use zgx::decoration::{Gradient, ImageRepeat};
+    use zgx::scene::{MaskComposite, MaskImage, MaskMode, MaskSize};
+    use zgx_script::native::RawMaskLayer;
+    use zgx_script::native::areas::media::extra;
+    let image = std::sync::Arc::new(zgx::image::ImageData::new(1, 1, vec![255; 4]).unwrap());
+    let stops = [
+        RawStop {
+            offset: 0.,
+            rgba: 0x000000ff,
+        },
+        RawStop {
+            offset: 1.,
+            rgba: 0x00000000,
+        },
+    ];
+    let layers = [
+        RawMaskLayer {
+            image: std::sync::Arc::as_ptr(&image) as u64,
+            size_kind: 1,
+            size: [0.5, 1.],
+            repeat: 2,
+            ..Default::default()
+        },
+        RawMaskLayer {
+            stops: stops.as_ptr() as u64,
+            stops_len: 2,
+            angle: 180.,
+            positioned: 1,
+            position: [0.5, 0.25],
+            luminance: 1,
+            composite: 1,
+            ..Default::default()
+        },
+        RawMaskLayer {
+            stops: stops.as_ptr() as u64,
+            stops_len: 2,
+            radial: 1,
+            center: [0.25, 0.5],
+            radius: 0.5,
+            composite: 3,
+            ..Default::default()
+        },
+    ];
+    let props = [
+        RawProp {
+            prop: extra::MASK_LAYERS,
+            tag: 0,
+            slot: 0,
+            word: 0,
+            a: layers.as_ptr() as u64,
+            b: layers.len() as u64,
+            c: 0,
+        },
+        num("w", 20.),
+        num("h", 20.),
+    ];
+    let nodes_raw = [RawNode {
+        kind: kind::DIV,
+        flags: zgx_script::native::flag::AREA,
+        props: 0,
+        props_len: props.len() as u32,
+        kids: 0,
+        kids_len: 0,
+    }];
+    let raw = RawTree {
+        nodes: nodes_raw.as_ptr(),
+        nodes_len: 1,
+        props: props.as_ptr(),
+        props_len: props.len(),
+        kids: [].as_ptr(),
+        kids_len: 0,
+    };
+    let mut ui = Ui::new(400., 300.);
+    // SAFETY: a whole tree, its bitmap and stops live through the call.
+    ui.mount(unsafe { zgx_script::native::build(&raw) });
+    ui.prepare_frame();
+    let scene = ui.scene.borrow();
+    let layered: Vec<NodeId> = nodes(&ui)
+        .into_iter()
+        .filter(|at| scene.mask_layers(*at).is_some())
+        .collect();
+    assert_eq!(layered.len(), 1);
+    let got = scene.mask_layers(layered[0]).unwrap();
+    assert_eq!(got.len(), 3);
+    assert!(matches!(got[0].image, MaskImage::Image(_)));
+    assert_eq!(got[0].layout.size, MaskSize::Fraction(0.5, 1.));
+    assert_eq!(got[0].layout.repeat, ImageRepeat::RepeatX);
+    assert_eq!(got[0].composite, MaskComposite::Add);
+    // CSS's 180 degrees (down) is zgx's quarter turn.
+    match &got[1].image {
+        MaskImage::Gradient(Gradient::Linear { angle, .. }) => {
+            assert!(
+                (angle - std::f32::consts::FRAC_PI_2).abs() < 1e-5,
+                "{angle}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(got[1].layout.position, Some((0.5, 0.25)));
+    assert_eq!(got[1].layout.mode, MaskMode::Luminance);
+    assert_eq!(got[1].composite, MaskComposite::Subtract);
+    assert!(matches!(
+        got[2].image,
+        MaskImage::Gradient(Gradient::Radial {
+            center: (0.25, 0.5),
+            radius: 0.5,
+            ..
+        })
+    ));
+    assert_eq!(got[2].composite, MaskComposite::Exclude);
+}

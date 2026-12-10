@@ -871,6 +871,8 @@ pub(crate) struct LayerStyles {
     pub(crate) mask_repeat: Option<crate::decoration::ImageRepeat>,
     /// `Styled::mask_mode`.
     pub(crate) mask_mode: Option<crate::scene::MaskMode>,
+    /// `Styled::mask_layers`.
+    pub(crate) mask_layers: Option<std::sync::Arc<[crate::scene::MaskLayer]>>,
 }
 impl ColdStyles {
     /// What paints it as a layer, to set one.
@@ -888,6 +890,10 @@ impl ColdStyles {
     /// `Styled::drop_shadow`.
     pub(crate) fn drop_shadow(&self) -> Option<crate::scene::DropShadow> {
         self.layers.as_ref()?.drop_shadow
+    }
+    /// `Styled::mask_layers`.
+    pub(crate) fn mask_layers(&self) -> Option<&std::sync::Arc<[crate::scene::MaskLayer]>> {
+        self.layers.as_ref()?.mask_layers.as_ref()
     }
     /// `Styled::mask_size`, `mask_position`, `mask_repeat` and
     /// `mask_mode`, as one layout.
@@ -1141,6 +1147,9 @@ impl RareStyles {
                 }
                 if theirs.mask_mode.is_some() {
                     mine.mask_mode = theirs.mask_mode;
+                }
+                if theirs.mask_layers.is_some() {
+                    mine.mask_layers = theirs.mask_layers.clone();
                 }
             }
             if theirs.z.is_some() {
@@ -3054,6 +3063,20 @@ pub trait Styled: Sized {
     fn mask_mode(mut self, mode: crate::scene::MaskMode) -> Self {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
         cold.layers_mut().mask_mode = Some(mode);
+        self
+    }
+    /// Show the view through several mask layers (CSS's comma-separated
+    /// `mask`, the first on top), each an image or a gradient sized, placed,
+    /// tiled and shown by its alpha or luminance as its layout says, and
+    /// composited over the layers below it as it says (`mask-composite`).
+    /// They're composited on the CPU at device pixels into the view's one
+    /// mask, again as the box or the pixel scale changes: for an animated
+    /// size, a gradient mask of one layer is cheaper. See
+    /// `Scene::set_mask_layers`.
+    #[doc(hidden)]
+    fn mask_layers(mut self, layers: impl Into<std::sync::Arc<[crate::scene::MaskLayer]>>) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.layers_mut().mask_layers = Some(layers.into());
         self
     }
     /// Where `mask`'s image lies, from the node's laid-out origin.

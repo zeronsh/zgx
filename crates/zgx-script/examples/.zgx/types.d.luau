@@ -2893,6 +2893,12 @@ export type NodeProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: (Bitmap | MaskOptions)?,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: { MaskLayer }?,
 	bg_shader: Shader?,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: { read [number]: Color | { number } }?,
@@ -3034,6 +3040,21 @@ export type MaskOptions = {
 	-- Which ways it tiles the box from where it lies (CSS `mask-repeat`);
 	-- tiling, nothing shows outside the box.
 	tile: BgRepeat?,
+}
+-- One of `mask_layers`: an image, a linear gradient or a radial one (as
+-- `mask_gradient` and `mask_radial` take), its size, place and tiling as
+-- `mask` has them, what of it shows the node, and how it goes over the
+-- layers after it: added (unsaid), subtracting them, where they are too
+-- (`intersect`), or where one is and not both (`exclude`).
+export type MaskLayer = {
+	image: Bitmap?,
+	gradient: Gradient?,
+	radial: RadialGradient?,
+	size: ("cover" | "contain" | { number })?,
+	position: { number }?,
+	tile: BgRepeat?,
+	mode: MaskMode?,
+	composite: ("add" | "subtract" | "intersect" | "exclude")?,
 }
 -- The mask moving `x`, `y` points from where it starts, over and over every
 -- `duration` ms, at `frame_rate` steps a second at most (60): the engine
@@ -3373,6 +3394,12 @@ export type Props = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -3715,6 +3742,7 @@ export type Props_layout_duration = number?
 export type Props_layout_enter = boolean?
 export type Props_layout_clip = boolean?
 export type Props_mask = (Bitmap | MaskOptions)?
+export type Props_mask_layers = { MaskLayer }?
 export type Props_bg_shader = Shader?
 export type Props_shader_params = { read [number]: Color | { number } }?
 export type Props_layer_shader = LayerShader?
@@ -4096,6 +4124,12 @@ export type ContainerProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -4574,6 +4608,12 @@ export type GlassProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -5061,6 +5101,12 @@ export type ScrollProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -5565,6 +5611,12 @@ export type TextProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -6028,6 +6080,12 @@ export type MarkdownViewProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -6593,6 +6651,12 @@ export type RichProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -7050,6 +7114,12 @@ export type ImageProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -7524,6 +7594,12 @@ export type SvgProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -8109,6 +8185,12 @@ export type Scene3DProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -8589,6 +8671,12 @@ export type CanvasProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -9078,6 +9166,12 @@ export type CheckboxProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -9545,6 +9639,12 @@ export type InputProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -10221,6 +10321,12 @@ export type ProgressProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -10676,6 +10782,12 @@ export type SliderProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -11152,6 +11264,12 @@ export type SegmentedProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -11621,6 +11739,12 @@ export type StepperProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -12091,6 +12215,12 @@ export type DisclosureProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -12572,6 +12702,12 @@ export type AccordionProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -13027,6 +13163,12 @@ export type SectionProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -13507,6 +13649,12 @@ export type SeparatorProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -13970,6 +14118,12 @@ export type TabsProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -14455,6 +14609,12 @@ export type TreeProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -14936,6 +15096,12 @@ export type DataGridProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -15413,6 +15579,12 @@ export type CalendarProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -15883,6 +16055,12 @@ export type DatePickerProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -16351,6 +16529,12 @@ export type TimeFieldProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -16818,6 +17002,12 @@ export type ComboboxProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -17293,6 +17483,12 @@ export type CommandPaletteProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -17756,6 +17952,12 @@ export type SelectProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -18226,6 +18428,12 @@ export type SplitProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -18752,6 +18960,12 @@ export type ListProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -19309,6 +19523,12 @@ export type LayerProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -19786,6 +20006,12 @@ export type ModalProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -20281,6 +20507,12 @@ export type PopoverProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -20782,6 +21014,12 @@ export type MenuItemProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -21248,6 +21486,12 @@ export type SubmenuProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -21734,6 +21978,12 @@ export type WebViewProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -22224,6 +22474,12 @@ export type TerminalProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -22682,6 +22938,12 @@ export type HostViewProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -23140,6 +23402,12 @@ export type SlotProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -23698,6 +23966,12 @@ export type EachOptions = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
@@ -24171,6 +24445,12 @@ export type PresenceOptions = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: Props_mask_layers,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: Props_shader_params,
