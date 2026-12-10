@@ -1,6 +1,6 @@
 //! Reusable shaped text geometry for editor hit testing, carets and bidi selections.
 pub use cosmic_text::Affinity;
-use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
+use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Wrap};
 
 /// `key`'s glyph image: swash's, on macOS thickened as `key`'s `SMOOTHING`
 /// says, exactly as CoreGraphics thickens macOS's own text (its outline
@@ -501,6 +501,15 @@ pub(crate) fn ends_open(buffer: &Buffer) -> bool {
         .last()
         .is_some_and(|line| line.ending() != cosmic_text::LineEnding::None)
 }
+/// Where text in `font` breaks at its width: inside a word only where its
+/// `overflow_wrap` lets a word that does not fit break (CSS's), so that
+/// under `normal` it overflows whole, as `Key::breaks_words` lays it out.
+pub(crate) fn wrap_for(font: &zgx::text_layout::FontStyle) -> Wrap {
+    match font.overflow_wrap {
+        zgx::text_layout::OverflowWrap::Normal => Wrap::Word,
+        _ => Wrap::WordOrGlyph,
+    }
+}
 /// Shared plain-text population: explicit fallback ordering is identical for
 /// renderer, measurement, caret layout and the software rasterizer.
 pub fn set_buffer_text(
@@ -567,6 +576,7 @@ impl ShapedText {
         let size = font_size.max(1.);
         let line_height = line_pitch(fonts, font, size);
         let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
+        buffer.set_wrap(wrap_for(font));
         buffer.set_size(wrap_width(width), None);
         set_buffer_text(fonts, &mut buffer, &text, font, size);
         // Editors need a visual row for the caret after a final line ending;
@@ -1529,6 +1539,7 @@ impl CpuTextRaster {
         let size = size.max(1.);
         let line_height = line_pitch(&mut self.fonts, font, size);
         let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
+        buffer.set_wrap(wrap_for(font));
         buffer.set_size(wrap_width(Some(width)), Some(height));
         set_buffer_text(&mut self.fonts, &mut buffer, text, font, size);
         buffer.shape_until_scroll(&mut self.fonts, false);
@@ -1590,6 +1601,7 @@ impl CpuTextRaster {
                 let size = size.max(1.);
                 let line_height = line_pitch(fonts, font, size);
                 let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
+                buffer.set_wrap(wrap_for(font));
                 buffer.set_size(wrap_width(Some(width)), Some(height));
                 set_buffer_text(fonts, &mut buffer, text, font, size);
                 buffer.shape_until_scroll(fonts, false);
@@ -2472,6 +2484,7 @@ pub(crate) fn truncated(
                 run.font_size,
                 line_pitch(fonts, &run.font, run.font_size),
             ));
+            buffer.set_wrap(wrap_for(&run.font));
             buffer.set_size(wrap_width(width), None);
             set_buffer_text(fonts, &mut buffer, "", &run.font, run.font_size);
             buffer.shape_until_scroll(fonts, false);
@@ -2701,6 +2714,7 @@ pub(crate) fn plain_buffer_unshaped(
     let size = font_size.max(1.);
     let line_height = line_pitch(fonts, font, size);
     let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
+    buffer.set_wrap(wrap_for(font));
     buffer.lines = recycled;
     set_buffer_text(fonts, &mut buffer, text, font, size);
     buffer
@@ -2741,6 +2755,9 @@ fn rich_buffer_built<const BOX_SPANS: bool>(
     let size = base.map_or(1., |run| run.font_size.max(1.));
     let line_height = base.map_or(1., |run| line_pitch(fonts, &run.font, size));
     let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
+    if let Some(run) = base {
+        buffer.set_wrap(wrap_for(&run.font));
+    }
     buffer.lines = recycled;
     let default_font = zgx::text_layout::FontStyle::default();
     let default_attrs = attrs(base.map_or(&default_font, |run| &run.font), size);

@@ -67,3 +67,32 @@ fn only_anywhere_lowers_min_content_below_the_word() {
     assert!(b.width < line.width / 4., "a character: {b:?}");
     assert!(t.height > line.height * 4., "a character a line: {t:?}");
 }
+
+/// Text of at most three lines (`line_clamp`), laid out by its own
+/// clamped layout: its words break as unclamped text's do.
+fn clamped(wrap: Option<OverflowWrap>) -> View {
+    let mut b = column().id("b").w(40.).text_wrap(true).child(
+        text(format!("{WORD} words"))
+            .text_size(16.)
+            .line_clamp(3)
+            .id("t"),
+    );
+    if let Some(wrap) = wrap {
+        b = b.overflow_wrap(wrap);
+    }
+    b
+}
+
+#[test]
+fn clamped_text_breaks_inside_a_word_unless_its_wrap_is_normal() {
+    let (_, line) = laid(boxed(None, None));
+    let lines = |t: Rect| t.height / line.height;
+    for wrap in [None, Some(OverflowWrap::BreakWord)] {
+        let (_, t) = laid(clamped(wrap));
+        assert_eq!(lines(t), 3., "{wrap:?}: the word broken, clamped: {t:?}");
+    }
+    // The word on a line of its own, overflowing it, and the next word on
+    // the next, as a browser's -webkit-line-clamp lays them out.
+    let (_, t) = laid(clamped(Some(OverflowWrap::Normal)));
+    assert_eq!(lines(t), 2., "{t:?}");
+}
