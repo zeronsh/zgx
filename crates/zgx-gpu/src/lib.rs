@@ -21140,7 +21140,7 @@ pub(crate) fn single_use_module(
 /// shades a quad carrying uniforms (`mask.y`: their record in the region
 /// table, plus one) with `fill`'s colour and the rest as `shade` does.
 pub(crate) fn fill_source(user: &str) -> String {
-    fill_source_of(wgsl!("draw.wgsl"), user)
+    fill_source_of(DRAW_SHARED, user)
 }
 /// [`fill_source`], `draw` the quad shader or what stands for it
 /// (`shader_check`).
@@ -21181,7 +21181,7 @@ fn layer_frame((rect, uv): (Rect, [f32; 4]), node: Rect) -> [f32; 4] {
 /// `layer` and shades the result as `shade` does. The quad's `fade` is the
 /// node's box and `point` its untransformed position, so `p` is the node's.
 pub(crate) fn filter_source(user: &str) -> String {
-    filter_source_of(wgsl!("draw.wgsl"), wgsl!("blend.wgsl"), user)
+    filter_source_of(DRAW_SHARED, wgsl!("blend.wgsl"), user)
 }
 /// [`filter_source`], `draw` and `blend` the quad shader and blend.wgsl or
 /// what stands for them (`shader_check`).
@@ -21375,7 +21375,7 @@ const BLEND_PLAIN: u64 = 0;
 pub(crate) fn blend_source() -> String {
     format!(
         "{}\n{}\n{}",
-        wgsl!("draw.wgsl"),
+        DRAW_SHARED,
         wgsl!("blend.wgsl"),
         "@fragment fn zgx_blended(input:Out)->@location(0) vec4<f32> {
  return zgx_blend(shade(input),zgx_beneath(input.position),u32(input.mask.z));
@@ -22714,10 +22714,18 @@ fn image_effect_quad(
         mask: NO_MASK,
     }
 }
+/// draw.wgsl without the quad pipelines' own stages (`wgsl::QUADS_OWN` on):
+/// what the modules built on it take (shader fills, layer shaders, blended
+/// layers, polylines, image effects), each parsed at its first use.
+const DRAW_SHARED: &str =
+    match wgsl!("draw.wgsl").split_at_checked(wgsl::shared_len(wgsl!("draw.wgsl"))) {
+        Some((shared, _)) => shared,
+        None => wgsl!("draw.wgsl"),
+    };
 /// The image effects' module: the quad shader (draw.wgsl), whose vertex
 /// stage, clip regions and shading they share, and image_effects.wgsl.
 pub(crate) fn image_effect_source() -> String {
-    format!("{}\n{}", wgsl!("draw.wgsl"), wgsl!("image_effects.wgsl"))
+    format!("{}\n{}", DRAW_SHARED, wgsl!("image_effects.wgsl"))
 }
 /// draw.wgsl's lines working out a box's corner, and what they become for
 /// continuous corners: a second `shade` that way, not a copy to keep in step.
@@ -22893,7 +22901,7 @@ pub fn shader_modules() -> Vec<(&'static str, String)> {
 fn polyline_source(areas: bool) -> String {
     let strokes = wgsl!("polyline.wgsl");
     if areas {
-        return format!("{}\n{strokes}\n{}", wgsl!("draw.wgsl"), wgsl!("area.wgsl"));
+        return format!("{}\n{strokes}\n{}", DRAW_SHARED, wgsl!("area.wgsl"));
     }
     // Without the branch to areas, not only their shader: FXC's optimizer
     // still overflowed on a branch to a stub returning nothing, where the
@@ -22902,11 +22910,7 @@ fn polyline_source(areas: bool) -> String {
         strokes.contains(AREA_BRANCH),
         "polyline.wgsl's branch to areas"
     );
-    format!(
-        "{}\n{}",
-        wgsl!("draw.wgsl"),
-        strokes.replace(AREA_BRANCH, "")
-    )
+    format!("{}\n{}", DRAW_SHARED, strokes.replace(AREA_BRANCH, ""))
 }
 /// The line of polyline.wgsl's `zgx_polyline` that hands an area to
 /// area.wgsl's `zgx_area`.
@@ -24329,6 +24333,38 @@ mod raster_step_tests {
 
 #[cfg(test)]
 mod parsed_tests {
+    /// The modules built on draw.wgsl take it up to the quad pipelines'
+    /// own stages, and none of those: what they leave out is only `fs` and
+    /// the rest of those stages.
+    #[test]
+    fn shared_draw_leaves_out_the_quad_stages_alone() {
+        let all = wgsl!("draw.wgsl");
+        let own = &all[super::DRAW_SHARED.len()..];
+        assert!(all.starts_with(super::DRAW_SHARED));
+        assert!(own.starts_with(crate::wgsl::QUADS_OWN), "{own}");
+        for line in own.lines() {
+            assert!(
+                line.starts_with("@fragment fn fs")
+                    || line.starts_with("@vertex fn vs_basic")
+                    || line.starts_with("fn basic(")
+                    || line.starts_with("struct Basic ")
+                    || line.starts_with(' ')
+                    || line == "}",
+                "draw.wgsl's quad stages hold {line}"
+            );
+        }
+        for (_, source) in [
+            ("image effects", super::image_effect_source()),
+            (
+                "fill",
+                super::fill_source("fn fill(input:FillInput)->vec4<f32> { return vec4f(); }"),
+            ),
+            ("polylines", super::polyline_source(true)),
+        ] {
+            assert!(!source.contains(crate::wgsl::QUADS_OWN));
+            naga::front::wgsl::parse_str(&source).expect("parses without the quad stages");
+        }
+    }
     /// The modules zgx-gpu parsed when built (`parsed_module`) are its WGSL
     /// as naga parses it now.
     #[test]

@@ -217,6 +217,11 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool, tiles:bool)->vec4<f32
  if v.mask.x>.5 {let k=region(v.mask.x,v.position.xy); color.a*=k; scale*=k;}
  return tinted(v.mask.x,select(vec4(color.rgb*color.a,color.a),vec4(rgb*scale,color.a),premultiplied));
 }
+// Single-pass presentation: the same colour to the retained target and the drawable.
+struct Both { @location(0) retained:vec4<f32>, @location(1) drawable:vec4<f32> }
+// The quad pipelines' own stages from here: the modules built on this one
+// (shader fills, layer shaders, polylines, image effects) leave them out
+// (`DRAW_SHARED`), as naga would parse them in each.
 @fragment fn fs(v:Out)->@location(0) vec4<f32> { return shade(v); }
 // `fs` but a box shadow's corner tiles, which it reads as blurred as the
 // shadow's sigma (`tiles` false: the compiler leaves their code out). Code a
@@ -224,8 +229,6 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool, tiles:bool)->vec4<f32
 // tiles' cost every full quad 2 to 4% of the GPU's time): `Shading::Plain`
 // draws with this, a tiled shadow's quads with `fs` (`Shading::Full`).
 @fragment fn fs_plain(v:Out)->@location(0) vec4<f32> { return shade_texel(v,vec4f(),false,false); }
-// Single-pass presentation: the same colour to the retained target and the drawable.
-struct Both { @location(0) retained:vec4<f32>, @location(1) drawable:vec4<f32> }
 @fragment fn fs_both(v:Out)->Both { let c=shade(v); return Both(c,c); }
 // Plain quads (no corners, borders, shadows, fades, regions or transforms):
 // most text and backgrounds. A software rasterizer runs a fragment shader on
