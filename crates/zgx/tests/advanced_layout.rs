@@ -532,3 +532,63 @@ fn an_accepted_grid_span_does_not_panic_in_layout() {
         );
     }
 }
+#[test]
+fn an_absolute_box_without_insets_lies_where_it_would_alone() {
+    // CSS's static position: as the sole item of its parent, placed by the
+    // parent's `justify` and its own or the parent's alignment across.
+    let mut ui = Ui::new(400., 400.);
+    let size = ui.signal(10_f32);
+    let grown = size.clone();
+    let view = ui.mount(
+        column()
+            .w(400.)
+            .items_start()
+            .child(
+                row()
+                    .w(200.)
+                    .h(100.)
+                    .justify_center()
+                    .items_center()
+                    .child(div().id("centred").absolute().size(10., 10.))
+                    .child(div().size(10., 10.)),
+            )
+            .child(
+                column().w(200.).h(100.).justify_end().child(
+                    div()
+                        .id("end")
+                        .absolute()
+                        .size(10., 10.)
+                        .align_self(Align::End),
+                ),
+            )
+            .child(
+                overlay()
+                    .w(200.)
+                    .h(100.)
+                    .items_center()
+                    .justify_end()
+                    .child(div().id("overlaid").absolute().size(10., 10.)),
+            )
+            .child(
+                row().w(200.).h(100.).items_center().child(
+                    column().id("growing").absolute().w(10.).child(
+                        div()
+                            .w(10.)
+                            .reactive_style(move || zgx::style::Styles::new().h(grown.get())),
+                    ),
+                ),
+            ),
+    );
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "centred"), Rect::new(95., 45., 10., 10.));
+    assert_eq!(bounds(&ui, &view, "end"), Rect::new(190., 190., 10., 10.));
+    assert_eq!(
+        bounds(&ui, &view, "overlaid"),
+        Rect::new(95., 290., 10., 10.)
+    );
+    assert_eq!(bounds(&ui, &view, "growing").y, 345.);
+    // What it holds grows it, and so moves it: placed again, still centred.
+    size.set(50.);
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "growing").y, 325.);
+}

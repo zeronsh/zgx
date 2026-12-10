@@ -151,6 +151,45 @@ fn column_sized_by_children(node: &Node) -> bool {
         && style.align != Align::Baseline
 }
 /// The room `kind`'s border takes of a column's layout.
+/// Whether an absolute child without insets, aligned `across` in a parent
+/// of `justify`, lies at the parent's content box's top left
+/// (`static_place` there), in a row, a column or an overlay alike.
+#[inline]
+fn places_at_start(justify: Justify, across: Align) -> bool {
+    let along = matches!(
+        justify,
+        Justify::Start | Justify::Stretch | Justify::SpaceBetween
+    );
+    along && matches!(across, Align::Start | Align::Stretch | Align::Baseline)
+}
+/// Where an absolute child without insets lies in its parent's content
+/// box, with `free` room across and down: CSS's static position, as the
+/// sole item there, by the parent's `justify` along a row or column (down an
+/// overlay) and the child's alignment `across` it.
+#[cold]
+#[inline(never)]
+fn static_place(
+    layout: Layout,
+    justify: Justify,
+    across: Align,
+    free_w: f32,
+    free_h: f32,
+) -> (f32, f32) {
+    let along = |free: f32| match justify {
+        Justify::Center | Justify::SpaceAround | Justify::SpaceEvenly => free / 2.0,
+        Justify::End => free,
+        _ => 0.0,
+    };
+    let across = |free: f32| match across {
+        Align::Center => free / 2.0,
+        Align::End => free,
+        _ => 0.0,
+    };
+    match layout {
+        Layout::Row => (along(free_w), across(free_h)),
+        Layout::Column | Layout::Overlay => (across(free_w), along(free_h)),
+    }
+}
 fn column_border(kind: &NodeKind) -> Insets {
     match kind {
         NodeKind::Panel { quad, .. } => quad.layout_border(),
@@ -12637,12 +12676,24 @@ impl Scene {
     }
     /// Whether a boundary that changed size changes nothing around it:
     /// absolute, and placed from its top left (no inset that its size moves
-    /// it from), it is no part of what its parent answers.
+    /// it from, nor an alignment of its parent's: `static_place`), it is no
+    /// part of what its parent answers.
     #[cold]
     #[inline(never)]
     fn placed_alone(&self, id: NodeId) -> bool {
-        let style = &self.node(id).style;
-        style.absolute && style.layout_options.is_none()
+        let node = self.node(id);
+        let style = &node.style;
+        style.absolute
+            && style.layout_options.is_none()
+            && node.parent.is_none_or(|parent| {
+                let parent = self.node(parent);
+                match parent.kind {
+                    NodeKind::Container(_) | NodeKind::Panel { .. } => {
+                        places_at_start(parent.style.justify, parent.style.align)
+                    }
+                    _ => true,
+                }
+            })
     }
     /// Mark every ancestor up to the root, ignoring boundaries. What one
     /// answered this pass, laid out alone before this boundary was found
@@ -15329,7 +15380,8 @@ impl Scene {
                     cursor += main(sizes[i]) + main_margin(s) + style.gap + extra_gap;
                 }
                 for &child in &absolute {
-                    let margin = self.tree_node(child).style.margin;
+                    let child_style = &self.tree_node(child).style;
+                    let (margin, across) = (child_style.margin, aligned(child_style));
                     let placed = Constraints {
                         width: Some((inner_w - margin.left - margin.right).max(0.0)),
                         height: Some((inner_h - margin.top - margin.bottom).max(0.0)),
@@ -15338,9 +15390,24 @@ impl Scene {
                         ..Constraints::default()
                     };
                     let ((w, h), placed) = self.measure_kept(child, placed);
+                    let (x, y) = match places_at_start(style.justify, across) {
+                        true => (0.0, 0.0),
+                        false => static_place(
+                            layout,
+                            style.justify,
+                            across,
+                            inner_w - w - margin.left - margin.right,
+                            inner_h - h - margin.top - margin.bottom,
+                        ),
+                    };
                     children.push((
                         child,
-                        Rect::new(padding.left + margin.left, padding.top + margin.top, w, h),
+                        Rect::new(
+                            padding.left + margin.left + x,
+                            padding.top + margin.top + y,
+                            w,
+                            h,
+                        ),
                         placed,
                     ));
                 }
