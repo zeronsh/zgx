@@ -239,6 +239,34 @@ fn taffy_laid_out_rows_keep_the_same_minimum() {
 }
 
 #[test]
+fn taffy_laid_out_lines_let_a_sized_empty_box_shrink_past_its_size() {
+    // CSS's automatic minimum is the smaller of a set size and the
+    // content's need: an empty 50 px box beside an unshrinkable grid gives
+    // way to nothing, as on zgx's own path. Chrome: 300 and 0.
+    let grid = div()
+        .grid()
+        .grid_template_columns("150 150".parse::<zgx::grid_tracks::GridTracks>().unwrap())
+        .child(div().h(10.))
+        .child(div().h(10.));
+    let rects = children(row().w(200.).child(grid).child(div().w(50.).h(10.)));
+    assert_eq!(
+        (rects[0].width, rects[1].x, rects[1].width),
+        (300., 300., 0.),
+        "{rects:?}"
+    );
+    // Down a column, a hidden child sending it to taffy. Chrome: 150 and 0.
+    let rects = children(
+        column()
+            .w(50.)
+            .h(100.)
+            .child(div().h(150.).flex_shrink(0.))
+            .child(div().h(50.))
+            .child(div().hidden()),
+    );
+    assert_eq!((rects[0].height, rects[1].height), (150., 0.), "{rects:?}");
+}
+
+#[test]
 fn taffy_laid_out_rows_size_a_squeezed_wrapping_text_to_its_wrapped_height() {
     // Squeezed down to its longest word in a taffy-laid-out row, wrapping text
     // takes the height of its lines wrapped at that width, not the
