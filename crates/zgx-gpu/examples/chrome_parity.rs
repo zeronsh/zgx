@@ -804,6 +804,7 @@ fn scenes() -> Vec<Scene> {
     ]
     .into_iter()
     .chain(layout::scenes())
+    .chain(layout::layout2::scenes())
     .collect()
 }
 
