@@ -2203,6 +2203,10 @@ export type Styles = {
 	items: Align?,
 	justify: Justify?,
 	self: Align?,
+	-- In a grid: each child in its area along a line (CSS `justify-items`);
+	-- `justify_self` on a child overrides it.
+	justify_items: Align?,
+	justify_self: Align?,
 	content: AlignContent?,
 	grid: boolean?,
 	-- "contents": its children lay out in its place, as its parent's own
@@ -2447,6 +2451,8 @@ export type StyleProps = {
 	items: Reactive<Align>?,
 	justify: Reactive<Justify>?,
 	self: Reactive<Align>?,
+	justify_items: Reactive<Align>?,
+	justify_self: Reactive<Align>?,
 	content: Reactive<AlignContent>?,
 	grid: Reactive<boolean>?,
 	display: Reactive<string>?,

@@ -72,6 +72,8 @@ style.invisible         invisible
 style.italic            italic
 style.items             items
 style.justify           justify
+style.justify_items     justify_items
+style.justify_self      justify_self
 style.lang              lang
 style.layer             layer
 style.left              left

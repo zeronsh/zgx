@@ -1119,3 +1119,32 @@ fn a_views_id_and_classes_are_the_elements_own() {
     mounted.unmount();
     host.remove();
 }
+
+/// A grid's `justify_items` and a child's `justify_self` are CSS's.
+#[wasm_bindgen_test]
+fn justify_items_and_self_reach_css() {
+    use zgx::scene::Align;
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .grid()
+            .justify_items(Align::Center)
+            .child(column())
+            .child(column().justify_self(Align::End)),
+    );
+    let view = first(&host);
+    let style = |element: &web_sys::Element, name: &str| {
+        (web_sys::window().unwrap().get_computed_style(element))
+            .unwrap()
+            .unwrap()
+            .get_property_value(name)
+            .unwrap()
+    };
+    assert_eq!(style(&view, "justify-items"), "center");
+    let items = view.children();
+    assert_eq!(style(&items.item(0).unwrap(), "justify-self"), "auto");
+    assert_eq!(style(&items.item(1).unwrap(), "justify-self"), "flex-end");
+}

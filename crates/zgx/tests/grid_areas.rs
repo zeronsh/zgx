@@ -104,3 +104,29 @@ fn a_name_and_a_number_place_on_both_axes() {
     ui.prepare_frame();
     assert_eq!(bounds(&ui, &view, "x"), Rect::new(100., 50., 200., 50.));
 }
+
+#[test]
+fn justify_places_items_along_their_areas() {
+    use zgx::scene::Align;
+    let mut ui = Ui::new(500., 300.);
+    let view = ui.mount(
+        div()
+            .grid()
+            .w(400.)
+            .grid_template_columns(tracks("100 100 100 100"))
+            .justify_items(Align::Center)
+            .child(div().id("a").w(40.).h(10.))
+            .child(div().id("b").w(40.).h(10.).justify_self(Align::End))
+            .child(div().id("c").w(40.).h(10.).justify_self(Align::Start))
+            .child(div().id("d").h(10.).justify_self(Align::Stretch)),
+    );
+    ui.prepare_frame();
+    let x = |id| {
+        let b = bounds(&ui, &view, id);
+        (b.x, b.width)
+    };
+    assert_eq!(x("a"), (30., 40.));
+    assert_eq!(x("b"), (160., 40.));
+    assert_eq!(x("c"), (200., 40.));
+    assert_eq!(x("d"), (300., 100.));
+}
