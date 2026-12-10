@@ -356,8 +356,9 @@ fn app_api(krate: &str, into: &mut BTreeMap<String, Option<String>>) {
     let name = krate.replace('-', "_");
     let lib = root().join(format!("crates/{krate}/src/lib.rs"));
     let top = rust_items(&std::fs::read_to_string(&lib).unwrap());
-    // Each type's item, the first found: a top-level one before a module's.
-    let mut types: BTreeMap<String, String> = BTreeMap::new();
+    // Each type's items with the file declaring them: a top-level one
+    // before a module's. Two modules may each have their own (`Decoration`).
+    let mut types: BTreeMap<String, Vec<(std::path::PathBuf, String)>> = BTreeMap::new();
     let mut files = vec![(lib, String::new(), None::<String>)];
     while let Some((file, path, holder)) = files.pop() {
         for (item, kind) in rust_decls(&std::fs::read_to_string(&file).unwrap()) {
@@ -368,7 +369,10 @@ fn app_api(krate: &str, into: &mut BTreeMap<String, Option<String>>) {
             if matches!(kind, "struct" | "enum" | "type" | "use")
                 && item.starts_with(|c: char| c.is_ascii_uppercase())
             {
-                types.entry(item.clone()).or_insert_with(|| key.clone());
+                types
+                    .entry(item.clone())
+                    .or_default()
+                    .push((file.clone(), key.clone()));
             }
             if kind == "mod;"
                 && let Some(inner) = module_file(&file, &item)
@@ -384,7 +388,11 @@ fn app_api(krate: &str, into: &mut BTreeMap<String, Option<String>>) {
     for file in sources {
         let src = std::fs::read_to_string(&file).unwrap();
         for ty in impl_types(&src) {
-            let Some(key) = types.get(&ty) else {
+            // The type this file declares, if it does; else the first.
+            let Some(key) = types.get(&ty).and_then(|found| {
+                let here = found.iter().find(|(at, _)| *at == file);
+                here.or(found.first()).map(|(_, key)| key)
+            }) else {
                 continue;
             };
             let mut methods = BTreeSet::new();
@@ -440,6 +448,17 @@ const ZGX_MODULES: &[&str] = &[
     "layout",
     "grid_tracks",
     "container_query",
+    "canvas",
+    "svg",
+    "image",
+    "image_cache",
+    "affine",
+    "decoration",
+    "background",
+    "glass",
+    "shader_drive",
+    "gpu_view",
+    "native_surface",
 ];
 
 /// The public app-facing Rust API: `rust:zgx::compose::<element>`,

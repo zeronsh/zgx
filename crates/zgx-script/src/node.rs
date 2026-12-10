@@ -832,6 +832,29 @@ impl UserData for BitmapUd {
         fields.add_field_method_get("w", |_, b| Ok(b.0.width()));
         fields.add_field_method_get("h", |_, b| Ok(b.0.height()));
     }
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        // Its straight RGBA, four bytes a pixel, row by row.
+        methods.add_method("pixels", |lua, b, ()| {
+            lua.create_buffer(bitmap_pixels(&b.0))
+        });
+    }
+}
+
+/// A picture's straight RGBA, four bytes a pixel, row by row (a kept
+/// file's decoded for this; a renderer's premultiplied frame divided back).
+pub(crate) fn bitmap_pixels(image: &zgx::image::ImageData) -> Vec<u8> {
+    let mut pixels = image.pixels_now().to_vec();
+    if image.is_premultiplied() {
+        for px in pixels.as_chunks_mut::<4>().0 {
+            let a = u16::from(px[3]);
+            if a != 0 && a != 255 {
+                for c in &mut px[..3] {
+                    *c = ((u16::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+    }
+    pixels
 }
 
 /// How a node's size follows its content.
@@ -7497,7 +7520,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 for x in 0..w {
                     let a: f64 = f.call((x, y))?;
                     let a = (a.clamp(0., 1.) * 255.).round() as u8;
-                    pixels.extend_from_slice(&[a, a, a, a]);
+                    // Straight, as `ImageData::new` takes them: white
+                    // (premultiplied grey drew darker than white).
+                    pixels.extend_from_slice(&[255, 255, 255, a]);
                 }
             }
             let image = zgx::image::ImageData::new(w, h, pixels)

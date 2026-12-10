@@ -8,6 +8,7 @@ rust:zgx::env                               not-for-apps: zgx's own ZGX_* variab
 rust:zgx::find                              odin-core: find in page is the window's own (Command-F, Control-F elsewhere), an Odin app's as any; ui.find searches a text an app holds
 rust:zgx::frame                             timer
 rust:zgx::frame::Frame                      timer
+rust:zgx::frame::Frame::refresh_rate        Display_Info.refresh_hz
 rust:zgx::frame::FrameClock                 timer
 rust:zgx::frame::FrameClock::deliver        not-for-apps: the host's delivery of a tick per display refresh to what waits for one
 rust:zgx::frame::FrameClock::demanded_rate  not-for-apps: the rate the host is asked to tick at, from what waits

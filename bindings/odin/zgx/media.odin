@@ -231,6 +231,13 @@ bitmap_size :: proc(b: Bitmap) -> (w, h: int) {
 	return int(out[0]), int(out[1])
 }
 // Lets go of the app's hold; what shows it keeps its own.
+// Its straight RGBA, four bytes a pixel, row by row: the caller's.
+bitmap_pixels :: proc(b: Bitmap, allocator := context.allocator) -> []u8 {
+	w, h := bitmap_size(b)
+	out := make([]u8, w * h * 4, allocator)
+	zgx_bitmap_pixels(rawptr(b), raw_data(out), uint(len(out)))
+	return out
+}
 release_bitmap :: proc(b: Bitmap) {zgx_bitmap_release(rawptr(b))}
 
 // SVGs.
@@ -342,11 +349,26 @@ path_arc :: proc(p: Path, cx, cy, r, start, sweep: f32) {zgx_path_arc(rawptr(p),
 path_rect :: proc(p: Path, x, y, w, h: f32, r: f32 = 0) {zgx_path_rect(rawptr(p), x, y, w, h, r)}
 path_ellipse :: proc(p: Path, x, y, w, h: f32) {zgx_path_ellipse(rawptr(p), x, y, w, h)}
 path_close :: proc(p: Path) {zgx_path_close(rawptr(p))}
+// `other`'s segments after these (`other` is built, as drawing builds it).
+path_append :: proc(p, other: Path) {zgx_path_append(rawptr(p), rawptr(other))}
+// Every point, those added before too, mapped by `m` (x' = a x + c y + e,
+// y' = b x + d y + f) as it's built, after any transform already given.
+path_transform :: proc(p: Path, m: [6]f32) {
+	m := m
+	zgx_path_transform(rawptr(p), &m)
+}
 
 // Gradients, the app's until `release_brush`: colours spread evenly.
 
-linear :: proc(x1, y1, x2, y2: f32, colors: []Rgba) -> Brush {
-	return Brush(zgx_brush_linear(x1, y1, x2, y2, cast([^]u32)raw_data(colors), uint(len(colors))))
+// `offsets` (each brush's) place the colours, 0 to 1 in order, one a
+// colour: nil spreads them evenly.
+linear :: proc(x1, y1, x2, y2: f32, colors: []Rgba, offsets: []f32 = nil) -> Brush {
+	return brush_at(zgx_brush_linear(x1, y1, x2, y2, cast([^]u32)raw_data(colors), uint(len(colors))), offsets)
+}
+@(private)
+brush_at :: proc(b: rawptr, offsets: []f32) -> Brush {
+	if b != nil && offsets != nil {zgx_brush_at(b, raw_data(offsets), uint(len(offsets)))}
+	return Brush(b)
 }
 // `ui.radial(cx, cy, r, colors)`: a brush out from (`cx`, `cy`) to radius
 // `r` (`ry` down, for an ellipse), the last colour past it; `transform`
@@ -357,14 +379,14 @@ radial :: proc {
 	radial_style,
 }
 @(private)
-radial_brush :: proc(cx, cy, r: f32, colors: []Rgba, ry: f32 = -1, transform: Maybe([6]f32) = nil) -> Brush {
+radial_brush :: proc(cx, cy, r: f32, colors: []Rgba, ry: f32 = -1, transform: Maybe([6]f32) = nil, offsets: []f32 = nil) -> Brush {
 	m, has := transform.?
-	return Brush(zgx_brush_radial(cx, cy, r, ry if ry >= 0 else r, cast([^]u32)raw_data(colors), uint(len(colors)), &m if has else nil))
+	return brush_at(zgx_brush_radial(cx, cy, r, ry if ry >= 0 else r, cast([^]u32)raw_data(colors), uint(len(colors)), &m if has else nil), offsets)
 }
 // Round (`cx`, `cy`) clockwise, from `angle` degrees clockwise of +x.
-conic :: proc(cx, cy: f32, colors: []Rgba, angle: f32 = 0, transform: Maybe([6]f32) = nil) -> Brush {
+conic :: proc(cx, cy: f32, colors: []Rgba, angle: f32 = 0, transform: Maybe([6]f32) = nil, offsets: []f32 = nil) -> Brush {
 	m, has := transform.?
-	return Brush(zgx_brush_conic(cx, cy, angle, cast([^]u32)raw_data(colors), uint(len(colors)), &m if has else nil))
+	return brush_at(zgx_brush_conic(cx, cy, angle, cast([^]u32)raw_data(colors), uint(len(colors)), &m if has else nil), offsets)
 }
 release_brush :: proc(b: Brush) {zgx_brush_release(rawptr(b))}
 
@@ -631,6 +653,76 @@ shader :: proc(source: string, fps: f32 = 0) -> (s: Shader, why: string) {
 }
 layer_shader_new :: proc(source: string, fps: f32 = 0) -> (s: Layer_Shader, why: string) {
 	s = Layer_Shader(zgx_shader_new(raw_data(source), uint(len(source)), fps, true, keep_why, &why, nil))
+	return
+}
+// A pass `ui.layer_shader_with`'s shader samples by `name`
+// (`zgx_<name>(uv)`): `shader` drawn into a texture each frame, `size`
+// pixels or (0) `scale` (0: 1) of its box, `steps` (0: 1) times a frame;
+// `feedback` keeps its last result readable, `once` draws it once.
+Shader_Pass :: struct {
+	name, shader: string,
+	size:         [2]u32,
+	scale:        f32,
+	format:       Pass_Format,
+	steps:        u32,
+	feedback:     bool,
+	once:         bool,
+}
+Pass_Format :: enum u32 {
+	Rgba8,
+	Rgba16_Float,
+}
+// A picture a layer shader samples by `name`, as it does a pass.
+Shader_Image :: struct {
+	name:   string,
+	bitmap: Bitmap,
+}
+// A GPU view a layer shader samples by `name`, drawn into a texture of its
+// box's size before each frame (`gpu_view_new`; the caller keeps it).
+Shader_View :: struct {
+	name: string,
+	view: ^Gpu_View,
+}
+// What a layer shader reads besides its layer: passes, pictures and GPU
+// views by name, and the rounded boxes of the elements styled
+// `geometry(name)` with this name.
+Layer_Inputs :: struct {
+	passes:   []Shader_Pass,
+	images:   []Shader_Image,
+	views:    []Shader_View,
+	geometry: string,
+}
+@(private)
+Raw_Shader_View :: struct {
+	name: string,
+	view: rawptr,
+}
+// `ui.layer_shader(source, { passes, images, geometry })`: a layer shader
+// of its own (its textures aren't shared), reading `inputs`; nil, and why,
+// if it doesn't compile.
+layer_shader_with :: proc(source: string, inputs: Layer_Inputs, fps: f32 = 0) -> (s: Layer_Shader, why: string) {
+	views := make([]Raw_Shader_View, len(inputs.views), context.temp_allocator)
+	for v, i in inputs.views {
+		views[i] = {v.name, v.view.raw if v.view != nil else nil}
+	}
+	s = Layer_Shader(
+		zgx_layer_shader_with(
+			raw_data(source),
+			uint(len(source)),
+			fps,
+			raw_data(inputs.passes),
+			uint(len(inputs.passes)),
+			raw_data(inputs.images),
+			uint(len(inputs.images)),
+			raw_data(views),
+			uint(len(views)),
+			raw_data(inputs.geometry),
+			uint(len(inputs.geometry)),
+			keep_why,
+			&why,
+			nil,
+		),
+	)
 	return
 }
 layer_shader_prop :: proc(s: Layer_Shader) -> Prop {return handle_prop(EXTRA_LAYER_SHADER, rawptr(s))}

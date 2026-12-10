@@ -16,12 +16,39 @@ const void *zgx_bitmap_alpha(uint32_t w, uint32_t h, zgx_alpha_fn alpha, void *d
 const void *zgx_bitmap_rgba(uint32_t w, uint32_t h, const uint8_t *pixels, size_t len);
 const void *zgx_decode_image(const uint8_t *bytes, size_t len, zgx_media_text_fn why, void *data, void *user);
 void zgx_bitmap_size(const void *bitmap, uint32_t *out);
+/* Its straight RGBA (w * h * 4 bytes) into `out`, if `len` holds it. */
+bool zgx_bitmap_pixels(const void *bitmap, uint8_t *out, size_t len);
 void zgx_bitmap_release(const void *bitmap);
 bool zgx_image_size(const uint8_t *path, size_t len, float *out, zgx_media_text_fn why, void *data, void *user);
 
 /* Shaders (WGSL): a fill's, or a layer's with `layer`. */
 const void *zgx_shader_new(const uint8_t *source, size_t len, float fps, bool layer, zgx_media_text_fn why, void *data, void *user);
 void zgx_shader_release(const void *shader);
+/* A layer shader of its own reading passes (drawn into textures each
+ * frame; width/height 0: `scale` of its box; format 0 rgba8, 1
+ * rgba16float), bitmaps and GPU views by name, and the boxes tagged
+ * `geometry` (empty: none). */
+typedef struct zgx_shader_pass {
+    const uint8_t *name;
+    size_t name_len;
+    const uint8_t *source;
+    size_t source_len;
+    uint32_t width, height;
+    float scale;
+    uint32_t format, steps;
+    bool feedback, once;
+} zgx_shader_pass;
+typedef struct zgx_shader_image {
+    const uint8_t *name;
+    size_t name_len;
+    const void *bitmap;
+} zgx_shader_image;
+typedef struct zgx_shader_view {
+    const uint8_t *name;
+    size_t name_len;
+    const struct zgx_gpu_view *view;
+} zgx_shader_view;
+const void *zgx_layer_shader_with(const uint8_t *source, size_t len, float fps, const zgx_shader_pass *passes, size_t passes_len, const zgx_shader_image *images, size_t images_len, const zgx_shader_view *views, size_t views_len, const uint8_t *geometry, size_t geometry_len, zgx_media_text_fn why, void *data, void *user);
 
 /* Paths: built until first drawn, then kept. Angles in degrees. */
 typedef struct zgx_path zgx_path;
@@ -35,6 +62,10 @@ void zgx_path_arc(zgx_path *path, float cx, float cy, float r, float start, floa
 void zgx_path_rect(zgx_path *path, float x, float y, float w, float h, float r);
 void zgx_path_ellipse(zgx_path *path, float x, float y, float w, float h);
 void zgx_path_close(zgx_path *path);
+/* `other`'s segments added (it is built, as drawing builds it); every
+ * point mapped by `m` ({ a, b, c, d, e, f }) as it's built. */
+void zgx_path_append(zgx_path *path, zgx_path *other);
+void zgx_path_transform(zgx_path *path, const float *m);
 
 /* Gradient brushes: colours 0xRRGGBBAA spread evenly; `transform` six
  * floats { a, b, c, d, e, f } or null. */
@@ -42,6 +73,8 @@ typedef struct zgx_brush zgx_brush;
 zgx_brush *zgx_brush_linear(float x1, float y1, float x2, float y2, const uint32_t *colors, size_t n);
 zgx_brush *zgx_brush_radial(float cx, float cy, float r, float ry, const uint32_t *colors, size_t n, const float *transform);
 zgx_brush *zgx_brush_conic(float cx, float cy, float angle, const uint32_t *colors, size_t n, const float *transform);
+/* Its colours at `offsets` (0 to 1, in order, one a colour), not evenly. */
+bool zgx_brush_at(zgx_brush *brush, const float *offsets, size_t n);
 void zgx_brush_release(zgx_brush *brush);
 
 /* What a canvas's draw function records into `drawing`. */

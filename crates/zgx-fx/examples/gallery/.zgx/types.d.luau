@@ -895,6 +895,8 @@ end
 declare extern type Bitmap with
 	w: number
 	h: number
+	-- Its straight RGBA, four bytes a pixel, row by row.
+	function pixels(self): buffer
 end
 -- `ui.json.data`'s (and `load`'s) list or object, read-only, its parts made
 -- as they are read (one of up to 512 values, or of plain values alone, a
@@ -931,8 +933,9 @@ declare extern type Brush with
 end
 -- `ui.radial`'s and `ui.conic`'s options: `ry` an ellipse's vertical
 -- radius, `angle` where a conic one starts, `transform` a matrix
--- { a, b, c, d, e, f } (x' = a x + c y + e, y' = b x + d y + f) mapping it.
-export type GradientOptions = { ry: number?, angle: number?, transform: { number }? }
+-- { a, b, c, d, e, f } (x' = a x + c y + e, y' = b x + d y + f) mapping it;
+-- `offsets` (`ui.linear`'s too) where each colour lies, 0 to 1 in order.
+export type GradientOptions = { ry: number?, angle: number?, transform: { number }?, offsets: { number }? }
 
 -- What failed (`ui.try`'s error, a promise's `error`, `:after`'s
 -- `on_error`): the same from every source. Still text where text goes:
@@ -1446,6 +1449,11 @@ declare extern type Path with
 	-- line from `canvas:line`) is drawn as that shape, not rasterized.
 	function rect(self, x: number, y: number, w: number, h: number, r: number?): Path
 	function ellipse(self, x: number, y: number, w: number, h: number): Path
+	-- `other`'s segments after these (`other` is fixed, as drawing it would).
+	function append(self, other: Path): Path
+	-- Every point mapped by `{ a, b, c, d, e, f }` (SVG's `matrix`) as it's
+	-- built, after any transform already given.
+	function transform(self, matrix: { number }): Path
 end
 export type Paint = Color | Brush
 export type LineCap = "butt" | "round" | "square"
@@ -24823,7 +24831,7 @@ declare ui: {
 	-- `{ notation = "compact" }` gives "1.2K", `{ sign = "always" }` "+3".
 	number: (n: number, opts: NumberOptions?) -> string,
 	path: () -> Path,
-	linear: (x1: number, y1: number, x2: number, y2: number, colors: { read [number]: Color }) -> Brush,
+	linear: (x1: number, y1: number, x2: number, y2: number, colors: { read [number]: Color }, opts: GradientOptions?) -> Brush,
 	-- `draw` as a canvas would show it, as a PNG in base64, with no window:
 	-- `width * scale` by `height * scale` pixels, `x`, `y` at its top left.
 	-- (nil with `file`; a `RenderedFile` with `file` and `append`.)

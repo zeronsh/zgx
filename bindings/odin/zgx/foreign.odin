@@ -488,10 +488,12 @@ foreign lib {
 	zgx_bitmap_rgba :: proc(w, h: u32, pixels: [^]u8, len: uint) -> rawptr ---
 	zgx_decode_image :: proc(bytes: [^]u8, len: uint, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_bitmap_size :: proc(bitmap: rawptr, out: ^u32) ---
+	zgx_bitmap_pixels :: proc(bitmap: rawptr, out: [^]u8, len: uint) -> bool ---
 	zgx_bitmap_release :: proc(bitmap: rawptr) ---
 	zgx_image_size :: proc(path: [^]u8, len: uint, out: ^f32, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_shader_new :: proc(source: [^]u8, len: uint, fps: f32, layer: bool, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_shader_release :: proc(shader: rawptr) ---
+	zgx_layer_shader_with :: proc(source: [^]u8, len: uint, fps: f32, passes: [^]Shader_Pass, passes_len: uint, images: [^]Shader_Image, images_len: uint, views: [^]Raw_Shader_View, views_len: uint, geometry: [^]u8, geometry_len: uint, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_fx_new :: proc(name: [^]u8, name_len: uint, preset: [^]u8, preset_len: uint, fields: [^]Raw_Fx_Field, len: uint, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_fx_fire :: proc(fx: rawptr, x, y: f32) ---
 	zgx_fx_info :: proc(fx: rawptr, out: ^Fx_Info) ---
@@ -515,9 +517,12 @@ foreign lib {
 	zgx_path_rect :: proc(path: rawptr, x, y, w, h, r: f32) ---
 	zgx_path_ellipse :: proc(path: rawptr, x, y, w, h: f32) ---
 	zgx_path_close :: proc(path: rawptr) ---
+	zgx_path_append :: proc(path, other: rawptr) ---
+	zgx_path_transform :: proc(path: rawptr, m: ^[6]f32) ---
 	zgx_brush_linear :: proc(x1, y1, x2, y2: f32, colors: [^]u32, n: uint) -> rawptr ---
 	zgx_brush_radial :: proc(cx, cy, r, ry: f32, colors: [^]u32, n: uint, transform: ^[6]f32) -> rawptr ---
 	zgx_brush_conic :: proc(cx, cy, angle: f32, colors: [^]u32, n: uint, transform: ^[6]f32) -> rawptr ---
+	zgx_brush_at :: proc(brush: rawptr, offsets: [^]f32, n: uint) -> bool ---
 	zgx_brush_release :: proc(brush: rawptr) ---
 	zgx_canvas_rect :: proc(drawing: rawptr, x, y, w, h: f32, paint: ^Raw_Paint, radius: f32) ---
 	zgx_canvas_circle :: proc(drawing: rawptr, cx, cy, r: f32, paint: ^Raw_Paint) ---
