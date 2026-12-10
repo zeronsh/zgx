@@ -86,20 +86,37 @@ thread_local! {
 
 /// `build`'s result, built in `cx` (a row's or a component's): what the
 /// nodes above provided is given to the `use_context` calls it makes.
+/// `build` is called in one place, so it inlines into a list's row as it
+/// did before anything was provided.
 #[inline(always)]
 pub fn given<R>(cx: &zgx::compose::Context, build: impl FnOnce() -> R) -> R {
-    if !PROVIDING.get() {
-        return build();
+    let outer = PROVIDING.get().then(|| enter(cx));
+    let made = build();
+    if let Some(outer) = outer {
+        leave(outer);
     }
-    given_in(cx, build)
+    made
 }
+/// `given`'s, for a component, which always looks up what it was given.
 #[cold]
 #[inline(never)]
 fn given_in<R>(cx: &zgx::compose::Context, build: impl FnOnce() -> R) -> R {
-    let outer = GIVEN.with(|g| g.replace(cx.try_service::<Provided>()));
+    let outer = enter(cx);
     let made = build();
-    GIVEN.with(|g| g.replace(outer));
+    leave(outer);
     made
+}
+/// What was given before `cx`'s, `cx`'s given from now (`given`).
+#[cold]
+#[inline(never)]
+fn enter(cx: &zgx::compose::Context) -> Option<Rc<Provided>> {
+    GIVEN.with(|g| g.replace(cx.try_service::<Provided>()))
+}
+/// What was given before (`enter`), given again.
+#[cold]
+#[inline(never)]
+fn leave(outer: Option<Rc<Provided>>) {
+    GIVEN.with(|g| g.replace(outer));
 }
 
 /// The value the nearest node above the component building now provided

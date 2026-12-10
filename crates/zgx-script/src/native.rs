@@ -1704,13 +1704,20 @@ unsafe fn text_of(own: &[RawProp]) -> View {
                         Part::Num(n) => {
                             let _ = write!(out, "{}", crate::Value::Num(n.get()));
                         }
-                        Part::Text(t) => t.with(|t| out.push_str(t)),
+                        Part::Text(t) => pushed(&mut out, t),
                     }
                 }
                 out
             })
         }
     }
+}
+
+/// `t`'s text pushed onto `out`: a text's string state, out of the
+/// closure joining its parts, which costs a text of numbers what it did.
+#[inline(never)]
+fn pushed(out: &mut String, t: &Signal<String>) {
+    t.with(|t| out.push_str(t));
 }
 
 unsafe fn str_of<'a>(p: &RawProp) -> &'a str {
