@@ -4237,11 +4237,16 @@ impl Host {
                 // height; Wayland/macOS consume the actual caret rectangle.
                 let y = if self.x11 { r.y + r.height } else { r.y };
                 zgx_gpu::present_log::log(|| format!("ime area {r:?}"));
+                // In winit's logical units: its physical position is whole
+                // pixels, and a popup's caret a fraction off the window's
+                // pixels would lose the fraction before Wayland encloses it.
+                let p = self.logical_to_pointer(r.x, y);
+                let scale = window.scale_factor();
                 window.set_ime_cursor_area(
-                    self.logical_to_pointer(r.x, y),
-                    PhysicalSize::new(
-                        f64::from(r.width.max(1.)) * self.pointer_scale.0,
-                        f64::from(r.height) * self.pointer_scale.1,
+                    LogicalPosition::new(p.x / scale, p.y / scale),
+                    LogicalSize::new(
+                        f64::from(r.width.max(1.)) * self.pointer_scale.0 / scale,
+                        f64::from(r.height) * self.pointer_scale.1 / scale,
                     ),
                 );
                 // winit's X11 sends the spot when it next handles an event.

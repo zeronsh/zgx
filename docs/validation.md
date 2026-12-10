@@ -1009,6 +1009,24 @@ commits. Candidate popup placement is not asserted. Private D-Bus disables
 service activation to avoid unrelated portal processes and mounts. CI installs
 the explicit input-method dependencies.
 
+`wayland-ime-caret` (`wayland_ime_caret_smoke.py`) runs `native_ime` in Sway
+at scale 1.5 with an input method of the probe's own
+(`wayland_input_method.py`), and reads the caret rectangle the client
+tells its text input (`set_cursor_rectangle`) against zgx's own caret area
+(`ime area` in the present log): the whole logical pixels enclosing it,
+as Chrome's `ToEnclosingRect` gives, where winit rounded its origin and
+size and so put candidates over the caret's last half pixel. Typed into
+before the input method starts, the field is told its caret as the input
+method starts (the text input enters, enabled, which resets the
+rectangle); after Left; and after the keyboard goes to another workspace
+and back. Where the input method draws its candidates is not asserted.
+`wayland-ime-caret-popup` (`--popup`) runs the window floating at scale 1
+with a popover left of it (an `xdg_popup` of zgx's, keys still the
+window's): typed into, the popover's field is told its caret in the
+window's coordinates, left of its origin, enclosed the same way; winit's
+physical position is whole pixels, so zgx gives it the area in logical
+units, fractions kept.
+
 `wayland-input-modes` (`wayland_ime_smoke.py --input-modes`) runs `native_ime
 --input-modes` in the same session: focusing its email field, then its numeric
 one, the client sends each field's content purpose with the input method's
