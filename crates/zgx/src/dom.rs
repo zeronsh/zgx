@@ -2741,6 +2741,12 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
             if let Some(rows) = &template.rows {
                 let _ = write!(css, "grid-template-rows:{};", tracks_css(rows));
             }
+            if let Some(columns) = &template.auto_columns {
+                let _ = write!(css, "grid-auto-columns:{};", tracks_css(columns));
+            }
+            if let Some(rows) = &template.auto_rows {
+                let _ = write!(css, "grid-auto-rows:{};", tracks_css(rows));
+            }
         }
         if let Some(lang) = &cold.lang {
             let _ = lang;

@@ -319,7 +319,7 @@ const TAKES: &[(&str, &[&str])] = &[
     ("radial", &["radial", "mask_radial", "text_radial"]),
     ("Font_Token Token", &["font"]),
     // A grid's columns: a count, or tracks ("1fr 2fr", "repeat(3, 1fr)").
-    ("f32 string", &["cols", "rows"]),
+    ("f32 string", &["cols", "rows", "auto_cols", "auto_rows"]),
     // Two numbers: a dash's length and gap, a fade's two edges, a point in
     // fractions of the box.
     (

@@ -55,6 +55,7 @@ The types: `Color` is `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, `"rgb(…)"`, `"rgba
 | `content` | `"start" \| "center" \| "end" \| "stretch" \| "between" \| "around" \| "evenly"` | `"start"` | wrapped lines |
 | `grid` | `boolean` | `false` | lay children out in a grid |
 | `cols`, `rows` | `number \| string` | | a number of equal tracks, or a track list as CSS's `grid-template-columns` writes it (see [Grid tracks](#grid-tracks)) |
+| `auto_cols`, `auto_rows` | `number \| string` | `"auto"` | the sizes of the tracks past `cols`' and `rows`', which items placed beyond them make (CSS's `grid-auto-columns` and `grid-auto-rows`): points, or sizes as a track list writes them (`"40"`, `"min-content 1fr"`, no `repeat` or names), each new track the next. A grid with no `rows` has only auto rows |
 | `display` | `"contents"` | | its children lay out in its place, as its parent's own (CSS `display: contents`): grid cells, row items ([display contents](#display-contents)) |
 | `col_start`, `row_start` | `number` | the next free cell | one-based grid lines; negative count from the end |
 | `areas` | `{ string }` | | named cells, a string a row ([grid tracks](#grid-tracks)) |

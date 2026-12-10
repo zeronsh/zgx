@@ -2213,6 +2213,11 @@ export type Styles = {
 	-- "repeat(auto-fill, minmax(240, 1fr))". A bare number is points.
 	cols: (number | string)?,
 	rows: (number | string)?,
+	-- The sizes of the tracks past `cols`' and `rows`' (CSS's
+	-- `grid-auto-columns` and `grid-auto-rows`): points, or sizes as a track
+	-- list writes them ("40", "min-content 1fr"), each new track the next.
+	auto_cols: (number | string)?,
+	auto_rows: (number | string)?,
 	-- Named areas, a string a row (`grid-template-areas`): { "head head",
 	-- "side main" }; items place themselves with `area`.
 	areas: ({ string } | string)?,
@@ -2452,6 +2457,8 @@ export type StyleProps = {
 	display: Reactive<string>?,
 	cols: Reactive<number | string>?,
 	rows: Reactive<number | string>?,
+	auto_cols: Reactive<number | string>?,
+	auto_rows: Reactive<number | string>?,
 	areas: Reactive<{ string } | string>?,
 	flow: Reactive<string>?,
 	area: Reactive<string>?,

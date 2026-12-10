@@ -1131,6 +1131,12 @@ impl RareStyles {
                         if template.flow.is_some() {
                             mine.flow = template.flow;
                         }
+                        if template.auto_columns.is_some() {
+                            mine.auto_columns = template.auto_columns.clone();
+                        }
+                        if template.auto_rows.is_some() {
+                            mine.auto_rows = template.auto_rows.clone();
+                        }
                     }
                     None => mine.grid_template = Some(template.clone()),
                 }
@@ -1770,6 +1776,25 @@ pub trait Styled: Sized {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
         let template = cold.grid_template.get_or_insert_default();
         std::sync::Arc::make_mut(template).areas = Some(std::sync::Arc::new(areas));
+        self
+    }
+    /// The sizes of a grid's columns past its template's, which items
+    /// placed beyond it make, in turn (CSS `grid-auto-columns`): `"100"`,
+    /// `"min-content 1fr"`. Unset, they're `auto`.
+    #[doc(hidden)]
+    fn grid_auto_columns(mut self, tracks: crate::grid_tracks::GridTracks) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        let template = cold.grid_template.get_or_insert_default();
+        std::sync::Arc::make_mut(template).auto_columns = Some(std::sync::Arc::new(tracks));
+        self
+    }
+    /// The sizes of a grid's rows past its template's (CSS
+    /// `grid-auto-rows`): every row of a grid with no row template.
+    #[doc(hidden)]
+    fn grid_auto_rows(mut self, tracks: crate::grid_tracks::GridTracks) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        let template = cold.grid_template.get_or_insert_default();
+        std::sync::Arc::make_mut(template).auto_rows = Some(std::sync::Arc::new(tracks));
         self
     }
     /// How a grid places items without a place (CSS `grid-auto-flow`).
