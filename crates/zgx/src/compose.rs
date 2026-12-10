@@ -7978,7 +7978,9 @@ fn paragraph_effect<const LOCATING: bool>(
                 let at = content.len();
                 let boxed = icon.as_ref().is_some_and(|icon| {
                     let size = span.styles.text_size.get();
-                    tall_icon(icon, size.unwrap_or_else(|| base.size_in(Some(&theme))))
+                    let size = size.unwrap_or_else(|| base.size_in(Some(&theme)));
+                    let line = span.styles.line_height.unwrap_or(base.font.line_height);
+                    tall_icon(icon, line.resolve(size))
                 });
                 content.push_str(match boxed {
                     true => crate::rich_text::INLINE_BOX_TEXT,
@@ -8246,14 +8248,14 @@ fn paragraph_effect<const LOCATING: bool>(
     }
 }
 
-/// Whether `icon` is taller than its text at `font_size`: then it is an
-/// inline box that its line holds, centred about the middle of its text's
-/// x-height as the DOM's (`vertical-align: middle`), so a 32 pt icon in a
-/// 20 pt line makes the line 32 high, as Chrome does. A shorter one keeps
-/// its line's height and is drawn centred on it.
-fn tall_icon(icon: &crate::compose_rich::SpanIcon, font_size: f32) -> bool {
+/// Whether `icon` is taller than its line (`line`, its text's line pitch):
+/// then it is an inline box that its line holds, centred about the middle
+/// of its text's x-height as the DOM's (`vertical-align: middle`), so a
+/// 32 pt icon in a 20 pt line makes the line 32 high, as Chrome does. One
+/// that fits keeps its line's height and is drawn centred on it.
+fn tall_icon(icon: &crate::compose_rich::SpanIcon, line: f32) -> bool {
     let pad = if icon.bg.is_some() { icon.pad } else { 0. };
-    icon.size + 2. * pad > font_size
+    icon.size + 2. * pad > line
 }
 
 /// A paragraph's runs fading in (`TextSpan::fade_in`): which, the paragraph as
