@@ -1,6 +1,7 @@
 //! Animated values: numbers in a property's canonical unit (points,
 //! radians, factors), RGBA colors, and strings with numbers in them, which
-//! interpolate number by number as anime.js does.
+//! interpolate number by number as anime.js does (colors as CSS does,
+//! premultiplied).
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -21,12 +22,10 @@ impl V {
         let mix = |a: f64, b: f64| a + (b - a) * t;
         match (self, to) {
             (V::Num(a), V::Num(b)) => V::Num(mix(*a, *b)),
-            (V::Color(a), V::Color(b)) => V::Color([
-                mix(a[0], b[0]),
-                mix(a[1], b[1]),
-                mix(a[2], b[2]),
-                mix(a[3], b[3]),
-            ]),
+            (V::Color(a), V::Color(b)) if a[3] == b[3] => {
+                V::Color([mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2]), a[3]])
+            }
+            (V::Color(a), V::Color(b)) => V::Color(mix_premultiplied(a, b, t)),
             (
                 V::Complex {
                     pieces: p,
@@ -50,6 +49,22 @@ impl V {
             _ => None,
         }
     }
+}
+
+/// `t` of the way between colours unlike in alpha, premultiplied, as CSS
+/// transitions and animations blend them (and `ui.tween`): a transparent
+/// colour easing in shows none of its own channels. An eased `t` past 1 or
+/// below 0 runs on, its alpha then held to 0..1.
+#[cold]
+#[inline(never)]
+fn mix_premultiplied(a: &[f64; 4], b: &[f64; 4], t: f64) -> [f64; 4] {
+    let mix = |a: f64, b: f64| a + (b - a) * t;
+    let alpha = mix(a[3], b[3]).clamp(0., 1.);
+    if alpha <= 0. {
+        return [0.; 4];
+    }
+    let channel = |i: usize| (mix(a[i] * a[3], b[i] * b[3]) / alpha).clamp(0., 255.);
+    [channel(0), channel(1), channel(2), alpha]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -421,8 +436,13 @@ mod tests {
     fn interpolates_by_kind() {
         assert_eq!(V::Num(0.).lerp(&V::Num(10.), 0.25), V::Num(2.5));
         assert_eq!(
+            V::Color([0., 0., 0., 1.]).lerp(&V::Color([100., 200., 50., 1.]), 0.5),
+            V::Color([50., 100., 25., 1.])
+        );
+        // Premultiplied, as CSS blends: transparent black shows no black.
+        assert_eq!(
             V::Color([0., 0., 0., 0.]).lerp(&V::Color([100., 200., 50., 1.]), 0.5),
-            V::Color([50., 100., 25., 0.5])
+            V::Color([100., 200., 50., 0.5])
         );
         assert!((angle(0.5, Some("turn")) - std::f64::consts::PI).abs() < 1e-12);
         assert_eq!(length(50., Some("%"), 300.), 150.);

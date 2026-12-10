@@ -1,0 +1,52 @@
+<!doctype html>
+<!-- CSS motion in Chrome, for zgx's anime.animate and ui.tween to match
+(crates/zgx-script/tests/motion_parity.rs, which reads what this prints from
+crates/zgx-script/tests/motion_parity.json). Print it with
+  chrome-headless-shell --dump-dom file://$PWD/scripts/parity/motion.html
+"eases": each timing function's 1000 ms Web Animation, paused and seeked
+every 50 ms: opacity, translate (x), scale, rotate (degrees), an opaque red
+to blue background, width, and a transparent red to blue background, read
+from computed style. "keyframes": opacity and x through three keyframes
+(0%, 30%, 100%), eased per keyframe or as a whole. -->
+<style>div{position:absolute}</style>
+<body><pre id=o></pre><script>
+const eases = ["ease","ease-in","ease-out","ease-in-out","linear","cubic-bezier(0.34, 1.56, 0.64, 1)","steps(4)","steps(4, jump-start)","linear(0, 0.25, 1)"];
+const rgba = s => { const m = s.match(/[\d.]+/g).map(Number); return [m[0], m[1], m[2], Math.round((m.length > 3 ? m[3] : 1) * 255)]; };
+const sample = (anims, read) => {
+  anims.forEach(a => a.pause());
+  const rows = [];
+  for (let t = 0; t <= 1000; t += 50) { anims.forEach(a => a.currentTime = t); rows.push(read()); }
+  return rows;
+};
+const out = { eases: {}, keyframes: {} };
+for (const e of eases) {
+  const b = document.createElement('div'), c = document.createElement('div');
+  document.body.append(b, c);
+  const o = { duration: 1000, easing: e, fill: 'both' };
+  const anims = [
+    b.animate([{ opacity: 0.2, translate: '0px', scale: 0.5, rotate: '0deg', backgroundColor: '#ff0000', width: '100px' },
+               { opacity: 1, translate: '200px', scale: 1.5, rotate: '90deg', backgroundColor: '#0000ff', width: '200px' }], o),
+    c.animate([{ backgroundColor: 'rgba(255, 0, 0, 0)' }, { backgroundColor: '#0000ff' }], o),
+  ];
+  out.eases[e] = sample(anims, () => {
+    const s = getComputedStyle(b);
+    return [+s.opacity, parseFloat(s.translate) || 0, +s.scale, parseFloat(s.rotate) || 0,
+      rgba(s.backgroundColor), parseFloat(s.width), rgba(getComputedStyle(c).backgroundColor)];
+  });
+}
+const keys = (a, b, c) => [{ opacity: 0.2, translate: '0px', easing: a }, { opacity: 1, translate: '200px', offset: 0.3, easing: b }, { opacity: 0.5, translate: '50px', easing: c }];
+const scenes = {
+  // Each segment by the keyframe it starts from.
+  'per keyframe': [keys('ease-in', 'ease-out', 'linear'), 'linear'],
+  // An @keyframes rule's default: `ease` on every segment.
+  'each segment ease': [keys('ease', 'ease', 'ease'), 'linear'],
+  // The effect's easing, over the whole iteration.
+  'whole ease': [keys('linear', 'linear', 'linear'), 'ease'],
+};
+for (const [name, [frames, easing]] of Object.entries(scenes)) {
+  const d = document.createElement('div'); document.body.append(d);
+  const a = d.animate(frames, { duration: 1000, easing, fill: 'both' });
+  out.keyframes[name] = sample([a], () => { const s = getComputedStyle(d); return [+s.opacity, parseFloat(s.translate) || 0]; });
+}
+document.getElementById('o').textContent = JSON.stringify(out);
+</script>
