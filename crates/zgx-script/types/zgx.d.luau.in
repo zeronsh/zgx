@@ -2155,6 +2155,9 @@ export type Styles = {
 	h_full: boolean?,
 	aspect: number?,
 	absolute: boolean?,
+	-- Held at its insets from the window, wherever what holds it scrolls
+	-- (CSS `position: fixed`); laid out as `absolute`, under ancestors' clips.
+	fixed: boolean?,
 	relative: boolean?,
 	top: Length?,
 	left: Length?,
@@ -2407,6 +2410,7 @@ export type StyleProps = {
 	h_full: Reactive<boolean>?,
 	aspect: Reactive<number>?,
 	absolute: Reactive<boolean>?,
+	fixed: Reactive<boolean>?,
 	relative: Reactive<boolean>?,
 	top: Reactive<Length>?,
 	left: Reactive<Length>?,

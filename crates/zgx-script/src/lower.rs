@@ -10709,6 +10709,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (HFull, Lit::Bool(true)) => s.h_full(),
         (Aspect, Lit::Num(v)) => s.aspect_ratio(*v),
         (Absolute, Lit::Bool(true)) => s.absolute(),
+        (Fixed, Lit::Bool(true)) => s.fixed(),
         (Relative, Lit::Bool(true)) => s.relative(),
         (Gap, Lit::Num(v)) => s.gap(*v),
         (Direction, Lit::Str(v)) => match &**v {

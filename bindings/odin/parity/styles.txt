@@ -46,6 +46,7 @@ style.fade_overflow     fade_overflow
 style.fade_sides        fade_sides
 style.fade_x            fade_x
 style.fit               fit
+style.fixed             fixed
 style.flex_wrap         flex_wrap
 style.flow              flow
 style.font              font

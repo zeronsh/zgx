@@ -828,6 +828,8 @@ pub(crate) struct ColdStyles {
     pub(crate) display_contents: bool,
     /// `Styled::sticky_top`.
     pub(crate) sticky_top: Option<f32>,
+    /// `Styled::fixed`.
+    pub(crate) fixed: bool,
     /// `Styled::object_position`.
     pub(crate) object_position: Option<(f32, f32)>,
     /// `Styled::text_shadow` and `text_shadows`.
@@ -1115,6 +1117,7 @@ impl RareStyles {
                 mine.corner_curve = theirs.corner_curve;
             }
             mine.display_contents |= theirs.display_contents;
+            mine.fixed |= theirs.fixed;
             if let Some(template) = &theirs.grid_template {
                 match &mut mine.grid_template {
                     Some(mine) => {
@@ -1708,6 +1711,21 @@ pub trait Styled: Sized {
     fn sticky_top(mut self, top: f32) -> Self {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
         cold.sticky_top = Some(top);
+        self
+    }
+    /// Take the view out of normal flow and hold it at its insets from the
+    /// window, wherever what holds it is or scrolls to (CSS's `position:
+    /// fixed`). It lays out as `absolute` does, then moves there; without
+    /// insets on an axis it stays where that puts it. It paints over its
+    /// siblings unless it has a `z`, and under its ancestors' clips.
+    #[doc(hidden)]
+    fn fixed(mut self) -> Self {
+        self.styles_mut().fields_mut(bit::ABSOLUTE).absolute = Some(true);
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .fixed = true;
         self
     }
     /// Its width from its containing block's (CSS's `calc()`, `min()`,
