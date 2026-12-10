@@ -54,15 +54,24 @@ caches as they were.
    cell probed at `MinContent` (width 0, one word per line) whose min-content
    width or `min_w` then became its column or flex width returned that
    one-word-per-line height as its row height.
+7. In `src/compute/flexbox.rs` and `src/compute/grid/alignment.rs`, an
+   absolute box sized by its content lays out in the room its insets and
+   margins leave in its containing block (its area in a grid), as CSS's
+   shrink-to-fit width is: upstream gave it the whole block, so text
+   pinned near the block's end ran past it instead of wrapping (zgx's own
+   path, for a box escaping to a relative ancestor, already did).
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
-layout, measures an automatic minimum only, and does not reuse
-constrained-axis cache entries for pinned dimensions (the zgx tests are
+layout, measures an automatic minimum only, does not reuse
+constrained-axis cache entries for pinned dimensions, and gives an
+absolute box the room its insets leave (the zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
 `viewports_within.rs`, `grid_tracks.rs`'s
 `a_min_content_grid_track_sizes_its_row_to_the_wrapped_height`,
 `layout_automatic_minimum.rs`'s
 `taffy_laid_out_rows_size_a_squeezed_wrapping_text_to_its_wrapped_height`,
-and `scene.rs`'s
-`a_flex_item_naming_its_minimum_is_not_laid_out_at_min_content`).
+`scene.rs`'s
+`a_flex_item_naming_its_minimum_is_not_laid_out_at_min_content`, and
+`layout_box_model.rs`'s
+`an_absolute_box_of_text_wraps_in_the_room_its_insets_leave`).
