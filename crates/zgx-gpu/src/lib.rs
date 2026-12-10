@@ -12264,7 +12264,7 @@ impl GpuRenderer {
                                 smooth_glyphs(shaped, color);
                             }
                         }
-                        let snap = |value: f32| (value * self.scale).round() / self.scale;
+                        let snap = |value: f32| device_pixel(value, self.scale);
                         let (x, y) = (snap(bounds.x), snap(bounds.y));
                         // Its glyphs' origin: right of its box's, its lines
                         // balanced and centred or right-aligned.
@@ -22709,8 +22709,29 @@ fn blit_group(
 /// `ToPixelSnappedRect` takes it (an icon on a line whose top is a quarter
 /// point off at 2x is drawn whole, not straddling two rows).
 fn snap_origin(rect: [f32; 4], scale: f32) -> [f32; 4] {
-    let snap = |value: f32| (value * scale).round() / scale;
+    let snap = |value: f32| device_pixel(value, scale);
     [snap(rect[0]), snap(rect[1]), rect[2], rect[3]]
+}
+/// `value` (logical pixels) on the nearest whole device pixel at `scale`,
+/// a half rounding up, as Blink rounds a LayoutUnit (a 64th of a device
+/// pixel): taken to its nearest 64th first, so a place layout's float sums
+/// leave a hair short of a half pixel (394.49997 for Chrome's 394.5, at
+/// 1.75x) rounds as Chrome's does. (Both roundings at once: a 64th's
+/// nearest pixel, a half up, is the floor of it a half and a 128th on;
+/// floored without the libm call x86-64's baseline makes of `floor` or
+/// `round`, for every text's and image's origin each frame.) A call of
+/// its own: inlined into `render_flat`, its few instructions moved that
+/// function's code about and cost a scene drawing neither (fx-layer,
+/// +0.022%).
+#[inline(never)]
+fn device_pixel(value: f32, scale: f32) -> f32 {
+    floor_px(value * scale + (0.5 + 1. / 128.)) / scale
+}
+/// `x.floor()` for a pixel coordinate (under 2^23), without a libm call.
+#[inline]
+fn floor_px(x: f32) -> f32 {
+    let whole = x as i32 as f32;
+    if x < whole { whole - 1. } else { whole }
 }
 fn snap_out(r: Rect, scale: f32) -> Rect {
     let x = (r.x * scale).floor() / scale;
