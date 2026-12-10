@@ -12152,7 +12152,7 @@ impl NodeHandle {
                     return;
                 }
                 shown = scene.visible_bounds(node).is_some();
-                let Some(mut mask) = scene.mask(node).cloned() else {
+                let Some(mut mask) = scene.own_mask(node).cloned() else {
                     continue;
                 };
                 // The style's offset is where each sweep starts; a restyle

@@ -698,8 +698,13 @@ export type Overflow = "visible" | "hidden" | "clip"
 export type Fit = "fill" | "contain" | "cover" | "none" | "scale_down"
 -- A clip shape (CSS `clip-path`): a circle, its radius in points, "50%" (of
 -- the box's diagonal over √2), "closest_side" (or `true`) or
--- "farthest_side"; centred at `at`, points or percent (the middle unsaid).
-export type ClipPath = { circle: number | string | boolean, at: { number | string }? }
+-- "farthest_side"; or an ellipse, its radii across and down so (percent of
+-- the box's width and height); centred at `at`, points or percent (the
+-- middle unsaid).
+export type ClipRadius = number | string | boolean
+export type ClipPath =
+	{ circle: ClipRadius, at: { number | string }? }
+	| { ellipse: { ClipRadius } | boolean, at: { number | string }? }
 export type TextAlign = "start" | "end" | "left" | "center" | "right"
 -- "mono" (or "monospace"), "sans" ("sans-serif"), "serif", or a family name.
 -- A family name, or a font token (`FontToken`).

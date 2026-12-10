@@ -2126,15 +2126,18 @@ pub(crate) enum GradientLit {
     Shape(zgx::scene::ClipShape),
 }
 /// What `clip_path` is told when it can't cut what it was given.
-const CLIP_PATH: &str = "`clip_path` takes { circle = radius, at = { x, y } }: a radius in points, \"50%\", \"closest_side\" or \"farthest_side\", a centre in points or percent";
-/// A `clip_path` table: `{ circle = radius, at = { x, y } }`.
+const CLIP_PATH: &str = "`clip_path` takes { circle = radius, at = { x, y } } or { ellipse = { rx, ry }, at = { x, y } }: a radius in points, \"50%\", \"closest_side\" or \"farthest_side\", a centre in points or percent";
+/// A `clip_path` table: `{ circle = radius, at = { x, y } }` or
+/// `{ ellipse = { rx, ry }, at = { x, y } }`.
 fn clip_shape(value: &Value) -> Option<zgx::scene::ClipShape> {
-    use zgx::scene::ShapeRadius;
-    let radius = match value.field("circle")? {
-        Value::Str(s) if &**s == "closest_side" => ShapeRadius::ClosestSide,
-        Value::Str(s) if &**s == "farthest_side" => ShapeRadius::FarthestSide,
-        Value::Bool(true) => ShapeRadius::ClosestSide,
-        radius => ShapeRadius::Length(length(radius)?),
+    use zgx::scene::{ClipShape, ShapeRadius};
+    let radius = |value: &Value| {
+        Some(match value {
+            Value::Str(s) if &**s == "closest_side" => ShapeRadius::ClosestSide,
+            Value::Str(s) if &**s == "farthest_side" => ShapeRadius::FarthestSide,
+            Value::Bool(true) => ShapeRadius::ClosestSide,
+            radius => ShapeRadius::Length(length(radius)?),
+        })
     };
     let half = Length::Percent(0.5);
     let at = match value.field("at") {
@@ -2142,7 +2145,18 @@ fn clip_shape(value: &Value) -> Option<zgx::scene::ClipShape> {
         Some(Value::List(at)) if at.len() == 2 => (length(&at[0])?, length(&at[1])?),
         Some(_) => return None,
     };
-    Some(zgx::scene::ClipShape::Circle { radius, at })
+    if let Some(circle) = value.field("circle") {
+        return Some(ClipShape::Circle {
+            radius: radius(circle)?,
+            at,
+        });
+    }
+    let radii = match value.field("ellipse")? {
+        Value::List(radii) if radii.len() == 2 => (radius(&radii[0])?, radius(&radii[1])?),
+        Value::Bool(true) => (ShapeRadius::ClosestSide, ShapeRadius::ClosestSide),
+        _ => return None,
+    };
+    Some(ClipShape::Ellipse { radii, at })
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Lit {

@@ -976,6 +976,15 @@ pub enum ClipShape {
         /// Its centre, from the box's top-left (`Percent(0.5)`: the middle).
         at: (crate::layout::Length, crate::layout::Length),
     },
+    /// An ellipse (`ellipse(rx ry at x y)`): its radii's percentages are of
+    /// the box's width and height, their sides those across and down. Cut
+    /// by a mask of its coverage, made at a flush (`ImageMask`).
+    Ellipse {
+        /// Its radii across and down.
+        radii: (ShapeRadius, ShapeRadius),
+        /// Its centre, from the box's top-left.
+        at: (crate::layout::Length, crate::layout::Length),
+    },
 }
 /// A clip shape's radius (`ClipShape`): a length (a percentage of the box's
 /// diagonal over √2, as CSS's), or to the box's sides nearest or farthest
@@ -998,46 +1007,62 @@ fn of(length: crate::layout::Length, basis: f32) -> f32 {
         _ => 0.,
     }
 }
+impl ShapeRadius {
+    /// Its length, from a centre `sides` (the distances to the box's sides
+    /// it reaches toward) away, a percentage of `basis`.
+    fn resolve(self, sides: &[f32], basis: f32) -> f32 {
+        let sides = sides.iter().map(|side| side.abs());
+        let length = match self {
+            ShapeRadius::Length(length) => of(length, basis),
+            ShapeRadius::ClosestSide => sides.fold(f32::INFINITY, f32::min),
+            ShapeRadius::FarthestSide => sides.fold(0., f32::max),
+        };
+        length.max(0.)
+    }
+}
 impl ClipShape {
-    /// A circle's centre and radius in `bounds` (its box).
-    fn circle(&self, bounds: Rect) -> ((f32, f32), f32) {
-        let ClipShape::Circle { radius, at } = self;
+    /// Its centre and radii across and down in `bounds` (its box).
+    fn ellipse(&self, bounds: Rect) -> ((f32, f32), (f32, f32)) {
+        let (ClipShape::Circle { at, .. } | ClipShape::Ellipse { at, .. }) = self;
         let (x, y) = (
             bounds.x + of(at.0, bounds.width),
             bounds.y + of(at.1, bounds.height),
         );
-        let sides = [
-            x - bounds.x,
-            bounds.x + bounds.width - x,
-            y - bounds.y,
-            bounds.y + bounds.height - y,
-        ]
-        .map(f32::abs);
-        let radius = match radius {
-            ShapeRadius::Length(length) => {
+        let across = [x - bounds.x, bounds.x + bounds.width - x];
+        let down = [y - bounds.y, bounds.y + bounds.height - y];
+        let radii = match self {
+            ClipShape::Circle { radius, .. } => {
                 let diagonal = bounds.width.hypot(bounds.height) / std::f32::consts::SQRT_2;
-                of(*length, diagonal)
+                let r = radius.resolve(&[across[0], across[1], down[0], down[1]], diagonal);
+                (r, r)
             }
-            ShapeRadius::ClosestSide => sides.into_iter().fold(f32::INFINITY, f32::min),
-            ShapeRadius::FarthestSide => sides.into_iter().fold(0., f32::max),
+            ClipShape::Ellipse { radii, .. } => (
+                radii.0.resolve(&across, bounds.width),
+                radii.1.resolve(&down, bounds.height),
+            ),
         };
-        ((x, y), radius.max(0.))
+        ((x, y), radii)
+    }
+    /// Whether it is cut by a mask of its coverage (`ImageMask`), made at a
+    /// flush, rather than as a rounded clip.
+    fn masks(&self) -> bool {
+        !matches!(self, ClipShape::Circle { .. })
     }
     /// The box around it in `bounds`.
     fn bounds(&self, bounds: Rect) -> Rect {
-        let ((x, y), r) = self.circle(bounds);
-        Rect::new(x - r, y - r, 2. * r, 2. * r)
+        let ((x, y), (rx, ry)) = self.ellipse(bounds);
+        Rect::new(x - rx, y - ry, 2. * rx, 2. * ry)
     }
     /// Whether `point` is inside it in `bounds`.
     fn contains(&self, bounds: Rect, point: (f32, f32)) -> bool {
-        let ((x, y), r) = self.circle(bounds);
-        (point.0 - x).hypot(point.1 - y) <= r
+        let ((x, y), (rx, ry)) = self.ellipse(bounds);
+        rx > 0. && ry > 0. && ((point.0 - x) / rx).hypot((point.1 - y) / ry) <= 1.
     }
-    /// It as a rounded clip ahead of `inherited` in `bounds`.
+    /// A circle as a rounded clip ahead of `inherited` in `bounds`.
     #[cold]
     #[inline(never)]
     fn rounded(&self, inherited: RoundedClip, bounds: Rect) -> RoundedClip {
-        let r = self.circle(bounds).1;
+        let r = self.ellipse(bounds).1.0;
         [
             Some(RoundRect {
                 rect: self.bounds(bounds),
@@ -1046,6 +1071,58 @@ impl ClipShape {
             }),
             inherited[0],
         ]
+    }
+    /// Its coverage in a box `size` large at `scale` pixels a point, times
+    /// `own`'s alpha (a mask the node has of its own), as a mask: a pixel
+    /// around it, on whole pixels from the box's corner.
+    fn coverage(&self, size: (f32, f32), scale: f32, own: Option<&ImageMask>) -> Option<ImageMask> {
+        let bounds = Rect::new(0., 0., size.0, size.1);
+        let ((x, y), (rx, ry)) = self.ellipse(bounds);
+        let drawn = scale > 0. && rx > 0. && ry > 0. && (x + y + rx + ry).is_finite();
+        if !drawn {
+            return None;
+        }
+        // At most 4096 pixels a side: a larger shape's mask is coarser.
+        let most = (rx.max(ry) * 2. + 2.) * scale;
+        let scale = if most > 4096. {
+            scale * 4096. / most
+        } else {
+            scale
+        };
+        let first = (
+            ((x - rx) * scale).floor() - 1.,
+            ((y - ry) * scale).floor() - 1.,
+        );
+        let last = (
+            ((x + rx) * scale).ceil() + 1.,
+            ((y + ry) * scale).ceil() + 1.,
+        );
+        let (width, height) = ((last.0 - first.0) as usize, (last.1 - first.1) as usize);
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let outline: Vec<(f32, f32)> = crate::clip_raster::ellipse(
+            (x * scale - first.0, y * scale - first.1),
+            (rx * scale, ry * scale),
+            1.,
+        );
+        let covered = crate::clip_raster::coverage(&outline, width, height);
+        let offset = (first.0 / scale, first.1 / scale);
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        for (at, coverage) in covered.into_iter().enumerate() {
+            let point = (
+                offset.0 + ((at % width) as f32 + 0.5) / scale,
+                offset.1 + ((at / width) as f32 + 0.5) / scale,
+            );
+            let alpha = coverage * own.map_or(1., |own| own.alpha_at(point));
+            pixels.extend_from_slice(&[255, 255, 255, (alpha * 255.).round() as u8]);
+        }
+        let image = crate::image::ImageData::new(width as u32, height as u32, pixels).ok()?;
+        Some(ImageMask {
+            image: Arc::new(image),
+            offset,
+            size: (width as f32 / scale, height as f32 / scale),
+        })
     }
 }
 /// A node's clip (`Scene::set_clip_inset`, `set_clip_shape`): its inset,
@@ -1074,6 +1151,15 @@ impl NodeClip {
             .is_none_or(|shape| shape.contains(bounds, point))
     }
 }
+/// A node cut by its clip shape's mask (`ColdMaps::clip_masks`).
+#[derive(Clone, Default)]
+struct ClipMask {
+    /// The mask it has of its own (`Scene::set_mask`), which the shape's
+    /// coverage is multiplied by.
+    own: Option<ImageMask>,
+    /// The box size and pixel scale it was made at.
+    made: Option<((f32, f32), f32)>,
+}
 /// An alpha mask over a node (CSS `mask-image` with `mask-position` and
 /// `mask-size`, no repeat): its subtree, rendered as a layer and after any
 /// `Effects::filter_blur`, shows by the image's alpha, sampled nearest. The
@@ -1090,6 +1176,33 @@ pub struct ImageMask {
     pub size: (f32, f32),
 }
 impl ImageMask {
+    /// Its alpha at `point` (from the node's origin), filtered between its
+    /// texels and held at its edges; none past it.
+    fn alpha_at(&self, point: (f32, f32)) -> f32 {
+        let (width, height) = (self.image.width(), self.image.height());
+        let texels = |at: f32, offset: f32, size: f32, count: u32| {
+            let u = (at - offset) / size * count as f32;
+            (size > 0. && u >= 0. && u < count as f32).then(|| {
+                let t = u - 0.5;
+                let first = t.floor();
+                let last = count as f32 - 1.;
+                let held = |v: f32| v.clamp(0., last) as usize;
+                (held(first), held(first + 1.), t - first)
+            })
+        };
+        let (Some((x0, x1, fx)), Some((y0, y1, fy))) = (
+            texels(point.0, self.offset.0, self.size.0, width),
+            texels(point.1, self.offset.1, self.size.1, height),
+        ) else {
+            return 0.;
+        };
+        let alpha = |x: usize, y: usize| {
+            f32::from(self.image.pixels()[(y * width as usize + x) * 4 + 3]) / 255.
+        };
+        let top = alpha(x0, y0) + (alpha(x1, y0) - alpha(x0, y0)) * fx;
+        let bottom = alpha(x0, y1) + (alpha(x1, y1) - alpha(x0, y1)) * fx;
+        top + (bottom - top) * fy
+    }
     /// Nonfinite components zeroed, so equal writes compare equal.
     fn normalized(mut self) -> Self {
         let finite = |value: f32| if value.is_finite() { value } else { 0. };
@@ -2492,6 +2605,10 @@ struct ColdMaps {
     /// Gradient masks (`set_mask_gradient`), each with the size its mask
     /// image was last made at.
     mask_gradients: NodeMap<(crate::decoration::Gradient, (f32, f32))>,
+    /// Nodes cut by a clip shape's mask (`ClipShape::masks`): the mask each
+    /// has of its own, and the box size and pixel scale its coverage was
+    /// made at (`place_clip_masks`; none: to make).
+    clip_masks: NodeMap<ClipMask>,
     /// The languages nodes say their text is in (`set_language`), for what
     /// they hold.
     languages: NodeMap<Arc<str>>,
@@ -5704,6 +5821,32 @@ impl Scene {
     /// subtree, without repainting it.
     pub fn set_mask(&mut self, id: NodeId, mask: Option<ImageMask>) {
         let mask = mask.map(ImageMask::normalized);
+        // Cut by its shape's mask: its own goes into that, made again.
+        if let Some(cut) = self
+            .cold
+            .as_mut()
+            .and_then(|cold| cold.clip_masks.get_mut(&id))
+        {
+            if cut.own != mask {
+                cut.own = mask;
+                cut.made = None;
+                self.invalidate(id, COMPOSITE);
+            }
+            return;
+        }
+        self.show_through(id, mask);
+    }
+    /// The mask `id` was given (`set_mask`, a gradient's): what `mask` is
+    /// but where its clip shape's coverage is multiplied in.
+    #[doc(hidden)]
+    pub fn own_mask(&self, id: NodeId) -> Option<&ImageMask> {
+        match self.cold.as_ref().and_then(|cold| cold.clip_masks.get(&id)) {
+            Some(cut) => cut.own.as_ref(),
+            None => self.mask(id),
+        }
+    }
+    /// `set_mask`'s write: the mask `id` is drawn through.
+    fn show_through(&mut self, id: NodeId, mask: Option<ImageMask>) {
         let old = self.node(id).image_mask.as_deref();
         if old == mask.as_ref() {
             return;
@@ -6121,8 +6264,28 @@ impl Scene {
         if self.clip_shape(id) == shape.as_ref() {
             return;
         }
+        let masks = shape.as_ref().is_some_and(ClipShape::masks);
         let inset = self.clip_inset(id);
         self.set_clip(id, NodeClip { inset, shape });
+        // Cut by a mask: made at the next flush, over the mask it has.
+        let held = self.cold.as_ref().and_then(|cold| cold.clip_masks.get(&id));
+        match (masks, held.is_some()) {
+            (true, true) => {
+                let maps = self.cold.as_mut().expect("held");
+                maps.clip_masks.get_mut(&id).expect("held").made = None;
+            }
+            (true, false) => {
+                let own = self.mask(id).cloned();
+                let maps = self.cold.get_or_insert_default();
+                maps.clip_masks.insert(id, ClipMask { own, made: None });
+            }
+            (false, true) => {
+                let maps = self.cold.as_mut().expect("held");
+                let own = maps.clip_masks.remove(&id).and_then(|cut| cut.own);
+                self.show_through(id, own);
+            }
+            (false, false) => {}
+        }
         // A style unsets it (`has_cold_styles`).
         self.sync_cold(id);
     }
@@ -6155,7 +6318,7 @@ impl Scene {
     /// Move `id`'s mask (a shimmer's band, a progress ramp): composites only.
     /// Without a mask, nothing.
     pub fn set_mask_offset(&mut self, id: NodeId, offset: (f32, f32)) {
-        if let Some(mask) = self.mask(id) {
+        if let Some(mask) = self.own_mask(id) {
             let mask = ImageMask {
                 offset,
                 ..mask.clone()
@@ -10274,6 +10437,38 @@ impl Scene {
             .as_ref()
             .is_some_and(|cold| !cold.size_calcs.is_empty())
     }
+    /// Clip shapes' masks (`ClipShape::masks`) made again for nodes laid
+    /// out at another size, or at another pixel scale, since, or given
+    /// another shape or mask of their own: the shape is the box's.
+    #[cold]
+    #[inline(never)]
+    fn place_clip_masks(&mut self) {
+        let Some(maps) = &mut self.cold else { return };
+        let mut cuts = std::mem::take(&mut maps.clip_masks);
+        let scale = if self.pixel_scale > 0. {
+            self.pixel_scale
+        } else {
+            1.
+        };
+        for (id, cut) in &mut cuts {
+            if !self.contains(*id) {
+                continue;
+            }
+            let bounds = self.world_bounds(*id);
+            let made = ((bounds.width, bounds.height), scale);
+            if cut.made == Some(made) {
+                continue;
+            }
+            cut.made = Some(made);
+            let mask = self
+                .clip_shape(*id)
+                .and_then(|shape| shape.coverage(made.0, scale, cut.own.as_ref()));
+            self.show_through(*id, mask);
+        }
+        if let Some(maps) = &mut self.cold {
+            maps.clip_masks = cuts;
+        }
+    }
     /// Gradient masks' images (`set_mask_gradient`) and gradient text's
     /// (`set_text_gradient`) made again for nodes laid out at another size
     /// since: the gradient is the box's.
@@ -10543,6 +10738,7 @@ impl Scene {
             maps.steps.remove(&id);
             maps.contained.remove(&id);
             maps.mask_gradients.remove(&id);
+            maps.clip_masks.remove(&id);
             maps.text_gradients.remove(&id);
             if maps.languages.remove(&id).is_some() {
                 maps.language_revision += 1;
@@ -16809,6 +17005,13 @@ impl Scene {
         {
             self.place_mask_gradients();
         }
+        if self
+            .cold
+            .as_ref()
+            .is_some_and(|cold| !cold.clip_masks.is_empty())
+        {
+            self.place_clip_masks();
+        }
         // (Drop shadows and layer shaders both count in `filtered`.)
         if self.filtered.get() != 0 {
             self.ink_drop_shadows();
@@ -17057,6 +17260,13 @@ impl Scene {
         self.pixel_scale = scale;
         self.adjusts_fonts = self.languages || rounds_lines(scale);
         self.watch_kinds();
+        // Clip shapes' masks are made at device pixels (`place_clip_masks`).
+        let cut: Vec<NodeId> = (self.cold.as_ref())
+            .map(|cold| cold.clip_masks.keys().copied().collect())
+            .unwrap_or_default();
+        for id in cut {
+            self.invalidate(id, COMPOSITE);
+        }
         // Which boxes lie off the new grid (`off_grid`), each node's.
         self.off_grid_count = 0;
         for node in self.slots.iter_mut().filter_map(|slot| slot.node.as_mut()) {
@@ -19605,12 +19815,14 @@ macro_rules! layer_items_walk_impl {
                 // one, an inset edge between device pixels cuts as CSS's
                 // `clip-path` does, antialiased: a square rounded clip,
                 // which the scissor (rounded out) leaves its pixel to.
-                // A shape cuts as a rounded clip of its own.
+                // A circle cuts as a rounded clip of its own (another shape,
+                // by its layer's mask: `ClipShape::masks`).
                 let mut item_rounded = rounded;
                 let shape = match inset {
                     Some(_) => node.clip_inset.as_deref().and_then(|own| own.shape.as_ref()),
                     None => None,
-                };
+                }
+                .filter(|shape| !shape.masks());
                 if let Some(shape) = shape {
                     child_rounded = shape.rounded(child_rounded, bounds);
                     item_rounded = child_rounded;
@@ -19939,11 +20151,13 @@ impl<'a> Iterator for PaintIter<'a> {
             _ => clip,
         };
         let mut child_rounded = rounded_clip(rounded, node, bounds);
-        // A shape cuts it and what it holds, as a rounded clip.
+        // A circle cuts it and what it holds, as a rounded clip (another
+        // shape, by its layer's mask).
         let shape = node
             .clip_inset
             .as_deref()
-            .and_then(|own| own.shape.as_ref());
+            .and_then(|own| own.shape.as_ref())
+            .filter(|shape| !shape.masks());
         if let Some(shape) = shape {
             child_rounded = shape.rounded(child_rounded, bounds);
         } else if let Some(inset) = inset
@@ -29268,6 +29482,60 @@ mod local_transform_tests {
         .color_matrix()
         .unwrap();
         assert_eq!(grey[0], [0., 0., 0., 0.5]);
+    }
+    /// An ellipse clip shape is a mask of its coverage made at the next
+    /// flush at device pixels, and again as the box resizes, the pixel
+    /// scale changes or the node's own mask does (multiplied in); without
+    /// the shape, its own mask is all again.
+    #[test]
+    fn clip_shape_masks_follow_the_box_the_scale_and_the_own_mask() {
+        use crate::layout::Length::Percent;
+        let (mut scene, id) = placed(40., 20.);
+        scene.set_pixel_scale(1.);
+        let shape = ClipShape::Ellipse {
+            radii: (ShapeRadius::ClosestSide, ShapeRadius::ClosestSide),
+            at: (Percent(0.5), Percent(0.5)),
+        };
+        scene.set_clip_shape(id, Some(shape.clone()));
+        assert!(scene.mask(id).is_none(), "made at the flush");
+        scene.flush();
+        let mask = scene.mask(id).expect("made").clone();
+        // 20 by 10 about (20, 10), a pixel around: 42 by 22 from (-1, -1).
+        assert_eq!((mask.offset, mask.size), ((-1., -1.), (42., 22.)));
+        assert_eq!((mask.image.width(), mask.image.height()), (42, 22));
+        let alpha = |mask: &ImageMask, x: usize, y: usize| {
+            mask.image.pixels()[(y * mask.image.width() as usize + x) * 4 + 3]
+        };
+        assert_eq!(alpha(&mask, 21, 11), 255);
+        assert_eq!(alpha(&mask, 2, 2), 0);
+        // Twice the pixels at twice the scale; flushed again, kept.
+        scene.set_pixel_scale(2.);
+        scene.flush();
+        let sharp = scene.mask(id).unwrap().clone();
+        assert_eq!((sharp.image.width(), sharp.image.height()), (82, 42));
+        scene.flush();
+        assert!(Arc::ptr_eq(&sharp.image, &scene.mask(id).unwrap().image));
+        // Resized: made again (half a point around, at twice the scale).
+        scene.set_style(id, fixed(80., 20.));
+        scene.flush();
+        assert_eq!(scene.mask(id).unwrap().size, (81., 21.));
+        // Its own mask, clear: nothing shows; it reads back as given.
+        let clear = ImageMask {
+            image: Arc::new(crate::image::ImageData::new(1, 1, vec![0; 4]).unwrap()),
+            offset: (0., 0.),
+            size: (80., 20.),
+        };
+        scene.set_mask(id, Some(clear.clone()));
+        scene.flush();
+        let cut = scene.mask(id).unwrap();
+        assert!(cut.image.pixels().chunks(4).all(|p| p[3] == 0));
+        assert_eq!(scene.own_mask(id), Some(&clear));
+        // The shape gone: its own mask alone.
+        scene.set_clip_shape(id, None);
+        scene.flush();
+        assert_eq!(scene.mask(id), Some(&clear));
+        scene.set_mask(id, None);
+        assert!(scene.mask(id).is_none());
     }
     /// A gradient mask is an image mask of the box made at the next flush,
     /// its alpha the gradient's, and made again when the box resizes;

@@ -2534,6 +2534,32 @@ mod tests {
         assert_eq!(at(58, 38), 0x10141c);
     }
     #[test]
+    fn ellipse_clip_shapes_cut_their_box_by_their_coverage() {
+        use zgx::layout::Length::Percent;
+        let mut s = scene();
+        let red = rectangle(&mut s, 30., Color(255, 0, 0, 255));
+        let mut raster = Raster::new(100, 80);
+        // 15 across, 6 down, about (45, 25).
+        s.set_clip_shape(
+            red,
+            Some(zgx::scene::ClipShape::Ellipse {
+                radii: (
+                    zgx::scene::ShapeRadius::ClosestSide,
+                    zgx::scene::ShapeRadius::Length(Percent(0.2)),
+                ),
+                at: (Percent(0.5), Percent(0.5)),
+            }),
+        );
+        let (pixels, full) = incremental_and_full(&mut raster, &mut s);
+        assert_eq!(pixels, full);
+        let at = |x: usize, y: usize| pixels[y * 100 + x];
+        assert_eq!(at(45, 25), 0xff0000);
+        assert_eq!(at(31, 25), 0xff0000);
+        assert_eq!(at(45, 20), 0xff0000);
+        assert_eq!(at(45, 17), 0x10141c);
+        assert_eq!(at(33, 13), 0x10141c);
+    }
+    #[test]
     fn rotated_layers_sample_through_their_matrix_and_repair_damage() {
         let mut s = scene();
         let background = s.root();

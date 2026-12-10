@@ -330,55 +330,87 @@ radial_prop :: proc(s: Style, r: Radial_Gradient) -> Prop {
 // take the pointer, only inside it, its edge antialiased.
 Clip_Shape :: union {
 	Clip_Circle,
+	Clip_Ellipse,
 }
 // A circle (CSS `circle()`): its radius in points, `ui.pct` of the box's
 // diagonal over √2, or to its nearest or farthest side (unsaid, the
 // nearest); its centre in points or `ui.pct` of the box (unsaid, the middle).
 Clip_Circle :: struct {
-	radius: union {
-		f32,
-		Percent,
-		Clip_Side,
-	},
+	radius: Clip_Radius,
 	x, y:   union {
 		f32,
 		Percent,
 	},
 }
+// An ellipse (CSS `ellipse()`): its radii across and down in points,
+// `ui.pct` of the box's width and height, or to its nearest or farthest
+// side that way (unsaid, the nearest); its centre as a circle's.
+Clip_Ellipse :: struct {
+	rx, ry: Clip_Radius,
+	x, y:   union {
+		f32,
+		Percent,
+	},
+}
+Clip_Radius :: union {
+	f32,
+	Percent,
+	Clip_Side,
+}
 Clip_Side :: enum u8 {
 	Closest_Side,
 	Farthest_Side,
+}
+// A radius's value and kind (`tag::CLIP_SHAPE`'s).
+@(private = "file")
+clip_radius :: proc(r: Clip_Radius) -> (value: f32, kind: u64) {
+	switch v in r {
+	case f32:
+		return v, 0
+	case Percent:
+		return v.fraction, 1
+	case Clip_Side:
+		return 0, 2 if v == .Closest_Side else 3
+	}
+	return 0, 2
+}
+// A centre's place and which of its two are fractions (`b`'s bits 8, 9).
+@(private = "file")
+clip_centre :: proc(x, y: union {
+		f32,
+		Percent,
+	}) -> (at: u64, fractions: u64) {
+	place := [2]f32{0.5, 0.5}
+	fractions = 0x300
+	for side, i in ([2]type_of(x){x, y}) {
+		switch v in side {
+		case f32:
+			place[i] = v
+			fractions &~= 0x100 << uint(i)
+		case Percent:
+			place[i] = v.fraction
+		}
+	}
+	return pack(place[0], place[1]), fractions
 }
 @(private)
 clip_prop :: proc(s: Style, c: Clip_Shape) -> Prop {
 	switch shape in c {
 	case Clip_Circle:
-		value, kind: f32 = 0, 2
-		switch r in shape.radius {
-		case f32:
-			value, kind = r, 0
-		case Percent:
-			value, kind = r.fraction, 1
-		case Clip_Side:
-			kind = 2 if r == .Closest_Side else 3
-		}
-		at := [2]f32{0.5, 0.5}
-		fractions: u64 = 0x300
-		for side, i in ([2]type_of(shape.x){shape.x, shape.y}) {
-			switch v in side {
-			case f32:
-				at[i] = v
-				fractions &~= 0x100 << uint(i)
-			case Percent:
-				at[i] = v.fraction
-			}
-		}
+		value, kind := clip_radius(shape.radius)
+		at, fractions := clip_centre(shape.x, shape.y)
+		return {prop = u16(s), tag = TAG_CLIP_SHAPE, a = u64(transmute(u32)value), b = kind | fractions, c = at}
+	case Clip_Ellipse:
+		rx, x_kind := clip_radius(shape.rx)
+		ry, y_kind := clip_radius(shape.ry)
+		at, fractions := clip_centre(shape.x, shape.y)
 		return {
 			prop = u16(s),
 			tag = TAG_CLIP_SHAPE,
-			a = u64(transmute(u32)value),
-			b = u64(kind) | fractions,
-			c = pack(at[0], at[1]),
+			word = 1,
+			a = pack(rx, ry),
+			b = x_kind | y_kind << 16 | fractions,
+			c = at,
 		}
 	}
 	return {prop = u16(s), tag = TAG_CLIP_SHAPE, word = 0xff}

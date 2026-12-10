@@ -218,10 +218,10 @@ text_and_mask_gradients_radials_and_text_shadows_build :: proc(t: ^testing.T) {
 }
 
 @(test)
-clip_paths_take_the_pointer_only_inside_their_circle :: proc(t: ^testing.T) {
+clip_paths_take_the_pointer_only_inside_their_shape :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
-	clicks: [2]int
+	clicks: [3]int
 	count :: proc(n: ^int) {n^ += 1}
 	ui.mount(h, ui.column({
 		// The middle of the box, inside its circle (the nearest side's).
@@ -232,10 +232,15 @@ clip_paths_take_the_pointer_only_inside_their_circle :: proc(t: ^testing.T) {
 		ui.div({ui.w(80), ui.h(40), ui.clip_path(ui.Clip_Circle{radius = 4, x = 2, y = ui.pct(0)}),
 			ui.button({ui.w(80), ui.h(40), ui.on_click(count, &clicks[1]), "outside"}),
 		}),
+		// An ellipse across the box but for 2 points down: the middle out.
+		ui.div({ui.w(80), ui.h(40), ui.clip_path(ui.Clip_Ellipse{ry = 2, y = 4}),
+			ui.button({ui.w(80), ui.h(40), ui.on_click(count, &clicks[2]), "flat"}),
+		}),
 	}))
 	ui.wait(h, 0)
 	testing.expect(t, ui.click(h, "inside"))
 	ui.click(h, "outside")
+	ui.click(h, "flat")
 	ui.wait(h, 0)
-	testing.expect_value(t, clicks, [2]int{1, 0})
+	testing.expect_value(t, clicks, [3]int{1, 0, 0})
 }
