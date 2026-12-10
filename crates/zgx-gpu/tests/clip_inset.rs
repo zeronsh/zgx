@@ -177,3 +177,35 @@ fn insets_round_with_their_box_and_clip_layers_without_repainting_them() {
         assert_eq!(pixel(&p, 80, 100), CLEAR);
     }
 }
+
+/// An inset edge between device pixels cuts as CSS's `clip-path` does,
+/// antialiased: the pixel it halves shows half, while edges on pixels stay
+/// sharp; a layer it clips is cut alike.
+#[test]
+fn inset_edges_between_pixels_cover_their_pixel_partly() {
+    let _gpu_fixture = gpu_fixture();
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        let id = card(&mut scene, 0.);
+        // Its bottom edge at 50 + 100 - 6.5 = 143.5, its right at 140.
+        scene.set_clip_inset(id, Some(ClipInset::px(0., 10., 6.5, 0.)));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 142), RED, "direct {direct}");
+        let half = pixel(&p, 100, 143);
+        assert!(
+            half[0].abs_diff(128) <= 2 && half[3] == half[0],
+            "direct {direct}: {half:?}"
+        );
+        assert_eq!(pixel(&p, 100, 144), CLEAR, "direct {direct}");
+        assert_eq!(pixel(&p, 139, 100), RED, "direct {direct}");
+        assert_eq!(pixel(&p, 140, 100), CLEAR, "direct {direct}");
+        // Isolated, its cached pixels are cut at its composite, alike.
+        scene.set_isolated(id, true);
+        let (_, p) = render(&mut gpu, &mut scene);
+        let half = pixel(&p, 100, 143);
+        assert!(
+            half[0].abs_diff(128) <= 2,
+            "direct {direct}: layer {half:?}"
+        );
+    }
+}
