@@ -2347,7 +2347,40 @@ pub trait Styled: Sized {
     ) -> Self {
         self.styles_mut()
             .fields_mut(bit::PAINT_BACKGROUND)
-            .paint_background = Some(Some(crate::decoration::Background::Image { image, fit }));
+            .paint_background = Some(Some(crate::decoration::Background::Image {
+            image,
+            fit,
+            layout: Default::default(),
+        }));
+        self
+    }
+    /// Where its `bg_image` lies in the view, as CSS's
+    /// `background-position` percentages: fractions of the room to spare,
+    /// `(0.5, 0.5)` centred (the default), `(0., 0.)` at the top left. Set
+    /// after `bg_image`.
+    #[doc(hidden)]
+    fn bg_position(mut self, x: f32, y: f32) -> Self {
+        if let Some(Some(crate::decoration::Background::Image { layout, .. })) = &mut self
+            .styles_mut()
+            .fields_mut(bit::PAINT_BACKGROUND)
+            .paint_background
+        {
+            layout.position = (x, y);
+        }
+        self
+    }
+    /// Its `bg_image`'s width and height in points, in place of the size its
+    /// fit gives it (CSS `background-size: 24px 16px`). Set after
+    /// `bg_image`.
+    #[doc(hidden)]
+    fn bg_size(mut self, width: f32, height: f32) -> Self {
+        if let Some(Some(crate::decoration::Background::Image { layout, .. })) = &mut self
+            .styles_mut()
+            .fields_mut(bit::PAINT_BACKGROUND)
+            .paint_background
+        {
+            layout.size = Some((width, height));
+        }
         self
     }
     /// A radial gradient (CSS `radial-gradient`): an ellipse the box's shape

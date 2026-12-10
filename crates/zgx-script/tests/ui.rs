@@ -3870,6 +3870,38 @@ fn bg_image_paints_and_survives_an_animated_bg() {
     );
 }
 
+/// `bg_position` and `bg_size` reach the box's background image, as
+/// the Rust `bg_position` and `bg_size` place it.
+#[test]
+fn bg_position_and_size_place_the_background_image() {
+    let png = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/images/components.png"
+    )
+    .replace('\\', "/");
+    let mut h = common::Harness::inline(&format!(
+        r##"return ui.div {{ id = "d", w = 40, h = 40, bg_image = "{png}", bg_fit = "none", bg_position = {{ 0, 1 }}, bg_size = {{ 8, 4 }} }}"##
+    ));
+    h.frame();
+    let node = h.find("d").unwrap();
+    let scene = h.ui.scene.borrow();
+    let (zgx::scene::NodeKind::Quad(quad) | zgx::scene::NodeKind::Panel { quad, .. }) =
+        scene.kind(node)
+    else {
+        panic!("a box: {:?}", scene.kind(node))
+    };
+    let Some(zgx::decoration::Background::Image { fit, layout, .. }) = quad
+        .decoration
+        .as_deref()
+        .and_then(|d| d.background.as_ref())
+    else {
+        panic!("a background image: {quad:?}")
+    };
+    assert_eq!(*fit, zgx::style::ObjectFit::None);
+    assert_eq!(layout.position, (0., 1.));
+    assert_eq!(layout.size, Some((8., 4.)));
+}
+
 #[test]
 fn fades_reach_each_edge() {
     let mut h = common::Harness::inline(

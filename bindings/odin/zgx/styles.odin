@@ -879,6 +879,10 @@ rows_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Rows, v)}
 rows_followed :: #force_inline proc(s: Num) -> Group {return followed(.Rows, TAG_STATE_NUM, rawptr(s))}
 rows :: proc {rows_num, rows_text, rows_followed}
 
+bg_position :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Bg_Position, a, b)}
+
+bg_size :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Bg_Size, a, b)}
+
 border_dash :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Border_Dash, a, b)}
 
 fade :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Fade, a, b)}

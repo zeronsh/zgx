@@ -872,6 +872,7 @@ fn a_sharp_inset_shadow_follows_the_curve_over_every_fill() {
             Some(Background::Image {
                 image,
                 fit: zgx::style::ObjectFit::Cover,
+                layout: Default::default(),
             }),
         ),
         (

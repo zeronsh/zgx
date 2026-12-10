@@ -11543,20 +11543,31 @@ impl GpuRenderer {
                                     self.scale,
                                     self.split_shading,
                                 );
-                                if let Some(zgx::decoration::Background::Image { image, fit }) =
-                                    style
-                                        .decoration
-                                        .as_deref()
-                                        .and_then(|d| d.background.as_ref())
+                                if let Some(zgx::decoration::Background::Image {
+                                    image,
+                                    fit,
+                                    layout,
+                                }) = style
+                                    .decoration
+                                    .as_deref()
+                                    .and_then(|d| d.background.as_ref())
                                     && let Some(quad) = background_quad(
-                                        image, *fit, style, bounds, opacity, edge_fade,
+                                        image,
+                                        (*fit, *layout, self.scale),
+                                        style,
+                                        bounds,
+                                        opacity,
+                                        edge_fade,
                                     )
+                                    // Its texture at the size the image is
+                                    // drawn, not the part of it the box shows
+                                    // (that over its uv's share of it).
                                     && self.ensure_shown_image(
                                         item.id,
                                         image,
                                         Some((
-                                            quad.rect[2] * self.scale,
-                                            quad.rect[3] * self.scale,
+                                            quad.rect[2] / quad.uv[2] * self.scale,
+                                            quad.rect[3] / quad.uv[3] * self.scale,
                                         )),
                                         &mut stats,
                                     )?
@@ -21185,36 +21196,25 @@ fn ramp_image(key: &RampKey) -> Result<zgx::image::ImageData, GpuError> {
 }
 fn background_quad(
     image: &zgx::image::ImageData,
-    fit: zgx::style::ObjectFit,
+    (fit, layout, scale): (
+        zgx::style::ObjectFit,
+        zgx::decoration::BackgroundLayout,
+        f32,
+    ),
     style: &zgx::scene::QuadStyle,
     bounds: Rect,
     opacity: f32,
     edge_fade: f32,
 ) -> Option<Quad> {
-    use zgx::style::ObjectFit;
-    let (source_w, source_h) = (image.width() as f32, image.height() as f32);
     if bounds.width <= 0. || bounds.height <= 0. {
         return None;
     }
-    let (horizontal, vertical) = (bounds.width / source_w, bounds.height / source_h);
-    let (width, height) = match fit {
-        ObjectFit::Fill => (bounds.width, bounds.height),
-        ObjectFit::None => (source_w, source_h),
-        fit => {
-            let scale = match fit {
-                ObjectFit::Cover => horizontal.max(vertical),
-                ObjectFit::ScaleDown => horizontal.min(vertical).min(1.),
-                _ => horizontal.min(vertical),
-            };
-            (source_w * scale, source_h * scale)
-        }
-    };
-    let placed = Rect::new(
-        bounds.x + (bounds.width - width) / 2.,
-        bounds.y + (bounds.height - height) / 2.,
-        width,
-        height,
-    );
+    let source = (image.width() as f32, image.height() as f32);
+    let placed = layout.place(fit, source, bounds, scale);
+    let (width, height) = (placed.width, placed.height);
+    if width <= 0. || height <= 0. {
+        return None;
+    }
     let shown = placed.intersection(bounds)?;
     let fade = [bounds.x, bounds.y, bounds.width, bounds.height];
     Some(Quad {

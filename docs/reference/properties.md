@@ -316,7 +316,7 @@ return ui.div {
 | `fit` | `"fill" \| "contain" \| "cover" \| "none" \| "scale_down"` | `"fill"` | how an image fills its box |
 | `image_rendering` | `"auto" \| "pixelated"` | `"auto"` | how an image, or a background image, is sampled drawn larger or smaller (CSS's `image-rendering`): `"pixelated"`, the nearest pixel, its edges hard (pixel art, a QR code) |
 | `slice` | `{ top, right, bottom, left }` | none | the image drawn in nine pieces (a nine-patch, CSS's `border-image` with `fill`): insets into its pixels cut corners, edges and a middle, drawn as many points in from the box's edges; corners keep their size, edges stretch along their side, the middle both ways: a button's or a bubble's frame at any size. Edges wider than the box shrink together |
-| `object_position` | `{ x, y }` | `{ 0.5, 0.5 }` | where an image lies in its box where it doesn't fill it (CSS's `object-position`): fractions of the room to spare, so `{ 0.5, 0 }` keeps a portrait's top as `fit = "cover"` crops it. For `ui.image`; a `bg_image` stays centred until 0.2 |
+| `object_position` | `{ x, y }` | `{ 0.5, 0.5 }` | where an image lies in its box where it doesn't fill it (CSS's `object-position`): fractions of the room to spare, so `{ 0.5, 0 }` keeps a portrait's top as `fit = "cover"` crops it. For `ui.image`; a `bg_image` has `bg_position` |
 | `tint` | `Color` | | recolors an SVG (a state or function re-tints it) |
 | `decode` | `"auto" \| "sync" \| "async"` | `"auto"` | when an image's file decodes (HTML's `decoding`; see [Images and canvas](media.md)) |
 | `dither` | `number` | | draws an image dithered in dots this many points square (see [Images and canvas](media.md)) |
@@ -328,6 +328,8 @@ return ui.div {
 | --- | --- | --- | --- |
 | `bg_image` | `string` | | a PNG or JPEG path (relative to the script), state or function: drawn over `bg`, under the border and children, cut by the corners |
 | `bg_fit` | `"cover" \| "contain" \| "fill" \| "none" \| "scale_down"` | `"cover"` | a literal only |
+| `bg_position` | `{ x, y }` | `{ 0.5, 0.5 }` | where the image lies in the box (CSS's `background-position` percentages): fractions of the room to spare, `{ 0, 0 }` at the top left; a literal only |
+| `bg_size` | `{ w, h }` | | the image's size in points, in place of its fit's (CSS's `background-size: 24px 16px`); a literal only |
 | `mask` | `Bitmap \| { bitmap, w, h, x, y, sweep }` | | the content shows through `ui.bitmap`'s alpha, drawn at `w`×`h` (the bitmap's size) from (`x`, `y`); animate `maskX`, `maskY`, or `sweep = { x, y, duration, frame_rate }` to have the engine move it by (`x`, `y`) every `duration` ms, over and over, with no script per step |
 | `mask_gradient`, `mask_radial` | `Gradient`, `RadialGradient` | | the content shows through a gradient's alpha over the box, whatever size it's laid out at (CSS's `mask-image` with a gradient), written as `gradient` and `radial` are: `mask_gradient = { angle = 180, stops = { "#000f", "#0000" } }` fades a list out at its bottom; only the colours' alpha counts. Its mask image is made at the box's size (a texel a point, at most 512 a side), again when the box resizes. In place of `mask` |
 | `bg_shader` | `Shader` | | `ui.shader(wgsl, { fps })` fills the box per pixel (see [Images and canvas](media.md)) |
@@ -554,4 +556,4 @@ return ui.column {
 - Children stretch across their container (`items = "stretch"`) and shrink in one too small for them (`shrink = 1`), as CSS's flexbox; text does not wrap (`wrap = false`) unless asked. A child that shrinks stops at its content's narrowest (CSS's `min-width: auto`: a text's longest word), unless it clips (`overflow`, a scroll), is text that ends in "…" (`truncate = true`) or sets `min_w = 0`; `shrink = 0` holds it.
 - `gap` is points only; `gap_x` and `gap_y` take percentages.
 - A transparent border still takes its width; a ring that must not move content is `border_over = true`.
-- `bg_fit` and the shape of `mask`, `bg_shader`, `shader_params`, `layer_shader` and `layer_params` are read once, as literals.
+- `bg_fit`, `bg_position`, `bg_size` and the shape of `mask`, `bg_shader`, `shader_params`, `layer_shader` and `layer_params` are read once, as literals.

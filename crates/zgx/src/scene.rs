@@ -29390,6 +29390,7 @@ mod local_transform_tests {
                     background: Some(crate::decoration::Background::Image {
                         image: image(n),
                         fit: Default::default(),
+                        layout: Default::default(),
                     }),
                     ..Default::default()
                 })),

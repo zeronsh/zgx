@@ -328,6 +328,7 @@ fn pixelated_images_take_the_nearest_pixel() {
                     background: Some(Background::Image {
                         image: checker.clone(),
                         fit: Default::default(),
+                        layout: Default::default(),
                     }),
                     ..Default::default()
                 })),
@@ -486,6 +487,7 @@ fn textures_follow_the_nodes_showing_them() {
                 background: Some(zgx::decoration::Background::Image {
                     image,
                     fit: Default::default(),
+                    layout: Default::default(),
                 }),
                 ..Default::default()
             })),

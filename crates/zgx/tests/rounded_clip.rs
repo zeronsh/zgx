@@ -132,7 +132,7 @@ fn bg_image_sets_the_panels_background_over_its_colour() {
     assert_eq!(quad.fill, zgx::scene::Color(9, 9, 9, 255));
     assert!(matches!(
         quad.decoration.as_deref().and_then(|d| d.background.as_ref()),
-        Some(zgx::decoration::Background::Image { image: shown, fit: ObjectFit::Cover })
+        Some(zgx::decoration::Background::Image { image: shown, fit: ObjectFit::Cover, .. })
             if std::sync::Arc::ptr_eq(shown, &image)
     ));
 }

@@ -43,7 +43,11 @@ fn boxed(
         border_color: Color(255, 255, 255, 255),
         border_width: border,
         decoration: Some(Arc::new(Decoration {
-            background: Some(Background::Image { image, fit }),
+            background: Some(Background::Image {
+                image,
+                fit,
+                layout: Default::default(),
+            }),
             corners: Some(corners),
             ..Default::default()
         })),
@@ -268,4 +272,94 @@ fn a_radial_gradient_lies_where_css_puts_it() {
         halfway[0] > 245 && halfway[1] > 60,
         "stays red over white: {halfway:?}"
     );
+}
+
+/// `bg_position` and `bg_size` (CSS `background-position` percentages and
+/// `background-size` lengths): the image at the fractions of the room to
+/// spare it is given, at the size it is given in place of its fit's, on
+/// whole pixels as Chrome draws it.
+#[test]
+fn background_images_lie_where_their_position_puts_them_at_their_size() {
+    use zgx::{compose::prelude::*, widgets::Ui};
+    let _gpu_fixture = gpu_fixture();
+    let quarters = self::image(2, 2, &[RED, GREEN, BLUE, WHITE]);
+    let grey = [50, 50, 50, 255];
+    // A 100-point square at (40, 40), grey under `quarters` placed so.
+    let placed = |gpu: &mut GpuRenderer, place: &dyn Fn(View) -> View| {
+        let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+        let square = div()
+            .size(100., 100.)
+            .bg(GREY)
+            .bg_image(quarters.clone(), ObjectFit::None);
+        ui.mount(div().pl(40.).pt(40.).child(place(square)));
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        gpu.readback().unwrap()
+    };
+    for (direct, mut gpu) in renderers() {
+        // At the top left, 40 by 20: x 40 to 80, y 40 to 60, each texel's
+        // centre (50 or 70, 45 or 55) and what is past it whole.
+        let p = placed(&mut gpu, &|v| v.bg_position(0., 0.).bg_size(40., 20.));
+        assert_eq!(pixel(&p, 49, 44), RED, "direct {direct}");
+        assert_eq!(pixel(&p, 70, 44), GREEN);
+        assert_eq!(pixel(&p, 49, 55), BLUE);
+        assert_eq!(pixel(&p, 70, 55), WHITE);
+        assert_eq!(pixel(&p, 90, 50), grey);
+        assert_eq!(pixel(&p, 50, 70), grey);
+        // A quarter across, at the bottom: x 55 to 95, y 120 to 140.
+        let p = placed(&mut gpu, &|v| v.bg_position(0.25, 1.).bg_size(40., 20.));
+        assert_eq!(pixel(&p, 64, 124), RED, "direct {direct}");
+        assert_eq!(pixel(&p, 90, 135), WHITE);
+        assert_eq!(pixel(&p, 52, 130), grey);
+        assert_eq!(pixel(&p, 60, 115), grey);
+        // 50.5 wide halfway across: 64.75, snapped to 65 as Blink snaps its
+        // dest rect, and 50.5 from there to 115.5, so 116: columns 65 to 115
+        // (its edges rounded alone, 65 to 114).
+        let p = placed(&mut gpu, &|v| v.bg_position(0.5, 0.).bg_size(50.5, 20.));
+        assert_eq!(pixel(&p, 64, 44), grey, "direct {direct}");
+        assert_eq!(pixel(&p, 65, 44), RED);
+        assert_eq!(pixel(&p, 115, 44), GREEN);
+        assert_eq!(pixel(&p, 116, 44), grey);
+        // Its own size (`none`), at the bottom right: its last texel there.
+        let p = placed(&mut gpu, &|v| v.bg_position(1., 1.));
+        assert_eq!(pixel(&p, 139, 139), WHITE, "direct {direct}");
+        assert_eq!(pixel(&p, 138, 138), RED);
+        assert_eq!(pixel(&p, 137, 137), grey);
+        // Unplaced, centred as before.
+        let p = placed(&mut gpu, &|v| v);
+        assert_eq!(pixel(&p, 89, 89), RED, "direct {direct}");
+        assert_eq!(pixel(&p, 90, 90), WHITE);
+    }
+}
+
+/// A background image drawn larger than its box is uploaded at the size it
+/// is drawn, not the size of what the box shows of it: 400 points of
+/// one-pixel stripes with a 100-point box over its corner keep their stripes.
+#[test]
+fn a_background_larger_than_its_box_keeps_its_resolution() {
+    use zgx::{compose::prelude::*, widgets::Ui};
+    let _gpu_fixture = gpu_fixture();
+    let stripes: Vec<[u8; 4]> = (0..400 * 400)
+        .map(|i| if i % 2 == 0 { [0, 0, 0, 255] } else { WHITE })
+        .collect();
+    let stripes = self::image(400, 400, &stripes);
+    for (direct, mut gpu) in renderers() {
+        let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+        ui.mount(
+            div().pl(40.).pt(40.).child(
+                div()
+                    .size(100., 100.)
+                    .bg_image(stripes.clone(), ObjectFit::None)
+                    .bg_position(0., 0.)
+                    .bg_size(400., 400.),
+            ),
+        );
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        let p = gpu.readback().unwrap();
+        assert_eq!(pixel(&p, 60, 60), [0, 0, 0, 255], "direct {direct}");
+        assert_eq!(pixel(&p, 61, 60), WHITE, "direct {direct}");
+    }
 }

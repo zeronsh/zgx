@@ -1141,7 +1141,7 @@ impl Raster {
             }
         }
         // A background image: the fill, the image, then the border.
-        if let Some(zgx::decoration::Background::Image { image, fit }) = style
+        if let Some(zgx::decoration::Background::Image { image, fit, layout }) = style
             .decoration
             .as_deref()
             .and_then(|detail| detail.background.clone())
@@ -1159,14 +1159,12 @@ impl Raster {
                 })
             });
             self.quad(node, bounds, clip, fill, effects);
-            let (width, height) = fitted(image.width() as f32, image.height() as f32, bounds, fit);
-            let placed = Rect::new(
-                bounds.x + (bounds.width - width) / 2.,
-                bounds.y + (bounds.height - height) / 2.,
-                width,
-                height,
-            );
-            if let Some(inside) = intersect(bounds, clip) {
+            let source = (image.width() as f32, image.height() as f32);
+            let placed = layout.place(fit, source, bounds, 1.);
+            if placed.width > 0.
+                && placed.height > 0.
+                && let Some(inside) = intersect(bounds, clip)
+            {
                 self.image(placed, inside, &image, effects);
             }
             if style.has_border() {
@@ -2225,6 +2223,48 @@ mod tests {
         assert_eq!(pixels, full);
         assert_eq!(pixels[25 * 100 + 45], 0x800000);
     }
+    /// A background image at the position and size its layout gives it.
+    #[test]
+    fn background_images_lie_at_their_position_and_size() {
+        let red =
+            std::sync::Arc::new(zgx::image::ImageData::new(1, 1, vec![255, 0, 0, 255]).unwrap());
+        let mut s = scene();
+        let card = s.append(
+            s.root(),
+            NodeKind::Quad(zgx::scene::QuadStyle {
+                fill: Color(50, 50, 50, 255),
+                decoration: Some(std::sync::Arc::new(zgx::decoration::Decoration {
+                    background: Some(zgx::decoration::Background::Image {
+                        image: red,
+                        fit: zgx::style::ObjectFit::Cover,
+                        layout: zgx::decoration::BackgroundLayout {
+                            position: (0.25, 1.),
+                            size: Some((20., 10.)),
+                        },
+                    }),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }),
+            Style {
+                width: Some(60.),
+                height: Some(40.),
+                ..Default::default()
+            },
+        );
+        s.set_transform(card, Transform { x: 10., y: 10. });
+        let mut raster = Raster::new(100, 80);
+        let (pixels, full) = incremental_and_full(&mut raster, &mut s);
+        assert_eq!(pixels, full);
+        let at = |x: usize, y: usize| pixels[y * 100 + x];
+        // 20 by 10 a quarter of 40 across (x 20 to 40), at the bottom
+        // (y 40 to 50); the fill round it.
+        assert_eq!(at(21, 41), 0xff0000);
+        assert_eq!(at(38, 48), 0xff0000);
+        assert_eq!(at(18, 45), 0x323232);
+        assert_eq!(at(42, 45), 0x323232);
+        assert_eq!(at(30, 38), 0x323232);
+    }
     #[test]
     fn background_images_paint_between_fill_and_border() {
         let stripes = std::sync::Arc::new(
@@ -2254,6 +2294,7 @@ mod tests {
                         background: Some(zgx::decoration::Background::Image {
                             image: stripes,
                             fit: zgx::style::ObjectFit::Contain,
+                            layout: Default::default(),
                         }),
                         ..Default::default()
                     })),
@@ -2644,20 +2685,6 @@ fn tint(color: Color, matrix: Option<zgx::scene::ColorMatrix>) -> Color {
         (value.clamp(0., 1.) * 255.).round() as u8
     };
     Color(row(m[0]), row(m[1]), row(m[2]), color.3)
-}
-/// The size an image of `source_w` × `source_h` shows at in `bounds` as
-/// `fit` places it.
-fn fitted(source_w: f32, source_h: f32, bounds: Rect, fit: zgx::style::ObjectFit) -> (f32, f32) {
-    use zgx::style::ObjectFit;
-    let (horizontal, vertical) = (bounds.width / source_w, bounds.height / source_h);
-    let scale = match fit {
-        ObjectFit::Fill => return (bounds.width, bounds.height),
-        ObjectFit::None => return (source_w, source_h),
-        ObjectFit::Cover => horizontal.max(vertical),
-        ObjectFit::ScaleDown => horizontal.min(vertical).min(1.),
-        ObjectFit::Contain => horizontal.min(vertical),
-    };
-    (source_w * scale, source_h * scale)
 }
 /// What of `style` an item paints when its border is drawn over its content
 /// (`QuadStyle::border_over`): the border alone in the `border_pass`, the
