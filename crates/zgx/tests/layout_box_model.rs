@@ -143,6 +143,27 @@ fn a_box_is_never_narrower_than_its_padding_and_border() {
         );
     }
 }
+/// Padding by percentage floors a box as padding in points does, on
+/// taffy's path too, and again as the width it is a percentage of changes.
+#[test]
+fn a_box_is_never_narrower_than_its_padding_by_percentage() {
+    let mut ui = Ui::new(600., 400.);
+    let handle = ui.mount(
+        row()
+            .w_full()
+            .items_start()
+            .child(div().id("padded").w(10.).h(10.).px_percent(10.))
+            .child(div().id("next").w(10.).h(10.))
+            .child(advanced()),
+    );
+    ui.prepare_frame();
+    assert_eq!(rect(&ui, &handle, "padded").width, 120.);
+    assert_eq!(rect(&ui, &handle, "next").x, 120.);
+    ui.scene.borrow_mut().resize(300., 400.);
+    ui.prepare_frame();
+    assert_eq!(rect(&ui, &handle, "padded").width, 60.);
+    assert_eq!(rect(&ui, &handle, "next").x, 60.);
+}
 #[test]
 fn paint_only_rings_take_no_room() {
     let (ui, h) = mount(
