@@ -984,6 +984,76 @@ pub(super) fn scenes() -> Vec<Scene> {
             .collect(),
         ),
         build(
+            "images_fit_rounded",
+            "images",
+            (450., 120.),
+            MIST,
+            vec![
+                // Contained in a box rounded so far that its corners cut
+                // into the picture's band.
+                measured(picture(
+                    &photo,
+                    (10., 10., 70., 100.),
+                    ObjectFit::Contain,
+                    |v| v.rounded(35.),
+                    "border-radius:35px",
+                )),
+                // Contained over the box's own ground, rounded.
+                measured(picture(
+                    &photo,
+                    (90., 10., 80., 100.),
+                    ObjectFit::Contain,
+                    |v| v.bg(AMBER).rounded(16.),
+                    &format!("background:{};border-radius:16px", css(AMBER)),
+                )),
+                // Unscaled and larger than its box: its corners cut it.
+                measured(picture(
+                    &photo,
+                    (180., 25.5, 60., 50.),
+                    ObjectFit::None,
+                    |v| v.rounded(24.),
+                    "border-radius:24px",
+                )),
+                // Covering, from its top-left corner.
+                measured(picture(
+                    &photo,
+                    (250., 10., 60., 100.),
+                    ObjectFit::Cover,
+                    |v| v.rounded(30.).object_position(0., 0.),
+                    "border-radius:30px;object-position:0% 0%",
+                )),
+                // Bordered: the picture inside the border, under its inner
+                // corners.
+                measured(picture(
+                    &photo,
+                    (320., 10., 70., 70.),
+                    ObjectFit::ScaleDown,
+                    |v| {
+                        v.bg(PAPER).rounded(18.).border_color(BLUE).border_edges(
+                            zgx::scene::Insets {
+                                top: 4.,
+                                right: 4.,
+                                bottom: 4.,
+                                left: 4.,
+                            },
+                        )
+                    },
+                    &format!(
+                        "box-sizing:border-box;background:#fff;border-radius:18px;border:4px solid {}",
+                        css(BLUE)
+                    ),
+                )),
+                // A circle at fractions of a point.
+                measured(picture(
+                    &photo,
+                    (400.5, 70.25, 40., 40.),
+                    ObjectFit::Cover,
+                    |v| v.rounded(20.),
+                    "border-radius:50%",
+                )),
+            ],
+        ),
+        build(
             "images_smoothing",
             "images",
             (400., 200.),
