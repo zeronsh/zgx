@@ -17,6 +17,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -434,11 +435,20 @@ def main():
             helper.terminate()
     jobs = max(1, args.jobs)
 
+    # Orca is one to a user: one started (`--replace`, as the probes start
+    # it) ends any other (`pgrep -u $UID -x orca`), and without, exits
+    # itself. Two probes reading with Orca at once ended each other's, so
+    # they take turns.
+    orca = threading.Lock()
+
     def staggered(index, smoke):
         # The first wave starts half a second apart: cold binaries and
         # shader caches load one at a time.
         if index < jobs:
             time.sleep(index * .5)
+        if "--orca" in smoke[1]:
+            with orca:
+                return run(smoke, args)
         return run(smoke, args)
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
