@@ -149,9 +149,13 @@ fn face_styles(key: &HintingKey) -> skrifa::outline::GlyphStyles {
     }
     let styles = stored_styles(&face, key).unwrap_or_else(|| {
         let styles = skrifa::outline::GlyphStyles::new(key.outlines);
-        if let Some(store) = style_store() {
-            (store.save)(&face, &styles.to_bytes());
-        }
+        let Some(store) = style_store() else {
+            return styles;
+        };
+        // Kept with each style's metrics, which every process would
+        // otherwise work out again for each instance.
+        let styles = styles.with_metrics(key.outlines);
+        (store.save)(&face, &styles.to_bytes());
         styles
     });
     #[cfg(feature = "std")]

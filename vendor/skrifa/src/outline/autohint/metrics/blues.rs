@@ -30,6 +30,16 @@ const BLUE_STRING_MAX_LEN: usize = 51;
 pub(crate) struct BlueZones(u16);
 
 impl BlueZones {
+    /// zgx: the zones' flags, for a cache of the metrics holding them.
+    pub(crate) fn to_bits(self) -> u16 {
+        self.0
+    }
+
+    /// zgx: zones of flags `to_bits` gave.
+    pub(crate) fn from_bits(bits: u16) -> Self {
+        Self(bits)
+    }
+
     // These properties ostensibly come from
     // <https://gitlab.freedesktop.org/freetype/freetype/-/blob/57617782464411201ce7bbc93b086c1b4d7d84a5/src/autofit/afblue.h#L317>
     // but are modified to match those at

@@ -299,17 +299,16 @@ impl GlyphStyleMap {
 
     /// zgx: the map `to_bytes` made, for a face of `glyph_count` glyphs, or
     /// `None` for bytes no map of such a face could be: each metrics index
-    /// used once and below the count, and every glyph a style there is.
-    pub fn from_bytes(bytes: &[u8], glyph_count: u32) -> Option<Self> {
+    /// used once and below the count, and every glyph a style there is;
+    /// with the bytes after it.
+    pub fn from_bytes(bytes: &[u8], glyph_count: u32) -> Option<(Self, &[u8])> {
         let (count, rest) = bytes.split_first_chunk::<4>()?;
         let (&metrics_count, rest) = rest.split_first()?;
         let (metrics_map, rest) = rest.split_first_chunk::<MAX_STYLES>()?;
-        if u32::from_le_bytes(*count) != glyph_count
-            || rest.len() != glyph_count as usize * 2
-            || metrics_count as usize > MAX_STYLES
-        {
+        if u32::from_le_bytes(*count) != glyph_count || metrics_count as usize > MAX_STYLES {
             return None;
         }
+        let (rest, after) = rest.split_at_checked(glyph_count as usize * 2)?;
         let mut used = [false; MAX_STYLES];
         for &mapped in metrics_map
             .iter()
@@ -345,11 +344,14 @@ impl GlyphStyleMap {
             return None;
         }
         let styles: Vec<GlyphStyle> = raw.into_iter().map(GlyphStyle).collect();
-        Some(Self {
-            styles,
-            metrics_map: *metrics_map,
-            metrics_count,
-        })
+        Some((
+            Self {
+                styles,
+                metrics_map: *metrics_map,
+                metrics_count,
+            },
+            after,
+        ))
     }
 
     fn use_style(&mut self, style_ix: usize) {

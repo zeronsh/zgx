@@ -4,7 +4,7 @@ mod edges;
 mod outline;
 
 use super::{
-    metrics::{scale_style_metrics, Scale, UnscaledStyleMetrics},
+    metrics::{scale_style_metrics, Scale, ScaledStyleMetrics, UnscaledStyleMetrics},
     outline::Outline,
     style::{GlyphStyle, ScriptGroup},
     topo::{self, Axis},
@@ -33,6 +33,7 @@ pub(crate) struct HintedMetrics {
 /// Applies the complete hinting process to a latin outline.
 ///
 /// See <https://gitlab.freedesktop.org/freetype/freetype/-/blob/57617782464411201ce7bbc93b086c1b4d7d84a5/src/autofit/aflatin.c#L3554>
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn hint_outline(
     outline: &mut Outline,
     metrics: &UnscaledStyleMetrics,
@@ -40,6 +41,17 @@ pub(crate) fn hint_outline(
     glyph_style: Option<GlyphStyle>,
 ) -> HintedMetrics {
     let scaled_metrics = scale_style_metrics(metrics, *scale);
+    hint_outline_scaled(outline, metrics, &scaled_metrics, glyph_style)
+}
+
+/// zgx: `hint_outline` with `metrics` already scaled, as an instance keeps
+/// them for its size (`Instance::scaled_metrics`), not again for each glyph.
+pub(crate) fn hint_outline_scaled(
+    outline: &mut Outline,
+    metrics: &UnscaledStyleMetrics,
+    scaled_metrics: &ScaledStyleMetrics,
+    glyph_style: Option<GlyphStyle>,
+) -> HintedMetrics {
     let scale = &scaled_metrics.scale;
     let mut axis = Axis::default();
     let hint_top_to_bottom = metrics.style_class().script.hint_top_to_bottom;
