@@ -35,6 +35,8 @@ mod corners_past_middle;
 mod decorations;
 #[path = "../dither.rs"]
 mod dither;
+#[path = "../edge_aa_device_pixel.rs"]
+mod edge_aa_device_pixel;
 #[path = "../edge_fade.rs"]
 mod edge_fade;
 #[path = "../effects.rs"]
