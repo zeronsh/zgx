@@ -28,6 +28,12 @@ def main():
         action='store_true',
         help='CI mode: skip archiving source.tar.gz (git HEAD/status/diff are still recorded).',
     )
+    parser.add_argument(
+        '--crates-ran',
+        action='store_true',
+        help="The job's crate tests ran zgx-desktop's library tests (scripts/macos_tests.py): "
+             "skip its accessibility:: ones here.",
+    )
     args = parser.parse_args()
     if platform.system() != 'Darwin':
         parser.error('This bundle requires an actual macOS host; cross-compilation is not runtime validation.')
@@ -113,7 +119,9 @@ def main():
             return value
         results['displays'] = display_summary(display_data)
         run('metal-rendering-tests', ['cargo', 'test', '-p', 'zgx-gpu', '--locked'], 1800)
-        run('accessibility-projection-tests', ['cargo', 'test', '-p', 'zgx-desktop', '--lib', 'accessibility::', '--locked'])
+        # The job's crate tests ran zgx-desktop's whole library, these with it.
+        if not args.crates_ran:
+            run('accessibility-projection-tests', ['cargo', 'test', '-p', 'zgx-desktop', '--lib', 'accessibility::', '--locked'])
         # What VoiceOver reads of the components and charts, from live windows.
         run('accessibility-tree', [sys.executable, str(root / 'scripts/macos_accessibility_probe.py'),
             '--target-dir', str(args.target_dir)], 600)

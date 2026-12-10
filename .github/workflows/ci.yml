@@ -1675,7 +1675,8 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python3 scripts/macos_native_validation.py --ci --target-dir target --output "$RUNNER_TEMP/zgx-macos-parity" 2>&1 | tee "$RUNNER_TEMP/zgx-metal-tests.log"
+          python3 scripts/macos_native_validation.py --ci ${{ env.CRATES == 'true' && '--crates-ran' || '' }} \
+            --target-dir target --output "$RUNNER_TEMP/zgx-macos-parity" 2>&1 | tee "$RUNNER_TEMP/zgx-metal-tests.log"
       # Off-screen: no window is shown, the keys go straight to it.
       - name: Shortcuts while a web page has the keyboard
         if: ${{ !cancelled() && env.METAL == 'true' }}
