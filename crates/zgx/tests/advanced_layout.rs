@@ -143,6 +143,38 @@ fn a_reversed_line_packs_from_its_own_start() {
     near(bounds(&ui, &view, "g").y, 32. + 68.);
 }
 #[test]
+fn wrap_reverse_aligns_items_to_their_lines_own_start() {
+    // Under `wrap_reverse` a line's cross start is its bottom: `items_start`
+    // (CSS's `flex-start`) puts a shorter item at its line's bottom and
+    // `items_end` at its top, as Chrome lays out `flex-wrap: wrap-reverse`
+    // (each item's top from its row's: 24, 16, 0 and 16, 16, 0).
+    let mut ui = Ui::new(400., 300.);
+    let lines = |p: &str, end: bool| {
+        let row = row().w(100.).flex_wrap_reverse().gap(4.);
+        let row = if end {
+            row.items_end()
+        } else {
+            row.items_start()
+        };
+        row.child(div().id(format!("{p}0")).size(38., 12.))
+            .child(div().id(format!("{p}1")).size(38., 20.))
+            .child(div().id(format!("{p}2")).size(38., 12.))
+    };
+    let view = ui.mount(
+        column()
+            .items_start()
+            .child(lines("s", false))
+            .child(lines("e", true)),
+    );
+    ui.prepare_frame();
+    let tops = |p: &str| {
+        let top = bounds(&ui, &view, &format!("{p}2")).y;
+        [0, 1, 2].map(|k| bounds(&ui, &view, &format!("{p}{k}")).y - top)
+    };
+    assert_eq!(tops("s"), [24., 16., 0.]);
+    assert_eq!(tops("e"), [16., 16., 0.]);
+}
+#[test]
 fn reverse_basis_grow_and_self_alignment() {
     let mut ui = Ui::new(400., 200.);
     let view = ui.mount(
