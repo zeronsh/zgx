@@ -354,6 +354,111 @@ fn dotted_borders_draw_dots_along_the_border() {
     assert!((10..=16).contains(&dashed), "{dashed} changes: {line:?}");
 }
 
+/// A white border of `style`, `width` wide, round a black box `(w, h)` at
+/// (10, 10) rounded `radius`, read back at 1x.
+fn css_border(style: BorderStyle, width: f32, (w, h): (f32, f32), radius: f32) -> Vec<u8> {
+    let mut scene = Scene::new(w + 20., h + 20.);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    let node = scene.append(
+        scene.root(),
+        NodeKind::Quad(QuadStyle {
+            fill: Color(0, 0, 0, 255),
+            border_color: Color(255, 255, 255, 255),
+            border_width: width,
+            radius,
+            decoration: Some(Arc::new(Decoration {
+                border_style: style,
+                ..Default::default()
+            })),
+            ..Default::default()
+        }),
+        Style {
+            width: Some(w),
+            height: Some(h),
+            ..Default::default()
+        },
+    );
+    scene.set_transform(node, Transform { x: 10., y: 10. });
+    let mut gpu = GpuRenderer::new((w + 20.) as u32, (h + 20.) as u32).unwrap();
+    let report = scene.flush();
+    gpu.render(&scene, &report.damage).unwrap();
+    gpu.readback().unwrap()
+}
+
+/// CSS's dashes and dots fall where Chrome's do (Blink's `BoxBorderPainter`):
+/// along each side of a square box from corner to corner, a whole dash or
+/// dot on each, the gap between them stretched to fit; all round a rounded
+/// one, along its middle line, inset by half the width in whole pixels.
+#[test]
+fn css_dashes_and_dots_fall_as_chromes() {
+    let runs = |line: &[u8]| {
+        let bright: Vec<bool> = line.iter().map(|v| *v > 128).collect();
+        let starts = (1..bright.len()).filter(|&i| bright[i] && !bright[i - 1]);
+        starts.count() + usize::from(bright[0])
+    };
+    // 1 pixel dashed along 100: dashes 3 long, 20 of them 2.1 apart, the
+    // first from the left corner and the last to the right.
+    let width = 120;
+    let pixels = css_border(BorderStyle::CSS_DASHED, 1., (100., 50.), 0.);
+    let top: Vec<u8> = (10..110).map(|x| pixels[(10 * width + x) * 4]).collect();
+    assert_eq!(runs(&top), 20, "{top:?}");
+    assert!(top[0] > 230 && top[2] > 230 && top[99] > 230, "{top:?}");
+    assert!(top[3] < 128 && top[96] < 128, "{top:?}");
+    // 4 pixels dotted along 100: round dots 4 across, as many as fit at
+    // twice that, both ends' whole (centred 2 in from each corner).
+    let pixels = css_border(BorderStyle::DOTTED, 4., (100., 50.), 0.);
+    let top: Vec<u8> = (10..110).map(|x| pixels[(12 * width + x) * 4]).collect();
+    assert_eq!(runs(&top), 13, "{top:?}");
+    assert!(top[1] > 200 && top[98] > 200, "{top:?}");
+    // 3 pixels dashed round a pill 100 by 65: its middle line inset by 1,
+    // not 1.5, 267 long: 30 dashes of 6, not the 29 of a line 264 long.
+    let (w, h, inset) = (100_f32, 65_f32, 1.5_f32);
+    let pixels = css_border(BorderStyle::CSS_DASHED, 3., (w, h), 32.5);
+    let width = (w + 20.) as usize;
+    let (x0, y0) = (10. + inset, 10. + inset);
+    let (rw, rh, r) = (w - 2. * inset, h - 2. * inset, 31_f32);
+    let straight = 2. * (rw - 2. * r) + 2. * (rh - 2. * r);
+    let around = straight + 2. * std::f32::consts::PI * r;
+    let at = |s: f32| -> (f32, f32) {
+        let mut s = s;
+        let corners = [
+            (x0 + rw - r, y0 + r, -std::f32::consts::FRAC_PI_2),
+            (x0 + rw - r, y0 + rh - r, 0.),
+            (x0 + r, y0 + rh - r, std::f32::consts::FRAC_PI_2),
+            (x0 + r, y0 + r, std::f32::consts::PI),
+        ];
+        let sides = [
+            ((x0 + r, y0), (1., 0.), rw - 2. * r),
+            ((x0 + rw, y0 + r), (0., 1.), rh - 2. * r),
+            ((x0 + rw - r, y0 + rh), (-1., 0.), rw - 2. * r),
+            ((x0, y0 + rh - r), (0., -1.), rh - 2. * r),
+        ];
+        for k in 0..4 {
+            let ((sx, sy), (dx, dy), length) = sides[k];
+            if s <= length {
+                return (sx + dx * s, sy + dy * s);
+            }
+            s -= length;
+            let (cx, cy, from) = corners[k];
+            let arc = std::f32::consts::FRAC_PI_2 * r;
+            if s <= arc {
+                let turn = from + s / r;
+                return (cx + r * turn.cos(), cy + r * turn.sin());
+            }
+            s -= arc;
+        }
+        (x0 + r, y0)
+    };
+    let ring: Vec<u8> = (0..4000)
+        .map(|k| {
+            let (x, y) = at(around * k as f32 / 4000.);
+            pixels[(y as usize * width + x as usize) * 4]
+        })
+        .collect();
+    let dashes = runs(&ring) - usize::from(ring[0] > 128 && ring[3999] > 128);
+    assert_eq!(dashes, 30, "{ring:?}");
+}
+
 /// An outline drawn dotted or dashed (`Scene::set_outline_style`) rings the
 /// box outside it as a solid one does, broken as asked, and rasterizes once;
 /// a solid one stays the shader's ring (no raster), and the box under them

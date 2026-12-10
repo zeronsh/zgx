@@ -136,15 +136,29 @@ fn rounded(rect: Rect, r: [(f32, f32); 4]) -> Path {
 }
 /// A box's detailed decoration (`style.decoration`) as canvas commands, at
 /// `width` by `height`: what rasterizes when it can't draw analytically.
+/// CSS's dashes and dots fall as on a 1x screen (`canvas_at`).
 pub fn canvas(style: &QuadStyle, width: f32, height: f32) -> Result<Canvas, GpuError> {
-    canvas_on(style, CornerCurve::Circular, width, height)
+    canvas_on(style, CornerCurve::Circular, width, height, 1.)
 }
-/// `canvas`, its corners on `curve`.
+/// `canvas` for drawing at `scale` device pixels a point: a border's CSS
+/// dashes or dots (`BorderStyle::CSS_DASHED`, `BorderStyle::DOTTED`) laid
+/// out in its device pixels, as Blink lays them.
+#[doc(hidden)]
+pub fn canvas_at(
+    style: &QuadStyle,
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> Result<Canvas, GpuError> {
+    canvas_on(style, CornerCurve::Circular, width, height, scale)
+}
+/// `canvas_at`, its corners on `curve`.
 pub(crate) fn canvas_on(
     style: &QuadStyle,
     curve: CornerCurve,
     width: f32,
     height: f32,
+    scale: f32,
 ) -> Result<Canvas, GpuError> {
     let Some(detail) = &style.decoration else {
         return Err(GpuError("missing detailed decoration".into()));
@@ -229,15 +243,28 @@ pub(crate) fn canvas_on(
         }
         let ring = ring.build().unwrap();
         let frame = (Rect::new(0., 0., width, height), radius);
-        styled_ring(
-            &mut canvas,
-            ring,
-            frame,
-            curve,
-            maximum,
-            detail.border_style,
-            style.border_color,
-        )?;
+        let border_style = detail.border_style;
+        // CSS's dashes, or its dots, as Blink lays a border's out (as an
+        // outline's, `css_line`), in device pixels.
+        let css = match border_style {
+            style if style.is_css_dashed() => Some(false),
+            style => (style == BorderStyle::DOTTED).then_some(true),
+        };
+        match css {
+            Some(dotted) if scale.is_finite() && scale > 0. => {
+                let line = (maximum, dotted, style.border_color);
+                css_line(&mut canvas, ring, frame, curve, line, scale);
+            }
+            _ => styled_ring(
+                &mut canvas,
+                ring,
+                frame,
+                curve,
+                maximum,
+                border_style,
+                style.border_color,
+            )?,
+        }
     }
     Ok(canvas)
 }
@@ -503,15 +530,16 @@ fn square_outline(outer: Rect, width: f32, dash: Option<(f32, f32)>, scale: f32)
 /// `None`: CSS's dots) in device pixels, the gap evened out round it
 /// (`SelectBestDashGap`), stroked 2.2 times as wide, for the ring to cut;
 /// round dots (past 3 pixels) as wide as it. In points, `scale` device
-/// pixels each.
+/// pixels each; its corners on `curve`. (Half an odd width is a whole pixel
+/// less a half: Blink's `CenterOutsets` cuts it to whole pixels.)
 fn rounded_outline(
     outer: Rect,
-    corners: [(f32, f32); 4],
+    (corners, curve): ([(f32, f32); 4], CornerCurve),
     width: f32,
     dash: Option<(f32, f32)>,
     scale: f32,
 ) -> (Path, Stroke) {
-    let half = width / scale / 2.;
+    let half = (width / 2.).floor() / scale;
     let middle = Rect::new(
         outer.x + half,
         outer.y + half,
@@ -522,7 +550,16 @@ fn rounded_outline(
     let device = |r: [(f32, f32); 4]| r.map(|(x, y)| (x * scale, y * scale));
     let rect = Rect::new(0., 0., middle.width * scale, middle.height * scale);
     // (Skia's length, its whole pixels.)
-    let around = perimeter(rect, device(radii)).trunc();
+    let around = match curve {
+        CornerCurve::Circular => perimeter(rect, device(radii)),
+        CornerCurve::Continuous => {
+            let points = continuous_points(rect, device(radii));
+            let next = points.iter().cycle().skip(1);
+            let lines = points.iter().zip(next);
+            lines.map(|(a, b)| (b.0 - a.0).hypot(b.1 - a.1)).sum()
+        }
+    }
+    .trunc();
     let dotted = dash.is_none();
     let (on, off) = dash.unwrap_or((width, width));
     let (pattern, cap, thick) = if dotted && width > 3. {
@@ -551,7 +588,38 @@ fn rounded_outline(
         dash,
         ..Default::default()
     };
-    (rounded(middle, radii), stroke)
+    let shape = match curve {
+        CornerCurve::Continuous => rounded_continuous,
+        CornerCurve::Circular => rounded,
+    };
+    (shape(middle, radii), stroke)
+}
+/// A border's CSS dashes or dots (`dotted`), `width` wide at most round
+/// `outer` (its corners `radius`, on `curve`), in `color`, as Blink paints
+/// them at `scale` (`BoxBorderPainter`): in whole device pixels, as an
+/// outline's are (`square_outline`, `rounded_outline`), the rounded ones
+/// cut to the border's `ring`.
+fn css_line(
+    canvas: &mut Canvas,
+    ring: Path,
+    (outer, radius): (Rect, [(f32, f32); 4]),
+    curve: CornerCurve,
+    (width, dotted, color): (f32, bool, zgx::scene::Color),
+    scale: f32,
+) {
+    let thick = (width * scale).round().max(1.);
+    let dash = (!dotted).then(|| BorderStyle::dash_ratio(thick));
+    if radius.iter().all(|&(x, y)| x <= 0. && y <= 0.) {
+        if let Some(lines) = square_outline(outer, thick, dash, scale) {
+            canvas.fill(lines, color);
+        }
+        return;
+    }
+    let (line, stroke) = rounded_outline(outer, (radius, curve), thick, dash, scale);
+    canvas
+        .clip(ring, FillRule::EvenOdd)
+        .stroke(line, color, stroke)
+        .restore();
 }
 /// A dashed or dotted outline (`Scene::outline_style`) of a box of `style`
 /// `width` by `height`, on a canvas the size of the outline's outer box
@@ -629,6 +697,7 @@ pub(crate) fn outline_canvas_at(
                 canvas.fill(lines, outline.color);
             }
         } else {
+            let corners = (corners, CornerCurve::Circular);
             let (line, stroke) = rounded_outline(outer, corners, width, dash, scale);
             canvas
                 .clip(ring.build().unwrap(), FillRule::EvenOdd)
