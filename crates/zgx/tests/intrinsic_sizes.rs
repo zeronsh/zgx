@@ -135,3 +135,35 @@ fn a_content_size_given_later_or_to_a_new_child_takes_hold() {
     ui.prepare_frame();
     assert_eq!(ui.scene.borrow().bounds(a).width, 300.);
 }
+
+/// A least or largest height from what the box holds is its height at its
+/// width (CSS's `min-height: min-content`, `max-height: max-content` or
+/// `fit-content`): a wrapping row of three 40-wide boxes is two lines (20)
+/// tall in 100, one line (10) in 200.
+#[test]
+fn a_least_or_largest_height_by_content_is_its_height_at_its_width() {
+    let wrapping = |id: &str| {
+        let mut row = row().id(id).flex_wrap();
+        for _ in 0..3 {
+            row = row.child(div().size(40., 10.).shrink_0());
+        }
+        row
+    };
+    let mut ui = Ui::new(100., 400.);
+    let view = ui.mount(
+        column()
+            .w_full()
+            .h(300.)
+            .child(wrapping("least").h(5.).min_h_calc(size("min-content")))
+            .child(wrapping("most").h(100.).max_h_calc(size("max-content")))
+            .child(wrapping("fit").h(100.).max_h_calc(size("fit-content"))),
+    );
+    let heights = |ui: &mut Ui| {
+        ui.prepare_frame();
+        let scene = ui.scene.borrow();
+        ["least", "most", "fit"].map(|id| scene.bounds(view.find(id).unwrap()).height)
+    };
+    assert_eq!(heights(&mut ui), [20., 20., 20.]);
+    ui.scene.borrow_mut().resize(200., 400.);
+    assert_eq!(heights(&mut ui), [10., 10., 10.]);
+}
