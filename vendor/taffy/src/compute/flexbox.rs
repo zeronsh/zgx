@@ -523,26 +523,34 @@ fn generate_anonymous_flex_items(
             let box_sizing_adjustment =
                 if child_style.box_sizing() == BoxSizing::ContentBox { pb_sum } else { Size::ZERO };
             let size = child_style.size().maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis));
+            // zgx: a flex item's limits hold its own axes; none passes through its aspect ratio
+            // to the other as a limit (Chrome: `flex-grow: 1; aspect-ratio: 3; max-height:
+            // 50px` grown to 240 is 240x50, not held to 150 wide). Its cross minimum reaches the
+            // main axis as its automatic minimum alone (`automatic_min_through_ratio`).
+            let min_size =
+                child_style.min_size().maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis));
+            let max_size =
+                child_style.max_size().maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis));
+            let (size, min_size) = match aspect_ratio {
+                None => (size, min_size),
+                Some(ratio) => (
+                    size_through_ratio(size, min_size, max_size, ratio),
+                    automatic_min_through_ratio(
+                        constants.dir,
+                        min_size,
+                        max_size,
+                        size,
+                        child_style.overflow(),
+                        ratio,
+                    ),
+                ),
+            };
             FlexItem {
                 node: child,
                 order: index as u32,
-                size: size.maybe_apply_aspect_ratio(aspect_ratio).maybe_add(box_sizing_adjustment),
-                min_size: transfer_limit(
-                    child_style
-                        .min_size()
-                        .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis)),
-                    size,
-                    aspect_ratio,
-                )
-                .maybe_add(box_sizing_adjustment),
-                max_size: transfer_limit(
-                    child_style
-                        .max_size()
-                        .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis)),
-                    size,
-                    aspect_ratio,
-                )
-                .maybe_add(box_sizing_adjustment),
+                size: size.maybe_add(box_sizing_adjustment),
+                min_size: min_size.maybe_add(box_sizing_adjustment),
+                max_size: max_size.maybe_add(box_sizing_adjustment),
 
                 inset: child_style
                     .inset()
@@ -583,23 +591,42 @@ fn generate_anonymous_flex_items(
         .collect()
 }
 
-/// zgx: a min or max size transfers through the aspect ratio only into an axis whose preferred
-/// size is auto (CSS Sizing 4 §5.2): `width: 30px; aspect-ratio: 1; max-height: 20px` stays 30 wide.
-#[inline(always)]
-fn transfer_limit(limit: Size<Option<f32>>, size: Size<Option<f32>>, aspect_ratio: Option<f32>) -> Size<Option<f32>> {
-    // Most items have no ratio: their limits as they are.
-    match aspect_ratio {
-        None => limit,
-        Some(ratio) => transfer_limit_by(limit, size, ratio),
-    }
-}
+/// zgx: an item's set size, its other side through its aspect ratio from the side it sets as that
+/// side's own limits hold it (Chrome: `height: 30px; max-height: 20px; aspect-ratio: 3` is 60 wide).
 #[cold]
 #[inline(never)]
-fn transfer_limit_by(limit: Size<Option<f32>>, size: Size<Option<f32>>, ratio: f32) -> Size<Option<f32>> {
-    let transferred = limit.maybe_apply_aspect_ratio(Some(ratio));
-    Size {
-        width: if size.width.is_some() { limit.width } else { transferred.width },
-        height: if size.height.is_some() { limit.height } else { transferred.height },
+fn size_through_ratio(
+    size: Size<Option<f32>>,
+    min_size: Size<Option<f32>>,
+    max_size: Size<Option<f32>>,
+    ratio: f32,
+) -> Size<Option<f32>> {
+    let held = size.maybe_clamp(min_size, max_size).maybe_apply_aspect_ratio(Some(ratio));
+    Size { width: size.width.or(held.width), height: size.height.or(held.height) }
+}
+
+/// zgx: an item's minimum sizes, an automatic main minimum (none named, no set main size, and
+/// not a scroll container along the main axis) taken from its cross minimum through its aspect
+/// ratio, held to its main maximum, as CSS's content size suggestion for a box of a ratio is
+/// (Chrome: `flex-grow: 1; aspect-ratio: 3; min-height: 100px` in a 240-wide row is 300 wide;
+/// with `min-width: 0` or `overflow: hidden`, 240).
+#[cold]
+#[inline(never)]
+fn automatic_min_through_ratio(
+    dir: FlexDirection,
+    min_size: Size<Option<f32>>,
+    max_size: Size<Option<f32>>,
+    size: Size<Option<f32>>,
+    overflow: Point<Overflow>,
+    ratio: f32,
+) -> Size<Option<f32>> {
+    let transferred = Size { width: min_size.height.map(|h| h * ratio), height: min_size.width.map(|w| w / ratio) };
+    let automatic = min_size.main(dir).is_none()
+        && size.main(dir).is_none()
+        && !overflow.main(dir).is_scroll_container();
+    match automatic {
+        true => min_size.with_main(dir, transferred.main(dir).maybe_min(max_size.main(dir))),
+        false => min_size,
     }
 }
 

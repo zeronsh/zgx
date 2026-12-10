@@ -116,6 +116,86 @@ fn a_box_grown_by_flex_takes_its_other_side_through_its_aspect_ratio() {
 }
 
 #[test]
+fn a_flex_items_limits_hold_its_own_axes_through_its_aspect_ratio() {
+    // A flex item's min and max sizes hold the axis they name; none passes
+    // through its ratio to the other as a limit. Chrome's numbers, each item
+    // alone in a row 200 high (or a column 400 high), at its start unless
+    // stretched:
+    // - `flex-grow: 1; aspect-ratio: 3; max-height: 50px` in 240: 240x50 (a
+    //   maximum width of 150 through the ratio would cap its flexing);
+    // - the same with `min-height: 100px`: 300x100, its automatic minimum
+    //   its content's (300 wide through the ratio); 240x100 with
+    //   `min-width: 0`, or clipped (`overflow: hidden`, no automatic minimum);
+    // - `aspect-ratio: 3; min-height: 50px; max-width: 120px` in 100:
+    //   120x50, the automatic minimum held to its maximum;
+    // - `height: 30px; max-height: 20px; aspect-ratio: 3`: 60x20, its width
+    //   from its height as its maximum holds it;
+    // - stretched with `flex: none; max-width: 60px`: 60x200, its height not
+    //   held to 20;
+    // - grown down a column with `max-width: 50px; aspect-ratio: 0.5`: 50x400.
+    #[derive(Clone, Copy)]
+    enum Line {
+        Row(f32),
+        Stretched,
+        Column,
+    }
+    let cases = [
+        (
+            div().grow().aspect_ratio(3.).max_h(50.),
+            Line::Row(240.),
+            (240., 50.),
+        ),
+        (
+            div().grow().aspect_ratio(3.).min_h(100.),
+            Line::Row(240.),
+            (300., 100.),
+        ),
+        (
+            div().grow().min_w(0.).aspect_ratio(3.).min_h(100.),
+            Line::Row(240.),
+            (240., 100.),
+        ),
+        (
+            div().grow().overflow_hidden().aspect_ratio(3.).min_h(100.),
+            Line::Row(240.),
+            (240., 100.),
+        ),
+        (
+            div().aspect_ratio(3.).min_h(50.).max_w(120.),
+            Line::Row(100.),
+            (120., 50.),
+        ),
+        (
+            div().h(30.).max_h(20.).aspect_ratio(3.),
+            Line::Row(240.),
+            (60., 20.),
+        ),
+        (
+            div().shrink_0().aspect_ratio(3.).max_w(60.),
+            Line::Stretched,
+            (60., 200.),
+        ),
+        (
+            div().grow().aspect_ratio(0.5).max_w(50.),
+            Line::Column,
+            (50., 400.),
+        ),
+    ];
+    for (index, (item, line, size)) in cases.into_iter().enumerate() {
+        let mut ui = Ui::new(800., 600.);
+        let line = match line {
+            Line::Row(width) => row().w(width).h(200.).items_start(),
+            Line::Stretched => row().w(240.).h(200.),
+            Line::Column => column().w(240.).h(400.).items_start(),
+        };
+        let handle = ui.mount(column().items_start().child(line.child(item.id("a"))));
+        ui.prepare_frame();
+        let rect = ui.scene.borrow().bounds(handle.find("a").unwrap());
+        assert_eq!((rect.width, rect.height), size, "case {index}");
+    }
+}
+
+#[test]
 fn an_image_with_an_aspect_ratio_and_one_size_takes_the_other_from_it() {
     // CSS: `width: 300px; aspect-ratio: 2` is 300x150, `height: 100px;
     // aspect-ratio: 2` 200x100, and an aspect ratio alone keeps the
