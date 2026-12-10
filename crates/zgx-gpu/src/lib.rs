@@ -19440,6 +19440,22 @@ impl GpuRenderer {
             content.is_some_and(|content| scene.area_shows(*id, content))
         });
     }
+    /// The textures of the layers that show as well, for a window at rest a
+    /// long while (the host's `trim_atlas`, 30 s on): memory at rest over
+    /// the next frame, which draws again each layer its damage reaches (what
+    /// is drawn of it stays in the window meanwhile). Plumbing for
+    /// zgx-desktop, not a stable API.
+    #[doc(hidden)]
+    pub fn rest_layers(&mut self) {
+        self.layers.clear();
+        // Their effect slots go with them (`trim` let the atlas go).
+        self.effects = None;
+    }
+    /// Whether it holds any layer's texture (`rest_layers` gives them back).
+    #[doc(hidden)]
+    pub fn holds_layers(&self) -> bool {
+        !self.layers.is_empty()
+    }
     /// Metal's queue let go of, for a window at rest a while (`rest_queue`'s
     /// caller waits `QUEUE_REST_DELAY` past `trim`): the driver's memory for it,
     /// up to 174 MB, given back. A queue idle that long is as slow to start

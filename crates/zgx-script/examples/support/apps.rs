@@ -81,6 +81,9 @@ pub trait Drawing {
     fn draw(&mut self, scene: &zgx::scene::Scene, damage: &[Rect]);
     /// Wait for what was drawn to be done.
     fn finish(&mut self) {}
+    /// The app's interactions done, its window still: an audit's look at
+    /// what the drawing holds at rest (`rest_audit`).
+    fn rest(&mut self, _scene: &zgx::scene::Scene) {}
 }
 /// Makes an app's drawing for its scene of `size` (points), if any.
 pub type MakeDrawing<'a> =
@@ -107,6 +110,13 @@ struct Bench {
     /// runs (under cachegrind, some fifty times slower). With the frames
     /// moved so far.
     clock: Option<(zgx::clock::VirtualClock, u32)>,
+}
+impl Drop for Bench {
+    fn drop(&mut self) {
+        if let Some(drawing) = &mut self.drawing {
+            drawing.rest(&self.app.ui.scene.borrow());
+        }
+    }
 }
 impl Bench {
     fn new(script: &str, size: (f32, f32), args: &[String], make: MakeDrawing) -> Self {

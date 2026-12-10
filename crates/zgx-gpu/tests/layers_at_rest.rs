@@ -4,7 +4,9 @@
 //! moved out of the window or scaled back to none lets its texture go at
 //! rest, and draws again, as it was, when it shows again; a layer that shows
 //! keeps its texture, however the last frame's damage missed it, and the
-//! next frame draws over it with no repaint.
+//! next frame draws over it with no repaint, until the window has been at
+//! rest a long while (`rest_layers`, with the host's 30 s `trim_atlas`): then
+//! it goes too, and the next frame reaching it draws it again.
 use zgx::scene::*;
 use zgx_gpu::{GpuRenderer, GpuStats};
 
@@ -204,5 +206,36 @@ fn a_layer_that_shows_keeps_its_texture_at_rest() {
     // Drawn over after rest: composited from what it kept.
     scene.set_kind(dot, NodeKind::Rect(Color(0, 0, 0, 255)));
     assert_eq!(frame(&mut gpu, &mut scene).layer_repaints, 0);
+    assert_eq!(gpu.readback().unwrap(), fresh(&scene));
+}
+
+#[test]
+fn a_layer_that_shows_lets_its_texture_go_at_rest_a_long_while_and_draws_again() {
+    let _fixture = gpu_fixture();
+    let (mut scene, card) = window(0.5);
+    let root = scene.root();
+    // Under the card's corner: damaging it reaches part of the card.
+    let dot = scene.append(
+        root,
+        NodeKind::Rect(Color(0, 0, 0, 255)),
+        placed(130., 130., 20.),
+    );
+    let mut gpu = renderer();
+    frame(&mut gpu, &mut scene);
+    assert!(gpu.holds_layers());
+    rest(&mut gpu, &scene);
+    assert_eq!(textures(&gpu).0, 1, "at 1.5 s, kept: it shows");
+    // At 30 s (the host's `trim_atlas`): it goes too.
+    gpu.trim_atlas();
+    gpu.rest_layers();
+    assert_eq!(textures(&gpu), (0, 0));
+    assert!(!gpu.holds_layers());
+    // Nothing changed, nothing drawn.
+    let stats = frame(&mut gpu, &mut scene);
+    assert_eq!((stats.draw_calls, stats.layer_repaints), (0, 0));
+    // A frame reaching it draws it again, the window as a fresh one draws it.
+    scene.set_kind(dot, NodeKind::Rect(Color(9, 90, 9, 255)));
+    assert_eq!(frame(&mut gpu, &mut scene).layer_repaints, 1);
+    assert!(scene.is_layer(card));
     assert_eq!(gpu.readback().unwrap(), fresh(&scene));
 }
