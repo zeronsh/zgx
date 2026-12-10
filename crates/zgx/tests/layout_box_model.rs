@@ -97,6 +97,73 @@ fn borders_sit_inside_a_box_and_its_content_inside_them() {
     }
 }
 
+/// A box narrower than its padding and border is as wide as they are (its
+/// content box empty), as CSS's border-box: an empty one, one holding a
+/// child, and one whose border alone is wider.
+#[test]
+fn a_box_is_never_narrower_than_its_padding_and_border() {
+    for taffy in [false, true] {
+        let (ui, handle) = mount(
+            column()
+                .items_start()
+                .child(div().id("empty").w(20.).h(12.).px(15.))
+                .child(
+                    column()
+                        .id("holding")
+                        .w(10.)
+                        .h(4.)
+                        .p(8.)
+                        .child(div().id("held").w_full().h(2.)),
+                )
+                .child(
+                    div()
+                        .id("bordered")
+                        .w(4.)
+                        .h(4.)
+                        .border(3.)
+                        .border_color(RED),
+                )
+                .when(taffy, |v| v.child(advanced())),
+        );
+        let empty = rect(&ui, &handle, "empty");
+        assert_eq!((empty.width, empty.height), (30., 12.), "taffy: {taffy}");
+        let holding = rect(&ui, &handle, "holding");
+        assert_eq!(
+            (holding.width, holding.height),
+            (16., 16.),
+            "taffy: {taffy}"
+        );
+        let held = rect(&ui, &handle, "held");
+        assert_eq!((held.x - holding.x, held.width), (8., 0.), "taffy: {taffy}");
+        let bordered = rect(&ui, &handle, "bordered");
+        assert_eq!(
+            (bordered.width, bordered.height),
+            (6., 6.),
+            "taffy: {taffy}"
+        );
+    }
+}
+/// Padding by percentage floors a box as padding in points does, on
+/// taffy's path too, and again as the width it is a percentage of changes.
+#[test]
+fn a_box_is_never_narrower_than_its_padding_by_percentage() {
+    let mut ui = Ui::new(600., 400.);
+    let handle = ui.mount(
+        row()
+            .w_full()
+            .items_start()
+            .child(div().id("padded").w(10.).h(10.).px_percent(10.))
+            .child(div().id("next").w(10.).h(10.))
+            .child(advanced()),
+    );
+    ui.prepare_frame();
+    assert_eq!(rect(&ui, &handle, "padded").width, 120.);
+    assert_eq!(rect(&ui, &handle, "next").x, 120.);
+    ui.scene.borrow_mut().resize(300., 400.);
+    ui.prepare_frame();
+    assert_eq!(rect(&ui, &handle, "padded").width, 60.);
+    assert_eq!(rect(&ui, &handle, "next").x, 60.);
+}
 #[test]
 fn paint_only_rings_take_no_room() {
     let (ui, h) = mount(
@@ -760,7 +827,8 @@ fn a_tree_thousands_deep_lays_out_on_a_small_stack() {
 
 /// An empty box is as large as its padding and border, within its limits,
 /// unless sized: a gap between nothing adds nothing, in a row, a column or
-/// an overlay, and resizing it lays out again.
+/// an overlay, and resizing it lays out again. A maximum below its padding
+/// leaves it its padding (CSS's border-box: the content box is empty).
 #[test]
 fn empty_boxes_are_their_padding_or_their_size() {
     let (ui, handle) = mount(
@@ -780,12 +848,13 @@ fn empty_boxes_are_their_padding_or_their_size() {
     assert_eq!(size("column"), (6., 12.));
     assert_eq!(size("overlay"), (30., 8.));
     assert_eq!(size("sized"), (12., 7.));
-    assert_eq!(size("capped"), (40., 25.));
+    assert_eq!(size("capped"), (40., 40.));
 }
 
 /// An empty box is the size it is given, however it is given: its width
 /// and height, a percentage of its parent, its parent's stretch across,
-/// within its minimum and maximum, and never below zero.
+/// within its minimum and maximum, and never below zero or its padding and
+/// border.
 #[test]
 fn sized_empty_boxes_are_the_size_they_are_given() {
     let (ui, handle) = mount(
@@ -805,7 +874,7 @@ fn sized_empty_boxes_are_the_size_they_are_given() {
         let r = rect(&ui, &handle, id);
         (r.width, r.height)
     };
-    assert_eq!(size("fixed"), (12., 7.));
+    assert_eq!(size("fixed"), (12., 8.));
     assert_eq!(size("half"), (100., 5.));
     assert_eq!(size("floor"), (30., 4.));
     assert_eq!(size("ceiling"), (60., 4.));

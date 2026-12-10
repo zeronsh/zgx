@@ -254,6 +254,36 @@ fn grid_lines(lines: &crate::grid_tracks::GridLines) -> t::Line<t::GridPlacement
         end: edge(&lines.end),
     }
 }
+/// A leaf's own width and height (and limits, `style`'s, in points) no
+/// less than `pad` and `border`, the padding (percentages resolved) and
+/// border of what it lays out as, as `measure_uncached` floors its box
+/// (CSS's border-box): taffy, given neither for a leaf, would place it at
+/// the smaller size. Each set from `style` again, floored or not, so that
+/// a new floor (a percentage's new basis) replaces the last.
+fn floor_leaf_size(mapped: &mut t::Style, style: &Style, pad: Insets, border: Insets) {
+    let across = pad.left.max(0.) + pad.right.max(0.) + border.left + border.right;
+    let down = pad.top.max(0.) + pad.bottom.max(0.) + border.top + border.bottom;
+    let options = style.layout_options.as_deref();
+    // The largest size, as `style_with` maps it, if in points.
+    let largest = |given: Option<Length>, own: Option<f32>| match given {
+        Some(Length::Px(size)) => Some(size),
+        Some(_) => None,
+        None => own,
+    };
+    let floor = |size: Option<f32>, floor: f32, to: &mut t::Dimension| {
+        if let Some(size) = size {
+            *to = t::Dimension::length(size.max(floor));
+        }
+    };
+    let width = style.width.filter(|_| !style.intrinsic_width);
+    floor(width, across, &mut mapped.size.width);
+    let max = largest(options.and_then(|o| o.max_width), style.max_width);
+    floor(max, across, &mut mapped.max_size.width);
+    let height = style.height.filter(|_| !style.intrinsic_height);
+    floor(height, down, &mut mapped.size.height);
+    let max = largest(options.and_then(|o| o.max_height), style.max_height);
+    floor(max, down, &mut mapped.max_size.height);
+}
 fn style(style: &Style, layout: Layout, leaf: bool) -> t::Style {
     let options = style.layout_options.as_deref().copied().unwrap_or_default();
     style_with(style, options, layout, leaf)
@@ -573,6 +603,9 @@ impl Scene {
             // its styles, each time a parent's bases change.
             let (widths, heights) = self.own_percent_bases(*child);
             if (width && widths) || (height && heights) {
+                if width && widths {
+                    self.refloor_leaf(cache, *child, *key, bases);
+                }
                 cache
                     .tree
                     .mark_dirty(*key)
@@ -690,6 +723,57 @@ impl Scene {
                     .set_style(*key, mapped)
                     .expect("retained style update");
             }
+        }
+    }
+    /// The padding (percentages of `bases`' width resolved) and border of
+    /// `laid`, a leaf's own box, that its size in its parent's tree is
+    /// floored at (`floor_leaf_size`).
+    fn leaf_floor(&self, laid: NodeId, bases: (Option<f32>, Option<f32>)) -> (Insets, Insets) {
+        let probe = Constraints {
+            percent_width: bases.0,
+            percent_height: bases.1,
+            ..Constraints::default()
+        };
+        (self.resolved_padding(laid, probe), self.layout_border(laid))
+    }
+    /// Floor `child`'s leaf (`key`) again at its padding by percentage, the
+    /// width it is a percentage of now `bases`'.
+    #[cold]
+    #[inline(never)]
+    fn refloor_leaf(
+        &self,
+        cache: &mut AdvancedLayoutCache,
+        child: NodeId,
+        key: t::NodeId,
+        bases: (Option<f32>, Option<f32>),
+    ) {
+        let laid = self.laid_out_as(child);
+        let by_percent = self
+            .node(laid)
+            .style
+            .layout_options
+            .as_deref()
+            .is_some_and(|o| {
+                [
+                    o.padding.left,
+                    o.padding.right,
+                    o.padding.top,
+                    o.padding.bottom,
+                ]
+                .into_iter()
+                .any(|side| matches!(side, Some(Length::Percent(_))))
+            });
+        if !by_percent {
+            return;
+        }
+        let (pad, border) = self.leaf_floor(laid, bases);
+        let mut mapped = cache.tree.style(key).expect("retained style").clone();
+        floor_leaf_size(&mut mapped, &self.node(child).style, pad, border);
+        if cache.tree.style(key).expect("retained style") != &mapped {
+            cache
+                .tree
+                .set_style(key, mapped)
+                .expect("retained style update");
         }
     }
     /// Resolved padding from the most recent layout, including percentages.
@@ -974,6 +1058,8 @@ impl Scene {
                 let bases = cache.bases;
                 let map = |scene: &Self| {
                     let mut mapped = style(&scene.node(*child).style, Layout::Column, true);
+                    let (pad, border) = scene.leaf_floor(laid, bases);
+                    floor_leaf_size(&mut mapped, &scene.node(*child).style, pad, border);
                     if scene.node(*child).style.layout_options.is_some() {
                         scene.map_size_calcs(*child, &mut mapped, bases);
                         scene.map_grid_place(*child, &mut mapped);
@@ -1468,6 +1554,8 @@ impl Scene {
         let was = cache.tree.style(*key).ok()?;
         // Its new style, mapped as its parent's layout maps it.
         let mut now = style(given, Layout::Column, true);
+        let (pad, border) = self.leaf_floor(self.laid_out_as(id), cache.bases);
+        floor_leaf_size(&mut now, given, pad, border);
         if given.layout_options.is_some() {
             self.map_size_calcs(id, &mut now, cache.bases);
             self.map_grid_place(id, &mut now);
