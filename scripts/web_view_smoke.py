@@ -1491,13 +1491,17 @@ def wayland(args, output, private):
 
         def ime_wayland(session, checks):
             session.click(120, 80)
+            # Pinyin, switched on in the field's input context: Fcitx has one
+            # once the field's text input reaches it through Sway, a turn or
+            # more after the click, and until then switches nothing on. Its
+            # state reads 2 once the context it has is on.
             deadline = time.monotonic() + 10
-            while subprocess.run(["fcitx5-remote", "-s", "pinyin"], env=env, capture_output=True).returncode:
+            while subprocess.run(["fcitx5-remote"], env=env, capture_output=True, text=True).stdout.strip() != "2":
                 if time.monotonic() > deadline:
-                    raise RuntimeError("Fcitx never loaded Pinyin")
+                    raise RuntimeError("Fcitx never switched Pinyin on in the field")
+                subprocess.run(["fcitx5-remote", "-s", "pinyin"], env=env, capture_output=True)
+                subprocess.run(["fcitx5-remote", "-o"], env=env, capture_output=True)
                 time.sleep(.1)
-            subprocess.run(["fcitx5-remote", "-o"], env=env, check=True)
-            time.sleep(.3)
             def typing(word="ni"):
                 for character in word:
                     session.xdo("type", "--clearmodifiers", "--delay", 90, character)
