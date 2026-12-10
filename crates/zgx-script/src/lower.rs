@@ -10698,6 +10698,10 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             (Right, l) => return s.right(l),
             (Bottom, l) => return s.bottom(l),
             (Basis, l) => return s.flex_basis(l),
+            (Gap, Length::Px(v)) => return s.gap(v),
+            // A percentage (of the container's own width and height, CSS's)
+            // each way.
+            (Gap, l) => return s.gap_x(l).gap_y(l),
             (GapX, l) => return s.gap_x(l),
             (GapY, l) => return s.gap_y(l),
             _ => {}
@@ -10710,7 +10714,6 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (Aspect, Lit::Num(v)) => s.aspect_ratio(*v),
         (Absolute, Lit::Bool(true)) => s.absolute(),
         (Relative, Lit::Bool(true)) => s.relative(),
-        (Gap, Lit::Num(v)) => s.gap(*v),
         (Direction, Lit::Str(v)) => match &**v {
             "row" => s.flex_row(),
             "row_reverse" => s.flex_row_reverse(),

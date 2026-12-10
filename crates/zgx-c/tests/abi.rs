@@ -725,3 +725,16 @@ fn messages_loaded_on_an_interface_end_with_it() {
 // Composition.
 #[path = "abi/compose.rs"]
 mod compose;
+
+#[test]
+fn a_gap_takes_a_percentage() {
+    let h = Headless::new();
+    let mut t = Tree::default();
+    let a = t.node(kind::COLUMN, &[num("w", 10.), num("h", 10.)], &[]);
+    let label = t.node(kind::TEXT, &[str_prop("b")], &[]);
+    let b = t.node(kind::COLUMN, &[num("w", 10.), num("h", 10.)], &[label]);
+    let gap = p(style("gap"), tag::PERCENT, 0, 0.1f64.to_bits(), 0, 0);
+    t.node(kind::ROW, &[num("w", 200.), gap], &[a, b]);
+    h.mount(&t);
+    assert_eq!(bounds(&h, "b", 1)[0], 30.);
+}

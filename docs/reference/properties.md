@@ -37,7 +37,7 @@ The types: `Color` is `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, `"rgb(…)"`, `"rgba
 | `ps`, `pe` | `Length` | | padding at the start and end of a line (CSS's `padding-inline-start`/`-end`), which follow `dir` |
 | `m`, `mx`, `my`, `mt`, `mr`, `mb`, `ml` | `Length` | `0` | margins; `"auto"` takes the remaining space |
 | `ms`, `me` | `Length` | | margins at the start and end of a line (`margin-inline-start`/`-end`), which follow `dir` |
-| `gap` | `number` | `0` (a button: `6`) | between children |
+| `gap` | `Length` | `0` (a button: `6`) | between children; a percentage counts from the container's own width (`gap_x`) and height (`gap_y`), as CSS's |
 | `gap_x`, `gap_y` | `Length` | | per axis (a grid's or a wrapping row's) |
 
 ## Flex and grid
