@@ -50,6 +50,10 @@ ImageProps.label                              label
 ImageProps.on_error                           on_error
 ImageProps.on_load                            on_load
 ImageProps.src                                src
+LayerShaderOptions.fps                        layer_shader_with.fps
+LayerShaderOptions.geometry                   Layer_Inputs.geometry
+LayerShaderOptions.images                     Layer_Inputs.images
+LayerShaderOptions.passes                     Layer_Inputs.passes
 NodeProps.bg_shader                           bg_shader
 NodeProps.layer_bleed                         layer_bleed
 NodeProps.layer_clock                         layer_clock
@@ -80,6 +84,14 @@ RenderCanvasOptions.scale                     Render_Options.scale
 RenderCanvasOptions.width                     Render_Options.width
 RenderCanvasOptions.x                         Render_Options.x
 RenderCanvasOptions.y                         Render_Options.y
+ShaderPass.feedback                           Shader_Pass.feedback
+ShaderPass.format                             Shader_Pass.format
+ShaderPass.name                               Shader_Pass.name
+ShaderPass.once                               Shader_Pass.once
+ShaderPass.scale                              Shader_Pass.scale
+ShaderPass.shader                             Shader_Pass.shader
+ShaderPass.size                               Shader_Pass.size
+ShaderPass.steps                              Shader_Pass.steps
 SvgProps.code                                 svg_code
 SvgProps.label                                label
 SvgProps.src                                  src

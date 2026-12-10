@@ -111,8 +111,6 @@ const ODIN_LACKS: &[(&str, &str)] = &[
     ("FetchOptions", "multipart bodies"),
     ("ThemeApi", "reading, registering and following themes"),
     ("ThemeTable", "a registered theme's name and kind"),
-    ("ShaderPass", "a layer shader's passes"),
-    ("LayerShaderOptions", "passes, images and geometry"),
     ("MarkdownOptions", "lazy parsing and the first block"),
 ];
 
