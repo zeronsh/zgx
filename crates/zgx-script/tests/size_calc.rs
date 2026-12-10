@@ -64,3 +64,23 @@ fn what_is_not_a_length_says_why() {
         assert!(error.contains(says), "{error}");
     }
 }
+
+/// `box_sizing = "content-box"`: `w` and `h` measure the content, padding
+/// outside them.
+#[test]
+fn a_content_box_puts_its_padding_outside_its_width() {
+    let mut h = Harness::inline(
+        r##"local wide = ui.state("wide", 100)
+        ui.command { id = "wider", run = function() wide:set(150) end }
+        return ui.column { w = 300,
+            ui.div { id = "content", box_sizing = "content-box", w = wide, h = 10, p = 10 },
+            ui.div { id = "border", box_sizing = "border-box", w = 100, h = 10, p = 10 },
+        }"##,
+    );
+    assert_eq!(width(&mut h, "content"), 120.);
+    assert_eq!(width(&mut h, "border"), 100.);
+    // Styled again, its padding is added once.
+    assert!(h.host.run_command("wider"));
+    assert_eq!(width(&mut h, "content"), 170.);
+    assert_eq!(h.error(), None);
+}

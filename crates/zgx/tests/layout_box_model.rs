@@ -866,3 +866,54 @@ fn a_child_aligns_itself_across() {
         assert_eq!(r("right").x - r("overlay").x, 80., "taffy {taffy}");
     }
 }
+
+/// `box_sizing(ContentBox)` is CSS's `box-sizing: content-box`: its width,
+/// height and their limits measure its content, its padding and border
+/// outside them.
+#[test]
+fn a_content_box_puts_its_padding_and_border_outside_its_size() {
+    use zgx::layout::BoxSizing;
+    let (ui, handle) = mount(
+        column()
+            .w(400.)
+            .child(
+                div()
+                    .id("sized")
+                    .box_sizing(BoxSizing::ContentBox)
+                    .w(100.)
+                    .h(50.)
+                    .p(10.)
+                    .border(2.)
+                    .border_color(RED),
+            )
+            .child(
+                div()
+                    .id("limited")
+                    .box_sizing(BoxSizing::ContentBox)
+                    .max_w(100.)
+                    .h(10.)
+                    .px(10.),
+            )
+            .child(
+                div()
+                    .id("whole")
+                    .box_sizing(BoxSizing::BorderBox)
+                    .w(100.)
+                    .h(50.)
+                    .p(10.),
+            )
+            .child(
+                text("content")
+                    .id("text")
+                    .box_sizing(BoxSizing::ContentBox)
+                    .w(100.)
+                    .p(5.),
+            ),
+    );
+    let sized = rect(&ui, &handle, "sized");
+    assert_eq!((sized.width, sized.height), (124., 74.));
+    assert_eq!(rect(&ui, &handle, "limited").width, 120.);
+    let whole = rect(&ui, &handle, "whole");
+    assert_eq!((whole.width, whole.height), (100., 50.));
+    assert_eq!(rect(&ui, &handle, "text").width, 110.);
+}

@@ -21,6 +21,7 @@ style.border_over       border_over
 style.border_sides      border_sides
 style.border_style      border_style
 style.bottom            bottom
+style.box_sizing        box_sizing
 style.brightness        brightness
 style.characters        characters
 style.clip_feather      clip_feather

@@ -1119,3 +1119,25 @@ fn a_views_id_and_classes_are_the_elements_own() {
     mounted.unmount();
     host.remove();
 }
+
+/// `box_sizing` is CSS's; zgx's own default is `border-box`.
+#[wasm_bindgen_test]
+fn box_sizing_reaches_css() {
+    use zgx::layout::BoxSizing;
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .child(column().w(100.).p(10.).box_sizing(BoxSizing::ContentBox))
+            .child(column().w(100.).p(10.)),
+    );
+    let view = first(&host);
+    let width = |at: u32| {
+        let element = view.children().item(at).unwrap();
+        element.get_bounding_client_rect().width()
+    };
+    assert_eq!(width(0), 120.);
+    assert_eq!(width(1), 100.);
+}

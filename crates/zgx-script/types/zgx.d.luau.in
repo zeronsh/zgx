@@ -2154,6 +2154,9 @@ export type Styles = {
 	w_full: boolean?,
 	h_full: boolean?,
 	aspect: number?,
+	-- What `w`, `h` and their limits measure: the whole box (the default),
+	-- or its content, padding and border outside (CSS `box-sizing`).
+	box_sizing: ("border-box" | "content-box")?,
 	absolute: boolean?,
 	relative: boolean?,
 	top: Length?,
@@ -2406,6 +2409,7 @@ export type StyleProps = {
 	w_full: Reactive<boolean>?,
 	h_full: Reactive<boolean>?,
 	aspect: Reactive<number>?,
+	box_sizing: Reactive<"border-box" | "content-box">?,
 	absolute: Reactive<boolean>?,
 	relative: Reactive<boolean>?,
 	top: Reactive<Length>?,
