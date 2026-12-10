@@ -2349,3 +2349,25 @@ pub(crate) fn breaks_line(grapheme: &str) -> bool {
 pub fn break_opportunities(text: &str) -> impl Iterator<Item = usize> + '_ {
     unicode_linebreak::linebreaks(text).map(|(end, _)| end)
 }
+/// A text's width as Blink lays it out: its shaped width up to the next
+/// 64th of a pixel (`LayoutUnit::FromFloatCeil`, as `ShapeResult::
+/// SnappedWidth` gives it), so the boxes after it (a row of chips) start
+/// where Chrome's do and their text lands in the same quarter of a pixel.
+/// Unwrapped text's alone, `room` none: a wrapping text's size holds over
+/// widths worked out from its lines' exact widths. What text measures
+/// (zgx-text) rounds so; a size a text's maker states (a terminal's run
+/// on its grid, `Scene::state_text_size`) is the grid's, kept as it is.
+/// (Not `f32::ceil`: a call into libm on x86-64's baseline.)
+#[doc(hidden)]
+#[inline]
+pub fn layout_width(width: f32, room: Option<f32>) -> f32 {
+    let units = width * 64.;
+    // Below 2^24 64ths, which NaN and infinities are not: else as it is.
+    if room.is_none() && units.abs() < 16_777_216. {
+        // SAFETY: finite and within i32's range, as checked: one
+        // conversion, where `as` saturates in six instructions more.
+        let whole = unsafe { units.to_int_unchecked::<i32>() } as f32;
+        return (whole + (units > whole) as i32 as f32) * (1. / 64.);
+    }
+    width
+}
