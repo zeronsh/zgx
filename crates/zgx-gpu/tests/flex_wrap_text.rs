@@ -61,3 +61,56 @@ fn a_wrap_row_breaks_on_the_unrounded_sum_of_its_texts() {
         scene.bounds(b)
     );
 }
+
+/// A row's texts shrink from their max-content widths (CSS's flex base
+/// size), in proportion to them, as Chrome lays them out: measured in
+/// headless Chrome 157, 16px system-ui, `display:flex` rows of `<span>`s.
+#[test]
+fn a_row_shrinks_its_texts_from_their_whole_widths() {
+    use zgx::{compose::prelude::*, scene::Rect, widgets::Ui};
+    let mut ui = Ui::new(400., 400.);
+    let services = zgx_gpu::TextServices::new();
+    services.install(&mut ui.scene.borrow_mut());
+    let t = |s: &str, id: &str| text(s).text_size(16.).id(id);
+    // Two texts in a row `w` wide, `p0` and `p1`.
+    let pair = |w: f32, p: &str, second: &str, style: fn(View) -> View| {
+        row()
+            .w(w)
+            .text_wrap(true)
+            .child(style(t("Hello wide words", &format!("{p}0"))))
+            .child(style(t(second, &format!("{p}1"))))
+    };
+    let view = ui.mount(
+        column()
+            .w(400.)
+            .items_start()
+            // `overflow:hidden; text-overflow:ellipsis; white-space:nowrap`
+            .child(pair(50., "a", "Hi", |v| v.truncate()))
+            // Wrapping, at its longest word at the least (`min-width:auto`).
+            .child(pair(50., "b", "Hi", |v| v))
+            // Wrapping, with `min-width:0`.
+            .child(pair(50., "c", "Hi", |v| v.min_w(0.)))
+            .child(pair(120., "e", "Hi there", |v| v))
+            .child(pair(120., "f", "Hi there", |v| v.truncate())),
+    );
+    ui.prepare_frame();
+    let scene = ui.scene.borrow();
+    let at = |id: &str| -> Rect { scene.layout_bounds(view.find(id).unwrap()) };
+    let near = |id: &str, width: f32, height: f32| {
+        let r = at(id);
+        assert!(
+            (r.width - width).abs() < 0.02 && (r.height - height).abs() < 0.01,
+            "{id}: {r:?}, Chrome's {width} x {height}"
+        );
+    };
+    near("a0", 44.52, 18.);
+    near("a1", 5.48, 18.);
+    near("b0", 44.03, 54.);
+    near("b1", 15.2, 54.);
+    near("c0", 44.52, 54.);
+    near("c1", 5.48, 54.);
+    near("e0", 82., 36.);
+    near("e1", 38., 36.);
+    near("f0", 82., 18.);
+    near("f1", 38., 18.);
+}
