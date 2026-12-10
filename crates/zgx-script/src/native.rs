@@ -582,6 +582,39 @@ unsafe fn build_row(raw: &RawTree) -> View {
     unsafe { tree_view(raw, composed()) }
 }
 
+/// A list's row, its tree written by `write`: built plain (`Plain`), as
+/// before anything could be given or hooked, while nothing has switched
+/// either on (`HOOKED`, one read a row); else given what the nodes above
+/// provided, and built as [`build_row`] builds.
+///
+/// # Safety
+/// As [`build`]'s, for the tree `write` writes.
+#[inline(always)]
+unsafe fn row_view(cx: &Context, write: impl FnOnce(&mut RawTree)) -> View {
+    if !HOOKED.with(std::cell::Cell::get) {
+        let mut out = RawTree::EMPTY;
+        write(&mut out);
+        // SAFETY: the caller's.
+        return unsafe { Plain::of(&out).view() };
+    }
+    // SAFETY: the caller's.
+    unsafe { hooked_row(cx, write) }
+}
+/// [`row_view`]'s row once something is given or hooked.
+///
+/// # Safety
+/// As [`row_view`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn hooked_row(cx: &Context, write: impl FnOnce(&mut RawTree)) -> View {
+    areas::reactive::given(cx, || {
+        let mut out = RawTree::EMPTY;
+        write(&mut out);
+        // SAFETY: the caller's.
+        unsafe { build_row(&out) }
+    })
+}
+
 /// Whether no hook makes the elements of a tree built now (`Plain`): none
 /// has been switched on (`HOOKED`, one read), or none of those switched on
 /// is (a registry since dropped).
@@ -919,8 +952,9 @@ impl Tree<'_> {
 thread_local! {
     static IDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether [`ids_on`], [`compose_on`] or [`animate_on`] has been called
-    /// on this thread: until one has, a tree builds without asking each
-    /// (`plain`).
+    /// on this thread, or a node has provided a value: until then, a tree
+    /// builds without asking each (`plain`), and a row without asking what
+    /// it was given (`row_view`).
     static HOOKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -931,6 +965,11 @@ thread_local! {
 #[doc(hidden)]
 pub fn ids_on() {
     IDS.with(|ids| ids.set(true));
+    hooked_on();
+}
+/// Trees and rows built on this thread from now on ask how they are
+/// built (`HOOKED`).
+pub(crate) fn hooked_on() {
     HOOKED.with(|hooked| hooked.set(true));
 }
 /// Whether [`ids_on`] has been called on this thread.
@@ -1134,7 +1173,7 @@ thread_local! {
 /// app that never animates links none of it.
 pub(crate) fn animate_on(animating: &'static crate::native::areas::anim::anime::Animating) {
     ANIMATING.with(|on| on.set(Some(animating)));
-    HOOKED.with(|hooked| hooked.set(true));
+    hooked_on();
 }
 pub(crate) fn animating() -> Option<&'static crate::native::areas::anim::anime::Animating> {
     ANIMATING.with(std::cell::Cell::get)
@@ -1149,7 +1188,7 @@ fn animates() -> bool {
 /// make named elements mount points.
 pub(crate) fn compose_on() {
     COMPOSING.with(|on| on.set(Some(&COMPOSED)));
-    HOOKED.with(|hooked| hooked.set(true));
+    hooked_on();
 }
 /// How named elements are made, while the thread has a registry.
 fn composed() -> Option<&'static Composed> {
@@ -1887,14 +1926,8 @@ unsafe fn list_of(own: &[RawProp]) -> View {
         count,
         |index| index,
         move |_, index, cx| {
-            areas::reactive::given(cx, || {
-                let mut out = RawTree::EMPTY;
-                // SAFETY: the caller's: a whole tree written, or none.
-                unsafe {
-                    f(data, user, index as u64, &mut out);
-                    build_row(&out)
-                }
-            })
+            // SAFETY: the caller's: a whole tree written, or none.
+            unsafe { row_view(cx, |out| f(data, user, index as u64, out)) }
         },
     )
 }
@@ -1974,26 +2007,18 @@ impl Rows {
             // later allocation with it (+0.09% in micro-vscroll-variable-c).
             if row_user.is_null() {
                 let plain = move |_, index: usize, cx: &mut Context| {
-                    areas::reactive::given(cx, || {
-                        let mut out = RawTree::EMPTY;
-                        // SAFETY: the caller's: a whole tree written, or none.
-                        unsafe {
-                            f(row_data, std::ptr::null_mut(), index as u64, &mut out);
-                            build_row(&out)
-                        }
-                    })
+                    // SAFETY: the caller's: a whole tree written, or none.
+                    unsafe {
+                        row_view(cx, |out| {
+                            f(row_data, std::ptr::null_mut(), index as u64, out)
+                        })
+                    }
                 };
                 return by_place(heights, count, offset, overscan, plain);
             }
             let plain = move |_, index: usize, cx: &mut Context| {
-                areas::reactive::given(cx, || {
-                    let mut out = RawTree::EMPTY;
-                    // SAFETY: the caller's: a whole tree written, or none.
-                    unsafe {
-                        f(row_data, row_user, index as u64, &mut out);
-                        build_row(&out)
-                    }
-                })
+                // SAFETY: the caller's: a whole tree written, or none.
+                unsafe { row_view(cx, |out| f(row_data, row_user, index as u64, out)) }
             };
             return by_place(heights, count, offset, overscan, plain);
         };
@@ -2023,13 +2048,13 @@ impl Rows {
                 set.set(index.get() as i64);
             }));
             let raw = shown.into_raw();
-            let mut out = RawTree::EMPTY;
             // SAFETY: the caller's: a whole tree written, or none; the
             // handle taken back once (the effect's keeps the state).
-            let view = areas::reactive::given(cx, || unsafe {
-                f(row_data, row_user, key, now as u64, raw.cast(), &mut out);
-                build_row(&out)
-            });
+            let view = unsafe {
+                row_view(cx, |out| {
+                    f(row_data, row_user, key, now as u64, raw.cast(), out)
+                })
+            };
             // SAFETY: the handle taken back once.
             drop(unsafe { Signal::<i64>::from_raw(raw) });
             view
