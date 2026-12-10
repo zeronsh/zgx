@@ -1522,7 +1522,8 @@ enum TrimStage {
     Rest,
 }
 /// What a window at rest still gives back, each at its own delay past the
-/// trim (`at`): the glyph atlas it grew, and Metal's queue.
+/// trim (`at`): the glyph atlas it grew and its layers' textures (`atlas`),
+/// and Metal's queue.
 #[derive(Clone, Copy, Debug)]
 struct Rest {
     at: std::time::Instant,
@@ -1608,8 +1609,9 @@ fn queue_rests_at_trim(
 fn queue_held(gives_back: bool, rested: Option<std::time::Instant>) -> bool {
     gives_back && rested.is_none()
 }
-/// A window idle this long past that gives back a glyph atlas it grew: what
-/// it costs is a slow first frame, for someone who has been away a while.
+/// A window idle this long past that gives back a glyph atlas it grew, and
+/// its layers' textures: what it costs is a slow first frame, for someone
+/// who has been away a while.
 const ATLAS_TRIM_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
 /// A window's frame is saved this long after it last moved or resized
 /// (`frame_autosave`, Linux): once for a drag, not for each of its steps.
@@ -7438,6 +7440,8 @@ impl Host {
                 zgx::idle::trim(&self.context.ui.runtime);
                 if let Some(renderer) = &mut self.renderer {
                     renderer.trim();
+                    // Layers that don't show (scrolled away, clipped out).
+                    renderer.trim_layers(&self.context.ui.scene.borrow());
                 }
                 if let Some(raster) = &mut self.raster {
                     // Core Text's glyphs (`trim`), and the text services'
@@ -7450,7 +7454,8 @@ impl Host {
                 // a frame would find it cold anyway.
                 self.rest = self.rest.after_trim(
                     std::time::Instant::now(),
-                    self.renderer.as_ref().is_some_and(|r| r.atlas_grown()),
+                    // Owed too for layers' textures, which go with it.
+                    (self.renderer.as_ref()).is_some_and(|r| r.atlas_grown() || r.holds_layers()),
                     queue_held(
                         self.renderer.is_some() && cfg!(target_os = "macos"),
                         self.queue_rested,
@@ -7480,6 +7485,9 @@ impl Host {
                     self.rest.atlas = false;
                     if let Some(renderer) = &mut self.renderer {
                         renderer.trim_atlas();
+                        // The layers that show: the next frame draws again
+                        // those it reaches.
+                        renderer.rest_layers();
                     }
                 }
                 if self.rest.queue && now >= self.rest.at + QUEUE_REST_DELAY {
