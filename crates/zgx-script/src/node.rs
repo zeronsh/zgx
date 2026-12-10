@@ -136,6 +136,43 @@ pub(crate) struct Mask {
     pub size: (f32, f32),
     pub offset: (f32, f32),
     pub sweep: Option<Sweep>,
+    /// Its `size` and `position` in the box, following it.
+    pub layout: Option<zgx::scene::MaskLayout>,
+}
+/// A mask table's `size` (`"cover"`, `"contain"` or fractions of the box,
+/// `{ w, h }`) and `position` (fractions of the room to spare, `{ x, y }`),
+/// if it says either.
+fn mask_layout(t: &mlua::Table) -> mlua::Result<Option<zgx::scene::MaskLayout>> {
+    use zgx::scene::MaskSize;
+    let size = match t.get::<mlua::Value>("size")? {
+        mlua::Value::Nil => None,
+        mlua::Value::String(s) => Some(match &*s.to_str()? {
+            "cover" => MaskSize::Cover,
+            "contain" => MaskSize::Contain,
+            other => {
+                return Err(mlua::Error::runtime(format!(
+                    "a mask's `size` is \"cover\", \"contain\" or {{ w, h }} fractions of the box, not \"{other}\""
+                )));
+            }
+        }),
+        mlua::Value::Table(pair) => Some(MaskSize::Fraction(pair.get(1)?, pair.get(2)?)),
+        other => {
+            return Err(mlua::Error::runtime(format!(
+                "a mask's `size` is \"cover\", \"contain\" or {{ w, h }}, not {}",
+                other.type_name()
+            )));
+        }
+    };
+    let position = match t.get::<Option<mlua::Table>>("position")? {
+        Some(pair) => Some((pair.get::<f32>(1)?, pair.get::<f32>(2)?)),
+        None => None,
+    };
+    Ok(
+        (size.is_some() || position.is_some()).then(|| zgx::scene::MaskLayout {
+            size: size.unwrap_or_default(),
+            position,
+        }),
+    )
 }
 /// A mask moving `by` from its offset every `period`, over and over, at
 /// `rate` steps a second at most (`NodeHandle::sweep_mask`).
@@ -5187,11 +5224,16 @@ fn fill_from(
                     },
                     None => None,
                 };
+                let layout = match &t {
+                    Some(t) => mask_layout(t)?,
+                    None => None,
+                };
                 node.rare_mut().mask = Some(Mask {
                     image: bitmap,
                     size,
                     offset,
                     sweep,
+                    layout,
                 });
             }
             "layout_id" => node.rare_mut().layout_id = Some(lua.unpack::<String>(value)?.into()),

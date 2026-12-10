@@ -647,6 +647,33 @@ impl Scene {
         self.sync_cold(id);
         self.invalidate(id, PAINTED);
     }
+    /// Size and place node `id`'s mask in its box by `layout` (CSS's
+    /// `mask-size` and `mask-position`), following the box as it resizes;
+    /// `None`: as its `ImageMask` says. Renderers place it by
+    /// `ImageMask::placed`.
+    #[doc(hidden)]
+    pub fn set_mask_layout(&mut self, id: NodeId, layout: Option<super::MaskLayout>) {
+        let held = (self.cold.as_ref()).and_then(|cold| cold.mask_layouts.get(&id));
+        if !self.contains(id) || held == layout.as_ref() {
+            return;
+        }
+        let maps = self.cold.get_or_insert_default();
+        match layout {
+            Some(layout) => maps.mask_layouts.insert(id, layout),
+            None => maps.mask_layouts.remove(&id),
+        };
+        self.sync_cold(id);
+        if self.mask(id).is_some() {
+            // A mask only hides, within what the subtree paints anyway.
+            self.damage_subtree(id);
+            self.invalidate(id, COMPOSITE);
+        }
+    }
+    /// Node `id`'s mask layout (`set_mask_layout`), if it has one.
+    #[doc(hidden)]
+    pub fn mask_layout(&self, id: NodeId) -> Option<&super::MaskLayout> {
+        (self.cold.as_ref()).and_then(|cold| cold.mask_layouts.get(&id))
+    }
     /// Node `id`'s gradient mask (`set_mask_gradient`), if it has one.
     pub fn mask_gradient(&self, id: NodeId) -> Option<&crate::decoration::Gradient> {
         self.cold

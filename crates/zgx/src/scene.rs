@@ -977,7 +977,80 @@ pub struct ImageMask {
     /// Its drawn width and height.
     pub size: (f32, f32),
 }
+/// How a node's mask image is sized and placed in its box, as CSS's
+/// `mask-size` and `mask-position` (`Scene::set_mask_layout`); unset, as
+/// its `ImageMask` gives.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MaskLayout {
+    /// Its size.
+    pub size: MaskSize,
+    /// Where it lies, as fractions of the room to spare (CSS's
+    /// percentages: `(0., 0.)` the top left, `(0.5, 0.5)` centred, past the
+    /// box the same fractions of what overhangs); `None`, at its
+    /// `ImageMask::offset`.
+    pub position: Option<(f32, f32)>,
+}
+/// A mask image's size in its box (`MaskLayout::size`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum MaskSize {
+    /// Its `ImageMask::size`, in points.
+    #[default]
+    Given,
+    /// Fractions of the box's width and height (CSS `mask-size: 50% 25%`).
+    Fraction(f32, f32),
+    /// Its pixels' shape, as small as covers the box (`cover`).
+    Cover,
+    /// Its pixels' shape, as large as fits in the box (`contain`).
+    Contain,
+}
 impl ImageMask {
+    /// Where it lies (its top-left, from the node's origin) and its size,
+    /// in a box `size` large, by `layout` (`Scene::mask_layout`). Laid out,
+    /// on whole `scale` device pixels as Blink snaps a mask's rect (its
+    /// origin on the nearest, its far edge from there), as a background's
+    /// (`BackgroundLayout::place`); else, as given (a sweep moves smoothly).
+    #[doc(hidden)]
+    pub fn placed(
+        &self,
+        layout: Option<&MaskLayout>,
+        size: (f32, f32),
+        scale: f32,
+    ) -> ((f32, f32), (f32, f32)) {
+        let Some(layout) = layout else {
+            return (self.offset, self.size);
+        };
+        let pixels = (self.image.width() as f32, self.image.height() as f32);
+        let fitted = |cover: bool| {
+            let (across, down) = (size.0 / pixels.0, size.1 / pixels.1);
+            let scale = if cover {
+                across.max(down)
+            } else {
+                across.min(down)
+            };
+            match scale.is_finite() {
+                true => (pixels.0 * scale, pixels.1 * scale),
+                false => (0., 0.),
+            }
+        };
+        let drawn = match layout.size {
+            MaskSize::Given => self.size,
+            MaskSize::Fraction(x, y) => (size.0 * x, size.1 * y),
+            MaskSize::Cover => fitted(true),
+            MaskSize::Contain => fitted(false),
+        };
+        let at = match layout.position {
+            Some((x, y)) => ((size.0 - drawn.0) * x, (size.1 - drawn.1) * y),
+            None => self.offset,
+        };
+        if scale.is_nan() || scale <= 0. {
+            return (at, drawn);
+        }
+        let snap = |value: f32| (value * scale + 0.5).floor() / scale;
+        let (x, y) = (snap(at.0), snap(at.1));
+        ((x, y), (snap(at.0 + drawn.0) - x, snap(at.1 + drawn.1) - y))
+    }
     /// Nonfinite components zeroed, so equal writes compare equal.
     fn normalized(mut self) -> Self {
         let finite = |value: f32| if value.is_finite() { value } else { 0. };
@@ -2379,6 +2452,8 @@ struct ColdMaps {
     /// Gradient masks (`set_mask_gradient`), each with the size its mask
     /// image was last made at.
     mask_gradients: NodeMap<(crate::decoration::Gradient, (f32, f32))>,
+    /// Masks' sizes and places in their boxes (`set_mask_layout`).
+    mask_layouts: NodeMap<MaskLayout>,
     /// The languages nodes say their text is in (`set_language`), for what
     /// they hold.
     languages: NodeMap<Arc<str>>,
@@ -9643,6 +9718,7 @@ impl Scene {
                 || cold.outline_inners.contains_key(&id)
                 || cold.contained.contains_key(&id)
                 || cold.mask_gradients.contains_key(&id)
+                || cold.mask_layouts.contains_key(&id)
                 || cold.text_gradients.contains_key(&id)
                 || cold.languages.contains_key(&id)
                 || cold.drop_shadows.contains_key(&id)
@@ -10397,6 +10473,7 @@ impl Scene {
             maps.steps.remove(&id);
             maps.contained.remove(&id);
             maps.mask_gradients.remove(&id);
+            maps.mask_layouts.remove(&id);
             maps.text_gradients.remove(&id);
             if maps.languages.remove(&id).is_some() {
                 maps.language_revision += 1;

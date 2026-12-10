@@ -2764,7 +2764,8 @@ export type NodeProps = {
 	layout_enter: boolean?,
 	layout_clip: boolean?,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: (Bitmap | MaskOptions)?,
 	bg_shader: Shader?,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -2891,7 +2892,20 @@ export type NodeProps = {
 	-- the menu closes: a floating panel hides while the menu shows.
 	context_menu_open: State<boolean>?,
 }
-export type MaskOptions = { [number]: Bitmap, w: number?, h: number?, x: number?, y: number?, sweep: MaskSweep? }
+export type MaskOptions = {
+	[number]: Bitmap,
+	w: number?,
+	h: number?,
+	x: number?,
+	y: number?,
+	sweep: MaskSweep?,
+	-- Its size in the box, following it (CSS `mask-size`): covering it,
+	-- fitting in it, or `{ w, h }` fractions of it; in place of `w`, `h`.
+	size: ("cover" | "contain" | { number })?,
+	-- Where it lies in the box, following it: `{ x, y }` fractions of the
+	-- room to spare (CSS `mask-position` in percent); in place of `x`, `y`.
+	position: { number }?,
+}
 -- The mask moving `x`, `y` points from where it starts, over and over every
 -- `duration` ms, at `frame_rate` steps a second at most (60): the engine
 -- moves it on its own frame clock, with no script, style pass or layout

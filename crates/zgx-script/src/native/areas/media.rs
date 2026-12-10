@@ -85,6 +85,8 @@ pub(super) const AREA: Area = Area {
         ("PLAYING", extra::PLAYING),
         ("FX", extra::FX),
         ("GPU_VIEW", extra::GPU_VIEW),
+        ("MASK_SIZE", extra::MASK_SIZE),
+        ("MASK_POSITION", extra::MASK_POSITION),
     ],
 };
 
@@ -203,6 +205,12 @@ pub mod extra {
     /// A GPU view's view: a `zgx::gpu_view::GpuView` (`tag::INDEX`, lent
     /// for the build; zgx-c's `zgx_gpu_view_of`).
     pub const GPU_VIEW: u16 = AT + 34;
+    /// The mask's size in the box, following it: `a` 0 its own, 1 the
+    /// fractions of the box's in `b` (two `f32`s), 2 covering, 3 fitting.
+    pub const MASK_SIZE: u16 = AT + 35;
+    /// Where the mask lies in the box, following it: fractions of the room
+    /// to spare in `a` (two `f32`s).
+    pub const MASK_POSITION: u16 = AT + 36;
 }
 
 /// An effect now: a handle, the view's (its count given), or null for
@@ -970,6 +978,7 @@ pub(super) unsafe fn apply(view: View, own: &[RawProp]) -> View {
 /// As [`crate::native::build`]'s.
 unsafe fn shaded(mut view: View, own: &[RawProp]) -> View {
     let (mut fill, mut layer, mut mask, mut sweep) = (None, None, None, None);
+    let (mut mask_size, mut mask_position) = (None, None);
     let (mut shader_clock, mut layer_clock, mut layer_on, mut layer_on_state) =
         (false, false, true, None);
     let (mut bleed, mut reach, mut params_fn) = (0., 0., None);
@@ -980,6 +989,8 @@ unsafe fn shaded(mut view: View, own: &[RawProp]) -> View {
             extra::LAYER_SHADER => layer = unsafe { handle::<FillShader>(p.a) },
             extra::MASK => mask = Some(*p),
             extra::MASK_SWEEP => sweep = Some(*p),
+            extra::MASK_SIZE => mask_size = Some(*p),
+            extra::MASK_POSITION => mask_position = Some(pair(p.a)),
             extra::SHADER_CLOCK => shader_clock = on(p),
             extra::LAYER_CLOCK => layer_clock = on(p),
             extra::LAYER_ON => match p.tag {
@@ -1004,6 +1015,18 @@ unsafe fn shaded(mut view: View, own: &[RawProp]) -> View {
             false => (image.width() as f32, image.height() as f32),
         };
         view = view.mask(image, size).mask_offset(x, y);
+        if let Some(p) = mask_size {
+            let (w, h) = pair(p.b);
+            view = view.mask_size(match p.a {
+                1 => zgx::scene::MaskSize::Fraction(w, h),
+                2 => zgx::scene::MaskSize::Cover,
+                3 => zgx::scene::MaskSize::Contain,
+                _ => zgx::scene::MaskSize::Given,
+            });
+        }
+        if let Some((x, y)) = mask_position {
+            view = view.mask_position(x, y);
+        }
         if let Some(s) = sweep {
             let by = pair(s.a);
             let period = std::time::Duration::from_secs_f64(f64::from_bits(s.b).max(1.) / 1000.);

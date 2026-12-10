@@ -190,3 +190,92 @@ fn gradients_and_shadows_from_arrays_reach_the_scene() {
         (2., 4., 3., shadow.color)
     );
 }
+
+/// A mask's size and place in its box, as a binding writes them (`MASK`,
+/// then `MASK_SIZE` and `MASK_POSITION`), reach the scene as a script's
+/// `size` and `position` do; a mask without them has none.
+#[test]
+fn a_masks_size_and_position_from_a_binding_reach_the_scene() {
+    use zgx::scene::{MaskLayout, MaskSize};
+    use zgx_script::native::areas::media::extra;
+    let image = std::sync::Arc::new(zgx::image::ImageData::new(1, 1, vec![255; 4]).unwrap());
+    let handle = std::sync::Arc::as_ptr(&image) as u64;
+    let pack = |x: f32, y: f32| u64::from(x.to_bits()) | (u64::from(y.to_bits()) << 32);
+    let extra = |prop: u16, a: u64, b: u64| RawProp {
+        prop,
+        tag: 0,
+        slot: 0,
+        word: 0,
+        a,
+        b,
+        c: 0,
+    };
+    let mask = extra(extra::MASK, handle, 0);
+    let props: Vec<Vec<RawProp>> = vec![
+        vec![
+            mask,
+            extra(extra::MASK_SIZE, 2, 0),
+            extra(extra::MASK_POSITION, pack(0.5, 1.), 0),
+        ],
+        vec![mask, extra(extra::MASK_SIZE, 1, pack(0.25, 0.5))],
+        vec![mask],
+    ];
+    let mut tree = (Vec::new(), Vec::new());
+    for p in &props {
+        tree.0.push(RawNode {
+            kind: kind::DIV,
+            flags: zgx_script::native::flag::AREA,
+            props: tree.1.len() as u32,
+            props_len: (p.len() + 2) as u32,
+            kids: 0,
+            kids_len: 0,
+        });
+        tree.1
+            .extend(p.iter().copied().chain([num("w", 20.), num("h", 20.)]));
+    }
+    let kids = [0u32, 1, 2];
+    tree.0.push(RawNode {
+        kind: kind::COLUMN,
+        flags: 0,
+        props: tree.1.len() as u32,
+        props_len: 0,
+        kids: 0,
+        kids_len: 3,
+    });
+    let raw = RawTree {
+        nodes: tree.0.as_ptr(),
+        nodes_len: tree.0.len(),
+        props: tree.1.as_ptr(),
+        props_len: tree.1.len(),
+        kids: kids.as_ptr(),
+        kids_len: kids.len(),
+    };
+    let mut ui = Ui::new(400., 300.);
+    // SAFETY: a whole tree, its bitmap live through the call.
+    ui.mount(unsafe { zgx_script::native::build(&raw) });
+    ui.prepare_frame();
+    let scene = ui.scene.borrow();
+    let masked: Vec<NodeId> = nodes(&ui)
+        .into_iter()
+        .filter(|at| scene.mask(*at).is_some())
+        .collect();
+    assert_eq!(masked.len(), 3);
+    let layouts: Vec<_> = masked
+        .iter()
+        .map(|at| scene.mask_layout(*at).copied())
+        .collect();
+    assert_eq!(
+        layouts,
+        [
+            Some(MaskLayout {
+                size: MaskSize::Cover,
+                position: Some((0.5, 1.)),
+            }),
+            Some(MaskLayout {
+                size: MaskSize::Fraction(0.25, 0.5),
+                position: None,
+            }),
+            None,
+        ]
+    );
+}

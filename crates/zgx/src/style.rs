@@ -863,6 +863,10 @@ pub(crate) struct LayerStyles {
     pub(crate) text: Option<crate::decoration::Gradient>,
     /// `Styled::drop_shadow`.
     pub(crate) drop_shadow: Option<crate::scene::DropShadow>,
+    /// `Styled::mask_size`.
+    pub(crate) mask_size: Option<crate::scene::MaskSize>,
+    /// `Styled::mask_position`.
+    pub(crate) mask_position: Option<(f32, f32)>,
 }
 impl ColdStyles {
     /// What paints it as a layer, to set one.
@@ -880,6 +884,16 @@ impl ColdStyles {
     /// `Styled::drop_shadow`.
     pub(crate) fn drop_shadow(&self) -> Option<crate::scene::DropShadow> {
         self.layers.as_ref()?.drop_shadow
+    }
+    /// `Styled::mask_size` and `mask_position`, as one layout.
+    pub(crate) fn mask_layout(&self) -> Option<crate::scene::MaskLayout> {
+        let layers = self.layers.as_ref()?;
+        (layers.mask_size.is_some() || layers.mask_position.is_some()).then(|| {
+            crate::scene::MaskLayout {
+                size: layers.mask_size.unwrap_or_default(),
+                position: layers.mask_position,
+            }
+        })
     }
 }
 /// How an image sits in its box: `Styled::object_fit` and `object_position`.
@@ -1106,6 +1120,12 @@ impl RareStyles {
                 }
                 if theirs.drop_shadow.is_some() {
                     mine.drop_shadow = theirs.drop_shadow;
+                }
+                if theirs.mask_size.is_some() {
+                    mine.mask_size = theirs.mask_size;
+                }
+                if theirs.mask_position.is_some() {
+                    mine.mask_position = theirs.mask_position;
                 }
             }
             if theirs.z.is_some() {
@@ -2982,6 +3002,26 @@ pub trait Styled: Sized {
             .fields_mut(bit::CLIP_INSET)
             .overflow_mut()
             .clip_inset = Some(inset);
+        self
+    }
+    /// How large `mask`'s image is drawn in the box, following it as it
+    /// resizes (CSS `mask-size`): a fraction of its width and height, or
+    /// its pixels' shape covering it or fitting in it; in place of `mask`'s
+    /// size.
+    #[doc(hidden)]
+    fn mask_size(mut self, size: crate::scene::MaskSize) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.layers_mut().mask_size = Some(size);
+        self
+    }
+    /// Where `mask`'s image lies in the box, as fractions of the room to
+    /// spare (CSS `mask-position` in percent: `(0.5, 0.5)` centred, `(1.,
+    /// 1.)` at the bottom right), following it as it resizes; in place of
+    /// `mask_offset`.
+    #[doc(hidden)]
+    fn mask_position(mut self, x: f32, y: f32) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.layers_mut().mask_position = Some((x, y));
         self
     }
     /// Where `mask`'s image lies, from the node's laid-out origin.

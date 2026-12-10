@@ -338,7 +338,10 @@ impl GpuRenderer {
                         // that size, whatever the file's. Decoding, the slot
                         // waits, and the host draws again once it's done.
                         let image = mask.image.clone();
-                        let drawn = (mask.size.0 * scale, mask.size.1 * scale);
+                        let box_size = (item.bounds.width, item.bounds.height);
+                        let layout = scene.mask_layout(item.id);
+                        let (offset, size) = mask.placed(layout, box_size, self.scale);
+                        let drawn = (size.0 * scale, size.1 * scale);
                         let mut uploads = GpuStats::default();
                         if !self.ensure_image(&image, Some(drawn), &mut uploads)? {
                             continue;
@@ -355,18 +358,18 @@ impl GpuRenderer {
                             ((start - texel - node - offset) * per, texel * per)
                         };
                         let (x, step_x) = along(
-                            mask.size.0,
+                            size.0,
                             width,
                             bounds.x + origin.0,
                             item.bounds.x + drawn_from.0,
-                            mask.offset.0,
+                            offset.0,
                         );
                         let (y, step_y) = along(
-                            mask.size.1,
+                            size.1,
                             height,
                             bounds.y + origin.1,
                             item.bounds.y + drawn_from.1,
-                            mask.offset.1,
+                            offset.1,
                         );
                         Some((image, [x, y, step_x, step_y], [width, height]))
                     }
