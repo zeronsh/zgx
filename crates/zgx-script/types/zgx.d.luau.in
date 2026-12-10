@@ -2207,6 +2207,12 @@ export type Styles = {
 	-- `justify_self` on a child overrides it.
 	justify_items: Align?,
 	justify_self: Align?,
+	-- CSS's `place-items`, `place-self`, `place-content`: `items`, `self`,
+	-- `content` and then `justify_items`, `justify_self`, `justify` at once,
+	-- "center" both, "end start" each.
+	place_items: string?,
+	place_self: string?,
+	place_content: string?,
 	content: AlignContent?,
 	grid: boolean?,
 	-- "contents": its children lay out in its place, as its parent's own
@@ -2453,6 +2459,9 @@ export type StyleProps = {
 	self: Reactive<Align>?,
 	justify_items: Reactive<Align>?,
 	justify_self: Reactive<Align>?,
+	place_items: Reactive<string>?,
+	place_self: Reactive<string>?,
+	place_content: Reactive<string>?,
 	content: Reactive<AlignContent>?,
 	grid: Reactive<boolean>?,
 	display: Reactive<string>?,

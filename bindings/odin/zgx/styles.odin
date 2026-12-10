@@ -1025,6 +1025,24 @@ outline_style_text :: #force_inline proc(v: string) -> Prop {return text_prop(.O
 outline_style_followed :: #force_inline proc(s: Str) -> Group {return followed(.Outline_Style, TAG_STATE_STR, rawptr(s))}
 outline_style :: proc {outline_style_text, outline_style_followed}
 
+@(private = "file")
+place_content_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Place_Content, v)}
+@(private = "file")
+place_content_followed :: #force_inline proc(s: Str) -> Group {return followed(.Place_Content, TAG_STATE_STR, rawptr(s))}
+place_content :: proc {place_content_text, place_content_followed}
+
+@(private = "file")
+place_items_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Place_Items, v)}
+@(private = "file")
+place_items_followed :: #force_inline proc(s: Str) -> Group {return followed(.Place_Items, TAG_STATE_STR, rawptr(s))}
+place_items :: proc {place_items_text, place_items_followed}
+
+@(private = "file")
+place_self_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Place_Self, v)}
+@(private = "file")
+place_self_followed :: #force_inline proc(s: Str) -> Group {return followed(.Place_Self, TAG_STATE_STR, rawptr(s))}
+place_self :: proc {place_self_text, place_self_followed}
+
 items :: #force_inline proc(v: Word) -> Prop {return word_prop(.Items, v)}
 
 justify :: #force_inline proc(v: Word) -> Prop {return word_prop(.Justify, v)}

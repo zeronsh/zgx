@@ -725,3 +725,30 @@ fn messages_loaded_on_an_interface_end_with_it() {
 // Composition.
 #[path = "abi/compose.rs"]
 mod compose;
+
+#[test]
+fn place_items_aligns_both_ways() {
+    let h = Headless::new();
+    let mut t = Tree::default();
+    let label = t.node(kind::TEXT, &[str_prop("a")], &[]);
+    let a = t.node(kind::COLUMN, &[num("w", 10.), num("h", 10.)], &[label]);
+    let place = p(
+        style("place_items"),
+        tag::STR,
+        0,
+        b"center".as_ptr() as u64,
+        6,
+        0,
+    );
+    let grid = p(style("cols"), tag::STR, 0, b"100".as_ptr() as u64, 3, 0);
+    let rows = p(style("rows"), tag::STR, 0, b"100".as_ptr() as u64, 3, 0);
+    let on = p(style("grid"), tag::BOOL, 1, 0, 0, 0);
+    t.node(
+        kind::COLUMN,
+        &[on, grid, rows, num("w", 100.), num("h", 100.), place],
+        &[a],
+    );
+    h.mount(&t);
+    let [x, y, ..] = bounds(&h, "a", 1);
+    assert_eq!((x, y), (45., 45.));
+}

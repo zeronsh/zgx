@@ -75,3 +75,32 @@ fn justify_items_and_self_place_items_along_their_areas() {
     assert_eq!(rect(&mut h, "c"), Rect::new(200., 0., 100., 10.));
     assert_eq!(h.error(), None);
 }
+
+#[test]
+fn place_shorthands_align_both_ways_at_once() {
+    let mut h = Harness::inline(
+        r##"return ui.column { w = 400, h = 400, items = "start",
+            ui.div { grid = true, w = 200, h = 100, cols = "100 100", rows = "100",
+                place_items = "center",
+                ui.div { id = "a", w = 10, h = 10 },
+                ui.div { id = "b", w = 10, h = 10, place_self = "start end" },
+            },
+            ui.div { grid = true, w = 200, h = 100, cols = "100 100", rows = "100",
+                place_items = "end start",
+                ui.div { id = "c", w = 10, h = 10 },
+            },
+            ui.div { grid = true, w = 200, h = 200, cols = "40 40", rows = "40 40",
+                place_content = "center",
+                ui.div { id = "d" },
+            },
+        }"##,
+    );
+    // Centred in its cell both ways; the second at the cell's top right.
+    assert_eq!(rect(&mut h, "a"), Rect::new(45., 45., 10., 10.));
+    assert_eq!(rect(&mut h, "b"), Rect::new(190., 0., 10., 10.));
+    // At the bottom (across lines), at the start along one.
+    assert_eq!(rect(&mut h, "c"), Rect::new(0., 190., 10., 10.));
+    // The 80 by 80 of tracks in the middle of 200 by 200.
+    assert_eq!(rect(&mut h, "d"), Rect::new(60., 260., 40., 40.));
+    assert_eq!(h.error(), None);
+}

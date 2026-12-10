@@ -111,6 +111,9 @@ style.pb                pb
 style.pe                pe
 style.perspective       perspective
 style.pl                pl
+style.place_content     place_content
+style.place_items       place_items
+style.place_self        place_self
 style.pr                pr
 style.ps                ps
 style.pt                pt

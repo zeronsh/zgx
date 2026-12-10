@@ -10615,6 +10615,23 @@ fn size_math<S: Styled>(s: S, prop: Prop, written: &str) -> S {
         _ => s.max_h_calc(size),
     }
 }
+/// A `place_*` shorthand, as CSS's: its first word aligns across lines
+/// (`items`, `self`, `content`), its second along a line (`justify_items`,
+/// `justify_self`, `justify`), the first again if it has one word.
+#[cold]
+#[inline(never)]
+fn place<S: Styled>(s: S, prop: Prop, value: &str) -> S {
+    let mut words = value.split_whitespace();
+    let across = words.next().unwrap_or_default();
+    let along = words.next().unwrap_or(across);
+    let (first, second) = match prop {
+        Prop::PlaceItems => (Prop::Items, Prop::JustifyItems),
+        Prop::PlaceSelf => (Prop::AlignSelf, Prop::JustifySelf),
+        _ => (Prop::AlignContent, Prop::Justify),
+    };
+    let s = apply(s, first, &Lit::Str(across.into()));
+    apply(s, second, &Lit::Str(along.into()))
+}
 pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
     use Prop::*;
     if let Lit::Token(token) = lit {
@@ -10740,6 +10757,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (AlignSelf, Lit::Str(v)) => s.align_self(align(v)),
         (JustifyItems, Lit::Str(v)) => s.justify_items(align(v)),
         (JustifySelf, Lit::Str(v)) => s.justify_self(align(v)),
+        (PlaceItems | PlaceSelf | PlaceContent, Lit::Str(v)) => place(s, prop, v),
         (AlignContent, Lit::Str(v)) => s.align_content(match &**v {
             "center" => ContentAlign::Center,
             "end" => ContentAlign::End,
@@ -11074,6 +11092,7 @@ const BOX: &[Prop] = &[
     Prop::Basis,
     Prop::AlignSelf,
     Prop::JustifySelf,
+    Prop::PlaceSelf,
     Prop::ColStart,
     Prop::RowStart,
     Prop::ColSpan,
