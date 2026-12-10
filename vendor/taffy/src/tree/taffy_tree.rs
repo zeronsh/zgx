@@ -6,7 +6,7 @@ use slotmap::SecondaryMap;
 use slotmap::{DefaultKey, SlotMap};
 
 use crate::geometry::Size;
-use crate::style::{AvailableSpace, Display, Style};
+use crate::style::{AvailableSpace, CoreStyle, Display, Style};
 use crate::sys::DefaultCheapStr;
 use crate::tree::{
     Cache, ClearState, Layout, LayoutInput, LayoutOutput, LayoutPartialTree, NodeId, PrintTree, RoundTree, RunMode,
@@ -390,7 +390,12 @@ where
                         (tree.measure_function)(known_dimensions, available_space, node, node_context, style)
                     };
                     // TODO: implement calc() in high-level API
-                    compute_leaf_layout(inputs, style, |_, _| 0.0, measure_function)
+                    // zgx: a measured leaf's measure sizes its whole box.
+                    if has_context {
+                        compute_leaf_layout(inputs, &MeasuredBox(style), |_, _| 0.0, measure_function)
+                    } else {
+                        compute_leaf_layout(inputs, style, |_, _| 0.0, measure_function)
+                    }
                 }
             }
         })
@@ -1408,5 +1413,75 @@ mod tests {
         taffy.set_children(new_parent, &[child]).unwrap();
 
         assert!(taffy.children(old_parent).unwrap().is_empty());
+    }
+}
+
+/// zgx: a leaf with a measure function that sizes its whole box, its padding
+/// and border included. The leaf algorithm takes it without them, so they
+/// are not added twice, while the layout around it (a flex line's bases and
+/// shrink weights, a grid's floors) sees them in its style.
+struct MeasuredBox<'a, S>(&'a S);
+
+impl<S: CoreStyle> CoreStyle for MeasuredBox<'_, S> {
+    type CustomIdent = S::CustomIdent;
+    #[inline(always)]
+    fn box_generation_mode(&self) -> crate::style::BoxGenerationMode {
+        self.0.box_generation_mode()
+    }
+    #[inline(always)]
+    fn is_block(&self) -> bool {
+        self.0.is_block()
+    }
+    #[inline(always)]
+    fn is_compressible_replaced(&self) -> bool {
+        self.0.is_compressible_replaced()
+    }
+    #[inline(always)]
+    fn box_sizing(&self) -> crate::style::BoxSizing {
+        self.0.box_sizing()
+    }
+    #[inline(always)]
+    fn overflow(&self) -> crate::geometry::Point<crate::style::Overflow> {
+        self.0.overflow()
+    }
+    #[inline(always)]
+    fn scrollbar_width(&self) -> f32 {
+        self.0.scrollbar_width()
+    }
+    #[inline(always)]
+    fn position(&self) -> crate::style::Position {
+        self.0.position()
+    }
+    #[inline(always)]
+    fn inset(&self) -> crate::geometry::Rect<crate::style::LengthPercentageAuto> {
+        self.0.inset()
+    }
+    #[inline(always)]
+    fn size(&self) -> Size<crate::style::Dimension> {
+        self.0.size()
+    }
+    #[inline(always)]
+    fn min_size(&self) -> Size<crate::style::Dimension> {
+        self.0.min_size()
+    }
+    #[inline(always)]
+    fn max_size(&self) -> Size<crate::style::Dimension> {
+        self.0.max_size()
+    }
+    #[inline(always)]
+    fn aspect_ratio(&self) -> Option<f32> {
+        self.0.aspect_ratio()
+    }
+    #[inline(always)]
+    fn margin(&self) -> crate::geometry::Rect<crate::style::LengthPercentageAuto> {
+        self.0.margin()
+    }
+    #[inline(always)]
+    fn padding(&self) -> crate::geometry::Rect<crate::style::LengthPercentage> {
+        crate::style_helpers::zero()
+    }
+    #[inline(always)]
+    fn border(&self) -> crate::geometry::Rect<crate::style::LengthPercentage> {
+        crate::style_helpers::zero()
     }
 }
