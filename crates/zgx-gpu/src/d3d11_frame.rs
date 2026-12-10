@@ -226,7 +226,7 @@ fn start_app_shader(
     };
     let id = shader.id();
     crate::compile::Compiled::Pending(crate::compile::spawn(move || {
-        if !crate::fill_validates(&source) {
+        if !crate::validated_module(&source).is_some() {
             return None;
         }
         fragment(&source, entry)
@@ -324,8 +324,13 @@ impl BlurPipelines {
     }
 }
 
-/// A clamped sampler of `filter`, or none if Direct3D makes none.
-fn sampler_state(device: &ID3D11Device, filter: D3D11_FILTER) -> Option<ID3D11SamplerState> {
+/// A clamped sampler of `filter`, or none if Direct3D makes none. Mip levels
+/// from `0.` to `max_lod`: those of an image drawn smaller than it is held.
+fn sampler_state(
+    device: &ID3D11Device,
+    filter: D3D11_FILTER,
+    max_lod: f32,
+) -> Option<ID3D11SamplerState> {
     let desc = D3D11_SAMPLER_DESC {
         Filter: filter,
         AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -336,7 +341,7 @@ fn sampler_state(device: &ID3D11Device, filter: D3D11_FILTER) -> Option<ID3D11Sa
         ComparisonFunc: D3D11_COMPARISON_NEVER,
         BorderColor: [0.; 4],
         MinLOD: 0.,
-        MaxLOD: 32.,
+        MaxLOD: max_lod,
     };
     let mut state = None;
     // SAFETY: A plain sampler description.
@@ -535,7 +540,7 @@ impl Device {
             state.ok_or_else(|| GpuError("Direct3D 11 made no rasterizer state".into()))?
         };
         // Linear and clamped, as `GpuRenderer::texture_bind`'s.
-        let sampler = sampler_state(&device, D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT)
+        let sampler = sampler_state(&device, D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, 32.)
             .ok_or_else(|| GpuError("Direct3D 11 made no sampler".into()))?;
         let no_regions = raw_buffer(
             &device,
@@ -657,10 +662,30 @@ impl Device {
         target: bool,
         format: DXGI_FORMAT,
     ) -> Result<Surface, GpuError> {
+        self.surface_levels(width, height, 1, target, format)
+    }
+    /// As `surface`, sampled only, with `levels` mip levels (an image drawn
+    /// smaller than it is held), each written in turn (`write_level`).
+    pub(crate) fn mipped_surface(
+        &self,
+        width: u32,
+        height: u32,
+        levels: u32,
+    ) -> Result<Surface, GpuError> {
+        self.surface_levels(width, height, levels, false, DXGI_FORMAT_B8G8R8A8_UNORM)
+    }
+    fn surface_levels(
+        &self,
+        width: u32,
+        height: u32,
+        levels: u32,
+        target: bool,
+        format: DXGI_FORMAT,
+    ) -> Result<Surface, GpuError> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
-            MipLevels: 1,
+            MipLevels: levels,
             ArraySize: 1,
             Format: format,
             SampleDesc: DXGI_SAMPLE_DESC {
@@ -697,7 +722,17 @@ impl Device {
     }
 
     /// Write BGRA texels to `(x, y, width, height)` of `surface`.
-    pub(crate) fn write(&self, surface: &Surface, (x, y, width, height): Scissor, bgra: &[u8]) {
+    pub(crate) fn write(&self, surface: &Surface, area: Scissor, bgra: &[u8]) {
+        self.write_level(surface, 0, area, bgra);
+    }
+    /// `write` to mip `level` of `surface` (a `mipped_surface`).
+    pub(crate) fn write_level(
+        &self,
+        surface: &Surface,
+        level: u32,
+        (x, y, width, height): Scissor,
+        bgra: &[u8],
+    ) {
         let area = D3D11_BOX {
             left: x,
             top: y,
@@ -707,12 +742,12 @@ impl Device {
             back: 1,
         };
         // SAFETY: `bgra` holds `width`×`height` texels, rows of `width * 4`
-        // bytes, inside the texture (the caller's cell or rectangle); the
-        // runtime copies them before returning.
+        // bytes, inside the texture's level (the caller's cell or
+        // rectangle); the runtime copies them before returning.
         unsafe {
             self.context.UpdateSubresource(
                 &surface.texture,
-                0,
+                level,
                 Some(&area),
                 bgra.as_ptr().cast(),
                 width * 4,
@@ -1230,7 +1265,7 @@ impl Chain {
             .into_iter()
             .map(|(source, format)| {
                 let slot = crate::compile::start(here, move || {
-                    if !crate::fill_validates(&source) {
+                    if !crate::validated_module(&source).is_some() {
                         return None;
                     }
                     let stages = translate(&source, Module::Pass).and_then(|(hlsl, names)| {
@@ -2313,7 +2348,8 @@ impl Frame<'_> {
         let sampler = match on {
             true => device
                 .nearest
-                .get_or_init(|| sampler_state(&device.device, D3D11_FILTER_MIN_MAG_MIP_POINT))
+                // Of the image's own texels: never a mip level's.
+                .get_or_init(|| sampler_state(&device.device, D3D11_FILTER_MIN_MAG_MIP_POINT, 0.))
                 .as_ref(),
             false => Some(&device.sampler),
         };

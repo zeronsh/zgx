@@ -387,7 +387,8 @@ impl MetalFrame {
         let source = crate::fill_source(shader.source());
         let slot = crate::compile::start(here, move || {
             let device = &device.0;
-            crate::fill_validates(&source)
+            crate::validated_module(&source)
+                .is_some()
                 .then(|| Library::new(device, &source, Kind::Quads).ok())
                 .flatten()
                 .and_then(|library| {
@@ -585,12 +586,14 @@ impl MetalFrame {
     }
 
     /// `shading`'s pipeline sampling its texture's nearest texel, for a
-    /// pixelated image: `DRAW_MSL` with its inline sampler nearest,
-    /// compiled with the first. `None` if it doesn't compile (the image then
-    /// draws smooth).
+    /// pixelated image: `DRAW_MSL` with its inline sampler nearest, of its
+    /// own texels (never a mip level's), compiled with the first. `None` if
+    /// it doesn't compile (the image then draws smooth).
     fn nearest_pipeline(&self, shading: Shading) -> Option<Pipeline> {
         let pipelines = self.nearest.get_or_init(|| {
-            let source = DRAW_MSL.replace("filter::linear", "filter::nearest");
+            let source = DRAW_MSL
+                .replace("mip_filter::nearest", "mip_filter::none")
+                .replace("filter::linear", "filter::nearest");
             let draw = Library::translated(&self.device, &source, Kind::Quads).ok()?;
             let pipeline = |vertex: &str, fragment: &str, blend: Blend| {
                 draw.pipeline(
@@ -1408,7 +1411,9 @@ fn translate(
             border_color: naga::back::msl::sampler::BorderColor::TransparentBlack,
             mag_filter: naga::back::msl::sampler::Filter::Linear,
             min_filter: naga::back::msl::sampler::Filter::Linear,
-            mip_filter: None,
+            // An image drawn smaller than it is held samples the level
+            // nearest its size (`GpuRenderer::mip_image`); others have one.
+            mip_filter: Some(naga::back::msl::sampler::Filter::Nearest),
             lod_clamp: None,
             max_anisotropy: None,
             compare_func: naga::back::msl::sampler::CompareFunc::Never,

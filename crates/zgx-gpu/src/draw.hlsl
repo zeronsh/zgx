@@ -439,66 +439,66 @@ float4 shade_texel(Out input, float4 given, bool has_texel, bool tiles)
         tex = given;
         if (!(has_texel)) {
             float2 _e443 = v_7.uv;
-            float4 _e444 = atlas.Sample(tex_sampler, _e443);
-            tex = _e444;
+            float4 _e445 = atlas.SampleBias(tex_sampler, _e443, -0.5);
+            tex = _e445;
         }
-        float _e447 = v_7.options.y;
-        if ((_e447 > 1.5)) {
+        float _e448 = v_7.options.y;
+        if ((_e448 > 1.5)) {
             premultiplied_1 = true;
-            float4 _e451 = color_1;
-            float4 _e453 = tex;
-            float _e457 = color_1.w;
-            rgb = ((_e451.xyz * _e453.xyz) * _e457);
-            float _e461 = color_1.w;
-            float _e463 = tex.w;
-            color_1.w = (_e461 * _e463);
+            float4 _e452 = color_1;
+            float4 _e454 = tex;
+            float _e458 = color_1.w;
+            rgb = ((_e452.xyz * _e454.xyz) * _e458);
+            float _e462 = color_1.w;
+            float _e464 = tex.w;
+            color_1.w = (_e462 * _e464);
         } else {
-            float4 _e465 = color_1;
-            float4 _e467 = tex;
-            float _e471 = color_1.w;
-            float _e473 = tex.w;
-            float _e476 = v_7.options.y;
-            float4 _e477 = color_1;
-            const float _e479 = firmness(_e476, _e477.xyz);
-            const float _e480 = firm(_e473, _e479);
-            color_1 = float4((_e465.xyz * _e467.xyz), (_e471 * _e480));
+            float4 _e466 = color_1;
+            float4 _e468 = tex;
+            float _e472 = color_1.w;
+            float _e474 = tex.w;
+            float _e477 = v_7.options.y;
+            float4 _e478 = color_1;
+            const float _e480 = firmness(_e477, _e478.xyz);
+            const float _e481 = firm(_e474, _e480);
+            color_1 = float4((_e466.xyz * _e468.xyz), (_e472 * _e481));
         }
     }
-    float _e485 = v_7.options.x;
-    if ((_e485 > 0.0)) {
-        float2 _e489 = v_7.point_;
-        float4 _e491 = v_7.fade;
-        float4 _e495 = v_7.fade;
-        float4 _e498 = v_7.fade;
-        float2 _e502 = v_7.point_;
-        float2 distance_1 = min((_e489 - _e491.xy), ((_e495.xy + _e498.zw) - _e502));
-        float _e510 = v_7.options.x;
-        float f_1 = saturate((min(distance_1.x, distance_1.y) / _e510));
-        float _e514 = color_1.w;
-        color_1.w = (_e514 * f_1);
-        float _e516 = scale;
-        scale = (_e516 * f_1);
+    float _e486 = v_7.options.x;
+    if ((_e486 > 0.0)) {
+        float2 _e490 = v_7.point_;
+        float4 _e492 = v_7.fade;
+        float4 _e496 = v_7.fade;
+        float4 _e499 = v_7.fade;
+        float2 _e503 = v_7.point_;
+        float2 distance_1 = min((_e490 - _e492.xy), ((_e496.xy + _e499.zw) - _e503));
+        float _e511 = v_7.options.x;
+        float f_1 = saturate((min(distance_1.x, distance_1.y) / _e511));
+        float _e515 = color_1.w;
+        color_1.w = (_e515 * f_1);
+        float _e517 = scale;
+        scale = (_e517 * f_1);
     }
-    float _e520 = v_7.mask.x;
-    if ((_e520 > 0.5)) {
-        float _e525 = v_7.mask.x;
-        float4 _e527 = v_7.position;
-        const float _e529 = region(_e525, _e527.xy);
-        float _e531 = color_1.w;
-        color_1.w = (_e531 * _e529);
-        float _e533 = scale;
-        scale = (_e533 * _e529);
+    float _e521 = v_7.mask.x;
+    if ((_e521 > 0.5)) {
+        float _e526 = v_7.mask.x;
+        float4 _e528 = v_7.position;
+        const float _e530 = region(_e526, _e528.xy);
+        float _e532 = color_1.w;
+        color_1.w = (_e532 * _e530);
+        float _e534 = scale;
+        scale = (_e534 * _e530);
     }
-    float _e537 = v_7.mask.x;
-    float4 _e538 = color_1;
-    float _e541 = color_1.w;
-    float _e544 = color_1.w;
-    float3 _e546 = rgb;
-    float _e547 = scale;
-    float _e550 = color_1.w;
-    bool _e552 = premultiplied_1;
-    const float4 _e554 = tinted(_e537, (_e552 ? float4((_e546 * _e547), _e550) : float4((_e538.xyz * _e541), _e544)));
-    return _e554;
+    float _e538 = v_7.mask.x;
+    float4 _e539 = color_1;
+    float _e542 = color_1.w;
+    float _e545 = color_1.w;
+    float3 _e547 = rgb;
+    float _e548 = scale;
+    float _e551 = color_1.w;
+    bool _e553 = premultiplied_1;
+    const float4 _e555 = tinted(_e538, (_e553 ? float4((_e547 * _e548), _e551) : float4((_e539.xyz * _e542), _e545)));
+    return _e555;
 }
 
 float4 shade(Out input_1)
@@ -510,9 +510,9 @@ float4 shade(Out input_1)
 float4 basic(Basic v_8)
 {
     if ((v_8.texture_ > 0.5)) {
-        float4 tex_1 = atlas.Sample(tex_sampler, v_8.uv);
-        const float _e12 = firm(tex_1.w, v_8.firmness);
-        float a_2 = (v_8.color.w * _e12);
+        float4 tex_1 = atlas.SampleBias(tex_sampler, v_8.uv, -0.5);
+        const float _e13 = firm(tex_1.w, v_8.firmness);
+        float a_2 = (v_8.color.w * _e13);
         return float4(((v_8.color.xyz * tex_1.xyz) * ((v_8.texture_ > 1.5) ? v_8.color.w : a_2)), a_2);
     }
     return float4((v_8.color.xyz * v_8.color.w), v_8.color.w);
