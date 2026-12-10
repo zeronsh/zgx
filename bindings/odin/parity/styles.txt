@@ -6,6 +6,8 @@ style.align             align
 style.area              area
 style.areas             areas
 style.aspect            aspect
+style.auto_cols         auto_cols
+style.auto_rows         auto_rows
 style.backdrop_blur     backdrop_blur
 style.basis             basis
 style.bg                bg

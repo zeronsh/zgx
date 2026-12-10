@@ -363,3 +363,44 @@ fn a_min_content_grid_track_sizes_its_row_to_the_wrapped_height() {
     near(minw_cell.height, minw_text.height + 16.);
     near(minw_next.y, minw_cell.y + minw_cell.height);
 }
+
+/// Tracks past the template take the auto sizes in turn (CSS's
+/// `grid-auto-rows` and `grid-auto-columns`): `30 min-content` makes rows
+/// of 30, of its tallest cell (70), then 30 again.
+#[test]
+fn tracks_past_the_template_take_the_auto_sizes_in_turn() {
+    let mut ui = Ui::new(800., 400.);
+    let cell = |i: usize| match i {
+        2 => div().id("c2").h(70.),
+        i => div().id(format!("c{i}")),
+    };
+    let view = ui.mount(
+        div()
+            .grid()
+            .w(200.)
+            .grid_template_columns(tracks("100 100"))
+            .grid_auto_rows(tracks("30 min-content"))
+            .children((0..5).map(cell)),
+    );
+    ui.prepare_frame();
+    for (cell, y, h) in [("c0", 0., 30.), ("c3", 30., 70.), ("c4", 100., 30.)] {
+        let b = bounds(&ui, &view, cell);
+        near(b.y, y);
+        near(b.height, h);
+    }
+    // Columns, items flowing down two rows: 40, 60, 40.
+    let view = ui.mount(
+        div()
+            .grid()
+            .grid_flow("column".parse().unwrap())
+            .grid_template_rows(tracks("20 20"))
+            .grid_auto_columns(tracks("40 60"))
+            .children((0..5).map(|i| div().id(format!("d{i}")))),
+    );
+    ui.prepare_frame();
+    for (cell, x, w) in [("d0", 0., 40.), ("d2", 40., 60.), ("d4", 100., 40.)] {
+        let b = bounds(&ui, &view, cell);
+        near(b.x, x);
+        near(b.width, w);
+    }
+}

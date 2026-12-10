@@ -10563,7 +10563,7 @@ fn align(v: &str) -> Align {
 #[inline(never)]
 fn grid_text<S: Styled>(s: S, prop: Prop, text: &str) -> S {
     match prop {
-        Prop::Cols | Prop::Rows => track_list(s, prop, text),
+        Prop::Cols | Prop::Rows | Prop::AutoCols | Prop::AutoRows => track_list(s, prop, text),
         Prop::Areas => match text.parse() {
             Ok(areas) => s.grid_template_areas(areas),
             Err(_) => s,
@@ -10593,6 +10593,8 @@ fn grid_text<S: Styled>(s: S, prop: Prop, text: &str) -> S {
 fn track_list<S: Styled>(s: S, prop: Prop, list: &str) -> S {
     match list.parse() {
         Ok(tracks) if prop == Prop::Cols => s.grid_template_columns(tracks),
+        Ok(tracks) if prop == Prop::AutoCols => s.grid_auto_columns(tracks),
+        Ok(tracks) if prop == Prop::AutoRows => s.grid_auto_rows(tracks),
         Ok(tracks) => s.grid_template_rows(tracks),
         Err(_) => s,
     }
@@ -10750,11 +10752,15 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (Grid, Lit::Bool(true)) => s.grid(),
         (Cols, Lit::Num(v)) => s.grid_cols(v.max(1.) as u16),
         (Rows, Lit::Num(v)) => s.grid_rows(v.max(1.) as u16),
+        // A size in points: every auto track that size.
+        (AutoCols | AutoRows, Lit::Num(v)) => track_list(s, prop, &v.max(0.).to_string()),
         // One arm for the layout texts few nodes set: an arm more makes the
         // match, and every prop's apply, cost more.
-        (Cols | Rows | Areas | Flow | Area | GridColumn | GridRow | Display, Lit::Str(text)) => {
-            grid_text(s, prop, text)
-        }
+        (
+            Cols | Rows | AutoCols | AutoRows | Areas | Flow | Area | GridColumn | GridRow
+            | Display,
+            Lit::Str(text),
+        ) => grid_text(s, prop, text),
         (W | H | MinW | MaxW | MinH | MaxH, Lit::Str(size)) => size_math(s, prop, size),
         (Z, Lit::Num(v)) => s.z(*v as i32),
         (StickyTop, Lit::Num(v)) => s.sticky_top(*v),

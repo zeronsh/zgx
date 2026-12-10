@@ -2318,6 +2318,11 @@ export type Styles = {
 	-- "repeat(auto-fill, minmax(240, 1fr))". A bare number is points.
 	cols: (number | string)?,
 	rows: (number | string)?,
+	-- The sizes of the tracks past `cols`' and `rows`' (CSS's
+	-- `grid-auto-columns` and `grid-auto-rows`): points, or sizes as a track
+	-- list writes them ("40", "min-content 1fr"), each new track the next.
+	auto_cols: (number | string)?,
+	auto_rows: (number | string)?,
 	-- Named areas, a string a row (`grid-template-areas`): { "head head",
 	-- "side main" }; items place themselves with `area`.
 	areas: ({ string } | string)?,
@@ -2557,6 +2562,8 @@ export type StyleProps = {
 	display: Reactive<string>?,
 	cols: Reactive<number | string>?,
 	rows: Reactive<number | string>?,
+	auto_cols: Reactive<number | string>?,
+	auto_rows: Reactive<number | string>?,
 	areas: Reactive<{ string } | string>?,
 	flow: Reactive<string>?,
 	area: Reactive<string>?,
@@ -2884,10 +2891,6 @@ export type NodeProps = {
 	layer_on: Reactive<boolean>?,
 	-- Events.
 	on_click: (ClickHandler | Handler | Action)?,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: SoundProp?,
 	-- Primary pointer down and up.
 	on_press: (((e: PointerEvent) -> ...unknown) | Action)?,
 	on_release: (((e: PointerEvent) -> ...unknown) | Action)?,
@@ -3056,6 +3059,8 @@ export type Props = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -3343,10 +3348,6 @@ export type Props = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -3503,6 +3504,8 @@ export type Props_grid = Reactive<boolean>?
 export type Props_display = Reactive<string>?
 export type Props_cols = Reactive<number | string>?
 export type Props_rows = Reactive<number | string>?
+export type Props_auto_cols = Reactive<number | string>?
+export type Props_auto_rows = Reactive<number | string>?
 export type Props_areas = Reactive<{ string } | string>?
 export type Props_flow = Reactive<string>?
 export type Props_area = Reactive<string>?
@@ -3671,7 +3674,6 @@ export type Props_layer_clock = boolean?
 export type Props_shader_clock = boolean?
 export type Props_layer_on = Reactive<boolean>?
 export type Props_on_click = (ClickHandler | Handler | Action)?
-export type Props_sound = SoundProp?
 export type Props_on_press = (((e: PointerEvent) -> ...unknown) | Action)?
 export type Props_on_release = (((e: PointerEvent) -> ...unknown) | Action)?
 export type Props_on_aux_click = (((e: AuxClickEvent) -> ...unknown) | Action)?
@@ -3770,6 +3772,8 @@ export type ContainerProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -4057,10 +4061,6 @@ export type ContainerProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -4245,6 +4245,8 @@ export type GlassProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -4530,10 +4532,6 @@ export type GlassProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -4725,6 +4723,8 @@ export type ScrollProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -5012,10 +5012,6 @@ export type ScrollProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -5224,6 +5220,8 @@ export type TextProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -5511,10 +5509,6 @@ export type TextProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -5682,6 +5676,8 @@ export type MarkdownViewProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -5969,10 +5965,6 @@ export type MarkdownViewProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -6242,6 +6234,8 @@ export type RichProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -6529,10 +6523,6 @@ export type RichProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -6694,6 +6684,8 @@ export type ImageProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -6981,10 +6973,6 @@ export type ImageProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -7163,6 +7151,8 @@ export type SvgProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -7450,10 +7440,6 @@ export type SvgProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -7743,6 +7729,8 @@ export type Scene3DProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -8030,10 +8018,6 @@ export type Scene3DProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -8218,6 +8202,8 @@ export type CanvasProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -8505,10 +8491,6 @@ export type CanvasProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -8702,6 +8684,8 @@ export type CheckboxProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -8989,10 +8973,6 @@ export type CheckboxProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -9164,6 +9144,8 @@ export type InputProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -9451,10 +9433,6 @@ export type InputProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -9835,6 +9813,8 @@ export type ProgressProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -10122,10 +10102,6 @@ export type ProgressProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -10288,6 +10264,8 @@ export type SliderProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -10572,10 +10550,6 @@ export type SliderProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -10756,6 +10730,8 @@ export type SegmentedProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -11043,10 +11019,6 @@ export type SegmentedProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -11220,6 +11192,8 @@ export type StepperProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -11507,10 +11481,6 @@ export type StepperProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -11685,6 +11655,8 @@ export type DisclosureProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -11972,10 +11944,6 @@ export type DisclosureProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -12161,6 +12129,8 @@ export type AccordionProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -12448,10 +12418,6 @@ export type AccordionProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -12613,6 +12579,8 @@ export type SectionProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -12898,10 +12866,6 @@ export type SectionProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -13086,6 +13050,8 @@ export type SeparatorProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -13373,10 +13339,6 @@ export type SeparatorProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -13544,6 +13506,8 @@ export type TabsProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -13831,10 +13795,6 @@ export type TabsProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -14024,6 +13984,8 @@ export type TreeProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -14311,10 +14273,6 @@ export type TreeProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -14500,6 +14458,8 @@ export type DataGridProps = {
 	grid: Props_grid,
 	display: Props_display,
 	cols: Props_cols,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -14787,10 +14747,6 @@ export type DataGridProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -14972,6 +14928,8 @@ export type CalendarProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -15259,10 +15217,6 @@ export type CalendarProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -15437,6 +15391,8 @@ export type DatePickerProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -15724,10 +15680,6 @@ export type DatePickerProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -15900,6 +15852,8 @@ export type TimeFieldProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -16187,10 +16141,6 @@ export type TimeFieldProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -16362,6 +16312,8 @@ export type ComboboxProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -16649,10 +16601,6 @@ export type ComboboxProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -16832,6 +16780,8 @@ export type CommandPaletteProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -17119,10 +17069,6 @@ export type CommandPaletteProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -17290,6 +17236,8 @@ export type SelectProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -17577,10 +17525,6 @@ export type SelectProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -17755,6 +17699,8 @@ export type SplitProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -18042,10 +17988,6 @@ export type SplitProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -18279,6 +18221,8 @@ export type ListProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -18563,10 +18507,6 @@ export type ListProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -18828,6 +18768,8 @@ export type LayerProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -19115,10 +19057,6 @@ export type LayerProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -19300,6 +19238,8 @@ export type ModalProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -19587,10 +19527,6 @@ export type ModalProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -19790,6 +19726,8 @@ export type PopoverProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -20077,10 +20015,6 @@ export type PopoverProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -20290,6 +20224,8 @@ export type MenuItemProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -20573,10 +20509,6 @@ export type MenuItemProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -20747,6 +20679,8 @@ export type SubmenuProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -21034,10 +20968,6 @@ export type SubmenuProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -21228,6 +21158,8 @@ export type WebViewProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -21515,10 +21447,6 @@ export type WebViewProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -21713,6 +21641,8 @@ export type TerminalProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -22000,10 +21930,6 @@ export type TerminalProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -22166,6 +22092,8 @@ export type HostViewProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -22453,10 +22381,6 @@ export type HostViewProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -22619,6 +22543,8 @@ export type SlotProps = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -22906,10 +22832,6 @@ export type SlotProps = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -23172,6 +23094,8 @@ export type EachOptions = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -23459,10 +23383,6 @@ export type EachOptions = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -23640,6 +23560,8 @@ export type PresenceOptions = {
 	display: Props_display,
 	cols: Props_cols,
 	rows: Props_rows,
+	auto_cols: Props_auto_cols,
+	auto_rows: Props_auto_rows,
 	areas: Props_areas,
 	flow: Props_flow,
 	area: Props_area,
@@ -23927,10 +23849,6 @@ export type PresenceOptions = {
 	layer_on: Props_layer_on,
 	-- Events.
 	on_click: Props_on_click,
-	-- What plays on the `ui` bus as it's activated (a press, Enter or
-	-- Space, assistive technology's), before `on_click` (zgx-script's
-	-- `audio` feature).
-	sound: Props_sound,
 	-- Primary pointer down and up.
 	on_press: Props_on_press,
 	on_release: Props_on_release,
@@ -25314,207 +25232,6 @@ declare extern type Scope with
 	function revert(self): ()
 end
 export type EaseMaker = (...number) -> AnimeEase
-
----------------------------------------------------------------------------
--- Sound (`audio`, zgx-script's `audio` feature; docs/reference/audio.md).
-
-export type Curve = "linear" | "equal_power" | "exponential"
--- Seconds, in straight steps, or along a curve.
-export type Fade = number | { seconds: number, curve: Curve? }
-
--- `audio.sound`'s: decoded on a thread of its own.
-declare extern type Sound with
-	ready: ReadOnlyState<boolean>
-	-- Why it couldn't be loaded, or nil.
-	error: ReadOnlyState<string?>
-	-- Seconds, once ready (else 0).
-	duration: number
-	-- This sound for `sound =`, at its own level and pitch.
-	function with(self, opts: { gain: number?, pitch: number? }?): SoundWith
-end
-
--- `sound:with { … }`'s: a sound for `sound =`, at a level and pitch.
-declare extern type SoundWith with
-end
-
--- `audio.choose(f)`'s: for `sound =`, `f` called as its control is
--- activated, answering the sound to play, or none.
-declare extern type SoundChoice with
-end
-
-export type SoundOptions = {
-	-- false: it loads at its first play.
-	preload: boolean?,
-}
-
-export type PlayOptions = {
-	-- A bus's name or the bus: `"world"` for `audio.play`, `"music"` for
-	-- `audio.music`.
-	bus: (string | Bus)?,
-	gain: Reactive<number>?,
-	-- -1 left to 1 right, as a balance.
-	pan: Reactive<number>?,
-	-- Speed and pitch together: 2 is an octave up.
-	pitch: Reactive<number>?,
-	-- A time on `audio.now()`'s clock: it starts on that exact frame.
-	at: number?,
-	loop: boolean?,
-	-- Seconds into the sound: an intro, then the loop between them.
-	loop_start: number?,
-	loop_end: number?,
-	-- Kept over lower priorities when 64 voices play.
-	priority: number?,
-	fade_in: Fade?,
-}
-
-declare extern type Voice with
-	-- True until it has ended or been stopped.
-	playing: ReadOnlyState<boolean>
-	-- Fades out and stops (5 ms if not given).
-	function stop(self, seconds: number?): ()
-	function fade(self, gain: number, seconds: number, curve: Curve?): ()
-	function gain(self, value: Reactive<number>): ()
-	function pan(self, value: Reactive<number>): ()
-	function pitch(self, value: Reactive<number>): ()
-	-- The same voice, for the next call to land on that frame.
-	function at(self, time: number): Voice
-	-- Fades this voice out (and stops it) and `to`, started silent, up to
-	-- `gain` (1), along equal-power curves over `seconds`.
-	function crossfade(self, to: Voice, seconds: number, gain: number?): ()
-end
-
--- A stock effect described (`audio.low_pass { … }`), to put on a bus with
--- `bus:add_effect`. Every parameter is a number, a state, a function or a
--- binding, followed with no script per frame.
-declare extern type EffectSpec with
-end
-
-export type FilterOptions = {
-	-- Hz, 10 to 24000.
-	cutoff: Reactive<number>?,
-	-- Q, 0.1 to 20: 0.707 is flat.
-	resonance: Reactive<number>?,
-	-- dB an octave: 12 or 24.
-	slope: number?,
-}
-export type PeakingOptions = {
-	frequency: Reactive<number>?,
-	q: Reactive<number>?,
-	-- dB, -36 to 36.
-	gain: Reactive<number>?,
-}
-export type DelayOptions = {
-	-- Seconds, up to `longest`.
-	time: Reactive<number>?,
-	-- 0 to 0.98.
-	feedback: Reactive<number>?,
-	wet: Reactive<number>?,
-	dry: Reactive<number>?,
-	-- The longest time it will be given, in seconds (1, or `time` if
-	-- longer; 10 at most): what its line holds.
-	longest: number?,
-}
-export type ReverbOptions = {
-	-- 0.25 to 2.
-	size: Reactive<number>?,
-	-- Seconds to fall 60 dB, 0.1 to 20.
-	decay: Reactive<number>?,
-	-- 0 to 1: how much the highs fade first.
-	damping: Reactive<number>?,
-	-- Seconds, up to 0.25.
-	pre_delay: Reactive<number>?,
-	wet: Reactive<number>?,
-	dry: Reactive<number>?,
-}
-export type CompressorOptions = {
-	-- dB, -60 to 0.
-	threshold: Reactive<number>?,
-	ratio: Reactive<number>?,
-	-- Seconds.
-	attack: Reactive<number>?,
-	release: Reactive<number>?,
-	-- dB.
-	knee: Reactive<number>?,
-	makeup: Reactive<number>?,
-}
-export type DuckOptions = {
-	-- dB the bus goes down by, -60 to 0.
-	depth: Reactive<number>?,
-	-- dB the other bus's level must pass.
-	threshold: Reactive<number>?,
-	attack: Reactive<number>?,
-	release: Reactive<number>?,
-}
-
--- An effect on a bus (`bus:add_effect`, `bus:duck`).
-declare extern type AudioEffect with
-	-- A parameter by its name: a number, or a state, function or binding
-	-- it follows.
-	function set(self, name: string, value: Reactive<number>): ()
-	function fade(self, name: string, value: number, seconds: number, curve: Curve?): ()
-	-- Takes it off its bus (its tail cut).
-	function remove(self): ()
-	function at(self, time: number): AudioEffect
-end
-
-declare extern type Bus with
-	-- Read by the mixer each block, gliding over 10 ms: no message, even
-	-- for a binding.
-	function gain(self, value: Reactive<number>): ()
-	function fade(self, gain: number, seconds: number, curve: Curve?): ()
-	function mute(self, value: Reactive<boolean>): ()
-	function solo(self, value: Reactive<boolean>): ()
-	function at(self, time: number): Bus
-	-- After the bus's other effects, before its gain: 8 at most.
-	function add_effect(self, effect: EffectSpec): AudioEffect
-	-- Ducks this bus under `side` (music under dialogue).
-	function duck(self, side: Bus, opts: DuckOptions?): AudioEffect
-end
-
-export type AudioStats = {
-	voices: number,
-	stolen: number,
-	dropped: number,
-	late: number,
-	dry: number,
-	streams: number,
-	underruns: number,
-	running: boolean,
-	starts: number,
-	stops: number,
-	peak: number,
-}
-
--- `sound =` on a control: a sound, `sound:with`'s, `audio.choose`'s, or
--- none. Extern types and false alone: a table or a function among them, in
--- a property every element has, made props built a field at a time too
--- complex for luau-lsp 1.70.1 to check.
-export type SoundProp = Sound | SoundWith | SoundChoice | false
-
-declare audio: {
-	sound: (src: string, opts: SoundOptions?) -> Sound,
-	music: (src: string, opts: PlayOptions?) -> Voice,
-	play: (sound: Sound, opts: PlayOptions?) -> Voice,
-	-- For `sound =`: `f` chooses the sound as the control is activated.
-	choose: (f: () -> Sound | SoundWith | false | nil) -> SoundChoice,
-	-- A bus by name: "master", "ui", "music", "world" or one added.
-	bus: (name: string?) -> Bus?,
-	-- Under `master` unless `parent` says.
-	add_bus: (name: string, opts: { parent: string? }?) -> Bus,
-	-- The mixer's clock, in seconds: still while nothing plays.
-	now: () -> number,
-	prewarm: () -> (),
-	stats: () -> AudioStats,
-	low_pass: (opts: FilterOptions?) -> EffectSpec,
-	high_pass: (opts: FilterOptions?) -> EffectSpec,
-	-- A band of EQ.
-	peaking: (opts: PeakingOptions?) -> EffectSpec,
-	delay: (opts: DelayOptions?) -> EffectSpec,
-	reverb: (opts: ReverbOptions?) -> EffectSpec,
-	compressor: (opts: CompressorOptions?) -> EffectSpec,
-	-- The user's interface-sound setting, which the `ui` bus follows.
-	ui_sounds_enabled: ReadOnlyState<boolean>,
-}
 
 -- Besides elements, animations and utils target a state's or a plain
 -- table's fields: the script's own data, so `{ [string]: any }`.

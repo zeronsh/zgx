@@ -879,6 +879,22 @@ rows_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Rows, v)}
 rows_followed :: #force_inline proc(s: Num) -> Group {return followed(.Rows, TAG_STATE_NUM, rawptr(s))}
 rows :: proc {rows_num, rows_text, rows_followed}
 
+@(private = "file")
+auto_cols_num :: #force_inline proc(v: f32) -> Prop {return num(.Auto_Cols, v)}
+@(private = "file")
+auto_cols_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Auto_Cols, v)}
+@(private = "file")
+auto_cols_followed :: #force_inline proc(s: Num) -> Group {return followed(.Auto_Cols, TAG_STATE_NUM, rawptr(s))}
+auto_cols :: proc {auto_cols_num, auto_cols_text, auto_cols_followed}
+
+@(private = "file")
+auto_rows_num :: #force_inline proc(v: f32) -> Prop {return num(.Auto_Rows, v)}
+@(private = "file")
+auto_rows_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Auto_Rows, v)}
+@(private = "file")
+auto_rows_followed :: #force_inline proc(s: Num) -> Group {return followed(.Auto_Rows, TAG_STATE_NUM, rawptr(s))}
+auto_rows :: proc {auto_rows_num, auto_rows_text, auto_rows_followed}
+
 border_dash :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Border_Dash, a, b)}
 
 fade :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Fade, a, b)}

@@ -1119,3 +1119,30 @@ fn a_views_id_and_classes_are_the_elements_own() {
     mounted.unmount();
     host.remove();
 }
+
+/// A grid's auto tracks are CSS's `grid-auto-rows` and `grid-auto-columns`.
+#[wasm_bindgen_test]
+fn grid_auto_tracks_reach_css() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .grid()
+            .grid_auto_rows("30px min-content".parse().unwrap())
+            .grid_auto_columns("40px".parse().unwrap())
+            .child(text("a")),
+    );
+    let style = (web_sys::window().unwrap().get_computed_style(&first(&host)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        style.get_property_value("grid-auto-rows").unwrap(),
+        "30px min-content"
+    );
+    assert_eq!(
+        style.get_property_value("grid-auto-columns").unwrap(),
+        "40px"
+    );
+}

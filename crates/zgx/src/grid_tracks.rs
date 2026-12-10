@@ -91,6 +91,13 @@ pub struct GridTemplate {
     pub areas: Option<Arc<GridAreas>>,
     /// How items without a place fill it (CSS `grid-auto-flow`).
     pub flow: Option<GridFlow>,
+    /// The sizes of the columns past its template's, which items placed
+    /// beyond it make, in turn (CSS `grid-auto-columns`): its sizes alone.
+    #[doc(hidden)]
+    pub auto_columns: Option<Arc<GridTracks>>,
+    /// The rows past its template's (CSS `grid-auto-rows`).
+    #[doc(hidden)]
+    pub auto_rows: Option<Arc<GridTracks>>,
 }
 
 /// A grid's named areas (CSS `grid-template-areas`): a string a row, a name
