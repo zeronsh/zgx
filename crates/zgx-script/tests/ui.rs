@@ -1370,6 +1370,29 @@ fn a_box_takes_css_colour_filters() {
 }
 
 #[test]
+fn grayscale_is_saturate_at_one_less() {
+    let mut h = Harness::inline(
+        r##"local amount = ui.state("amount", 1)
+        return ui.column {
+            ui.div { id = "grey", w = 20, h = 20, bg = "#ff0000", grayscale = 0.4 },
+            ui.div { id = "followed", w = 20, h = 20, bg = "#ff0000", grayscale = amount },
+            ui.button { id = "less", "less", on_click = function() amount:set(0.25) end },
+        }"##,
+    );
+    h.frames(2);
+    assert_eq!(h.host.error().get(), None);
+    let saturate = |h: &mut Harness, id: &str| {
+        let node = h.find(id).unwrap();
+        h.ui.scene.borrow().effects(node).saturate
+    };
+    assert_eq!(saturate(&mut h, "grey"), 0.6);
+    assert_eq!(saturate(&mut h, "followed"), 0.);
+    h.click("less");
+    h.frames(2);
+    assert_eq!(saturate(&mut h, "followed"), 0.75, "following its state");
+}
+
+#[test]
 #[should_panic(expected = "two or three stops")]
 fn a_radial_gradient_with_too_many_stops_says_so() {
     Harness::inline(

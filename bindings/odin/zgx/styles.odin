@@ -515,6 +515,14 @@ saturate_followed :: #force_inline proc(s: Num) -> Group {return followed(.Satur
 saturate :: proc {saturate_num, saturate_token, saturate_followed}
 
 @(private = "file")
+grayscale_num :: #force_inline proc(v: f32) -> Prop {return num(.Grayscale, v)}
+@(private = "file")
+grayscale_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Grayscale, t.id)}
+@(private = "file")
+grayscale_followed :: #force_inline proc(s: Num) -> Group {return followed(.Grayscale, TAG_STATE_NUM, rawptr(s))}
+grayscale :: proc {grayscale_num, grayscale_token, grayscale_followed}
+
+@(private = "file")
 hue_rotate_num :: #force_inline proc(v: f32) -> Prop {return num(.Hue_Rotate, v)}
 @(private = "file")
 hue_rotate_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Hue_Rotate, t.id)}
