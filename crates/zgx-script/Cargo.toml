@@ -82,6 +82,9 @@ inspect = ["zgx/trace", "dep:png"]
 
 [dependencies]
 zgx = { path = "../zgx", version = "0.2.1", default-features = false }
+# Easings, animated values, staggers and motion paths: the animation engine
+# zgx-c and Rust apps share.
+zgx-anime = { path = "../zgx-anime", version = "0.2.1" }
 zgx-components = { path = "../zgx-components", version = "0.2.1", optional = true }
 zgx-3d = { path = "../zgx-3d", version = "0.2.1", optional = true }
 zgx-audio = { path = "../zgx-audio", version = "0.2.1", optional = true }

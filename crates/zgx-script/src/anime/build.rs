@@ -121,15 +121,6 @@ pub(crate) fn number(v: &P) -> Option<f64> {
         _ => None,
     }
 }
-impl Raw {
-    fn kind_num(&self) -> Option<f64> {
-        match &self.kind {
-            RawKind::Num(n, _) => Some(*n),
-            _ => None,
-        }
-    }
-}
-
 impl Ctx {
     /// A script's context.
     pub fn of(vm: Rc<dyn super::script::ScriptVm>, engine: Rc<Engine>) -> Self {

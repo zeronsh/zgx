@@ -5449,6 +5449,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "zgx-anime"
+version = "0.2.1"
+dependencies = [
+ "zgx",
+]
+
+[[package]]
 name = "zgx-arboard"
 version = "3.6.3"
 dependencies = [
@@ -5795,6 +5802,7 @@ dependencies = [
  "windows",
  "zgx",
  "zgx-3d",
+ "zgx-anime",
  "zgx-audio",
  "zgx-components",
  "zgx-desktop",
