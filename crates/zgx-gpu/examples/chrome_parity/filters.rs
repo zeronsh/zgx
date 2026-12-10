@@ -3,6 +3,7 @@
 //! opacity, drop-shadow), chains of them, and `backdrop-filter` with them.
 //! `filter_none` draws the swatches unfiltered: the floor the others sit on.
 use super::*;
+use zgx::decoration::Filter::*;
 
 const AMBER: Color = Color(234, 179, 8, 255);
 const GREEN: Color = Color(22, 163, 74, 255);
@@ -195,14 +196,20 @@ pub(super) fn scenes() -> Vec<Scene> {
         swatches(
             "filter_chain",
             [
-                (&|v: View| v.contrast(2.).sepia(1.), "contrast(2) sepia(1)"),
-                (&|v: View| v.sepia(1.).contrast(2.), "sepia(1) contrast(2)"),
                 (
-                    &|v: View| v.brightness(1.8).saturate(0.3),
+                    &|v: View| v.filter([Contrast(2.), Sepia(1.)]),
+                    "contrast(2) sepia(1)",
+                ),
+                (
+                    &|v: View| v.filter([Sepia(1.), Contrast(2.)]),
+                    "sepia(1) contrast(2)",
+                ),
+                (
+                    &|v: View| v.filter([Brightness(1.8), Saturate(0.3)]),
                     "brightness(1.8) saturate(0.3)",
                 ),
                 (
-                    &|v: View| v.invert(1.).hue_rotate(180.).brightness(0.7),
+                    &|v: View| v.filter([Invert(1.), HueRotate(180.), Brightness(0.7)]),
                     "invert(1) hue-rotate(180deg) brightness(0.7)",
                 ),
             ],
@@ -211,18 +218,21 @@ pub(super) fn scenes() -> Vec<Scene> {
             "filter_chain_order",
             [
                 (
-                    &|v: View| v.hue_rotate(90.).brightness(0.5),
+                    &|v: View| v.filter([HueRotate(90.), Brightness(0.5)]),
                     "hue-rotate(90deg) brightness(0.5)",
                 ),
                 (
-                    &|v: View| v.brightness(0.5).hue_rotate(90.),
+                    &|v: View| v.filter([Brightness(0.5), HueRotate(90.)]),
                     "brightness(0.5) hue-rotate(90deg)",
                 ),
                 (
-                    &|v: View| v.saturate(3.).invert(1.),
+                    &|v: View| v.filter([Saturate(3.), Invert(1.)]),
                     "saturate(3) invert(1)",
                 ),
-                (&|v: View| v.opacity(0.5).sepia(1.), "opacity(0.5) sepia(1)"),
+                (
+                    &|v: View| v.filter([Opacity(0.5), Sepia(1.)]),
+                    "opacity(0.5) sepia(1)",
+                ),
             ],
         ),
         scene(

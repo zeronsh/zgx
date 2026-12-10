@@ -211,6 +211,82 @@ fn color_filters_give_the_numbers_css_does() {
     }
 }
 
+/// A `filter` list against CSS's numbers: each step on what the one before
+/// made, its colours clamped between (as Chrome's are), so order matters.
+#[test]
+fn a_filter_list_applies_in_order_clamping_between() {
+    use zgx::compose::prelude::*;
+    use zgx::decoration::Filter::*;
+    use zgx::widgets::Ui;
+    let _gpu = gpu_fixture();
+    let brown = Color(200, 100, 50, 255);
+    type Case = (&'static str, fn(View) -> View, [u8; 4]);
+    let cases: [Case; 9] = [
+        (
+            "contrast, sepia",
+            |v| v.filter([Contrast(2.), Sepia(1.)]),
+            [156, 139, 108, 255],
+        ),
+        (
+            "sepia, contrast",
+            |v| v.filter([Sepia(1.), Contrast(2.)]),
+            [202, 166, 101, 255],
+        ),
+        // 400 clamped to 255 before it's halved: not 200 again.
+        (
+            "clamped between",
+            |v| v.filter([Brightness(2.), Brightness(0.5)]),
+            [128, 100, 50, 255],
+        ),
+        // A shorthand after the list.
+        (
+            "then sepia",
+            |v| v.filter([Contrast(2.)]).sepia(1.),
+            [156, 139, 108, 255],
+        ),
+        (
+            "grayscale",
+            |v| v.filter([Grayscale(1.)]),
+            [118, 118, 118, 255],
+        ),
+        // Half of it over the white behind.
+        (
+            "opacity",
+            |v| v.filter([Opacity(0.5)]),
+            [228, 178, 153, 255],
+        ),
+        // Eight inverts back to where they began; the ninth is dropped.
+        (
+            "past eight",
+            |v| v.filter([Invert(1.); 9]),
+            [200, 100, 50, 255],
+        ),
+        ("none", |v| v.filter([]), [200, 100, 50, 255]),
+        // The list in place of one before it.
+        (
+            "replaced",
+            |v| v.filter([Invert(1.)]).filter([Saturate(0.)]),
+            [118, 118, 118, 255],
+        ),
+    ];
+    for (name, filter, expected) in cases {
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+        let filtered = filter(div().size(100., 100.).bg(brown));
+        ui.mount(
+            div()
+                .size(200., 200.)
+                .bg(Color(255, 255, 255, 255))
+                .child(filtered),
+        );
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        let got = pixel(&gpu.readback().unwrap(), 50, 50);
+        assert!(near(got, expected), "{name}: {got:?}, not {expected:?}");
+    }
+}
+
 /// Its pixels what lies behind it, moved along by `params[0].x` points (a
 /// shift of the backdrop), or as it is where that's 0.
 const SHIFTED_BACKDROP: &str = "

@@ -333,6 +333,29 @@ shadows_prop :: proc(s: Style, shadows: []Shadow) -> Prop {
 	return {prop = u16(s), tag = TAG_SHADOWS, a = u64(uintptr(raw_data(copied))), b = u64(len(copied))}
 }
 
+// A step of a `filter` list: CSS's colour function and its amount
+// (`Hue_Rotate` in degrees, the rest as fractions: 1.5 for 150%).
+Filter_Kind :: enum u32 {
+	Brightness = 1,
+	Contrast,
+	Grayscale,
+	Saturate,
+	Sepia,
+	Hue_Rotate,
+	Invert,
+	Opacity,
+}
+Filter_Step :: struct {
+	kind:   Filter_Kind,
+	amount: f32,
+}
+@(private)
+filters_prop :: proc(s: Style, steps: []Filter_Step) -> Prop {
+	copied := make([]Filter_Step, len(steps), context.temp_allocator)
+	copy(copied, steps)
+	return {prop = u16(s), tag = TAG_FILTERS, a = u64(uintptr(raw_data(copied))), b = u64(len(copied))}
+}
+
 // Selectors, for what targets elements: carried with the element.
 id :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ID, name))}
 class :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_CLASS, name))}
@@ -1275,6 +1298,7 @@ filter :: proc {
 	filter_bool,
 	filter_number,
 	filter_handler,
+	filter_style,
 }
 
 // Takes back all `o` added, at once wherever it shows; `o` is stale after.

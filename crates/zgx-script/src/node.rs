@@ -2116,12 +2116,14 @@ pub(crate) struct RadialLit {
     pub radius: f32,
     pub stops: zgx::decoration::RadialStops,
 }
-/// One `Lit` variant for both: a third with a heap pointer takes `Lit`'s drop
-/// out of line, and every styled node pays for it.
+/// What few nodes take, behind one `Lit` variant: another with a heap
+/// pointer takes `Lit`'s drop out of line, and every styled node pays for it.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum GradientLit {
+pub(crate) enum RareLit {
     Linear(f32, Arc<[GradientStop]>),
     Radial(RadialLit),
+    /// A `filter` list, in order.
+    Filters(Box<[zgx::decoration::Filter]>),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Lit {
@@ -2132,7 +2134,7 @@ pub(crate) enum Lit {
     Pair(f32, f32),
     Len(Length),
     Shadows(Arc<[BoxShadow]>),
-    Gradient(Arc<GradientLit>),
+    Rare(Arc<RareLit>),
     Corners(Corners),
     /// A theme token (`"$surface.raised"`), resolved when the node styles.
     Token(zgx::theme::TokenId),
@@ -2290,6 +2292,8 @@ pub(crate) enum Ty {
     Shadow,
     Gradient,
     Radial,
+    /// A `filter` list: `{ {"contrast", 2}, {"sepia", 1} }`.
+    Filters,
     Corners,
     /// Wrapping: a boolean, or `"balance"`.
     Wrap,
@@ -2379,7 +2383,7 @@ props! {
     "slice" => Slice: Corners,
     "geometry" => Geometry: Str,
     "corner_curve" => CornerCurve: Str,
-    "grayscale" => Grayscale: Num,
+    "grayscale" => Grayscale: Num, "filter" => Filter: Filters,
     // Transforms: after layout, about `origin` (fractions of the node).
     // Last, so that `is_transform` is a single comparison.
     "x" => X: Num, "y" => Y: Num,
@@ -3440,6 +3444,7 @@ fn refused_lit(value: &Value, ty: Ty, name: &str) -> mlua::Result<Lit> {
             .err()
             .map(|why| format!("`{name}`: {why}")),
         (Ty::Radial, _) => return Err(mlua::Error::runtime(RADIAL_STOPS)),
+        (Ty::Filters, _) => return Err(mlua::Error::runtime(FILTER_STEPS)),
         (Ty::Len, Value::Str(s)) => match s.parse::<SizeCalc>() {
             Ok(_) if takes_size_math(name) => return Ok(Lit::Str(s.clone())),
             Ok(_) => Some(format!(
@@ -3502,6 +3507,34 @@ fn grid_lit(value: &Value, ty: Ty) -> Option<Lit> {
         _ => return None,
     })
 }
+
+/// A `filter` list, `{ {"contrast", 2}, {"sepia", 1} }` (`false` or `nil`
+/// for none): out of line, as every literal comes through `lit`.
+#[cold]
+#[inline(never)]
+fn filters_lit(value: &Value) -> Option<Lit> {
+    let steps = match value {
+        Value::List(steps) => steps
+            .iter()
+            .map(|step| match step {
+                Value::List(pair) if pair.len() == 2 => match &pair[0] {
+                    Value::Str(name) => {
+                        zgx::decoration::Filter::parse(name, pair[1].as_f64()? as f32)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Option<_>>()?,
+        Value::Bool(false) | Value::Nil => Box::default(),
+        _ => return None,
+    };
+    Some(Lit::Rare(Arc::new(RareLit::Filters(steps))))
+}
+/// What `filter` is told when it can't take what it was given.
+const FILTER_STEPS: &str = "`filter` takes a list of `{ name, amount }`, as `{ {\"contrast\", 2}, \
+     {\"sepia\", 1} }`: brightness, contrast, grayscale, saturate, sepia, hue_rotate, invert \
+     or opacity";
 
 /// Converts a value to a property's type, or `None` if it does not fit.
 pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
@@ -3582,7 +3615,7 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
                 Ok(two) => two.into(),
                 Err(three) => <[GradientStop; 3]>::try_from(three).ok()?.into(),
             };
-            Lit::Gradient(Arc::new(GradientLit::Radial(RadialLit {
+            Lit::Rare(Arc::new(RareLit::Radial(RadialLit {
                 center,
                 radius,
                 stops,
@@ -3620,11 +3653,12 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
                 .collect::<Option<_>>()?;
             // CSS angles (0 points up, clockwise; the default 180 runs top
             // to bottom); zgx's are clockwise from +x.
-            Lit::Gradient(Arc::new(GradientLit::Linear(
+            Lit::Rare(Arc::new(RareLit::Linear(
                 ((angle - 90.) as f32).to_radians(),
                 stops.into(),
             )))
         }
+        (Ty::Filters, v) => return filters_lit(v),
         (Ty::Corners, Value::List(r)) if r.len() == 4 => Lit::Corners(Corners {
             top_left: r[0].as_f64()? as f32,
             top_right: r[1].as_f64()? as f32,
@@ -5543,8 +5577,10 @@ pub(crate) fn pointer_events(value: &Value) -> Option<bool> {
 }
 
 /// Shorthands sort first (0), then an axis (1), then a single side (2).
+/// A `filter` list sorts before the colour filters that add a step after it.
 pub(crate) fn specificity(prop: Prop) -> u8 {
     match prop {
+        Prop::HueRotate | Prop::Sepia | Prop::Invert => 1,
         Prop::Px | Prop::Py | Prop::Mx | Prop::My | Prop::GapX | Prop::GapY | Prop::Corners => 1,
         Prop::Pt
         | Prop::Pr
