@@ -214,8 +214,15 @@ impl Projective {
     }
     fn from_rows(m: [[f64; 3]; 3]) -> Self {
         // Scaled so the divisor's constant is 1 where it can be: equal maps
-        // then compare equal, and affine ones are `Affine`'s.
-        let k = if m[2][2].abs() > 1e-12 { m[2][2] } else { 1. };
+        // then compare equal, and affine ones are `Affine`'s. By its size,
+        // never its sign: a point in front of the eye keeps a positive
+        // divisor. (Where the origin lies past the eye, the constant is
+        // negative: divided by it, every point in front would be behind.)
+        let k = if m[2][2].abs() > 1e-12 {
+            m[2][2].abs()
+        } else {
+            1.
+        };
         let f = |v: f64| (v / k) as f32;
         Self {
             a: f(m[0][0]),
@@ -429,5 +436,22 @@ mod tests {
             ..Projective::IDENTITY
         };
         assert!(broken.bounds(Rect::new(0., 0., 10., 10.)).width > 1e30);
+    }
+    #[test]
+    fn a_map_about_a_far_point_keeps_what_is_before_the_eye_there() {
+        // Tilted about x = 500: at x = 0 the divisor is past the eye
+        // (1 - 0.004 · 500), about 500 it is in front.
+        let tilt = Projective {
+            px: 0.004,
+            ..Projective::IDENTITY
+        };
+        let m = Projective::from(Affine::translation(-500., 0.))
+            .then(tilt)
+            .then(Projective::from(Affine::translation(500., 0.)));
+        assert!(m.w(500., 0.) > 0., "{m:?}");
+        let (x, _) = m.point(540., 0.);
+        assert!((x - 500. - 40. / 1.16).abs() < 0.01, "{x}");
+        let b = m.bounds(Rect::new(460., 0., 80., 100.));
+        assert!(b.x > 450. && b.width > 70. && b.width < 90., "{b:?}");
     }
 }

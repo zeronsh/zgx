@@ -29204,6 +29204,43 @@ mod local_transform_tests {
         assert_eq!(scene.hit_test(105., 135.), Some(root));
     }
     #[test]
+    fn a_steep_tilt_far_from_the_window_corner_hits_where_drawn() {
+        // rotateY 50° under perspective(150px) about x = 520: the map's
+        // divisor at the window's corner is past the eye.
+        let mut scene = Scene::new(800., 300.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        let root = scene.root();
+        let card = scene.append(
+            root,
+            NodeKind::Rect(Color(255, 0, 0, 255)),
+            Style {
+                width: Some(80.),
+                height: Some(100.),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(card, Transform { x: 480., y: 50. });
+        scene.set_local_transform(
+            card,
+            LocalTransform {
+                rotate_y: 50f32.to_radians(),
+                perspective: 150.,
+                ..LocalTransform::IDENTITY
+            },
+        );
+        scene.flush();
+        // Its near (left) edge lands at 487.7, its far one at 541.4.
+        for (x, hit) in [
+            (485., root),
+            (490., card),
+            (520., card),
+            (538., card),
+            (545., root),
+        ] {
+            assert_eq!(scene.hit_test(x, 100.), Some(hit), "at {x}");
+        }
+    }
+    #[test]
     fn descendants_and_clips_hit_where_drawn() {
         let mut scene = Scene::new(400., 300.);
         scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));

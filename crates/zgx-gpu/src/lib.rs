@@ -3176,10 +3176,10 @@ fn cull_outside(
     let mut kept = start;
     let mut bounds: Option<Rect> = None;
     for index in start..quads.len() {
-        let quad = quads[index];
-        let rect = quad_rect(&quad);
+        let quad = &quads[index];
+        let rect = quad_rect(quad);
         if quad.options[2] >= 0.5 || !rect_outside(rect, limit) {
-            quads[kept] = quad;
+            quads[kept] = quads[index];
             kept += 1;
             bounds = Some(bounds.map_or(rect, |all| all.union(rect)));
         }
@@ -4487,10 +4487,68 @@ fn quad_rect(quad: &Quad) -> Rect {
     if quad.options[2] < 0.5 {
         return rect;
     }
-    // Transformed (an affine image or layer): where its corners land.
-    let [a, c, b, d] = quad.shape;
-    let [tx, ty, ..] = quad.border;
-    zgx::affine::Affine { a, b, c, d, tx, ty }.bounds(rect)
+    transformed_rect(quad.shape, quad.border, quad.options[2] > 1.5, rect)
+}
+/// [`quad_rect`] of a transformed quad (an image or layer) of `shape` and
+/// `border`: where the vertex stage puts its corners, in `perspective`
+/// divided by `px·x + py·y + 1` and cut where that nears 0. Out of line:
+/// few quads are transformed, and every quad's rectangle is taken (given
+/// the fields alone, so a caller's copy of the quad needn't be in memory).
+#[inline(never)]
+fn transformed_rect(shape: [f32; 4], border: [f32; 4], perspective: bool, rect: Rect) -> Rect {
+    let [a, c, b, d] = shape;
+    let [tx, ty, px, py] = border;
+    if !perspective {
+        return zgx::affine::Affine { a, b, c, d, tx, ty }.bounds(rect);
+    }
+    let map = zgx::affine::Projective {
+        a,
+        b,
+        c,
+        d,
+        tx,
+        ty,
+        px,
+        py,
+        pw: 1.,
+    };
+    map.bounds(rect)
+}
+/// A layer's composite quad in perspective, the last of `quads` (after
+/// its drop shadow's, if `shadowed`), under map `m`: packed from its box's
+/// middle (`fade`'s), where it now lies at 0, 0, and its draws bounded
+/// anew. The vertex stage divides by `px·x + py·y + 1`, a map whose divisor
+/// is 1 at the origin of what it is given. About the window's corner, the
+/// divisor is what it is there: for a box steeply tilted far from it, near
+/// 0 (the rest of the map scaled up by its inverse) or past the eye,
+/// negative. A box's middle is on it, before the eye: its own tilt's
+/// divisor is 1 there.
+#[cold]
+#[inline(never)]
+fn anchor_middle(
+    quads: &mut [Quad],
+    draws: &mut [Draw],
+    m: zgx::affine::Projective,
+    shadowed: bool,
+) {
+    let drawn = 1 + usize::from(shadowed);
+    let [x, y, width, height] = quads[quads.len() - 1].fade;
+    let (mx, my) = (x + width * 0.5, y + height * 0.5);
+    let m = zgx::affine::Projective::from(zgx::affine::Affine::translation(mx, my)).then(m);
+    let first = quads.len() - drawn;
+    // (A drop shadow's quad has its layer's box, `fade`, and map.)
+    for quad in &mut quads[first..] {
+        quad.rect[0] -= mx;
+        quad.rect[1] -= my;
+        quad.fade[0] -= mx;
+        quad.fade[1] -= my;
+        quad.shape = [m.a, m.c, m.b, m.d];
+        quad.border = [m.tx, m.ty, m.px, m.py];
+    }
+    let first = draws.len() - drawn;
+    for draw in &mut draws[first..] {
+        draw.bounds = quad_bounds(&quads[draw.start as usize..draw.end as usize]);
+    }
 }
 /// The GPU an interface draws on: the integrated one of a machine with two,
 /// which keeps a laptop's discrete GPU asleep. On Linux, where the display
@@ -11257,6 +11315,10 @@ impl GpuRenderer {
                             ))
                         }),
                     });
+                    if projective {
+                        let shadowed = shadow.is_some() && self.effects.is_some();
+                        anchor_middle(&mut quads, &mut draws, m, shadowed);
+                    }
                     continue;
                 }
                 let bounds = item.bounds;
