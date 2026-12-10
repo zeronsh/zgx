@@ -9,8 +9,10 @@ style.aspect            aspect
 style.backdrop_blur     backdrop_blur
 style.basis             basis
 style.bg                bg
+style.bg_clip           bg_clip
 style.bg_fit            bg_fit
 style.bg_image          bg_image
+style.bg_origin         bg_origin
 style.blend             blend
 style.blur              blur
 style.bold              bold

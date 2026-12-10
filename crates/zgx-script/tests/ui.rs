@@ -669,6 +669,53 @@ fn a_box_takes_its_corner_curve() {
     );
 }
 
+/// `bg_clip` and `bg_origin` name CSS's boxes; a content box carries the
+/// padding it lies inside.
+#[test]
+fn a_box_takes_its_background_boxes() {
+    use zgx::decoration::{Background, BackgroundBox};
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.div { id = "padding", w = 40, h = 40, border = 4, bg = "#f00", bg_clip = "padding-box" },
+            ui.div { id = "content", w = 40, h = 40, p = 6, gradient = { "#f00", "#00f" },
+                bg_clip = "content-box", bg_origin = "border-box" },
+            ui.div { id = "plain", w = 40, h = 40, rounded = 4, bg = "#f00" } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["padding", "content", "plain"].map(|id| h.find(id).unwrap());
+    let scene = h.ui.scene.borrow();
+    let laid = ids.map(|id| match scene.kind(id) {
+        zgx::scene::NodeKind::Quad(q) | zgx::scene::NodeKind::Panel { quad: q, .. } => {
+            q.decoration.as_ref().and_then(|d| match &d.background {
+                Some(Background::Layers(layers)) => Some(layers.clone()),
+                _ => None,
+            })
+        }
+        other => panic!("{other:?}"),
+    });
+    // Its colour alone, cut inside the border.
+    let padding = laid[0].as_ref().expect("the colour laid as CSS's");
+    assert!(padding.layers.is_empty());
+    assert_eq!(padding.clip, BackgroundBox::Padding);
+    // A gradient laid over the border box, cut to the content box: the
+    // padding it lies inside carried.
+    let content = laid[1].as_ref().expect("the gradient laid as CSS's");
+    assert_eq!(
+        (
+            content.layers[0].clip,
+            content.layers[0].origin,
+            content.clip
+        ),
+        (
+            BackgroundBox::Content,
+            BackgroundBox::Border,
+            BackgroundBox::Content
+        )
+    );
+    assert_eq!(content.padding, zgx::scene::Insets::all(6.));
+    assert!(laid[2].is_none(), "unset: CSS's defaults, a plain fill");
+}
+
 /// `border_style = "dotted"` dots the border and `"dashed"` dashes it, as
 /// CSS's; `outline_style` and `outline_dash` break the outline.
 #[test]

@@ -824,6 +824,9 @@ pub(crate) struct ColdStyles {
     pub(crate) z: Option<i32>,
     /// `Styled::corner_curve`.
     pub(crate) corner_curve: Option<crate::decoration::CornerCurve>,
+    /// `Styled::bg_clip` and `bg_origin`.
+    pub(crate) background_clip: Option<crate::decoration::BackgroundBox>,
+    pub(crate) background_origin: Option<crate::decoration::BackgroundBox>,
     /// `Styled::display_contents`.
     pub(crate) display_contents: bool,
     /// `Styled::sticky_top`.
@@ -1126,6 +1129,12 @@ impl RareStyles {
             }
             if theirs.corner_curve.is_some() {
                 mine.corner_curve = theirs.corner_curve;
+            }
+            if theirs.background_clip.is_some() {
+                mine.background_clip = theirs.background_clip;
+            }
+            if theirs.background_origin.is_some() {
+                mine.background_origin = theirs.background_origin;
             }
             mine.display_contents |= theirs.display_contents;
             if let Some(template) = &theirs.grid_template {
@@ -2571,6 +2580,25 @@ pub trait Styled: Sized {
     fn clip_feather(mut self, px: f32) -> Self {
         self.styles_mut().rare_mut().clip_feather =
             Some(if px.is_finite() { px.max(0.) } else { 0. });
+        self
+    }
+    /// Cut its background colour and gradient to `to` (CSS's
+    /// `background-clip`; by default the border box), laid as
+    /// `decoration::css_layers` lays them. Image and shader backgrounds keep
+    /// the border box.
+    #[doc(hidden)]
+    fn bg_clip(mut self, to: crate::decoration::BackgroundBox) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background_clip = Some(to);
+        self
+    }
+    /// Lay its gradient over `over`, repeated out to the clip (CSS's
+    /// `background-origin`; by default the padding box), as
+    /// `decoration::css_layers` lays it.
+    #[doc(hidden)]
+    fn bg_origin(mut self, over: crate::decoration::BackgroundBox) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background_origin = Some(over);
         self
     }
     /// The shape of its rounded corners (see `Scene::set_corner_curve`,

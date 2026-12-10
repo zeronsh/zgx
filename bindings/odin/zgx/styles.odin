@@ -924,6 +924,12 @@ areas_followed :: #force_inline proc(s: Str) -> Group {return followed(.Areas, T
 areas :: proc {areas_text, areas_followed}
 
 @(private = "file")
+bg_clip_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Clip, v)}
+@(private = "file")
+bg_clip_followed :: #force_inline proc(s: Str) -> Group {return followed(.Bg_Clip, TAG_STATE_STR, rawptr(s))}
+bg_clip :: proc {bg_clip_text, bg_clip_followed}
+
+@(private = "file")
 bg_fit_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Fit, v)}
 @(private = "file")
 bg_fit_followed :: #force_inline proc(s: Str) -> Group {return followed(.Bg_Fit, TAG_STATE_STR, rawptr(s))}
@@ -934,6 +940,12 @@ bg_image_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Ima
 @(private = "file")
 bg_image_followed :: #force_inline proc(s: Str) -> Group {return followed(.Bg_Image, TAG_STATE_STR, rawptr(s))}
 bg_image :: proc {bg_image_text, bg_image_followed}
+
+@(private = "file")
+bg_origin_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Origin, v)}
+@(private = "file")
+bg_origin_followed :: #force_inline proc(s: Str) -> Group {return followed(.Bg_Origin, TAG_STATE_STR, rawptr(s))}
+bg_origin :: proc {bg_origin_text, bg_origin_followed}
 
 @(private = "file")
 blend_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Blend, v)}

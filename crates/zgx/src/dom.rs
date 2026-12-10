@@ -2775,6 +2775,12 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if cold.text_balance == Some(true) {
             css.push_str("text-wrap:balance;");
         }
+        if let Some(clip) = cold.background_clip {
+            let _ = write!(css, "background-clip:{};", clip.css());
+        }
+        if let Some(origin) = cold.background_origin {
+            let _ = write!(css, "background-origin:{};", origin.css());
+        }
     }
 }
 
