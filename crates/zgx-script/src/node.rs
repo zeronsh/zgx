@@ -2348,7 +2348,7 @@ props! {
     "sticky_top" => StickyTop: Num,
     // Paint.
     "bg" => Bg: Color, "gradient" => Gradient: Gradient, "radial" => Radial: Radial, "mask_gradient" => MaskGradient: Gradient, "mask_radial" => MaskRadial: Radial, "color" => TextColor: Color,
-    "bg_image" => BgImage: Str, "bg_fit" => BgFit: Str,
+    "bg_image" => BgImage: Str, "bg_fit" => BgFit: Str, "bg_position" => BgPosition: Pair, "bg_size" => BgSize: Pair,
     "rounded" => Rounded: Num, "corners" => Corners: Corners,
     "rounded_tl" => RoundedTl: Num, "rounded_tr" => RoundedTr: Num,
     "rounded_br" => RoundedBr: Num, "rounded_bl" => RoundedBl: Num,

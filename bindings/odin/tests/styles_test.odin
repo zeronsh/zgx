@@ -105,7 +105,7 @@ text_styles_reach_layout_and_build :: proc(t: ^testing.T) {
 		ui.text({ui.ref(centred), ui.w(400), ui.align("center"), "mid"}),
 		ui.div({
 			ui.w(20), ui.h(20), ui.cursor("pointer"), ui.blend("multiply"), ui.border(1), ui.border_style("dashed"),
-			ui.corner_curve("continuous"), ui.geometry("circle"), ui.bg_image("missing.png"), ui.bg_fit("cover"),
+			ui.corner_curve("continuous"), ui.geometry("circle"), ui.bg_image("missing.png"), ui.bg_fit("cover"), ui.bg_position(0, 1), ui.bg_size(8, 4),
 			ui.fit("contain"), ui.image_rendering("pixelated"), ui.decode("async"),
 		}),
 		ui.div({ui.display("contents"), ui.text({"inside contents"})}),

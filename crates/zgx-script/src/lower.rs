@@ -4833,9 +4833,18 @@ fn styled(
                 }),
                 _ => None,
             });
+            // Where it lies and at what size (`bg_position`, `bg_size`).
+            let mut layout = zgx::decoration::BackgroundLayout::default();
+            for (prop, value) in &node.props {
+                match (prop, value) {
+                    (Prop::BgPosition, Source::Lit(Lit::Pair(x, y))) => layout.position = (*x, *y),
+                    (Prop::BgSize, Source::Lit(Lit::Pair(w, h))) => layout.size = Some((*w, *h)),
+                    _ => {}
+                }
+            }
             (
                 resolve_owned(source),
-                fit.unwrap_or(ObjectFit::Cover),
+                (fit.unwrap_or(ObjectFit::Cover), layout),
                 low.clone(),
             )
         });
@@ -4963,7 +4972,15 @@ fn styled(
                 }
             });
             let styles = match image {
-                Some((image, fit)) => styles.bg_image(image, fit),
+                Some((image, (fit, layout))) => {
+                    let styles = styles
+                        .bg_image(image, fit)
+                        .bg_position(layout.position.0, layout.position.1);
+                    match layout.size {
+                        Some((width, height)) => styles.bg_size(width, height),
+                        None => styles,
+                    }
+                }
                 None => styles,
             };
             // A shader fill, with its literal parameters unless animated.
@@ -10898,7 +10915,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             s.fade_sides(c.top_left, c.top_right, c.bottom_right, c.bottom_left)
         }
         (Layer, Lit::Bool(v)) => s.isolated(*v),
-        (BgImage | BgFit, _) => s,
+        (BgImage | BgFit | BgPosition | BgSize, _) => s,
         (ObjectPosition, Lit::Pair(x, y)) => s.object_position(*x, *y),
         (ImageRendering, Lit::Str(v)) => s.image_rendering(match &**v {
             "pixelated" => zgx::image::ImageRendering::Pixelated,

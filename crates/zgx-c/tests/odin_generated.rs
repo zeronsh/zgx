@@ -325,6 +325,8 @@ const TAKES: &[(&str, &[&str])] = &[
     (
         "pair",
         &[
+            "bg_position",
+            "bg_size",
             "border_dash",
             "fade",
             "fade_x",

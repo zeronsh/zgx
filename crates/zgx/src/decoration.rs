@@ -91,12 +91,81 @@ pub enum Background {
         image: Arc<crate::image::ImageData>,
         /// How it is fitted to the box.
         fit: crate::style::ObjectFit,
+        /// Where it lies in the box and, given one, its size in place of
+        /// its fit's (`BackgroundLayout::default()`: centred, fitted).
+        #[doc(hidden)]
+        layout: BackgroundLayout,
     },
     /// A fragment shader filling the box (see `FillShader`), over its
     /// `fill` colour where it returns transparency, cut to its rounded
     /// corners, under its border and children. Its uniforms are the node's
     /// (`Scene::set_shader_uniforms`).
     Shader(Arc<FillShader>),
+}
+/// Where a background image (`Background::Image`) lies in its box and at
+/// what size, as CSS's `background-position` and `background-size` place
+/// one.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackgroundLayout {
+    /// Fractions of the room to spare, as CSS's percentages: `(0.5, 0.5)`
+    /// centred (the default), `(0., 0.)` at the top left, `(1., 1.)` at the
+    /// bottom right. Past the box (an image larger than it) the same
+    /// fractions of what overhangs.
+    pub position: (f32, f32),
+    /// Its width and height in points, in place of the size its fit gives
+    /// it (CSS `background-size: 24px 16px`).
+    pub size: Option<(f32, f32)>,
+}
+impl Default for BackgroundLayout {
+    fn default() -> Self {
+        Self {
+            position: (0.5, 0.5),
+            size: None,
+        }
+    }
+}
+impl BackgroundLayout {
+    /// Where an image `source` (width, height) in texels lies in `bounds`
+    /// sized as `fit` has it (or as `size`, given one) and placed at
+    /// `position`: the rect it is drawn in, which may overhang `bounds`, on
+    /// whole `scale` device pixels as Blink draws a background into its
+    /// snapped rect: its origin on the nearest (a half going right or
+    /// down), its size from there.
+    pub fn place(
+        self,
+        fit: crate::style::ObjectFit,
+        source: (f32, f32),
+        bounds: crate::scene::Rect,
+        scale: f32,
+    ) -> crate::scene::Rect {
+        use crate::style::ObjectFit;
+        let (source_w, source_h) = source;
+        let (width, height) = match (self.size, fit) {
+            (Some(size), _) => size,
+            (None, ObjectFit::Fill) => (bounds.width, bounds.height),
+            (None, ObjectFit::None) => source,
+            (None, fit) => {
+                let (horizontal, vertical) = (bounds.width / source_w, bounds.height / source_h);
+                let scale = match fit {
+                    ObjectFit::Cover => horizontal.max(vertical),
+                    ObjectFit::ScaleDown => horizontal.min(vertical).min(1.),
+                    _ => horizontal.min(vertical),
+                };
+                (source_w * scale, source_h * scale)
+            }
+        };
+        let (x, y) = self.position;
+        let (left, top) = (
+            bounds.x + (bounds.width - width) * x,
+            bounds.y + (bounds.height - height) * y,
+        );
+        // Its origin first, then its far edge from there (Blink's dest rect
+        // moved to its rounded offset, then pixel-snapped).
+        let snap = |value: f32| (value * scale + 0.5).floor() / scale;
+        let (x, y) = (snap(left), snap(top));
+        crate::scene::Rect::new(x, y, snap(x + width) - x, snap(y + height) - y)
+    }
 }
 /// A fill written as a WGSL function the GPU runs for every pixel of a box:
 ///
