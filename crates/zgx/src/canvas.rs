@@ -406,6 +406,15 @@ pub enum Brush {
         /// The colours round it, in offset order.
         stops: Arc<[GradientStop]>,
     },
+    /// One of CSS's gradients laid over `rect` (`CssGradient::resolve`), its
+    /// colour worked out for each pixel.
+    #[doc(hidden)]
+    Css {
+        /// The gradient.
+        gradient: Arc<crate::decoration::CssGradient>,
+        /// The box it lies over.
+        rect: crate::scene::Rect,
+    },
     /// Diagonal parallel stripes in logical coordinates.
     Slash {
         /// The colour between the stripes.
