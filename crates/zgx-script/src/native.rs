@@ -172,6 +172,9 @@ pub mod tag {
     /// document an editor holds once with its binding, an edit costing the
     /// chunks it touched (`compose::text_area_value`).
     pub const STATE_TEXT: u8 = 20;
+    /// CSS colour filter functions in their order (`filter_colors`):
+    /// `a` points at `b` [`RawColorFunction`](super::RawColorFunction)s.
+    pub const COLORS: u8 = 21;
 }
 
 /// A gradient's stop: where (0 to 1) and its colour, 0xRRGGBBAA.
@@ -193,6 +196,16 @@ pub struct RawShadow {
     pub blur: f32,
     pub spread: f32,
     pub rgba: u32,
+}
+/// A colour filter function: its kind, 1 to 7 (brightness, contrast,
+/// grayscale, saturate, sepia, hue-rotate in degrees, invert:
+/// `zgx::scene::ColorFunction::code`), and its amount.
+#[doc(hidden)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawColorFunction {
+    pub kind: u32,
+    pub amount: f32,
 }
 
 /// The words styles take (`items`, `justify`, `direction`, `overflow`…),
@@ -1380,7 +1393,7 @@ pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
             }
             return MADE.with(|made| made.get(p.word as usize).cloned());
         }
-        tag::STR | tag::PAIR..=tag::SHADOWS => return rare_lit(p),
+        tag::STR | tag::PAIR..=tag::SHADOWS | tag::COLORS => return rare_lit(p),
         _ => return None,
     })
 }
@@ -1419,6 +1432,19 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
                         spread: s.spread,
                     })
                     .collect::<Vec<_>>()
+                    .into(),
+            )
+        }
+        tag::COLORS => {
+            let raw: &[RawColorFunction] = match p.a {
+                0 => &[],
+                // SAFETY: as the gradients'.
+                a => unsafe { std::slice::from_raw_parts(a as usize as *const _, p.b as usize) },
+            };
+            Lit::Colors(
+                raw.iter()
+                    .map(|f| zgx::scene::ColorFunction::from_code(f.kind as f32, f.amount))
+                    .collect::<Option<Vec<_>>>()?
                     .into(),
             )
         }

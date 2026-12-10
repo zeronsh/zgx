@@ -2948,6 +2948,66 @@ pub trait Styled: Sized {
         rare.layer_shader = Some(Some(shader));
         self
     }
+    /// CSS `filter`'s colour functions as one list, applied in its order,
+    /// each clamped before the next: what `brightness`, `contrast`,
+    /// `saturate`, `hue_rotate`, `sepia` and `invert` set, replaced whole
+    /// (an empty list clears them). As Luau's and Odin's `filter_colors`.
+    /// A list of brightness, contrast and saturation, each once and in
+    /// that order, filters as those calls do, with no layer; any other
+    /// paints a layer through `color_filter_shader` (at most eight).
+    #[doc(hidden)]
+    fn filter_colors(mut self, functions: &[crate::scene::ColorFunction]) -> Self {
+        use crate::scene::ColorFunction as F;
+        let shader = crate::decoration::color_filter_shader();
+        let styles = self.styles_mut();
+        {
+            let o = styles
+                .fields_taken(bit::BRIGHTNESS | bit::CONTRAST | bit::SATURATE)
+                .overflow_mut();
+            o.brightness = Opt32::none();
+            o.contrast = Opt32::none();
+            o.saturate = Opt32::none();
+        }
+        let ours = (styles.rare_set())
+            .and_then(|rare| rare.layer_shader.as_ref())
+            .and_then(|set| set.as_ref())
+            .is_some_and(|set| std::sync::Arc::ptr_eq(set, &shader));
+        if ours {
+            let rare = styles.rare_mut();
+            rare.layer_shader = Some(None);
+            if let Some(cold) = rare.cold.as_mut() {
+                cold.layer_uniforms = None;
+            }
+        }
+        // Brightness, then contrast, then saturation, as `Effects` applies them.
+        let rank = |function: &F| match function {
+            F::Brightness(_) => Some(0),
+            F::Contrast(_) => Some(1),
+            F::Saturate(_) => Some(2),
+            _ => None,
+        };
+        let ranks: Option<Vec<u8>> = functions.iter().map(rank).collect();
+        match ranks {
+            Some(ranks) if ranks.windows(2).all(|pair| pair[0] < pair[1]) => {
+                for function in functions {
+                    self = match *function {
+                        F::Brightness(v) => self.brightness(v),
+                        F::Contrast(v) => self.contrast(v),
+                        F::Saturate(v) => self.saturate(v),
+                        _ => self,
+                    };
+                }
+                self
+            }
+            _ => {
+                let rare = self.styles_mut().rare_mut();
+                let cold = rare.cold.get_or_insert_default();
+                cold.layer_uniforms = Some(crate::decoration::color_filter_uniforms(functions));
+                rare.layer_shader = Some(Some(shader));
+                self
+            }
+        }
+    }
     /// Clip the view and its descendants to its box inset by these pixels
     /// (CSS `clip-path: inset(top right bottom left)`); negative ones reach
     /// past it, so shadows and rings aren't cut. Animating it composites

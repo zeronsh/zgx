@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **Colour filter lists, in their order, in every language** (zgx, zgx-script, Odin): `filter_colors = { ui.contrast(2), ui.sepia(1) }` in Luau, `ui.filter_colors({.Contrast, 2}, {.Sepia, 1})` in Odin and `.filter_colors(&[ColorFunction::Contrast(2.), ColorFunction::Sepia(1.)])` in Rust apply CSS's colour functions in the list's order, each clamped before the next, as Rust's calls already did in theirs; the single properties (`brightness` to `invert`) work as before, in their fixed order, and a list replaces them. `backdrop_colors` is the same list after `backdrop_blur`. `ui.brightness`, `ui.contrast`, `ui.grayscale`, `ui.saturate`, `ui.sepia`, `ui.hue_rotate` and `ui.invert` make the entries (the table `{ sepia = 1 }`, which a list may hold too), typed in `zgx.d.luau`.

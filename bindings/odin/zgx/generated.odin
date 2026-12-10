@@ -156,19 +156,21 @@ Style :: enum u16 {
 	Slice = 147,
 	Geometry = 148,
 	Corner_Curve = 149,
-	X = 150,
-	Y = 151,
-	Scale = 152,
-	Scale_X = 153,
-	Scale_Y = 154,
-	Rotate = 155,
-	Skew = 156,
-	Skew_X = 157,
-	Skew_Y = 158,
-	Rotate_X = 159,
-	Rotate_Y = 160,
-	Perspective = 161,
-	Origin = 162,
+	Filter_Colors = 150,
+	Backdrop_Colors = 151,
+	X = 152,
+	Y = 153,
+	Scale = 154,
+	Scale_X = 155,
+	Scale_Y = 156,
+	Rotate = 157,
+	Skew = 158,
+	Skew_X = 159,
+	Skew_Y = 160,
+	Rotate_X = 161,
+	Rotate_Y = 162,
+	Perspective = 163,
+	Origin = 164,
 }
 
 // A word a style takes (`ui.items(.Center)`), by its place.
@@ -359,6 +361,7 @@ TAG_GRADIENT :: u8(17)
 TAG_RADIAL :: u8(18)
 TAG_SHADOWS :: u8(19)
 TAG_STATE_TEXT :: u8(20)
+TAG_COLORS :: u8(21)
 EXTRA_TEXT :: u16(0xf000)
 EXTRA_ON_CLICK :: u16(0xf001)
 EXTRA_LIST_COUNT :: u16(0xf002)

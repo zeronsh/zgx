@@ -7,6 +7,7 @@ style.area              area
 style.areas             areas
 style.aspect            aspect
 style.backdrop_blur     backdrop_blur
+style.backdrop_colors   backdrop_colors
 style.basis             basis
 style.bg                bg
 style.bg_fit            bg_fit
@@ -45,6 +46,7 @@ style.fade              fade
 style.fade_overflow     fade_overflow
 style.fade_sides        fade_sides
 style.fade_x            fade_x
+style.filter_colors     filter_colors
 style.fit               fit
 style.flex_wrap         flex_wrap
 style.flow              flow
@@ -167,3 +169,12 @@ style.zoom_fixed        zoom_fixed
 # A style's value given as a state, or a function of states, followed in
 # place: a state overload of each style that takes one, and `reactive_style`.
 type.Reactive           reactive_style
+# The entries of a `filter_colors` or `backdrop_colors` list: Odin writes
+# each as a Color_Function literal.
+ui.brightness           luau-only: Odin's list entry is the literal `{.Brightness, 1.4}`.
+ui.contrast             luau-only: Odin's list entry is the literal `{.Contrast, 2}`.
+ui.grayscale            luau-only: Odin's list entry is the literal `{.Grayscale, 1}`.
+ui.hue_rotate           luau-only: Odin's list entry is the literal `{.Hue_Rotate, 90}`.
+ui.invert               luau-only: Odin's list entry is the literal `{.Invert, 1}`.
+ui.saturate             luau-only: Odin's list entry is the literal `{.Saturate, 1.8}`.
+ui.sepia                luau-only: Odin's list entry is the literal `{.Sepia, 1}`.

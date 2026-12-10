@@ -548,6 +548,47 @@ fn drop_shadows_reach_the_scene() {
     assert!(scene.drop_shadow(plain).is_none() && !scene.is_layer(plain));
 }
 
+/// `filter_colors` lists CSS's colour functions in their order, each
+/// clamped before the next: through the colour-filter chain, or, for
+/// brightness, contrast and saturation in that order, as those
+/// properties; it replaces them. `backdrop_colors` lists the backdrop's.
+#[test]
+fn filter_lists_reach_the_scene_in_their_order() {
+    use zgx::scene::ColorFunction as F;
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.div { id = "chain", w = 20, h = 20, filter_colors = { ui.contrast(2), ui.sepia(1) } },
+            ui.div { id = "plain", w = 20, h = 20, filter_colors = { { brightness = 0.8 }, { saturate = 0.5 } } },
+            ui.div { id = "over", w = 20, h = 20, brightness = 0.5, filter_colors = { { invert = 1 } } },
+            ui.div { id = "glass", w = 20, h = 20, backdrop_blur = 8, backdrop_colors = { ui.saturate(1.8), { hue_rotate = 90 } } } }"##,
+    );
+    h.ui.prepare_frame();
+    let [chain, plain, over, glass] =
+        ["chain", "plain", "over", "glass"].map(|n| h.find(n).unwrap());
+    let scene = h.ui.scene.borrow();
+    let functions = |id| {
+        scene
+            .layer_shader(id)
+            .map(|layer| zgx::decoration::color_filter_chain(&layer.uniforms))
+            .unwrap_or_default()
+    };
+    assert_eq!(functions(chain), [F::Contrast(2.), F::Sepia(1.)]);
+    assert_eq!(
+        scene.effects(chain).contrast,
+        1.,
+        "in the chain, not after it"
+    );
+    assert!(functions(plain).is_empty(), "no layer for these");
+    let effects = scene.effects(plain);
+    assert_eq!((effects.brightness, effects.saturate), (0.8, 0.5));
+    assert_eq!(functions(over), [F::Invert(1.)]);
+    assert_eq!(scene.effects(over).brightness, 1., "replaced by the list");
+    assert_eq!(
+        scene.backdrop_colors(glass),
+        [F::Saturate(1.8), F::HueRotate(90.)]
+    );
+}
+
 /// `slice` draws an image in nine pieces: `{ top, right, bottom, left }`
 /// into its pixels, as many points in from the box.
 #[test]

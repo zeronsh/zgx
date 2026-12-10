@@ -10454,6 +10454,20 @@ fn literal_transform(
     }
     (translate, local)
 }
+/// `apply_in`'s refinements: single corners over the radius, a filter
+/// list over the single filters.
+#[cold]
+#[inline(never)]
+fn refine(styles: &mut Styles, lits: &[(Prop, Lit)]) {
+    if lits.iter().any(|(p, _)| is_corner(*p)) {
+        refine_corners(styles, lits);
+    }
+    for (prop, lit) in lits {
+        if *prop == Prop::FilterColors {
+            apply(&mut *styles, *prop, lit);
+        }
+    }
+}
 /// The radius or corners `lits` set, refined by the single corners set
 /// with them. A token radius rounds the corners none of them sets, as a
 /// number does: the token resolves first and the corners lie over it.
@@ -10521,9 +10535,13 @@ pub(crate) fn apply_in(styles: &mut Styles, lits: &[(Prop, Lit)]) {
             apply(&mut *styles, *prop, lit);
         }
     }
-    // Single corners refine the radius or corners set with them.
-    if lits.iter().any(|(p, _)| is_corner(*p)) {
-        refine_corners(styles, lits);
+    // Single corners refine the radius or corners set with them; a filter
+    // list replaces the single filters set with it, whatever the order.
+    if lits
+        .iter()
+        .any(|(p, _)| is_corner(*p) || *p == Prop::FilterColors)
+    {
+        refine(styles, lits);
     }
     let (translate, local) = literal_transform(lits);
     if translate.is_some() || local.is_some() {
@@ -10869,6 +10887,9 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (HueRotate, Lit::Num(v)) => s.hue_rotate(*v),
         (Sepia, Lit::Num(v)) => s.sepia(*v),
         (Invert, Lit::Num(v)) => s.invert(*v),
+        // In their order, each clamped before the next (`Styled::filter_colors`).
+        (FilterColors, Lit::Colors(v)) => s.filter_colors(v),
+        (BackdropColors, Lit::Colors(v)) => s.backdrop_colors(v),
         // CSS `mix-blend-mode` names; another leaves it normal.
         (Blend, Lit::Str(v)) => s.blend(zgx::scene::BlendMode::parse(v).unwrap_or_default()),
         (Fade, Lit::Pair(top, bottom)) => s.fade_edges(*top, *bottom),

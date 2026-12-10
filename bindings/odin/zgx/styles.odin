@@ -844,6 +844,10 @@ drop_shadow :: #force_inline proc(shadows: ..Shadow) -> Prop {return shadows_pro
 
 text_shadow :: #force_inline proc(shadows: ..Shadow) -> Prop {return shadows_prop(.Text_Shadow, shadows)}
 
+filter_colors :: #force_inline proc(functions: ..Color_Function) -> Prop {return colors_prop(.Filter_Colors, functions)}
+
+backdrop_colors :: #force_inline proc(functions: ..Color_Function) -> Prop {return colors_prop(.Backdrop_Colors, functions)}
+
 gradient :: #force_inline proc(angle: f32, stops: ..Gradient_Stop) -> Prop {return gradient_prop(.Gradient, angle, stops)}
 
 mask_gradient :: #force_inline proc(angle: f32, stops: ..Gradient_Stop) -> Prop {return gradient_prop(.Mask_Gradient, angle, stops)}
