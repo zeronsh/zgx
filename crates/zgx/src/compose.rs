@@ -4007,7 +4007,6 @@ pub fn svg_signal(
         label: label.into(),
         source: Box::new(source),
     })
-    .size(24., 24.)
 }
 /// An [`image`] whose decoded source follows what `source` reads. Image
 /// views own their pixels and reject children.
@@ -8847,7 +8846,14 @@ fn open_element(
         }
         Kind::Svg { label, source } => {
             assert!(view.children.is_empty(), "SVG views own their artwork");
-            let root = ui.container(parent, Layout::Overlay, Default::default());
+            // 24 points square unless its styles size it: the size it was
+            // made with, which a ratio of its own overrides (`ratio_sizes`).
+            let size = crate::scene::Style {
+                width: Some(24.),
+                height: Some(24.),
+                ..Default::default()
+            };
+            let root = ui.container(parent, Layout::Overlay, size);
             ui.scene.borrow_mut().set_replaced(root, true);
             ui.semantics
                 .borrow_mut()
