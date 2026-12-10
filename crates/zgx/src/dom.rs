@@ -2725,6 +2725,9 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         );
     }
     if let Some(cold) = &r.cold {
+        if let Some(gradient) = cold.mask_gradient() {
+            mask_css(css, gradient, cold.mask_layout());
+        }
         if let Some(z) = cold.z {
             let _ = write!(css, "z-index:{z};");
         }
@@ -2748,6 +2751,72 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if cold.text_balance == Some(true) {
             css.push_str("text-wrap:balance;");
         }
+    }
+}
+
+/// A gradient mask (`Styled::mask_gradient`) and its layout as CSS's
+/// `mask-*`: drawn once unless it tiles, as zgx draws it (CSS repeats by
+/// default), over the border box.
+fn mask_css(
+    css: &mut String,
+    gradient: &crate::decoration::Gradient,
+    layout: Option<crate::scene::MaskLayout>,
+) {
+    use crate::decoration::{Gradient, ImageRepeat};
+    use crate::scene::{MaskMode, MaskSize};
+    let stops = |list: &mut dyn Iterator<Item = crate::canvas::GradientStop>, scale: f32| {
+        let all: Vec<String> = list
+            .map(|stop| {
+                let at = num(stop.offset * scale * 100.);
+                format!("{} {at}%", color_value(stop.color))
+            })
+            .collect();
+        all.join(",")
+    };
+    match gradient {
+        Gradient::Linear { angle, stops: list } => {
+            let _ = write!(
+                css,
+                "mask-image:linear-gradient({}deg,{});",
+                num(angle.to_degrees() + 90.),
+                stops(&mut list.iter().copied(), 1.)
+            );
+        }
+        Gradient::Radial {
+            center,
+            radius,
+            stops: list,
+        } => {
+            let _ = write!(
+                css,
+                "mask-image:radial-gradient(ellipse farthest-corner at {}% {}%,{});",
+                num(center.0 * 100.),
+                num(center.1 * 100.),
+                stops(&mut list.stops(), *radius)
+            );
+        }
+    }
+    let layout = layout.unwrap_or_default();
+    match layout.size {
+        MaskSize::Given => {}
+        MaskSize::Fraction(x, y) => {
+            let _ = write!(css, "mask-size:{}% {}%;", num(x * 100.), num(y * 100.));
+        }
+        MaskSize::Cover => css.push_str("mask-size:cover;"),
+        MaskSize::Contain => css.push_str("mask-size:contain;"),
+    }
+    if let Some((x, y)) = layout.position {
+        let _ = write!(css, "mask-position:{}% {}%;", num(x * 100.), num(y * 100.));
+    }
+    css.push_str(match layout.repeat {
+        ImageRepeat::NoRepeat => "mask-repeat:no-repeat;",
+        ImageRepeat::Repeat => "mask-repeat:repeat;",
+        ImageRepeat::RepeatX => "mask-repeat:repeat-x;",
+        ImageRepeat::RepeatY => "mask-repeat:repeat-y;",
+    });
+    css.push_str("mask-origin:border-box;");
+    if layout.mode == MaskMode::Luminance {
+        css.push_str("mask-mode:luminance;");
     }
 }
 
