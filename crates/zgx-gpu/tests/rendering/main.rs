@@ -61,6 +61,8 @@ mod outlines;
 mod paint_order;
 #[path = "../rounded_clip.rs"]
 mod rounded_clip;
+#[path = "../rounded_clip_snap.rs"]
+mod rounded_clip_snap;
 #[path = "../shader_fill.rs"]
 mod shader_fill;
 #[path = "../shadow_tiles.rs"]

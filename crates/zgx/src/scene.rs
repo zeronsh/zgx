@@ -18938,6 +18938,25 @@ impl Scene {
             snapped.height,
         )
     }
+    /// The box node `id`'s own rounded clip rounds (`rounded_clip`): its
+    /// box `shown` where a walk that snaps paints it (`snapped_bounds`), so
+    /// its corners cut where its own paint's lie, as Blink's overflow clip
+    /// is its pixel-snapped inner border; as laid out elsewhere.
+    #[inline]
+    fn clip_box(&self, id: NodeId, node: &Node, shown: Rect) -> Rect {
+        match node.boxed & OFF_GRID != 0 {
+            true => self.clip_box_snapped(id, node, shown),
+            false => shown,
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn clip_box_snapped(&self, id: NodeId, node: &Node, shown: Rect) -> Rect {
+        match self.walk_snaps(Some(id)) {
+            true => self.snapped_bounds(node, shown),
+            false => shown,
+        }
+    }
     /// A kept frame's item (`item_in`) on whole device pixels, as the walk
     /// that recorded it put its boxes (`snap_items`). A renderer calls it
     /// where it calls `item_in`, behind `pixel_scale() > 0.`, so `item_in`
@@ -19973,7 +19992,7 @@ macro_rules! layer_items_walk_impl {
                 if child_mask != mask {
                     scene.painted_fades.set(true);
                 }
-                let mut child_rounded = rounded_clip(rounded, node, bounds);
+                let mut child_rounded = rounded_clip(rounded, node, scene.clip_box(id, node, bounds));
                 // Its clip inset: on its item and descendants here, on the
                 // composite of an untransformed layer (after its effect), and
                 // inside a transformed one, where its own space is.
