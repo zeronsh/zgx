@@ -64,6 +64,7 @@ style.h_full            h_full
 style.hidden            hidden
 style.hue_rotate        hue_rotate
 style.image_rendering   image_rendering
+style.inset             inset
 style.inset_end         inset_end
 style.inset_shadow      inset_shadow
 style.inset_start       inset_start

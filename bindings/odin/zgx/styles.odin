@@ -411,6 +411,18 @@ inset_end_followed :: #force_inline proc(s: Num) -> Group {return followed(.Inse
 inset_end :: proc {inset_end_num, inset_end_scale, inset_end_token, inset_end_percent, inset_end_followed}
 
 @(private = "file")
+inset_num :: #force_inline proc(v: f32) -> Prop {return num(.Inset, v)}
+@(private = "file")
+inset_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Inset, u32(t))}
+@(private = "file")
+inset_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Inset, t.id)}
+@(private = "file")
+inset_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Inset, v)}
+@(private = "file")
+inset_followed :: #force_inline proc(s: Num) -> Group {return followed(.Inset, TAG_STATE_NUM, rawptr(s))}
+inset :: proc {inset_num, inset_scale, inset_token, inset_percent, inset_followed}
+
+@(private = "file")
 grow_num :: #force_inline proc(v: f32) -> Prop {return num(.Grow, v)}
 @(private = "file")
 grow_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Grow, t.id)}

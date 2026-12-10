@@ -2156,6 +2156,8 @@ export type Styles = {
 	aspect: number?,
 	absolute: boolean?,
 	relative: boolean?,
+	-- An absolute node's inset from each edge at once (CSS's `inset`).
+	inset: Length?,
 	top: Length?,
 	left: Length?,
 	-- An absolute node's inset from the start or end of a line: `left` and
@@ -2408,6 +2410,7 @@ export type StyleProps = {
 	aspect: Reactive<number>?,
 	absolute: Reactive<boolean>?,
 	relative: Reactive<boolean>?,
+	inset: Reactive<Length>?,
 	top: Reactive<Length>?,
 	left: Reactive<Length>?,
 	inset_start: Reactive<Length>?,

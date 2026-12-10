@@ -532,3 +532,17 @@ fn an_accepted_grid_span_does_not_panic_in_layout() {
         );
     }
 }
+#[test]
+fn inset_places_an_absolute_box_from_every_edge() {
+    let mut ui = Ui::new(400., 300.);
+    let view = ui.mount(
+        column()
+            .size(300., 200.)
+            .child(div().id("all").absolute().inset(10.))
+            .child(div().id("share").absolute().inset(Length::Percent(0.1))),
+    );
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "all"), Rect::new(10., 10., 280., 180.));
+    // A tenth of the width across, of the height down, as CSS's `inset: 10%`.
+    assert_eq!(bounds(&ui, &view, "share"), Rect::new(30., 20., 240., 160.));
+}

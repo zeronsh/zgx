@@ -725,3 +725,20 @@ fn messages_loaded_on_an_interface_end_with_it() {
 // Composition.
 #[path = "abi/compose.rs"]
 mod compose;
+
+#[test]
+fn inset_sets_every_edge() {
+    let h = Headless::new();
+    let mut t = Tree::default();
+    let label = t.node(kind::TEXT, &[str_prop("a")], &[]);
+    let on = p(style("absolute"), tag::BOOL, 1, 0, 0, 0);
+    let a = t.node(kind::COLUMN, &[on, num("inset", 10.)], &[label]);
+    let relative = p(style("relative"), tag::BOOL, 1, 0, 0, 0);
+    t.node(
+        kind::COLUMN,
+        &[relative, num("w", 300.), num("h", 200.)],
+        &[a],
+    );
+    h.mount(&t);
+    assert_eq!(bounds(&h, "a", 1), [10., 10., 280., 180.]);
+}
