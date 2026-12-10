@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The text caret's blink on X11, as GTK and Qt take it from the session.
 The primary_selection example's first editor is clicked into and its caret
-timed from screen captures of the field (one image shown, one hidden):
+timed from the frames it draws (`ZGX_PRESENT_LOG`), with screen captures of
+the field showing it shown and hidden (two images, no other):
 
 - XSETTINGS (xsettingsd) `Net/CursorBlinkTime` 600 and
   `Gtk/CursorBlinkTimeout` 3, over a stand-in settings portal's other
@@ -111,7 +112,7 @@ def main():
         return env, config, daemon
 
     def opened(label, env):
-        app = launch(label, [str(args.primary_selection.resolve())], env)
+        app = launch(label, [str(args.primary_selection.resolve())], dict(env, ZGX_PRESENT_LOG="1"))
 
         def visible():
             found = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(app.pid)],
@@ -157,29 +158,47 @@ def main():
             time.sleep(.008)
         return samples, set(images)
 
-    def phases(samples):
-        """How long each whole phase lasted (shown, hidden), in ms: the
-        first and last are cut by the window watched."""
-        runs, start = [], 0
-        for index in range(1, len(samples) + 1):
-            if index == len(samples) or samples[index][1] != samples[start][1]:
-                runs.append((samples[start][1], samples[start][0], samples[index - 1][0]))
-                start = index
-        whole = []
-        for (shown, began, _), (_, after, _) in zip(runs[1:-1], runs[2:]):
-            whole.append((shown, (after - began) * 1000))
+    def flips(samples):
+        """Whether the screen showed the caret both ways, shown first: the
+        captures time no phase, as a loaded rasterizer lands a frame on the
+        screen up to 200 ms after the app drew it, and not by the same
+        delay each time."""
+        changes = [s[1] for index, s in enumerate(samples) if index == 0 or s[1] != samples[index - 1][1]]
+        return len(changes) >= 3 and changes[0]
+
+    def phases(label, until_time):
+        """How long each whole phase lasted (shown, hidden), in ms, from the
+        frames the app drew (`ZGX_PRESENT_LOG`, on this clock): after the
+        last frame that moved the caret (it moves the IME's area with it),
+        each frame flips it, hidden first. The last phase is cut by
+        `until_time`."""
+        renders, moved = [], None
+        for line in (args.output / f"{label}.log").read_text(errors="replace").splitlines():
+            parts = line.split(" ", 3)
+            if len(parts) < 3 or parts[0] != "PRESENT" or float(parts[1]) > until_time:
+                continue
+            if parts[2] == "render":
+                renders.append(float(parts[1]))
+            elif parts[2] == "ime" and renders:
+                moved = len(renders) - 1
+        if moved is None:
+            return [], []
+        flipped = renders[moved:]
+        whole = [(index % 2 == 0, (after - began) * 1000)
+                 for index, (began, after) in enumerate(zip(flipped, flipped[1:]))]
         return ([ms for shown, ms in whole if shown], [ms for shown, ms in whole if not shown])
 
-    def blinks(env, window, box, seconds):
+    def blinks(label, env, window, box, seconds):
         """Focus the editor and time its blink for `seconds`: the shown image
-        (captured at once, solid as it is focused), and each phase."""
+        (captured at once, solid as it is focused), the images and flips the
+        screen showed, and each phase."""
         from PIL import ImageGrab
         clicked = focus(env, window)
         time.sleep(.12)
         shown = hashlib.sha1(ImageGrab.grab(bbox=box, xdisplay=env["DISPLAY"]).tobytes()).hexdigest()
         samples, images = watch(env, box, seconds, shown)
-        on, off = phases(samples)
-        return clicked, shown, samples, images, on, off
+        on, off = phases(label, time.monotonic())
+        return clicked, shown, flips(samples), images, on, off
 
     def near(measured, expected, slack=.25):
         return bool(measured) and abs(statistics.median(measured) - expected) <= max(expected * slack, 60)
@@ -196,10 +215,10 @@ def main():
             }, "Net/CursorBlink 1\nNet/CursorBlinkTime 600\nGtk/CursorBlinkTimeout 3\n")
             app, window = opened("xsettings-app", env)
             box = field(env, window)
-            clicked, shown, samples, images, on, off = blinks(env, window, box, 2.4)
+            clicked, shown, flipped, images, on, off = blinks("xsettings-app", env, window, box, 2.4)
             result["xsettings: images of the field"] = len(images)
             result["xsettings: shown, hidden (ms)"] = (on, off)
-            result["xsettings: 400 ms shown, 200 hidden"] = len(images) == 2 and near(on, 400) and near(off, 200)
+            result["xsettings: 400 ms shown, 200 hidden"] = len(images) == 2 and flipped and near(on, 400) and near(off, 200)
             # Past the timeout (3 s from the click), still focused.
             time.sleep(max(0, clicked + 3.4 - time.monotonic()))
             result["xsettings: solid past the 3 s timeout"] = solid(env, box, shown, 1.2)
@@ -228,9 +247,9 @@ def main():
             }, "Net/DoubleClickTime 400\n")
             app, window = opened("gnome-app", env)
             box = field(env, window)
-            clicked, shown, _, images, on, off = blinks(env, window, box, 1.8)
+            clicked, shown, flipped, images, on, off = blinks("gnome-app", env, window, box, 1.8)
             result["gnome: shown, hidden (ms)"] = (on, off)
-            result["gnome: 600 ms shown, 300 hidden"] = len(images) == 2 and near(on, 600) and near(off, 300)
+            result["gnome: 600 ms shown, 300 hidden"] = len(images) == 2 and flipped and near(on, 600) and near(off, 300)
             time.sleep(max(0, clicked + 2.4 - time.monotonic()))
             result["gnome: solid past the 2 s timeout"] = solid(env, box, shown, 1.2)
             stop(app)
@@ -239,14 +258,13 @@ def main():
             env, _, _ = session("kde", {"org.kde.kdeglobals.KDE CursorBlinkRate": "500"}, "Net/DoubleClickTime 400\n")
             app, window = opened("kde-app", env)
             box = field(env, window)
-            clicked, shown, _, images, on, off = blinks(env, window, box, 1.6)
+            clicked, shown, flipped, images, on, off = blinks("kde-app", env, window, box, 1.6)
             result["kde: shown, hidden (ms)"] = (on, off)
-            result["kde: 250 ms each way"] = len(images) == 2 and near(on, 250) and near(off, 250)
+            result["kde: 250 ms each way"] = len(images) == 2 and flipped and near(on, 250) and near(off, 250)
             # Past GTK's longest timeout here: blinking still.
             time.sleep(max(0, clicked + 3.0 - time.monotonic()))
             samples, images = watch(env, box, 1.2, shown)
-            on, off = phases(samples)
-            result["kde: still blinking at 3 s"] = len(images) == 2 and bool(on) and bool(off)
+            result["kde: still blinking at 3 s"] = len(images) == 2 and len(set(s[1] for s in samples)) == 2
             stop(app)
         finally:
             for process in reversed(processes):
