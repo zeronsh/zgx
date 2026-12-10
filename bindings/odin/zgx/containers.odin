@@ -413,9 +413,11 @@ Each :: struct {
 	reorder:     proc(from, to: int, data: rawptr),
 	item_label:  proc(r: Row) -> string,
 }
-each :: proc(e: Each) -> Node {
-	if moves(e) {return each_motion(e)}
-	return each_with(e, nil)
+// `args` style the box the rows lay out in and name it (`id`, a class:
+// what `filter_items` targets).
+each :: proc(e: Each, args: []Arg = nil) -> Node {
+	if moves(e) {return each_motion(e, args)}
+	return each_with(e, args)
 }
 @(private)
 each_with :: proc(e: Each, args: []Arg) -> Node {

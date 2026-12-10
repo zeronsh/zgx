@@ -99,7 +99,6 @@ const STYLE_TABLES: &[&str] = &["StyleProps", "Styles", "ElementParams", "Elemen
 const ODIN_LACKS: &[(&str, &str)] = &[
     ("Timing", "a whole animation's keyframes, and playback_ease"),
     ("Tween", "composition and modifier"),
-    ("HookFilter", "a filter of an element's items"),
     ("ClipboardContent", "html and an app's own types"),
     ("FetchOptions", "multipart bodies"),
     ("ThemeApi", "reading, registering and following themes"),

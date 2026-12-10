@@ -68,7 +68,7 @@ moves :: proc(e: Each) -> bool {
 }
 
 @(private)
-each_motion :: proc(e: Each) -> Node {
+each_motion :: proc(e: Each, args: []Arg) -> Node {
 	s := new(Each_Motion)
 	s.e = e
 	s.e.enter = clone_props(e.enter)
@@ -97,9 +97,17 @@ each_motion :: proc(e: Each) -> Node {
 	}, s)
 	return each_with({count = s.count, data = s, key = proc(r: Row) -> u64 {
 			return (cast(^Each_Motion)r.data).entries[r.index].gen
-		}, row = each_motion_row}, {on_cleanup(proc(data: rawptr) {each_motion_free(cast(^Each_Motion)data)}, s)})
+		}, row = each_motion_row}, own_args(args, on_cleanup(proc(data: rawptr) {each_motion_free(cast(^Each_Motion)data)}, s)))
 }
 
+// `args` and `own` after them, in the temporary allocator.
+@(private)
+own_args :: proc(args: []Arg, own: Arg) -> []Arg {
+	out := make([]Arg, len(args) + 1, context.temp_allocator)
+	copy(out, args)
+	out[len(args)] = own
+	return out
+}
 @(private)
 clone_props :: proc(props: []Anime_Prop) -> []Anime_Prop {
 	if len(props) == 0 {return nil}

@@ -812,9 +812,10 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         .unwrap_or(&[]);
     // One selectors can name: a mount point; a text's passes through
     // native owners' filters (`mount_point`).
-    let filtering = match COMPOSED && raw.kind == kind::TEXT && tree.composed.is_some() {
-        true => filtering(own),
-        false => None,
+    let filtering = match COMPOSED && tree.composed.is_some() {
+        true if raw.kind == kind::TEXT => filtering(own),
+        true if raw.kind == areas::containers::kind::EACH => list_filtering(own),
+        _ => None,
     };
     let mut kids_made = false;
     let mut view = match raw.kind {
@@ -835,6 +836,15 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         // SAFETY: the caller's.
         kind::INPUT => unsafe { input_of(own) },
         kind::ORIGINAL => return crate::host_views::view(crate::host_views::ORIGINAL),
+        // A list selectors can name: its items pass through native
+        // owners' filters.
+        k if COMPOSED && k == areas::containers::kind::EACH && filtering.is_some() => {
+            match (tree.composed, &filtering) {
+                // SAFETY: the caller's.
+                (Some(composed), Some(filtering)) => unsafe { (composed.each)(own, filtering) },
+                _ => column(),
+            }
+        }
         // SAFETY: the caller's.
         k if k >= kind::AREA => match unsafe { areas::made::<COMPOSED>(tree, at, raw, own) } {
             Some(made) => {
@@ -977,10 +987,12 @@ unsafe fn with_id(view: View, own: &[RawProp]) -> View {
 /// (the script engine, which a registry's entries may hold functions of).
 pub(crate) struct Composed {
     text: unsafe fn(&[RawProp], &Filtering) -> View,
+    each: unsafe fn(&[RawProp], &Filtering) -> View,
     selectable: unsafe fn(View, &RawNode, &[RawProp], Option<Filtering>, KidIds) -> View,
 }
 static COMPOSED: Composed = Composed {
     text: filtered_text,
+    each: areas::containers::each_filtered,
     selectable,
 };
 thread_local! {
@@ -1031,6 +1043,16 @@ fn filtering(own: &[RawProp]) -> Option<Filtering> {
     let literal =
         matches!((texts.next(), texts.next()), (Some(only), None) if only.tag == tag::STR);
     (named && literal).then(Filtering::default)
+}
+
+/// For a list selectors can name: where its mount point puts its entries,
+/// which its items pass through.
+#[cold]
+#[inline(never)]
+fn list_filtering(own: &[RawProp]) -> Option<Filtering> {
+    own.iter()
+        .any(|p| (extra::ID..=extra::LABEL).contains(&p.prop) && p.tag == tag::STR)
+        .then(Filtering::default)
 }
 
 /// A text of one literal, passed through the `text` filters native owners

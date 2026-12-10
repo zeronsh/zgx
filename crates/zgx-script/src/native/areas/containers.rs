@@ -676,6 +676,57 @@ unsafe fn switch_of(own: &[RawProp]) -> View {
 /// # Safety
 /// As [`crate::native::build`]'s.
 unsafe fn each_of(own: &[RawProp]) -> View {
+    // SAFETY: the caller's.
+    unsafe { each_through(own, None) }
+}
+
+/// `each_of` for a list selectors name: its words (its items', its keys or
+/// its places) pass through the `items` filters native owners and scripts
+/// add at it, followed, rows made for what they give back.
+///
+/// # Safety
+/// As [`crate::native::build`]'s.
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn each_filtered(own: &[RawProp], filtering: &crate::points::Filtering) -> View {
+    // SAFETY: the caller's.
+    unsafe { each_through(own, Some(filtering.clone())) }
+}
+
+/// `words` through the `items` filters at `filtering`'s mount point, as
+/// numbers: what comes back that is a whole number from 0 is a word.
+#[cold]
+#[inline(never)]
+fn items_through(words: Vec<u64>, filtering: &crate::points::Filtering) -> Vec<u64> {
+    use crate::Value;
+    let entries = filtering.borrow().clone();
+    let Some(entries) = entries else {
+        return words;
+    };
+    let entries = entries();
+    if !crate::points::filters(&entries, crate::node::Filtered::Items) {
+        return words;
+    }
+    let list: Vec<Value> = words.iter().map(|&w| Value::Num(w as f64)).collect();
+    match crate::points::filtered(
+        &entries,
+        crate::node::Filtered::Items,
+        Value::List(list.as_slice().into()),
+    ) {
+        Value::List(back) => back
+            .iter()
+            .filter_map(|v| match v {
+                Value::Num(n) if n.is_finite() && *n >= 0. && n.fract() == 0. => Some(*n as u64),
+                _ => None,
+            })
+            .collect(),
+        _ => words,
+    }
+}
+
+/// # Safety
+/// As [`crate::native::build`]'s.
+unsafe fn each_through(own: &[RawProp], filtering: Option<crate::points::Filtering>) -> View {
     let (mut fixed, mut state, mut row, mut keys, mut keyed_row) = (0, None, None, None, None);
     let mut list = None;
     for p in own {
@@ -704,9 +755,13 @@ unsafe fn each_of(own: &[RawProp]) -> View {
         Some(state) => state.get().max(0) as usize,
         None => fixed,
     };
+    let through = move |words: Vec<u64>| match &filtering {
+        Some(filtering) => items_through(words, filtering),
+        None => words,
+    };
     if let (Some(list), Some(keyed_row)) = (list, keyed_row) {
         // SAFETY: the caller's.
-        return unsafe { each_keyed(move || list.with(Vec::clone), keyed_row) };
+        return unsafe { each_keyed(move || through(list.with(Vec::clone)), keyed_row) };
     }
     match (keys, keyed_row, row) {
         // SAFETY: the caller's.
@@ -716,7 +771,7 @@ unsafe fn each_of(own: &[RawProp]) -> View {
                     let mut now = vec![0; count()];
                     // Room for every key.
                     keys(data, user, now.len() as u64, now.as_mut_ptr());
-                    now
+                    through(now)
                 },
                 keyed_row,
             )
@@ -724,7 +779,7 @@ unsafe fn each_of(own: &[RawProp]) -> View {
         // A row by place: its index its key, so a row stays as others are
         // added after it.
         (_, _, Some(row)) => keyed(
-            move || (0..count() as u64).collect::<Vec<_>>(),
+            move || through((0..count() as u64).collect::<Vec<_>>()),
             // SAFETY: the caller's: the function lives as long as the view.
             move |index, cx| unsafe { row_view(cx, row, index) },
         ),
