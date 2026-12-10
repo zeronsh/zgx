@@ -5857,6 +5857,10 @@ pub struct GpuRenderer {
     /// A directly encoded frame, committed, until it is known complete.
     #[cfg(target_os = "macos")]
     metal_inflight: RefCell<Option<metal_frame::CommandBuffer>>,
+    /// The latest async wgpu drawable submission, waited for by `ShownFrame::read`
+    /// if a caller reads back pixels before the GPU finishes it.
+    #[cfg(target_os = "macos")]
+    wgpu_inflight: RefCell<Option<wgpu::SubmissionIndex>>,
     /// Upload ring slot readiness flags owned by in-flight direct-Metal frames
     /// so `finish_direct` can release them deterministically without waiting on
     /// Metal's completion callback thread.
@@ -6558,6 +6562,8 @@ impl GpuRenderer {
             metal_frame: Default::default(),
             #[cfg(target_os = "macos")]
             metal_inflight: RefCell::new(None),
+            #[cfg(target_os = "macos")]
+            wgpu_inflight: RefCell::new(None),
             #[cfg(target_os = "macos")]
             metal_inflight_ready: RefCell::new(Vec::new()),
             #[cfg(target_os = "macos")]
@@ -13255,6 +13261,14 @@ impl GpuRenderer {
             pad_blur_records(bytes.len(), &mut records, &mut ranges);
         }
         let needed = bytes.len() + records.len();
+        #[cfg(target_os = "macos")]
+        if self
+            .mapped
+            .as_ref()
+            .is_some_and(|mapped| !mapped.borrow().has_ready(needed as u64))
+        {
+            self.finish_direct();
+        }
         let vertices = if let Some(mapped) = &mut self.mapped {
             let mapped = mapped.get_mut();
             let parts = [bytes, &records];
@@ -18214,16 +18228,54 @@ impl GpuRenderer {
             && present.buffers[index].0.drawable
             && !pending_drawable
             && direct_presented;
+        // A GPU view's plane moving with this frame: the frame's drawable
+        // presents in the transaction too, so the two show together.
+        let planes_moved = self
+            .views
+            .as_ref()
+            .is_some_and(|views| views.planes_moved());
+        // Steady-state drawable frames encoded through wgpu (e.g. visible
+        // `layer_shader` or blend mode): Metal's serial command queue runs
+        // `present_drawable`'s `presentDrawable:` strictly after `queue.submit`,
+        // so blocking in `PollType::Wait` here would stall the main thread for
+        // the full GPU render every frame. Transactional frames (`plain -> drawable`
+        // handover when `!drawables_shown`, or moving GPU view planes) still wait
+        // so `drawable.present()` inside `CATransaction` never shows incomplete pixels.
+        let async_wgpu_drawable = wgpu_pending
+            && pending_drawable
+            && !planes_moved
+            && present
+                .layer
+                .as_ref()
+                .is_some_and(|layer| layer.drawables_shown());
         // The window server reads the surface from its next composite: the
         // frame must be complete by then.
-        // (A drawable's direct frame is not waited for: it presents itself.)
+        // (A steady-state drawable frame is not waited for: Metal presents it once done.)
         if presented || (!wgpu_pending && self.finish_direct()) {
+            *self.wgpu_inflight.get_mut() = None;
             // wgpu still frees what was dropped once its own work is done.
             if present.frame.is_multiple_of(64) {
                 let _ = self.device.poll(wgpu::PollType::Poll);
             }
+        } else if async_wgpu_drawable {
+            let encoder = self
+                .pending
+                .get_mut()
+                .take()
+                .expect("async_wgpu_drawable requires pending encoder");
+            let submission = self.queue.submit([encoder.finish()]);
+            *self.wgpu_inflight.get_mut() = Some(submission);
+            self.belt.get_mut().recall();
+            self.submitted();
+            if let Some(mapped) = self.mapped.as_mut() {
+                mapped.get_mut().submitted();
+            }
+            if present.frame.is_multiple_of(8) {
+                let _ = self.device.poll(wgpu::PollType::Poll);
+            }
         } else {
             self.finish_direct();
+            *self.wgpu_inflight.get_mut() = None;
             let encoder = self
                 .pending
                 .get_mut()
@@ -18282,12 +18334,6 @@ impl GpuRenderer {
         });
         let layer = present.layer.as_mut().expect("attached above");
         let buffer = &present.buffers[index].0;
-        // A GPU view's plane moving with this frame: the frame's drawable
-        // presents in the transaction too, so the two show together.
-        let planes_moved = self
-            .views
-            .as_ref()
-            .is_some_and(|views| views.planes_moved());
         let show = |layer: &mut layer_present::Layer| {
             if buffer.drawable {
                 // SAFETY: The raw queue is only retained; the guard is dropped at once.
@@ -18751,12 +18797,18 @@ impl GpuRenderer {
     pub fn shown_frame(&self) -> Option<ShownFrame> {
         let present = self.layer_present.as_ref()?;
         let (buffer, _) = present.buffers.get(present.shown?)?;
+        let wgpu_pending = buffer
+            .drawable
+            .then(|| self.wgpu_inflight.borrow().clone())
+            .flatten()
+            .map(|submission| (self.device.clone(), submission));
         Some(ShownFrame {
             surface: buffer.surface.clone(),
             pending: buffer
                 .drawable
                 .then(|| self.metal_inflight.borrow().clone())
                 .flatten(),
+            wgpu_pending,
             over: self.over_frames(),
         })
     }
@@ -18823,24 +18875,34 @@ impl GpuRenderer {
             present.scrolling = scrolling;
         }
     }
-    /// Whether the frame just rendered presents itself (macOS): drawn into a
-    /// drawable its own command buffer presents, it shows once the GPU is
-    /// done whatever the main thread does, so there is nothing to hand over
-    /// at a set time.
+    /// Whether the frame just rendered presents itself asynchronously (macOS):
+    /// drawn into a steady-state drawable (direct Metal or wgpu), Metal shows it
+    /// once the GPU finishes whatever the main thread does, so `align_wait`
+    /// would only stall the main thread and next frame's input.
     pub fn frame_presents_itself(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            self.pending.borrow().is_none()
-                && self.direct_presented.get()
-                && self.layer_present.as_ref().is_some_and(|present| {
-                    present
-                        .current
-                        .is_some_and(|index| present.buffers[index].0.drawable)
-                        && !present
-                            .layer
-                            .as_ref()
-                            .is_some_and(|layer| layer.has_pending_drawable())
-                })
+            let direct = self.pending.borrow().is_none() && self.direct_presented.get();
+            let planes_moved = self
+                .views
+                .as_ref()
+                .is_some_and(|views| views.planes_moved());
+            self.layer_present.as_ref().is_some_and(|present| {
+                let drawable = present
+                    .current
+                    .is_some_and(|index| present.buffers[index].0.drawable);
+                let layer = present.layer.as_ref();
+                if direct {
+                    drawable && !layer.is_some_and(|layer| layer.has_pending_drawable())
+                } else {
+                    drawable
+                        && !planes_moved
+                        && self.pending.borrow().is_some()
+                        && layer.is_some_and(|layer| {
+                            layer.drawables_shown() && layer.has_pending_drawable()
+                        })
+                }
+            })
         }
         #[cfg(not(target_os = "macos"))]
         false
@@ -20247,6 +20309,8 @@ pub struct ShownFrame {
     /// The frame's work, if it may still run: a drawable's frame is not
     /// waited for as it presents (`render_direct`), so reading waits.
     pending: Option<metal_frame::CommandBuffer>,
+    /// Async wgpu drawable submission, if any, waited for before reading pixels.
+    wgpu_pending: Option<(wgpu::Device, wgpu::SubmissionIndex)>,
     /// What layers show over it: a read shows what the window does.
     pub(crate) over: Vec<loops::OverFrame>,
 }
@@ -20265,6 +20329,12 @@ impl ShownFrame {
         if let Some(pending) = &self.pending {
             use objc2_metal::MTLCommandBuffer;
             pending.waitUntilCompleted();
+        }
+        if let Some((device, submission)) = &self.wgpu_pending {
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: Some(submission.clone()),
+                timeout: None,
+            });
         }
         let surface = objc2_core_foundation::CFRetained::as_ptr(&self.surface)
             .as_ptr()
