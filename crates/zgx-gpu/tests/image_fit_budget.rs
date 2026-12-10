@@ -471,7 +471,10 @@ fn pictures_on_screen_stay_as_the_share_moves_until_their_replacements_are_ready
         zgx::image::release_decoded();
         add(&mut scene, 1200.);
         let _ = scene.flush();
-        let (mut most, mut uploads, mut started, mut settled) = (0, 0, Instant::now(), 0);
+        // Since when it has waited on pictures being made, without a frame
+        // that didn't: not the frames after it (2000 × 2000, read back:
+        // together they took more than a minute on a loaded machine).
+        let (mut most, mut uploads, mut waiting_since, mut settled) = (0, 0, None, 0);
         while settled < 3 {
             uploads += gpu.render(&scene, &[all]).expect("a frame").image_uploads;
             let waiting = gpu.images_decoded();
@@ -483,10 +486,12 @@ fn pictures_on_screen_stay_as_the_share_moves_until_their_replacements_are_ready
             most = most.max(gpu.debug_cache_stats().image_bytes);
             settled = if waiting { 0 } else { settled + 1 };
             if waiting {
-                started = Instant::now();
+                let since = *waiting_since.get_or_insert_with(Instant::now);
+                assert!(since.elapsed() < STALL, "{name}: never settled");
                 std::thread::sleep(Duration::from_millis(4));
+            } else {
+                waiting_since = None;
             }
-            assert!(started.elapsed() < STALL, "{name}: never settled");
         }
         let pixels = gpu.readback().unwrap();
         for (x, y) in CORNERS {
