@@ -68,9 +68,9 @@ name: Rust
 # Either goes hosted when xeon's heartbeat (xeon.yml) is stale, a job of its
 # waits too long, or (Linux) the image of the tree isn't built: plan.py's
 # perf_runner and linux_runner, which the plan's summary quotes.
-#   ZGX_PLAN_RUNNER xeon-light: `plan` and `CI result`, seconds of python each,
-#                   run on the `xeon-light` runners (two, at the least CPU
-#                   weight there), in a python image pinned by digest: on the
+#   ZGX_PLAN_RUNNER xeon-light: `plan`, `perf` and `CI result`, seconds of python each,
+#                   run on the `xeon-light` runners (eight, sharing two of
+#                   xeon's threads), in a python image pinned by digest: on the
 #                   hosted pool they waited in its queue like any job, 45 min
 #                   and more for each under a backlog, before and after the
 #                   run. Unset (or anything else): ubuntu-24.04. While xeon-light
@@ -1523,7 +1523,10 @@ jobs:
   perf:
     needs: [plan, admit, perf-main, perf-rest, perf-xeon]
     if: ${{ !cancelled() && fromJSON(needs.plan.outputs.jobs).perf }}
-    runs-on: ubuntu-24.04
+    # As plan's (ZGX_PLAN_RUNNER): seconds of python merging tables, which
+    # hosted waited behind the whole queue for after the gate's builds.
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.ZGX_PLAN_RUNNER == 'xeon-light' && 'xeon-light' || 'ubuntu-24.04' }}
+    container: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.ZGX_PLAN_RUNNER == 'xeon-light' && 'python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7' || '' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -1531,7 +1534,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: scripts/perf
+          sparse-checkout: |
+            scripts/perf
+            .github/ci
       - uses: actions/download-artifact@v4
         continue-on-error: true  # a part that left none: its job failed
         with:
@@ -1563,8 +1568,8 @@ jobs:
         if: github.event_name == 'pull_request' && hashFiles('perf.md') != ''
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh pr comment ${{ github.event.pull_request.number }} --edit-last --create-if-none --body-file perf.md
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/ci/pr_comment.py ${{ github.event.pull_request.number }} perf.md
       - name: Gate
         env:
           chunk: ${{ needs.perf-xeon.outputs.chunk || needs.perf-main.outputs.chunk }}

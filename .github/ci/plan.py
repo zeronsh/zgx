@@ -222,8 +222,9 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # unless the plan can read which jobs it changed (workflow_jobs,
     # action_jobs: main's `overrides`).
     (ALL, [WORKFLOW, ".github/actions/**"]),
-    # perf's base binaries (which commit's stand in for the base): perf.
-    (("perf",), [".github/ci/gate_base.py"]),
+    # perf's base binaries (which commit's stand in for the base), and the
+    # comment its report posts: perf.
+    (("perf",), [".github/ci/gate_base.py", ".github/ci/pr_comment.py"]),
     # The planner, admission and the cache prune decide what runs, not what
     # passes: their unit tests run in the plan job on every run (and in
     # linux-lint, against the workspace), and every run exercises plan, admit
