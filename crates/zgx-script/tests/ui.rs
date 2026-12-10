@@ -525,6 +525,53 @@ fn outlines_take_width_colour_and_offset() {
     );
 }
 
+/// Rust's last styles, in scripts too: an outline's inner ring (its colour
+/// the background's until given), where edge fades end, a clip in percent
+/// of the node, and the font's own line spacing again.
+#[test]
+fn inner_rings_fade_insets_and_percent_clips_reach_the_scene() {
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.div { id = "ring", w = 20, h = 20, outline = 2, outline_offset = 3,
+                outline_inner = 2, outline_inner_color = "#00ff00" },
+            ui.div { id = "band", w = 20, h = 20, outline = 2, outline_inner = 1 },
+            ui.scroll { id = "s", w = 100, h = 40, fade = { 8, 8 }, fade_insets = { 4, 6 },
+                fade_x = { 2, 2 }, fade_insets_x = { 1, 3 }, ui.div { w = 100, h = 300 } },
+            ui.div { id = "clip", w = 20, h = 20, clip_inset_percent = { 0, 0, 50, 0 } },
+            ui.text { id = "normal", line_height = "normal", font = "Nothing Installed, sans", "normal" },
+        }"##,
+    );
+    h.ui.prepare_frame();
+    let [ring, band, s, clip] = ["ring", "band", "s", "clip"].map(|id| h.find(id).unwrap());
+    let scene = h.ui.scene.borrow();
+    let ring = scene.outline_inner(ring).expect("a ring");
+    assert_eq!(ring, (2., zgx::scene::Color(0, 255, 0, 255)));
+    let (width, _) = scene.outline_inner(band).expect("a band");
+    assert_eq!(width, 1.);
+    let fades = scene.style(s);
+    assert_eq!(
+        (fades.fade_insets, fades.fade_insets_x),
+        ([4., 6.], [1., 3.])
+    );
+    let clip = scene.clip_inset(clip).expect("a clip");
+    assert_eq!(clip.bottom, zgx::layout::Length::Percent(0.5));
+    drop(scene);
+    assert_eq!(h.error(), None);
+}
+
+/// A script's `"normal"` is `line_height`'s alone: another number's errs.
+#[test]
+fn normal_is_line_heights_alone() {
+    let Err(err) = zgx_script::testing::TestApp::try_new(|runtime| {
+        zgx_script::ScriptHost::inline(runtime, "app", r##"return ui.div { opacity = "normal" }"##)
+    }) else {
+        panic!("opacity took \"normal\"");
+    };
+    assert!(err.contains("`opacity` expects a Num"), "{err}");
+    let h = Harness::inline(r##"return ui.text { line_height = "normal", "normal" }"##);
+    assert_eq!(h.error(), None);
+}
+
 /// `drop_shadow` gives a node a drop shadow, the box shadow's form; it
 /// paints as a layer while it has one.
 #[test]

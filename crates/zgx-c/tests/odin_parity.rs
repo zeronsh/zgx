@@ -253,6 +253,35 @@ fn impl_methods(src: &str, head: impl Fn(&str) -> bool, into: &mut BTreeSet<Stri
     }
 }
 
+/// The methods, not hidden, of the trait `src` declares on the line `head`
+/// (`pub trait Styled: Sized {`): its provided and required methods alike.
+fn trait_methods(src: &str, head: &str) -> BTreeSet<String> {
+    let mut methods = BTreeSet::new();
+    let mut lines = src.lines().skip_while(|line| line.trim_end() != head);
+    assert!(lines.next().is_some(), "{head}");
+    let mut hidden = false;
+    for line in lines.take_while(|line| *line != "}") {
+        // Its own items, four spaces in; a body's lines are further in.
+        let Some(t) = line.strip_prefix("    ").filter(|t| !t.starts_with(' ')) else {
+            continue;
+        };
+        if t.starts_with("#[doc(hidden)]") {
+            hidden = true;
+        } else if let Some(rest) = t.strip_prefix("fn ") {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !std::mem::take(&mut hidden) {
+                methods.insert(name);
+            }
+        } else if !(t.starts_with("#[") || t.starts_with("///") || t.starts_with("//")) {
+            hidden = false;
+        }
+    }
+    methods
+}
+
 /// The types `impl Type {` or `impl<…> Type<…> {` blocks in `src` give
 /// methods to (not a trait's impls).
 fn impl_types(src: &str) -> BTreeSet<String> {
@@ -418,6 +447,12 @@ fn rust() -> BTreeMap<String, Option<String>> {
     }
     for m in methods {
         items.insert(format!("rust:View::{m}"));
+    }
+    // Every style a Rust view takes (`Styled`, which views and style
+    // patches share): each a style's proc in Odin, or what does as it does.
+    let style = std::fs::read_to_string(src_dir.join("style.rs")).unwrap();
+    for m in trait_methods(&style, "pub trait Styled: Sized {") {
+        items.insert(format!("rust:Styled::{m}"));
     }
     for (ty, file, head) in CORE_TYPES {
         let src = std::fs::read_to_string(src_dir.join(file)).unwrap();

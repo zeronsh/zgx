@@ -2188,6 +2188,7 @@ fn token_field(prop: Prop) -> Option<zgx::theme::Field> {
         TextColor => Field::TextColor,
         BorderColor => Field::BorderColor,
         OutlineColor => Field::OutlineColor,
+        OutlineInnerColor => Field::OutlineInnerColor,
         Rounded => Field::Radius,
         Border => Field::BorderWidth,
         P => Field::Padding(15),
@@ -10822,6 +10823,10 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (Outline, Lit::Num(v)) => s.outline_width(*v),
         (OutlineColor, Lit::Color(c)) => s.outline_color(*c),
         (OutlineOffset, Lit::Num(v)) => s.outline_offset(*v),
+        // A ring this wide inside the outline (its colour the background's
+        // until `outline_inner_color`).
+        (OutlineInner, Lit::Num(v)) => s.outline_inner_width(*v),
+        (OutlineInnerColor, Lit::Color(c)) => s.outline_inner_color(*c),
         (BorderDash, Lit::Pair(length, gap)) => {
             s.border_style(zgx::decoration::BorderStyle::Dashed {
                 length: *length,
@@ -10873,6 +10878,8 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (Blend, Lit::Str(v)) => s.blend(zgx::scene::BlendMode::parse(v).unwrap_or_default()),
         (Fade, Lit::Pair(top, bottom)) => s.fade_edges(*top, *bottom),
         (FadeX, Lit::Pair(left, right)) => s.fade_edges_x(*left, *right),
+        (FadeInsets, Lit::Pair(top, bottom)) => s.fade_insets(*top, *bottom),
+        (FadeInsetsX, Lit::Pair(left, right)) => s.fade_insets_x(*left, *right),
         (FadeOverflow, Lit::Bool(v)) => s.fade_overflow(*v),
         (Snap, Lit::Bool(v)) => s.snap(*v),
         (Zoom, Lit::Num(v)) => s.zoom(*v),
@@ -10880,6 +10887,11 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         // `{ top, right, bottom, left }` in points; negative reaches past the box.
         (ClipInset, Lit::Corners(c)) => {
             s.clip_inset(c.top_left, c.top_right, c.bottom_right, c.bottom_left)
+        }
+        // As `clip_inset`, in percent of the node's own height (top, bottom)
+        // and width (left, right).
+        (ClipInsetPercent, Lit::Corners(c)) => {
+            s.clip_inset_percent(c.top_left, c.top_right, c.bottom_right, c.bottom_left)
         }
         // A nine-patch: `{ top, right, bottom, left }` into the image's
         // pixels, drawn as many points in from the box's edges.
@@ -10928,7 +10940,16 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             "end" => TextAlign::End,
             _ => TextAlign::Start,
         }),
-        (Font, Lit::Str(v)) => s.font_family(font_family(v)),
+        // `"Inter, Noto Sans, sans"`: a family, then those tried before the
+        // platform's fallback, as CSS's `font-family` lists them.
+        (Font, Lit::Str(v)) => match v.split_once(',') {
+            None => s.font_family(font_family(v)),
+            Some((first, rest)) => s.font_family(font_family(first.trim())).font_fallbacks(
+                rest.split(',')
+                    .map(|n| font_family(n.trim()))
+                    .collect::<Vec<_>>(),
+            ),
+        },
         (Wrap, Lit::Bool(v)) => s.text_wrap(*v),
         (Wrap, Lit::Str(_)) => s.text_balance(true),
         // The ellipsis alone: text with one and no clamp keeps one line, so
@@ -10936,6 +10957,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (Truncate, Lit::Bool(true)) => s.text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
         (Lines, Lit::Num(v)) => s.line_clamp(*v as u32),
         (LineHeight, Lit::Num(v)) => s.line_height(*v),
+        (LineHeight, Lit::Str(_)) => s.line_height_normal(),
         (LetterSpacing, Lit::Num(v)) => s.letter_spacing(*v),
         (Underline, Lit::Bool(v)) => s.text_underline(*v),
         (UnderlineOffset, Lit::Num(v)) => s.underline_offset(*v),

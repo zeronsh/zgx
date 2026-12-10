@@ -11,7 +11,7 @@
 //! filters use: none of it is read while nothing is registered.
 use crate::{
     lower::{apply, apply_all, apply_in, is_corner, is_transform},
-    node::{Lit, Prop},
+    node::{Lit, Prop, Ty},
     points::{Filtering, KidIds, Selectable, filtered, mount_point},
     variants::{Layer, Recipe, covers, over},
 };
@@ -1393,7 +1393,17 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
     let half = |w: u64, high: bool| f32::from_bits(if high { (w >> 32) as u32 } else { w as u32 });
     Some(match p.tag {
         // SAFETY: the caller's: a tree's text, live while it builds.
-        tag::STR => Lit::Str(unsafe { str_of(p) }.into()),
+        tag::STR => match unsafe { str_of(p) } {
+            // A length's `"auto"` (`m("auto")`), as a script's lowers.
+            "auto"
+                if Prop::ALL
+                    .get(usize::from(p.prop))
+                    .is_some_and(|prop| prop.ty() == Ty::Len) =>
+            {
+                Lit::Len(Length::Auto)
+            }
+            text => Lit::Str(text.into()),
+        },
         tag::PAIR => Lit::Pair(f64::from_bits(p.a) as f32, f64::from_bits(p.b) as f32),
         tag::CORNERS => Lit::Corners(zgx::decoration::Corners {
             top_left: half(p.a, false),

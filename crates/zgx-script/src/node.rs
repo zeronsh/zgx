@@ -2379,6 +2379,9 @@ props! {
     "slice" => Slice: Corners,
     "geometry" => Geometry: Str,
     "corner_curve" => CornerCurve: Str,
+    "outline_inner" => OutlineInner: Num, "outline_inner_color" => OutlineInnerColor: Color,
+    "fade_insets" => FadeInsets: Pair, "fade_insets_x" => FadeInsetsX: Pair,
+    "clip_inset_percent" => ClipInsetPercent: Corners,
     // Transforms: after layout, about `origin` (fractions of the node).
     // Last, so that `is_transform` is a single comparison.
     "x" => X: Num, "y" => Y: Num,
@@ -3502,6 +3505,17 @@ fn grid_lit(value: &Value, ty: Ty) -> Option<Lit> {
     })
 }
 
+/// A number property's word: `line_height = "normal"`, the font's own
+/// spacing again (what it inherited undone). Apart, so a number pays nothing.
+#[cold]
+#[inline(never)]
+fn word_num(value: &Value) -> Option<Lit> {
+    match value {
+        Value::Str(s) if &**s == "normal" => Some(Lit::Str(s.clone())),
+        _ => None,
+    }
+}
+
 /// Converts a value to a property's type, or `None` if it does not fit.
 pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
     if let Value::Str(s) = value
@@ -3512,7 +3526,10 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
         return Some(Lit::Token(zgx::theme::token(name)));
     }
     Some(match (ty, value) {
-        (Ty::Num, v) => Lit::Num(v.as_f64()? as f32),
+        (Ty::Num, v) => match v.as_f64() {
+            Some(n) => Lit::Num(n as f32),
+            None => return word_num(v),
+        },
         (Ty::Bool, v) => Lit::Bool(v.truthy()),
         // `wrap = "balance"`: wrapped, its lines balanced.
         (Ty::Wrap, Value::Str(s)) if &**s == "balance" => Lit::Str(s.clone()),
@@ -3691,6 +3708,10 @@ fn source_linted(
                 None => {
                     let value = lua.unpack::<Value>(other)?;
                     match lit(&value, ty) {
+                        // `"normal"` is `line_height`'s alone.
+                        Some(Lit::Str(_)) if matches!(ty, Ty::Num) && name != "line_height" => {
+                            refused_lit(&value, ty, name)?
+                        }
                         Some(lit) => lit,
                         None => refused_lit(&value, ty, name)?,
                     }

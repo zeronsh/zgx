@@ -2278,6 +2278,11 @@ export type Styles = {
 	outline: Num?,
 	outline_color: Color?,
 	outline_offset: Num?,
+	-- A second ring this wide inside the outline, between it and the box
+	-- (the background's colour until `outline_inner_color`): keyboard focus
+	-- as Windows draws it. Give the outline an offset at least as wide.
+	outline_inner: number?,
+	outline_inner_color: Color?,
 	-- How the outline is drawn (CSS's `outline-style`): dotted, or dashed
 	-- `{ length, gap }` (`outline_dash`).
 	outline_style: ("solid" | "dotted")?,
@@ -2305,6 +2310,10 @@ export type Styles = {
 	fade: Pair?,
 	fade_x: Pair?,
 	fade_sides: Sides?,
+	-- Where `fade`'s and `fade_x`'s bands end, this far in from the clip's
+	-- edges ({ top, bottom }, { left, right }), hiding what runs past them.
+	fade_insets: Pair?,
+	fade_insets_x: Pair?,
 	-- Fade an edge only as far as content runs past it (a list at its top shows no top band).
 	fade_overflow: boolean?,
 	-- Lay its edges on whole points (crisp borders where percentages leave fractions).
@@ -2316,6 +2325,9 @@ export type Styles = {
 	-- At its own size whatever zooms are around it (the window's included).
 	zoom_fixed: boolean?,
 	clip_inset: Sides?,
+	-- `clip_inset` in percent of its own height (top, bottom) and width
+	-- (left, right), following it as it resizes.
+	clip_inset_percent: Sides?,
 	-- Where it clips (overflow = "hidden"), its content fades out over this
 	-- many points inside its rounded edge instead of being cut: with a large
 	-- `rounded` and an animated clip inset, a soft oval that opens.
@@ -2499,6 +2511,8 @@ export type StyleProps = {
 	outline: Reactive<Num>?,
 	outline_color: Reactive<Color>?,
 	outline_offset: Reactive<Num>?,
+	outline_inner: Reactive<number>?,
+	outline_inner_color: Reactive<Color>?,
 	outline_style: ("solid" | "dotted")?,
 	outline_dash: Reactive<Pair?>?,
 	shadow: Reactive<Shadow>?,
@@ -2518,11 +2532,14 @@ export type StyleProps = {
 	fade: Reactive<Pair>?,
 	fade_x: Reactive<Pair>?,
 	fade_sides: Reactive<Sides>?,
+	fade_insets: Reactive<Pair>?,
+	fade_insets_x: Reactive<Pair>?,
 	fade_overflow: Reactive<boolean>?,
 	snap: Reactive<boolean>?,
 	zoom: Reactive<number>?,
 	zoom_fixed: Reactive<boolean>?,
 	clip_inset: Reactive<Sides>?,
+	clip_inset_percent: Reactive<Sides>?,
 	clip_feather: Reactive<number>?,
 	corner_curve: ("circular" | "continuous")?,
 	layer: Reactive<boolean>?,
