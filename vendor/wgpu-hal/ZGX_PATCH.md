@@ -1,14 +1,14 @@
-# zgx patch to wgpu-hal 29.0.4 (Metal backend, three Direct3D 12 additions, one Vulkan)
+# zgx patch to wgpu-hal 29.0.4 (Metal backend, four Direct3D 12 additions, one Vulkan)
 
 Vendored from crates.io `wgpu-hal` 29.0.4 (MIT OR Apache-2.0, license files
 unchanged) and applied through `[patch.crates-io]` in the workspace
 `Cargo.toml`. Only `src/metal/{command,mod,device,adapter}.rs` differ, plus
 the new `src/metal/buffer_writes.rs`, and for Direct3D 12
 `src/dx12/instance.rs`, `src/auxil/dxgi/factory.rs`,
-`src/dx12/shader_compilation.rs`, `src/dx12/mod.rs`, `src/dx12/adapter.rs`
-and the new `src/dx12/shader_disk_cache.rs` (see the Direct3D 12 sections),
-`Cargo.toml`'s `metal` feature (naga's WGSL in, for single-use shader
-modules), and for Vulkan `src/vulkan/{adapter,command,device,mod}.rs` and
+`src/dx12/shader_compilation.rs`, `src/dx12/mod.rs`, `src/dx12/adapter.rs`,
+`src/dx12/device.rs` and the new `src/dx12/shader_disk_cache.rs` (see the
+Direct3D 12 sections), `Cargo.toml`'s `metal` feature (naga's WGSL in,
+for single-use shader modules), and for Vulkan `src/vulkan/{adapter,command,device,mod}.rs` and
 `src/vulkan/swapchain/native.rs` (the last section); search for "zgx patch".
 
 ## Why
@@ -170,6 +170,25 @@ and `Queue::submit` holds the process-wide `WARP_SUBMITS` lock across
 shares one wgpu device among its renderers on WARP. Tested by
 `crates/zgx-gpu/tests/warp_devices.rs`: sixteen threads, each with a wgpu
 device of its own on WARP, drawing and reading back at once.
+
+## Direct3D 12: a zero buffer that holds zeros
+
+`clear_buffer`, and with it wgpu-core's zeroing of a buffer before first
+use, copies from a 256 KiB buffer each device makes and never writes,
+relying on a committed resource being zeroed. Direct3D 12 promises only
+"almost always": memory a process freed may come back to it as it was.
+Once zgx-gpu's tests shared one process (Dec 9; CI's Direct3D 11 job runs
+them on WARP), `buffer_writes`' clears left words that look like a freed
+texture's pixels (white, grey, black) in 5 runs in a day and a half, and in
+none of the failed runs from Nov 28 until then, when the file had a process
+of its own. A zgx app on WARP would meet the same wherever it makes a
+device after freeing memory (a Direct3D 11 app's GPU views' device).
+
+Where the buffer can sit in memory the CPU writes, WARP's (any architecture)
+and a unified GPU's (L0), it is made write-combined, and the zeros are
+written at device creation. A discrete GPU's stays in its own memory (L1),
+unwritten, as upstream. Tested by `crates/zgx-gpu/tests/buffer_writes.rs`
+(`a_clear_after_other_devices_freed_their_memory_zeroes_every_word`).
 
 ## Vulkan: a present copies what its swap chain image lacks
 
