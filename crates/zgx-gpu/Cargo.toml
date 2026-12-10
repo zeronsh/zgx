@@ -46,8 +46,9 @@ zgx = { path = "../zgx", version = "0.2.1", default-features = false }
 # so a host with no renderer can link them alone.
 zgx-text = { path = "../zgx-text", version = "0.2.1" }
 # wgpu's defaults less WebGPU (the browser's), and Vulkan and GL, which only
-# Linux and its kind always build (below).
-wgpu = { version = "29.0.4", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "wgsl"] }
+# Linux and its kind always build (below); with naga's IR, so a module naga
+# has parsed goes to wgpu as it is (`single_use_module`).
+wgpu = { version = "29.0.4", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "wgsl", "naga-ir"] }
 winit = "0.30.13"
 cosmic-text = { package = "zgx-cosmic-text", version = "0.19.16", path = "../../vendor/cosmic-text", features = ["shape-run-cache"] }
 pollster = "0.4"
