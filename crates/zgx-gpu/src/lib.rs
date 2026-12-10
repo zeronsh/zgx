@@ -1831,13 +1831,16 @@ fn spans_cover(clip: Rect, rects: impl Iterator<Item = Rect>, scale: f32) -> boo
 }
 /// Positioned glyphs of laid-out runs; rich text keeps each glyph's run.
 /// Its colour is read when quads are made, from the retained rich text.
+/// `FINE`: in a layer rasterized finer than it shows, `fine` times
+/// (`GpuRenderer::fine`); the copy for every other text has no such code.
 #[inline]
-fn glyphs_of<'a>(
+fn glyphs_of<'a, const FINE: bool>(
     glyphs: Vec<Glyph>,
     runs: impl text::StrutRuns<'a>,
     starts: &[usize],
     rich: Option<&zgx::rich_text::RichText>,
     scale: f32,
+    fine: f32,
 ) -> Vec<Glyph> {
     match rich {
         // Glyphs come mostly in their run's order: the run of the last one
@@ -1845,7 +1848,7 @@ fn glyphs_of<'a>(
         // this one's (runs cover the text in order, `RichText::new`).
         Some(rich) => {
             let mut current = 0;
-            styled_glyphs(glyphs, runs, scale, |line, glyph| {
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, |line, glyph| {
                 let byte = starts[line] + glyph.start;
                 if !rich.runs()[current].range.contains(&byte) {
                     current = text::run_at(rich, byte);
@@ -1854,7 +1857,7 @@ fn glyphs_of<'a>(
             })
         }
         // Every plain buffer here uses text::attrs, without colour spans.
-        None => styled_glyphs(glyphs, runs, scale, |_, _| 0),
+        None => styled_glyphs::<FINE>(glyphs, runs, scale, fine, |_, _| 0),
     }
 }
 /// The scale below which text is drawn for a low-density screen: glyphs on
@@ -1897,10 +1900,11 @@ fn glyph_texture(color: bool, scale: f32) -> f32 {
     }
 }
 /// `glyphs_of`, each glyph's run from `style` (given its line).
-fn styled_glyphs<'a>(
+fn styled_glyphs<'a, const FINE: bool>(
     mut glyphs: Vec<Glyph>,
     mut runs: impl text::StrutRuns<'a>,
     scale: f32,
+    fine: f32,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> usize,
 ) -> Vec<Glyph> {
     let mut baselines = text::Baselines::default();
@@ -1912,7 +1916,12 @@ fn styled_glyphs<'a>(
         // Windows: `WHOLE_PIXEL_GLYPHS`).
         let sharp = WHOLE_PIXEL_GLYPHS && scale < SHARP_TEXT_BELOW;
         // Each line's baseline on a whole device pixel, where CSS puts it.
-        let baseline = baselines.of(&run, &runs, scale);
+        // In a layer rasterized finer than it shows (`GpuRenderer::fine`),
+        // on a pixel of the scale it shows at.
+        let baseline = match FINE && fine != 1. {
+            false => baselines.of(&run, &runs, scale),
+            true => baselines.of(&run, &runs, scale / fine) * fine,
+        };
         let line_start = match run.glyphs.first() {
             Some(glyph) if sharp => (glyph.x + glyph.font_size * glyph.x_offset) * scale,
             _ => 0.,
@@ -2452,7 +2461,8 @@ struct LayerCache {
     uv: [f32; 2],
     /// Its raster scale over the device's, as steps of √2 (`raster_step`).
     step: i32,
-    /// That scale's bits: a step's, or a zoom's exactly (`prepare_layer`).
+    /// That scale's bits: a step's, or a zoom's exactly (`prepare_layer`);
+    /// negative where its content drew finer than it shows (`drawn_factor`).
     factor: u32,
     /// At a zoom's scale exactly: composited with its corner on a pixel,
     /// texel for pixel.
@@ -2668,7 +2678,12 @@ fn plan_placed(
             (Some(grid), Some(was)) => grid != was,
             _ => before != magnification,
         };
-        (moving, f32::from_bits(cache.factor), before_grid, before)
+        (
+            moving,
+            f32::from_bits(cache.factor).abs(),
+            before_grid,
+            before,
+        )
     });
     let moving = held.is_some_and(|(moving, ..)| moving);
     let before_grid = held.map_or(grid, |(.., was, _)| was);
@@ -2765,6 +2780,50 @@ fn raster_step(magnification: f32, current: Option<i32>) -> i32 {
     };
     step.clamp(*RASTER_STEPS.start(), *RASTER_STEPS.end())
 }
+/// How much finer than it shows a layer rasterizes for its local
+/// transform: twice, turned off the right angles or skewed along both
+/// axes, its composite then averaging four samples a pixel
+/// (`supersampled`), so its edges and text antialias over a pixel as
+/// Chrome's, rasterized turned, do; once otherwise. Skewed along one axis
+/// (and turned by quarters), its rows (or columns) are the pixel grid's,
+/// each moved along it, which its own raster sampled bilinear draws as
+/// Chrome does, its rows where they are unskewed (a canvas label sheared
+/// across by half its height kept its ink's top row in Chrome on Linux;
+/// twice as fine it lost it).
+#[inline(always)]
+fn tilted(local: &zgx::scene::LocalTransform) -> f32 {
+    match upright(local) {
+        true => 1.,
+        false => tilted_factor(local),
+    }
+}
+/// Neither turned nor skewed: its angles' bits zero but for their signs.
+#[inline(always)]
+fn upright(local: &zgx::scene::LocalTransform) -> bool {
+    (local.rotate.to_bits() | local.skew.0.to_bits() | local.skew.1.to_bits()) << 1 == 0
+}
+#[cold]
+#[inline(never)]
+fn tilted_factor(local: &zgx::scene::LocalTransform) -> f32 {
+    let quarter = (local.rotate / std::f32::consts::FRAC_PI_2).rem_euclid(1.);
+    let square = quarter.min(1. - quarter) < 1e-4;
+    match square && (local.skew.0 == 0. || local.skew.1 == 0.) {
+        true => 1.,
+        false => SUPERSAMPLED,
+    }
+}
+/// A layer's raster scale `factor` as its cache keeps it
+/// (`LayerCache::factor`): negative where its content draws `fine` times
+/// finer than it shows, so that drawn turned is not kept for the same scale
+/// unturned (scaled as many times), nor the other way.
+fn drawn_factor(factor: f32, fine: f32) -> u32 {
+    match fine != 1. {
+        false => factor.to_bits(),
+        true => (-factor).to_bits(),
+    }
+}
+/// `tilted`'s factor.
+pub(crate) const SUPERSAMPLED: f32 = 2.;
 /// Step `step`'s raster scale, √2 to the `step`: whole steps of two exact
 /// (`SQRT_2.powi(2)` is a ULP under 2, and a layer magnified 2 times then
 /// read its texels a hair from their centres, which some GPUs' sampling
@@ -5546,6 +5605,13 @@ pub struct GpuRenderer {
     single_pass_format: Option<wgpu::TextureFormat>,
     /// Rendering an isolated layer's texture, never presented directly.
     in_layer: bool,
+    /// How much finer than its own grid the layer being drawn rasterizes
+    /// (`tilted`, nested layers' multiplied): text in it goes on the pixels
+    /// of `scale` over this, as drawn unturned, only finer.
+    fine: f32,
+    /// Where the layer being drawn's own box lies in it: `fine`'s grid
+    /// counts from there.
+    grid_origin: (f32, f32),
     /// The node whose layer this is, while rendering one: a gradient
     /// text fills its glyphs in its own (`gradient_text_quads`).
     layer_root: Option<NodeId>,
@@ -5633,6 +5699,13 @@ pub struct GpuRenderer {
     layer_shifted: bool,
     layer_origin: (f32, f32),
     shapes: FxHashMap<NodeId, Shaped>,
+    /// The items drawn in a layer rasterized finer than it shows, and how
+    /// much finer (`fine`): their texts' baselines on its pixels. Checked
+    /// where layers are drawn (`refine_shapes`), not as each text is, so the
+    /// renderer's copies have none of it; the copy without turned layers'
+    /// code (`render_flat_taking::<_, false>`) never meets one
+    /// (`turned_ended`).
+    fine_shapes: FxHashMap<NodeId, f32>,
     /// For text the prepared cache doesn't lay out, a node shaped from each
     /// of its inputs (hashed: see `render_flat`), to copy rather than shape.
     shaped_like: FxHashMap<u64, NodeId>,
@@ -5919,6 +5992,14 @@ pub struct GpuRenderer {
     continuous_pipeline: std::cell::OnceCell<compile::Slot<wgpu::RenderPipeline>>,
     /// Whether the last frame's scene had continuous corners (`curves_changed`).
     drew_curves: bool,
+    /// Whether a layer prepared this frame or the last is turned and
+    /// rasterized finer (`tilted`): frames draw with the copy that has such
+    /// layers' code (`render_flat_taking::<_, true>`) until the second after
+    /// the last such layer's, which drops the shapes their texts made finer
+    /// (`turned_ended`).
+    turned: bool,
+    /// The last frame (`layer_frame`) a layer was turned (`turned`).
+    turned_frame: u64,
     fill_shaders: FxHashMap<u64, Arc<zgx::decoration::FillShader>>,
     /// Layer shaders' pipelines by shader id (`None`: it failed to compile).
     filter_pipelines: FxHashMap<u64, compile::Compiled<wgpu::RenderPipeline>>,
@@ -6540,6 +6621,8 @@ impl GpuRenderer {
             #[cfg(own_surfaces)]
             copy_offset: None,
             in_layer: false,
+            fine: 1.,
+            grid_origin: (0., 0.),
             layer_root: None,
             present_unpremultiplies,
             copy_present,
@@ -6578,6 +6661,7 @@ impl GpuRenderer {
             layer_shifted: false,
             layer_origin: (0., 0.),
             shapes: FxHashMap::default(),
+            fine_shapes: FxHashMap::default(),
             shaped_like: FxHashMap::default(),
             shaped_bytes: 0,
             fresh: true,
@@ -6679,6 +6763,8 @@ impl GpuRenderer {
             image_effect_pipeline: Default::default(),
             continuous_pipeline: Default::default(),
             drew_curves: false,
+            turned: false,
+            turned_frame: 0,
             fill_shaders: FxHashMap::default(),
             filter_shaders: FxHashMap::default(),
             plane: None,
@@ -6834,7 +6920,7 @@ impl GpuRenderer {
                     id.number(),
                     (w * layer.uv[0]).round(),
                     (h * layer.uv[1]).round(),
-                    self.scale * f32::from_bits(layer.factor),
+                    self.scale * f32::from_bits(layer.factor).abs(),
                     layer.live_bytes() as f32 / MB,
                 ),
                 None,
@@ -8105,6 +8191,10 @@ impl GpuRenderer {
         let items = self.plane_items(items);
         let mut layer_stats = GpuStats::default();
         self.layer_frame += 1;
+        // Turned layers' code goes on for a frame after the last (`turned`).
+        if self.turned {
+            self.turned_frame_starts(&items);
+        }
         // Where layers drawn from another corner show: damaged whole.
         let mut shifted = Vec::new();
         for item in &items {
@@ -8515,7 +8605,8 @@ impl GpuRenderer {
                 true => magnification,
                 false => step_scale(step),
             };
-            if cache.step == step && cache.factor == factor.to_bits() {
+            // (Turned or skewed: planned, as it may rasterize finer, `tilted`.)
+            if cache.step == step && cache.factor == factor.to_bits() && upright(&local) {
                 let root = scene.bounds(id);
                 let serial = scene.flush_serial();
                 let seen = &cache.placement().seen;
@@ -8588,7 +8679,10 @@ impl GpuRenderer {
             || zoom != 1.
             || scene.filter_blur(id) > 0.
             || scene.mask(id).is_some();
-        let magnification = magnified * local.magnification() * zoom;
+        let tilt = self.tilt_of(&local);
+        let magnification = magnified * local.magnification() * zoom * tilt;
+        // How much finer than it shows its content draws (`GpuRenderer::fine`).
+        let fine = self.fine * tilt;
         // Zoomed (and not otherwise scaled): at its scale exactly, crisp.
         let exact = exact_around && local.is_identity();
         // Shown larger than laid out (scaled, or inside something scaled):
@@ -8703,7 +8797,7 @@ impl GpuRenderer {
             && cache.revision == revision
             && !cache.incomplete
             && cache.step == step
-            && cache.factor == factor.to_bits()
+            && cache.factor == drawn_factor(factor, fine)
             && !off_pixels(cache)
             // Drawn in part: that part still holds all that shows.
             && (!cache.placement().cropped
@@ -8819,7 +8913,7 @@ impl GpuRenderer {
         let kept_phase = self
             .layers
             .get(&id)
-            .filter(|cache| moving && cache.factor == factor.to_bits())
+            .filter(|cache| moving && cache.factor == drawn_factor(factor, fine))
             .map(|cache| cache.placement().phase);
         let phase = kept_phase.unwrap_or((0., 0.));
         // The grid's line at or before `edge`, from `from` (the box's
@@ -8884,7 +8978,7 @@ impl GpuRenderer {
                 let kept = !cache.parked
                     && cache.watched.is_some()
                     && cache.step == step
-                    && cache.factor == factor.to_bits()
+                    && cache.factor == drawn_factor(factor, fine)
                     && cache.bounds == bounds
                     && cache.root_origin == (root.x, root.y);
                 let inverse = shown.map.inverse()?;
@@ -8961,7 +9055,7 @@ impl GpuRenderer {
                 cache.bounds.x - cache.root_origin.0,
                 cache.bounds.y - cache.root_origin.1,
             ) != (bounds.x - root.x, bounds.y - root.y)
-                && !(moving && cache.factor != factor.to_bits())
+                && !(moving && cache.factor != drawn_factor(factor, fine))
         });
         self.layer_shifted = shifted;
         self.prepare_effects(scene, &items, (0., 0.))?;
@@ -9108,7 +9202,7 @@ impl GpuRenderer {
                 bytes,
                 uv,
                 step,
-                factor: factor.to_bits(),
+                factor: drawn_factor(factor, fine),
                 exact: exact && factor != 1.,
                 placement: Some({
                     let mut placement = placement.unwrap_or_else(|| Box::new(PLACEMENT));
@@ -9183,10 +9277,35 @@ impl GpuRenderer {
         // separately so the same texture can be composed into any ancestor layer.
         let old_origin = std::mem::replace(&mut self.layer_origin, (bounds.x, bounds.y));
         let in_layer = std::mem::replace(&mut self.in_layer, true);
+        // Turned off the right angles, it rasterizes finer than it shows
+        // (`tilted`): its text still goes on the pixels it shows on, counted
+        // from its own box (`on_fine_grid`).
+        let tilt = match items.first() {
+            Some(item) => tilted(&scene.local_transform(item.id)),
+            None => 1.,
+        };
+        let fine = self.fine;
+        self.fine = fine * tilt;
+        // Its texts shaped as finely (`refine_shapes`).
+        let like = match self.fine != 1. || !self.fine_shapes.is_empty() {
+            true => self.refine_shapes(&items),
+            false => None,
+        };
+        let grid_origin = std::mem::replace(
+            &mut self.grid_origin,
+            items
+                .first()
+                .map_or((0., 0.), |item| (item.bounds.x, item.bounds.y)),
+        );
         let root = std::mem::replace(&mut self.layer_root, items.first().map(|item| item.id));
         let result = self.render_flat::<FRAME>(scene, items, damage, None, false);
+        if let Some(like) = like {
+            self.shaped_like = like;
+        }
         self.layer_root = root;
         self.in_layer = in_layer;
+        self.fine = fine;
+        self.grid_origin = grid_origin;
         self.layer_origin = old_origin;
         let texture = std::mem::replace(&mut self.target, target);
         self.view = old_view;
@@ -9257,6 +9376,23 @@ impl GpuRenderer {
             Shading::Continuous => self.continuous_pipeline.get()?.get(),
             _ => None,
         }
+    }
+    /// A text's box origin and glyph origin (`bounds`, its glyphs `inset`
+    /// in) in a layer turned and rasterized finer than it shows (`fine`):
+    /// on whole pixels of the scale it shows at, counted from the layer's
+    /// own box (`grid_origin`), as drawn unturned, so its lines and glyphs
+    /// lie where Chrome's, laid out in the turned box, do.
+    #[cold]
+    #[inline(never)]
+    fn on_fine_grid(&self, bounds: Rect, inset: f32) -> (f32, f32, f32) {
+        let grid = self.scale / self.fine;
+        let (x, y) = self.grid_origin;
+        let snap = |value: f32, from: f32| from + ((value - from) * grid).round() / grid;
+        (
+            snap(bounds.x, x),
+            snap(bounds.y, y),
+            snap(bounds.x + inset, x),
+        )
     }
     /// Compile the image effects' pipeline if not yet.
     fn prepare_image_effects(&self) {
@@ -9329,6 +9465,81 @@ impl GpuRenderer {
             self.canvases.forget_curved();
         }
     }
+    /// `tilted` for a layer prepared this frame, which turned is noted
+    /// (`turned`).
+    #[inline(always)]
+    fn tilt_of(&mut self, local: &zgx::scene::LocalTransform) -> f32 {
+        match upright(local) {
+            true => 1.,
+            false => self.turned_tilt(local),
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn turned_tilt(&mut self, local: &zgx::scene::LocalTransform) -> f32 {
+        let tilt = tilted_factor(local);
+        if tilt > 1. {
+            self.turned = true;
+            self.turned_frame = self.layer_frame;
+        }
+        tilt
+    }
+    /// A frame while a layer is turned (`turned`): turned layers' code goes
+    /// on for a frame after the last, the window's own texts drawn as they
+    /// show (`refine_shapes`).
+    #[cold]
+    #[inline(never)]
+    fn turned_frame_starts(&mut self, items: &[zgx::scene::PaintItem<'_>]) {
+        match self.layer_frame > self.turned_frame + 1 {
+            true => self.turned_ended(),
+            false => drop(self.refine_shapes(items)),
+        }
+    }
+    /// `items` about to draw `fine` times finer than they show (`fine`):
+    /// their texts' shapes made at another fineness go, and they are noted
+    /// (`fine_shapes`). Finer, none of them is another text's twin, nor any
+    /// text's twin theirs (`shaped_like`): the twins kept elsewhere, to be
+    /// put back once they are drawn.
+    #[cold]
+    #[inline(never)]
+    fn refine_shapes(
+        &mut self,
+        items: &[zgx::scene::PaintItem<'_>],
+    ) -> Option<FxHashMap<u64, NodeId>> {
+        let fine = self.fine;
+        for item in items {
+            if self.fine_shapes.get(&item.id).copied().unwrap_or(1.) != fine
+                && let Some(shaped) = self.shapes.remove(&item.id)
+            {
+                self.shaped_bytes -= shaped.bytes();
+            }
+            match fine != 1. {
+                true => self.fine_shapes.insert(item.id, fine),
+                false => self.fine_shapes.remove(&item.id),
+            };
+        }
+        if fine == 1. {
+            return None;
+        }
+        let fine_shapes = &self.fine_shapes;
+        self.shaped_like
+            .retain(|_, id| !fine_shapes.contains_key(id));
+        Some(std::mem::take(&mut self.shaped_like))
+    }
+    /// The scene's layers are no longer turned (`turned`): the shapes its
+    /// texts made finer go, so the copy without turned layers' code
+    /// (`render_flat_taking::<_, false>`) never meets one.
+    #[cold]
+    #[inline(never)]
+    fn turned_ended(&mut self) {
+        self.turned = false;
+        for (id, _) in std::mem::take(&mut self.fine_shapes) {
+            if let Some(shaped) = self.shapes.remove(&id) {
+                self.shaped_bytes -= shaped.bytes();
+            }
+        }
+    }
+
     /// The pipeline for continuous corners, compiled or compiling: before the
     /// first quad asking for them is drawn, as the choice of path below reads.
     /// Whether it can draw: else started compiling on the shader-compile
@@ -10745,13 +10956,15 @@ impl GpuRenderer {
                 .collect(),
         };
         // A scene with continuous corners, or with radii of a box's own per
-        // corner, draws with the copy that asks each box for its corners;
-        // any other with the one that has no such code.
+        // corner, draws with the copy that asks each box for its corners, and
+        // one with turned layers (`turned`) with it too, which asks each layer
+        // and text whether they rasterize finer; any other with the one that
+        // has no such code.
         let curves = scene.has_corner_curves();
         if self.drew_curves != curves {
             self.curves_changed(curves);
         }
-        let result = match curves || scene.has_corner_radii() {
+        let result = match curves || scene.has_corner_radii() || self.turned {
             false => self.render_flat_taking::<MODE, false>(scene, items, damage, merged, record),
             true => self.render_flat_taking::<MODE, true>(scene, items, damage, merged, record),
         };
@@ -10772,7 +10985,8 @@ impl GpuRenderer {
         // The copy for scenes whose boxes may want the corners module asks
         // each box whether it does: continuous corners, radii of its own
         // per corner reaching past its middle, or rounded corners where sides
-        // of two widths meet (`corners_reach`). The other
+        // of two widths meet (`corners_reach`), and each layer and text
+        // whether it is turned and rasterizes finer (`turned`). The other
         // copy asks nothing.
         let continuous = CURVES && scene.has_corner_curves();
         let reach = CURVES && scene.has_corner_radii();
@@ -11151,6 +11365,20 @@ impl GpuRenderer {
                         m.tx += (x * self.scale).round() / self.scale - x;
                         m.ty += (y * self.scale).round() / self.scale - y;
                     }
+                    // Turned, rasterized finer (`tilted`): four samples a
+                    // pixel, through the image effects' pipeline (`image_effects.wgsl`'s
+                    // `supersampled`).
+                    let fine = CURVES
+                        && matrix.is_some()
+                        && !projective
+                        && effect.is_none()
+                        && shadow.is_none()
+                        && filter.is_none()
+                        && blend.is_none()
+                        && tilted(&scene.local_transform(item.id)) > 1.;
+                    if fine {
+                        self.prepare_image_effects();
+                    }
                     quads.push(Quad {
                         rect: [bounds.x, bounds.y, bounds.width, bounds.height],
                         uv,
@@ -11163,13 +11391,13 @@ impl GpuRenderer {
                         ],
                         options: [
                             item.effects.edge_fade,
-                            2.,
+                            if fine { 3. } else { 2. },
                             match (matrix.is_some(), projective) {
                                 (_, true) => 2.,
                                 (true, false) => 1.,
                                 (false, false) => 0.,
                             },
-                            0.,
+                            if fine { -2. } else { 0. },
                         ],
                         shape: match matrix {
                             Some(_) => [m.a, m.c, m.b, m.d],
@@ -11237,7 +11465,10 @@ impl GpuRenderer {
                             (Some((shader, _)), Some(_)) => Shading::FilterBlend(shader.id()),
                             (None, Some(_)) => Shading::Blend,
                             (Some((shader, _)), None) => Shading::Filter(shader.id()),
-                            (None, None) => Shading::Full,
+                            (None, None) => match fine {
+                                true => Shading::ImageEffect,
+                                false => Shading::Full,
+                            },
                         },
                         start,
                         end: quads.len() as u32,
@@ -12117,12 +12348,13 @@ impl GpuRenderer {
                                     Some(wrap),
                                 );
                                 // Plain text has one run: no line starts to find it by.
-                                let glyphs = glyphs_of(
+                                let glyphs = glyphs_of::<CURVES>(
                                     std::mem::take(&mut spare_glyphs),
                                     laid.runs(Some(bounds.height)),
                                     &[],
                                     None,
                                     self.scale,
+                                    self.fine,
                                 );
                                 let underlines =
                                     item.font.underline.map_or_else(Vec::new, |line| {
@@ -12137,12 +12369,13 @@ impl GpuRenderer {
                                 let mut cache = self.text_cache.borrow_mut();
                                 let laid = cache.layout(&mut fonts, rich, Some(wrap));
                                 let starts = laid.line_starts();
-                                let glyphs = glyphs_of(
+                                let glyphs = glyphs_of::<CURVES>(
                                     std::mem::take(&mut spare_glyphs),
                                     laid.runs(Some(bounds.height)),
                                     &starts,
                                     Some(rich),
                                     self.scale,
+                                    self.fine,
                                 );
                                 let decorations = text::rich_decorations_in(
                                     laid.runs(Some(bounds.height)),
@@ -12187,12 +12420,13 @@ impl GpuRenderer {
                             let (glyphs, decorations, prepared, epoch) = match b {
                                 Err(made) => made,
                                 Ok(b) => (
-                                    glyphs_of(
+                                    glyphs_of::<CURVES>(
                                         std::mem::take(&mut spare_glyphs),
                                         b.layout_runs(),
                                         &text::line_starts(&b),
                                         rich.as_deref(),
                                         self.scale,
+                                        self.fine,
                                     ),
                                     match (&rich, item.font.underline) {
                                         (Some(rich), _) => {
@@ -12251,10 +12485,14 @@ impl GpuRenderer {
                             }
                         }
                         let snap = |value: f32| (value * self.scale).round() / self.scale;
-                        let (x, y) = (snap(bounds.x), snap(bounds.y));
-                        // Its glyphs' origin: right of its box's, its lines
-                        // balanced and centred or right-aligned.
-                        let glyph_x = snap(bounds.x + inset);
+                        // Its box's origin, and its glyphs': right of its box's,
+                        // its lines balanced and centred or right-aligned. In a
+                        // layer turned and rasterized finer, on the pixels it
+                        // shows on (`on_fine_grid`).
+                        let (x, y, glyph_x) = match CURVES && self.fine > 1. {
+                            false => (snap(bounds.x), snap(bounds.y), snap(bounds.x + inset)),
+                            true => self.on_fine_grid(bounds, inset),
+                        };
                         // Partly outside its clip (a long document scrolled in a
                         // view): its lines that reach the clip, as quads made this
                         // frame (`visible_glyphs`), rather than every glyph's.
@@ -23451,7 +23689,7 @@ pub fn plain_glyph_places(
         return None;
     }
     let laid = cache.layout_plain(fonts, text, font_size, font, Some(wrap));
-    let glyphs = styled_glyphs(Vec::new(), laid.runs(Some(height)), scale, |_, _| 0);
+    let glyphs = styled_glyphs::<false>(Vec::new(), laid.runs(Some(height)), scale, 1., |_, _| 0);
     let underlines = font.underline.map_or_else(Vec::new, |line| {
         text::plain_underlines(laid.runs(Some(height)), font_size, line)
             .into_iter()
@@ -23498,23 +23736,25 @@ pub fn rich_glyph_places(
     if prepared::TextCache::handles(rich) {
         let laid = cache.layout(fonts, rich, Some(wrap));
         let starts = laid.line_starts();
-        let glyphs = glyphs_of(
+        let glyphs = glyphs_of::<false>(
             Vec::new(),
             laid.runs(Some(height)),
             &starts,
             Some(rich),
             scale,
+            1.,
         );
         let decorations = text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts);
         return (places(glyphs), decorations, Some(laid.key()));
     }
     let buffer = text::rich_buffer(fonts, rich, Some(wrap), Some(height));
-    let glyphs = glyphs_of(
+    let glyphs = glyphs_of::<false>(
         Vec::new(),
         buffer.layout_runs(),
         &text::line_starts(&buffer),
         Some(rich),
         scale,
+        1.,
     );
     let decorations = text::rich_decorations(&buffer, rich, fonts);
     (places(glyphs), decorations, None)
@@ -23961,6 +24201,45 @@ mod raster_step_tests {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tilted_tests {
+    use super::{SUPERSAMPLED, tilted};
+    use std::f32::consts::FRAC_PI_2;
+    use zgx::scene::LocalTransform;
+    /// Turned off the right angles or skewed both ways, a layer rasterizes
+    /// finer; skewed along one axis, alone or turned by quarters, its rows
+    /// (or columns) stay the grid's and it rasterizes at its scale, as a
+    /// canvas label sheared across does (`canvas_text_transform`).
+    #[test]
+    fn a_layer_skewed_along_one_axis_rasterizes_at_its_scale() {
+        let local = |rotate: f32, skew: (f32, f32)| LocalTransform {
+            rotate,
+            skew,
+            ..LocalTransform::IDENTITY
+        };
+        let shear = 0.5_f32.atan();
+        for (rotate, skew) in [
+            (0., (shear, 0.)),
+            (0., (0., shear)),
+            (FRAC_PI_2, (shear, 0.)),
+            (-FRAC_PI_2, (0., shear)),
+        ] {
+            assert_eq!(tilted(&local(rotate, skew)), 1., "{rotate} {skew:?}");
+        }
+        for (rotate, skew) in [
+            (0., (shear, shear)),
+            (30_f32.to_radians(), (0., 0.)),
+            (30_f32.to_radians(), (shear, 0.)),
+        ] {
+            assert_eq!(
+                tilted(&local(rotate, skew)),
+                SUPERSAMPLED,
+                "{rotate} {skew:?}"
+            );
         }
     }
 }
