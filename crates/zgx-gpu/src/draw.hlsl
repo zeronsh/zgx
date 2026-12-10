@@ -374,10 +374,10 @@ float4 shade_texel(Out input, float4 given, bool has_texel)
                 } else {
                     local_7 = false;
                 }
-                bool _e318 = local_7;
-                float hollow = (_e318 ? saturate((0.5 - (inside / aa))) : 0.0);
-                float _e321 = color_1.w;
-                color_1.w = (_e321 * max((saturate((0.5 - (distance_ / aa))) - hollow), 0.0));
+                bool _e310 = local_7;
+                float hollow = (_e310 ? saturate((0.5 - (inside / aa))) : 0.0);
+                float _e313 = color_1.w;
+                color_1.w = (_e313 * max((saturate((0.5 - (distance_ / aa))) - hollow), 0.0));
             } else {
                 float _e324 = v_6.shape.z;
                 if ((_e324 > 0.0)) {

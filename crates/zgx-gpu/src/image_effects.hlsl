@@ -386,10 +386,10 @@ float4 shade_texel(Out input_1, float4 given, bool has_texel)
                 } else {
                     local_7 = false;
                 }
-                bool _e318 = local_7;
-                float hollow = (_e318 ? saturate((0.5 - (inside / aa))) : 0.0);
-                float _e321 = color_1.w;
-                color_1.w = (_e321 * max((saturate((0.5 - (distance_ / aa))) - hollow), 0.0));
+                bool _e310 = local_7;
+                float hollow = (_e310 ? saturate((0.5 - (inside / aa))) : 0.0);
+                float _e313 = color_1.w;
+                color_1.w = (_e313 * max((saturate((0.5 - (distance_ / aa))) - hollow), 0.0));
             } else {
                 float _e324 = v_7.shape.z;
                 if ((_e324 > 0.0)) {
@@ -721,13 +721,13 @@ VertexOutput_vs vs(Vertex v, uint i : SV_VertexID)
     }
     bool _e28 = local;
     if (_e28) {
-        float s = viewport.z;
+        float s_1 = viewport.z;
         float2 _e32 = p;
         float2 _e33 = p;
         float2 _e41 = p;
         float2 _e49 = p;
         float2 _e57 = p;
-        float2 out_ = ((_e57 == v.fade.xy) ? (floor(((_e49 * s) + (0.001).xx)) / (s).xx) : ((_e41 == (v.fade.xy + v.fade.zw)) ? (ceil(((_e33 * s) - (0.001).xx)) / (s).xx) : _e32));
+        float2 out_ = ((_e57 == v.fade.xy) ? (floor(((_e49 * s_1) + (0.001).xx)) / (s_1).xx) : ((_e41 == (v.fade.xy + v.fade.zw)) ? (ceil(((_e33 * s_1) - (0.001).xx)) / (s_1).xx) : _e32));
         float2 _e68 = p;
         along = ((out_ != _e68) ? ((out_ - v.rect.xy) / v.rect.zw) : corner_1);
         p = out_;
