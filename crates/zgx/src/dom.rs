@@ -1173,6 +1173,7 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
                     parent,
                     scope,
                     resources,
+                    [None; 3],
                 );
             }
             kind => {
@@ -1272,7 +1273,7 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
                         unreachable!()
                     }
                 };
-                return primitive(view, kind, parent, scope, resources);
+                return primitive(view, kind, parent, scope, resources, [None; 3]);
             }
         }
     }
@@ -1296,7 +1297,7 @@ fn menu_item(
 ) -> Element {
     use super::OVERLAY;
     use crate::theme::tok;
-    super::dim_when_disabled(&mut view);
+    super::dim_when_disabled(&mut view.variants.disabled);
     let mut defaults = super::widget_style(|w| &w.menu_item);
     if OVERLAY.menu_item_min_height.is_some()
         && (view.styles.height.is_some() || view.styles.height_percent.is_some())
@@ -1305,11 +1306,12 @@ fn menu_item(
     }
     defaults.merge(&view.styles);
     view.styles = defaults;
+    let mut looks: Defaults = [None; 3];
     if view.variants.hover.is_none() {
-        view.variants.defaults[0] = Some(|| super::widget_style(|w| &w.menu_hover));
+        looks[0] = Some(|| super::widget_style(|w| &w.menu_hover));
     }
     if view.variants.focus.is_none() {
-        view.variants.defaults[2] = Some(super::menu_focus(&view.styles));
+        looks[2] = Some(super::menu_focus(&view.styles));
     }
     let menu = scope.as_ref().unwrap_or(parent).environment.menu();
     let (trigger, check, shortcut) = match view.rare.as_deref_mut() {
@@ -1382,7 +1384,7 @@ fn menu_item(
             }
         }),
     });
-    let mut el = primitive(view, ElementKind::Button, parent, scope, resources);
+    let mut el = primitive(view, ElementKind::Button, parent, scope, resources, looks);
     let role = match &check {
         Some((_, true)) => "menuitemradio",
         Some(_) => "menuitemcheckbox",
@@ -1416,7 +1418,7 @@ fn submenu(
     scope: Option<Scope>,
     resources: Resources,
 ) -> Element {
-    super::dim_when_disabled(&mut view);
+    super::dim_when_disabled(&mut view.variants.disabled);
     let trigger = (view.rare.as_mut())
         .and_then(|r| r.portal.as_mut())
         .and_then(|p| p.trigger.take());
@@ -1605,6 +1607,7 @@ fn overlay(
         parent,
         Some(inner),
         resources,
+        [None; 3],
     );
     let role = match kind {
         OverlayKind::Popover => Some("dialog"),
@@ -1854,12 +1857,15 @@ fn svg_url(bytes: &[u8]) -> String {
     url
 }
 
+/// A widget's own hover, active and focus looks (`Variants::defaults`).
+type Defaults = [Option<fn() -> super::Styles>; 3];
 fn primitive(
     mut view: View,
     kind: ElementKind,
     parent: &Scope,
     own_scope: Option<Scope>,
     resources: Resources,
+    defaults: Defaults,
 ) -> Element {
     let scope = own_scope.as_ref().unwrap_or(parent);
     let mut dropped = Vec::new();
@@ -2043,7 +2049,8 @@ fn primitive(
         }
         Some(styles)
     };
-    let variants = view.variants.take();
+    let mut variants = view.variants.take(view.rare.as_deref_mut());
+    variants.defaults = defaults;
     if variants.reactive.is_some() {
         dropped.push("reactive_interaction");
     }
@@ -2068,7 +2075,7 @@ fn primitive(
         disabled,
         children: std::mem::take(&mut view.children),
         conditional,
-        on_mount: std::mem::take(&mut view.mounted),
+        on_mount: view.mounted.take().into_iter().collect(),
         scope: own_scope,
         resources,
         contents: view.bits.contents() != super::Contents::Own,

@@ -521,15 +521,17 @@ pub struct View {
     kind: Kind,
     styles: Styles,
     children: Vec<View>,
-    /// Boxed, as `disabled`, `events` and `focusable` are in `rare`: few
-    /// views set them, and every by-value move copies the view whole.
+    /// Its hover, active, focus and disabled styles; `disabled`, `events`
+    /// and `focusable` are in `rare`: few views set them, and every
+    /// by-value move copies the view whole.
     variants: crate::compose_style::ViewVariants,
     reactive_style: Option<crate::compose_style::DynamicStyle>,
     click: Option<Box<dyn FnMut(crate::input::Modifiers)>>,
     id: Option<String>,
     /// Whose box it lays out as, and whether selectors find it.
     bits: Bits,
-    mounted: Vec<Box<dyn FnOnce(NodeHandle)>>,
+    /// What runs once it mounts, chained (`on_mount`): one box, no list.
+    mounted: Option<Box<dyn FnOnce(NodeHandle)>>,
     /// What few views set, boxed: views move by value through every
     /// builder call and mount level, and most carry none of it.
     rare: Option<Box<Rare>>,
@@ -720,6 +722,8 @@ pub(crate) struct Rare {
     pub(crate) events: Vec<EventListener>,
     /// `View::focusable`: whether it takes focus, where it said.
     pub(crate) focusable: Option<bool>,
+    /// `View::reactive_interaction`.
+    pub(crate) reactive_interaction: Option<crate::compose_style::InteractionStyles>,
 }
 /// What selectors find a view by besides its id: its classes, apart by
 /// spaces, and its hook name; for a tooltip's wrapper, which selectors
@@ -1204,7 +1208,7 @@ impl View {
             click: None,
             id: None,
             bits: Bits(Contents::Own as u8),
-            mounted: Vec::new(),
+            mounted: None,
 
             rare: None,
         }
@@ -1654,7 +1658,7 @@ impl View {
             Rc::new(RefCell::new(vec![None; self.children.len()]));
         for (at, child) in self.children.iter_mut().enumerate() {
             let slots = slots.clone();
-            child.mounted.push(Box::new(move |handle: NodeHandle| {
+            child.push_mounted(Box::new(move |handle: NodeHandle| {
                 slots.borrow_mut()[at] = Some(handle.node())
             }));
         }
@@ -2043,7 +2047,7 @@ impl View {
         mut self,
         styles: impl FnMut() -> Option<[Option<Styles>; 4]> + 'static,
     ) -> Self {
-        self.variants.reactive = Some(Box::new(styles));
+        self.rare_mut().reactive_interaction = Some(Box::new(styles));
         self
     }
     /// Disable the view: it takes no clicks or focus, shows its
@@ -2320,8 +2324,18 @@ impl View {
     }
     /// Run `f` with the mounted node once the view has mounted.
     pub fn on_mount(mut self, f: impl FnOnce(NodeHandle) + 'static) -> Self {
-        self.mounted.push(Box::new(f));
+        self.push_mounted(Box::new(f));
         self
+    }
+    /// `f` to run once it mounts, after what is already given.
+    fn push_mounted(&mut self, f: Box<dyn FnOnce(NodeHandle)>) {
+        self.mounted = Some(match self.mounted.take() {
+            None => f,
+            Some(first) => Box::new(move |handle: NodeHandle| {
+                first(handle.clone());
+                f(handle)
+            }),
+        });
     }
     /// [`scroll_padding`](Self::scroll_padding), followed: `padding` is read
     /// again whenever what it reads changes (a composer growing).
@@ -2891,16 +2905,18 @@ impl View {
                 }
             }
         }
-        // The inner view's variants are made only where the outer has some.
-        let mut outer = self.variants.into_set();
-        if let Some(outer) = &mut outer {
-            merge_variant(&mut inner.variants.hover, outer.hover.take());
-            merge_variant(&mut inner.variants.active, outer.active.take());
-            merge_variant(&mut inner.variants.focus, outer.focus.take());
-            merge_variant(&mut inner.variants.disabled, outer.disabled.take());
-        }
-        if let Some(outer) = outer.and_then(|outer| outer.reactive) {
-            inner.variants.reactive = Some(match inner.variants.reactive.take() {
+        let outer = self.variants;
+        merge_variant(&mut inner.variants.hover, outer.hover);
+        merge_variant(&mut inner.variants.active, outer.active);
+        merge_variant(&mut inner.variants.focus, outer.focus);
+        merge_variant(&mut inner.variants.disabled, outer.disabled);
+        let mut outer_rare = self.rare;
+        if let Some(outer) = outer_rare
+            .as_mut()
+            .and_then(|r| r.reactive_interaction.take())
+        {
+            let rest = inner.rare_mut();
+            rest.reactive_interaction = Some(match rest.reactive_interaction.take() {
                 // Both change: each's latest, the outer's over the inner's.
                 Some(original) => {
                     let (mut original, mut outer) = (original, outer);
@@ -2952,8 +2968,10 @@ impl View {
         if self.bits.targeted() {
             inner.bits.set_targeted(true);
         }
-        inner.mounted.extend(self.mounted);
-        if let Some(rare) = self.rare {
+        if let Some(mounted) = self.mounted {
+            inner.push_mounted(mounted);
+        }
+        if let Some(rare) = outer_rare {
             rare.merge_into(inner.rare_mut());
         }
         inner
@@ -3852,9 +3870,6 @@ fn mount_ancestor_list(
     let mut defaults = Styles::new();
     defaults.merge(&view.styles);
     view.styles = defaults;
-    if keyboard_navigation && view.variants.focus.is_none() {
-        view.variants.defaults[2] = Some(focus_ring(&view.styles));
-    }
     let (contain, edges) = match rare {
         Some(rare) => (rare.overscroll_contain, rare.edges.take()),
         None => (false, None),
@@ -7047,7 +7062,7 @@ fn mount_overlay(
             false,
         ),
         Kind::Submenu { label, open } => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut view.variants.disabled);
             // The app's own trigger row (a menu item with content), or the
             // label with a chevron.
             let trigger = view.rare.as_mut().and_then(|r| r.portal.as_mut());
@@ -7859,9 +7874,9 @@ impl WidgetStyles {
 }
 /// Dimmed while disabled, as native controls are, unless the view says
 /// how it looks then (`disabled_style`).
-fn dim_when_disabled(view: &mut View) {
-    if view.variants.disabled.is_none() {
-        view.variants.disabled = Some(Box::new(Styles::new().opacity(0.45)));
+fn dim_when_disabled(disabled: &mut Option<Box<Styles>>) {
+    if disabled.is_none() {
+        *disabled = Some(Box::new(Styles::new().opacity(0.45)));
     }
 }
 /// A view disabled, or under one that is: what its children read (an
@@ -8599,14 +8614,14 @@ fn mount_element(
             || view.styles.border_width.is_some()
             || view.styles.rare().shadow.is_some()
             || view.reactive_style.is_some()
-            || view.variants.is_set() && {
-                let variants = &*view.variants;
-                variants.hover.is_some()
-                    || variants.active.is_some()
-                    || variants.focus.is_some()
-                    || variants.disabled.is_some()
-                    || variants.reactive.is_some()
-            };
+            || view.variants.hover.is_some()
+            || view.variants.active.is_some()
+            || view.variants.focus.is_some()
+            || view.variants.disabled.is_some()
+            || view
+                .rare
+                .as_ref()
+                .is_some_and(|r| r.reactive_interaction.is_some());
         if boxed {
             let label = View::new(kind);
             view.children.push(label);
@@ -8734,7 +8749,7 @@ struct Opened {
     pointer_events: Option<Box<dyn FnMut() -> bool>>,
     accessible_label: Option<String>,
     accessibility: Option<Box<Accessibility>>,
-    mounted: Vec<Box<dyn FnOnce(NodeHandle)>>,
+    mounted: Option<Box<dyn FnOnce(NodeHandle)>>,
     /// Whether the view said if it takes focus.
     focusable_set: bool,
     environment: Environment,
@@ -8771,6 +8786,10 @@ fn open_element(
 ) -> Opened {
     // A text holds no views (above): no one reads what it passes on.
     let leaf = matches!(kind, Kind::Text(_) | Kind::BoundText(_));
+    // Its interaction styles, out of the view: what a widget adds (its own
+    // hover, press, focus and disabled looks) is written here, not into a
+    // box made for it, and the whole goes to its style below.
+    let mut variants = view.variants.take(rare.as_deref_mut());
     let is_scroll = matches!(kind, Kind::Scroll { .. });
     let mut scroll_offset = None;
     let is_image = matches!(kind, Kind::Image { .. });
@@ -8955,7 +8974,7 @@ fn open_element(
         }
         Kind::Container(layout) => ui.container(parent, layout, Default::default()),
         Kind::MenuItem(label) => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             // An item draws its label, unless it brings content of its own
             // (an icon, the label, a shortcut): the label stays its
             // accessible name and what typing finds it by.
@@ -8969,11 +8988,11 @@ fn open_element(
             }
             defaults.merge(&view.styles);
             view.styles = defaults;
-            if view.variants.hover.is_none() {
-                view.variants.defaults[0] = Some(|| widget_style(|w| &w.menu_hover));
+            if variants.hover.is_none() {
+                variants.defaults[0] = Some(|| widget_style(|w| &w.menu_hover));
             }
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(menu_focus(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(menu_focus(&view.styles));
             }
             let root = ui.container(parent, Layout::Row, Default::default());
             let mut semantic = SemanticNode::new(Role::MenuItem, label.clone());
@@ -9025,18 +9044,18 @@ fn open_element(
             root
         }
         Kind::Button => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             let mut defaults = widget_style(|w| &w.button);
             defaults.merge(&view.styles);
             view.styles = defaults;
-            if view.variants.hover.is_none() {
-                view.variants.defaults[0] = Some(|| widget_style(|w| &w.button_hover));
+            if variants.hover.is_none() {
+                variants.defaults[0] = Some(|| widget_style(|w| &w.button_hover));
             }
-            if view.variants.active.is_none() {
-                view.variants.defaults[1] = Some(|| widget_style(|w| &w.button_pressed));
+            if variants.active.is_none() {
+                variants.defaults[1] = Some(|| widget_style(|w| &w.button_pressed));
             }
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(focus_ring(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(focus_ring(&view.styles));
             }
             ui.container(parent, Layout::Row, Default::default())
         }
@@ -9052,13 +9071,13 @@ fn open_element(
             let mut defaults = Styles::new().gap(6.).items_center().px(4.).py(4.);
             defaults.merge(&view.styles);
             view.styles = defaults;
-            if view.variants.hover.is_none() {
-                view.variants.defaults[0] = Some(|| widget_style(|w| &w.button_hover));
+            if variants.hover.is_none() {
+                variants.defaults[0] = Some(|| widget_style(|w| &w.button_hover));
             }
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(focus_ring(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(focus_ring(&view.styles));
             }
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             let root = ui.container(parent, Layout::Row, Default::default());
             let mut semantics = SemanticNode::new(Role::CheckBox, label.clone());
             semantics.checked = Some(value.get());
@@ -9085,7 +9104,7 @@ fn open_element(
             root
         }
         Kind::Progress { label, value } => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             assert!(view.children.is_empty(), "progress views own their fill");
             let mut defaults = widget_style(|w| &w.progress);
             defaults.merge(&view.styles);
@@ -9103,7 +9122,7 @@ fn open_element(
             value,
             range,
         } => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             assert!(
                 view.children.is_empty(),
                 "slider views own their rail and thumb"
@@ -9111,8 +9130,8 @@ fn open_element(
             let mut defaults = widget_style(|w| &w.slider);
             defaults.merge(&view.styles);
             view.styles = defaults;
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(focus_ring(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(focus_ring(&view.styles));
             }
             let root = ui.container(parent, Layout::Overlay, Default::default());
             let mut semantic = SemanticNode::new(Role::Slider, label);
@@ -9128,7 +9147,7 @@ fn open_element(
             value,
             multiline,
         } => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             let mut defaults = widget_style(|w| match multiline {
                 true => &w.editor,
                 false => &w.editor_line,
@@ -9142,8 +9161,8 @@ fn open_element(
                 defaults = defaults.border_over(false);
             }
             view.styles = defaults;
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(focus_ring(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(focus_ring(&view.styles));
             }
             let handle = ui.text_input_styled(parent, label, value, multiline);
             let root = handle.node;
@@ -9185,6 +9204,9 @@ fn open_element(
                 .and_then(|r| r.edges.as_deref())
                 .is_some_and(|edges| edges.ancestor)
             {
+                if keyboard_navigation && variants.focus.is_none() {
+                    variants.defaults[2] = Some(focus_ring(&view.styles));
+                }
                 let (root, built) = mount_ancestor_list(
                     ui,
                     parent,
@@ -9202,8 +9224,8 @@ fn open_element(
                 let mut defaults = Styles::new().overflow_hidden();
                 defaults.merge(&view.styles);
                 view.styles = defaults;
-                if keyboard_navigation && view.variants.focus.is_none() {
-                    view.variants.defaults[2] = Some(focus_ring(&view.styles));
+                if keyboard_navigation && variants.focus.is_none() {
+                    variants.defaults[2] = Some(focus_ring(&view.styles));
                 }
                 region = Some(virtual_region(
                     build,
@@ -9427,7 +9449,7 @@ fn open_element(
             .as_ref()
             .is_some_and(|r| r.disabled.is_some())
     {
-        disabled = inherit_disabled(ui, root, &mut environment, disabled, &view.variants);
+        disabled = inherit_disabled(ui, root, &mut environment, disabled, &variants);
     }
     environment.typography = mount_style_with_intrinsic(
         ui,
@@ -9435,7 +9457,7 @@ fn open_element(
         view.styles,
         environment.typography,
         view.reactive_style,
-        view.variants.take(),
+        variants,
         disabled,
         focusable,
         image_intrinsic,
@@ -9963,7 +9985,7 @@ fn close_element(ui: &mut Ui, opened: Opened) -> NodeId {
     }
     ui.close_element(root);
     update_button_labels(ui, root);
-    for mounted in mounted {
+    if let Some(mounted) = mounted {
         mounted(NodeHandle {
             ui: ui.downgrade(),
             node: root,

@@ -192,48 +192,30 @@ pub(crate) struct Variants {
     /// them.
     pub reactive: Option<InteractionStyles>,
 }
-/// A view's `Variants`, boxed: most views set none, and a view moves whole
-/// through every builder call and level of mounting (72 bytes inline
-/// took it past 512, a copy's step). Read unset, it is empty; written, it
-/// is made.
+/// A view's own interaction styles, the four its builder calls set. A
+/// widget's defaults are added as it mounts, and styles that change
+/// (`View::reactive_interaction`) are rare and kept in its `Rare`: a view
+/// moves whole through every builder call and level of mounting, and all
+/// of `Variants` inline took it past 512 bytes, a copy's step.
 #[derive(Default)]
-pub(crate) struct ViewVariants(Option<Box<Variants>>);
+pub(crate) struct ViewVariants {
+    pub(crate) hover: Option<Box<Styles>>,
+    pub(crate) active: Option<Box<Styles>>,
+    pub(crate) focus: Option<Box<Styles>>,
+    pub(crate) disabled: Option<Box<Styles>>,
+}
 impl ViewVariants {
-    /// Its variants, taken out of it: empty where none were set.
-    pub(crate) fn take(&mut self) -> Variants {
-        self.0.take().map_or_else(Variants::default, |boxed| *boxed)
-    }
-    /// Whether any was ever written: an unset one is empty.
-    pub(crate) fn is_set(&self) -> bool {
-        self.0.is_some()
-    }
-    /// Its variants, where any were set.
-    pub(crate) fn into_set(self) -> Option<Variants> {
-        self.0.map(|boxed| *boxed)
-    }
-}
-/// What an unset `ViewVariants` reads as.
-struct Unset(Variants);
-// SAFETY: every field is `None` and never written (`ViewVariants` makes its
-// own to write), so nothing in it is ever touched from two threads.
-unsafe impl Sync for Unset {}
-static UNSET: Unset = Unset(Variants {
-    hover: None,
-    active: None,
-    focus: None,
-    disabled: None,
-    defaults: [None; 3],
-    reactive: None,
-});
-impl std::ops::Deref for ViewVariants {
-    type Target = Variants;
-    fn deref(&self) -> &Variants {
-        self.0.as_deref().unwrap_or(&UNSET.0)
-    }
-}
-impl std::ops::DerefMut for ViewVariants {
-    fn deref_mut(&mut self) -> &mut Variants {
-        self.0.get_or_insert_default()
+    /// Its variants, taken out of it, with the changing styles `rare`
+    /// holds; a widget's defaults are added as it mounts.
+    pub(crate) fn take(&mut self, rare: Option<&mut crate::compose::Rare>) -> Variants {
+        Variants {
+            hover: self.hover.take(),
+            active: self.active.take(),
+            focus: self.focus.take(),
+            disabled: self.disabled.take(),
+            defaults: [None; 3],
+            reactive: rare.and_then(|r| r.reactive_interaction.take()),
+        }
     }
 }
 /// What a box laid out as its child with nothing to style passes on: the
