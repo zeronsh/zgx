@@ -638,7 +638,9 @@ thread_local! {
 pub struct ShapedText {
     buffer: Buffer,
     text: Arc<str>,
-    line_offsets: Vec<usize>,
+    /// Where each line starts: boxed, not a `Vec`, so its 8 bytes of
+    /// capacity hold `size` instead (a terminal's run is one a frame).
+    line_offsets: Box<[usize]>,
     line_height: f32,
     /// Whether `buffer` ends with a synthetic `'…'` appended by truncation
     /// (`glyph.metadata == usize::MAX`), which is not part of `self.text`.
@@ -1032,7 +1034,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
         let mut bytes = std::mem::size_of::<Self>()
             .saturating_add(self.text.len())
             .saturating_add(2 * std::mem::size_of::<usize>())
-            .saturating_add(vector_bytes(&self.line_offsets))
+            .saturating_add(std::mem::size_of_val(&*self.line_offsets))
             .saturating_add(vector_bytes(&self.buffer.lines));
         for line in &self.buffer.lines {
             let family_bytes = match line.attrs_list().defaults().family {
@@ -2304,11 +2306,12 @@ mod cache_weight_tests {
         assert!(
             weight > std::mem::size_of::<ShapedText>() + layout.text.len() + visible_glyph_bytes
         );
-        let prior_capacity = layout.line_offsets.capacity();
-        layout.line_offsets.reserve(2048);
+        let prior_capacity = layout.buffer.lines.capacity();
+        layout.buffer.lines.reserve(2048);
         assert_eq!(
             layout.cache_weight().unwrap() - weight,
-            (layout.line_offsets.capacity() - prior_capacity) * std::mem::size_of::<usize>()
+            (layout.buffer.lines.capacity() - prior_capacity)
+                * std::mem::size_of::<cosmic_text::BufferLine>()
         );
         let longer = ShapedText::new(&mut fonts, "alpha beta gamma\n".repeat(100), 18., Some(45.));
         assert!(longer.cache_weight().unwrap() > weight * 10);
