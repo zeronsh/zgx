@@ -385,6 +385,7 @@ foreign lib {
 	// The components area's (crates/zgx-c/src/components.rs).
 	zgx_days_in_month :: proc(year: i32, month: u8) -> u8 ---
 	zgx_local_seconds :: proc() -> i64 ---
+	zgx_utc_offset :: proc() -> i32 ---
 	zgx_is_leap_year :: proc(year: i32) -> bool ---
 	zgx_fuzzy_score :: proc(query: [^]u8, query_len: uint, candidate: [^]u8, candidate_len: uint, score: ^i32) -> bool ---
 	zgx_editor_step :: proc(r: rawptr, which: u32) -> bool ---

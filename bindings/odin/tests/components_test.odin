@@ -157,6 +157,8 @@ dates_and_times_count_as_the_calendar_does :: proc(t: ^testing.T) {
 	now := ui.time_of_day_now()
 	_, at_ok = ui.time_of_day(now.hour, now.minute)
 	testing.expect(t, at_ok)
+	// Local time is UTC moved by the offset.
+	testing.expect(t, abs(ui.local_seconds() - (i64(ui.now() / 1000) + i64(ui.utc_offset()))) <= 2)
 }
 
 ran_command: string

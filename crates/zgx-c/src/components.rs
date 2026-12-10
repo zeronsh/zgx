@@ -27,6 +27,12 @@ pub extern "C" fn zgx_days_in_month(year: i32, month: u8) -> u8 {
 pub extern "C" fn zgx_local_seconds() -> i64 {
     zgx::local_time::now_seconds()
 }
+/// Seconds east of UTC local time is now (`zgx::local_time::offset`):
+/// what the host says (an app's window reads the system's), else 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_utc_offset() -> i32 {
+    zgx::local_time::offset()
+}
 
 /// Whether `year` has a 29th of February.
 #[unsafe(no_mangle)]

@@ -217,3 +217,57 @@ ui.task                           odin-core: Odin runs work off the interface's 
 ui.try                            luau-only: catches an error a script raised; Rust and Odin return failures as values beside the result, so there is nothing to catch
 ui.use_context                    use_context
 ui.use_state                      state
+
+rust:zgx::reactive                             state
+rust:zgx::reactive::Effect                     effect
+rust:zgx::reactive::Refresh                    not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime); an app never calls it
+rust:zgx::reactive::Running                    not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime); an app never calls it
+rust:zgx::reactive::Runtime                    odin-core: one runtime per interface, made by run or headless and current while it runs
+rust:zgx::reactive::ServiceScope               provide
+rust:zgx::reactive::ServiceScope::child        provide
+rust:zgx::reactive::ServiceScope::get          use_context
+rust:zgx::reactive::ServiceScope::new          provide
+rust:zgx::reactive::ServiceScope::provide      provide
+rust:zgx::reactive::Signal                     state
+rust:zgx::reactive::WeakRuntime                not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime); an app never calls it
+rust:zgx::reactive::WeakSignal                 not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime); an app never calls it
+rust:zgx::collections                          items_of
+rust:zgx::collections::List                    Items
+rust:zgx::collections::List::append            push
+rust:zgx::collections::List::at                item_at
+rust:zgx::collections::List::capacity          odin-core: Odin's items grow as they're pushed to, with no fixed capacity
+rust:zgx::collections::List::is_empty          count_items
+rust:zgx::collections::List::len               count_items
+rust:zgx::collections::List::new               items_of
+rust:zgx::collections::List::remove            remove_at
+rust:zgx::collections::ListError               odin-core: Odin's items procs answer ok, or false, rather than an error
+rust:zgx::collections::Row                     item_at
+rust:zgx::collections::Row::id                 index_of
+rust:zgx::collections::Row::read               item_at
+rust:zgx::collections::Row::with               item_at
+rust:zgx::collections::Row::write              set_key
+rust:zgx::task                                 odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::timer                                after
+rust:zgx::timer::Hosted                        not-for-apps: an event loop's hold on the timers, so it fires them as it wakes; a host's
+rust:zgx::timer::MAX_SLEEP                     not-for-apps: the longest a host's event loop sleeps between timers
+rust:zgx::timer::Sleep                         after
+rust:zgx::timer::host                          not-for-apps: an event loop's hold on the timers, so it fires them as it wakes; a host's
+rust:zgx::timer::sleep                         after
+rust:zgx::timer::sleep_until                   after
+rust:zgx::clock                                now
+rust:zgx::clock::VirtualClock                  headless
+rust:zgx::clock::VirtualClock::advance         wait
+rust:zgx::clock::VirtualClock::elapsed         now
+rust:zgx::clock::VirtualClock::new             headless
+rust:zgx::clock::VirtualClock::next_deadline   not-for-apps: when a host's loop next has a sleep to wake; wait does it for a headless interface
+rust:zgx::clock::VirtualClock::now             now
+rust:zgx::clock::VirtualClock::start           headless
+rust:zgx::clock::VirtualClock::with_epoch      headless
+rust:zgx::clock::is_virtual                    not-for-apps: whether the thread's time is a headless interface's or a video's; the same now answers either way
+rust:zgx::clock::now                           now
+rust:zgx::clock::since                         now
+rust:zgx::clock::system_now                    now
+rust:zgx::local_time                           local_seconds
+rust:zgx::local_time::now_seconds              local_seconds
+rust:zgx::local_time::offset                   utc_offset
+rust:zgx::local_time::set_offset               not-for-apps: the host tells zgx the time zone's offset (zgx-desktop reads the system's)

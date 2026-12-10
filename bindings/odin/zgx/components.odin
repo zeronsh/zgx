@@ -323,6 +323,11 @@ date_add_months :: proc(d: Date, n: int) -> Date {
 date_first_of_month :: proc(d: Date) -> Date {return {d.year, d.month, 1}}
 // Today, here: the system's clock in the local time zone.
 date_today :: proc() -> Date {return date_from_days(floor_div(zgx_local_seconds(), 86_400))}
+// Seconds since 1 January 1970 here: UTC's moved by `utc_offset`.
+local_seconds :: proc() -> i64 {return zgx_local_seconds()}
+// Seconds east of UTC local time is now (daylight saving moves it): what
+// the system says in an app's window, else 0.
+utc_offset :: proc() -> int {return int(zgx_utc_offset())}
 // A date written `2026-10-23` (ISO 8601's), if it is one.
 date_parse :: proc(text: string) -> (d: Date, ok: bool) {
 	parts := strings.split_n(strings.trim_space(text), "-", 3, context.temp_allocator)

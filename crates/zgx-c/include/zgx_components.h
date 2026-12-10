@@ -41,6 +41,7 @@ bool zgx_is_leap_year(int32_t year);
 /* Seconds since 1970 here: the system's clock in the local time zone, what
  * a calendar's today and a time field's now are. */
 int64_t zgx_local_seconds(void);
+int32_t zgx_utc_offset(void);
 bool zgx_fuzzy_score(const uint8_t *query, size_t query_len, const uint8_t *candidate, size_t candidate_len,
                      int32_t *score);
 

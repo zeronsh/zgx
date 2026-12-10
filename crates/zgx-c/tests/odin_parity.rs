@@ -381,6 +381,18 @@ const APP_CRATES: &[&str] = &[
     "zgx-gpu",
 ];
 
+/// zgx's own modules listed whole so far (`app_api`: `rust:zgx::<module>`,
+/// its items and its types' methods); the rest are listed by their compose
+/// elements, `View`'s methods and `CORE_TYPES`' until each is added.
+const ZGX_MODULES: &[&str] = &[
+    "reactive",
+    "collections",
+    "task",
+    "timer",
+    "clock",
+    "local_time",
+];
+
 /// The public app-facing Rust API: `rust:zgx::compose::<element>`,
 /// `rust:View::<method>`, `rust:<crate>::<item>`, each with what holds it
 /// (an app crate's module or type, whose exception covers it).
@@ -420,6 +432,22 @@ fn rust() -> BTreeMap<String, Option<String>> {
         items.into_iter().map(|item| (item, None)).collect();
     for krate in APP_CRATES {
         app_api(krate, &mut held);
+    }
+    let mut core = BTreeMap::new();
+    app_api("zgx", &mut core);
+    for (key, holder) in core {
+        let rest = key.strip_prefix("rust:zgx::").unwrap_or(&key);
+        if !ZGX_MODULES.contains(&rest.split("::").next().unwrap_or("")) {
+            continue;
+        }
+        // A core type's method, listed as `rust:<Type>::<method>` already.
+        let mut tail = rest.rsplit("::");
+        if let (Some(m), Some(ty), Some(_)) = (tail.next(), tail.next(), tail.next())
+            && held.contains_key(&format!("rust:{ty}::{m}"))
+        {
+            continue;
+        }
+        held.entry(key).or_insert(holder);
     }
     held
 }
