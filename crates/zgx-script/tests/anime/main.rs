@@ -5,5 +5,7 @@
 #![allow(clippy::duplicate_mod)]
 #[path = "../anime.rs"]
 mod anime;
+#[path = "../motion_parity.rs"]
+mod motion_parity;
 #[path = "../still_tracks.rs"]
 mod still_tracks;
