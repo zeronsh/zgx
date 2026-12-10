@@ -54,6 +54,7 @@ The types: `Color` is `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, `"rgb(…)"`, `"rgba
 | `self` | `"start" \| "center" \| "end" \| "baseline" \| "stretch"` | the parent's `items` | this child across the parent's axis |
 | `justify_items` | `"start" \| "center" \| "end" \| "baseline" \| "stretch"` | `"stretch"` | a grid's children in their areas along a line (CSS `justify-items`) |
 | `justify_self` | `"start" \| "center" \| "end" \| "baseline" \| "stretch"` | the grid's `justify_items` | this child in its grid area along a line (CSS `justify-self`) |
+| `place_items`, `place_self`, `place_content` | `string` | | CSS's shorthands: `items`, `self` or `content`, then `justify_items`, `justify_self` or `justify`, from one word for both (`"center"`) or two (`"end start"`) |
 | `content` | `"start" \| "center" \| "end" \| "stretch" \| "between" \| "around" \| "evenly"` | `"start"` | wrapped lines |
 | `grid` | `boolean` | `false` | lay children out in a grid |
 | `cols`, `rows` | `number \| string` | | a number of equal tracks, or a track list as CSS's `grid-template-columns` writes it (see [Grid tracks](#grid-tracks)) |

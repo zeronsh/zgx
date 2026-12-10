@@ -365,6 +365,9 @@ const TAKES: &[(&str, &[&str])] = &[
             "grid_row",
             "image_rendering",
             "outline_style",
+            "place_content",
+            "place_items",
+            "place_self",
         ],
     ),
     (
