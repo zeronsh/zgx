@@ -1,6 +1,7 @@
 //! The vendored Metal backend fills and copies buffers with vertex-only render
 //! passes instead of blit encoders (vendor/wgpu-hal ZGX_PATCH.md). These must
-//! write exactly the requested words and nothing around them.
+//! write exactly the requested words and nothing around them. Direct3D 12
+//! clears by copying from a buffer of zeros it now writes itself.
 fn device() -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
@@ -77,4 +78,42 @@ fn large_clears_zero_every_word() {
     encoder.clear_buffer(&target, 0, None);
     queue.submit([encoder.finish()]);
     assert!(read(&device, &queue, &target).iter().all(|&w| w == 0));
+}
+
+/// A device's clears write zeros though the memory it was given held
+/// another device's words: on WARP every device in a process is one
+/// Direct3D 12 device, and a new device's zero buffer held a freed
+/// buffer's pixels, which `clear_buffer` copied (wgpu-hal ZGX_PATCH.md).
+/// Devices on several threads at once, as tests run, each filling and
+/// freeing buffers before clearing one.
+#[test]
+fn clears_zero_after_another_devices_buffers_are_freed() {
+    let threads: Vec<_> = (0..8_u32)
+        .map(|thread| {
+            std::thread::spawn(move || {
+                for round in 0..12_u32 {
+                    let (device, queue) = device();
+                    let junk: Vec<_> = (0..4)
+                        .map(|i| filled(&device, &vec![0xff88_8888 + thread * 64 + i; 1 << 18]))
+                        .collect();
+                    // On the device's memory, and freed with it.
+                    read(&device, &queue, &junk[0]);
+                    drop(junk);
+                    let target = filled(&device, &vec![0xdead_beef_u32; 1 << 16]);
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    encoder.clear_buffer(&target, 0, None);
+                    queue.submit([encoder.finish()]);
+                    let words = read(&device, &queue, &target);
+                    let wrong = words.iter().filter(|&&w| w != 0).count();
+                    assert_eq!(
+                        wrong, 0,
+                        "thread {thread}, round {round}: {wrong} words not cleared"
+                    );
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
 }

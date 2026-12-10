@@ -37,6 +37,69 @@ use crate::{
 // this has to match Naga's HLSL backend, and also needs to be null-terminated
 const NAGA_LOCATION_SEMANTIC: &[u8] = c"LOC".to_bytes();
 
+/// zgx patch: writes zeros into `zero_buffer` (described by `desc`, in the
+/// common state) from an upload buffer on `queue`, and waits for them.
+/// `serialize`: hold `WARP_SUBMITS` across the submission.
+unsafe fn zero(
+    raw: &Direct3D12::ID3D12Device,
+    queue: &Direct3D12::ID3D12CommandQueue,
+    zero_buffer: &Direct3D12::ID3D12Resource,
+    desc: &Direct3D12::D3D12_RESOURCE_DESC,
+    serialize: bool,
+) -> Result<(), crate::DeviceError> {
+    let upload_heap = Direct3D12::D3D12_HEAP_PROPERTIES {
+        Type: Direct3D12::D3D12_HEAP_TYPE_UPLOAD,
+        ..Default::default()
+    };
+    let mut upload = None::<Direct3D12::ID3D12Resource>;
+    unsafe {
+        raw.CreateCommittedResource(
+            &upload_heap,
+            Direct3D12::D3D12_HEAP_FLAG_NONE,
+            desc,
+            Direct3D12::D3D12_RESOURCE_STATE_GENERIC_READ,
+            None,
+            &mut upload,
+        )
+    }
+    .into_device_result("Zero buffer upload creation")?;
+    let upload = upload.ok_or(crate::DeviceError::Unexpected)?;
+    let mut mapping = ptr::null_mut::<ffi::c_void>();
+    unsafe { upload.Map(0, None, Some(&mut mapping)) }.into_device_result("Map")?;
+    assert!(!mapping.is_null());
+    unsafe { ptr::write_bytes(mapping.cast::<u8>(), 0, desc.Width as usize) };
+    unsafe { upload.Unmap(0, None) };
+
+    let allocator: Direct3D12::ID3D12CommandAllocator =
+        unsafe { raw.CreateCommandAllocator(Direct3D12::D3D12_COMMAND_LIST_TYPE_DIRECT) }
+            .into_device_result("Command allocator creation")?;
+    let list: Direct3D12::ID3D12GraphicsCommandList = unsafe {
+        raw.CreateCommandList(
+            0,
+            Direct3D12::D3D12_COMMAND_LIST_TYPE_DIRECT,
+            &allocator,
+            None,
+        )
+    }
+    .into_device_result("Create command list")?;
+    // (A buffer in the common state is promoted to a copy's destination.)
+    unsafe { list.CopyBufferRegion(zero_buffer, 0, &upload, 0, desc.Width) };
+    unsafe { list.Close() }.into_device_result("Close command list")?;
+
+    let fence: Direct3D12::ID3D12Fence =
+        unsafe { raw.CreateFence(0, Direct3D12::D3D12_FENCE_FLAG_NONE) }
+            .into_device_result("Fence creation")?;
+    {
+        let _serial = serialize.then(|| super::WARP_SUBMITS.lock());
+        unsafe { queue.ExecuteCommandLists(&[Some(list.into())]) };
+        unsafe { queue.Signal(&fence, 1) }.into_device_result("Signal")?;
+    }
+    let event = Event::create(false, false)?;
+    unsafe { fence.SetEventOnCompletion(1, event.0) }.into_device_result("Set event")?;
+    unsafe { Threading::WaitForSingleObject(event.0, Threading::INFINITE) };
+    Ok(())
+}
+
 impl super::Device {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
@@ -112,8 +175,19 @@ impl super::Device {
 
         let zero_buffer = zero_buffer.ok_or(crate::DeviceError::Unexpected)?;
 
-        // Note: without `D3D12_HEAP_FLAG_CREATE_NOT_ZEROED`
-        // this resource is zeroed by default.
+        // zgx patch: zeroed here, not trusted to be (without
+        // `D3D12_HEAP_FLAG_CREATE_NOT_ZEROED` it should be): on WARP, whose
+        // devices in a process are one `ID3D12Device`, a new zero buffer
+        // held a freed buffer's pixels, and `clear_buffer` copied them.
+        unsafe {
+            zero(
+                &raw,
+                &present_queue,
+                &zero_buffer,
+                &raw_desc,
+                private_caps.workarounds.serialize_submits,
+            )
+        }?;
 
         // maximum number of CBV/SRV/UAV descriptors in heap for Tier 1
         let capacity_views = limits.max_non_sampler_bindings as u64;
