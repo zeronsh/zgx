@@ -470,7 +470,8 @@ fn declares_unseen(src: &str, ty: &str) -> bool {
 }
 
 /// The crates apps use beside zgx, each listed whole (`app_api`): its
-/// top-level items, its modules' items and its types' methods.
+/// top-level items, its modules' items and its types' methods. Not yet
+/// zgx-dom: an Odin app has no browser host to list its `mount` against.
 const APP_CRATES: &[&str] = &[
     "zgx-desktop",
     "zgx-components",
@@ -481,6 +482,7 @@ const APP_CRATES: &[&str] = &[
     "zgx-audio",
     "zgx-text",
     "zgx-gpu",
+    "zgx-module",
 ];
 
 /// The public app-facing Rust API: `rust:zgx::compose::<element>`,
