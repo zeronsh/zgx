@@ -1858,17 +1858,21 @@ fn glyphs_of<'a>(
     }
 }
 /// The scale below which text is drawn for a low-density screen: glyphs on
-/// whole device pixels (`styled_glyphs`, but on macOS, `WHOLE_PIXEL_GLYPHS`)
+/// whole device pixels (`styled_glyphs`, on Windows: `WHOLE_PIXEL_GLYPHS`)
 /// and their coverage firmed (`FIRM_COVERAGE`). At 2x and over, where a
 /// pixel is too small to see, glyphs keep their subpixel places and
 /// outlines' plain coverage.
 const SHARP_TEXT_BELOW: f32 = 2.;
-/// Whether glyphs below `SHARP_TEXT_BELOW` go on whole device pixels: not on
-/// macOS, whose own text keeps them within the pixel at 1x too (AppKit's
-/// text fields place them by thirds of a pixel, Chrome's by quarters; on
-/// whole pixels, a glyph half a pixel along drew up to 3 levels a pixel
-/// off Chrome's), as Windows' text does and Linux's under full hinting.
-const WHOLE_PIXEL_GLYPHS: bool = !cfg!(target_os = "macos");
+/// Whether glyphs below `SHARP_TEXT_BELOW` go on whole device pixels, as
+/// Windows' text does: on Windows alone. macOS keeps them within the pixel
+/// at 1x too (AppKit's text fields place them by thirds of a pixel,
+/// Chrome's by quarters; on whole pixels, a glyph half a pixel along drew
+/// up to 3 levels a pixel off Chrome's), and so does Linux, where Chrome
+/// hints as fontconfig says, slightly by default, and puts glyphs on whole
+/// pixels only under full hinting (Blink's `WebFontRenderStyle`): on whole
+/// pixels there, Chrome's Linux text at 1x was twice as far off (3.31 to
+/// 1.60 of 255 a channel, `scripts/parity/run.py`).
+const WHOLE_PIXEL_GLYPHS: bool = cfg!(windows);
 /// A glyph quad's `options.y` below `SHARP_TEXT_BELOW`: a mask whose coverage
 /// `draw.wgsl` firms by its colour (`firm`).
 const FIRM_GLYPH: f32 = 1.25;
@@ -1904,8 +1908,8 @@ fn styled_glyphs<'a>(
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
         // Below 2x, the line's start on a whole pixel, and each glyph on one
-        // counted from there: a line that only moves keeps its spacing (not
-        // on macOS: `WHOLE_PIXEL_GLYPHS`).
+        // counted from there: a line that only moves keeps its spacing (on
+        // Windows: `WHOLE_PIXEL_GLYPHS`).
         let sharp = WHOLE_PIXEL_GLYPHS && scale < SHARP_TEXT_BELOW;
         // Each line's baseline on a whole device pixel, where CSS puts it.
         let baseline = baselines.of(&run, &runs, scale);

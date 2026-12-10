@@ -1,0 +1,4 @@
+---
+section: changed
+---
+- **Opacity groups, as CSS's does** (zgx): a translucent view whose content overlaps (two overlapping children, or a box under its own label, as a disabled button's `opacity(0.45)` is) paints as one picture composited at its opacity, so the child underneath no longer shows through the one over it. Where nothing it paints overlaps (a leaf, children apart), each part still takes the opacity, with no layer, as before. Chrome's and AppKit's opacity both group, and the per-part opacity was visibly off beside them (the parity scene `group_opacity`). The same on wgpu, direct Metal and the CPU raster; zgx-dom's CSS opacity grouped already. A view stays a group while translucent, and goes back to plain painting when opaque, or at opacity 0, where it paints nothing. `.isolated(true)` still makes a layer whatever overlaps. `Scene::is_isolated` reports only what `set_isolated` set; `Scene::is_layer` includes groups.

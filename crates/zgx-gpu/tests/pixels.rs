@@ -7934,3 +7934,88 @@ fn a_normal_line_at_a_device_scale_rounds_its_metrics_there() {
         }
     }
 }
+
+/// Opacity groups, as CSS's does: two overlapping opaque squares under
+/// opacity 0.5 show the top one alone where they overlap, at half, not the
+/// bottom one through it; two that touch only at a corner take their
+/// opacity each, with no layer. Through wgpu and through Metal directly.
+#[test]
+fn translucent_overlap_composites_as_a_group_and_apart_takes_no_layer() {
+    let _gpu_fixture = gpu_fixture();
+    let square = |left: f32, top: f32| Style {
+        absolute: true,
+        margin: Insets {
+            left,
+            top,
+            ..Insets::default()
+        },
+        ..fixed(30., 30.)
+    };
+    for direct in [true, false] {
+        let mut gpu = GpuRenderer::new(120, 60).unwrap();
+        gpu.set_direct_metal(direct);
+        let mut scene = Scene::new(120., 60.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        let mut groups = Vec::new();
+        for (left, second) in [(0., 15.), (60., 30.)] {
+            let group = scene.append(
+                scene.root(),
+                NodeKind::Container(Layout::Overlay),
+                square(left, 0.),
+            );
+            scene.append(group, NodeKind::Rect(Color(255, 0, 0, 255)), square(0., 0.));
+            scene.append(
+                group,
+                NodeKind::Rect(Color(0, 0, 255, 255)),
+                square(second, second),
+            );
+            scene.set_effects(
+                group,
+                Effects {
+                    opacity: 0.5,
+                    ..Default::default()
+                },
+            );
+            groups.push(group);
+        }
+        let d = scene.flush().damage;
+        let stats = gpu.render(&scene, &d).unwrap();
+        assert_eq!(stats.layer_repaints, 1, "the overlapping pair alone");
+        #[cfg(target_os = "macos")]
+        assert_eq!(gpu.debug_metal_frames() > 0, direct, "direct {direct}");
+        let p = gpu.readback().unwrap();
+        let at = |x, y| at_of(&p, x, y);
+        // Overlapping: blue at half alone, where each at half would leave
+        // red under it, [64, 0, 128, 191].
+        assert!(near(at(20, 20), &[0, 0, 128, 128]), "{:?}", at(20, 20));
+        assert!(near(at(5, 5), &[128, 0, 0, 128]), "{:?}", at(5, 5));
+        assert!(near(at(40, 40), &[0, 0, 128, 128]), "{:?}", at(40, 40));
+        // Apart: each at half, as before.
+        assert!(near(at(65, 5), &[128, 0, 0, 128]), "{:?}", at(65, 5));
+        assert!(near(at(95, 35), &[0, 0, 128, 128]), "{:?}", at(95, 35));
+        assert_eq!(at(95, 5), &[0, 0, 0, 0]);
+        // The same pixels as the group isolated by hand, and apart, as
+        // without a group.
+        let grouped = p.clone();
+        scene.set_isolated(groups[0], true);
+        let d = scene.flush().damage;
+        gpu.render(&scene, &d).unwrap();
+        assert_eq!(gpu.readback().unwrap(), grouped, "direct {direct}");
+        // Opaque again, the layer goes.
+        for group in &groups {
+            scene.set_isolated(*group, false);
+            scene.set_effects(*group, Effects::default());
+        }
+        let d = scene.flush().damage;
+        gpu.render(&scene, &d).unwrap();
+        assert_eq!(gpu.debug_cache_stats().layer_textures, 0);
+        assert!(near(
+            at_of(&gpu.readback().unwrap(), 20, 20),
+            &[0, 0, 255, 255]
+        ));
+    }
+}
+/// The pixel at (`x`, `y`) of a 120-wide readback.
+fn at_of(p: &[u8], x: usize, y: usize) -> &[u8] {
+    &p[(y * 120 + x) * 4..(y * 120 + x) * 4 + 4]
+}
