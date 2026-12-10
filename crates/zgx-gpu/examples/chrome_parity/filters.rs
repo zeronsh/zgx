@@ -325,15 +325,36 @@ pub(super) fn scenes() -> Vec<Scene> {
                 ),
             ],
         ),
-        // zgx has no colour backdrop filters: its panes show what a gap
-        // costs until it does.
+        // Colour backdrop filters, no blur: each pane recolours the
+        // stripes behind it (`backdrop_colors`), a list in its order.
         scene("backdrop_color", "filters", (330., 100.), PAPER, {
+            use zgx::scene::ColorFunction as F;
             let mut items = stripes(10., 10., 310., 80.);
             items.extend([
-                pane(25., 15., |v| v, "grayscale(1)"),
-                pane(100., 15., |v| v, "invert(1)"),
-                pane(175., 15., |v| v, "brightness(0.5)"),
-                pane(250., 15., |v| v, "hue-rotate(120deg) saturate(2)"),
+                pane(
+                    25.,
+                    15.,
+                    |v| v.backdrop_colors(&[F::Grayscale(1.)]),
+                    "grayscale(1)",
+                ),
+                pane(
+                    100.,
+                    15.,
+                    |v| v.backdrop_colors(&[F::Invert(1.)]),
+                    "invert(1)",
+                ),
+                pane(
+                    175.,
+                    15.,
+                    |v| v.backdrop_colors(&[F::Brightness(0.5)]),
+                    "brightness(0.5)",
+                ),
+                pane(
+                    250.,
+                    15.,
+                    |v| v.backdrop_colors(&[F::HueRotate(120.), F::Saturate(2.)]),
+                    "hue-rotate(120deg) saturate(2)",
+                ),
             ]);
             items
         }),
