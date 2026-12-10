@@ -180,7 +180,8 @@ node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 
 // Values a style takes past numbers, tokens and words.
 
-// A share of the containing block: `ui.w(ui.pct(50))`.
+// A share of the containing block: `ui.w(ui.pct(50))`. A length also takes
+// Luau's texts: `ui.w("50%")`, `ui.ml("auto")`, `ui.w("min-content")`.
 Percent :: struct {
 	fraction: f32,
 }

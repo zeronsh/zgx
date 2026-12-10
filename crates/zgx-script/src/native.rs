@@ -1392,8 +1392,18 @@ pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
 fn rare_lit(p: &RawProp) -> Option<Lit> {
     let half = |w: u64, high: bool| f32::from_bits(if high { (w >> 32) as u32 } else { w as u32 });
     Some(match p.tag {
-        // SAFETY: the caller's: a tree's text, live while it builds.
-        tag::STR => Lit::Str(unsafe { str_of(p) }.into()),
+        tag::STR => {
+            // SAFETY: the caller's: a tree's text, live while it builds.
+            let text = unsafe { str_of(p) };
+            // A length's (`ui.w("min-content")`, `ui.m("auto")`): as a
+            // script's lowers.
+            match Prop::ALL.get(usize::from(p.prop)) {
+                Some(prop) if prop.ty() == crate::node::Ty::Len => {
+                    return crate::node::text_length(*prop, text);
+                }
+                _ => Lit::Str(text.into()),
+            }
+        }
         tag::PAIR => Lit::Pair(f64::from_bits(p.a) as f32, f64::from_bits(p.b) as f32),
         tag::CORNERS => Lit::Corners(zgx::decoration::Corners {
             top_left: half(p.a, false),
