@@ -3439,6 +3439,9 @@ fn refused_lit(value: &Value, ty: Ty, name: &str) -> mlua::Result<Lit> {
             .err()
             .map(|why| format!("`{name}`: {why}")),
         (Ty::Radial, _) => return Err(mlua::Error::runtime(RADIAL_STOPS)),
+        (Ty::Len, Value::Str(s)) if name == "basis" && &**s == "content" => {
+            return Ok(Lit::Str(s.clone()));
+        }
         (Ty::Len, Value::Str(s)) => match s.parse::<SizeCalc>() {
             Ok(_) if takes_size_math(name) => return Ok(Lit::Str(s.clone())),
             Ok(_) => Some(format!(
@@ -3460,6 +3463,9 @@ fn refused_lit(value: &Value, ty: Ty, name: &str) -> mlua::Result<Lit> {
 pub(crate) fn text_length(prop: Prop, text: &str) -> Option<Lit> {
     if let Some(length) = length(&Value::Str(text.into())) {
         return Some(Lit::Len(length));
+    }
+    if prop == Prop::Basis && text == "content" {
+        return Some(Lit::Str(text.into()));
     }
     (takes_size_math(prop.name()) && text.parse::<SizeCalc>().is_ok())
         .then(|| Lit::Str(text.into()))

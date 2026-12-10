@@ -766,3 +766,25 @@ fn a_lengths_text_styles_as_a_scripts() {
     // Its auto margin takes the room to its left.
     assert_eq!(bounds(&h, "pushed", 1)[0] - half[0], 260.);
 }
+
+/// `basis = "content"` from Odin as from Luau: the content's width, not `w`.
+#[test]
+fn a_content_basis_is_a_scripts() {
+    let h = Headless::new();
+    let content = "content";
+    let basis = p(
+        style("basis"),
+        tag::STR,
+        0,
+        content.as_ptr() as u64,
+        content.len() as u64,
+        0,
+    );
+    let mut t = Tree::default();
+    let label = t.node(kind::TEXT, &[str_prop("inner")], &[]);
+    let inner = t.node(kind::COLUMN, &[num("w", 50.), num("h", 10.)], &[label]);
+    let item = t.node(kind::COLUMN, &[num("w", 200.), basis], &[inner]);
+    t.node(kind::ROW, &[num("w", 400.)], &[item]);
+    h.mount(&t);
+    assert_eq!(bounds(&h, "inner", 2)[2], 50.);
+}

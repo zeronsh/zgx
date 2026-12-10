@@ -1119,3 +1119,28 @@ fn a_views_id_and_classes_are_the_elements_own() {
     mounted.unmount();
     host.remove();
 }
+
+/// A basis of `content` is CSS's `flex-basis: content`.
+#[wasm_bindgen_test]
+fn a_content_basis_reaches_css() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        row()
+            .child(column().w(200.).flex_basis_content())
+            .child(column().w(200.).flex_basis(30.)),
+    );
+    let view = first(&host);
+    let basis = |at: u32| {
+        let element = view.children().item(at).unwrap();
+        (web_sys::window().unwrap().get_computed_style(&element))
+            .unwrap()
+            .unwrap()
+            .get_property_value("flex-basis")
+            .unwrap()
+    };
+    assert_eq!(basis(0), "content");
+    assert_eq!(basis(1), "30px");
+}

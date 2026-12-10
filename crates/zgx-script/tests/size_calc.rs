@@ -64,3 +64,22 @@ fn what_is_not_a_length_says_why() {
         assert!(error.contains(says), "{error}");
     }
 }
+
+/// `basis = "content"` starts a flex item from its content's size, not its
+/// `w` (CSS `flex-basis: content`), and a state can switch it back.
+#[test]
+fn a_content_basis_passes_over_the_width() {
+    let mut h = Harness::inline(
+        r##"local basis = ui.state("basis", "content")
+        ui.command { id = "auto", run = function() basis:set("auto") end }
+        return ui.row { w = 400,
+            ui.div { id = "a", w = 200, basis = "content", ui.div { w = 50, h = 10 } },
+            ui.div { id = "b", w = 200, basis = basis, ui.div { w = 50, h = 10 } },
+        }"##,
+    );
+    assert_eq!(width(&mut h, "a"), 50.);
+    assert_eq!(width(&mut h, "b"), 50.);
+    assert!(h.host.run_command("auto"));
+    assert_eq!(width(&mut h, "b"), 200.);
+    assert_eq!(h.error(), None);
+}

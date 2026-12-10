@@ -149,6 +149,10 @@ pub struct LayoutOptions {
     /// Its size along its parent's main axis before growing or shrinking
     /// (CSS `flex-basis`).
     pub basis: Option<Length>,
+    /// Its basis is its content's size, not its own (CSS `flex-basis:
+    /// content`), while `basis` is `auto`.
+    #[doc(hidden)]
+    pub basis_content: Option<bool>,
     /// Its alignment across its parent's axis, overriding the parent's
     /// (CSS `align-self`).
     pub align_self: Option<Align>,
@@ -339,6 +343,7 @@ impl LayoutOptions {
             clip_x,
             clip_y,
             basis,
+            basis_content,
             align_self,
             align_content,
             gap_x,

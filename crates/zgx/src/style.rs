@@ -1666,6 +1666,15 @@ pub trait Styled: Sized {
         self.styles_mut().layout_options_mut().basis = Some(value.into());
         self
     }
+    /// Start from the size of its content along its parent's main axis,
+    /// not its own width or height (CSS `flex-basis: content`).
+    #[doc(hidden)]
+    fn flex_basis_content(mut self) -> Self {
+        let options = self.styles_mut().layout_options_mut();
+        options.basis = Some(crate::layout::Length::Auto);
+        options.basis_content = Some(true);
+        self
+    }
     /// Align this child across its parent's axis, overriding the parent's
     /// `items_*` (CSS `align-self`).
     fn align_self(mut self, value: Align) -> Self {

@@ -126,6 +126,36 @@ fn reverse_basis_grow_and_self_alignment() {
     near(two.x, 0.);
     near(one.y, 60.);
 }
+/// A basis of `content` starts from the content's size, as CSS's
+/// `flex-basis: content` does, where an `auto` basis takes the width.
+#[test]
+fn a_content_basis_passes_over_the_width() {
+    let mut ui = Ui::new(500., 200.);
+    let boxed = |id: &'static str, inner: f32| div().id(id).w(200.).child(div().w(inner).h(10.));
+    let view = ui.mount(
+        column()
+            .w(400.)
+            .child(
+                row()
+                    .child(boxed("content", 50.).flex_basis_content())
+                    .child(boxed("auto", 50.)),
+            )
+            .child(
+                row()
+                    .child(boxed("grown_a", 50.).flex_basis_content().grow())
+                    .child(boxed("grown_b", 100.).flex_basis_content().grow()),
+            ),
+    );
+    ui.prepare_frame();
+    let content = bounds(&ui, &view, "content");
+    near(content.width, 50.);
+    let auto = bounds(&ui, &view, "auto");
+    near(auto.x, 50.);
+    near(auto.width, 200.);
+    // 250 left over, half each.
+    near(bounds(&ui, &view, "grown_a").width, 175.);
+    near(bounds(&ui, &view, "grown_b").width, 225.);
+}
 #[test]
 fn absolute_insets_aspect_and_auto_margins() {
     let mut ui = Ui::new(400., 300.);
@@ -531,4 +561,40 @@ fn an_accepted_grid_span_does_not_panic_in_layout() {
             "{column_start:?} {column_span:?}: {bounds:?}"
         );
     }
+}
+#[test]
+fn a_content_basis_keeps_the_cross_size_and_lays_out_through_contents() {
+    // Down a column a basis of `content` sets aside the item's height, not
+    // its width, and lays out the same wrapped in a contents node (whose
+    // box, its child, gave a probe's height of the full column: 146, not
+    // 70).
+    let laid = |wrapped: bool| {
+        let mut ui = Ui::new(400., 300.);
+        let item = text("word word word word word word")
+            .id("t")
+            .text_wrap(true)
+            .w_percent(50.)
+            .h_percent(100.)
+            .flex_basis_content()
+            .grow();
+        let item = match wrapped {
+            true => column().contents().child(item),
+            false => item,
+        };
+        let view = ui.mount(
+            column().w(200.).items_end().child(
+                column()
+                    .h(148.)
+                    .p(1.)
+                    .gap(3.)
+                    .child(div().h(73.))
+                    .child(item),
+            ),
+        );
+        ui.prepare_frame();
+        bounds(&ui, &view, "t")
+    };
+    let (plain, wrapped) = (laid(false), laid(true));
+    near(wrapped.width, plain.width);
+    near(wrapped.height, plain.height);
 }

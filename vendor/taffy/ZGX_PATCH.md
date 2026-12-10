@@ -54,6 +54,11 @@ caches as they were.
    cell probed at `MinContent` (width 0, one word per line) whose min-content
    width or `min_w` then became its column or flex width returned that
    one-word-per-line height as its row height.
+7. In `src/style/mod.rs`, `src/style/flex.rs` and `src/compute/flexbox.rs`,
+   `Style::flex_basis_content` is CSS's `flex-basis: content`: a flex
+   item's base size is its content's, measured as an `auto` basis with no
+   main size is, its `width` (or `height` in a column) passed over. Taffy
+   0.9 has no `content` basis, and an item with a size took the size.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
