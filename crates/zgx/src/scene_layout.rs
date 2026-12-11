@@ -340,15 +340,13 @@ fn style_with(
             top: offset(options.inset.top.unwrap_or_default()),
             bottom: offset(options.inset.bottom.unwrap_or_default()),
         },
-        padding: if leaf {
-            taffy::style_helpers::zero()
-        } else {
-            t::Rect {
-                left: length(options.padding.left.unwrap_or(Length::Px(pad.left))),
-                right: length(options.padding.right.unwrap_or(Length::Px(pad.right))),
-                top: length(options.padding.top.unwrap_or(Length::Px(pad.top))),
-                bottom: length(options.padding.bottom.unwrap_or(Length::Px(pad.bottom))),
-            }
+        // A leaf's too: its measure sizes its whole box (taffy's
+        // `MeasuredBox`), but a flex line weighs and floors it by them.
+        padding: t::Rect {
+            left: length(options.padding.left.unwrap_or(Length::Px(pad.left))),
+            right: length(options.padding.right.unwrap_or(Length::Px(pad.right))),
+            top: length(options.padding.top.unwrap_or(Length::Px(pad.top))),
+            bottom: length(options.padding.bottom.unwrap_or(Length::Px(pad.bottom))),
         },
         gap: t::Size {
             width: length(options.gap_x.unwrap_or(Length::Px(style.gap))),
@@ -409,8 +407,7 @@ fn style_with(
         ),
         ..Default::default()
     };
-    // A leaf's natural padding and border are included by the retained child
-    // measurement. An overlay stacks its children as CSS grid stacks items
+    // An overlay stacks its children as CSS grid stacks items
     // in one area: a single track each way, its children aligned there on
     // their own, `align` across (`justify-items`) and `justify` down
     // (`align-items`). Explicit Grid overrides this policy.
@@ -485,6 +482,34 @@ fn bound(value: t::AvailableSpace) -> Option<f32> {
     }
 }
 impl Scene {
+    /// `child`'s padding (if a contents node, that of `laid`, the node it
+    /// lays out as) and border in `mapped`, its style in its parent's tree.
+    fn leaf_insets(&self, child: NodeId, laid: NodeId, mapped: &mut t::Style) {
+        if laid != child {
+            let style = &self.node(laid).style;
+            let pad = style.padding_edges.unwrap_or(Insets::all(style.padding));
+            let given = style
+                .layout_options
+                .as_deref()
+                .map(|o| o.padding)
+                .unwrap_or_default();
+            mapped.padding = t::Rect {
+                left: length(given.left.unwrap_or(Length::Px(pad.left))),
+                right: length(given.right.unwrap_or(Length::Px(pad.right))),
+                top: length(given.top.unwrap_or(Length::Px(pad.top))),
+                bottom: length(given.bottom.unwrap_or(Length::Px(pad.bottom))),
+            };
+        }
+        let border = self.layout_border(laid);
+        if border != Insets::default() {
+            mapped.border = t::Rect {
+                left: t::LengthPercentage::length(border.left),
+                right: t::LengthPercentage::length(border.right),
+                top: t::LengthPercentage::length(border.top),
+                bottom: t::LengthPercentage::length(border.bottom),
+            };
+        }
+    }
     /// Lay `cache`'s tree out within `space`, each child (of `ids`, keyed
     /// `keys`) measured through `Scene::measure` with percentages against
     /// `bases`.
@@ -1069,8 +1094,10 @@ impl Scene {
                     {
                         mapped.size = t::Size::from_percent(1., 1.);
                     }
-                    // A `contents` child clips as the child it lays out as.
+                    // A `contents` child clips as the child it lays out as,
+                    // and has its padding and border.
                     mapped.overflow = overflow(super::clips(&scene.node(laid).style));
+                    scene.leaf_insets(*child, laid, &mut mapped);
                     if stacked {
                         mapped = stacked_style(mapped);
                     }
@@ -1556,7 +1583,9 @@ impl Scene {
             self.map_size_calcs(id, &mut now, cache.bases);
             self.map_grid_place(id, &mut now);
         }
-        now.overflow = overflow(super::clips(&self.node(self.laid_out_as(id)).style));
+        let laid = self.laid_out_as(id);
+        now.overflow = overflow(super::clips(&self.node(laid).style));
+        self.leaf_insets(id, laid, &mut now);
         let display = held.style.layout_options.as_deref().and_then(|o| o.display);
         if layout == Layout::Overlay && display != Some(ViewDisplay::Grid) {
             now = stacked_style(now);
