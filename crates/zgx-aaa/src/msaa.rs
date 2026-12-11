@@ -194,7 +194,11 @@ fn flatten(points: &[[f32; 2]], verbs: &[Verb]) -> Vec<[f32; 4]> {
                 last = e;
             }
             Verb::Cubic => {
-                cubic(&mut lines, [last, p[0], p[1], p[2]]);
+                let c = [last, p[0], p[1], p[2]];
+                match arc(&c) {
+                    Some((corner, w)) => conic(&mut lines, [c[0], corner, c[3]], w),
+                    None => cubic(&mut lines, c),
+                }
                 last = p[2];
             }
             Verb::Close => {
@@ -270,6 +274,135 @@ fn cubic(lines: &mut Vec<[f32; 4]>, c: [[f32; 2]; 4]) {
             from = to;
         }
     }
+}
+
+/// The conic `c` with weight `w` as Ganesh's tessellation draws it: chopped
+/// into equal parts where Wang's formula wants more than 32 segments
+/// (`PatchWriter::writeConic`), each in 2^level segments equal in t
+/// (`wangs_formula_conic_log2`), lines to `lines`.
+fn conic(lines: &mut Vec<[f32; 4]>, c: [[f32; 2]; 3], w: f32) {
+    // n² (`wangs_formula_conic_p2`), about the centre of the bounds.
+    let n2 = |c: &[[f32; 2]; 3], w: f32| {
+        let mid = |i: usize| {
+            (c[0][i].min(c[1][i]).min(c[2][i]) + c[0][i].max(c[1][i]).max(c[2][i])) * 0.5
+        };
+        let (cx, cy) = (mid(0), mid(1));
+        let p = c.map(|p| [p[0] - cx, p[1] - cy]);
+        let dot = |p: [f32; 2]| p[0] * p[0] + p[1] * p[1];
+        let m = dot(p[0]).max(dot(p[1])).max(dot(p[2])).sqrt();
+        let dp = [
+            -2. * w * p[1][0] + p[0][0] + p[2][0],
+            -2. * w * p[1][1] + p[0][1] + p[2][1],
+        ];
+        let dw = (-2. * w + 2.).abs();
+        let numer = dot(dp).sqrt() * PRECISION + (m * PRECISION - 1.).max(0.) * dw;
+        numer / (4. * w.min(1.))
+    };
+    let most = (1u32 << MAX_LEVEL) as f32;
+    let whole = n2(&c, w);
+    let mut parts = match whole * whole <= most * most * most * most {
+        true => 1,
+        false => (whole.min(1024. * 1024.) / (most * most)).sqrt().ceil() as usize,
+    };
+    // Chopped in homogeneous space, each first part off what's left.
+    let (mut h0, mut h1, h2) = (
+        [c[0][0], c[0][1], 1.],
+        [c[1][0] * w, c[1][1] * w, w],
+        [c[2][0], c[2][1], 1.],
+    );
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
+        [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+        ]
+    };
+    let mut from = c[0];
+    while parts >= 1 {
+        let (piece, weight) = match parts {
+            1 => (
+                [
+                    [h0[0] / h0[2], h0[1] / h0[2]],
+                    [h1[0] / h1[2], h1[1] / h1[2]],
+                    [h2[0], h2[1]],
+                ],
+                h1[2] / h0[2].sqrt(),
+            ),
+            _ => {
+                let t = 1. / parts as f32;
+                let (ab, bc) = (mix(h0, h1, t), mix(h1, h2, t));
+                let abc = mix(ab, bc, t);
+                let piece = [
+                    [h0[0] / h0[2], h0[1] / h0[2]],
+                    [ab[0] / ab[2], ab[1] / ab[2]],
+                    [abc[0] / abc[2], abc[1] / abc[2]],
+                ];
+                let weight = ab[2] / (h0[2] * abc[2]).sqrt();
+                (h0, h1) = (abc, bc);
+                (piece, weight)
+            }
+        };
+        parts -= 1;
+        // ceil(log2(max(n², 1)) / 2), as the shader works it out.
+        let level = ((n2(&piece, weight).max(1.).log2() * 0.5).ceil() as i32).clamp(0, MAX_LEVEL);
+        let steps = 1u32 << level;
+        let (p0, p1, p2) = (
+            piece[0],
+            [piece[1][0] * weight, piece[1][1] * weight],
+            piece[2],
+        );
+        for k in 1..=steps {
+            let to = match k == steps {
+                true => p2,
+                false => {
+                    let t = k as f32 / steps as f32;
+                    let lerp = |a: f32, b: f32| a + (b - a) * t;
+                    let (ab, bc) = (
+                        [lerp(p0[0], p1[0]), lerp(p0[1], p1[1])],
+                        [lerp(p1[0], p2[0]), lerp(p1[1], p2[1])],
+                    );
+                    let (u, v) = (lerp(1., weight), lerp(weight, 1.));
+                    let uv = lerp(u, v);
+                    [lerp(ab[0], bc[0]) / uv, lerp(ab[1], bc[1]) / uv]
+                }
+            };
+            if from != to {
+                lines.push([from[0], from[1], to[0], to[1]]);
+            }
+            from = to;
+        }
+    }
+}
+
+/// Whether `c` is an elliptical arc's cubic, as usvg makes an SVG arc (kurbo:
+/// handles 4/3·tan(θ/4) of the radius along each end's tangent, θ at most a
+/// quarter turn), and if so, the corner its tangents meet at and the weight
+/// of the conic Chrome draws the arc as (Skia keeps arcs as conics). Both
+/// handles reach the same share k of the way to the corner, k = 2/3·(1 −
+/// tan²(θ/4)), and the conic's weight is cos(θ/2) = 1.5k / (2 − 1.5k);
+/// what an affine map does to the arc it does to both alike.
+fn arc(c: &[[f32; 2]; 4]) -> Option<([f32; 2], f32)> {
+    let (d0, d3) = (
+        [c[1][0] - c[0][0], c[1][1] - c[0][1]],
+        [c[2][0] - c[3][0], c[2][1] - c[3][1]],
+    );
+    let cross = d0[0] * d3[1] - d0[1] * d3[0];
+    let span = [c[3][0] - c[0][0], c[3][1] - c[0][1]];
+    let len = |v: [f32; 2]| (v[0] * v[0] + v[1] * v[1]).sqrt();
+    if cross.abs() <= 1e-3 * len(d0) * len(d3) {
+        return None;
+    }
+    // The corner: c0 + s·d0 = c3 + t·d3; the handles' shares are 1/s, 1/t.
+    let s = (span[0] * d3[1] - span[1] * d3[0]) / cross;
+    let t = (span[0] * d0[1] - span[1] * d0[0]) / cross;
+    let (k0, k3) = (1. / s, 1. / t);
+    // A quarter turn's k is 0.5523; a vanishing arc's, 2/3.
+    if !(0.55..0.6667).contains(&k0) || (k0 - k3).abs() > 1e-3 {
+        return None;
+    }
+    let k = (k0 + k3) * 0.5;
+    let corner = [c[0][0] + s * d0[0], c[0][1] + s * d0[1]];
+    Some((corner, 1.5 * k / (2. - 1.5 * k)))
 }
 
 /// The point at `t` on `c`, by De Casteljau's, as the shader evaluates it.
