@@ -694,19 +694,95 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// A headless interface's platform: a clipboard, and links and badges
-/// taken (and dropped).
+/// A headless interface's platform: a clipboard (text, HTML, types of the
+/// app's own and an image, each copy replacing the last), and links and
+/// badges taken (and dropped).
 #[derive(Default)]
 struct StandIn {
-    clipboard: std::cell::RefCell<Option<String>>,
+    clipboard: std::cell::RefCell<Copied>,
+}
+#[derive(Default)]
+struct Copied {
+    text: Option<String>,
+    html: Option<String>,
+    types: Vec<(String, String)>,
+    image: Option<std::sync::Arc<zgx::image::ImageData>>,
 }
 impl zgx::platform::Platform for StandIn {
     fn clipboard_text(&self) -> Option<String> {
-        self.clipboard.borrow().clone()
+        self.clipboard.borrow().text.clone()
     }
     fn set_clipboard_text(&self, text: String) -> bool {
-        *self.clipboard.borrow_mut() = Some(text);
+        *self.clipboard.borrow_mut() = Copied {
+            text: Some(text),
+            ..Copied::default()
+        };
         true
+    }
+    fn clipboard_html(&self) -> Option<String> {
+        self.clipboard.borrow().html.clone()
+    }
+    fn set_clipboard_rich_text(&self, text: String, html: String) -> bool {
+        self.set_clipboard_typed(text, Some(html), &[])
+    }
+    fn set_clipboard_typed(
+        &self,
+        text: String,
+        html: Option<String>,
+        types: &[(String, String)],
+    ) -> bool {
+        *self.clipboard.borrow_mut() = Copied {
+            text: Some(text),
+            html,
+            types: types.to_vec(),
+            image: None,
+        };
+        true
+    }
+    fn clipboard_types(&self) -> Vec<String> {
+        let copied = self.clipboard.borrow();
+        copied.types.iter().map(|(mime, _)| mime.clone()).collect()
+    }
+    fn clipboard_typed(&self, mime: &str) -> Option<String> {
+        let copied = self.clipboard.borrow();
+        copied
+            .types
+            .iter()
+            .find_map(|(kind, text)| (kind == mime).then(|| text.clone()))
+    }
+    fn clipboard_image(&self) -> zgx::platform::Pending<Option<zgx::image::ImageData>> {
+        // A copy sharing the pixels.
+        let image = (self.clipboard.borrow().image.as_ref())
+            .map(|image| image.transformed(zgx::affine::Affine::IDENTITY));
+        Box::pin(async move { image })
+    }
+    fn set_clipboard_image(
+        &self,
+        image: std::sync::Arc<zgx::image::ImageData>,
+    ) -> zgx::platform::Pending<bool> {
+        *self.clipboard.borrow_mut() = Copied {
+            image: Some(image),
+            ..Copied::default()
+        };
+        Box::pin(async { true })
+    }
+    fn set_clipboard_typed_image(
+        &self,
+        text: String,
+        html: Option<String>,
+        types: &[(String, String)],
+        png: std::sync::Arc<[u8]>,
+    ) -> zgx::platform::Pending<bool> {
+        let Ok(image) = zgx_gpu::assets::decode_image(&png) else {
+            return Box::pin(async { false });
+        };
+        *self.clipboard.borrow_mut() = Copied {
+            text: Some(text),
+            html,
+            types: types.to_vec(),
+            image: Some(image),
+        };
+        Box::pin(async { true })
     }
     fn open_url(&self, _: &str) -> bool {
         true
@@ -1085,6 +1161,10 @@ pub unsafe extern "C" fn zgx_headless_copy(
     let Some(copied) = copied else {
         return false;
     };
+    // On the clipboard too, as a person's copy puts it.
+    if let Some(platform) = zgx_script::native::areas::reactive::platform() {
+        copied.clone().write(&*platform.0);
+    }
     let html = copied.html.unwrap_or_default();
     // SAFETY: the caller's.
     unsafe {

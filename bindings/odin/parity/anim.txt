@@ -161,14 +161,93 @@ anime.createSpring                  create_spring
 anime.createTimeline                timeline
 anime.createTimer                   timer
 anime.eases                         ease
+anime.eases.cubicBezier             ease
+anime.eases.inBack                  ease
+anime.eases.inBounce                ease
+anime.eases.inCirc                  ease
+anime.eases.inCubic                 ease
+anime.eases.inElastic               ease
+anime.eases.inExpo                  ease
+anime.eases.inOut                   ease
+anime.eases.inOutBack               ease
+anime.eases.inOutBounce             ease
+anime.eases.inOutCirc               ease
+anime.eases.inOutCubic              ease
+anime.eases.inOutElastic            ease
+anime.eases.inOutExpo               ease
+anime.eases.inOutQuad               ease
+anime.eases.inOutQuart              ease
+anime.eases.inOutQuint              ease
+anime.eases.inOutSine               ease
+anime.eases.inQuad                  ease
+anime.eases.inQuart                 ease
+anime.eases.inQuint                 ease
+anime.eases.inSine                  ease
+anime.eases.irregular               ease
+anime.eases.linear                  ease
+anime.eases.none                    ease
+anime.eases.out                     ease
+anime.eases.outBack                 ease
+anime.eases.outBounce               ease
+anime.eases.outCirc                 ease
+anime.eases.outCubic                ease
+anime.eases.outElastic              ease
+anime.eases.outExpo                 ease
+anime.eases.outIn                   ease
+anime.eases.outInBack               ease
+anime.eases.outInBounce             ease
+anime.eases.outInCirc               ease
+anime.eases.outInCubic              ease
+anime.eases.outInElastic            ease
+anime.eases.outInExpo               ease
+anime.eases.outInQuad               ease
+anime.eases.outInQuart              ease
+anime.eases.outInQuint              ease
+anime.eases.outInSine               ease
+anime.eases.outQuad                 ease
+anime.eases.outQuart                ease
+anime.eases.outQuint                ease
+anime.eases.outSine                 ease
+anime.eases.steps                   ease
 anime.engine                        engine_pause
+anime.engine.currentTime            engine_current_time
+anime.engine.fps                    engine_fps
+anime.engine.pause                  engine_pause
+anime.engine.paused                 engine_paused
+anime.engine.playbackRate           engine_speed
+anime.engine.resume                 engine_resume
+anime.engine.speed                  engine_speed
+anime.engine.timeUnit               engine_in_seconds
 anime.onScroll                      on_scroll
 anime.spring                        spring_ease
 anime.stagger                       stagger
 anime.svg                           motion_path
+anime.svg.createMotionPath          motion_path
+anime.svg.getTotalLength            Motion_Path.length
 anime.text                          text_split
+anime.text.split                    text_split
 anime.timeline                      timeline
 anime.utils                         utils_get
+anime.utils.clamp                   odin-core: Odin's builtin clamp(value, min, max)
+anime.utils.cleanInlineStyles       clean_inline_styles
+anime.utils.createSeededRandom      odin-core: core:math/rand create(seed) is a seeded generator for context.random_generator
+anime.utils.damp                    utils_damp
+anime.utils.degToRad                odin-core: core:math to_radians
+anime.utils.get                     utils_get
+anime.utils.lerp                    odin-core: core:math lerp(a, b, t)
+anime.utils.mapRange                odin-core: core:math remap(value, in_low, in_high, out_low, out_high)
+anime.utils.padEnd                  odin-core: core:strings left_justify pads a text at its end
+anime.utils.padStart                odin-core: core:strings right_justify pads a text at its start
+anime.utils.radToDeg                odin-core: core:math to_degrees
+anime.utils.random                  odin-core: core:math/rand float64_range and int_range (seeded through context.random_generator)
+anime.utils.randomPick              odin-core: core:math/rand choice picks an item of a slice
+anime.utils.remove                  utils_remove
+anime.utils.round                   utils_round
+anime.utils.roundPad                odin-core: core:fmt's %.*f gives a number with that many decimals
+anime.utils.set                     set_now
+anime.utils.shuffle                 odin-core: core:math/rand shuffle shuffles a slice in place
+anime.utils.snap                    utils_snap
+anime.utils.wrap                    utils_wrap
 rust:zgx::compose::TextFade         fade_in
 rust:zgx::compose::fade_now         fade_now
 ui.loop                             loop

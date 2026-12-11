@@ -124,6 +124,8 @@ ui.debounced                      debounced
 ui.effect                         effect
 ui.every                          every
 ui.frames                         measure_frames
+ui.frames.begin                   begin_frames
+ui.frames.measure                 measure_frames
 ui.invoke                         luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts
 ui.now                            now
 ui.on_cleanup                     on_cleanup

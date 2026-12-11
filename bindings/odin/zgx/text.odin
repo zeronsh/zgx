@@ -415,8 +415,7 @@ Raw_Selection_Copy :: struct {
 	rows_len:   uint,
 }
 @(private)
-call_selection_copy :: proc "c" (data, _: rawptr, r: ^Raw_Selection_Copy, out: rawptr) -> bool {
-	context = handler_context
+selection_copy_of :: proc(r: ^Raw_Selection_Copy) -> Selection_Copy {
 	lent :: proc(s: Raw_Str) -> string {return string(s.at[:s.len])}
 	leaves := make([]string, r.leaves_len, context.temp_allocator)
 	for &leaf, i in leaves {leaf = lent(r.leaves[i])}
@@ -425,8 +424,20 @@ call_selection_copy :: proc "c" (data, _: rawptr, r: ^Raw_Selection_Copy, out: r
 		raw := r.rows[i]
 		row = {lent(raw.list), int(raw.first), int(raw.last)}
 	}
-	request := Selection_Copy{lent(r.text), lent(r.html), leaves, rows}
-	t, h, ok := (cast(proc(_: Selection_Copy) -> (string, string, bool))data)(request)
+	return {lent(r.text), lent(r.html), leaves, rows}
+}
+@(private)
+call_selection_copy_content :: proc "c" (data, _: rawptr, r: ^Raw_Selection_Copy, out: rawptr) -> bool {
+	context = handler_context
+	c, ok := (cast(proc(_: Selection_Copy) -> (Clipboard_Content, bool))data)(selection_copy_of(r))
+	if !ok {return false}
+	copy_answered(out, c)
+	return true
+}
+@(private)
+call_selection_copy :: proc "c" (data, _: rawptr, r: ^Raw_Selection_Copy, out: rawptr) -> bool {
+	context = handler_context
+	t, h, ok := (cast(proc(_: Selection_Copy) -> (string, string, bool))data)(selection_copy_of(r))
 	if !ok {return false}
 	zgx_copy_answer(out, raw_str(t), raw_str(h), len(h) > 0)
 	return true
@@ -440,10 +451,21 @@ call_selection_copy :: proc "c" (data, _: rawptr, r: ^Raw_Selection_Copy, out: r
 //		if len(c.leaves) == 0 || c.leaves[0] != "q1" {return "", "", false}
 //		return strings.concatenate({c.text, " (Darwin)"}, context.temp_allocator), "", true
 //	})
-on_selection_copy :: proc(f: proc(c: Selection_Copy) -> (text, html: string, ok: bool)) -> Prop {
+//
+// Answering with a `Clipboard_Content`, types of the app's own go beside
+// the text and HTML.
+on_selection_copy :: proc {
+	on_selection_copy_text,
+	on_selection_copy_content,
+}
+on_selection_copy_text :: proc(f: proc(c: Selection_Copy) -> (text, html: string, ok: bool)) -> Prop {
 	// The ids its leaves are in: found from the tree this prop is in on.
 	ids_on()
 	return drag_prop(EXTRA_ON_SELECTION_COPY, rawptr(call_selection_copy), rawptr(f))
+}
+on_selection_copy_content :: proc(f: proc(c: Selection_Copy) -> (out: Clipboard_Content, ok: bool)) -> Prop {
+	ids_on()
+	return drag_prop(EXTRA_ON_SELECTION_COPY, rawptr(call_selection_copy_content), rawptr(f))
 }
 // Selects all of the selectable region holding the text showing exactly
 // `text` and copies it, as a person's Select All and copy do (its copy

@@ -330,6 +330,7 @@ foreign lib {
 	zgx_focus_hold_free :: proc(hold: rawptr) ---
 	zgx_area_events :: proc() ---
 	zgx_copy_answer :: proc(out: rawptr, text, html: Raw_Str, has_html: bool) ---
+	zgx_copy_answer_type :: proc(out: rawptr, mime, text: Raw_Str) ---
 	zgx_area_controls :: proc() ---
 	zgx_area_overlays :: proc() ---
 	zgx_area_editing :: proc() ---
@@ -344,6 +345,12 @@ foreign lib {
 	// The platform area's (crates/zgx-c/src/platform.rs).
 	zgx_clipboard_read :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_clipboard_write :: proc(at: [^]u8, len: uint) -> bool ---
+	zgx_clipboard_read_html :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_clipboard_read_type :: proc(mime: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_clipboard_write_content :: proc(content: ^Raw_Clipboard, done: proc "c" (data, user: rawptr, ok: bool), data, user: rawptr) -> bool ---
+	zgx_clipboard_write_html :: proc(text, html: Raw_Str) -> bool ---
+	zgx_clipboard_read_image :: proc(f: proc "c" (data, user: rawptr, bitmap: rawptr), data, user: rawptr) ---
+	zgx_clipboard_write_image :: proc(bitmap: rawptr, done: proc "c" (data, user: rawptr, ok: bool), data, user: rawptr) ---
 	zgx_open_url :: proc(at: [^]u8, len: uint) -> bool ---
 	zgx_badge :: proc(at: [^]u8, len: uint) -> bool ---
 	zgx_notify :: proc(title: [^]u8, title_len: uint, body: [^]u8, body_len: uint, tag: [^]u8, tag_len: uint, done: Raw_Notified, data, user: rawptr) ---

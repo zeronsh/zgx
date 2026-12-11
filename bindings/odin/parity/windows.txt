@@ -1,6 +1,20 @@
 # The `windows` area (bindings/odin/zgx/windows.odin).
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
+ItemWindow.frame_autosave                 Window.frame_autosave
+ItemWindow.height                         Window.height
+ItemWindow.max_height                     Window.max_height
+ItemWindow.max_width                      Window.max_width
+ItemWindow.min_height                     Window.min_height
+ItemWindow.min_width                      Window.min_width
+ItemWindow.tabbing                        Window.tabbing
+ItemWindow.title                          Window.title
+ItemWindow.under_pointer                  Window.under_pointer
+ItemWindow.visible                        Window.visible
+ItemWindow.width                          Window.width
+OwnWindow.active                          window_active
+OwnWindow.shown                           window_shown
+OwnWindow.size                            window_size
 WindowApi.__call                          window
 WindowApi.active                          window_active
 WindowApi.controls                        window_controls
@@ -16,6 +30,29 @@ WindowApi.titlebar_area                   window_titlebar_area
 WindowApi.visible                         window_visible
 WindowApi.zoom                            window_zoom
 WindowApi.zoomable                        window_zoomable
+WindowKeys.covers_display                 Window.covers_display
+WindowKeys.decorations                    Window.decorations
+WindowKeys.frame_autosave                 Window.frame_autosave
+WindowKeys.glass                          Window.glass
+WindowKeys.height                         Window.height
+WindowKeys.level                          Window.level
+WindowKeys.max_height                     Window.max_height
+WindowKeys.max_width                      Window.max_width
+WindowKeys.min_height                     Window.min_height
+WindowKeys.min_width                      Window.min_width
+WindowKeys.resizable                      Window.resizable
+WindowKeys.shadow                         Window.shadow
+WindowKeys.tabbing                        Window.tabbing
+WindowKeys.title                          Window.title
+WindowKeys.transparent                    Window.transparent
+WindowKeys.under_pointer                  Window.under_pointer
+WindowKeys.visible                        Window.visible
+WindowKeys.width                          Window.width
+WindowOptions.id                          Declared_Window
+WindowOptions.linux                       odin-core: Odin picks a platform's options with `when ODIN_OS == ...` as it builds
+WindowOptions.macos                       odin-core: Odin picks a platform's options with `when ODIN_OS == ...` as it builds
+WindowOptions.open                        window_plain.open
+WindowOptions.windows                     odin-core: Odin picks a platform's options with `when ODIN_OS == ...` as it builds
 rust:zgx::compose::native_surface         native_surface_frame
 rust:zgx::compose::native_surface_signal  native_surface_state
 rust:zgx_desktop::APPLICATION_MENU        APPLICATION_MENU

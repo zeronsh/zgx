@@ -11,6 +11,31 @@ typedef void (*zgx_text_fn)(void *data, void *user, const uint8_t *at, size_t le
 /* The clipboard's text, lent to `f`; false (and `f` not called) when none. */
 bool zgx_clipboard_read(zgx_text_fn f, void *data, void *user);
 bool zgx_clipboard_write(const uint8_t *at, size_t len);
+/* The clipboard's HTML, or its text of an app's own MIME type, lent to
+ * `f`; false (and `f` not called) when none. */
+bool zgx_clipboard_read_html(zgx_text_fn f, void *data, void *user);
+bool zgx_clipboard_read_type(const uint8_t *mime, size_t len, zgx_text_fn f, void *data, void *user);
+/* A bitmap later (the receiver's, to release), NULL for none; and whether
+ * something asked went. */
+typedef void (*zgx_bitmap_fn)(void *data, void *user, const void *bitmap);
+typedef void (*zgx_done_fn)(void *data, void *user, bool ok);
+/* What goes on the clipboard in one change: text, HTML if `has_html`,
+ * `type_count` pairs of MIME type and text of the app's own, and a PNG's
+ * bytes (`image_len` 0: none). */
+typedef struct zgx_clipboard {
+    zgx_str text, html;
+    bool has_html;
+    const zgx_str *types;
+    size_t type_count;
+    const uint8_t *image;
+    size_t image_len;
+} zgx_clipboard;
+/* Whether it took it; with an image, whether it was asked, `done` told
+ * later whether it went (NULL: not told). */
+bool zgx_clipboard_write_content(const zgx_clipboard *content, zgx_done_fn done, void *data, void *user);
+bool zgx_clipboard_write_html(zgx_str text, zgx_str html);
+void zgx_clipboard_read_image(zgx_bitmap_fn f, void *data, void *user);
+void zgx_clipboard_write_image(const void *bitmap, zgx_done_fn done, void *data, void *user);
 bool zgx_open_url(const uint8_t *at, size_t len);
 /* A count on the app's icon; `len` 0 takes it off. */
 bool zgx_badge(const uint8_t *at, size_t len);
@@ -40,12 +65,24 @@ void zgx_open_folder(const zgx_picker *picker, zgx_paths_fn done, void *data, vo
  * own, told on the interface's thread. A request's method is empty for GET;
  * its headers are `header_count` pairs of name and value; its body is sent
  * if `has_body`. Each lent for the call. */
+/* A field of a multipart form: text, or the path of a file sent
+ * (`is_file`), its type the file's. */
+typedef struct zgx_form_part {
+    zgx_str name, value;
+    bool is_file;
+} zgx_form_part;
+/* Or a file sent as the body (its path; empty for none), or `part_count`
+ * fields sent as multipart/form-data: the files read off the window's
+ * thread, a GET made a POST. */
 typedef struct zgx_request {
     zgx_str url, method;
     const zgx_str *headers;
     size_t header_count;
     zgx_str body;
     bool has_body;
+    zgx_str file;
+    const zgx_form_part *parts;
+    size_t part_count;
 } zgx_request;
 /* An answer, lent for the call: status 0 when none came (`error` says why,
  * `cancelled` after zgx_fetch_cancel); header names in lower case; the body

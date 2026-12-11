@@ -565,7 +565,8 @@ round :: proc(decimals: int) -> Modifier {return Round(decimals)}
 // An ease by its name and parameters, as anime's `eases.<name>(...)`
 // makes: `ui.ease("outElastic", 1, 0.5)` is `"outElastic(1,0.5)"` (each
 // number as it reads back exactly), in the temporary allocator. Any `ease`
-// takes the name itself too.
+// takes the name itself too, and its text: `"steps(4, true)"` jumps at
+// each step's start.
 ease :: proc(name: string, params: ..f64) -> string {
 	if len(params) == 0 {return name}
 	b := strings.builder_make(context.temp_allocator)
@@ -817,8 +818,27 @@ engine_paused :: proc() -> bool {return zgx_anime_engine(7, 0) == 1}
 engine_pause :: proc() {zgx_anime_engine(8, 0)}
 engine_resume :: proc() {zgx_anime_engine(9, 0)}
 
-// anime's `utils` an app's elements need (the arithmetic, `lerp`, `clamp`,
-// `remap` and the rest, is core:math's).
+// anime's `utils` an app's elements need, and its arithmetic core:math
+// lacks (`lerp`, `clamp`, `remap`, `to_radians` and its random numbers,
+// core:math/rand's, are core's).
+
+// `value` rounded to `decimals` (anime's `utils.round(value, decimals)`).
+utils_round :: proc(value, decimals: f64) -> f64 {
+	s := math.pow(10, decimals)
+	return math.round(value * s) / s
+}
+// `value` at the nearest multiple of `step` (itself for no step).
+utils_snap :: proc(value, step: f64) -> f64 {return math.round(value / step) * step if step > 0 else value}
+// `value` wrapped into `min` up to `max`, as anime's `utils.wrap`.
+utils_wrap :: proc(value, min, max: f64) -> f64 {
+	r := max - min
+	if r == 0 {return min}
+	w := math.mod(value - min, r)
+	return min + (w + r if w < 0 else w)
+}
+// `a` moved toward `b` over `dt` milliseconds at `factor` (anime's
+// `utils.damp`): the same however the time is split into frames.
+utils_damp :: proc(a, b, dt, factor: f64) -> f64 {return a + (b - a) * (1 - math.exp(-factor * dt / 1000))}
 
 @(private)
 Anime_Got :: struct {

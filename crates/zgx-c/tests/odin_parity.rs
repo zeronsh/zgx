@@ -31,13 +31,14 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(root().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
-/// A field or method on a line of its own, one tab in: `\tname:` or
-/// `\tfunction name(`.
-fn member(line: &str) -> Option<&str> {
-    let rest = line.strip_prefix('\t')?;
+/// A field or method on a line of its own, `tabs` tabs in: `\tname:`,
+/// `\tread name:` or `\tfunction name(`.
+fn member(line: &str, tabs: usize) -> Option<&str> {
+    let rest = line.strip_prefix(&"\t".repeat(tabs)[..])?;
     if rest.starts_with(['\t', ' ', '-']) {
         return None;
     }
+    let rest = rest.strip_prefix("read ").unwrap_or(rest);
     let rest = rest.strip_prefix("function ").unwrap_or(rest);
     let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
     let name = &rest[..end];
@@ -48,18 +49,33 @@ fn member(line: &str) -> Option<&str> {
 /// Every item of Luau's API, by its name: `ui.<member>`, `anime.<member>`,
 /// `audio.<member>`, `<Type>.<member>` (an extern type's, or an exported
 /// table type's own fields: `State`'s, a `*Props` type's, and every option
-/// table's, as `FetchOptions.on_chunk`). The tables listing styles are the
-/// property table's, each style read from it (`styles`).
+/// table's, as `FetchOptions.on_chunk`), and the members of a table within
+/// `ui`, `anime` or `audio` (`ui.clipboard.read_html`, `anime.utils.snap`).
+/// The tables listing styles are the property table's, each style read from
+/// it (`styles`).
 fn luau() -> BTreeSet<String> {
     let src = read("crates/zgx-script/types/zgx.d.luau.in");
     let mut items = BTreeSet::new();
     let mut within: Option<String> = None;
+    // A `declare`'s, whose `\tname: {` tables hold members of their own.
+    let mut declared = false;
+    let mut table: Option<String> = None;
     for line in src.lines() {
         if let Some(owner) = &within {
             if line.starts_with('}') || line == "end" {
                 within = None;
-            } else if let Some(name) = member(line) {
+                table = None;
+            } else if let Some(inner) = &table {
+                if line == "\t}" || line == "\t}," {
+                    table = None;
+                } else if let Some(name) = member(line, 2) {
+                    items.insert(format!("{owner}.{inner}.{name}"));
+                }
+            } else if let Some(name) = member(line, 1) {
                 items.insert(format!("{owner}.{name}"));
+                if declared && line.ends_with(&format!("{name}: {{")) {
+                    table = Some(name.to_string());
+                }
             }
             continue;
         }
@@ -71,12 +87,14 @@ fn luau() -> BTreeSet<String> {
                     .to_string()
             })
         };
+        declared = false;
         if let Some(name) = head("declare extern type ") {
             within = Some(name);
         } else if let Some(name) = head("declare ")
             && line.ends_with('{')
         {
             within = Some(name);
+            declared = true;
         } else if let Some(name) = head("export type ")
             && !STYLE_TABLES.contains(&name.as_str())
             && !ODIN_LACKS.iter().any(|(lacking, _)| *lacking == name)
@@ -102,8 +120,6 @@ const ODIN_LACKS: &[(&str, &str)] = &[
         "rows' enter, exit and initial motion, reorder and item_label",
     ),
     ("HookFilter", "a filter of an element's items"),
-    ("ClipboardContent", "html and an app's own types"),
-    ("FetchOptions", "multipart bodies"),
     ("ThemeApi", "reading, registering and following themes"),
     ("ThemeTable", "a registered theme's name and kind"),
     ("ShaderPass", "a layer shader's passes"),

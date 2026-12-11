@@ -444,3 +444,36 @@ timing_takes_what_luau_timing_takes :: proc(t: ^testing.T) {
 	testing.expect_value(t, width(t, h, "stops"), 90)
 	for x in ([]ui.Animation{a, b, c, d, e, f}) {ui.release_animation(x)}
 }
+
+@(test)
+animes_utils_and_eases_are_odins :: proc(t: ^testing.T) {
+	testing.expect_value(t, ui.utils_round(3.14159, 2), 3.14)
+	testing.expect_value(t, ui.utils_snap(17, 5), 15)
+	testing.expect_value(t, ui.utils_snap(18, 5), 20)
+	testing.expect_value(t, ui.utils_snap(7, 0), 7)
+	testing.expect_value(t, ui.utils_wrap(370, 0, 360), 10)
+	testing.expect_value(t, ui.utils_wrap(-10, 0, 360), 350)
+	testing.expect_value(t, ui.utils_wrap(5, 3, 3), 3)
+	// Damping 1000 ms in one step or ten lands at the same place.
+	once := ui.utils_damp(0, 100, 1000, 2)
+	stepped := 0.0
+	for _ in 0 ..< 10 {stepped = ui.utils_damp(stepped, 100, 100, 2)}
+	testing.expect(t, abs(once - stepped) < 1e-9 && once > 86 && once < 87)
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.column({ui.id("box"), ui.w(40), ui.h(10), ui.text({"box"})})}))
+	// Jumping at each step's start, a quarter of the way at once.
+	a := ui.animate("#box", {{"width", 80}}, {duration = 1000, ease = "steps(4, true)"})
+	ui.wait(h, 20)
+	r, _ := ui.headless_bounds(h, "box", 1)
+	testing.expect_value(t, r[2], 50)
+	ui.release_animation(a)
+	for e in ([]string{ui.ease("irregular", 10, 1), ui.ease("cubicBezier", 0.2, 0, 0.2, 1), ui.ease("outInBounce"), ui.ease("outElastic", 1, 0.5)}) {
+		b := ui.animate("#box", {{"width", 120}}, {duration = 50, ease = e})
+		ui.wait(h, 100)
+		r, _ = ui.headless_bounds(h, "box", 1)
+		testing.expectf(t, r[2] == 120, "eased by %s to %v", e, r[2])
+		ui.release_animation(b)
+		ui.set_now("#box", {{"width", 40}})
+	}
+}

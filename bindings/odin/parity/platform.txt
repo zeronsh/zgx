@@ -1,6 +1,9 @@
 # The `platform` area (bindings/odin/zgx/platform.odin).
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
+ClipboardContent.html                Clipboard_Content.html
+ClipboardContent.text                Clipboard_Content.text
+ClipboardContent.types               Clipboard_Content.types
 ClipboardReadRequest.allow           answer_clipboard_read
 ClipboardReadRequest.deny            answer_clipboard_read
 Control.at_end                       luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
@@ -31,6 +34,15 @@ Download.save_to                     save_download
 Download.url                         Download
 DownloadOptions.on_finish            save_download.status
 DownloadOptions.on_progress          save_download.status
+FetchOptions.body                    Fetch_Options.body
+FetchOptions.file                    Fetch_Options.file
+FetchOptions.headers                 Fetch_Options.headers
+FetchOptions.method                  Fetch_Options.method
+FetchOptions.multipart               Fetch_Options.multipart
+FetchOptions.on_chunk                Fetch_Options.on_chunk
+FetchOptions.on_event                Fetch_Options.on_event
+FetchOptions.on_progress             Fetch_Options.on_progress
+FetchOptions.raise                   Response.ok
 FilePickerOptions.directory          Picker.directory
 FilePickerOptions.filters            Picker.filters
 FilePickerOptions.multiple           Picker.multiple
@@ -42,6 +54,12 @@ Folder.list                          odin-core: Odin lists a picked folder with 
 Folder.name                          odin-core: a folder is its path (core:path/filepath's base)
 Folder.read                          odin-core: Odin reads a picked folder's files with core:os (no script sandbox to pass)
 Folder.write                         odin-core: Odin writes a picked folder's files with core:os (no script sandbox to pass)
+FolderEntry.file                     odin-core: core:os opens a listed file by its File_Info fullpath
+FolderEntry.kind                     odin-core: core:os File_Info's type, as core:os read_dir gives it
+FolderEntry.modified                 odin-core: core:os File_Info's modification_time, as core:os read_dir gives it
+FolderEntry.name                     odin-core: core:os File_Info's name, as core:os read_dir gives it
+FolderEntry.path                     odin-core: core:os File_Info's fullpath, as core:os read_dir gives it
+FolderEntry.size                     odin-core: core:os File_Info's size, as core:os read_dir gives it
 FolderPickerOptions.directory        Picker.directory
 FolderPickerOptions.remember         remember_folder
 FolderPickerOptions.title            Picker.title
@@ -88,14 +106,28 @@ rust:zgx_desktop::file_dialog        open_files
 rust:zgx_desktop::open_url           open_url
 ui.badge                             badge
 ui.clipboard                         clipboard_read
+ui.clipboard.read                    clipboard_read
+ui.clipboard.read_html               clipboard_read_html
+ui.clipboard.read_image              clipboard_read_image
+ui.clipboard.read_type               clipboard_read_type
+ui.clipboard.write                   clipboard_write
+ui.clipboard.write_html              clipboard_write_html
+ui.clipboard.write_image             clipboard_write_image
 ui.controls                          luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
 ui.fetch                             fetch
 ui.modifiers                         modifiers
+ui.modifiers.alt                     modifiers
+ui.modifiers.control                 modifiers
+ui.modifiers.meta                    modifiers
+ui.modifiers.shift                   modifiers
 ui.notify                            notify
 ui.on_open                           on_open
 ui.open_files                        open_files
 ui.open_folder                       open_folder
 ui.prefers                           prefers
+ui.prefers.more_contrast             prefers
+ui.prefers.reduced_motion            prefers
+ui.prefers.reduced_transparency      prefers
 ui.press                             luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
 ui.read_file                         odin-core: Odin reads the files a dialog picked with core:os (no script sandbox to pass)
 ui.remembered_folder                 remembered_folder
