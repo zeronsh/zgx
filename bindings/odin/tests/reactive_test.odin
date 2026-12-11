@@ -3,6 +3,9 @@ package zgx_test
 
 import "core:fmt"
 import "core:slice"
+
+import "core:slice"
+import "core:strings"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -418,4 +421,117 @@ a_sorted_list_keeps_its_order_as_its_source_changes :: proc(t: ^testing.T) {
 	ui.wait(h, 1)
 	// Last first, equal prices (3, then 1) still in the source's order.
 	testing.expect(t, slice.equal(ui.read_items(descending.items, context.temp_allocator), []u64{4, 0, 2, 3, 1}))
+}
+
+loads_asked: [dynamic]ui.Load
+load_key: ui.Int
+
+@(test)
+a_resource_follows_its_loads_and_drops_stale_answers :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	clear(&loads_asked)
+	load_key = ui.state(1)
+	r := ui.resource(proc(l: ui.Load) {
+		_ = ui.get(load_key)
+		append(&loads_asked, l)
+	})
+	status :: proc(r: ^ui.Resource) -> ui.Load_Status {return ui.Load_Status(ui.peek(r.status))}
+	testing.expect(t, len(loads_asked) == 1 && ui.peek(r.loading) && status(r) == .Loading)
+	// What it read changed: it loads again, and the first answer, late, is dropped.
+	ui.set(load_key, 2)
+	ui.wait(h, 1)
+	testing.expect_value(t, len(loads_asked), 2)
+	testing.expect(t, !ui.answer(loads_asked[0]) && ui.peek(r.loading))
+	testing.expect(t, ui.fail(loads_asked[1], "offline"))
+	testing.expect(t, !ui.peek(r.loading) && status(r) == .Failed && ui.peek(r.error) == "offline")
+	// Tried again: loading again, then ready.
+	ui.reload(r)
+	ui.wait(h, 1)
+	testing.expect(t, len(loads_asked) == 3 && status(r) == .Loading)
+	testing.expect(t, ui.answer(loads_asked[2]))
+	testing.expect(t, status(r) == .Ready && ui.peek(r.error) == "" && !ui.peek(r.loading))
+	// Loading again once ready stays ready, what it showed kept meanwhile.
+	ui.reload(r)
+	ui.wait(h, 1)
+	testing.expect(t, ui.peek(r.loading) && status(r) == .Ready)
+	// Released, an answer still out is dropped.
+	last := loads_asked[3]
+	ui.release_resource(r)
+	testing.expect(t, !ui.answer(last))
+	delete(loads_asked)
+	loads_asked = nil
+}
+
+Page_Asked :: struct {
+	l:      ui.Page_Load,
+	cursor: string,
+}
+pages_asked: [dynamic]Page_Asked
+page_query: ui.Str
+
+@(test)
+pages_load_one_at_a_time_and_again_from_the_start :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	clear(&pages_asked)
+	page_query = ui.state("")
+	p := ui.paged(proc(l: ui.Page_Load, cursor: string) {
+		if l.first {_ = ui.get(page_query)}
+		append(&pages_asked, Page_Asked{l, strings.clone(cursor, context.temp_allocator)})
+	})
+	defer ui.release_paged(p)
+	words :: proc(p: ^ui.Paged) -> []u64 {return ui.read_items(p.items, context.temp_allocator)}
+	testing.expect(t, len(pages_asked) == 1 && pages_asked[0].cursor == "")
+	testing.expect(t, ui.answer(pages_asked[0].l, {1, 2}, "c2"))
+	testing.expect(t, slice.equal(words(p), []u64{1, 2}) && !ui.peek(p.done) && ui.Load_Status(ui.peek(p.status)) == .Ready)
+	ui.more(p)
+	ui.more(p) // one is out: nothing
+	testing.expect(t, len(pages_asked) == 2 && pages_asked[1].cursor == "c2")
+	testing.expect(t, ui.fail(pages_asked[1].l, "timeout"))
+	// A later page failing keeps what loaded.
+	testing.expect(t, ui.Load_Status(ui.peek(p.status)) == .Ready && ui.peek(p.error) == "timeout")
+	ui.more(p)
+	testing.expect(t, ui.answer(pages_asked[2].l, {3}, ""))
+	testing.expect(t, slice.equal(words(p), []u64{1, 2, 3}) && ui.peek(p.done) && ui.peek(p.error) == "")
+	ui.more(p) // done: nothing
+	testing.expect_value(t, len(pages_asked), 3)
+	// A new query loads from the start; a page asked before it is dropped.
+	ui.set(page_query, "x")
+	ui.wait(h, 1)
+	testing.expect(t, len(pages_asked) == 4 && pages_asked[3].cursor == "" && ui.Load_Status(ui.peek(p.status)) == .Loading)
+	testing.expect(t, !ui.answer(pages_asked[2].l, {7}, ""))
+	testing.expect(t, ui.answer(pages_asked[3].l, {9}, "c9"))
+	testing.expect(t, slice.equal(words(p), []u64{9}) && !ui.peek(p.done))
+	delete(pages_asked)
+	pages_asked = nil
+}
+
+@(test)
+optimistic_writes_settle_as_their_saves_answer :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	liked := ui.state(false)
+	ui.settle(ui.optimistic(liked, true), false)
+	testing.expect_value(t, ui.peek(liked), false)
+	count := ui.state(0)
+	// Overlapping: an older failing leaves the newer showing, which then
+	// goes back past both.
+	a := ui.optimistic(count, 1)
+	b := ui.optimistic(count, 2)
+	ui.settle(a, false)
+	testing.expect_value(t, ui.peek(count), 2)
+	ui.settle(b, false)
+	testing.expect_value(t, ui.peek(count), 0)
+	// A newer kept settles the older: its failure puts nothing back.
+	c := ui.optimistic(count, 5)
+	d := ui.optimistic(count, 6)
+	ui.settle(d, true)
+	ui.settle(c, false)
+	testing.expect_value(t, ui.peek(count), 6)
+	name := ui.state("draft")
+	e := ui.optimistic(name, "saved")
+	testing.expect_value(t, ui.peek(name), "saved")
+	ui.settle(e, false)
+	testing.expect_value(t, ui.peek(name), "draft")
 }

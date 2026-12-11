@@ -16,6 +16,8 @@ package zgx
 
 import "core:slice"
 
+import "core:strings"
+
 @(private)
 Raw_Tick :: #type proc "c" (data: rawptr, user: rawptr) -> bool
 
@@ -551,4 +553,320 @@ map_group :: proc(style: Style, tag: u8, source: rawptr, from, to: [2]Map_End, c
 	append(&b.staged, Raw_Prop{prop = EXTRA_MAP, tag = tag, word = word, a = u64(uintptr(source)), b = ends[0], c = ends[1]})
 	append(&b.staged, Raw_Prop{prop = EXTRA_MAP_TO, a = ends[2], b = ends[3]})
 	return {start, 2}
+}
+
+// Loads an interface shows as states (Luau's `ui.resource`): `load` runs
+// now, and again as a state it read changes (the record a page shows, a
+// search) or on `reload`. It starts the work (a fetch, a thread) and
+// answers later, on the interface's thread, through its `Load`:
+// `answer(l)` is true while that answer is still wanted (the newest load,
+// the resource not released), and the app then keeps what it brought in
+// its own states; `fail(l, why)` likewise. An earlier load answering after
+// a newer one is dropped.
+//
+//	people := ui.resource(proc(l: ui.Load) {
+//		// `id` read here: a new id loads again.
+//		start_fetch(ui.get(id), l)
+//	})
+//	// Later, as the fetch answers: if ui.answer(l) {ui.set(name, got)}
+//	ui.switch_view(people.status, status_view)
+Load_Status :: enum int {
+	// Until a load has answered, and again while a failed one is tried again.
+	Loading,
+	Ready,
+	Failed,
+}
+Resource :: struct {
+	// A load is under way.
+	loading: Bool,
+	// A `Load_Status`.
+	status:  Int,
+	// The last load's failure, or "".
+	error:   Str,
+	using loads: Loads,
+	load:        proc(l: Load),
+}
+// A load's answer to give: `answer` or `fail` it.
+Load :: struct {
+	id, generation: u64,
+}
+// What a resource or pages keep of their loads: which is the newest.
+Loads :: struct {
+	id, newest: u64,
+	trigger:    Int,
+	effect:     Effect,
+	owner:      rawptr,
+}
+@(private, thread_local)
+loading_now: map[u64]^Loads
+@(private, thread_local)
+loads_made: u64
+
+resource :: proc(load: proc(l: Load)) -> ^Resource {
+	r := new(Resource)
+	loads_made += 1
+	r^ = {loading = state(true), status = state(int(Load_Status.Loading)), error = state("")}
+	r.id, r.load, r.trigger, r.owner = loads_made, load, state(0), r
+	loading_now[r.id] = &r.loads
+	r.effect = effect(load_again, r)
+	return r
+}
+@(private)
+load_again :: proc(r: ^Resource) {
+	_ = get(r.trigger)
+	r.newest += 1
+	set(r.loading, true)
+	if peek(r.status) == int(Load_Status.Failed) {set(r.status, int(Load_Status.Loading))}
+	r.load({r.id, r.newest})
+}
+@(private)
+wanted :: proc(id, generation: u64) -> (rawptr, bool) {
+	at, live := loading_now[id]
+	if !live || at.newest != generation {return nil, false}
+	return at.owner, true
+}
+// The answer to `l` is still wanted: the resource is ready, and the app
+// keeps what it brought. False: drop it.
+answer_load :: proc(l: Load) -> bool {
+	at, ok := wanted(l.id, l.generation)
+	if !ok {return false}
+	r := (^Resource)(at)
+	set(r.loading, false)
+	set(r.status, int(Load_Status.Ready))
+	set(r.error, "")
+	return true
+}
+// `l` failed with `why`, told if it is still wanted.
+fail_load :: proc(l: Load, why: string) -> bool {
+	at, ok := wanted(l.id, l.generation)
+	if !ok {return false}
+	r := (^Resource)(at)
+	set(r.loading, false)
+	set(r.status, int(Load_Status.Failed))
+	set(r.error, why)
+	return true
+}
+// Loads again (a Retry button).
+reload_resource :: proc(r: ^Resource) {set(r.trigger, peek(r.trigger) + 1)}
+@(private)
+unregister_loads :: proc(id: u64) {
+	delete_key(&loading_now, id)
+	if len(loading_now) == 0 {
+		delete(loading_now)
+		loading_now = nil
+	}
+}
+// Stops it: an answer still out is dropped.
+release_resource :: proc(r: ^Resource) {
+	unregister_loads(r.id)
+	release_effect(r.effect)
+	free(r)
+}
+
+// A list loaded a page at a time (Luau's `ui.paged`): an inbox, a feed,
+// search results. `load(l, cursor)` asks for a page, "" the first and the
+// last page's `next` after it, and answers through `l`: `answer(l, words,
+// next)` adds its words to `items` (the first page's in place of what it
+// held), "" for `next` once it was the last. Keyed by what the first
+// page's `load` reads, as `resource` is: a change, or `reload_pages`, loads
+// again from the start, an answer to an earlier load dropped.
+Paged :: struct {
+	// The words of every page so far, in order.
+	items:   Items,
+	// A page is under way.
+	loading: Bool,
+	// A `Load_Status`: `Loading` until the first page answers.
+	status:  Int,
+	// The last page had no `next`: `more` asks nothing.
+	done:    Bool,
+	// The last load's failure, or "".
+	error:   Str,
+	using loads: Loads,
+	pages:       proc(l: Page_Load, cursor: string),
+	next:        string,
+}
+// A page's answer to give: `answer` or `fail` it.
+Page_Load :: struct {
+	id, generation: u64,
+	first:          bool,
+}
+paged :: proc(load: proc(l: Page_Load, cursor: string)) -> ^Paged {
+	p := new(Paged)
+	loads_made += 1
+	p^ = {items = items_of(), loading = state(true), status = state(int(Load_Status.Loading)), done = state(false), error = state(""), pages = load}
+	p.id, p.trigger, p.owner = loads_made, state(0), p
+	loading_now[p.id] = &p.loads
+	p.effect = effect(first_page, p)
+	return p
+}
+@(private)
+first_page :: proc(p: ^Paged) {
+	_ = get(p.trigger)
+	p.newest += 1
+	set(p.loading, true)
+	set(p.status, int(Load_Status.Loading))
+	p.pages({p.id, p.newest, true}, "")
+}
+// The next page: a list's `on_end`. Nothing while one loads or once `done`.
+more :: proc(p: ^Paged) {
+	if peek(p.loading) || peek(p.done) {return}
+	p.newest += 1
+	set(p.loading, true)
+	p.pages({p.id, p.newest, false}, p.next)
+}
+// The page `l` asked for: `words`, and the cursor after it ("" if it was
+// the last). False (nothing kept) if it is no longer wanted.
+answer_page :: proc(l: Page_Load, words: []u64, next: string) -> bool {
+	at, ok := wanted(l.id, l.generation)
+	if !ok {return false}
+	p := (^Paged)(at)
+	if l.first {replace_items(p.items, words)} else {append_items(p.items, ..words)}
+	delete(p.next)
+	p.next = strings.clone(next)
+	set(p.done, next == "")
+	set(p.loading, false)
+	set(p.status, int(Load_Status.Ready))
+	set(p.error, "")
+	return true
+}
+// The page `l` asked for failed with `why`.
+fail_page :: proc(l: Page_Load, why: string) -> bool {
+	at, ok := wanted(l.id, l.generation)
+	if !ok {return false}
+	p := (^Paged)(at)
+	set(p.loading, false)
+	if l.first {set(p.status, int(Load_Status.Failed))}
+	set(p.error, why)
+	return true
+}
+answer :: proc {
+	answer_load,
+	answer_page,
+}
+fail :: proc {
+	fail_load,
+	fail_page,
+}
+// Loads again from the first page.
+reload_pages :: proc(p: ^Paged) {set(p.trigger, peek(p.trigger) + 1)}
+reload :: proc {
+	reload_resource,
+	reload_pages,
+}
+release_paged :: proc(p: ^Paged) {
+	unregister_loads(p.id)
+	release_effect(p.effect)
+	release_items(p.items)
+	delete(p.next)
+	free(p)
+}
+
+// Optimistic writes (Luau's `ui.optimistic`, React's `useOptimistic`):
+// `optimistic(s, next)` writes `next` now, while a save is out; `settle(o,
+// kept)` as it answers. Kept, the write stays (and settles the older ones
+// still out); not, the state goes back to what it replaced, unless a newer
+// write shows, which then goes back, if it fails, to what this one
+// replaced.
+//
+//	o := ui.optimistic(liked, true)
+//	// As the save answers: ui.settle(o, response.ok)
+Optimistic :: struct {
+	state: rawptr,
+	token: u64,
+}
+@(private)
+Write_Before :: union {
+	i64,
+	f64,
+	bool,
+	string,
+}
+@(private)
+Written :: struct {
+	token:  u64,
+	before: Write_Before,
+}
+@(private, thread_local)
+writes_out: map[rawptr][dynamic]Written
+@(private, thread_local)
+writes_made: u64
+
+@(private)
+write_out :: proc(state: rawptr, before: Write_Before) -> Optimistic {
+	writes_made += 1
+	if state not_in writes_out {writes_out[state] = {}}
+	append(&writes_out[state], Written{writes_made, before})
+	return {state, writes_made}
+}
+optimistic_int :: proc(s: Int, next: int) -> Optimistic {
+	o := write_out(rawptr(s), i64(peek(s)))
+	set(s, next)
+	return o
+}
+optimistic_num :: proc(s: Num, next: f64) -> Optimistic {
+	o := write_out(rawptr(s), peek(s))
+	set(s, next)
+	return o
+}
+optimistic_bool :: proc(s: Bool, next: bool) -> Optimistic {
+	o := write_out(rawptr(s), peek(s))
+	set(s, next)
+	return o
+}
+optimistic_str :: proc(s: Str, next: string) -> Optimistic {
+	o := write_out(rawptr(s), strings.clone(peek(s)))
+	set(s, next)
+	return o
+}
+optimistic :: proc {
+	optimistic_int,
+	optimistic_num,
+	optimistic_bool,
+	optimistic_str,
+}
+@(private)
+let_go :: proc(h: Write_Before) {if text, ok := h.(string); ok {delete(text)}}
+// The save behind `o` answered: `kept`, or not (the write undone).
+settle :: proc(o: Optimistic, kept: bool) {
+	writes, ok := &writes_out[o.state]
+	if !ok {return}
+	i := -1
+	for w, at in writes {if w.token == o.token {i = at}}
+	if i < 0 {return}
+	if kept {
+		// It and every older write are settled: what one of those does
+		// after cannot put back over it.
+		for w in writes[:i + 1] {let_go(w.before)}
+		remove_range(writes, 0, i + 1)
+	} else {
+		before := writes[i].before
+		ordered_remove(writes, i)
+		if i == len(writes) {
+			// The newest failed: back to what it replaced.
+			switch v in before {
+			case i64:
+				zgx_state_int_set(o.state, v)
+			case f64:
+				zgx_state_num_set(o.state, v)
+			case bool:
+				zgx_state_bool_set(o.state, v)
+			case string:
+				zgx_state_str_set(o.state, raw_data(v), uint(len(v)))
+			}
+			let_go(before)
+		} else {
+			// An older one failed: the newer write showing stays, and goes
+			// back (if it fails) to what this one replaced.
+			let_go(writes[i].before)
+			writes[i].before = before
+		}
+	}
+	if len(writes) == 0 {
+		delete(writes^)
+		delete_key(&writes_out, o.state)
+		if len(writes_out) == 0 {
+			delete(writes_out)
+			writes_out = nil
+		}
+	}
 }

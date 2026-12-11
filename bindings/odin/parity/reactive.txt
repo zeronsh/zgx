@@ -35,13 +35,13 @@ FrameSample.start_ms              Frame_Sample.start_ms
 FrameSample.times                 Frame_Sample.times
 NodeProps.provide                 provide
 NodeProps.ref                     ref
-Paged.done                        odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-Paged.error                       odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-Paged.items                       odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-Paged.loading                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-Paged.more                        odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-Paged.reload                      odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-Paged.status                      odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Paged.done                        Paged.done
+Paged.error                       Paged.error
+Paged.items                       Paged.items
+Paged.loading                     Paged.loading
+Paged.more                        more
+Paged.reload                      reload_pages
+Paged.status                      Paged.status
 Promise.after                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 Promise.await                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 Promise.cancel                    cancel_fetch
@@ -66,6 +66,12 @@ Resource.status                   odin-core: Odin runs work off the interface's 
 SortedSpec.by                     sorted_items.less
 SortedSpec.descending             sorted_items.descending
 SortedSpec.filter                 sorted_items.keep
+
+Resource.data                     answer_load
+Resource.error                    Resource.error
+Resource.loading                  Resource.loading
+Resource.reload                   reload_resource
+Resource.status                   Resource.status
 State.add                         add
 State.append                      append_items
 State.at                          item_at
@@ -130,11 +136,11 @@ ui.invoke                         luau-only: a bridge between a script and its h
 ui.now                            now
 ui.on_cleanup                     on_cleanup
 ui.on_mount                       on_mount
-ui.optimistic                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-ui.paged                          odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.optimistic                     optimistic
+ui.paged                          paged
 ui.persist                        luau-only: zgx's Rust API has no persisted state either; it keeps a script's values in its host's storage, where an Odin app reads and writes its own files (core:os, core:encoding/json)
 ui.ref                            ref
-ui.resource                       odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.resource                       resource
 ui.shared                         luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts
 ui.sleep                          luau-only: suspends a script's coroutine (a task); Rust awaits zgx's timer in a task, Odin waits with after, a proc run once later
 ui.sorted                         sorted_items
