@@ -631,6 +631,25 @@ fn image_rendering_reaches_the_scene() {
     assert_eq!(scene.image_rendering(smooth), ImageRendering::Auto);
 }
 
+/// `backface_visibility = "hidden"` reaches the scene, so a face turned
+/// away takes no pointer; "visible" and unsaid show the back.
+#[test]
+fn backface_visibility_reaches_the_scene() {
+    let mut h = Harness::inline(
+        r##"return ui.overlay { w = 100, h = 100,
+            ui.div { id = "hidden", w = 100, h = 100, bg = "#000", rotate_y = 180, backface_visibility = "hidden" },
+            ui.div { id = "visible", w = 100, h = 100, backface_visibility = "visible" },
+            ui.div { id = "unsaid", w = 100, h = 100 } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["hidden", "visible", "unsaid"].map(|id| h.find(id).unwrap());
+    let scene = h.ui.scene.borrow();
+    assert_eq!(
+        ids.map(|id| scene.backface_hidden(id)),
+        [true, false, false]
+    );
+}
+
 /// So on a `ui.image`: the node drawing its picture samples it nearest,
 /// whatever wraps it (a `fallback`'s switch).
 #[test]
@@ -1043,6 +1062,102 @@ fn clip_path_takes_css_clip_paths() {
     let scene = h.ui.scene.borrow();
     let inset = scene.mask(ids[1]).expect("an inset's");
     assert_eq!((inset.offset, inset.size), ((10., 10.), (20., 20.)));
+}
+
+/// `bg_image` takes CSS's gradients as `background-image` does, repeating
+/// ones and conics too, their colours written as anywhere else; following a
+/// state, it changes with it.
+#[test]
+fn bg_image_takes_css_gradients() {
+    use zgx::decoration::{Background, CssGradient, CssGradientKind};
+    let mut h = Harness::inline(
+        r##"local kind = ui.state("kind", "repeating-linear-gradient(45deg, red 0 10px, blue 10px 20px)")
+        return ui.column {
+            ui.div { id = "fixed", w = 40, h = 20,
+                bg_image = "conic-gradient(from 90deg, hsl(270, 50%, 40%), orange)" },
+            ui.div { id = "followed", w = 40, h = 20, bg_image = kind },
+            ui.button { id = "swap", on_click = function()
+                kind:set("radial-gradient(circle, #fff, #000)") end } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["fixed", "followed"].map(|id| h.find(id).unwrap());
+    let background = |h: &Harness, id| {
+        let scene = h.ui.scene.borrow();
+        match scene.kind(id) {
+            zgx::scene::NodeKind::Quad(q) | zgx::scene::NodeKind::Panel { quad: q, .. } => {
+                match q.decoration.as_ref().and_then(|d| d.background.clone()) {
+                    Some(Background::Css(gradient)) => Some((*gradient).clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    };
+    let conic = background(&h, ids[0]).expect("a conic");
+    assert!(matches!(conic.kind, CssGradientKind::Conic { .. }));
+    assert_eq!(conic.stops[0].color, zgx::scene::Color(102, 51, 153, 255));
+    let stripes = background(&h, ids[1]).expect("stripes");
+    assert!(stripes.repeating);
+    assert_eq!(stripes.stops.len(), 4);
+    h.click("swap");
+    h.ui.prepare_frame();
+    let swapped = background(&h, ids[1]).expect("a radial");
+    assert_eq!(
+        swapped,
+        CssGradient::parse("radial-gradient(circle, #fff, #000)").unwrap()
+    );
+}
+
+/// `mask_image` takes CSS's `mask-image`, with `mask_size`,
+/// `mask_position` and `mask_repeat` beside it as CSS's lists: the box
+/// shows through their alpha, made at the flush for its size. Pictures load
+/// as `bg_image`'s do; following a state, it changes with it.
+#[test]
+fn mask_image_takes_css_masks() {
+    // In a Luau string, so `/` even on Windows (a `\` would escape).
+    let png = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/images/components.png"
+    )
+    .replace('\\', "/");
+    let mut h = Harness::inline(&format!(
+        r##"local m = ui.state("m", "linear-gradient(to right, #000 50%, transparent 50%)")
+        return ui.column {{
+            ui.div {{ id = "tiled", w = 40, h = 20, bg = "#fff", mask_image = m,
+                mask_size = "10px 100%", mask_repeat = "repeat-x" }},
+            ui.div {{ id = "picture", w = 40, h = 20, bg = "#fff",
+                mask_image = "url({png})", mask_size = "cover" }},
+            ui.div {{ id = "none", w = 40, h = 20, bg = "#fff", mask_image = "none" }},
+            ui.button {{ id = "swap", on_click = function()
+                m:set("linear-gradient(transparent 50%, #000 50%)") end }} }}"##
+    ));
+    for _ in 0..10 {
+        h.frame();
+    }
+    h.ui.scene.borrow_mut().flush();
+    let ids = ["tiled", "picture", "none"].map(|id| h.find(id).unwrap());
+    // Its alpha at (`x`, `y`) points (the masks are made a texel a point).
+    let alpha = |h: &Harness, id, x: usize, y: usize| {
+        let scene = h.ui.scene.borrow();
+        let mask = scene.mask(id).expect("a mask");
+        let w = mask.image.width() as usize;
+        mask.image.pixels()[(y * w + x) * 4 + 3]
+    };
+    let row: Vec<u8> = (0..12).map(|x| alpha(&h, ids[0], x, 5)).collect();
+    assert_eq!(row, [255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 255, 255]);
+    assert!(
+        (0..40).any(|x| alpha(&h, ids[1], x, 10) > 0),
+        "the picture loaded"
+    );
+    assert!(h.ui.scene.borrow().mask(ids[2]).is_none());
+    h.click("swap");
+    h.ui.prepare_frame();
+    h.ui.scene.borrow_mut().flush();
+    // Tiles 10 wide, their bottom half shown.
+    assert_eq!(
+        (alpha(&h, ids[0], 3, 5), alpha(&h, ids[0], 3, 15)),
+        (0, 255)
+    );
 }
 
 /// `text_gradient` and `text_radial` fill text with a gradient; text

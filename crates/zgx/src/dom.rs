@@ -2451,12 +2451,20 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     }
     let local = s.local_transform;
     if local.set != 0 {
+        // In zgx's order (`LocalTransform::projective`): perspective, the
+        // tilt, then rotate, skew and scale.
         let v = local.values;
+        if v.perspective > 0. {
+            let _ = write!(transform, "perspective({}px) ", num(v.perspective));
+        }
+        if v.rotate_x != 0. {
+            let _ = write!(transform, "rotateX({}rad) ", num(v.rotate_x));
+        }
+        if v.rotate_y != 0. {
+            let _ = write!(transform, "rotateY({}rad) ", num(v.rotate_y));
+        }
         if v.rotate != 0. {
             let _ = write!(transform, "rotate({}rad) ", num(v.rotate));
-        }
-        if v.scale != (1., 1.) {
-            let _ = write!(transform, "scale({},{}) ", num(v.scale.0), num(v.scale.1));
         }
         if v.skew != (0., 0.) {
             let _ = write!(
@@ -2465,6 +2473,9 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
                 num(v.skew.0),
                 num(v.skew.1)
             );
+        }
+        if v.scale != (1., 1.) {
+            let _ = write!(transform, "scale({},{}) ", num(v.scale.0), num(v.scale.1));
         }
         let _ = write!(
             css,
@@ -2498,6 +2509,18 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     }
     if let Some(blur) = o.blur.get() {
         let _ = write!(css, "backdrop-filter:blur({}px);", num(blur));
+    }
+    // An image's picture in its box: its canvas is a replaced element, and
+    // the browser fits it as Chrome does an `<img>`.
+    if let Some(fit) = o.object_fit {
+        let fit = match fit {
+            crate::style::ObjectFit::Fill => "fill",
+            crate::style::ObjectFit::Contain => "contain",
+            crate::style::ObjectFit::Cover => "cover",
+            crate::style::ObjectFit::None => "none",
+            crate::style::ObjectFit::ScaleDown => "scale-down",
+        };
+        let _ = write!(css, "object-fit:{fit};");
     }
     if let Some(options) = &s.layout_options {
         layout_css(options, css);
@@ -2753,6 +2776,23 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if let Some(clip) = cold.clip_path() {
             let _ = write!(css, "clip-path:{};", clip.css());
         }
+        if let Some(mask) = cold.css_mask().filter(|mask| mask.masks()) {
+            css.push_str(&mask.css());
+        }
+        if let Some((x, y)) = cold.object_position {
+            let _ = write!(
+                css,
+                "object-position:{}% {}%;",
+                num(x * 100.),
+                num(y * 100.)
+            );
+        }
+        if let Some(rendering) = cold.image_rendering {
+            css.push_str(match rendering {
+                crate::image::ImageRendering::Pixelated => "image-rendering:pixelated;",
+                _ => "image-rendering:auto;",
+            });
+        }
         if let Some(z) = cold.z {
             let _ = write!(css, "z-index:{z};");
         }
@@ -2797,6 +2837,12 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         }
         if let Some(paint) = &cold.border_image {
             border_image_css(css, cold.border_image_css.with(paint.clone()));
+        }
+        if let Some(hidden) = cold.backface_hidden {
+            css.push_str(match hidden {
+                true => "backface-visibility:hidden;",
+                false => "backface-visibility:visible;",
+            });
         }
     }
 }
@@ -2958,12 +3004,17 @@ fn background_css(css: &mut String, background: &crate::decoration::Background) 
                 .iter()
                 .map(|stop| format!("{} {}%", color_value(stop.color), num(stop.offset * 100.)))
                 .collect();
+            // CSS's angles point up at 0 and turn clockwise; zgx's are
+            // radians clockwise from left to right.
             let _ = write!(
                 css,
                 "background-image:linear-gradient({}deg,{});",
-                num(*angle),
+                num(angle.to_degrees() + 90.),
                 stops.join(",")
             );
+        }
+        Background::Css(gradient) => {
+            let _ = write!(css, "background-image:{};", gradient.css());
         }
         _ => {}
     }
