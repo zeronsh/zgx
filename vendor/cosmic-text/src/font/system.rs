@@ -245,6 +245,11 @@ pub struct FontSystem {
     /// zgx patch: the faces `query_face` found, by family, weight and style.
     face_queries: Vec<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<fontdb::ID>)>,
 
+    /// zgx patch: the faces spans in fallback families take their ascent
+    /// and descent from (`strut_index`), never forgotten: spans keep their
+    /// indices.
+    struts: Vec<fontdb::ID>,
+
     /// zgx patch: `primary_line_metrics`, by family, weight and style.
     line_faces: Vec<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<([f32; 3], bool)>)>,
     /// zgx patch: `primary_line_pitch`'s, their keys apart (`line_pitch_keys`)
@@ -499,6 +504,7 @@ impl FontSystem {
             first_font: Vec::new(),
             first_fallback: Vec::new(),
             face_queries: Vec::new(),
+            struts: Vec::new(),
             line_faces: Vec::new(),
             line_pitches: Vec::new(),
             line_pitch_keys: Vec::new(),
@@ -619,6 +625,7 @@ impl FontSystem {
                 .sum::<usize>()
             + self.face_queries.capacity()
                 * size_of::<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<fontdb::ID>)>()
+            + self.struts.capacity() * size_of::<fontdb::ID>()
             + self.line_faces.capacity()
                 * size_of::<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<([f32; 3], bool)>)>()
             + self.line_pitches.capacity() * size_of::<LinePitch>()
@@ -785,6 +792,25 @@ impl FontSystem {
         self.face_queries
             .push((FamilyOwned::new(family), weight, style, id));
         id
+    }
+
+    /// zgx patch: the index `Attrs::strut` takes for `face`, the primary
+    /// font of a text with fallback families (1 on; 0, none, past the
+    /// 65,535th face).
+    pub fn strut_index(&mut self, face: fontdb::ID) -> u16 {
+        let at = match self.struts.iter().position(|&kept| kept == face) {
+            Some(at) => at,
+            None => {
+                self.struts.push(face);
+                self.struts.len() - 1
+            }
+        };
+        u16::try_from(at + 1).unwrap_or(0)
+    }
+
+    /// zgx patch: the face `strut_index` gave `index`.
+    pub(crate) fn strut_face(&self, index: u16) -> Option<fontdb::ID> {
+        self.struts.get(usize::from(index).checked_sub(1)?).copied()
     }
 
     /// Consume this [`FontSystem`] and return the locale and database.

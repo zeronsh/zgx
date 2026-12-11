@@ -1035,6 +1035,10 @@ export type MessageKey = string
 declare extern type Locale with
 	-- The locale shown: the one asked for, or preferred, as the app has it.
 	read current: string
+	-- The way the locale shown runs.
+	read direction: "ltr" | "rtl"
+	-- The locales the app has, the source first.
+	function locales(self): { string }
 	function get(self): string?
 	function peek(self): string?
 	function set(self, locale: string?): ()
@@ -1058,6 +1062,8 @@ end
 declare extern type Bitmap with
 	w: number
 	h: number
+	-- Its straight RGBA, four bytes a pixel, row by row.
+	function pixels(self): buffer
 end
 -- `ui.json.data`'s (and `load`'s) list or object, read-only, its parts made
 -- as they are read (one of up to 512 values, or of plain values alone, a
@@ -1094,8 +1100,9 @@ declare extern type Brush with
 end
 -- `ui.radial`'s and `ui.conic`'s options: `ry` an ellipse's vertical
 -- radius, `angle` where a conic one starts, `transform` a matrix
--- { a, b, c, d, e, f } (x' = a x + c y + e, y' = b x + d y + f) mapping it.
-export type GradientOptions = { ry: number?, angle: number?, transform: { number }? }
+-- { a, b, c, d, e, f } (x' = a x + c y + e, y' = b x + d y + f) mapping it;
+-- `offsets` (`ui.linear`'s too) where each colour lies, 0 to 1 in order.
+export type GradientOptions = { ry: number?, angle: number?, transform: { number }?, offsets: { number }? }
 
 -- What failed (`ui.try`'s error, a promise's `error`, `:after`'s
 -- `on_error`): the same from every source. Still text where text goes:
@@ -1438,6 +1445,28 @@ export type Socket = {
 	reconnect: () -> (),
 }
 
+-- A caret move or a deletion `el:edit` runs.
+export type EditName =
+	| "left"
+	| "right"
+	| "word_left"
+	| "word_right"
+	| "line_start"
+	| "line_end"
+	| "paragraph_up"
+	| "paragraph_down"
+	| "paragraph_start_up"
+	| "paragraph_start_down"
+	| "document_start"
+	| "document_end"
+	| "backspace"
+	| "delete_word_backward"
+	| "delete_forward"
+	| "delete_word_forward"
+	| "delete_to_line_start"
+	| "delete_to_line_end"
+	| "transpose"
+
 -- A mounted node a script reaches: through `on_mount`, `on_resize`, a ref
 -- or an animation's function values.
 declare extern type Element with
@@ -1486,6 +1515,21 @@ declare extern type Element with
 	-- The selection replaced by `text`, as typing it would (one step of
 	-- undo): a search's Replace.
 	function replace_selection(self, text: string): boolean
+	-- A caret move or a deletion, as its key does it, a move extending the
+	-- selection with `extend`: whether the selection or the text changed.
+	function edit(self, edit: EditName, extend: boolean?): boolean
+	-- Its undo and redo stacks bounded each to `entries` steps and `bytes`
+	-- of the text they keep: false for other elements.
+	function set_history_limits(self, entries: number, bytes: number): boolean
+	-- Its selected text, as its Copy puts it on the clipboard (empty in a
+	-- password field); `cut` then deletes it where the field is editable.
+	-- Nil for other elements.
+	function copy(self): string?
+	function cut(self): string?
+	-- The box of each line its text from `first` to `last` (characters from
+	-- 0, as `selection` counts) runs on, in the window's points, in order:
+	-- a mention's chip wrapped across lines has one on each.
+	function range_boxes(self, first: number, last: number): { { x: number, y: number, width: number, height: number } }
 	-- An editor's text measured at `width` points, whatever its own size,
 	-- without insets or placeholder: its widest hard line, its height
 	-- wrapped at `width`. Read in an effect, it follows the text, an IME
@@ -1609,6 +1653,11 @@ declare extern type Path with
 	-- line from `canvas:line`) is drawn as that shape, not rasterized.
 	function rect(self, x: number, y: number, w: number, h: number, r: number?): Path
 	function ellipse(self, x: number, y: number, w: number, h: number): Path
+	-- `other`'s segments after these (`other` is fixed, as drawing it would).
+	function append(self, other: Path): Path
+	-- Every point mapped by `{ a, b, c, d, e, f }` (SVG's `matrix`) as it's
+	-- built, after any transform already given.
+	function transform(self, matrix: { number }): Path
 end
 export type Paint = Color | Brush
 export type LineCap = "butt" | "round" | "square"
@@ -1855,12 +1904,28 @@ declare extern type Web with
 	unresponsive: boolean
 	-- Why the page's process last ended; nil while it hasn't.
 	termination: ("crashed" | "out_of_memory" | "killed" | "unknown")?
+	-- The pages back from this one, and forward, nearest first.
+	back_list: { WebHistoryItem }
+	forward_list: { WebHistoryItem }
 	function load(self, url: string): ()
 	function html(self, html: string, base_url: string?): ()
 	function back(self): ()
 	function forward(self): ()
+	-- `n` pages through its history (-1 back, 1 forward).
+	function go_to_history(self, n: number): ()
 	function reload(self): ()
 	function stop(self): ()
+	-- The platform's print dialog for the page, as its `window.print()`.
+	function print(self): ()
+	-- Find `text` as a browser's find bar does: the next match (the
+	-- previous with `backwards`) selected and in view, wrapping; asking
+	-- again steps on. `matches` is nil where the platform doesn't count.
+	function find(self, text: string, opts: { backwards: boolean?, case_sensitive: boolean? }?): Promise<{ found: boolean, matches: number? }>
+	-- The find's match unselected, its highlights gone.
+	function clear_find(self): ()
+	-- Decide each navigation before it starts, answering at once (false
+	-- cancels it); nil lets every one go.
+	function set_navigation_policy(self, policy: ((nav: WebNavigation) -> boolean)?): ()
 	function focus(self): ()
 	function blur(self): ()
 	function devtools(self): ()
@@ -1909,8 +1974,33 @@ export type WebOptions = {
 	engine: ("platform" | "ladybird")?,
 	-- Keep each page's icon in `web.favicon`, as a browser's tab shows it.
 	favicons: boolean?,
+	-- Scripts run in each page before its own: in every frame, or the top
+	-- one alone with `main_frame_only`.
+	scripts: { string | { source: string, main_frame_only: boolean? } }?,
+	-- Schemes the app serves (`myapp = function(request) … end`, for
+	-- `myapp://…`): each request answered at once, nil failing it as a
+	-- network error does. Any page in the view can ask (an `<img>`, a
+	-- `fetch`): a scheme that does more than read checks
+	-- `main_document_url`.
+	schemes: { [string]: (request: WebSchemeRequest) -> WebSchemeResponse? }?,
 	[number]: never,
 }
+export type WebHistoryItem = { url: string, title: string }
+export type WebNavigation = {
+	url: string,
+	main_frame: boolean,
+	kind: "link" | "form" | "back_forward" | "reload" | "form_again" | "other",
+	-- The page of the frame that started it ("" for the app's own).
+	source_url: string,
+}
+export type WebSchemeRequest = {
+	url: string,
+	main_document_url: string,
+	method: string,
+	headers: { [string]: string },
+	body: string,
+}
+export type WebSchemeResponse = { status: number?, headers: { [string]: string }?, body: string? }
 export type WebEvent = { kind: "started" | "committed" | "finished" | "failed" | "changed", url: string }
 
 -- `ui.term(id, opts)`: a terminal session (a Ghostty surface with the
@@ -2539,6 +2629,11 @@ export type Styles = {
 	outline: Num?,
 	outline_color: Color?,
 	outline_offset: Num?,
+	-- A second ring this wide inside the outline, between it and the box
+	-- (the background's colour until `outline_inner_color`): keyboard focus
+	-- as Windows draws it. Give the outline an offset at least as wide.
+	outline_inner: number?,
+	outline_inner_color: Color?,
 	-- How the outline is drawn (CSS's `outline-style`): dotted or dashed,
 	-- or dashes `{ length, gap }` (`outline_dash`).
 	outline_style: ("solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset")?,
@@ -2573,6 +2668,10 @@ export type Styles = {
 	fade: Pair?,
 	fade_x: Pair?,
 	fade_sides: Sides?,
+	-- Where `fade`'s and `fade_x`'s bands end, this far in from the clip's
+	-- edges ({ top, bottom }, { left, right }), hiding what runs past them.
+	fade_insets: Pair?,
+	fade_insets_x: Pair?,
 	-- Fade an edge only as far as content runs past it (a list at its top shows no top band).
 	fade_overflow: boolean?,
 	-- Lay its edges on whole points (crisp borders where percentages leave fractions).
@@ -2584,6 +2683,9 @@ export type Styles = {
 	-- At its own size whatever zooms are around it (the window's included).
 	zoom_fixed: boolean?,
 	clip_inset: Sides?,
+	-- `clip_inset` in percent of its own height (top, bottom) and width
+	-- (left, right), following it as it resizes.
+	clip_inset_percent: Sides?,
 	-- Where it clips (overflow = "hidden"), its content fades out over this
 	-- many points inside its rounded edge instead of being cut: with a large
 	-- `rounded` and an animated clip inset, a soft oval that opens.
@@ -2783,6 +2885,8 @@ export type StyleProps = {
 	outline: Reactive<Num>?,
 	outline_color: Reactive<Color>?,
 	outline_offset: Reactive<Num>?,
+	outline_inner: Reactive<number>?,
+	outline_inner_color: Reactive<Color>?,
 	outline_style: ("solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset")?,
 	outline_dash: Reactive<Pair?>?,
 	shadow: Reactive<Shadow>?,
@@ -2804,11 +2908,14 @@ export type StyleProps = {
 	fade: Reactive<Pair>?,
 	fade_x: Reactive<Pair>?,
 	fade_sides: Reactive<Sides>?,
+	fade_insets: Reactive<Pair>?,
+	fade_insets_x: Reactive<Pair>?,
 	fade_overflow: Reactive<boolean>?,
 	snap: Reactive<boolean>?,
 	zoom: Reactive<number>?,
 	zoom_fixed: Reactive<boolean>?,
 	clip_inset: Reactive<Sides>?,
+	clip_inset_percent: Reactive<Sides>?,
 	clip_feather: Reactive<number>?,
 	corner_curve: ("circular" | "continuous")?,
 	bg_clip: Reactive<"border-box" | "padding-box" | "content-box">?,
@@ -3092,6 +3199,10 @@ export type NodeProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: ((request: SelectionCopy) -> ...ClipboardContent?)?,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: ((url: string) -> boolean?)?,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: ((files: { File }, e: PointerEvent) -> ...unknown)?,
@@ -3290,6 +3401,8 @@ export type Props = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -3311,11 +3424,14 @@ export type Props = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -3559,6 +3675,10 @@ export type Props = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -3741,6 +3861,8 @@ export type Props_border_style = ("solid" | "dotted" | "dashed" | "double" | "gr
 export type Props_outline = Reactive<Num>?
 export type Props_outline_color = Reactive<Color>?
 export type Props_outline_offset = Reactive<Num>?
+export type Props_outline_inner = Reactive<number>?
+export type Props_outline_inner_color = Reactive<Color>?
 export type Props_outline_style = ("solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset")?
 export type Props_outline_dash = Reactive<Pair?>?
 export type Props_shadow = Reactive<Shadow>?
@@ -3762,11 +3884,14 @@ export type Props_backdrop_blur = Reactive<Num>?
 export type Props_fade = Reactive<Pair>?
 export type Props_fade_x = Reactive<Pair>?
 export type Props_fade_sides = Reactive<Sides>?
+export type Props_fade_insets = Reactive<Pair>?
+export type Props_fade_insets_x = Reactive<Pair>?
 export type Props_fade_overflow = Reactive<boolean>?
 export type Props_snap = Reactive<boolean>?
 export type Props_zoom = Reactive<number>?
 export type Props_zoom_fixed = Reactive<boolean>?
 export type Props_clip_inset = Reactive<Sides>?
+export type Props_clip_inset_percent = Reactive<Sides>?
 export type Props_clip_feather = Reactive<number>?
 export type Props_corner_curve = ("circular" | "continuous")?
 export type Props_bg_clip = Reactive<"border-box" | "padding-box" | "content-box">?
@@ -3881,6 +4006,7 @@ export type Props_on_aux_click = (((e: AuxClickEvent) -> ...unknown) | Action)?
 export type Props_on_double_click = (((e: PointerEvent) -> ...unknown) | Action)?
 export type Props_on_navigate = (((e: NavigateEvent) -> ...unknown) | Action)?
 export type Props_on_copy = ((request: SelectionCopy) -> ...ClipboardContent?)?
+export type Props_on_link_open = ((url: string) -> boolean?)?
 export type Props_on_file_drop = ((files: { File }, e: PointerEvent) -> ...unknown)?
 export type Props_on_file_hover = ((over: boolean) -> ...unknown)?
 export type Props_on_hover = (((inside: boolean) -> ...unknown) | Action)?
@@ -4020,6 +4146,8 @@ export type ContainerProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -4041,11 +4169,14 @@ export type ContainerProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -4289,6 +4420,10 @@ export type ContainerProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -4502,6 +4637,8 @@ export type GlassProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -4523,11 +4660,14 @@ export type GlassProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -4770,6 +4910,10 @@ export type GlassProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -4991,6 +5135,8 @@ export type ScrollProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -5012,11 +5158,14 @@ export type ScrollProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -5260,6 +5409,10 @@ export type ScrollProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -5498,6 +5651,8 @@ export type TextProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -5519,11 +5674,14 @@ export type TextProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -5767,6 +5925,10 @@ export type TextProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -5964,6 +6126,8 @@ export type MarkdownViewProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -5985,11 +6149,14 @@ export type MarkdownViewProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -6233,6 +6400,10 @@ export type MarkdownViewProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -6532,6 +6703,8 @@ export type RichProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -6553,11 +6726,14 @@ export type RichProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -6801,6 +6977,10 @@ export type RichProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -6992,6 +7172,8 @@ export type ImageProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -7013,11 +7195,14 @@ export type ImageProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -7261,6 +7446,10 @@ export type ImageProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -7469,6 +7658,8 @@ export type SvgProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -7490,11 +7681,14 @@ export type SvgProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -7738,6 +7932,10 @@ export type SvgProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -8057,6 +8255,8 @@ export type Scene3DProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -8078,11 +8278,14 @@ export type Scene3DProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -8326,6 +8529,10 @@ export type Scene3DProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -8540,6 +8747,8 @@ export type CanvasProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -8561,11 +8770,14 @@ export type CanvasProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -8809,6 +9021,10 @@ export type CanvasProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -9032,6 +9248,8 @@ export type CheckboxProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -9053,11 +9271,14 @@ export type CheckboxProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -9301,6 +9522,10 @@ export type CheckboxProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -9502,6 +9727,8 @@ export type InputProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -9523,11 +9750,14 @@ export type InputProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -9771,6 +10001,10 @@ export type InputProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -10181,6 +10415,8 @@ export type ProgressProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -10202,11 +10438,14 @@ export type ProgressProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -10450,6 +10689,10 @@ export type ProgressProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -10642,6 +10885,8 @@ export type SliderProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -10663,11 +10908,14 @@ export type SliderProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -10908,6 +11156,10 @@ export type SliderProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -11118,6 +11370,8 @@ export type SegmentedProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -11139,11 +11393,14 @@ export type SegmentedProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -11387,6 +11644,10 @@ export type SegmentedProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -11590,6 +11851,8 @@ export type StepperProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -11611,11 +11874,14 @@ export type StepperProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -11859,6 +12125,10 @@ export type StepperProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -12063,6 +12333,8 @@ export type DisclosureProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -12084,11 +12356,14 @@ export type DisclosureProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -12332,6 +12607,10 @@ export type DisclosureProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -12547,6 +12826,8 @@ export type AccordionProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -12568,11 +12849,14 @@ export type AccordionProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -12816,6 +13100,10 @@ export type AccordionProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -13007,6 +13295,8 @@ export type SectionProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -13028,11 +13318,14 @@ export type SectionProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -13274,6 +13567,10 @@ export type SectionProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -13488,6 +13785,8 @@ export type SeparatorProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -13509,11 +13808,14 @@ export type SeparatorProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -13757,6 +14059,10 @@ export type SeparatorProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -13954,6 +14260,8 @@ export type TabsProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -13975,11 +14283,14 @@ export type TabsProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -14223,6 +14534,10 @@ export type TabsProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -14442,6 +14757,8 @@ export type TreeProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -14463,11 +14780,14 @@ export type TreeProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -14711,6 +15031,10 @@ export type TreeProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -14926,6 +15250,8 @@ export type DataGridProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -14947,11 +15273,14 @@ export type DataGridProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -15195,6 +15524,10 @@ export type DataGridProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -15406,6 +15739,8 @@ export type CalendarProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -15427,11 +15762,14 @@ export type CalendarProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -15675,6 +16013,10 @@ export type CalendarProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -15879,6 +16221,8 @@ export type DatePickerProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -15900,11 +16244,14 @@ export type DatePickerProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -16148,6 +16495,10 @@ export type DatePickerProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -16350,6 +16701,8 @@ export type TimeFieldProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -16371,11 +16724,14 @@ export type TimeFieldProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -16619,6 +16975,10 @@ export type TimeFieldProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -16820,6 +17180,8 @@ export type ComboboxProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -16841,11 +17203,14 @@ export type ComboboxProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -17089,6 +17454,10 @@ export type ComboboxProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -17298,6 +17667,8 @@ export type CommandPaletteProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -17319,11 +17690,14 @@ export type CommandPaletteProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -17567,6 +17941,10 @@ export type CommandPaletteProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -17764,6 +18142,8 @@ export type SelectProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -17785,11 +18165,14 @@ export type SelectProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -18033,6 +18416,10 @@ export type SelectProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -18237,6 +18624,8 @@ export type SplitProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -18258,11 +18647,14 @@ export type SplitProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -18506,6 +18898,10 @@ export type SplitProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -18766,6 +19162,8 @@ export type ListProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -18787,11 +19185,14 @@ export type ListProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -19035,6 +19436,10 @@ export type ListProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -19326,6 +19731,8 @@ export type LayerProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -19347,11 +19754,14 @@ export type LayerProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -19595,6 +20005,10 @@ export type LayerProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -19806,6 +20220,8 @@ export type ModalProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -19827,11 +20243,14 @@ export type ModalProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -20075,6 +20494,10 @@ export type ModalProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -20304,6 +20727,8 @@ export type PopoverProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -20325,11 +20750,14 @@ export type PopoverProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -20573,6 +21001,10 @@ export type PopoverProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -20812,6 +21244,8 @@ export type MenuItemProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -20833,11 +21267,14 @@ export type MenuItemProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -21077,6 +21514,10 @@ export type MenuItemProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -21277,6 +21718,8 @@ export type SubmenuProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -21298,11 +21741,14 @@ export type SubmenuProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -21546,6 +21992,10 @@ export type SubmenuProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -21766,6 +22216,8 @@ export type WebViewProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -21787,11 +22239,14 @@ export type WebViewProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -22032,6 +22487,10 @@ export type WebViewProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -22131,6 +22590,15 @@ export type WebViewProps = {
 	engine: ("platform" | "ladybird")?,
 	-- Keep each page's icon in `web.favicon`, as a browser's tab shows it.
 	favicons: boolean?,
+	-- Scripts run in each page before its own: in every frame, or the top
+	-- one alone with `main_frame_only`.
+	scripts: { string | { source: string, main_frame_only: boolean? } }?,
+	-- Schemes the app serves (`myapp = function(request) … end`, for
+	-- `myapp://…`): each request answered at once, nil failing it as a
+	-- network error does. Any page in the view can ask (an `<img>`, a
+	-- `fetch`): a scheme that does more than read checks
+	-- `main_document_url`.
+	schemes: { [string]: (request: WebSchemeRequest) -> WebSchemeResponse? }?,
 	[number]: never,
 	-- A `ui.web()` controller, so the page outlives the node; the options
 	-- above make one otherwise.
@@ -22259,6 +22727,8 @@ export type TerminalProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -22280,11 +22750,14 @@ export type TerminalProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -22528,6 +23001,10 @@ export type TerminalProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -22720,6 +23197,8 @@ export type HostViewProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -22741,11 +23220,14 @@ export type HostViewProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -22989,6 +23471,10 @@ export type HostViewProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -23181,6 +23667,8 @@ export type SlotProps = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -23202,11 +23690,14 @@ export type SlotProps = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -23450,6 +23941,10 @@ export type SlotProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -23742,6 +24237,8 @@ export type EachOptions = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -23763,11 +24260,14 @@ export type EachOptions = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -24011,6 +24511,10 @@ export type EachOptions = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -24218,6 +24722,8 @@ export type PresenceOptions = {
 	outline: Props_outline,
 	outline_color: Props_outline_color,
 	outline_offset: Props_outline_offset,
+	outline_inner: Props_outline_inner,
+	outline_inner_color: Props_outline_inner_color,
 	outline_style: Props_outline_style,
 	outline_dash: Props_outline_dash,
 	shadow: Props_shadow,
@@ -24239,11 +24745,14 @@ export type PresenceOptions = {
 	fade: Props_fade,
 	fade_x: Props_fade_x,
 	fade_sides: Props_fade_sides,
+	fade_insets: Props_fade_insets,
+	fade_insets_x: Props_fade_insets_x,
 	fade_overflow: Props_fade_overflow,
 	snap: Props_snap,
 	zoom: Props_zoom,
 	zoom_fixed: Props_zoom_fixed,
 	clip_inset: Props_clip_inset,
+	clip_inset_percent: Props_clip_inset_percent,
 	clip_feather: Props_clip_feather,
 	corner_curve: Props_corner_curve,
 	bg_clip: Props_bg_clip,
@@ -24487,6 +24996,10 @@ export type PresenceOptions = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -25011,6 +25524,28 @@ declare ui: {
 		read_image: () -> Promise<Bitmap?>,
 		write_image: (image: Bitmap) -> Promise<boolean>,
 	},
+	-- The window's find bar (Command-F, Control-F elsewhere) from an app's
+	-- own menu or toolbar: `current` counts from 1.
+	find_in_page: {
+		open: () -> boolean,
+		close: () -> (),
+		find: (query: string) -> (),
+		use_selection: () -> boolean,
+		next: () -> (),
+		previous: () -> (),
+		status: () -> { open: boolean, query: string, count: number, done: boolean, current: number? },
+		set_enabled: (on: boolean) -> (),
+	},
+	-- The text a person selected in the window's selectable text (a field's
+	-- is `el:selection()`), as its menus copy it.
+	text_selection: {
+		text: () -> string,
+		html: () -> string,
+		has: () -> boolean,
+		clear: () -> (),
+		select_all: (el: Element) -> boolean,
+		look_up: () -> boolean,
+	},
 	-- The files the user picks: a promise of a list of `File` (empty if
 	-- they cancel).
 	open_files: (opts: FilePickerOptions?) -> Promise<{ File }>,
@@ -25138,7 +25673,7 @@ declare ui: {
 	-- `{ notation = "compact" }` gives "1.2K", `{ sign = "always" }` "+3".
 	number: (n: number, opts: NumberOptions?) -> string,
 	path: () -> Path,
-	linear: (x1: number, y1: number, x2: number, y2: number, colors: { read [number]: Color }) -> Brush,
+	linear: (x1: number, y1: number, x2: number, y2: number, colors: { read [number]: Color }, opts: GradientOptions?) -> Brush,
 	-- `draw` as a canvas would show it, as a PNG in base64, with no window:
 	-- `width * scale` by `height * scale` pixels, `x`, `y` at its top left.
 	-- (nil with `file`; a `RenderedFile` with `file` and `append`.)

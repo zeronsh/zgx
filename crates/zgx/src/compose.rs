@@ -1758,7 +1758,8 @@ impl View {
     }
     /// `children`, already a vector: taken as it is when this view has none,
     /// where `children` would move each view (hundreds of bytes) again.
-    #[inline]
+    /// Always inlined: out of line, each call moves this view in and out.
+    #[inline(always)]
     pub fn children_vec(mut self, mut children: Vec<View>) -> Self {
         match self.children.is_empty() {
             true => self.children = children,

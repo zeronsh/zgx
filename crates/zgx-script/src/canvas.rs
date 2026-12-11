@@ -117,6 +117,34 @@ impl UserData for PathUd {
             })?;
             Ok(this)
         });
+        // `other`'s segments, after these: `other` is fixed as drawing it
+        // would fix it.
+        methods.add_function(
+            "append",
+            |_, (this, other): (mlua::AnyUserData, mlua::AnyUserData)| {
+                let other = other.borrow::<PathUd>()?.path()?;
+                this.borrow::<PathUd>()?.with(|b| {
+                    b.append(&other);
+                })?;
+                Ok(this)
+            },
+        );
+        // Every point, those added before too, mapped by `{ a, b, c, d, e, f }`
+        // (SVG's `matrix`) as it's built, after any transform already given.
+        methods.add_function(
+            "transform",
+            |_, (this, matrix): (mlua::AnyUserData, Vec<f32>)| {
+                let [a, b, c, d, tx, ty] = matrix[..] else {
+                    return Err(mlua::Error::runtime(
+                        "a path's `transform` is six numbers, { a, b, c, d, e, f }",
+                    ));
+                };
+                this.borrow::<PathUd>()?.with(|p| {
+                    p.transform(Affine { a, b, c, d, tx, ty });
+                })?;
+                Ok(this)
+            },
+        );
     }
 }
 
@@ -605,11 +633,14 @@ pub(crate) fn install(lua: &Lua, ui: &Table) -> mlua::Result<()> {
     )?;
     ui.set(
         "linear",
-        lua.create_function(|_, (x1, y1, x2, y2, stops): (f32, f32, f32, f32, Table)| {
-            Brush::linear(Point::new(x1, y1), Point::new(x2, y2), even_stops(&stops)?)
-                .map(BrushUd)
-                .map_err(mlua::Error::runtime)
-        })?,
+        lua.create_function(
+            |_, (x1, y1, x2, y2, stops, options): (f32, f32, f32, f32, Table, Option<Table>)| {
+                let stops = gradient_stops(&stops, options.as_ref())?;
+                Brush::linear(Point::new(x1, y1), Point::new(x2, y2), stops)
+                    .map(BrushUd)
+                    .map_err(mlua::Error::runtime)
+            },
+        )?,
     )?;
     ui.set(
         "radial",
@@ -622,7 +653,7 @@ pub(crate) fn install(lua: &Lua, ui: &Table) -> mlua::Result<()> {
                 let placed = Affine::scale(r, ry)
                     .then(Affine::translation(cx, cy))
                     .then(gradient_transform(options.as_ref())?);
-                Brush::radial(placed, even_stops(&stops)?)
+                Brush::radial(placed, gradient_stops(&stops, options.as_ref())?)
                     .map(BrushUd)
                     .map_err(mlua::Error::runtime)
             },
@@ -639,7 +670,7 @@ pub(crate) fn install(lua: &Lua, ui: &Table) -> mlua::Result<()> {
                 let placed = Affine::rotation(angle.to_radians())
                     .then(Affine::translation(cx, cy))
                     .then(gradient_transform(options.as_ref())?);
-                Brush::conic(placed, even_stops(&stops)?)
+                Brush::conic(placed, gradient_stops(&stops, options.as_ref())?)
                     .map(BrushUd)
                     .map_err(mlua::Error::runtime)
             },
@@ -1079,15 +1110,26 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 /// A gradient's colours, spread evenly from offset 0 to 1.
-fn even_stops(stops: &Table) -> mlua::Result<Vec<GradientStop>> {
+/// A gradient's colours, spread evenly or at its `offsets` option (0 to 1,
+/// in order, one a colour).
+fn gradient_stops(stops: &Table, options: Option<&Table>) -> mlua::Result<Vec<GradientStop>> {
     let colors: Vec<mlua::Value> = stops.sequence_values().collect::<mlua::Result<_>>()?;
+    let offsets = options
+        .map(|o| o.get::<Option<Vec<f32>>>("offsets"))
+        .transpose()?
+        .flatten();
+    if offsets.as_ref().is_some_and(|o| o.len() != colors.len()) {
+        return Err(mlua::Error::runtime(
+            "a gradient's `offsets` are one a colour",
+        ));
+    }
     let n = colors.len().max(2) - 1;
     colors
         .iter()
         .enumerate()
         .map(|(i, c)| {
             Ok(GradientStop {
-                offset: i as f32 / n as f32,
+                offset: offsets.as_ref().map_or(i as f32 / n as f32, |o| o[i]),
                 color: color(c)?,
             })
         })

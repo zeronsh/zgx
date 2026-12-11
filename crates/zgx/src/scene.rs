@@ -3813,9 +3813,9 @@ pub struct Scene {
     /// looked at for overlap (`Isolation::Queued`): `regroup` looks again.
     regroup: Vec<NodeId>,
     /// Translucent nodes nothing they paint overlapped when looked at
-    /// (`Isolation::Watched`), with their own ink then: `rewatch` looks
+    /// (`Isolation::Watched`), with their own ink and box then: `rewatch` looks
     /// at each as a flush starts for a change under it.
-    watched: Vec<(NodeId, Option<Rect>)>,
+    watched: Vec<(NodeId, Option<Rect>, Rect)>,
     /// `overlaps_within`'s nodes to look in and inks, kept for the next.
     overlap_stack: Vec<NodeId>,
     overlap_inks: Vec<Rect>,
@@ -10109,7 +10109,7 @@ impl Scene {
             * match align {
                 TextAlign::Center => 0.5,
                 TextAlign::Right | TextAlign::End => 1.,
-                TextAlign::Start | TextAlign::Left => 0.,
+                TextAlign::Start | TextAlign::Left | TextAlign::Justify => 0.,
             };
         (wrap, inset)
     }
@@ -11558,8 +11558,9 @@ impl Scene {
                 self.mark_layers_above(id);
             } else {
                 self.node_mut(id).set_isolation(Isolation::Watched);
-                let own = self.own_ink_apart(id);
-                self.watched.push((id, own));
+                let own = self.own_overlap_ink(id);
+                let bounds = self.node(id).bounds;
+                self.watched.push((id, own, bounds));
             }
         }
         self.overlap_stack = stack;
@@ -11577,6 +11578,21 @@ impl Scene {
             current = node.parent;
         }
     }
+    /// What `id` paints of its own, as the look for overlap takes it
+    /// (`overlaps_within`), and as a watched node's is compared
+    /// (`still_watched`): a box filling nothing paints none (a clear box
+    /// filled where it is then changes it), and, as `ink` takes them, a
+    /// box's own paint (its shadows) isn't cut by its clip, a text's is.
+    fn own_overlap_ink(&self, id: NodeId) -> Option<Rect> {
+        let node = self.node(id);
+        match &node.kind {
+            NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } if quad.paints_nothing() => None,
+            NodeKind::Quad(_) | NodeKind::Panel { .. } => self.own_ink_apart(id),
+            _ => self
+                .own_ink_apart(id)
+                .and_then(|ink| clipped_bounds(Some(ink), node.bounds, &node.style)),
+        }
+    }
     /// Whether anything `id` paints overlaps anything else it paints, as far
     /// as their inks tell: its own box against each child's ink, the
     /// children's against each other's, and so on down; a layer inside it
@@ -11592,18 +11608,7 @@ impl Scene {
                 continue;
             }
             inks.clear();
-            // As `ink` takes them: a box's own paint (its shadows) isn't cut
-            // by its clip, what it holds is.
-            let own = match &node.kind {
-                NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } if quad.paints_nothing() => {
-                    None
-                }
-                NodeKind::Quad(_) | NodeKind::Panel { .. } => self.own_ink_apart(at),
-                _ => self
-                    .own_ink_apart(at)
-                    .and_then(|ink| clipped_bounds(Some(ink), node.bounds, &node.style)),
-            };
-            inks.extend(own);
+            inks.extend(self.own_overlap_ink(at));
             for &child in children {
                 let Some(ink) = self
                     .ink_alone(child)
@@ -11636,51 +11641,58 @@ impl Scene {
     #[inline(never)]
     fn rewatch(&mut self) {
         let mut at = 0;
-        while let Some(&(id, own)) = self.watched.get(at) {
-            if self.watched_unchanged(id) || self.still_watched(id, own) {
+        while let Some(&(id, _, bounds)) = self.watched.get(at) {
+            if self.watched_unchanged(id, bounds) || self.still_watched(at) {
                 at += 1;
                 continue;
             }
             self.watched.swap_remove(at);
         }
     }
-    /// Whether watched `id` is still watched with its own cached ink: a
-    /// walk up from any change under it or of it would have cleared it.
-    /// One look at its slot.
+    /// Whether watched `id`, looked at in `bounds`, is still watched with
+    /// nothing under it or of it changed: its own cached ink still there (a
+    /// walk up from any change under it or of it clears it), or, laid out
+    /// again in place (which clears it too: a box nothing paints has it
+    /// cleared each flush and never asked for again), its children's inks
+    /// there and its own paint as it was. Looked at with no call.
     #[inline(always)]
-    fn watched_unchanged(&self, id: NodeId) -> bool {
+    fn watched_unchanged(&self, id: NodeId, bounds: Rect) -> bool {
         self.slots.get(id.index as usize).is_some_and(|slot| {
             slot.generation == id.generation
                 && slot.node.as_ref().is_some_and(|node| {
-                    node.bounds_valid.get() & INK_VALID != 0
-                        && node.isolation() == Isolation::Watched
+                    node.isolation() == Isolation::Watched
+                        && (node.bounds_valid.get() & INK_VALID != 0
+                            || node.dirty & (PAINT | PAINTED) == 0
+                                && same_box(node.bounds, bounds)
+                                && self.children_raw(node).iter().all(|&child| {
+                                    self.tree_node(child).bounds_valid.get() & INK_VALID != 0
+                                }))
                 })
         })
     }
-    /// `rewatch` for watched `id` whose own cached ink is gone, or which
-    /// is gone or no longer watched: whether it stays watched, nothing
-    /// under it or of it changed; queued for `regroup` if it changed.
+    /// `rewatch` for the watched node at `at` that `watched_unchanged`
+    /// can't tell is as it was: whether it stays watched, nothing under it
+    /// changed and its own ink as it was (its box kept for the next look);
+    /// queued for `regroup` if it changed.
     #[cold]
     #[inline(never)]
-    fn still_watched(&mut self, id: NodeId, own: Option<Rect>) -> bool {
+    fn still_watched(&mut self, at: usize) -> bool {
+        let (id, own, _) = self.watched[at];
         if !self.contains(id) || self.node(id).isolation() != Isolation::Watched {
             return false;
         }
-        if !self.changed_under(id, own) {
+        let node = self.node(id);
+        let held = self
+            .children_raw(node)
+            .iter()
+            .all(|&child| self.tree_node(child).bounds_valid.get() & INK_VALID != 0);
+        if held && self.own_overlap_ink(id) == own {
+            self.watched[at].2 = self.node(id).bounds;
             return true;
         }
         self.node_mut(id).set_isolation(Isolation::Queued);
         self.regroup.push(id);
         false
-    }
-    /// Whether watched `id`'s overlap may differ from when it was looked
-    /// at, its own ink then `own` (`rewatch`).
-    fn changed_under(&self, id: NodeId, own: Option<Rect>) -> bool {
-        let node = self.node(id);
-        self.children_raw(node)
-            .iter()
-            .any(|&child| self.tree_node(child).bounds_valid.get() & INK_VALID == 0)
-            || self.own_ink_apart(id) != own
     }
     /// Moves `id`'s count from `from` to `to`: isolated nodes are counted
     /// (`isolation_count`); watched and grouped ones have their lists.
@@ -11733,7 +11745,7 @@ impl Scene {
         if !self
             .watched
             .iter()
-            .all(|&(id, _)| self.watched_unchanged(id))
+            .all(|&(id, _, bounds)| self.watched_unchanged(id, bounds))
         {
             self.rewatch();
         }
@@ -14079,7 +14091,9 @@ impl Scene {
             return bounds;
         }
         let x = match align {
-            crate::text_layout::TextAlign::Start | crate::text_layout::TextAlign::Left => bounds.x,
+            crate::text_layout::TextAlign::Start
+            | crate::text_layout::TextAlign::Left
+            | crate::text_layout::TextAlign::Justify => bounds.x,
             crate::text_layout::TextAlign::Center => bounds.x + (bounds.width - width) / 2.,
             crate::text_layout::TextAlign::Right | crate::text_layout::TextAlign::End => {
                 bounds.x + bounds.width - width
@@ -19022,6 +19036,7 @@ impl Scene {
                     | NodeKind::Quad(_)
                     | NodeKind::Panel { .. }
                     | NodeKind::Image(_)
+                    | NodeKind::Svg(_)
                     | NodeKind::Container(_)
             )
         {
@@ -19831,6 +19846,13 @@ fn translucent(opacity: f32) -> bool {
 #[inline(always)]
 fn translucent_bits(opacity: f32) -> bool {
     opacity.to_bits().wrapping_sub(1) < 1f32.to_bits() - 1
+}
+/// Whether two boxes are the same, bit for bit: integer compares, no
+/// unordered case (a box `-0` wide against `0` differs, a look for nothing).
+#[inline(always)]
+fn same_box(a: Rect, b: Rect) -> bool {
+    [a.x, a.y, a.width, a.height].map(f32::to_bits)
+        == [b.x, b.y, b.width, b.height].map(f32::to_bits)
 }
 /// Whether either of two opacities (clamped, `finite_opacity`) may be at
 /// an end, 0 or 1, on their bits less one: 0's wrap to the largest, 1's is

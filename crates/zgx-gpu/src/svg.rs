@@ -131,9 +131,12 @@ impl SvgCache {
         {
             return Err(GpuError("invalid SVG size".into()));
         }
+        // Whole pixels, a box snapped to them (24 points at 1.25x, 30
+        // pixels, can come back 30.000002) taking no extra one: a raster a
+        // pixel larger than its quad is drawn resampled, soft.
         let (width, height) = (
-            (width * scale).ceil() as u32,
-            (height * scale).ceil() as u32,
+            (width * scale - 1e-3).ceil().max(1.) as u32,
+            (height * scale - 1e-3).ceil().max(1.) as u32,
         );
         if (u64::from(width) * u64::from(height))
             .checked_mul(4)
@@ -247,6 +250,23 @@ mod tests {
         let fourth = cache.get(node, &rotated, 20., 20., 1.).unwrap();
         assert!(Arc::ptr_eq(&third, &fourth));
         assert_eq!(cache.rasterizations(), 1);
+    }
+    /// A box snapped to whole pixels (24 points at 1.25x: 30 pixels, in
+    /// floats a hair over) is rasterized at those pixels, not one more.
+    #[test]
+    fn a_raster_on_whole_pixels_takes_no_extra_one() {
+        let mut scene = Scene::new(100., 100.);
+        let source=Arc::new(SvgData::new(&b"<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10' fill='red'/></svg>"[..]).unwrap());
+        let node = scene.append(
+            scene.root(),
+            NodeKind::Svg(source.clone()),
+            Default::default(),
+        );
+        let width = 43_f32 / 1.25 - 13. / 1.25;
+        let image = SvgCache::default()
+            .get(node, &source, width, 24.0002, 1.25)
+            .unwrap();
+        assert_eq!((image.width(), image.height()), (30, 30));
     }
     #[test]
     fn removed_svg_source_drops_before_next_paint_and_transform_keeps_pixels() {

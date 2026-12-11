@@ -3,6 +3,7 @@
 package zgx_test
 
 import "core:fmt"
+import "core:slice"
 import "core:testing"
 import "core:time"
 import ui "lib:zgx"
@@ -143,6 +144,43 @@ a_subtree_takes_a_theme_of_its_own :: proc(t: ^testing.T) {
 	ui.wait(h, 0)
 	picked, _ = ui.headless_bounds(h, "picked", 1)
 	testing.expect_value(t, picked[2], 90)
+}
+
+// Themes as Luau's `ui.theme` has them: one registered from its JSON, named
+// among the rest, a default a choice of the app's keeps, its tokens read, and
+// a pair followed as the system's appearance is (dark until a host says).
+@(test)
+themes_register_read_and_follow_the_system :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	name, ok := ui.register_theme(`{"name": "core-test-paper", "type": "light", "tokens": {"accent": "#ff0000"}}`)
+	defer delete(name)
+	testing.expectf(t, ok && name == "core-test-paper", "registered: %s", name)
+	why, bad := ui.register_theme(`{"type": "light"}`, context.temp_allocator)
+	testing.expectf(t, !bad && why != "", "no name: %s", why)
+	testing.expect(t, slice.contains(ui.theme_names(context.temp_allocator), "core-test-paper"))
+	testing.expect(t, ui.default_theme("core-test-paper"))
+	now, kind := ui.current_theme()
+	testing.expect_value(t, now, "core-test-paper")
+	testing.expect_value(t, kind, ui.Theme_Kind.Light)
+	accent, is_color := ui.token_value(ui.token("accent")).(ui.Rgba)
+	testing.expect(t, is_color && accent == ui.Rgba{0xff0000ff})
+	gap := ui.token("core_test.gap")
+	testing.expect(t, ui.declare(gap, "12"))
+	spacing, is_number := ui.token_value(gap).(f64)
+	testing.expect(t, is_number && spacing == 12)
+	testing.expect(t, ui.token_value(ui.token("core_test.unset")) == nil)
+	// The app's choice stands over a default.
+	testing.expect(t, ui.set_theme("zgx-dark"))
+	ui.default_theme("core-test-paper")
+	now, kind = ui.current_theme()
+	testing.expect_value(t, now, "zgx-dark")
+	testing.expect_value(t, kind, ui.Theme_Kind.Dark)
+	// The system's appearance followed: dark here, so the first.
+	ui.follow_system_theme([2]string{"core-test-paper", "zgx-light"})
+	now, _ = ui.current_theme()
+	testing.expect_value(t, now, "core-test-paper")
+	ui.follow_system_theme(nil)
 }
 
 // Rows 40 tall, a header each ten (10 tall): given by place.

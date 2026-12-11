@@ -222,3 +222,46 @@ text_and_mask_gradients_radials_and_text_shadows_build :: proc(t: ^testing.T) {
 	testing.expect(t, ok && b[2] >= 39.5 && b[2] <= 40.5)
 	for s in ([]string{"shadowed", "linear", "radial"}) {testing.expectf(t, ui.has_text(h, s), "shows %s", s)}
 }
+
+@(test)
+sizes_take_css_math_and_margins_auto :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	calc, clamped, centred, pushed, wrapped, plain := ui.ref(), ui.ref(), ui.ref(), ui.ref(), ui.ref(), ui.ref()
+	defer for r in ([]ui.Ref{calc, clamped, centred, pushed, wrapped, plain}) {ui.release_ref(r)}
+	heading := "A heading long enough to wrap onto a second short line"
+	ui.mount(h, ui.column({
+		ui.w(400),
+		ui.row({ui.div({ui.ref(calc), ui.w("calc(100% - 24px)"), ui.h(10)})}),
+		ui.row({ui.div({ui.ref(clamped), ui.w("min(120px, 100%)"), ui.max_h("clamp(4px, 20px, 8px)"), ui.h(10)})}),
+		// `auto` margins take the room to spare: centred, or pushed to the end.
+		ui.column({ui.div({ui.ref(centred), ui.w(100), ui.h(10), ui.mx("auto")})}),
+		ui.row({ui.div({ui.ref(pushed), ui.w(100), ui.h(10), ui.ml("auto")})}),
+		ui.row({ui.w(300), ui.text({ui.ref(wrapped), ui.wrap("balance"), heading})}),
+		ui.row({ui.w(300), ui.text({ui.ref(plain), ui.wrap(), heading})}),
+		// A family list, the font's own line spacing again, and the styles
+		// new to scripts and Odin alike.
+		ui.text({ui.font("Nothing Installed, sans"), "listed"}),
+		ui.text({ui.line_height("normal"), "normal"}),
+		ui.div({
+			ui.w(40), ui.h(40), ui.outline(2), ui.outline_offset(3), ui.outline_inner(2),
+			ui.outline_inner_color(ui.rgb(0xffffff)), ui.overflow(.Hidden), ui.fade(8, 8),
+			ui.fade_insets(4, 4), ui.fade_x(8, 8), ui.fade_insets_x(2, 2), ui.clip_inset_percent(0, 0, 50, 0),
+		}),
+	}))
+	ui.wait(h, 0)
+	b, ok := ui.bounds(calc)
+	testing.expectf(t, ok && abs(b[2] - 376) < 0.5, "calc: %v", b)
+	b, ok = ui.bounds(clamped)
+	testing.expectf(t, ok && abs(b[2] - 120) < 0.5 && abs(b[3] - 8) < 0.5, "min and clamp: %v", b)
+	b, ok = ui.bounds(centred)
+	testing.expectf(t, ok && abs(b[0] - 150) < 0.5, "mx auto: %v", b)
+	b, ok = ui.bounds(pushed)
+	testing.expectf(t, ok && abs(b[0] - 300) < 0.5, "ml auto: %v", b)
+	balanced, _ := ui.bounds(wrapped)
+	greedy, _ := ui.bounds(plain)
+	// Balanced, it wraps as often (its box is as it was; its lines break
+	// nearer the middle).
+	testing.expectf(t, balanced[3] > 20 && balanced[3] == greedy[3], "balanced %v, greedy %v", balanced, greedy)
+	testing.expect(t, ui.has_text(h, "listed") && ui.has_text(h, "normal"))
+}
