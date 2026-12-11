@@ -1,6 +1,7 @@
 //! Bounded image decoding and SVG rasterization, independent of a GPU device:
 //! zgx-gpu's (`zgx_gpu::assets`), and a page's, which has no renderer of
-//! zgx's.
+//! zgx's. And the files a picture made (`ui.render_canvas`) is written as,
+//! the same bytes on the desktop and in a page.
 use std::{fmt, io::Cursor, sync::Arc};
 use zgx::image::ImageData;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -837,6 +838,69 @@ pub fn decode_gif(_: &[u8]) -> Result<Arc<zgx::animation::Animation>, DecodeErro
     Err(DecodeError(
         "GIF images need zgx-gpu's `gif` feature".into(),
     ))
+}
+
+/// The most a picture (`ui.render_canvas`) may take: 32 MiB of pixels.
+#[doc(hidden)]
+pub const PICTURE_BUDGET: usize = 32 * 1024 * 1024;
+/// The most a picture written to a file may take: 256 MiB of pixels, 8192
+/// by 8192 or a 1440 by 900 screen at 4x.
+#[doc(hidden)]
+pub const FILE_BUDGET: usize = 256 * 1024 * 1024;
+/// `image` (straight RGBA) as a JPEG file's bytes at `quality` (1 to 100).
+/// JPEG keeps no transparency: what's see-through is laid over white.
+#[doc(hidden)]
+#[cfg(feature = "jpeg")]
+pub fn encode_jpeg(image: &ImageData, quality: u8) -> Result<Vec<u8>, DecodeError> {
+    let mut rgb = Vec::with_capacity(image.pixels().len() / 4 * 3);
+    for px in image.pixels().as_chunks::<4>().0 {
+        let a = u32::from(px[3]);
+        for &c in &px[..3] {
+            rgb.push(((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8);
+        }
+    }
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality.clamp(1, 100))
+        .encode(
+            &rgb,
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| DecodeError(e.to_string()))?;
+    Ok(bytes)
+}
+/// `image` as a WebP file's bytes, lossless (8-bit RGBA).
+#[doc(hidden)]
+#[cfg(feature = "webp")]
+pub fn encode_webp(image: &ImageData) -> Result<Vec<u8>, DecodeError> {
+    use image::ImageEncoder;
+    let mut bytes = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+        .write_image(
+            image.pixels(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|e| DecodeError(e.to_string()))?;
+    Ok(bytes)
+}
+/// `image` as a PNG file's bytes (8-bit RGBA).
+#[doc(hidden)]
+#[cfg(feature = "png")]
+pub fn encode_png(image: &ImageData) -> Result<Vec<u8>, DecodeError> {
+    use image::ImageEncoder;
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(
+            image.pixels(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|e| DecodeError(e.to_string()))?;
+    Ok(bytes)
 }
 
 #[cfg(test)]

@@ -114,6 +114,8 @@ def main() -> int:
                    lambda: "background ok" in driver.text(), end) and ok
         ok = until("a PNG decodes as on the desktop",
                    lambda: "decoded 2x1 ff0000ff 0000ff80" in driver.text(), end) and ok
+        ok = until("a drawing renders to a PNG in the page, its view placed",
+                   lambda: "rendered 2x1 0000ffff 00ff00ff" in driver.text(), end) and ok
         if ok:
             driver.click("Add one")
             ok = until("a press of its button counts", lambda: "Clicked 1 times" in driver.text(), end)

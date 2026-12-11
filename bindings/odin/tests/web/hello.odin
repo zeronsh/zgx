@@ -4,8 +4,10 @@
 // defines the same helpers, and the link must take Odin's, not trap),
 // messages read from its locales folder, which build.sh puts in the page,
 // work off the app's thread (`ui.background`: in a page, its next turn,
-// once `main` has returned) posting what it made back to the interface, and
-// a PNG decoded (`ui.decode_image`) as on the desktop.
+// once `main` has returned) posting what it made back to the interface, a
+// PNG decoded (`ui.decode_image`) as on the desktop, and a drawing made into
+// a PNG (`ui.render_canvas`: the page's Canvas 2D on a canvas no one sees)
+// and decoded back.
 //
 //	bindings/odin/web/build.sh bindings/odin/tests/web target/odin-web-hello \
 //	  -collection:lib=bindings/odin -collection:foreign=<folder>
@@ -50,6 +52,31 @@ decoded :: proc() -> string {
 	return fmt.aprintf("decoded %dx%d %02x%02x%02x%02x %02x%02x%02x%02x", w, h, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7])
 }
 
+// Three squares, red, blue and green, one point each.
+squares :: proc(c: ui.Canvas, w, h: f32) {
+	colors := [3]u32{0xff0000, 0x0000ff, 0x00ff00}
+	for color, i in colors {
+		p := ui.path()
+		defer ui.release_path(p)
+		ui.path_rect(p, f32(i), 0, 1, 1)
+		ui.canvas_fill(c, p, ui.rgb(color))
+	}
+}
+
+// The squares from the drawing's point 1 on, two points wide: blue, then
+// green, as a PNG's pixels read back.
+rendered :: proc() -> string {
+	png, why := ui.render_canvas(squares, {width = 2, height = 1, x = 1}, context.temp_allocator)
+	if why != "" {return fmt.aprintf("render: %s", why)}
+	b, bad := ui.decode_image(png)
+	if b == nil {return fmt.aprintf("rendered, undecoded: %s", bad)}
+	defer ui.release_bitmap(b)
+	w, h := ui.bitmap_size(b)
+	p := ui.bitmap_pixels(b, context.temp_allocator)
+	if len(p) != 8 {return fmt.aprintf("rendered %dx%d, %d bytes", w, h, len(p))}
+	return fmt.aprintf("rendered %dx%d %02x%02x%02x%02x %02x%02x%02x%02x", w, h, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7])
+}
+
 app :: proc() -> ui.Node {
 	count = ui.state(0)
 	done = ui.state("background waits")
@@ -69,6 +96,7 @@ app :: proc() -> ui.Node {
 		ui.button({ui.on_click(in_french), "Français"}),
 		ui.text({done}),
 		ui.text({decoded()}),
+		ui.text({rendered()}),
 	})
 }
 

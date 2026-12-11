@@ -38,6 +38,8 @@ mod tasks;
 mod template;
 
 #[doc(hidden)]
+pub use canvas::picture;
+#[doc(hidden)]
 pub use idle::{trim_armed, trims};
 pub use mount::{Mounted, flush, live_nodes, mount, mount_in_body};
 #[doc(hidden)]
