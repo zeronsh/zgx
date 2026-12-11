@@ -105,7 +105,8 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
         }
     }
     let mut style = format!(
-        "position:absolute;left:{x}px;top:{y}px;width:{w}px;font:{}{} {}px/{}px {family};color:{}",
+        // zgx breaks a word too long for its line, as zgx-dom writes it.
+        "position:absolute;left:{x}px;top:{y}px;width:{w}px;overflow-wrap:anywhere;font:{}{} {}px/{}px {family};color:{}",
         if face.italic { "italic " } else { "" },
         face.weight,
         face.size,
