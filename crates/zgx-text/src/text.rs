@@ -424,6 +424,7 @@ pub(crate) fn alignment(font: &zgx::text_layout::FontStyle) -> Option<cosmic_tex
         zgx::text_layout::TextAlign::Right | zgx::text_layout::TextAlign::End => {
             cosmic_text::Align::Right
         }
+        zgx::text_layout::TextAlign::Justify => cosmic_text::Align::Justified,
     })
 }
 fn family(family: &zgx::text_layout::FontFamily) -> Family<'_> {
