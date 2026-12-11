@@ -94,9 +94,9 @@ fn glyph_mask(
     let mut at = 0;
     // Skia's path: y down (fontations' pen negates y), then the subpixel
     // offset (`SkPath::makeOffset`), down for a positive y here.
-    let point = |i: usize| P {
-        x: points[i].x + offset.x,
-        y: -points[i].y + -offset.y,
+    let point = |v: &Vector| P {
+        x: v.x + offset.x,
+        y: -v.y + -offset.y,
     };
     let mut open = false;
     let mut last_move = 0;
@@ -107,7 +107,7 @@ fn glyph_mask(
                     break;
                 }
                 last_move = path.pts.len();
-                path.pts.push(point(at));
+                path.pts.push(point(&points[at]));
                 path.verbs.push(PVerb::Move);
                 at += 1;
                 open = true;
@@ -138,10 +138,8 @@ fn glyph_mask(
                     path.verbs.push(PVerb::Move);
                     open = true;
                 }
-                for _ in 0..n {
-                    path.pts.push(point(at));
-                    at += 1;
-                }
+                path.pts.extend(points[at..at + n].iter().map(point));
+                at += n;
                 path.verbs.push(v);
             }
         }
@@ -306,7 +304,11 @@ impl IRect {
 }
 
 impl Rect {
-    /// `SkRect::Bounds`: none for no points or a point not finite.
+    /// `SkRect::Bounds`: none for no points or a point not finite. As
+    /// Skia finds it: a product of zero and every coordinate, a NaN once
+    /// one isn't finite, and the least and most by comparison (a zero's
+    /// sign aside, as `min` and `max` give them; only `round_out` reads
+    /// them).
     fn bounds(pts: &[P]) -> Option<Rect> {
         let first = *pts.first()?;
         let mut r = Rect {
@@ -315,14 +317,17 @@ impl Rect {
             r: first.x,
             b: first.y,
         };
+        let mut accum = 0.0_f32;
         for p in pts {
-            if !p.is_finite() {
-                return None;
-            }
-            r.l = r.l.min(p.x);
-            r.t = r.t.min(p.y);
-            r.r = r.r.max(p.x);
-            r.b = r.b.max(p.y);
+            accum *= p.x;
+            accum *= p.y;
+            r.l = if p.x < r.l { p.x } else { r.l };
+            r.t = if p.y < r.t { p.y } else { r.t };
+            r.r = if p.x > r.r { p.x } else { r.r };
+            r.b = if p.y > r.b { p.y } else { r.b };
+        }
+        if accum.is_nan() {
+            return None;
         }
         Some(r)
     }
