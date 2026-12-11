@@ -176,6 +176,98 @@ fn scrolling_back_builds_nothing() {
     }
 }
 
+thread_local! {
+    static KEYS_HASHED: Cell<usize> = const { Cell::new(0) };
+}
+/// A row's key that counts how often it is hashed: what a list looks its
+/// rows up by.
+#[derive(Clone, PartialEq, Eq)]
+struct Hashed(usize);
+impl std::hash::Hash for Hashed {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        KEYS_HASHED.with(|n| n.set(n.get() + 1));
+        self.0.hash(state);
+    }
+}
+
+#[test]
+fn a_pass_looks_each_kept_row_up_once() {
+    // Scrolled a point a frame among the rows it keeps, a list's pass looks
+    // each row it goes through up by its key a few times, as many as it
+    // keeps (tens) and every frame: once each to see it is still mounted,
+    // not again to count its nodes, weigh it against the rows kept, ask
+    // for its pictures or keep it from the focus.
+    let mut ui = hosted();
+    let offset = ui.signal(0.);
+    let heights = VariableHeights::new(&ui.runtime, 1000, 10.);
+    let alive = Rows::default();
+    let built = alive.clone();
+    ui.mount(
+        measured_virtual_list(offset.clone(), heights, 0, Hashed, move |_, key, cx| {
+            built.row(key.0, 20., cx)
+        })
+        .w(400.)
+        .h(100.),
+    );
+    ui.prepare_frame();
+    moves(&ui, &offset);
+    spare(&ui);
+    for to in [200., 400., 600.] {
+        scroll_to(&ui, &offset, to);
+        spare(&ui);
+    }
+    let rows = alive.alive.get();
+    assert!(rows > 30, "rows kept around the view: {rows}");
+    let before = KEYS_HASHED.with(Cell::get);
+    for to in 601..=640 {
+        scroll_to(&ui, &offset, to as f32);
+    }
+    let per_row = (KEYS_HASHED.with(Cell::get) - before) as f32 / 40. / rows as f32;
+    // (Under four, with the pass's own: it marks each row, then places it,
+    // and a pass finding what it keeps unchanged looks none of those up.
+    // Each pass looked a kept row up three times, and one in view twice:
+    // near seven.)
+    assert!(per_row < 4., "{per_row} lookups a row a pass, {rows} rows");
+}
+
+#[test]
+fn a_scroll_within_its_rows_works_out_what_a_list_keeps_once_a_row() {
+    // A point a frame over rows of 20: what a pass keeps follows from the
+    // rows in view and the rings around them, which change once a row, so
+    // the passes between go through the rows the last one kept.
+    let mut ui = hosted();
+    let (offset, rows) = fixed(&mut ui, 10_000);
+    spare(&ui);
+    for to in [100., 200., 300., 400.] {
+        scroll_to(&ui, &offset, to);
+        spare(&ui);
+    }
+    rows.take();
+    let alive = rows.alive.get();
+    let before = zgx::spare::kept_unchanged_passes();
+    for to in 401..=440 {
+        scroll_to(&ui, &offset, to as f32);
+    }
+    let unchanged = zgx::spare::kept_unchanged_passes() - before;
+    assert!(
+        unchanged >= 36,
+        "{unchanged} of 40 passes found what they keep unchanged"
+    );
+    // And what they keep is what working it out keeps: nothing built,
+    // nothing dropped short of the rings.
+    assert_eq!(rows.take(), Vec::<usize>::new());
+    assert_eq!(rows.alive.get(), alive);
+    // Back where it was, the same: then on, as every pass worked it out.
+    scroll_to(&ui, &offset, 400.);
+    assert_eq!(rows.take(), Vec::<usize>::new());
+    scroll_to(&ui, &offset, 100_000.);
+    assert!(
+        rows.alive.get() <= 6,
+        "a jump drops all it keeps: {}",
+        rows.alive.get()
+    );
+}
+
 #[test]
 fn rows_past_the_distance_kept_are_dropped_farthest_first() {
     let mut ui = hosted();
