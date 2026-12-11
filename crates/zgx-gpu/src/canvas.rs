@@ -13,7 +13,7 @@ use zgx::{
 };
 mod tiles;
 pub use tiles::TILE_SIZE;
-const BUDGET: usize = 32 * 1024 * 1024;
+const BUDGET: usize = zgx_decode::PICTURE_BUDGET;
 const MAX_ENTRIES: usize = 1024;
 struct Entry {
     canvas: Weak<Canvas>,
@@ -2244,7 +2244,7 @@ pub fn picture(
 }
 /// The most a picture made for a file may take (`picture_up_to`): 256 MiB of
 /// pixels, 8192 by 8192 or a 1440 by 900 screen at 4x.
-pub const FILE_BUDGET: usize = 256 * 1024 * 1024;
+pub const FILE_BUDGET: usize = zgx_decode::FILE_BUDGET;
 /// `picture` with its own cap on the raster's bytes: a picture written to a
 /// file (`FILE_BUDGET`) isn't one a window keeps.
 #[allow(clippy::too_many_arguments)]
@@ -2703,53 +2703,17 @@ fn rasterize_scaled(
 /// transparency: what's see-through is laid over white.
 #[cfg(feature = "jpeg")]
 pub fn jpeg(image: &ImageData, quality: u8) -> Result<Vec<u8>, GpuError> {
-    let mut rgb = Vec::with_capacity(image.pixels().len() / 4 * 3);
-    for px in image.pixels().as_chunks::<4>().0 {
-        let a = u32::from(px[3]);
-        for &c in &px[..3] {
-            rgb.push(((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8);
-        }
-    }
-    let mut bytes = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality.clamp(1, 100))
-        .encode(
-            &rgb,
-            image.width(),
-            image.height(),
-            image::ExtendedColorType::Rgb8,
-        )
-        .map_err(|e| GpuError(e.to_string()))?;
-    Ok(bytes)
+    Ok(zgx_decode::encode_jpeg(image, quality)?)
 }
 /// `image` as a WebP file's bytes, lossless (8-bit RGBA).
 #[cfg(feature = "webp")]
 pub fn webp(image: &ImageData) -> Result<Vec<u8>, GpuError> {
-    use image::ImageEncoder;
-    let mut bytes = Vec::new();
-    image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
-        .write_image(
-            image.pixels(),
-            image.width(),
-            image.height(),
-            image::ExtendedColorType::Rgba8,
-        )
-        .map_err(|e| GpuError(e.to_string()))?;
-    Ok(bytes)
+    Ok(zgx_decode::encode_webp(image)?)
 }
 /// `image` as a PNG file's bytes (8-bit RGBA).
 #[cfg(feature = "png")]
 pub fn png(image: &ImageData) -> Result<Vec<u8>, GpuError> {
-    use image::ImageEncoder;
-    let mut bytes = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut bytes)
-        .write_image(
-            image.pixels(),
-            image.width(),
-            image.height(),
-            image::ExtendedColorType::Rgba8,
-        )
-        .map_err(|e| GpuError(e.to_string()))?;
-    Ok(bytes)
+    Ok(zgx_decode::encode_png(image)?)
 }
 /// `canvas`'s shapes drawn into premultiplied pixels over `background`.
 fn paint(

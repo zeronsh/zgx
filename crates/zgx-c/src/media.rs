@@ -1243,7 +1243,7 @@ unsafe fn rendered(
     raster(&drawing, view, r, scale, background)
 }
 
-/// `drawing` rastered, as `r` says.
+/// `drawing` rastered, as `r` says, up to `zgx_gpu::canvas::picture`'s cap.
 #[cfg(not(target_arch = "wasm32"))]
 fn raster(
     drawing: &Drawing,
@@ -1265,24 +1265,32 @@ fn raster(
     })
     .map_err(|e| e.0)
 }
-/// No pictures in a browser yet, as Luau's there: the drawing is made, and
-/// goes unread.
+/// In a page, drawn by its Canvas 2D as it shows a canvas, on a canvas no
+/// one sees (`zgx_dom::picture`), up to the same cap.
 #[cfg(target_arch = "wasm32")]
 fn raster(
-    _: &Drawing,
-    _: zgx::scene::CanvasView,
-    _: &RawRender,
-    _: f32,
-    _: Option<Color>,
+    drawing: &Drawing,
+    view: zgx::scene::CanvasView,
+    r: &RawRender,
+    scale: f32,
+    background: Option<Color>,
 ) -> Result<ImageData, String> {
-    Err("ui.render_canvas: pictures aren't made in the browser yet".into())
+    let picture = zgx::platform::Picture {
+        width: r.width,
+        height: r.height,
+        scale,
+        view,
+        background,
+        budget: zgx_decode::PICTURE_BUDGET,
+    };
+    zgx_dom::picture(&drawing.canvas, picture)
 }
 
-/// `image` as the picture file `r` asks for.
-#[cfg(not(target_arch = "wasm32"))]
+/// `image` as the picture file `r` asks for: zgx-decode's encoders, the
+/// same bytes on the desktop and in a page.
 fn encoded(image: &ImageData, r: &RawRender) -> Result<Vec<u8>, String> {
     let bytes = match r.format {
-        1 => zgx_gpu::canvas::jpeg(
+        1 => zgx_decode::encode_jpeg(
             image,
             if r.quality == 0 {
                 90
@@ -1290,14 +1298,10 @@ fn encoded(image: &ImageData, r: &RawRender) -> Result<Vec<u8>, String> {
                 r.quality.min(100) as u8
             },
         ),
-        2 => zgx_gpu::canvas::webp(image),
-        _ => zgx_gpu::canvas::png(image),
+        2 => zgx_decode::encode_webp(image),
+        _ => zgx_decode::encode_png(image),
     };
     bytes.map_err(|e| e.0)
-}
-#[cfg(target_arch = "wasm32")]
-fn encoded(_: &ImageData, _: &RawRender) -> Result<Vec<u8>, String> {
-    Err("ui.render_canvas: pictures aren't made in the browser yet".into())
 }
 
 /// `draw`'s drawing (called once, now, `width` by `height`) as a picture

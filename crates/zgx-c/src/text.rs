@@ -4,7 +4,7 @@
 //! Text laid out with no window (a drawing made into a picture, a text
 //! measured before it shows) is shaped in the system's fonts and those the
 //! app loaded. In a browser the page shapes and measures text, as Luau's
-//! there: no fonts of the app's own, and no pictures.
+//! there: no fonts of the app's own, and a picture's text is the page's.
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
 use std::{cell::RefCell, rc::Rc};

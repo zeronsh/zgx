@@ -25,6 +25,7 @@ extern "C" {
     pub(crate) fn zgx_frame_asked() -> bool;
     pub(crate) fn zgx_adopt(id: u32, element: &web_sys::Element);
     pub(crate) fn zgx_apply(memory: &JsValue, ops: u32, ops_len: u32, text: u32, text_len: u32);
+    pub(crate) fn zgx_picture(memory: &JsValue, words: &[u32], numbers: &[f32]) -> Vec<u8>;
     pub(crate) fn zgx_live_nodes() -> u32;
     pub(crate) fn zgx_drag_scroll_pending() -> bool;
     pub(crate) fn zgx_clipboard_text() -> Option<String>;

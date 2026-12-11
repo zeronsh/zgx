@@ -71,6 +71,14 @@ impl Platform for Browser {
     fn open_url(&self, url: &str) -> bool {
         js::zgx_open_url(url)
     }
+    /// Canvas 2D on a canvas no one sees, read back now (`canvas::picture`).
+    fn picture(
+        &self,
+        canvas: &zgx::canvas::Canvas,
+        picture: zgx::platform::Picture,
+    ) -> Option<Result<zgx::image::ImageData, String>> {
+        Some(crate::canvas::picture(canvas, picture))
+    }
     fn open_files(&self, picker: FilePicker) -> Pending<Result<Vec<PathBuf>, String>> {
         let _ = picker;
         Box::pin(async { Err("no file dialog in the browser yet".into()) })
