@@ -1,6 +1,7 @@
 # Every style (zgx-script's property table): a proc in styles.odin, or ui.style(.Name, v) once its value kind has one.
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
+BackgroundLayer.bg_attachment Background_Layer.bg_attachment
 BackgroundLayer.bg_clip     Background_Layer.bg_clip
 BackgroundLayer.bg_image    Background_Layer.bg_image
 BackgroundLayer.bg_origin   Background_Layer.bg_origin
@@ -16,6 +17,7 @@ style.aspect            aspect
 style.backdrop_blur     backdrop_blur
 style.basis             basis
 style.bg                bg
+style.bg_attachment     bg_attachment
 style.bg_clip           bg_clip
 style.bg_fit            bg_fit
 style.bg_image          bg_image

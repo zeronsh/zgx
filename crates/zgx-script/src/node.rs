@@ -2710,6 +2710,7 @@ props! {
     "bg_layers" => BgLayers: Layers,
     "border_image" => BorderImage: Source, "border_image_slice" => BorderImageSlice: Str,
     "border_image_width" => BorderImageWidth: Str, "border_image_repeat" => BorderImageRepeat: Str,
+    "bg_attachment" => BgAttachment: Str,
 }
 
 /// Per-script data the `ui` library reads.
@@ -3840,13 +3841,14 @@ fn word_num(value: &Value) -> Option<Lit> {
 /// Converts a value to a property's type, or `None` if it does not fit.
 /// One of `bg_layers`' tables, the box's background properties for one
 /// layer: a `gradient` (as the style takes one) or a `bg_image` (a path or
-/// a bitmap), and `bg_clip`, `bg_origin`, `bg_size`, `bg_position` and
-/// `bg_repeat` (a value CSS wouldn't take left unset).
+/// a bitmap), and `bg_clip`, `bg_origin`, `bg_size`, `bg_position`,
+/// `bg_repeat` and `bg_attachment` (a value CSS wouldn't take left unset).
 #[cold]
 #[inline(never)]
 fn layer_lit(table: &Value) -> Option<LayerLit> {
     use zgx::decoration::{
-        BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize, CssBackground,
+        BackgroundAttachment, BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize,
+        CssBackground,
     };
     let text = |key: &str| match table.field(key) {
         Some(Value::Str(v)) => Some(v.clone()),
@@ -3872,6 +3874,7 @@ fn layer_lit(table: &Value) -> Option<LayerLit> {
             size: text("bg_size").and_then(|v| BackgroundSize::parse(&v)),
             position: text("bg_position").and_then(|v| BackgroundPosition::parse(&v)),
             repeat: text("bg_repeat").and_then(|v| BackgroundRepeat::parse(&v)),
+            attachment: text("bg_attachment").and_then(|v| BackgroundAttachment::parse(&v)),
         },
     })
 }

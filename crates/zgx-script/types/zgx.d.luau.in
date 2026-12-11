@@ -673,6 +673,7 @@ export type BackgroundLayer = {
 	bg_size: string?,
 	bg_position: string?,
 	bg_repeat: string?,
+	bg_attachment: ("scroll" | "fixed" | "local")?,
 }
 
 export type Direction = "row" | "row_reverse" | "column" | "column_reverse"
@@ -2455,6 +2456,11 @@ export type Styles = {
 	bg_size: string?,
 	bg_position: string?,
 	bg_repeat: string?,
+	-- What its gradient or image is laid over as things scroll (CSS's
+	-- background-attachment): "scroll", its box, moving with it (the
+	-- default); "fixed", the window, so it stays put as the box scrolls
+	-- past; "local", a scroll view's content, scrolling with it.
+	bg_attachment: ("scroll" | "fixed" | "local")?,
 	-- Its background as CSS's list of layers, the first on top, over `bg`
 	-- (cut to the last one's clip); it replaces `gradient` and `bg_image`.
 	bg_layers: { BackgroundLayer }?,
@@ -2684,6 +2690,7 @@ export type StyleProps = {
 	bg_size: Reactive<string>?,
 	bg_position: Reactive<string>?,
 	bg_repeat: Reactive<string>?,
+	bg_attachment: Reactive<"scroll" | "fixed" | "local">?,
 	bg_layers: Reactive<{ BackgroundLayer }>?,
 	border_image: Reactive<string | Bitmap | Gradient>?,
 	border_image_slice: Reactive<string>?,
