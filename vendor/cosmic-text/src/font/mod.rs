@@ -55,11 +55,11 @@ pub struct Font {
     id: fontdb::ID,
     monospace_fallback: Option<FontMonospaceFallback>,
     pub(crate) italic_or_oblique: bool,
-    /// zgx: whether it is bold at the weight it is instanced at, 600 or
-    /// more: a static face's own weight, a variable face's `wght` as far as
-    /// its axis reaches. Text asking more than 500 of a face that isn't is
-    /// emboldened (`CacheKeyFlags::FAKE_BOLD`).
-    pub(crate) bold: bool,
+    /// zgx: the weight it is instanced at: a static face's own weight, a
+    /// variable face's `wght` as far as its axis reaches. Text asking more
+    /// than it is emboldened by Blink's rules (`fake_bold`, shape.rs:
+    /// `CacheKeyFlags::FAKE_BOLD`).
+    pub(crate) weight: u16,
     /// zgx: whether it has an optical size axis (`opsz`).
     optical: bool,
     /// zgx: whether its advances follow the size by a tracking table
@@ -211,14 +211,13 @@ impl Font {
         // lifetime of the face data.
         let font_ref = FontRef::from_index((*data).as_ref(), info.index).ok()?;
         let has_optical = font_ref.axes().iter().any(|axis| axis.tag() == Tag::new(b"opsz"));
-        let bold = font_ref
+        let instanced = font_ref
             .axes()
             .iter()
             .find(|axis| axis.tag() == Tag::new(b"wght"))
-            .map_or(f32::from(info.weight.0), |axis| {
-                crate::clamp_to_axis(f32::from(weight.0), axis.min_value(), axis.max_value())
-            })
-            >= 600.;
+            .map_or(info.weight.0, |axis| {
+                crate::clamp_to_axis(f32::from(weight.0), axis.min_value(), axis.max_value()) as u16
+            });
         let location = if optical > 0 {
             font_ref.axes().location([
                 (Tag::new(b"wght"), weight.0 as f32),
@@ -376,7 +375,7 @@ impl Font {
             .ok()?,
             data: FontData::new(Blob::new(data), info.index),
             italic_or_oblique: info.style == Style::Italic || info.style == Style::Oblique,
-            bold,
+            weight: instanced,
         })
     }
 }
