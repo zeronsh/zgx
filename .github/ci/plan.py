@@ -16,7 +16,7 @@ unsure, everything runs.
   - A workspace package's files run the jobs that compile it (CRATE_JOBS,
     from the manifests: the jobs building the whole workspace, and those
     building a part of it that depends on the package); its tests, the jobs
-    that run them (TEST_JOBS), never perf. The Odin bindings run linux-odin,
+    that run them (TEST_JOBS), never perf. The Odin bindings run the Odin jobs,
     and each script the jobs that run it.
   - Anything else (vendor/, Cargo.*, CI itself, a file no rule knows) runs
     every job.
@@ -67,15 +67,15 @@ SUITE_JOBS = {
     "linux": [("linux-lint", "linux"), ("linux-test", "linux"), ("linux-wasm", "linux"),
               ("linux-gpu", "linux"), ("linux-probes", "linux"), ("linux-odin", "linux")],
     "perf": [("perf-main", "linux"), ("perf-rest", "linux"), ("perf-xeon", "xeon"), ("perf", "linux")],
-    "macos": [("macos", "macos"), ("macos-metal", "macos")],
-    "windows": [("windows", "windows"), ("windows-d3d11", "windows")],
+    "macos": [("macos", "macos"), ("macos-metal", "macos"), ("macos-odin", "macos")],
+    "windows": [("windows", "windows"), ("windows-d3d11", "windows"), ("windows-odin", "windows")],
 }
 # Job -> the runner it takes.
 JOBS = {job: runner for jobs in SUITE_JOBS.values() for job, runner in jobs}
 # A planned job run as steps of another of ci.yml's jobs, on its runner: the
 # plan selects each as before, and the job runs the steps of those selected.
 # macOS's runners are few and zeron's too: one a run, not two.
-FOLDED = {"macos-metal": "macos"}
+FOLDED = {"macos-metal": "macos", "macos-odin": "macos"}
 
 # perf's builds count their scenes side by side, and `perf` merges their
 # tables into one verdict: the planner selects `perf`, and its parts follow.
@@ -87,6 +87,8 @@ LINUX = tuple(job for job, _ in SUITE_JOBS["linux"])
 MACOS = tuple(job for job, _ in SUITE_JOBS["macos"])
 WINDOWS = tuple(job for job, _ in SUITE_JOBS["windows"])
 PLATFORMS = LINUX + MACOS + WINDOWS
+# The Odin bindings' tests and examples, against zgx-c, on each platform.
+ODIN = ("linux-odin", "macos-odin", "windows-odin")
 # The jobs that build the whole workspace, every target (clippy --workspace
 # --all-targets, cargo test --workspace --doc): any crate's change is theirs.
 WORKSPACE = ("linux-lint", "linux-test", "macos", "windows")
@@ -154,6 +156,7 @@ LINUX_ONLY = [
 # With feature-resolved transitive dependencies, `crate_jobs` computes the
 # exact set of packages each job actually compiles (never walking disabled
 # optional dependencies).
+ODIN_FEATURES = ("audio", "audio-vorbis", "audio-mp3", "audio-opus", "scene3d", "video")
 PART_JOBS = {
     "linux-wasm": [
         ("dev", "zgx-dom", ("audio-effects", "audio-vorbis", "audio-mp3", "audio-opus", "audio-streams")),
@@ -165,7 +168,10 @@ PART_JOBS = {
         ("lib", "zgx-run", ()),
         ("lib", "zgx-script", ("all",)),
     ],
-    "linux-odin": [("lib", "zgx-c", ())],
+    # bindings/odin/build.sh's features.
+    "linux-odin": [("lib", "zgx-c", ODIN_FEATURES)],
+    "macos-odin": [("lib", "zgx-c", ODIN_FEATURES)],
+    "windows-odin": [("lib", "zgx-c", ODIN_FEATURES)],
     "macos-metal": [("dev", "zgx-gpu", ()), ("dev", "zgx-desktop", ())],
     "windows-d3d11": [("dev", "zgx-gpu", ("d3d11",))],
     # Its scenes are these packages' examples; the inlining check reads
@@ -184,25 +190,25 @@ CRATE_JOBS = {
     "comparisons/demo": WORKSPACE,
     "comparisons/workload": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
     "crates/zgx": ALL,
-    "crates/zgx-3d": WORKSPACE + ("linux-gpu", "linux-probes", "perf"),
-    "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-probes", "linux-odin", "perf"),
-    "crates/zgx-c": WORKSPACE + ("linux-odin", "perf"),
-    "crates/zgx-components": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
-    "crates/zgx-desktop": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-3d": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-odin", "windows-odin"),
+    "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-probes", "linux-odin", "perf", "macos-odin", "windows-odin"),
+    "crates/zgx-c": WORKSPACE + ("linux-odin", "perf", "macos-odin", "windows-odin"),
+    "crates/zgx-components": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal", "macos-odin", "windows-odin"),
+    "crates/zgx-desktop": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal", "macos-odin", "windows-odin"),
     "crates/zgx-dom": WORKSPACE + ("linux-wasm",),
-    "crates/zgx-fx": WORKSPACE + ("linux-gpu", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
+    "crates/zgx-fx": WORKSPACE + ("linux-gpu", "linux-odin", "perf", "macos-metal", "macos-odin", "windows-d3d11", "windows-odin"),
     "crates/zgx-ghostty-sys": WORKSPACE,
     "crates/zgx-gpu": ALL,
     "crates/zgx-ladybird-sys": WORKSPACE,
-    "crates/zgx-module": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-module": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal", "macos-odin", "windows-odin"),
     "crates/zgx-module/fixture": WORKSPACE + ("perf",),
     "crates/zgx-module/fixture-typed": WORKSPACE + ("perf",),
     "crates/zgx-module/macros": WORKSPACE + ("perf",),
     "crates/zgx-run": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
-    "crates/zgx-script": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
-    "crates/zgx-terminal": WORKSPACE + ("linux-probes", "linux-odin", "perf"),
+    "crates/zgx-script": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal", "macos-odin", "windows-odin"),
+    "crates/zgx-terminal": WORKSPACE + ("linux-probes", "linux-odin", "perf", "macos-odin", "windows-odin"),
     "crates/zgx-text": ALL,
-    "crates/zgx-video": WORKSPACE + ("linux-gpu", "perf"),
+    "crates/zgx-video": WORKSPACE + ("linux-gpu", "linux-odin", "perf", "macos-odin", "windows-odin"),
     "scripts/perf/fingerprint": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
 }
 # A package's tests -> the jobs that run them, beside the WORKSPACE jobs
@@ -262,12 +268,14 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # The Linux desktop's code: every Linux job building zgx-desktop.
     (("linux-lint", "linux-test", "linux-gpu", "linux-probes", "linux-odin"), LINUX_ONLY),
     # The Linux jobs' packages and Vulkan loader; perf installs with apt-install.sh too.
-    (LINUX, [".github/linux-packages.txt", "scripts/build_vulkan_loader.sh", "scripts/fetch_release.sh"]),
+    (LINUX, [".github/linux-packages.txt", "scripts/build_vulkan_loader.sh"]),
+    # Releases' downloads: the Linux jobs' tools, every platform's Odin.
+    (LINUX + ("macos-odin", "windows-odin"), ["scripts/fetch_release.sh"]),
     (LINUX + ("perf",), [".github/apt-install.sh"]),
     # Luau formatting.
     (("linux-lint",), ["stylua.toml", ".styluaignore"]),
-    # The Odin bindings: tested in linux-odin.
-    (("linux-odin",), ["bindings/**"]),
+    # The Odin bindings: tested on each platform (macos-odin in macos's job).
+    (ODIN, ["bindings/**"]),
 ]
 # What Chrome parity's scenes draw and lay out with, and its guard: a change
 # to one runs the guard, a step of linux-gpu (the `parity` output), when
@@ -296,6 +304,8 @@ SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # The native probes: Linux's (linux-lint tests their list's core counts).
     (("linux-lint", "linux-probes"), ["scripts/linux_smokes.py", "scripts/platform_smoke.py"]),
     (("linux-probes",), ["scripts/*_smoke.py"]),
+    # The Odin checks every platform's Odin job runs.
+    (ODIN, ["scripts/odin_ci.sh"]),
     # The Odin package's install check and its tools: linux-odin runs them.
     (("linux-odin",), ["scripts/odin_*.sh"]),
     # Any other script the Linux jobs may run.

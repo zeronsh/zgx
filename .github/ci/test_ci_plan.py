@@ -107,7 +107,7 @@ class RuleTests(unittest.TestCase):
             ("scripts/perf/gate.py", ("linux-lint", "perf")),
             ("scripts/parity/guard.py", ("linux-gpu",)),
             ("scripts/parity/run.py", ("linux-gpu",)),
-            ("scripts/fetch_release.sh", LINUX),
+            ("scripts/fetch_release.sh", LINUX + ("macos-odin", "windows-odin")),
             ("scripts/something_new.py", LINUX),
             ("stylua.toml", ("linux-lint",)),
         ])
@@ -139,7 +139,10 @@ class RuleTests(unittest.TestCase):
                     todo += [(f"scripts/{m}", True) for m in re.findall(r"['\"/]([\w-]+\.(?:py|sh|swift))['\"]", source)]
 
     def test_odin_bindings(self):
-        self.check([("bindings/odin/zgx.odin", ("linux-odin",)), ("bindings/odin/tests/a.odin", ("linux-odin",))])
+        odin = ("linux-odin", "macos-odin", "windows-odin")
+        self.check([("bindings/odin/zgx.odin", odin), ("bindings/odin/tests/a.odin", odin), ("scripts/odin_ci.sh", odin)])
+        # The package's install check: Linux's alone.
+        self.check([("scripts/odin_package_check.sh", ("linux-odin",))])
 
     def test_tests_skip_perf(self):
         self.check([
@@ -158,8 +161,8 @@ class RuleTests(unittest.TestCase):
             ("crates/zgx-script/src/windows.rs", tuple(j for j in ALL if j != "windows-d3d11")),
             # The browser's: no GPU, desktop, Odin or perf job.
             ("crates/zgx-dom/src/lib.rs", WORKSPACE + ("linux-wasm",)),
-            # zgx-c: Odin's and perf's (micro_c_bench).
-            ("crates/zgx-c/src/lib.rs", WORKSPACE + ("linux-odin", "perf")),
+            # zgx-c: every platform's Odin and perf's (micro_c_bench).
+            ("crates/zgx-c/src/lib.rs", WORKSPACE + ("linux-odin", "perf", "macos-odin", "windows-odin")),
             ("crates/zgx-module/fixture/src/lib.rs", WORKSPACE + ("perf",)),
             ("crates/zgx-desktop/examples/heavy_headless.rs", plan.CRATE_JOBS["crates/zgx-desktop"]),
             ("comparisons/workload/src/lib.rs", plan.CRATE_JOBS["comparisons/workload"]),
@@ -171,10 +174,12 @@ class RuleTests(unittest.TestCase):
     def test_disabled_optional_dependencies_do_not_trigger_unrelated_jobs(self):
         # Optional crates that a job does not enable via features should not
         # trigger that job (e.g. zgx-audio does not trigger macos-metal/linux-gpu;
-        # zgx-c depends on it, so linux-odin and perf's micro_c_bench do).
+        # zgx-c depends on it, so linux-odin and perf's micro_c_bench do;
+        # zgx-3d too, the Odin build's `scene3d`).
         for job in ("linux-gpu", "macos-metal"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-audio/src/lib.rs"), job)
-        for job in ("linux-wasm", "linux-odin", "macos-metal"):
+        self.assertIn("windows-odin", plan.jobs_for("crates/zgx-3d/src/lib.rs"))
+        for job in ("linux-wasm", "macos-metal"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-3d/src/lib.rs"), job)
         # zgx-c's terminal embed depends on zgx-terminal: linux-odin runs.
         for job in ("linux-gpu", "macos-metal"):
@@ -291,25 +296,27 @@ class SelectTests(unittest.TestCase):
         jobs, why = plan.select(["crates/zgx-gpu/src/dx12_fill.rs"], "pull_request")
         self.assertEqual({j for j, on in jobs.items() if on}, set(WINDOWS))
         self.assertEqual(why["windows-d3d11"], "`crates/zgx-gpu/src/dx12_fill.rs`")
-        self.assertEqual(plan.format_reservation(self.reserve(jobs)), "linux=1 windows=2 macos=0")
+        self.assertEqual(plan.format_reservation(self.reserve(jobs)), "linux=1 windows=3 macos=0")
 
     def test_odin_change(self):
         jobs, _ = plan.select(["bindings/odin/zgx.odin"], "pull_request")
-        self.assertEqual({j for j, on in jobs.items() if on}, {"linux-odin"})
-        self.assertEqual(self.reserve(jobs), {"linux": 2, "windows": 0, "macos": 0})
+        odin = {"linux-odin", "macos-odin", "windows-odin"}
+        self.assertEqual({j for j, on in jobs.items() if on}, odin)
+        # macos-odin runs in macos's job (plan.FOLDED).
+        self.assertEqual(self.reserve(jobs), {"linux": 2, "windows": 1, "macos": 1})
         flags = plan.job_flags(plan.jobs_to_run(*plan.suites_of(jobs)))
-        self.assertEqual({j for j, on in flags.items() if on}, {"linux-odin"})
+        self.assertEqual({j for j, on in flags.items() if on}, odin)
 
     def test_core_change(self):
         jobs, _ = plan.select(["crates/zgx/src/layout.rs", "docs/layout.md"], "pull_request")
         self.assertTrue(all(on for job, on in jobs.items() if job != plan.PERF_XEON))
         # macos-metal runs in macos's job: one macOS runner (plan.FOLDED).
-        self.assertEqual(self.reserve(jobs), {"linux": 10, "windows": 2, "macos": 1})
+        self.assertEqual(self.reserve(jobs), {"linux": 10, "windows": 3, "macos": 1})
         # On xeon, perf's parts are one job there: two hosted runners fewer.
         plan.use_xeon(jobs, {"perf": "`x`"}, "xeon")
         self.assertTrue(jobs[plan.PERF_XEON])
         self.assertFalse(any(jobs[part] for part in plan.PERF_PARTS))
-        self.assertEqual(self.reserve(jobs), {"linux": 8, "windows": 2, "macos": 1})
+        self.assertEqual(self.reserve(jobs), {"linux": 8, "windows": 3, "macos": 1})
 
     def test_perf_on_pull_requests_only_for_what_it_measures_or_the_label(self):
         tests_only = ["crates/zgx/tests/overlays.rs"]
@@ -627,7 +634,7 @@ class WorkflowChangeTests(unittest.TestCase):
         self.assertEqual(plan.workflow_jobs(self.text, self.text), ())
         # A job others are folded into: those too, whose steps its lines hold.
         self.assertEqual(plan.workflow_jobs(self.text, self.edit("macos", "    needs:", "    # a note\n    needs:")),
-                         ("macos", "macos-metal"))
+                         ("macos", "macos-metal", "macos-odin"))
         self.assertEqual(plan.workflow_jobs(self.text, self.edit("windows", "    needs:", "    # a note\n    needs:")),
                          ("windows",))
         self.assertEqual(plan.workflow_jobs(self.text, self.edit("linux-test", "    needs:", "    # a note\n    needs:")),

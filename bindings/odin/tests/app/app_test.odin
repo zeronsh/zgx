@@ -39,12 +39,18 @@ Test :: struct {
 	web_title, message:   string,
 	web_finished:         bool,
 	web_failed:           string,
-	no_engine:            bool,
 	term_title:           string,
 	term_exit:            int,
 	term_exited:          bool,
 }
 t: Test
+
+// zgx-c's default build has web views on macOS (WKWebView) and Linux
+// (WebKitGTK), not Windows (its `webview2` feature).
+WEB_ENGINE :: ODIN_OS != .Windows
+// Sets its title, then exits with 3: through /bin/sh, or cmd on Windows
+// (whose title ConPTY sends as the same OSC sequence).
+SESSION :: `cmd.exe /d /c title odin title& exit /b 3` when ODIN_OS == .Windows else `printf '\033]0;odin title\007'; exit 3`
 
 PAGE :: `<!doctype html><title>odin page</title><body>page<script>window.zgx.postMessage({hello: "odin"})</script></body>`
 
@@ -68,17 +74,13 @@ hear_term :: proc(e: ui.Term_Event) {
 		t.term_exited, t.term_exit = true, e.code
 	}
 }
-heard_eval :: proc(ok: bool, value: string) {
-	// No engine (a Linux without WebKitGTK): the page says so at once.
-	if !ok && strings.contains(value, "engine") {t.no_engine = true}
-}
 
 build :: proc() -> ui.Node {
 	t.declared_open = ui.state(false)
 	t.count = ui.state(2)
 	t.page = ui.web({profile = "ephemeral", messages = true})
 	ui.on_web_event(t.page, hear_web)
-	t.session = ui.term({command = `printf '\033]0;odin title\007'; exit 3`})
+	t.session = ui.term({command = SESSION})
 	ui.on_term_event(t.session, hear_term)
 	ui.every(50, tick)
 	return ui.column({
@@ -179,16 +181,15 @@ tick :: proc() -> bool {
 		check(dx >= 40 && abs(dy - dx * 30 / 40) <= 1, fmt.tprintf("a window opens with its grab point under the pointer (near %v, far %v)", near, far))
 		ui.close_window(t.near)
 		ui.close_window(t.far)
-		ui.web_eval(t.page, "1 + 1", heard_eval)
 		t.waited = 0
 	case 8:
 		// The page's events and the session's, as they come.
 		t.waited += 1
-		web_done := t.no_engine || (t.web_finished && t.message != "" && t.web_title != "") || t.web_failed != ""
+		web_done := !WEB_ENGINE || (t.web_finished && t.message != "" && t.web_title != "") || t.web_failed != ""
 		term_done := t.term_exited && t.term_title != ""
 		if !(web_done && term_done) && t.waited < 200 {return true}
-		if t.no_engine {
-			fmt.eprintln("app_test: no web engine here; the page's events are not checked")
+		if !WEB_ENGINE {
+			fmt.eprintln("app_test: no web engine in this build; the page's events are not checked")
 		} else {
 			check(t.web_failed == "", fmt.tprintf("the page loads (%v)", t.web_failed))
 			check(t.web_finished, "a page says it finished loading")

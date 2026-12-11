@@ -89,6 +89,18 @@ running app (windows opened and closed, a page's and a session's events)
 is `bindings/odin/tests/app`, a program of its own that `run.sh` builds
 and runs offscreen.
 
+CI runs all of it, and builds the five examples, on Linux, macOS and
+Windows, as `scripts/odin_ci.sh` does; the same on your machine:
+
+```sh
+bindings/odin/build.sh
+scripts/odin_ci.sh odin bindings/odin/zgx/foreign
+```
+
+On Windows run them from Git Bash (`odin.exe` on its `PATH`). A Windows
+build of zgx-c has no web view (that needs zgx-c's `webview2`), so the app
+test checks a page's events on macOS and Linux only.
+
 ## The library
 
 The `foreign` collection holds the library for each platform, one folder
