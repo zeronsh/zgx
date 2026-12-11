@@ -54,7 +54,7 @@ wgpu = { version = "29.0.4", default-features = false, features = ["std", "parki
 naga = { version = "29.0.4", default-features = false, features = ["deserialize"] }
 bincode = "1.3.3"
 winit = "0.30.13"
-cosmic-text = { package = "zgx-cosmic-text", version = "0.19.16", path = "../../vendor/cosmic-text", features = ["shape-run-cache"] }
+cosmic-text = { package = "zgx-cosmic-text", version = "0.19.20", path = "../../vendor/cosmic-text", features = ["shape-run-cache"] }
 pollster = "0.4"
 bytemuck = { version = "1.25", features = ["derive"] }
 image = { version = "0.25.10", default-features = false }

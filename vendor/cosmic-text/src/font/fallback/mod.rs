@@ -74,6 +74,14 @@ pub trait Fallback: Send + Sync {
 
     /// Fallbacks to use per script
     fn script_fallback(&self, script: Script, locale: &str) -> &[&'static str];
+
+    /// zgx patch: whether a common fallback family is taken at its nearest
+    /// weight when it lacks the weight asked for, before the next family is
+    /// looked at: family before weight, as fontconfig sorts faces (and CSS
+    /// matches them). By default only a face of the weight asked for is.
+    fn common_at_any_weight(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Default)]
@@ -87,6 +95,8 @@ pub struct Fallbacks {
     /// Chinese (`FontFeatures::HAN` 4 to 6), whatever the locale.
     chinese: [Range<usize>; 3],
     locale: String,
+    /// zgx: `Fallback::common_at_any_weight`.
+    common_at_any_weight: bool,
 }
 
 impl Fallbacks {
@@ -133,6 +143,7 @@ impl Fallbacks {
             script_fallback_ranges,
             chinese,
             locale,
+            common_at_any_weight: fallbacks.common_at_any_weight(),
         }
     }
 
@@ -741,10 +752,13 @@ impl<'a> FontFallbackIter<'a> {
         }
 
         let common_families = fallbacks.common_fallback();
+        // zgx: or, where the fallback says so, the family's nearest weight
+        // (the keys are sorted by how far their weight is).
+        let any_weight = fallbacks.common_at_any_weight;
         while self.common_i < common_families.len() {
             let common_family = common_families[self.common_i];
             self.common_i += 1;
-            for m_key in font_match_keys_iter(false) {
+            for m_key in font_match_keys_iter(any_weight) {
                 if self.face_contains_family(m_key.id, common_family) {
                     if let Some(font) = self.font_system.get_font_at(m_key.id, self.ideal_weight, self.optical) {
                         return Some(font);
