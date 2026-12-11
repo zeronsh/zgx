@@ -212,6 +212,11 @@ fn tile_size(layer: &BackgroundLayer, own: Option<(f32, f32)>, area: Rect) -> Op
     (width.is_finite() && height.is_finite() && width > 0. && height > 0.)
         .then_some((width, height))
 }
+/// Where a background layer's tile `size` long lies along one side of the
+/// origin box `(start, room)`, at `offset` (CSS's `background-position`).
+fn tile_placed(size: f32, (start, room): (f32, f32), offset: LayerOffset) -> f32 {
+    start + offset.fraction * (room - size) + offset.points
+}
 /// Where a background layer's tiles `size` long start along one side, over
 /// the origin box's side `(start, room)`, its first at `offset` (CSS's
 /// `background-position`), repeated as `repeat` says: those reaching into
@@ -223,7 +228,7 @@ fn tile_starts(
     offset: LayerOffset,
     (from, to): (f32, f32),
 ) -> Option<Vec<f32>> {
-    let placed = start + offset.fraction * (room - size) + offset.points;
+    let placed = tile_placed(size, (start, room), offset);
     let (first, step) = match repeat {
         Repeat::NoRepeat => return Some(vec![placed]),
         Repeat::Repeat | Repeat::Round => (placed, size),
@@ -321,6 +326,30 @@ fn laid(
                 Ok(())
             }
         };
+        // An image repeated edge to edge (or once): one pattern, sampled
+        // where each pixel falls, as CSS's is; copies meet without a seam.
+        if let LayerPaint::Image(image) = &layer.paint
+            && layer.repeat.x != Repeat::Space
+            && layer.repeat.y != Repeat::Space
+        {
+            let tile = Rect::new(
+                tile_placed(width, (area.x, area.width), layer.position.x),
+                tile_placed(height, (area.y, area.height), layer.position.y),
+                width,
+                height,
+            );
+            let repeats = |repeat: Repeat| repeat != Repeat::NoRepeat;
+            canvas.clip(clip, FillRule::Winding);
+            canvas.image_pattern(
+                image.clone(),
+                tile,
+                (repeats(layer.repeat.x), repeats(layer.repeat.y)),
+                clip_box,
+                1.,
+            );
+            canvas.restore();
+            continue;
+        }
         let columns = tile_starts(
             layer.repeat.x,
             width,

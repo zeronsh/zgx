@@ -429,6 +429,21 @@ fn a_background_lies_in_sized_placed_repeated_tiles() {
     assert_eq!(pixel(&p, 100, 115), BLUE, "its bottom");
     assert_eq!(pixel(&p, 100, 81), DARK, "above it");
     assert_eq!(pixel(&p, 51, 100), BLUE, "tiles out to the edge");
+    // Tiles 12.5 points square from 0.3 points in: their edges inside
+    // pixels, drawn as one pattern, so no seam shows the ground.
+    let solid = Arc::new(zgx::image::ImageData::new(30, 30, BLUE.repeat(900)).unwrap());
+    let p = draw(
+        Background::Image {
+            image: solid,
+            fit: zgx::style::ObjectFit::None,
+        },
+        ("12.5px", "0.3px 0.3px", "repeat"),
+    );
+    for y in 50..150 {
+        for x in 50..150 {
+            assert_eq!(pixel(&p, x, y), BLUE, "a seam at {x}, {y}");
+        }
+    }
 }
 
 /// A blurred inset shadow: darkest at the box's edge, half its colour on the
