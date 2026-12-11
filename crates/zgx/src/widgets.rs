@@ -3371,6 +3371,16 @@ impl<T, K> Observed<T, K> {
     }
 }
 
+/// A node's bounds less another's origin (`observe_bounds_within`), and
+/// what of each one's sum of translations holds while only scroll content
+/// moves.
+struct Within {
+    within: NodeId,
+    signal: Signal<Rect>,
+    kept: Cell<Option<crate::scene::ScrollAnchor>>,
+    kept_within: Cell<Option<crate::scene::ScrollAnchor>>,
+}
+
 pub(crate) struct UiStorage {
     runtime: Runtime,
     pub(crate) themes: Rc<Themes>,
@@ -3485,6 +3495,9 @@ pub(crate) struct UiStorage {
     /// Nodes' laid-out sizes (`observe_size`): read only when layout runs.
     observed_sizes: RefCell<crate::scene::NodeMap<Signal<(f32, f32)>>>,
     observed_bounds: RefCell<crate::scene::NodeMap<Observed<Rect, crate::scene::ScrollAnchor>>>,
+    /// Bounds relative to another node (`observe_bounds_within`): told
+    /// nothing as a scroll moves both.
+    observed_within: RefCell<crate::scene::NodeMap<Within>>,
     observed_visibility: RefCell<crate::scene::NodeMap<Observed<bool, crate::scene::ShownAnchor>>>,
     /// Of those, the ones observed since the frame last told them: a
     /// preparation ahead of the frame's (spare time building rows) tells
@@ -3789,6 +3802,10 @@ impl Ui {
                 .try_borrow()
                 .map_or(0, |m| map_bytes(&m))
             + storage
+                .observed_within
+                .try_borrow()
+                .map_or(0, |m| map_bytes(&m))
+            + storage
                 .observed_visibility
                 .try_borrow()
                 .map_or(0, |m| map_bytes(&m))
@@ -3891,6 +3908,7 @@ impl Ui {
             content_revision: RefCell::default(),
             observed_sizes: RefCell::default(),
             observed_bounds: RefCell::default(),
+            observed_within: RefCell::default(),
             observed_visibility: RefCell::default(),
             fresh_visibility: RefCell::default(),
             visibility_margins: RefCell::default(),
@@ -4735,13 +4753,14 @@ impl Ui {
     /// does (scrolling, translating) costs it anything. The registration
     /// belongs to the node and goes with it.
     /// How many nodes each geometry observer list holds (content sizes,
-    /// sizes, bounds, visibility): for diagnostics, and tests that what
+    /// sizes, bounds in the window or in another node, visibility): for diagnostics, and tests that what
     /// unmounts lets go.
     pub fn observer_counts(&self) -> [usize; 4] {
         [
             self.storage.content_sizes.borrow().len(),
             self.storage.observed_sizes.borrow().len(),
-            self.storage.observed_bounds.borrow().len(),
+            self.storage.observed_bounds.borrow().len()
+                + self.storage.observed_within.borrow().len(),
             self.storage.observed_visibility.borrow().len(),
         ]
     }
@@ -4780,6 +4799,51 @@ impl Ui {
             .insert(node, Observed::new(signal.clone()));
         self.storage.bounds_geometry_revision.set(None);
         signal
+    }
+    /// Observe `node`'s world bounds less `within`'s origin: where it is in
+    /// `within`, unchanged as a scroll moves both (`observe_bounds` would
+    /// tell both, and wake what reads them, at every frame of a scroll).
+    /// A node is observed within one node; registrations go with `node`.
+    pub(crate) fn observe_bounds_within(&self, node: NodeId, within: NodeId) -> Signal<Rect> {
+        if let Some(observed) = self.storage.observed_within.borrow().get(&node) {
+            debug_assert_eq!(observed.within, within, "observed within another node");
+            return observed.signal.clone();
+        }
+        let signal = {
+            let scene = self.scene.borrow();
+            self.signal(relative_bounds(scene.bounds(node), scene.bounds(within)))
+        };
+        self.storage.observed_within.borrow_mut().insert(
+            node,
+            Within {
+                within,
+                signal: signal.clone(),
+                kept: Cell::new(None),
+                kept_within: Cell::new(None),
+            },
+        );
+        self.storage.bounds_geometry_revision.set(None);
+        signal
+    }
+    /// Those observed within another node (`observe_bounds_within`) that
+    /// moved in it, onto `bounds`: out of line, where most frames have none.
+    #[inline(never)]
+    fn gather_within(&self, scene: &Scene, bounds: &mut Vec<(NodeId, Signal<Rect>, Rect)>) {
+        for (node, observed) in self.storage.observed_within.borrow().iter() {
+            if scene.contains(*node) && scene.contains(observed.within) {
+                let mut kept = observed.kept.get();
+                let mut kept_within = observed.kept_within.get();
+                let now = relative_bounds(
+                    scene.world_bounds_kept(*node, &mut kept),
+                    scene.world_bounds_kept(observed.within, &mut kept_within),
+                );
+                observed.kept.set(kept);
+                observed.kept_within.set(kept_within);
+                if observed.signal.with_untracked(|told| moved(*told, now)) {
+                    bounds.push((*node, observed.signal.clone(), now));
+                }
+            }
+        }
     }
     /// Run `f` once after the next frame preparation lays out, before the
     /// frame is drawn, whether or not the layout changed.
@@ -6656,6 +6720,9 @@ impl Ui {
                             }
                         }
                     }
+                    if !self.storage.observed_within.borrow().is_empty() {
+                        self.gather_within(&scene, &mut bounds);
+                    }
                 }
                 (sizes, bounds)
             };
@@ -7547,6 +7614,9 @@ impl Ui {
             if !self.storage.observed_bounds.borrow().is_empty() {
                 self.storage.observed_bounds.borrow_mut().remove(id);
             }
+            if !self.storage.observed_within.borrow().is_empty() {
+                self.storage.observed_within.borrow_mut().remove(id);
+            }
             if !self.storage.observed_visibility.borrow().is_empty() {
                 self.storage.observed_visibility.borrow_mut().remove(id);
             }
@@ -7578,6 +7648,7 @@ impl Ui {
         crate::shrink_sparse(&mut self.storage.content_sizes.borrow_mut());
         crate::shrink_sparse(&mut self.storage.observed_sizes.borrow_mut());
         crate::shrink_sparse(&mut self.storage.observed_bounds.borrow_mut());
+        crate::shrink_sparse(&mut self.storage.observed_within.borrow_mut());
     }
     /// What removing `node` ends before its subtree goes: an interaction
     /// or a cached editor layout in it (the cached layout returned, to be
@@ -7705,6 +7776,7 @@ impl Ui {
             self.storage.content_sizes.borrow_mut().remove(&id);
             self.storage.observed_sizes.borrow_mut().remove(&id);
             self.storage.observed_bounds.borrow_mut().remove(&id);
+            self.storage.observed_within.borrow_mut().remove(&id);
             self.storage.observed_visibility.borrow_mut().remove(&id);
             if !self.storage.layout_listeners.borrow().is_empty() {
                 // Dropped outside the borrow: a listener's captures may reenter.
@@ -12472,6 +12544,15 @@ mod ownership_tests {
 #[inline]
 fn resized(told: (f32, f32), now: (f32, f32)) -> bool {
     told != now && !(same_length(told.0, now.0) && same_length(told.1, now.1))
+}
+
+/// `bounds` less `within`'s origin (`Ui::observe_bounds_within`).
+fn relative_bounds(bounds: Rect, within: Rect) -> Rect {
+    Rect {
+        x: bounds.x - within.x,
+        y: bounds.y - within.y,
+        ..bounds
+    }
 }
 
 /// Whether bounds have moved from what was told of them, as `resized`
