@@ -344,6 +344,21 @@ impl IRect {
     }
 }
 
+/// `v.floor() as i32` without libm's `floorf` (baseline x86-64 has no
+/// instruction for it): the truncation, one less if that's above `v`.
+#[inline]
+fn floor_to_i32(v: f32) -> i32 {
+    let t = v as i32;
+    if t as f32 > v { t.saturating_sub(1) } else { t }
+}
+
+/// `v.ceil() as i32`, as `floor_to_i32`.
+#[inline]
+fn ceil_to_i32(v: f32) -> i32 {
+    let t = v as i32;
+    if (t as f32) < v { t.saturating_add(1) } else { t }
+}
+
 impl Rect {
     /// `SkRect::Bounds`: none for no points or a point not finite. As
     /// Skia finds it: a product of zero and every coordinate, a NaN once
@@ -375,10 +390,10 @@ impl Rect {
 
     fn round_out(&self) -> IRect {
         IRect {
-            l: self.l.floor() as i32,
-            t: self.t.floor() as i32,
-            r: self.r.ceil() as i32,
-            b: self.b.ceil() as i32,
+            l: floor_to_i32(self.l),
+            t: floor_to_i32(self.t),
+            r: ceil_to_i32(self.r),
+            b: ceil_to_i32(self.b),
         }
     }
 
@@ -3363,6 +3378,36 @@ mod tests {
 
     fn v(x: f32, y: f32) -> Vector {
         Vector::new(x, y)
+    }
+
+    #[test]
+    fn floor_and_ceil_are_libms() {
+        let mut v = [
+            0.,
+            -0.,
+            0.5,
+            -0.5,
+            1.,
+            -1.,
+            2.5e9,
+            -2.5e9,
+            2147483520.,
+            -2147483648.,
+            -2147483904.,
+            f32::MAX,
+            f32::MIN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            f32::EPSILON,
+            -f32::EPSILON,
+        ]
+        .to_vec();
+        v.extend((-4000..4000).map(|i| i as f32 * 0.37));
+        for v in v {
+            assert_eq!(floor_to_i32(v), v.floor() as i32, "floor {v}");
+            assert_eq!(ceil_to_i32(v), v.ceil() as i32, "ceil {v}");
+        }
     }
 
     #[test]
