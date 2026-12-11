@@ -327,11 +327,11 @@ fn css_masks_show_through_their_alpha() {
     assert_eq!(pixel(&p, 155, 150)[3], 0);
 }
 
-/// A box with a clip path and a mask both: the clip path draws, as the
-/// two aren't drawn together yet, and stays from frame to frame, the mask
-/// not taking its place at the next mount.
+/// A box with a clip path and a mask both: both apply, as Chrome's do,
+/// the circle's shape times the tiles' alpha, from frame to frame and as
+/// the box grows, with nothing made again while it rests.
 #[test]
-fn a_clip_path_wins_over_a_mask_set_with_it() {
+fn a_clip_path_and_a_mask_both_apply() {
     use zgx::compose::prelude::*;
     use zgx::decoration::{CssClipPath, CssMask};
     use zgx::widgets::Ui;
@@ -355,11 +355,49 @@ fn a_clip_path_wins_over_a_mask_set_with_it() {
         let damage = ui.scene.borrow_mut().flush().damage;
         gpu.render(&ui.scene.borrow(), &damage).unwrap();
         let p = gpu.readback().unwrap();
-        assert_eq!(pixel(&p, 15, 50), [255, 0, 0, 255], "the mask's clear half");
+        assert_eq!(pixel(&p, 5, 50), [255, 0, 0, 255], "in both");
+        assert_eq!(pixel(&p, 15, 50)[3], 0, "the mask's clear half");
+        assert_eq!(pixel(&p, 25, 50), [255, 0, 0, 255], "the next tile");
         assert_eq!(pixel(&p, 5, 5)[3], 0, "outside the circle");
+        assert_eq!(pixel(&p, 25, 5)[3], 0, "an opaque tile outside the circle");
     }
     ui.prepare_frame();
     assert!(ui.scene.borrow_mut().flush().damage.is_empty(), "no churn");
+}
+
+/// Of a clip path and a mask on one node, the one taken away goes and the
+/// other stays; both gone, nothing is masked.
+#[test]
+fn a_clip_path_or_mask_taken_away_leaves_the_other() {
+    use zgx::decoration::{CssClipPath, CssMask};
+    let _gpu = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut scene = scene();
+    let id = card(&mut scene);
+    let clip = CssClipPath::parse("inset(0 0 50% 0)").unwrap();
+    let mut mask = CssMask::parse("linear-gradient(to right, #000 50%, transparent 50%)").unwrap();
+    assert!(mask.set_size("20px 100%"));
+    scene.set_clip_path(id, Some(&clip));
+    scene.set_css_mask(id, Some(&mask));
+    // (55, 60) in a tile's opaque half, (65, 60) its clear one; y = 140
+    // below the inset.
+    let (_, p) = render(&mut gpu, &mut scene);
+    assert_eq!(pixel(&p, 55, 60), [255, 0, 0, 255], "in both");
+    assert_eq!(pixel(&p, 65, 60)[3], 0, "masked");
+    assert_eq!(pixel(&p, 55, 140)[3], 0, "clipped");
+    scene.set_clip_path(id, None);
+    let (_, p) = render(&mut gpu, &mut scene);
+    assert_eq!(pixel(&p, 55, 140), [255, 0, 0, 255], "the clip gone");
+    assert_eq!(pixel(&p, 65, 60)[3], 0, "the mask stays");
+    scene.set_clip_path(id, Some(&clip));
+    scene.set_css_mask(id, None);
+    let (_, p) = render(&mut gpu, &mut scene);
+    assert_eq!(pixel(&p, 65, 60), [255, 0, 0, 255], "the mask gone");
+    assert_eq!(pixel(&p, 55, 140)[3], 0, "the clip stays");
+    scene.set_clip_path(id, None);
+    let (_, p) = render(&mut gpu, &mut scene);
+    assert_eq!(pixel(&p, 65, 140), [255, 0, 0, 255], "neither");
+    assert!(scene.mask(id).is_none());
 }
 
 /// Its pixels what lies behind it, moved along by `params[0].x` points (a
