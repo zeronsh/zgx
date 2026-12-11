@@ -623,6 +623,52 @@ impl Scene {
             .as_ref()
             .is_some_and(|cold| !cold.outside_fade.is_empty())
     }
+    /// Show node `id`'s subtree through CSS's mask layers (`CssMask`), in
+    /// place of an image mask; `None`, or a mask of no image: no more mask.
+    /// Its image is made at the next flush, and again whenever the box's
+    /// size or the display's scale changes.
+    pub fn set_css_mask(&mut self, id: NodeId, mask: Option<&crate::decoration::CssMask>) {
+        let mask = mask.filter(|mask| mask.masks());
+        // Most styled nodes: none, and none held anywhere.
+        if mask.is_none() && (self.cold.as_ref()).is_none_or(|cold| cold.mask_gradients.is_empty())
+        {
+            return;
+        }
+        let held = (self.cold.as_ref())
+            .and_then(|cold| cold.mask_gradients.get(&id))
+            .and_then(|(of, _)| match of {
+                MadeMask::Css(mask) => Some(mask),
+                MadeMask::Gradient(_) | MadeMask::Clip(_) => None,
+            });
+        // A clip path holds its mask (`set_clip_path`, applied first): it
+        // wins, as the two aren't drawn together yet, and a mount that sets
+        // both leaves it as it was.
+        let clipped = (self.cold.as_ref())
+            .and_then(|cold| cold.mask_gradients.get(&id))
+            .is_some_and(|(of, _)| matches!(of, MadeMask::Clip(_)));
+        if mask.is_some() && clipped {
+            return;
+        }
+        if !self.contains(id) || held == mask {
+            return;
+        }
+        let had = held.is_some();
+        let maps = self.cold.get_or_insert_default();
+        match mask {
+            Some(mask) => {
+                let made = MadeMask::Css(mask.clone());
+                maps.mask_gradients.insert(id, (made, (-1., -1., -1.)));
+            }
+            None => {
+                maps.mask_gradients.remove(&id);
+                if had {
+                    self.set_mask(id, None);
+                }
+            }
+        }
+        self.sync_cold(id);
+        self.invalidate(id, PAINTED);
+    }
     /// Show node `id`'s subtree through `gradient`'s alpha over its box, at
     /// whatever size it is laid out (CSS's `mask-image` with a gradient),
     /// in place of an image mask; `None`: no more mask. Its image is made at
@@ -664,7 +710,7 @@ impl Scene {
             .and_then(|cold| cold.mask_gradients.get(&id))
             .and_then(|(of, _)| match of {
                 MadeMask::Clip(clip) => Some(clip),
-                MadeMask::Gradient(_) => None,
+                MadeMask::Gradient(_) | MadeMask::Css(_) => None,
             });
         if !self.contains(id) || held == clip {
             return;
@@ -677,8 +723,8 @@ impl Scene {
                 maps.mask_gradients.insert(id, (made, (-1., -1., -1.)));
             }
             None => {
-                maps.mask_gradients.remove(&id);
                 if had {
+                    maps.mask_gradients.remove(&id);
                     self.set_mask(id, None);
                 }
             }
@@ -693,7 +739,7 @@ impl Scene {
             .and_then(|cold| cold.mask_gradients.get(&id))
             .and_then(|(of, _)| match of {
                 MadeMask::Gradient(gradient) => Some(gradient),
-                MadeMask::Clip(_) => None,
+                MadeMask::Clip(_) | MadeMask::Css(_) => None,
             })
     }
     /// Fill text node `id`'s glyphs with `gradient` over its box rather than

@@ -4846,6 +4846,16 @@ fn styled(
     if let Some((_, _, low)) = &bg_image {
         view = swept(view, low);
     }
+    // CSS's mask layers: their four lists read together, as they change,
+    // their pictures loaded as a background image's are.
+    let css_mask = node
+        .props
+        .iter()
+        .any(|(p, _)| *p == Prop::MaskImage)
+        .then(|| mask_sources(node, low));
+    if let Some(mask) = &css_mask {
+        view = swept(view, &mask.low);
+    }
     let shaders = node.shaders.as_deref();
     let shader = shaders.and_then(|s| {
         Some((
@@ -4873,6 +4883,7 @@ fn styled(
     if !dynamic.is_empty()
         || element.is_some()
         || bg_image.is_some()
+        || css_mask.is_some()
         || shader.is_some()
         || params_only.is_some()
         || layer.is_some()
@@ -4883,11 +4894,21 @@ fn styled(
         // are 64 bytes each) on the many nodes with none.
         // An `if`, not `bool::then`: its closure would take the three by
         // value (a shader's parameters are 64 bytes) on every node.
-        let extras = if bg_image.is_some() || shader.is_some() || params_only.is_some() {
+        let extras = if bg_image.is_some()
+            || css_mask.is_some()
+            || shader.is_some()
+            || params_only.is_some()
+        {
             // What it shows beside its image, if anything: asked here, as
             // a variable for it cost every node.
             let pictures = bg_image.as_ref().and_then(|_| pictures(node));
-            Some(Box::new((bg_image, shader, params_only, pictures)))
+            Some(Box::new((
+                bg_image,
+                css_mask,
+                shader,
+                params_only,
+                pictures,
+            )))
         } else {
             None
         };
@@ -4960,7 +4981,8 @@ fn styled(
             };
             // An image and a shader, from their box: a node with neither
             // takes this one branch.
-            let Some((bg_image, shader, params_only, pictures)) = extras.as_deref() else {
+            let Some((bg_image, css_mask, shader, params_only, pictures)) = extras.as_deref()
+            else {
                 return styles;
             };
             let image = bg_image.as_ref().and_then(|(src, fit, low)| {
@@ -4984,6 +5006,10 @@ fn styled(
             let styles = match (bg_image, pictures) {
                 (Some((_, _, low)), Some(pictures)) => with_pictures(styles, pictures, low, &vm),
                 _ => styles,
+            };
+            let styles = match css_mask.as_deref().and_then(|mask| mask.read(&vm)) {
+                Some(mask) => styles.css_mask(mask),
+                None => styles,
             };
             // A shader fill, with its literal parameters unless animated.
             match shader {
@@ -9097,6 +9123,59 @@ fn unshown(vm: &Vm, why: String) {
     crate::warning(warnings.as_ref(), why);
 }
 
+/// A node's CSS mask props (`mask_image` and the lists with it), read
+/// together as any of them changes.
+struct MaskSources {
+    image: Owned,
+    size: Option<Owned>,
+    position: Option<Owned>,
+    repeat: Option<Owned>,
+    low: Rc<Lowering>,
+}
+#[cold]
+#[inline(never)]
+fn mask_sources(node: &Node, low: &Rc<Lowering>) -> Box<MaskSources> {
+    let source = |prop| {
+        (node.props.iter())
+            .find(|(p, _)| *p == prop)
+            .map(|(_, source)| resolve_owned(source))
+    };
+    Box::new(MaskSources {
+        image: source(Prop::MaskImage).expect("a mask image"),
+        size: source(Prop::MaskSize),
+        position: source(Prop::MaskPosition),
+        repeat: source(Prop::MaskRepeat),
+        low: low.clone(),
+    })
+}
+impl MaskSources {
+    /// The mask they make now: `None` for an image zgx can't read (a list
+    /// it can't keeps its initial value, as CSS's do).
+    #[cold]
+    #[inline(never)]
+    fn read(&self, vm: &Rc<Vm>) -> Option<zgx::decoration::CssMask> {
+        let text = |source: &Owned| match resolve(source, Ty::Str, None, vm) {
+            Some(Lit::Str(text)) => Some(text),
+            _ => None,
+        };
+        let mut mask = zgx::decoration::CssMask::parse_with(
+            &text(&self.image)?,
+            &crate::node::parse_color,
+            &mut |src| load_image(vm, &self.low, src),
+        )?;
+        if let Some(size) = self.size.as_ref().and_then(text) {
+            mask.set_size(&size);
+        }
+        if let Some(position) = self.position.as_ref().and_then(text) {
+            mask.set_position(&position);
+        }
+        if let Some(repeat) = self.repeat.as_ref().and_then(text) {
+            mask.set_repeat(&repeat);
+        }
+        Some(mask)
+    }
+}
+
 /// `view`, showing a cached picture (a box's `bg_image`): as it unmounts,
 /// the cache lets go of pictures no node shows beyond its budget.
 #[cold]
@@ -11156,6 +11235,8 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (BgLayers, Lit::Gradient(layers)) => given_layers(s, layers),
         (BorderImage, Lit::Gradient(paint)) => given_border_image(s, paint),
         (BgImage | BgFit | BgLayers | BorderImage, _) => s,
+        // Read together, with the node's style (`mask_sources`).
+        (MaskImage | MaskSize | MaskPosition | MaskRepeat, _) => s,
         (ObjectPosition, Lit::Pair(x, y)) => s.object_position(*x, *y),
         (ImageRendering, Lit::Str(v)) => s.image_rendering(match &**v {
             "pixelated" => zgx::image::ImageRendering::Pixelated,
