@@ -2063,11 +2063,13 @@ impl TextCache {
             for line in &mut lines {
                 line.shape(fonts, TAB_WIDTH);
             }
-            // Text that keeps its words whole is measured by cosmic-text's
-            // line breaking, as it is laid out.
+            // Text that keeps its words whole, or its white space otherwise,
+            // is measured by cosmic-text's line breaking, as it is laid out.
             // (Its first span's: a text's lines wrap as one, `lay_out`.)
-            let keeps = zgx::text_layout::FontFeatures::words_kept_anywhere()
-                && (key.spans.first()).is_some_and(|(_, font, ..)| font.features.keep_words());
+            let keeps = zgx::text_layout::FontFeatures::wrap_made_anywhere()
+                && (key.spans.first()).is_some_and(|(_, font, ..)| {
+                    font.features.keep_words() || white_space_kept(font)
+                });
             let compact = match keeps {
                 true => None,
                 false => Compact::of(&lines, metrics.font_size, &mut self.slab),
@@ -2577,6 +2579,16 @@ impl TextCache {
         by_age.sort_unstable();
         by_age.into_iter().map(|(_, hash)| hash).collect()
     }
+}
+
+/// Whether a text in `font` keeps its white space other than as written
+/// (`WhiteSpace::Preserve`), so cosmic-text's line breaking measures it:
+/// out of line, as few texts ask (`FontFeatures::wrap_made_anywhere` says whether
+/// any has).
+#[cold]
+#[inline(never)]
+fn white_space_kept(font: &FontStyle) -> bool {
+    font.features.white_space() != zgx::text_layout::WhiteSpace::Preserve
 }
 
 #[cfg(test)]

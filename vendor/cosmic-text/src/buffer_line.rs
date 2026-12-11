@@ -302,8 +302,10 @@ impl BufferLine {
             font_system.shape_buffer.boxes = self.boxes;
             font_system.shape_buffer.leads = self.leads;
             // zgx: its paragraph's base level, right to left where its
-            // attributes say so (`FontFeatures::RTL`).
-            font_system.shape_buffer.rtl = self.attrs_list.defaults_owned().font_features.rtl();
+            // attributes say so (`FontFeatures::RTL`), and how it keeps its
+            // spaces (`WHITE_SPACE`).
+            font_system.shape_buffer.own =
+                self.attrs_list.defaults_owned().font_features.paragraph();
             line.build(
                 font_system,
                 &self.text,
@@ -313,7 +315,7 @@ impl BufferLine {
             );
             font_system.shape_buffer.boxes = false;
             font_system.shape_buffer.leads = false;
-            font_system.shape_buffer.rtl = false;
+            font_system.shape_buffer.own = 0;
             // zgx: its lines' boxes, CSS's or not (laid out, not shaped).
             line.css = self.css;
             self.shape_opt.set_used(line);

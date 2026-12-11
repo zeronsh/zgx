@@ -207,14 +207,16 @@ pub(super) fn qualifies(font: &FontStyle) -> bool {
         && font.letter_spacing == zgx::text_layout::LetterSpacing::ZERO
         // Justified lines widen at their blanks: laid out by the buffer.
         && font.align != zgx::text_layout::TextAlign::Justify
-        // A paragraph right to left (`RTL`), or drawn in another case
-        // (`TEXT_TRANSFORM`, its words' glyphs not their text's), is laid out
-        // by the buffer.
+        // A paragraph right to left (`RTL`), drawn in another case
+        // (`TEXT_TRANSFORM`, its words' glyphs not their text's), or keeping
+        // its white space otherwise (`WHITE_SPACE`), is laid out by the
+        // buffer.
         && !font.features.settings().iter().any(|(tag, _)| {
             *tag == FontFeatures::HYPHENS
                 || *tag == FontFeatures::KEEP_WORDS
                 || *tag == FontFeatures::RTL
                 || *tag == FontFeatures::TEXT_TRANSFORM
+                || *tag == FontFeatures::WHITE_SPACE
         })
 }
 

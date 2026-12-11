@@ -195,6 +195,13 @@ impl FontFeatures {
     /// attributes (`BufferLine::shape`). No font can have it, as `HYPHENS`.
     pub const RTL: FeatureTag = FeatureTag::new(b"_rtl");
 
+    /// zgx: how a paragraph keeps its spaces (CSS's `white-space-collapse`):
+    /// 1 a run of them one space, none at its start or end (its tabs and
+    /// line breaks given as spaces), 2 the same around its line breaks, 3
+    /// every one taking room and breaking a line after it. No font can have
+    /// it, as `HYPHENS`.
+    pub const WHITE_SPACE: FeatureTag = FeatureTag::new(b"_wsc");
+
     pub const fn new() -> Self {
         Self {
             features: Vec::new(),
@@ -210,20 +217,25 @@ impl FontFeatures {
             .map_or(0, |feature| feature.value)
     }
 
-    /// zgx: whether these say a paragraph runs right to left (`RTL`). zgx
-    /// gives its features sorted (only `HAN` may come after, added late), so
-    /// its own tags lie together before the lowercase ones: the first tag
-    /// past `_` ends the search, the first of most text with features.
-    pub fn rtl(&self) -> bool {
+    /// zgx: what these say of a paragraph, in one byte
+    /// (`ShapeBuffer::own`): 1 if it runs right to left (`RTL`), and how it
+    /// keeps its spaces (`WHITE_SPACE`) above it, 0 for neither. zgx gives
+    /// its features sorted (only `HAN` may come after, added late), so its
+    /// own tags lie together before the lowercase ones: the first tag past
+    /// `_` ends the search, the first of most text with features.
+    pub fn paragraph(&self) -> u8 {
+        let mut own = 0;
         for feature in &self.features {
             if feature.tag.as_bytes()[0] > b'_' {
-                return false;
+                break;
             }
-            if feature.tag == Self::RTL {
-                return feature.value != 0;
+            if feature.tag == Self::RTL && feature.value != 0 {
+                own |= 1;
+            } else if feature.tag == Self::WHITE_SPACE {
+                own |= (feature.value.min(3) as u8) << 1;
             }
         }
-        false
+        own
     }
 
     /// zgx: whether these ask for hyphenation (`HYPHENS`).

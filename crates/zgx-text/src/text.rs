@@ -611,6 +611,38 @@ pub fn set_buffer_text(
     font: &zgx::text_layout::FontStyle,
     size: f32,
 ) {
+    // A buffer wraps as cosmic-text's default (`wrap`'s for text breaking
+    // its words) and takes the text as written until any text keeps its
+    // words whole or its white space otherwise.
+    if zgx::text_layout::FontFeatures::wrap_made_anywhere() {
+        return set_buffer_text_kept(fonts, buffer, text, font, size);
+    }
+    set_buffer_text_as_is(fonts, buffer, text, font, size);
+}
+/// `set_buffer_text` once any text keeps its words whole or its white space
+/// otherwise: the text as it keeps its white space (`collapsible`), wrapping as
+/// it does.
+#[cold]
+#[inline(never)]
+fn set_buffer_text_kept(
+    fonts: &mut FontSystem,
+    buffer: &mut Buffer,
+    text: &str,
+    font: &zgx::text_layout::FontStyle,
+    size: f32,
+) {
+    let spaced = collapsible(text, font.features.white_space());
+    set_buffer_text_as_is(fonts, buffer, spaced.as_deref().unwrap_or(text), font, size);
+    buffer.set_wrap(wrap(font));
+}
+#[inline(always)]
+fn set_buffer_text_as_is(
+    fonts: &mut FontSystem,
+    buffer: &mut Buffer,
+    text: &str,
+    font: &zgx::text_layout::FontStyle,
+    size: f32,
+) {
     let base = attrs(font, size);
     if font.fallbacks.is_empty() {
         buffer.set_text(text, &base, Shaping::Advanced, alignment(font));
@@ -618,11 +650,32 @@ pub fn set_buffer_text(
         let spans = fallback_spans(fonts, text, font, base.clone());
         buffer.set_rich_text(spans, &base, Shaping::Advanced, alignment(font));
     }
-    // A buffer wraps as cosmic-text's default (`wrap`'s for text breaking
-    // its words) until any text keeps its words whole.
-    if zgx::text_layout::FontFeatures::words_kept_anywhere() {
-        buffer.set_wrap(wrap(font));
+}
+/// `text` as cosmic-text takes it where its white space collapses
+/// (`WhiteSpace::Collapse`, `PreserveBreaks`): each tab a space, and each
+/// line break one too where they collapse, byte for byte, so carets and
+/// selections keep their offsets. Shaping draws a space no wider than
+/// nothing where it collapses (`ShapeLine::collapse_spaces`). `None` where
+/// the text is taken as written.
+#[cold]
+#[inline(never)]
+pub(crate) fn collapsible(text: &str, white_space: zgx::text_layout::WhiteSpace) -> Option<String> {
+    use zgx::text_layout::WhiteSpace;
+    let breaks = match white_space {
+        WhiteSpace::Collapse => true,
+        WhiteSpace::PreserveBreaks => false,
+        WhiteSpace::Preserve | WhiteSpace::BreakSpaces => return None,
+    };
+    let spaced = |byte: u8| byte == b'\t' || (breaks && matches!(byte, b'\n' | b'\r'));
+    if !text.bytes().any(spaced) {
+        return None;
     }
+    let bytes = text
+        .bytes()
+        .map(|b| if spaced(b) { b' ' } else { b })
+        .collect();
+    // ASCII for ASCII: still UTF-8.
+    Some(String::from_utf8(bytes).expect("ASCII replaced by ASCII"))
 }
 /// How `font`'s lines wrap: between words, and a word too wide for any
 /// line between its graphemes, unless it keeps its words whole (CSS's
@@ -2966,6 +3019,13 @@ fn rich_buffer_built<const BOX_SPANS: bool>(
     buffer.lines = recycled;
     let default_font = zgx::text_layout::FontStyle::default();
     let default_attrs = attrs(base.map_or(&default_font, |run| &run.font), size);
+    // The paragraph's white space, its first run's (as its lines wrap).
+    let white_space = base.map_or(Default::default(), |run| run.font.features.white_space());
+    let spaced = match white_space {
+        zgx::text_layout::WhiteSpace::Preserve => None,
+        white_space => collapsible(rich.text(), white_space),
+    };
+    let text = spaced.as_deref().unwrap_or(rich.text());
     let mut spans = Vec::new();
     // Shape only what changes shapes. cosmic-text's shaping cache keys on
     // every attribute of every span in a word, so colours (a streaming
@@ -3034,7 +3094,7 @@ fn rich_buffer_built<const BOX_SPANS: bool>(
             });
         spans.extend(fallback_spans(
             fonts,
-            &rich.text()[run.range.start..runs[end - 1].range.end],
+            &text[run.range.start..runs[end - 1].range.end],
             &run.font,
             attributes,
         ));
@@ -4889,4 +4949,133 @@ fn runs_size(buffer: &Buffer) -> (f32, f32) {
     buffer.layout_runs().fold((0_f32, 0_f32), |(w, h), run| {
         (w.max(run.line_w), h.max(run.line_top + run.line_height))
     })
+}
+
+#[cfg(test)]
+mod white_space_tests {
+    use super::*;
+    use zgx::text_layout::{FontFeatures, FontStyle, WhiteSpace};
+    fn fonts() -> FontSystem {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec());
+        FontSystem::new_with_locale_and_db("en-US".into(), db)
+    }
+    fn kept(white_space: WhiteSpace) -> FontStyle {
+        FontStyle {
+            features: FontFeatures::default().with_white_space(white_space),
+            ..FontStyle::default()
+        }
+    }
+    /// Each line's text and width.
+    fn lines(text: &str, font: &FontStyle, width: Option<f32>) -> Vec<(String, f32)> {
+        let mut fonts = fonts();
+        let shaped = ShapedText::with_font(&mut fonts, text, 13., width, font);
+        shaped
+            .buffer
+            .layout_runs()
+            .map(|run| {
+                let (start, end) = (
+                    run.glyphs.first().map_or(0, |g| g.start),
+                    run.glyphs.last().map_or(0, |g| g.end),
+                );
+                (run.text[start..end].to_string(), run.line_w)
+            })
+            .collect()
+    }
+    fn width(text: &str, font: &FontStyle) -> f32 {
+        lines(text, font, None)
+            .iter()
+            .map(|(_, w)| *w)
+            .fold(0., f32::max)
+    }
+    /// CSS's `white-space: normal` (`collapse`): a run of spaces, tabs and
+    /// line breaks takes one space's room, and none at the text's start or
+    /// end; the text stays one line. On main each is drawn as written.
+    #[test]
+    fn collapsed_white_space_takes_one_spaces_room() {
+        let collapse = kept(WhiteSpace::Collapse);
+        let one = width("one two", &FontStyle::default());
+        for text in [
+            "one   two",
+            "one\ttwo",
+            "one \n\t two",
+            "  one two  ",
+            "\none two\n",
+        ] {
+            let laid = lines(text, &collapse, None);
+            assert_eq!(laid.len(), 1, "{text:?}: {laid:?}");
+            assert!(
+                (laid[0].1 - one).abs() < 0.01,
+                "{text:?}: {laid:?}, not {one}"
+            );
+        }
+        // Drawn as written without it.
+        assert!(width("one   two", &FontStyle::default()) > one + 1.);
+    }
+    /// CSS's `pre-line` (`preserve-breaks`): its line breaks part its lines,
+    /// and spaces collapse around them.
+    #[test]
+    fn preserved_breaks_keep_lines_and_collapse_spaces() {
+        let laid = lines(
+            "one   two  \n  three",
+            &kept(WhiteSpace::PreserveBreaks),
+            None,
+        );
+        let plain = FontStyle::default();
+        assert_eq!(laid.len(), 2, "{laid:?}");
+        assert!(
+            (laid[0].1 - width("one two", &plain)).abs() < 0.01,
+            "{laid:?}"
+        );
+        assert!(
+            (laid[1].1 - width("three", &plain)).abs() < 0.01,
+            "{laid:?}"
+        );
+    }
+    /// CSS's `break-spaces`: spaces take room at a line's end and wrap to the
+    /// next line's start, where zgx's own hang past the end. A run's first
+    /// space stays with the word before it.
+    #[test]
+    fn broken_spaces_take_room_and_wrap() {
+        let text = "aaaa     bbbb      cccc";
+        let plain = FontStyle::default();
+        let bbbb = width("aaaa     bbbb", &plain);
+        // Room for "aaaa     bbbb" and its first space, not the rest.
+        let room = width("aaaa     bbbb  ", &plain) - 0.5;
+        let hanging = lines(text, &plain, Some(room));
+        let broken = lines(text, &kept(WhiteSpace::BreakSpaces), Some(room));
+        assert_eq!(hanging[0].0, "aaaa     bbbb ", "{hanging:?}");
+        assert_eq!(broken[0].0, "aaaa     bbbb ", "{broken:?}");
+        assert!(broken[0].1 > bbbb + 1., "its space takes room: {broken:?}");
+        assert_eq!(broken[1].0, "     cccc", "the rest wrap: {broken:?}");
+        let cccc = width("cccc", &plain);
+        assert!(
+            broken[1].1 > cccc + 4. * (width("a a", &plain) - width("aa", &plain)),
+            "{broken:?}"
+        );
+    }
+    /// Collapsed text keeps its own characters: a caret after the spaces of
+    /// a run that collapses stands where one after the first does.
+    #[test]
+    fn carets_in_collapsed_white_space_keep_their_offsets() {
+        let mut fonts = fonts();
+        let text = "one   two";
+        let shaped =
+            ShapedText::with_font(&mut fonts, text, 13., None, &kept(WhiteSpace::Collapse));
+        let x = |byte_index| {
+            let cursor = TextCursor {
+                byte_index,
+                affinity: Affinity::Before,
+            };
+            shaped.caret(cursor).expect("a caret").x
+        };
+        assert!(x(4) > x(3) + 1., "the first space takes room");
+        assert!(
+            (x(6) - x(4)).abs() < 0.01,
+            "the rest take none: {} {}",
+            x(4),
+            x(6)
+        );
+        assert!(x(7) > x(6) + 1., "{}", x(7));
+    }
 }

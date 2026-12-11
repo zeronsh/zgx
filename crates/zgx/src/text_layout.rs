@@ -232,6 +232,25 @@ pub enum TextTransform {
     Lowercase = 2,
     Capitalize = 3,
 }
+/// How a text's spaces and line breaks are kept, CSS's `white-space-collapse`
+/// (`FontFeatures::with_white_space`): every one as written (`Preserve`,
+/// zgx's default, CSS's `pre` and `pre-wrap`); a run of spaces, tabs and
+/// line breaks drawn as one space, none at a paragraph's start or end
+/// (`Collapse`: CSS's `normal`, and `nowrap` with `wrap` off); line breaks
+/// kept and spaces collapsed around them (`PreserveBreaks`, CSS's
+/// `pre-line`); or every space kept, taking room at a line's end and
+/// breaking the line after any of them (`BreakSpaces`, CSS's
+/// `break-spaces`). Carets, selections and what is copied keep the text's
+/// own characters.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WhiteSpace {
+    #[default]
+    Preserve = 0,
+    Collapse = 1,
+    PreserveBreaks = 2,
+    BreakSpaces = 3,
+}
 /// Canonical OpenType feature settings. Tags use four ASCII bytes such as
 /// `*b"liga"`; the last occurrence of a tag wins. Sorted storage gives equivalent
 /// declarations identical font-cache keys. Unsupported tags are ignored by fonts.
@@ -286,6 +305,7 @@ impl FontFeatures {
         match tag {
             Self::KEEP_WORDS => 1,
             Self::RTL => 2,
+            Self::WHITE_SPACE => 4,
             _ => 0,
         }
     }
@@ -428,6 +448,55 @@ impl FontFeatures {
         let others = others.filter(|(tag, _)| *tag != Self::TEXT_TRANSFORM);
         let value = transform as u32;
         Self::settled(others.chain((value != 0).then_some((Self::TEXT_TRANSFORM, value))))
+    }
+    /// zgx's own tag (`_wsc`, never given to a font, as `HYPHENS`): how its
+    /// spaces and line breaks are kept (CSS's `white-space-collapse`,
+    /// `WhiteSpace` by its value), inherited as the features are. Luau's
+    /// `font_features = "collapse"` (`"preserve-breaks"`, `"break-spaces"`)
+    /// sets it.
+    #[doc(hidden)]
+    pub const WHITE_SPACE: [u8; 4] = *b"_wsc";
+    /// How its spaces and line breaks are kept (`WHITE_SPACE`).
+    #[doc(hidden)]
+    #[inline]
+    pub fn white_space(&self) -> WhiteSpace {
+        if !Self::made(Self::WHITE_SPACE) {
+            return WhiteSpace::Preserve;
+        }
+        Self::white_space_of(self.own(Self::WHITE_SPACE).unwrap_or(0))
+    }
+    #[cold]
+    #[inline(never)]
+    fn white_space_of(value: u32) -> WhiteSpace {
+        match value {
+            1 => WhiteSpace::Collapse,
+            2 => WhiteSpace::PreserveBreaks,
+            3 => WhiteSpace::BreakSpaces,
+            _ => WhiteSpace::Preserve,
+        }
+    }
+    /// Whether any text could keep its spaces or words otherwise than zgx's
+    /// default (`white_space`, `keep_words`): false until features holding
+    /// `WHITE_SPACE` or `KEEP_WORDS` are made. For a hot path to ask once.
+    #[doc(hidden)]
+    #[inline]
+    pub fn wrap_made_anywhere() -> bool {
+        MADE.load(std::sync::atomic::Ordering::Relaxed)
+            & (Self::made_bit(Self::WHITE_SPACE) | Self::made_bit(Self::KEEP_WORDS))
+            != 0
+    }
+    /// These features, keeping spaces and line breaks as `white_space` says.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn with_white_space(&self, white_space: WhiteSpace) -> Self {
+        if self.white_space() == white_space {
+            return self.clone();
+        }
+        let others = self.settings().iter().copied();
+        let others = others.filter(|(tag, _)| *tag != Self::WHITE_SPACE);
+        let value = white_space as u32;
+        Self::settled(others.chain((value != 0).then_some((Self::WHITE_SPACE, value))))
     }
     /// zgx's own tag (`_rtl`, never given to a font, as `HYPHENS`): a text's
     /// paragraphs run right to left (CSS's `direction: rtl`), the bidi

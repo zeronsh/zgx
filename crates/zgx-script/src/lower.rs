@@ -11272,21 +11272,28 @@ fn font_family(name: &str) -> FontFamily {
 /// at their hyphenation points (`FontFeatures::with_hyphens`), `keep-words`
 /// keeps them whole (`FontFeatures::with_keep_words`), and `uppercase`,
 /// `lowercase` or `capitalize` draws its letters in that case (CSS's
-/// `text-transform`, `FontFeatures::with_text_transform`). What isn't a
-/// four-letter tag with a number is left out, as CSS drops a declaration it
-/// can't read.
+/// `text-transform`, `FontFeatures::with_text_transform`); `collapse`,
+/// `preserve-breaks` or `break-spaces` keeps its spaces and line breaks as
+/// CSS's `white-space-collapse` of that name (`FontFeatures::with_white_space`:
+/// CSS's `white-space: normal`, `pre-line`, `break-spaces`; `nowrap` is
+/// `collapse` without `wrap`). What isn't a four-letter tag with a number is
+/// left out, as CSS drops a declaration it can't read.
 fn font_features(text: &str) -> zgx::text_layout::FontFeatures {
     zgx::text_layout::FontFeatures::new(text.split_whitespace().filter_map(|setting| {
         let (tag, value) = setting.split_once('=').unwrap_or((setting, "1"));
-        use zgx::text_layout::{FontFeatures, TextTransform};
+        use zgx::text_layout::{FontFeatures, TextTransform, WhiteSpace};
         let case =
             |transform: TextTransform| Some((FontFeatures::TEXT_TRANSFORM, transform as u32));
+        let spaces = |kept: WhiteSpace| Some((FontFeatures::WHITE_SPACE, kept as u32));
         let tag = match tag {
             "hyphens" => FontFeatures::HYPHENS,
             "keep-words" => FontFeatures::KEEP_WORDS,
             "uppercase" => return case(TextTransform::Uppercase),
             "lowercase" => return case(TextTransform::Lowercase),
             "capitalize" => return case(TextTransform::Capitalize),
+            "collapse" => return spaces(WhiteSpace::Collapse),
+            "preserve-breaks" => return spaces(WhiteSpace::PreserveBreaks),
+            "break-spaces" => return spaces(WhiteSpace::BreakSpaces),
             tag => tag.as_bytes().try_into().ok()?,
         };
         Some((tag, value.parse().ok()?))

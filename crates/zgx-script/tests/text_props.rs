@@ -103,6 +103,34 @@ fn font_features_name_a_case() {
     assert_eq!(h.error(), None);
 }
 
+/// `font_features = "collapse"` (`"preserve-breaks"`, `"break-spaces"`)
+/// keeps a text's white space as CSS's `white-space-collapse` does, beside
+/// the other features; Odin's `font_features` lowers the same string.
+#[test]
+fn font_features_name_how_white_space_is_kept() {
+    use zgx::text_layout::WhiteSpace;
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.text { id = "normal", font_features = "collapse ss01", "a  b" },
+            ui.text { id = "lines", font_features = "preserve-breaks", "a\nb" },
+            ui.text { id = "spaces", font_features = "break-spaces", "a  b" },
+            ui.text { id = "plain", font_features = "ss01", "a  b" },
+        }"##,
+    );
+    h.frames(1);
+    let kept = |h: &mut Harness, id: &str| {
+        let node = h.find(id).unwrap();
+        let scene = h.ui.scene.borrow();
+        scene.font(scene.children(node)[0]).features.white_space()
+    };
+    assert_eq!(kept(&mut h, "normal"), WhiteSpace::Collapse);
+    assert_eq!(kept(&mut h, "lines"), WhiteSpace::PreserveBreaks);
+    assert_eq!(kept(&mut h, "spaces"), WhiteSpace::BreakSpaces);
+    assert_eq!(kept(&mut h, "plain"), WhiteSpace::Preserve);
+    assert!(features(&mut h, "normal").contains(&("ss01".to_string(), 1)));
+    assert_eq!(h.error(), None);
+}
+
 /// The runs a rich text shows, as its text, weight, family and colour.
 fn runs(h: &mut Harness, id: &str) -> Vec<(String, u16, String, zgx::scene::Color)> {
     use zgx::scene::NodeKind;

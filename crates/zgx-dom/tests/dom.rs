@@ -172,6 +172,56 @@ fn a_text_keeping_its_words_is_css_overflow_wrap_normal() {
     assert_eq!(wrap(&view.children().item(0).unwrap()), "anywhere");
 }
 
+/// How a text keeps its white space (`FontFeatures::with_white_space`) is
+/// CSS's `white-space-collapse`; features set without one say `preserve`,
+/// zgx's own, as features set in zgx replace the inherited ones.
+#[wasm_bindgen_test]
+fn a_texts_white_space_is_css_white_space_collapse() {
+    use zgx::text_layout::{FontFeatures, WhiteSpace};
+    let runtime = Runtime::new();
+    let host = host();
+    let spaced = |white_space| FontFeatures::default().with_white_space(white_space);
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .child(
+                column()
+                    .font_features(spaced(WhiteSpace::Collapse))
+                    .child(text("a")),
+            )
+            .child(
+                column()
+                    .font_features(spaced(WhiteSpace::PreserveBreaks))
+                    .child(text("b")),
+            )
+            .child(
+                column()
+                    .font_features(spaced(WhiteSpace::BreakSpaces))
+                    .child(text("c")),
+            )
+            .child(
+                column()
+                    .font_features(FontFeatures::new([(*b"tnum", 1)]))
+                    .child(text("d")),
+            ),
+    );
+    let children = first(&host).children();
+    let collapse = |at: u32| {
+        let element = children.item(at).unwrap();
+        let style = web_sys::window().unwrap().get_computed_style(&element);
+        style
+            .unwrap()
+            .unwrap()
+            .get_property_value("white-space-collapse")
+            .unwrap()
+    };
+    assert_eq!(collapse(0), "collapse");
+    assert_eq!(collapse(1), "preserve-breaks");
+    assert_eq!(collapse(2), "break-spaces");
+    assert_eq!(collapse(3), "preserve");
+}
+
 #[wasm_bindgen_test]
 fn clicks_reach_handlers_through_the_root() {
     let runtime = Runtime::new();

@@ -7,7 +7,7 @@
 //! scenes compare that).
 use super::*;
 use zgx::scene::Direction;
-use zgx::text_layout::{FontFamily, FontFeatures, TextAlign, TextTransform};
+use zgx::text_layout::{FontFamily, FontFeatures, TextAlign, TextTransform, WhiteSpace};
 
 /// How a run of text is set, in both.
 #[derive(Clone, Copy)]
@@ -71,6 +71,14 @@ struct Block {
     /// Families tried, in order, for what the face lacks, before the
     /// platform's own fallback.
     fallbacks: &'static [&'static str],
+    /// How its spaces and line breaks are kept, whether it wraps, and
+    /// CSS's `white-space` for both.
+    white_space: Option<(WhiteSpace, bool, &'static str)>,
+    /// Lines clamped with an ellipsis (1: one line, CSS's `nowrap` and
+    /// `text-overflow`; more: `-webkit-line-clamp`).
+    clamp: Option<u32>,
+    /// A text shadow: x, y, CSS's blur radius (twice zgx's sigma), colour.
+    shadow: Option<(f32, f32, f32, Color)>,
 }
 
 fn escape(value: &str) -> String {
@@ -144,6 +152,29 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
         // CSS's word is the variant's (`Uppercase`: `uppercase`).
         let name = format!("{transform:?}").to_lowercase();
         let _ = write!(style, ";text-transform:{name}");
+    }
+    if let Some((white_space, wrap, name)) = block.white_space {
+        v = v
+            .font_features(FontFeatures::default().with_white_space(white_space))
+            .text_wrap(wrap);
+        let _ = write!(style, ";white-space:{name}");
+    }
+    if let Some(lines) = block.clamp {
+        v = v
+            .line_clamp(lines)
+            .text_overflow(zgx::text_layout::TextOverflow::Ellipsis);
+        if lines == 1 {
+            style.push_str(";white-space:nowrap;overflow:hidden;text-overflow:ellipsis");
+        } else {
+            let _ = write!(
+                style,
+                ";display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:{lines};overflow:hidden"
+            );
+        }
+    }
+    if let Some((x, y, blur, color)) = block.shadow {
+        v = v.text_shadow(x, y, blur / 2., color);
+        let _ = write!(style, ";text-shadow:{x}px {y}px {blur}px {}", css(color));
     }
     if let Some(opacity) = block.opacity {
         v = v.opacity(opacity);
@@ -776,5 +807,115 @@ pub(super) fn scenes() -> Vec<Scene> {
                 ),
             ],
         ),
+        {
+            const SPACED: &str = "  Two  spaces,\ta tab,   three spaces\nand a line break.  ";
+            const RAGGED: &str = "Words    with   runs     of spaces    between them, and\n  a new line  after   them.";
+            let kept = |white_space, wrap, name| Block {
+                white_space: Some((white_space, wrap, name)),
+                ..Block::default()
+            };
+            let normal = kept(WhiteSpace::Collapse, true, "normal");
+            let nowrap = kept(WhiteSpace::Collapse, false, "nowrap");
+            let pre_line = kept(WhiteSpace::PreserveBreaks, true, "pre-line");
+            let breaks = kept(WhiteSpace::BreakSpaces, true, "break-spaces");
+            scene(
+                "text_white_space",
+                "text",
+                (420., 230.),
+                PAPER,
+                vec![
+                    set(10., 8., 400., SPACED, geist(13., 400), normal),
+                    set(10., 30., 130., RAGGED, geist(13., 400), normal),
+                    set(
+                        150.,
+                        30.,
+                        260.,
+                        "  On one\tline,   however\nlong.  ",
+                        system(13., 400),
+                        nowrap,
+                    ),
+                    set(150., 56., 260., SPACED, geist(13., 400), pre_line),
+                    set(10., 150., 180., RAGGED, geist(13., 400), pre_line),
+                    set(
+                        200.,
+                        110.,
+                        90.,
+                        "aaaa     bbbb      cccc  dd",
+                        geist(13., 400),
+                        breaks,
+                    ),
+                    set(300., 110., 110., RAGGED, system(13., 400), breaks),
+                ],
+            )
+        },
+        {
+            let one = Block {
+                clamp: Some(1),
+                ..Block::default()
+            };
+            let three = Block {
+                clamp: Some(3),
+                ..Block::default()
+            };
+            scene(
+                "text_line_clamp",
+                "text",
+                (420., 200.),
+                PAPER,
+                vec![
+                    set(
+                        10.,
+                        8.,
+                        180.,
+                        "Quarterly report for the design team, final",
+                        geist(13., 400),
+                        one,
+                    ),
+                    set(
+                        10.,
+                        28.,
+                        140.,
+                        "Sphinx of black quartz, judge my vow",
+                        system(13., 400),
+                        one,
+                    ),
+                    set(210., 8., 200., "Short", geist(13., 400), one),
+                    set(10., 60., 260., PARAGRAPH, geist(13., 400), three),
+                    set(280., 60., 130., PARAGRAPH, system(12., 400), three),
+                ],
+            )
+        },
+        {
+            let soft = Block {
+                shadow: Some((1., 1., 2., Color(0, 0, 0, 128))),
+                ..Block::default()
+            };
+            let glow = Block {
+                shadow: Some((0., 0., 8., Color(59, 130, 246, 255))),
+                ..Block::default()
+            };
+            let hard = Block {
+                shadow: Some((2., 2., 0., Color(239, 68, 68, 255))),
+                ..Block::default()
+            };
+            scene(
+                "text_shadow",
+                "text",
+                (420., 130.),
+                PAPER,
+                vec![
+                    set(
+                        10.,
+                        8.,
+                        400.,
+                        "Soft shadow under body text",
+                        geist(15., 400),
+                        soft,
+                    ),
+                    set(10., 40., 400., "Glow on a heading", geist(24., 700), glow),
+                    set(10., 84., 400., "Hard offset shadow", system(18., 600), hard),
+                ],
+            )
+        },
     ]
 }

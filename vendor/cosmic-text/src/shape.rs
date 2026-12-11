@@ -161,10 +161,11 @@ pub struct ShapeBuffer {
     /// its family's strut (`family_strut`): false outside it.
     family: bool,
 
-    /// zgx: whether the line being shaped is a paragraph whose base level
-    /// is right to left (`FontFeatures::RTL`): false outside
-    /// `BufferLine::shape`.
-    pub(crate) rtl: bool,
+    /// zgx: what the line being shaped says of its paragraph
+    /// (`FontFeatures::paragraph`): 1 if its base level is right to left
+    /// (`FontFeatures::RTL`), and how it keeps its spaces above it
+    /// (`WHITE_SPACE`); 0 outside `BufferLine::shape`.
+    pub(crate) own: u8,
 }
 
 impl ShapeBuffer {
@@ -2550,7 +2551,7 @@ impl ShapeLine {
         let simple = line
             .bytes()
             .all(|b| b.is_ascii() && !matches!(b, b'\n' | b'\r' | 0x1C..=0x1E));
-        if simple && !font_system.shape_buffer.rtl {
+        if simple && font_system.shape_buffer.own == 0 {
             self.build_spans(font_system, line, attrs_list, shaping, tab_width, None);
         } else {
             self.build_mixed(font_system, line, attrs_list, shaping, tab_width);
@@ -2569,18 +2570,96 @@ impl ShapeLine {
         shaping: Shaping,
         tab_width: u16,
     ) {
-        if font_system.shape_buffer.rtl {
-            return self.build_rtl(font_system, line, attrs_list, shaping, tab_width);
+        let own = font_system.shape_buffer.own;
+        if own & 1 != 0 {
+            self.build_rtl(font_system, line, attrs_list, shaping, tab_width);
+        } else {
+            match line_kind(attrs_list, line) {
+                LineKind::Hinted => {
+                    self.build_hinted(font_system, line, attrs_list, shaping, tab_width);
+                }
+                LineKind::LeftToRight => {
+                    self.build_spans(font_system, line, attrs_list, shaping, tab_width, None);
+                }
+                LineKind::Bidi => {
+                    let bidi = unicode_bidi::BidiInfo::new(line, None);
+                    self.build_spans(font_system, line, attrs_list, shaping, tab_width, Some(bidi));
+                }
+            }
         }
-        match line_kind(attrs_list, line) {
-            LineKind::Hinted => self.build_hinted(font_system, line, attrs_list, shaping, tab_width),
-            LineKind::LeftToRight => {
-                self.build_spans(font_system, line, attrs_list, shaping, tab_width, None);
+        match own >> 1 {
+            1 | 2 => self.collapse_spaces(line),
+            3 => self.break_spaces(line),
+            _ => {}
+        }
+    }
+
+    /// zgx: its spaces as CSS's `white-space-collapse: collapse` (or
+    /// `preserve-breaks`, each line break having parted its paragraphs)
+    /// draws them (`FontFeatures::WHITE_SPACE`): of a run of spaces only
+    /// the first takes room, after something not a space and before more
+    /// of it; one at the paragraph's start or end takes none. Its tabs and
+    /// line breaks, where they collapse, came as spaces (zgx-text's
+    /// `collapsible`). Which spaces by their bytes, so in any span order.
+    #[cold]
+    #[inline(never)]
+    fn collapse_spaces(&mut self, line: &str) {
+        let bytes = line.as_bytes();
+        let end = line.trim_end_matches(' ').len();
+        let collapsed = |at: usize| at == 0 || at >= end || bytes[at - 1] == b' ';
+        for span in &mut self.spans {
+            for word in span.words.iter_mut().filter(|word| word.blank) {
+                for glyph in &mut word.glyphs {
+                    if glyph.end == glyph.start + 1
+                        && bytes.get(glyph.start) == Some(&b' ')
+                        && collapsed(glyph.start)
+                    {
+                        glyph.x_advance = 0.;
+                    }
+                }
             }
-            LineKind::Bidi => {
-                let bidi = unicode_bidi::BidiInfo::new(line, None);
-                self.build_spans(font_system, line, attrs_list, shaping, tab_width, Some(bidi));
+        }
+    }
+
+    /// zgx: its spaces as CSS's `white-space-collapse: break-spaces` keeps
+    /// them (`FontFeatures::WHITE_SPACE`): each takes room, a line's last
+    /// ones too, and a line may break after any of them. A run of spaces
+    /// goes into words of one space each that aren't blank, which wrap as
+    /// words do and never hang past a line's end; the first stays with the
+    /// word before it, as no line breaks before a space.
+    #[cold]
+    #[inline(never)]
+    fn break_spaces(&mut self, line: &str) {
+        let bytes = line.as_bytes();
+        let space = |glyph: &ShapeGlyph| glyph.end == glyph.start + 1 && bytes.get(glyph.start) == Some(&b' ');
+        for span in &mut self.spans {
+            if !span.words.iter().any(|word| word.blank && word.glyphs.iter().all(space)) {
+                continue;
             }
+            let ltr = !span.level.is_rtl();
+            let mut words: Vec<ShapeWord> = Vec::with_capacity(span.words.len());
+            // Whether the word before, as shaped, was spaces: a run's first
+            // space alone stays with what comes before it.
+            let mut after_spaces = true;
+            for mut word in span.words.drain(..) {
+                if !word.blank || word.glyphs.is_empty() || !word.glyphs.iter().all(space) {
+                    after_spaces = word.blank;
+                    words.push(word);
+                    continue;
+                }
+                let mut glyphs = word.glyphs.drain(..);
+                if let Some(before) = words.last_mut().filter(|_| ltr && !after_spaces) {
+                    before.glyphs.extend(glyphs.next());
+                }
+                after_spaces = true;
+                for glyph in glyphs {
+                    words.push(ShapeWord {
+                        blank: false,
+                        glyphs: vec![glyph],
+                    });
+                }
+            }
+            span.words = words;
         }
     }
 
