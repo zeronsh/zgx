@@ -606,8 +606,9 @@ jobs:
             WASM_BINDGEN_TEST_TIMEOUT=120 \
             cargo test --profile wasm-test -p zgx-dom --features audio --test luau --test fetch --test luau_memory --test audio --target wasm32-unknown-unknown --locked -- --nocapture
       # Odin apps in a page: zgx-c built for it (its crates the Luau tests'
-      # above, `wasm-test`), and counter built against it with Odin's
-      # js_wasm32 and wasm-bindgen's glue (docs/odin.md, "In a browser").
+      # above, `wasm-test`), counter and the hello app built against it with
+      # Odin's js_wasm32 and wasm-bindgen's glue (docs/odin.md, "In a
+      # browser"), and the hello app run in headless Chrome.
       - uses: actions/cache@v4
         with:
           path: ~/.local/odin-dev-2026-11a
@@ -628,9 +629,15 @@ jobs:
             rm "$dir.tar.gz"
           fi
           WASI_SDK="$HOME/.local/wasi-sdk-34.0" ZGX_C_PROFILE=dev bindings/odin/build.sh --web target/odin-web-foreign
-          ODIN="$dir/odin" WASM_BINDGEN="$HOME/.local/wasm-bindgen-$WASM_BINDGEN/bin/wasm-bindgen" \
-            bindings/odin/web/build.sh bindings/odin/examples/counter target/odin-web-counter \
-            -collection:lib=bindings/odin -collection:foreign=target/odin-web-foreign
+          for app in examples/counter tests/web; do
+            ODIN="$dir/odin" WASM_BINDGEN="$HOME/.local/wasm-bindgen-$WASM_BINDGEN/bin/wasm-bindgen" \
+              bindings/odin/web/build.sh "bindings/odin/$app" "target/odin-web-${app#*/}" \
+              -collection:lib=bindings/odin -collection:foreign=target/odin-web-foreign
+          done
+          # The hello app in headless Chrome: its text, an f16 round trip
+          # through Odin's helpers, and a press of its button.
+          CHROMEDRIVER="$(command -v chromedriver || echo "$CHROMEWEBDRIVER/chromedriver")" \
+            python3 scripts/odin_web_smoke.py target/odin-web-web
           echo "### Odin in a page: $((SECONDS - start)) s" >> "$GITHUB_STEP_SUMMARY"
       - name: Remote compile cache
         if: always() && env.RUSTC_WRAPPER != ''

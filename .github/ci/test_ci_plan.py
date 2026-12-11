@@ -142,6 +142,7 @@ class RuleTests(unittest.TestCase):
         # Tested in linux-odin, built for a page in linux-wasm.
         odin = ("linux-odin", "linux-wasm")
         self.check([("bindings/odin/zgx.odin", odin), ("bindings/odin/tests/a.odin", odin), ("bindings/odin/web/zgx.js", odin)])
+        self.check([("scripts/odin_web_smoke.py", ("linux-wasm",))])
 
     def test_tests_skip_perf(self):
         self.check([
