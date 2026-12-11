@@ -2306,13 +2306,14 @@ struct Shaped {
     /// How much its glyphs' keys are thickened (`text::smoothing`, macOS,
     /// Windows and Linux): its colour's level, `PER_RUN` for rich text's
     /// (each glyph its run's), as `glyphs_of` makes them; `UNKEYED` where
-    /// they're its runs' old colours'.
+    /// they're keyed for no colour it has (a rich text's old runs', a
+    /// level macOS's smoothing no longer gives).
     smoothing: u8,
     /// The colour its glyphs were keyed for (`smooth_glyphs`, rich text's
-    /// the white it's drawn with), as `color_word` packs it, `UNSMOOTHED`
-    /// for none: the same again, and its level isn't worked out again each
-    /// frame.
-    smoothed_for: u64,
+    /// the white it's drawn with), as `color_word` packs it: the same
+    /// again, and its level isn't worked out again. (A word beside
+    /// `colored` and `smoothing`, in the room `colored` left.)
+    smoothed_for: u32,
     atlas_epoch: u64,
     last_used: u64,
     /// The prepared text these glyphs were laid out from, kept while drawn.
@@ -2337,24 +2338,19 @@ const PER_RUN: u8 = u8::MAX;
 /// `Shaped::smoothing` of rich text recoloured: its glyphs keyed for runs
 /// it no longer has.
 const UNKEYED: u8 = u8::MAX - 1;
-/// `Shaped::smoothed_for` keyed for no colour: no colour's `color_word`.
-const UNSMOOTHED: u64 = u64::MAX;
-/// `color` in one word, for `Shaped::smoothed_for`: compared each frame in
-/// one instruction, not field by field past an `Option`'s tag.
+/// `color` in one word, for `Shaped::smoothed_for`: compared in one
+/// instruction, not field by field.
 #[inline(always)]
-fn color_word(color: zgx::scene::Color) -> u64 {
-    u64::from(u32::from_le_bytes([color.0, color.1, color.2, color.3]))
+fn color_word(color: zgx::scene::Color) -> u32 {
+    u32::from_le_bytes([color.0, color.1, color.2, color.3])
 }
 /// Key `shaped`'s glyphs for macOS's font smoothing or Chrome's text
 /// contrast on Windows and Linux (`text::smoothing`) by
 /// its colour, `color`, or each rich run's, unless they are already: its
 /// quads then hold other glyphs, placed again from the new ones.
-///
-/// (Asked of every text drawn, each frame: one comparison inline, the rest
-/// out of line.)
 #[inline(always)]
 fn smooth_glyphs(shaped: &mut Shaped, color: zgx::scene::Color) {
-    if shaped.smoothed_for != color_word(color) {
+    if shaped.smoothed_for != color_word(color) || shaped.smoothing == UNKEYED {
         smooth_glyphs_again(shaped, color);
     }
 }
@@ -5695,6 +5691,9 @@ pub struct GpuRenderer {
     /// The smoothing classes of the glyphs it has drawn, a bit each
     /// (`raster_glyph`): past one, their coverage is kept for the others.
     glyph_classes: u32,
+    /// The scene (`Scene::identity`) and how many of its texts' colour
+    /// changes were read (`recolor_kept`); none, every kept text's again.
+    recolored_through: Option<(u64, u64)>,
     fresh: bool,
     /// `text::font_smoothing_epoch` its text was drawn at: another, and its
     /// next frame draws all of it again (`text::set_font_smoothing`).
@@ -6093,23 +6092,18 @@ macro_rules! text_arm {
                 }
                 shaped.rich = Some(new.clone());
                 shaped.smoothing = UNKEYED;
-                shaped.smoothed_for = UNSMOOTHED;
+                smooth_glyphs_again(shaped, color);
                 shaped.atlas_epoch = $this.atlas_epoch.wrapping_sub(1);
             }
-            let stale = shaped.rich != rich
+            // (Kept, its glyphs are keyed for its colour: `recolor_kept`.)
+            shaped.rich != rich
                 || shaped.text_options != $item.text_options
                 || shaped.text != *text
                 || shaped.font != *$item.font
                 || shaped.size != font_size
                 || shaped.width != wrap
                 || shaped.height != $bounds.height
-                || shaped.scale != $this.scale;
-            // Kept: its glyphs keyed for its colour now
-            // (`smooth_glyphs`), in this one lookup.
-            if !stale {
-                smooth_glyphs(shaped, color);
-            }
-            stale
+                || shaped.scale != $this.scale
         });
         // A shape made this frame, held here until placed: into
         // the map once, not in and out again to place it.
@@ -7087,6 +7081,7 @@ impl GpuRenderer {
             shaped_like: FxHashMap::default(),
             shaped_bytes: 0,
             glyph_classes: 0,
+            recolored_through: None,
             fresh: true,
             #[cfg(target_os = "macos")]
             smoothing_epoch: text::font_smoothing_epoch(),
@@ -8164,8 +8159,9 @@ impl GpuRenderer {
                 self.smoothing_epoch = smoothing;
                 // The level a colour keys to changed: each text's asked again.
                 for shaped in self.shapes.values_mut() {
-                    shaped.smoothed_for = UNSMOOTHED;
+                    shaped.smoothing = UNKEYED;
                 }
+                self.recolored_through = None;
                 self.flush_pending();
                 self.layers.clear();
                 self.fresh = true;
@@ -8362,6 +8358,13 @@ impl GpuRenderer {
         }
     }
     fn render_once(&mut self, scene: &Scene, damage: &[Rect]) -> Result<GpuStats, GpuError> {
+        // Kept texts recoloured since the last frame, keyed for their colour
+        // before anything draws them (`recolor_kept`).
+        if !self.shapes.is_empty()
+            && self.recolored_through != Some((scene.identity(), scene.text_recolor_count()))
+        {
+            self.recolor_kept(scene);
+        }
         // Layer shaders with inputs: their pipelines and this frame's passes,
         // before anything draws them.
         if scene.has_layer_inputs() {
@@ -11230,6 +11233,46 @@ impl GpuRenderer {
         let mut made = made;
         made.patched_items = counts.iter().sum();
         Ok(Some(made))
+    }
+    /// Kept texts whose colour changed since the last frame
+    /// (`Scene::text_recolors`): their glyphs keyed for it (`smooth_glyphs`),
+    /// so the frame's loop asks a kept text nothing of its colour. Every
+    /// kept text's when some went unread, in another scene, or with macOS's
+    /// smoothing changed.
+    #[cold]
+    #[inline(never)]
+    fn recolor_kept(&mut self, scene: &Scene) {
+        let identity = scene.identity();
+        let from = match self.recolored_through {
+            Some((seen, through)) if seen == identity => Some(through),
+            _ => None,
+        };
+        let (count, since) = scene.text_recolors(from);
+        self.recolored_through = Some((identity, count));
+        // (Rich text is drawn in white, its glyphs keyed by its runs'.)
+        let color_of = |id: NodeId| match scene.contains(id).then(|| scene.kind(id)) {
+            Some(NodeKind::Text { color, .. }) => Some(*color),
+            Some(NodeKind::RichText { .. }) => Some(zgx::scene::Color(255, 255, 255, 255)),
+            _ => None,
+        };
+        match since {
+            Some(ids) => {
+                for &id in ids {
+                    if let Some(shaped) = self.shapes.get_mut(&id)
+                        && let Some(color) = color_of(id)
+                    {
+                        smooth_glyphs(shaped, color);
+                    }
+                }
+            }
+            None => {
+                for (&id, shaped) in &mut self.shapes {
+                    if let Some(color) = color_of(id) {
+                        smooth_glyphs(shaped, color);
+                    }
+                }
+            }
+        }
     }
     /// `merged`: `damage` merged into regions already (`merge_damage`).
     fn render_flat<const MODE: u8>(
@@ -25613,8 +25656,8 @@ mod atlas_glyph_errors_tests {
                 .collect(),
             quads: Vec::new(),
             colored: false,
-            smoothing: 0,
-            smoothed_for: UNSMOOTHED,
+            smoothing: UNKEYED,
+            smoothed_for: 0,
             atlas_epoch: 0,
             last_used: 0,
             prepared: None,

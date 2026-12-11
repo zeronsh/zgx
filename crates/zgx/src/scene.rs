@@ -3962,6 +3962,9 @@ pub struct Scene {
     /// paths address.
     asked: std::cell::OnceCell<Box<AskedFor>>,
     recording: std::cell::Cell<bool>,
+    /// A renderer reads `text_recolors`: until one does, a colour set notes
+    /// nothing.
+    recolors_read: std::cell::Cell<bool>,
 }
 /// A visual line of text, for assistive technology (`Scene::text_lines`).
 #[derive(Clone, Debug, PartialEq)]
@@ -4110,6 +4113,7 @@ impl Scene {
             repaints: Vec::new(),
             asked: std::cell::OnceCell::new(),
             recording: std::cell::Cell::new(false),
+            recolors_read: std::cell::Cell::new(false),
             repaints_from: 1,
             repaint_flushes: 0,
             repaints_read: std::cell::Cell::new(false),
@@ -8531,12 +8535,18 @@ impl Scene {
         // A text for a text (compose's only call): no box's corners kept
         // or let go.
         debug_assert!(!per_corner(&self.node(id).kind) && !per_corner(&kind));
-        self.set_node_kind(id, kind);
+        self.set_node_kind_noted(id, kind);
     }
     /// Change what `id` is or paints, invalidating only what the change
     /// affects.
     #[inline]
     pub fn set_kind(&mut self, id: NodeId, kind: NodeKind) {
+        // A text's colour change is noted while a renderer reads them
+        // (`text_recolors`). Here, not in `set_kind_known`: compose sets a
+        // text by `set_text_kind`, and its every other kind pays nothing.
+        if matches!(kind, NodeKind::Text { .. }) && self.recolors_read.get() {
+            return self.set_kind_noting(id, kind);
+        }
         // Asked where the kind is made: of a text, nothing.
         let corners = per_corner(&kind);
         self.set_kind_known(id, kind, corners);
@@ -8728,6 +8738,46 @@ impl Scene {
             self.invalidate_layout(id);
         }
     }
+    /// `set_node_kind` for a text (`set_text_kind`): while a renderer reads
+    /// them (`text_recolors`), its colour change is noted
+    /// (`set_node_kind_noting`). Until one does, a flag's test.
+    #[inline]
+    fn set_node_kind_noted(&mut self, id: NodeId, kind: NodeKind) {
+        if self.recolors_read.get() {
+            self.set_node_kind_noting(id, kind);
+        } else {
+            self.set_node_kind(id, kind);
+        }
+    }
+    /// `set_node_kind_noted` while a renderer reads text recolours.
+    #[inline(never)]
+    fn set_node_kind_noting(&mut self, id: NodeId, kind: NodeKind) {
+        let recolor = self.recolors(id, &kind);
+        self.set_node_kind(id, kind);
+        if recolor {
+            self.note_text_recolor(id);
+        }
+    }
+    /// `set_kind` of a text while a renderer reads text recolours.
+    #[inline(never)]
+    fn set_kind_noting(&mut self, id: NodeId, kind: NodeKind) {
+        let recolor = self.recolors(id, &kind);
+        self.set_kind_known(id, kind, false);
+        if recolor {
+            self.note_text_recolor(id);
+        }
+    }
+    /// Whether `kind` is `id`'s text in another colour: the same text at
+    /// the same size (`paints_only`).
+    fn recolors(&self, id: NodeId, kind: &NodeKind) -> bool {
+        matches!(
+            (&self.node(id).kind, kind),
+            (
+                NodeKind::Text { text: a, color: c, font_size: x },
+                NodeKind::Text { text: b, color: d, font_size: y },
+            ) if c != d && x == y && a == b
+        )
+    }
     /// `set_kind` for a text node becoming another text (a canvas's line,
     /// `CanvasLabels::show`), damaged under its parent's `context`, which a
     /// run of its siblings changed one after another shares: worked out by
@@ -8791,6 +8841,9 @@ impl Scene {
         self.invalidate(id, if same_box { PAINT | PAINT_ONLY } else { PAINT });
         if !same_box {
             self.invalidate_layout(id);
+        } else if self.recolors_read.get() {
+            // Its colour alone changed, as `set_kind` notes.
+            self.note_text_recolor(id);
         }
     }
     /// Show `image`, a GPU view's next frame (`crate::gpu_view`), where `id`
@@ -17089,6 +17142,55 @@ impl Scene {
             !self.contains(*id) || self.tree_node(*id).dirty & (CHILDREN | COMPOSITE) != 0
         })
     }
+    /// How many texts' colour changes the scene has noted
+    /// (`text_recolors`): a renderer that read as many has missed none.
+    #[doc(hidden)]
+    #[inline]
+    pub fn text_recolor_count(&self) -> u64 {
+        self.asked
+            .get()
+            .and_then(|asked| asked.recolors.get())
+            .map_or(0, |recolors| recolors.dropped + recolors.noted.len() as u64)
+    }
+    /// The text nodes whose colour changed after the first `from` noted
+    /// (`text_recolor_count`), for a renderer that keys a text's glyphs by
+    /// its colour: none if some of those were given up, or with no `from`
+    /// (it looks over all it keeps); and how many are noted now. Noted from
+    /// its first read on, within a bound; the rest of a change (a new text,
+    /// a size) is as it is for any other.
+    #[doc(hidden)]
+    pub fn text_recolors(&self, from: Option<u64>) -> (u64, Option<&[NodeId]>) {
+        // From now on a text's colour change is noted.
+        self.recolors_read.set(true);
+        let recolors = self
+            .asked
+            .get_or_init(Box::default)
+            .recolors
+            .get_or_init(Default::default);
+        let count = recolors.dropped + recolors.noted.len() as u64;
+        let since = from
+            .and_then(|from| from.checked_sub(recolors.dropped))
+            .map(|at| &recolors.noted[(at as usize).min(recolors.noted.len())..]);
+        (count, since)
+    }
+    /// Note text `id`'s colour changed (`text_recolors`), while a renderer
+    /// reads them. Cold: a colour set runs as it did.
+    #[cold]
+    #[inline(never)]
+    fn note_text_recolor(&mut self, id: NodeId) {
+        let Some(recolors) = self
+            .asked
+            .get_mut()
+            .and_then(|asked| asked.recolors.get_mut())
+        else {
+            return;
+        };
+        if recolors.noted.len() >= TEXT_RECOLORS_KEPT {
+            recolors.dropped += recolors.noted.len() as u64;
+            recolors.noted.clear();
+        }
+        recolors.noted.push(id);
+    }
     /// The nodes removed in the flushes given (every flush counted, as
     /// [`Scene::repaints`]), and since: each node of a subtree removed, so a
     /// renderer keeping something by node lets go of those rather than look
@@ -18537,7 +18639,20 @@ struct AskedFor {
     /// What `paints_plainly` knows of the nodes that may paint otherwise,
     /// made at its first look.
     plain: std::cell::OnceCell<Box<std::cell::RefCell<PlainLook>>>,
+    /// The texts whose colour changed (`text_recolors`), made as a renderer
+    /// first reads them: a scene none reads notes none.
+    recolors: std::cell::OnceCell<TextRecolors>,
 }
+/// `Scene::text_recolors`: the texts noted, after `dropped` given up.
+#[derive(Default)]
+struct TextRecolors {
+    noted: Vec<NodeId>,
+    dropped: u64,
+}
+/// The most texts `TextRecolors` keeps: past them, a renderer behind
+/// looks over all it keeps.
+const TEXT_RECOLORS_KEPT: usize = 4096;
+
 #[derive(Default)]
 struct ResourceChanges {
     noted: Vec<NodeId>,
@@ -29183,6 +29298,42 @@ mod local_transform_tests {
         );
         assert_eq!(&changed[2..5], &first_leaves[..]);
         assert_eq!(&changed[5..7], &[second, second_cell], "then the second's");
+    }
+    #[test]
+    fn text_recolors_name_the_texts_whose_colour_changed() {
+        let mut scene = Scene::new(100., 100.);
+        let root = scene.root();
+        let text = |s: &str, g: u8| NodeKind::Text {
+            text: s.into(),
+            color: Color(g, g, g, 255),
+            font_size: 13.,
+        };
+        let a = scene.append(root, text("a", 0), Style::default());
+        let b = scene.append(root, text("b", 0), Style::default());
+        // Unread, none are noted: a first read looks over all.
+        scene.set_kind(a, text("a", 10));
+        assert_eq!(scene.text_recolor_count(), 0);
+        let (count, since) = scene.text_recolors(None);
+        assert_eq!((count, since), (0, None));
+        scene.set_kind(a, text("a", 20));
+        scene.set_kind(b, text("b2", 0));
+        scene.set_kind(b, text("b2", 30));
+        assert_eq!(
+            scene.text_recolor_count(),
+            2,
+            "a colour alone, twice; a text alone, not"
+        );
+        assert_eq!(scene.text_recolors(Some(0)), (2, Some(&[a, b][..])));
+        assert_eq!(scene.text_recolors(Some(1)), (2, Some(&[b][..])));
+        assert_eq!(scene.text_recolors(Some(2)), (2, Some(&[][..])));
+        // Past the bound, a reader behind has missed some: none, look over all.
+        for g in 0..TEXT_RECOLORS_KEPT as u16 + 1 {
+            scene.set_kind(a, text("a", (g % 2) as u8 * 50 + 1));
+        }
+        let (count, since) = scene.text_recolors(Some(2));
+        assert_eq!(count, 2 + TEXT_RECOLORS_KEPT as u64 + 1);
+        assert_eq!(since, None);
+        assert_eq!(scene.text_recolors(Some(count)).1, Some(&[][..]));
     }
     #[test]
     fn resource_changes_name_the_nodes_whose_resources_changed() {

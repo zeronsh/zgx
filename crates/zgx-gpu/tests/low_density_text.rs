@@ -229,6 +229,66 @@ fn ink(scale: f32, ground: Color, text: Color) -> f32 {
         .map(|px| (px[0] as f32 - ground.0 as f32) / span)
         .sum()
 }
+/// A text whose colour changes takes the new colour's glyphs (its class's
+/// contrast, macOS's thickening) without being shaped again: drawn as a
+/// text given that colour from the start, the frame its colour changes.
+#[test]
+fn a_recoloured_text_draws_as_one_drawn_in_its_colour() {
+    let (black, white) = (Color(0, 0, 0, 255), Color(255, 255, 255, 255));
+    let draw = |colors: &[Color]| {
+        let mut gpu = GpuRenderer::new(400, 40).expect("a GPU adapter");
+        FontData::new(GEIST.to_vec())
+            .unwrap()
+            .install(&mut gpu.text_system().borrow_mut());
+        let mut scene = Scene::new(400., 40.);
+        gpu.install_text(&mut scene);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        let box_ = Style {
+            width: Some(400.),
+            height: Some(40.),
+            ..Default::default()
+        };
+        scene.append(
+            scene.root(),
+            NodeKind::Rect(Color(40, 40, 40, 255)),
+            box_.clone(),
+        );
+        let text = |color| NodeKind::Text {
+            text: "minimum illicit filling".into(),
+            font_size: 13.,
+            color,
+        };
+        let node = scene.append(scene.root(), text(colors[0]), box_);
+        scene.set_font(
+            node,
+            zgx::text_layout::FontStyle {
+                family: "Geist".into(),
+                ..Default::default()
+            },
+        );
+        let mut shaped = 0;
+        for (frame, &color) in colors.iter().enumerate() {
+            if frame > 0 {
+                scene.set_kind(node, text(color));
+            }
+            let damage = scene.flush().damage;
+            shaped = gpu.render(&scene, &damage).unwrap().shaped_nodes;
+        }
+        (gpu.readback().unwrap(), shaped)
+    };
+    let (recoloured, shaped) = draw(&[black, white]);
+    assert_eq!(shaped, 0, "a colour alone shapes nothing again");
+    let (fresh, _) = draw(&[white]);
+    assert!(
+        recoloured == fresh,
+        "white text recoloured from black draws as white text does"
+    );
+    let (back, _) = draw(&[black, white, black]);
+    assert!(
+        back == draw(&[black]).0,
+        "and back again as black text does"
+    );
+}
 /// On Windows text takes Chrome's text contrast at every scale, as Skia
 /// gives it there: white on black gains weight, black on white loses a
 /// little. On macOS, Core Text thickens light text at every
