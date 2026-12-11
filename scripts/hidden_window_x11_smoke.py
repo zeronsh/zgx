@@ -148,8 +148,13 @@ def check(x, dpy, root, binary, env, log_path, run):
                     continue
                 mapped, colours = capture(x, dpy, root, window)
                 if mapped and "SHOW" not in said:
-                    # It may have printed SHOW as it mapped: read again first.
-                    said = "".join(lines)
+                    # It prints SHOW before it asks to show, but the thread
+                    # reading its output may not have it yet (a loaded machine
+                    # left it there past the mapping): a second for it, where
+                    # the window stays hidden 1.5 s before it says SHOW.
+                    late = time.monotonic() + 1
+                    while "SHOW" not in (said := "".join(lines)) and time.monotonic() < late:
+                        time.sleep(.01)
                     if "SHOW" not in said:
                         raise RuntimeError(f"run {run}: mapped before SHOW")
                 if not mapped or colours is None:
