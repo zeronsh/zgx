@@ -23,7 +23,7 @@ use zgx::scene::{NodeId, NodeKind, Rect};
 use zgx::widgets::Ui;
 use zgx_desktop::accessibility::AccessibilityTree;
 use zgx_script::native::{RawNode, RawProp, RawTree, extra, flag, kind, prop_names, tag};
-use zgx_script::{Composition, Placement};
+use zgx_script::{Composition, composition::Place};
 
 /// Texts in the removed element past its button and input: what a frame
 /// would walk, were its subtree walked.
@@ -325,14 +325,14 @@ fn a_removed_native_element_is_what_an_absent_one_is_and_comes_back_as_it_was() 
 
     let owner = composition.owner("remover");
     owner
-        .contribute("#gone", Placement::Remove, 0, || {
+        .contribute("#gone", Place::Remove, || {
             unreachable!("a removal builds nothing")
         })
         .unwrap();
     ui.prepare_frame();
     let big_owner = big_composition.owner("remover");
     big_owner
-        .contribute("#gone", Placement::Remove, 0, || {
+        .contribute("#gone", Place::Remove, || {
             unreachable!("a removal builds nothing")
         })
         .unwrap();
@@ -504,7 +504,7 @@ fn a_wrapped_native_element_moves_into_its_wraps_and_back_as_it_was() {
     ui.prepare_frame();
 
     let card = composition.owner("card");
-    card.contribute("#gone", Placement::Wrap, 0, |el: View| {
+    card.contribute("#gone", Place::Wrap, |el: View| {
         zgx::compose::column()
             .child(zgx::compose::text("Card"))
             .child(el)
@@ -513,7 +513,8 @@ fn a_wrapped_native_element_moves_into_its_wraps_and_back_as_it_was() {
     ui.prepare_frame();
     let outer = composition.owner("outer");
     outer
-        .contribute("#gone", Placement::Wrap, 1, |el: View| {
+        .priority(1)
+        .contribute("#gone", Place::Wrap, |el: View| {
             zgx::compose::column()
                 .child(zgx::compose::text("Outer"))
                 .child(el)
@@ -800,7 +801,7 @@ ui.filter { target = "#list", order = function(ids) return { ids[3], ids[1], ids
     let seen: Rc<std::cell::RefCell<Vec<Value>>> = Rc::default();
     for (style, by) in [("w", 30.), ("h", 0.)] {
         let seen = seen.clone();
-        rust.filter("#sized", style, 0, move |own| {
+        rust.filter("#sized", style, move |own| {
             seen.borrow_mut().push(own.clone());
             match own {
                 Value::Num(n) => Value::Num(n + by),
@@ -810,7 +811,7 @@ ui.filter { target = "#list", order = function(ids) return { ids[3], ids[1], ids
         .unwrap();
     }
     let seen_bg = seen.clone();
-    rust.filter("#sized", "bg", 0, move |own| {
+    rust.filter("#sized", "bg", move |own| {
         seen_bg.borrow_mut().push(own);
         Value::Str("#00ff00".into())
     })
@@ -975,7 +976,7 @@ fn a_native_trees_handlers_go_through_the_filters_of_their_names() {
         "on_pointer_lock",
     ] {
         let names = names.clone();
-        rust.filter("#pad", name, 0, move |args| {
+        rust.filter("#pad", name, move |args| {
             let first = match &args {
                 Value::List(args) => args.first().cloned().unwrap_or_default(),
                 _ => Value::Nil,
@@ -1144,7 +1145,7 @@ ui.filter { target = "#idle", disabled = true }"##,
     let seen: Rc<std::cell::RefCell<Vec<Value>>> = Rc::default();
     {
         let seen = seen.clone();
-        rust.filter("#rusty", "w", 0, move |own| {
+        rust.filter("#rusty", "w", move |own| {
             seen.borrow_mut().push(own.clone());
             match own {
                 Value::Num(w) => Value::Num(w * 2.),

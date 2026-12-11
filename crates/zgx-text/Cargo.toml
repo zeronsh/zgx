@@ -24,6 +24,11 @@ cosmic-text = { package = "zgx-cosmic-text", version = "0.19.16", path = "../../
 unicode-segmentation = "1.12"
 rustc-hash = "2.1"
 
+# Where autohinted faces' glyph styles are kept between launches
+# (autohint_styles.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+swash = { package = "zgx-swash", version = "0.2.12", path = "../../vendor/swash", default-features = false }
+
 # fontconfig's configuration, read as fontdb reads it, for what the system
 # font cache watches (font_cache.rs); fontdb's own, already in the tree.
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))'.dependencies]

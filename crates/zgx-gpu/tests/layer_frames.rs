@@ -1086,13 +1086,49 @@ fn plain_to_drawable_transitions_present_transactionally_without_stale_contents(
         "wgpu plain -> drawable transition must present with transaction"
     );
 
-    // Follow-up steady-state wgpu drawable restores async presentation.
+    // Follow-up steady-state wgpu drawable restores async presentation (no
+    // PollType::Wait or align_wait stall when layer shaders or blends take wgpu).
     render_only(&mut window, live);
-    assert!(!window.gpu.frame_presents_itself());
+    assert!(
+        window.gpu.frame_presents_itself(),
+        "steady-state wgpu drawable frame should present asynchronously"
+    );
     present_and_check(&mut window, live, "steady-state wgpu drawable");
     assert!(
         !metal_layer.presentsWithTransaction(),
         "steady-state wgpu drawable should restore async presentation"
+    );
+    // `shown_frame().read(...)` must also synchronize with async wgpu drawables.
+    let via_shown_frame = window
+        .gpu
+        .shown_frame()
+        .expect("shown frame")
+        .read(0, 0, u32::MAX, u32::MAX)
+        .expect("pixels")
+        .2;
+    assert!(
+        via_shown_frame == Window::new(live).show(),
+        "shown_frame readback after async wgpu drawable must match drawing whole"
+    );
+
+    // 6) Clearing `present_with_native_views` after a native view closes must
+    // re-enable drawables rather than leaving the window stuck on plain tiles.
+    live += 1;
+    window.gpu.set_direct_metal(true);
+    window.gpu.present_with_native_views(true);
+    render_only(&mut window, live);
+    present_and_check(&mut window, live, "with native view active");
+    assert!(
+        !drawables_show(&window.host),
+        "native views active must show plain tiles"
+    );
+    live += 1;
+    window.gpu.present_with_native_views(false);
+    render_only(&mut window, live);
+    present_and_check(&mut window, live, "after native view cleared");
+    assert!(
+        drawables_show(&window.host),
+        "clearing native views must restore drawables"
     );
 }
 

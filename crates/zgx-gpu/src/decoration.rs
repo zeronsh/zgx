@@ -136,15 +136,29 @@ fn rounded(rect: Rect, r: [(f32, f32); 4]) -> Path {
 }
 /// A box's detailed decoration (`style.decoration`) as canvas commands, at
 /// `width` by `height`: what rasterizes when it can't draw analytically.
+/// CSS's dashes and dots fall as on a 1x screen (`canvas_at`).
 pub fn canvas(style: &QuadStyle, width: f32, height: f32) -> Result<Canvas, GpuError> {
-    canvas_on(style, CornerCurve::Circular, width, height)
+    canvas_on(style, CornerCurve::Circular, width, height, 1.)
 }
-/// `canvas`, its corners on `curve`.
+/// `canvas` for drawing at `scale` device pixels a point: a border's CSS
+/// dashes or dots (`BorderStyle::CSS_DASHED`, `BorderStyle::DOTTED`) laid
+/// out in its device pixels, as Blink lays them.
+#[doc(hidden)]
+pub fn canvas_at(
+    style: &QuadStyle,
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> Result<Canvas, GpuError> {
+    canvas_on(style, CornerCurve::Circular, width, height, scale)
+}
+/// `canvas_at`, its corners on `curve`.
 pub(crate) fn canvas_on(
     style: &QuadStyle,
     curve: CornerCurve,
     width: f32,
     height: f32,
+    scale: f32,
 ) -> Result<Canvas, GpuError> {
     let Some(detail) = &style.decoration else {
         return Err(GpuError("missing detailed decoration".into()));
@@ -229,17 +243,315 @@ pub(crate) fn canvas_on(
         }
         let ring = ring.build().unwrap();
         let frame = (Rect::new(0., 0., width, height), radius);
-        styled_ring(
-            &mut canvas,
-            ring,
-            frame,
-            curve,
-            maximum,
-            detail.border_style,
-            style.border_color,
-        )?;
+        let border_style = detail.border_style;
+        // CSS's dashes, or its dots, as Blink lays a border's out (as an
+        // outline's, `css_line`), in device pixels.
+        let css = match border_style {
+            style if style.is_css_dashed() => Some(false),
+            style => (style == BorderStyle::DOTTED).then_some(true),
+        };
+        match css {
+            Some(dotted) if scale.is_finite() && scale > 0. => {
+                let line = (maximum, dotted, style.border_color);
+                css_line(&mut canvas, ring, frame, curve, line, scale);
+            }
+            _ if relief(border_style) => css_relief(
+                &mut canvas,
+                (shape, frame),
+                [top, right, bottom, left],
+                (border_style, style.border_color),
+                scale,
+            ),
+            _ => styled_ring(
+                &mut canvas,
+                ring,
+                frame,
+                curve,
+                maximum,
+                border_style,
+                style.border_color,
+            )?,
+        }
     }
     Ok(canvas)
+}
+/// Whether `style` is one of CSS's `double`, `groove`, `ridge`, `inset` and
+/// `outset` (`css_relief` draws them).
+fn relief(style: BorderStyle) -> bool {
+    matches!(
+        style,
+        BorderStyle::Double
+            | BorderStyle::Groove
+            | BorderStyle::Ridge
+            | BorderStyle::Inset
+            | BorderStyle::Outset
+    )
+}
+/// A box's outline at a rect with its corners' radii (`rounded`,
+/// `rounded_continuous`).
+type Shape = fn(Rect, [(f32, f32); 4]) -> Path;
+/// A border of CSS's `double`, `groove`, `ridge`, `inset` or `outset` style
+/// (`relief`) in shades of `color`, round `outer` (its corners `radius`,
+/// on the curve `shape` draws), `widths` (top, right, bottom, left) wide, as
+/// Blink paints one (`BoxBorderPainter`): a double's lines a third of each
+/// side, a groove's or ridge's halves, split in whole device pixels at
+/// `scale`; each side in its own shade (`relief_color`), cut from the next on
+/// the line from their outer corner through the inner one; a double under 3
+/// device pixels wide, or a groove or ridge of 1, solid.
+fn css_relief(
+    canvas: &mut Canvas,
+    (shape, (outer, radius)): (Shape, (Rect, [(f32, f32); 4])),
+    widths: [f32; 4],
+    (style, color): (BorderStyle, zgx::scene::Color),
+    scale: f32,
+) {
+    let scale = if scale.is_finite() && scale > 0. {
+        scale
+    } else {
+        1.
+    };
+    // The box `by` (top, right, bottom, left) in from `outer`, its corners
+    // as much less round, or none where nothing is left.
+    let inset = |by: [f32; 4]| {
+        let [t, r, b, l] = by;
+        let rect = Rect::new(
+            outer.x + l,
+            outer.y + t,
+            outer.width - l - r,
+            outer.height - t - b,
+        );
+        (rect.width > 0. && rect.height > 0.).then(|| {
+            shape(
+                rect,
+                [
+                    ((radius[0].0 - l).max(0.), (radius[0].1 - t).max(0.)),
+                    ((radius[1].0 - r).max(0.), (radius[1].1 - t).max(0.)),
+                    ((radius[2].0 - r).max(0.), (radius[2].1 - b).max(0.)),
+                    ((radius[3].0 - l).max(0.), (radius[3].1 - b).max(0.)),
+                ],
+            )
+        })
+    };
+    // The bands between each pair of boxes `in` from `outer`, filled even-odd.
+    let bands = |of: &[[f32; 4]]| {
+        let mut path = Path::builder();
+        for &by in of {
+            if let Some(edge) = inset(by) {
+                path.append(&edge);
+            }
+        }
+        path.build().ok()
+    };
+    // Blink splits its whole device pixel widths: a double's lines a third
+    // of each (rounded); a groove's halves, round a rounded box, at half
+    // (truncated: `CenterOutsets`), and along a square one's sides at the
+    // middle rounded down the page and right (`DrawRidgeOrGrooveBoxSide`),
+    // its top and left's outer half the larger.
+    let device = widths.map(|w| (w * scale).round());
+    let part = |f: fn(f32) -> f32| device.map(|w| f(w) / scale);
+    let none = [0.; 4];
+    let Some(ring) = bands(&[none, widths]) else {
+        return;
+    };
+    let lines = || {
+        bands(&[
+            none,
+            part(|w| (w / 3.).round()),
+            part(|w| (w * 2. / 3.).round()),
+            widths,
+        ])
+    };
+    let half = match radius.iter().all(|&(x, y)| x <= 0. && y <= 0.) {
+        true => {
+            let [t, r, b, l] = device.map(|w| w * 0.5);
+            [t.ceil(), r.floor(), b.floor(), l.ceil()].map(|w| w / scale)
+        }
+        false => part(|w| (w * 0.5).floor()),
+    };
+    let inner_half = || bands(&[half, widths]);
+    // Each side's own style (Blink's `BorderEdge::EffectiveStyle`).
+    let side_style = |w: f32| match style {
+        BorderStyle::Double if w < 3. => BorderStyle::Solid,
+        BorderStyle::Groove | BorderStyle::Ridge if w <= 1. => BorderStyle::Solid,
+        style => style,
+    };
+    let drawn = device.into_iter().filter(|&w| w > 0.);
+    // One colour all round: drawn whole, no seams on the diagonals.
+    if drawn.clone().all(|w| side_style(w) == BorderStyle::Solid) {
+        canvas.fill_rule(ring, color, FillRule::EvenOdd);
+        return;
+    }
+    if drawn.clone().all(|w| side_style(w) == BorderStyle::Double) {
+        if let Some(lines) = lines() {
+            canvas.fill_rule(lines, color, FillRule::EvenOdd);
+        }
+        return;
+    }
+    for (side, &w) in device.iter().enumerate() {
+        if w <= 0. {
+            continue;
+        }
+        let Some(clip) = side_area(outer, widths, side) else {
+            continue;
+        };
+        // Blink's `DarkenBoxSide`: an inset's top and left are darkened.
+        let darken = |style: BorderStyle| (side == 0 || side == 3) == (style == BorderStyle::Inset);
+        canvas.clip(clip, FillRule::Winding);
+        match side_style(w) {
+            BorderStyle::Double => {
+                if let Some(lines) = lines() {
+                    canvas.fill_rule(lines, color, FillRule::EvenOdd);
+                }
+            }
+            style @ (BorderStyle::Groove | BorderStyle::Ridge) => {
+                // Its outer half as an inset (groove) or outset (ridge)
+                // side, its inner half the other way round.
+                let outer_half = match style {
+                    BorderStyle::Groove => darken(BorderStyle::Inset),
+                    _ => darken(BorderStyle::Outset),
+                };
+                canvas.fill_rule(
+                    ring.clone(),
+                    relief_color(outer_half, color),
+                    FillRule::EvenOdd,
+                );
+                if let Some(inner) = inner_half() {
+                    canvas.fill_rule(inner, relief_color(!outer_half, color), FillRule::EvenOdd);
+                }
+            }
+            style @ (BorderStyle::Inset | BorderStyle::Outset) => {
+                let shade = relief_color(darken(style), color);
+                canvas.fill_rule(ring.clone(), shade, FillRule::EvenOdd);
+            }
+            _ => {
+                canvas.fill_rule(ring.clone(), color, FillRule::EvenOdd);
+            }
+        }
+        canvas.restore();
+    }
+}
+/// The part of the plane (round `outer`, a point past it) that side `side`
+/// (0 top, 1 right, 2 bottom, 3 left) of a border `widths` (top, right,
+/// bottom, left) wide paints: where it is nearer, for its width, than the
+/// others, so it meets the next on the line from their outer corner through
+/// their inner one (Blink's miter, `ClipBorderSidePolygon`). None if it has
+/// none.
+fn side_area(outer: Rect, widths: [f32; 4], side: usize) -> Option<Path> {
+    let (x0, y0) = (outer.x, outer.y);
+    let (x1, y1) = (outer.x + outer.width, outer.y + outer.height);
+    // Each side's distance in from its edge, a·x + b·y + c.
+    let distance = [(0., 1., -y0), (-1., 0., x1), (0., -1., y1), (1., 0., -x0)];
+    let mut area = vec![
+        (x0 - 1., y0 - 1.),
+        (x1 + 1., y0 - 1.),
+        (x1 + 1., y1 + 1.),
+        (x0 - 1., y1 + 1.),
+    ];
+    let (s, ws) = (distance[side], widths[side]);
+    for (other, &(a, b, c)) in distance.iter().enumerate() {
+        let wo = widths[other];
+        if other == side || wo <= 0. {
+            continue;
+        }
+        // Kept where its distance over its width is no more than the
+        // other's: wo·ds − ws·do ≤ 0.
+        let plane = (wo * s.0 - ws * a, wo * s.1 - ws * b, wo * s.2 - ws * c);
+        area = cut(&area, plane);
+    }
+    if area.len() < 3 {
+        return None;
+    }
+    let mut path = Path::builder();
+    for (i, &(x, y)) in area.iter().enumerate() {
+        match i {
+            0 => path.move_to(x, y),
+            _ => path.line_to(x, y),
+        };
+    }
+    path.close();
+    path.build().ok()
+}
+/// Convex polygon `area` cut to where a·x + b·y + c ≤ 0 (`plane`).
+fn cut(area: &[(f32, f32)], (a, b, c): (f32, f32, f32)) -> Vec<(f32, f32)> {
+    let at = |(x, y): (f32, f32)| a * x + b * y + c;
+    let mut kept = Vec::with_capacity(area.len() + 1);
+    for (i, &p) in area.iter().enumerate() {
+        let q = area[(i + 1) % area.len()];
+        let (fp, fq) = (at(p), at(q));
+        if fp <= 0. {
+            kept.push(p);
+        }
+        if (fp <= 0.) != (fq <= 0.) {
+            let t = fp / (fp - fq);
+            kept.push((p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t));
+        }
+    }
+    kept
+}
+/// The shade Blink paints an `inset` or `outset` side of `color` in,
+/// darkened (its top and left, inset) or lightened
+/// (`CalculateInsetOutsetColor`, WebKit's): a colour near black lightened
+/// once or twice, near white kept as it is lightened.
+fn relief_color(darken: bool, color: zgx::scene::Color) -> zgx::scene::Color {
+    let linear = |c: u8| {
+        let c = f32::from(c) / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = 0.2126 * linear(color.0) + 0.7152 * linear(color.1) + 0.0722 * linear(color.2);
+    // Luminance of rgb(32, 32, 32) and of rgb(235, 235, 235).
+    if luminance <= 0.014_443_844 {
+        return if darken {
+            lighter(color)
+        } else {
+            lighter(lighter(color))
+        };
+    }
+    match darken {
+        true => darker(color),
+        false if luminance > 0.830_77 => color,
+        false => lighter(color),
+    }
+}
+/// Blink's `Color::Dark`: its brightest channel 0.33 lower, the others in
+/// step, each to a whole 255th (truncated); white to rgb(171, 171, 171).
+fn darker(color: zgx::scene::Color) -> zgx::scene::Color {
+    if (color.0, color.1, color.2, color.3) == (255, 255, 255, 255) {
+        return zgx::scene::Color(171, 171, 171, 255);
+    }
+    let v = f32::from(color.0.max(color.1).max(color.2)) / 255.;
+    let by = if v == 0. {
+        0.
+    } else {
+        ((v - 0.33) / v).max(0.)
+    };
+    scaled(color, by)
+}
+/// Blink's `Color::Light`: its brightest channel 0.33 higher (to 1 at
+/// most), the others in step; black to rgb(84, 84, 84).
+fn lighter(color: zgx::scene::Color) -> zgx::scene::Color {
+    let v = f32::from(color.0.max(color.1).max(color.2)) / 255.;
+    if v == 0. {
+        return zgx::scene::Color(84, 84, 84, color.3);
+    }
+    scaled(color, (v + 0.33).min(1.) / v)
+}
+/// `color`'s red, green and blue times `by`, each to a whole 255th below
+/// (Blink's `QuantizeTo8Bit`).
+fn scaled(color: zgx::scene::Color, by: f32) -> zgx::scene::Color {
+    let channel = |c: u8| {
+        let v = f32::from(c) / 255. * by;
+        (v * 255.999_98).clamp(0., 255.) as u8
+    };
+    zgx::scene::Color(
+        channel(color.0),
+        channel(color.1),
+        channel(color.2),
+        color.3,
+    )
 }
 /// A ring inside `outer` (rounded by its radii, on `curve`), `width` wide at most, drawn
 /// solid, dashed (its ring stroked along `outer`, cut to the ring) or dotted
@@ -257,6 +569,12 @@ fn styled_ring(
     let BorderStyle::Dashed { length, gap } = style else {
         canvas.fill_rule(ring, color, FillRule::EvenOdd);
         return Ok(());
+    };
+    // CSS's dashes, in its ratio for the width (in points, its scale on
+    // screen not known here).
+    let (length, gap) = match style.is_css_dashed() {
+        true => BorderStyle::dash_ratio(width),
+        false => (length, gap),
     };
     if !length.is_finite()
         || !gap.is_finite()
@@ -330,6 +648,264 @@ fn perimeter(rect: Rect, radius: [(f32, f32); 4]) -> f32 {
     };
     sides + radius.into_iter().map(quarter).sum::<f32>()
 }
+/// The dots or dashes of a dotted or dashed text line `thick` device pixels
+/// thick and `length` long, as Blink strokes it (`DashEffectFromStrokeStyle`):
+/// each one's start (a round dot's centre), length and whether it is a
+/// round dot, from the line's start. Dashes are three thicknesses long and
+/// two apart (two and one from 3 pixels thick), their gap evened out to end
+/// the line on a dash (`SelectBestDashGap`); dots as long and as far apart
+/// as the line is thick, square up to 3 pixels, and round past that, evened
+/// out. A line too short for two is one.
+pub(crate) fn line_dashes(
+    dotted: bool,
+    thick: f32,
+    length: f32,
+) -> impl Iterator<Item = (f32, f32, bool)> {
+    let (on, off) = match (dotted, thick >= 3.) {
+        (true, _) => (1., 1.),
+        (false, true) => (2., 1.),
+        (false, false) => (3., 2.),
+    };
+    dashes(dotted, thick, (on * thick, off * thick), length, length)
+}
+/// `line_dashes` of dashes `dash` long and `gap` apart (dots: as long and
+/// as far apart as the line is thick) set out for a line `length` long and
+/// laid along `along` from its start, which Blink moves in for the dots it
+/// draws at a dotted line's ends (`EnforceDotsAtEndpoints`).
+fn dashes(
+    dotted: bool,
+    thick: f32,
+    (dash, gap): (f32, f32),
+    length: f32,
+    along: f32,
+) -> impl Iterator<Item = (f32, f32, bool)> {
+    let (dash, gap, round) = if dotted && thick > 3. {
+        // Round dots, their ends drawn in from the line's.
+        let gap = best_dash_gap(length, thick, thick) + thick - 0.01;
+        (0., gap, true)
+    } else if length <= 2. * dash {
+        (length, length, false)
+    } else if length <= 2. * dash + gap {
+        let scaled = length / (2. * dash + gap);
+        (dash * scaled, gap * scaled, false)
+    } else if dotted {
+        // Square dots as far apart as they are long: their gap kept.
+        (dash, gap, false)
+    } else {
+        (dash, best_dash_gap(length, dash, gap), false)
+    };
+    let (first, last) = if round {
+        (thick / 2., along - thick / 2.)
+    } else {
+        (0., along)
+    };
+    (0..)
+        .map(move |k| first + k as f32 * (dash + gap))
+        .take_while(move |&x| if round { x <= last + 0.01 } else { x < last })
+        .map(move |x| (x, if round { 0. } else { dash.min(last - x) }, round))
+}
+/// The gap between dashes `dash` long along an open line `length` long that
+/// comes closest to `gap` with a whole number of dashes ending on one
+/// (Blink's `SelectBestDashGap`).
+fn best_dash_gap(length: f32, dash: f32, gap: f32) -> f32 {
+    best_gap(length, dash, gap, false)
+}
+/// `best_dash_gap` along a line that is `closed` or open: round a closed
+/// one, as many gaps as dashes.
+fn best_gap(length: f32, dash: f32, gap: f32, closed: bool) -> f32 {
+    let open = if closed { 0. } else { 1. };
+    let fewer = ((length + gap * open) / (dash + gap)).floor();
+    let more = fewer + 1.;
+    let fewer_gap = (length - fewer * dash) / (fewer - open);
+    let more_gap = (length - more * dash) / (more - open);
+    if more_gap <= 0. || (fewer_gap - gap).abs() < (more_gap - gap).abs() {
+        fewer_gap
+    } else {
+        more_gap
+    }
+}
+/// A square-cornered dashed or dotted outline's ring, `outer` less `width`
+/// whole device pixels in, as Blink paints a box's outline (as a border of
+/// its own, `PaintSingleRectOutline`, each side by `DrawDashedOrDottedBoxSide`):
+/// in device pixels, each side a line from corner to corner across the
+/// whole box, left to right or top to bottom, so each corner gets a dash
+/// or dot of each side's; dashes `dash` long and `gap` apart (dotted,
+/// `None`: CSS's dots). In points, `scale` device pixels each.
+fn square_outline(outer: Rect, width: f32, dash: Option<(f32, f32)>, scale: f32) -> Option<Path> {
+    let dotted = dash.is_none();
+    let thick = width;
+    let (dash, gap) = dash.unwrap_or((thick, thick));
+    let mut path = Path::builder();
+    // A box `from`..`to` along a side and `across`..`across + thick` across
+    // it, in device pixels: a dash, or a round dot's square.
+    let mut piece = |horizontal: bool, from: f32, to: f32, across: f32, round: bool| {
+        let rect = match horizontal {
+            true => Rect::new(from, across, to - from, thick),
+            false => Rect::new(across, from, thick, to - from),
+        };
+        let rect = Rect::new(
+            outer.x + rect.x / scale,
+            outer.y + rect.y / scale,
+            rect.width / scale,
+            rect.height / scale,
+        );
+        match round {
+            true => path.ellipse(rect),
+            false => path.append(&Path::rectangle(rect)),
+        };
+    };
+    let (w, h) = (outer.width * scale, outer.height * scale);
+    for (horizontal, across, length) in [
+        (true, 0., w),
+        (true, h - thick, w),
+        (false, 0., h),
+        (false, w - thick, h),
+    ] {
+        let (mut start, mut stop) = (0., length);
+        // Blink's `EnforceDotsAtEndpoints`: square dots (up to 3 pixels) a
+        // whole dot at each end, the line between moved in for them.
+        if dotted && thick <= 3. {
+            let (t, long) = (thick as i32, length as i32);
+            let (m4, m6) = (long % 4, long % 6);
+            let (mut first, mut grow, mut shift) = (false, 0., 0.);
+            let (mut last, mut last_grow) = (false, 0.);
+            if (t == 1 && long % 2 == 0) || (t == 3 && m6 == 0) {
+                (first, grow, shift) = (true, 1., 1.);
+            }
+            if (t == 2 && (m4 == 0 || m4 == 1)) || (t == 3 && (m6 == 1 || m6 == 2)) {
+                (first, shift) = (true, -1.);
+            }
+            if (t == 2 && m4 == 0) || (t == 3 && m6 == 1) {
+                last = true;
+            }
+            if (t == 2 && m4 == 3) || (t == 3 && (m6 == 4 || m6 == 5)) {
+                (first, shift) = (true, 1.);
+            }
+            if t == 3 && m6 == 5 {
+                last = true;
+            } else if t == 3 && m6 == 0 {
+                (last, last_grow) = (true, 1.);
+            }
+            if first {
+                piece(horizontal, start, start + thick + grow, across, false);
+                start += 2. * thick + shift;
+            }
+            if last {
+                piece(horizontal, stop - thick - last_grow, stop, across, false);
+                stop -= thick + last_grow + 1.;
+            }
+        }
+        // (Capped, as a text line's are: a huge box's outline stays finite.)
+        for (x, long, round) in dashes(dotted, thick, (dash, gap), length, stop - start).take(4096)
+        {
+            let x = start + x;
+            match round {
+                true => piece(horizontal, x - thick / 2., x + thick / 2., across, true),
+                false => piece(horizontal, x, x + long, across, false),
+            }
+        }
+    }
+    path.build().ok()
+}
+/// A rounded dashed or dotted outline's line, as Blink strokes a box's
+/// rounded outline (as a border, `DrawCurvedDashedDottedBoxSide`): its
+/// middle, `outer` (rounded by `corners`) in by half its `width` device
+/// pixels, as one closed line from the left end of its top on round
+/// (where `rounded` starts too); dashes `dash` long and `gap` apart (dotted,
+/// `None`: CSS's dots) in device pixels, the gap evened out round it
+/// (`SelectBestDashGap`), stroked 2.2 times as wide, for the ring to cut;
+/// round dots (past 3 pixels) as wide as it. In points, `scale` device
+/// pixels each; its corners on `curve`. (Half an odd width is a whole pixel
+/// less a half: Blink's `CenterOutsets` cuts it to whole pixels.)
+fn rounded_outline(
+    outer: Rect,
+    (corners, curve): ([(f32, f32); 4], CornerCurve),
+    width: f32,
+    dash: Option<(f32, f32)>,
+    scale: f32,
+) -> (Path, Stroke) {
+    let half = (width / 2.).floor() / scale;
+    let middle = Rect::new(
+        outer.x + half,
+        outer.y + half,
+        (outer.width - 2. * half).max(0.),
+        (outer.height - 2. * half).max(0.),
+    );
+    let radii = corners.map(|(x, y)| ((x - half).max(0.), (y - half).max(0.)));
+    let device = |r: [(f32, f32); 4]| r.map(|(x, y)| (x * scale, y * scale));
+    let rect = Rect::new(0., 0., middle.width * scale, middle.height * scale);
+    // (Skia's length, its whole pixels.)
+    let around = match curve {
+        CornerCurve::Circular => perimeter(rect, device(radii)),
+        CornerCurve::Continuous => {
+            let points = continuous_points(rect, device(radii));
+            let next = points.iter().cycle().skip(1);
+            let lines = points.iter().zip(next);
+            lines.map(|(a, b)| (b.0 - a.0).hypot(b.1 - a.1)).sum()
+        }
+    }
+    .trunc();
+    let dotted = dash.is_none();
+    let (on, off) = dash.unwrap_or((width, width));
+    let (pattern, cap, thick) = if dotted && width > 3. {
+        let gap = best_gap(around, width, width, true);
+        ([0., gap + width - 0.01], LineCap::Round, width)
+    } else {
+        let pattern = if around <= 2. * on {
+            [around, 0.]
+        } else if around <= 2. * (on + off) {
+            let scaled = around / (2. * (on + off));
+            [on * scaled, off * scaled]
+        } else if dotted {
+            [on, off]
+        } else {
+            [on, best_gap(around, on, off, true)]
+        };
+        (pattern, LineCap::Butt, 2.2 * width)
+    };
+    let dash = match pattern[1] > 0. {
+        true => pattern.iter().map(|d| d / scale).collect(),
+        false => vec![],
+    };
+    let stroke = Stroke {
+        width: thick / scale,
+        cap,
+        dash,
+        ..Default::default()
+    };
+    let shape = match curve {
+        CornerCurve::Continuous => rounded_continuous,
+        CornerCurve::Circular => rounded,
+    };
+    (shape(middle, radii), stroke)
+}
+/// A border's CSS dashes or dots (`dotted`), `width` wide at most round
+/// `outer` (its corners `radius`, on `curve`), in `color`, as Blink paints
+/// them at `scale` (`BoxBorderPainter`): in whole device pixels, as an
+/// outline's are (`square_outline`, `rounded_outline`), the rounded ones
+/// cut to the border's `ring`.
+fn css_line(
+    canvas: &mut Canvas,
+    ring: Path,
+    (outer, radius): (Rect, [(f32, f32); 4]),
+    curve: CornerCurve,
+    (width, dotted, color): (f32, bool, zgx::scene::Color),
+    scale: f32,
+) {
+    let thick = (width * scale).round().max(1.);
+    let dash = (!dotted).then(|| BorderStyle::dash_ratio(thick));
+    if radius.iter().all(|&(x, y)| x <= 0. && y <= 0.) {
+        if let Some(lines) = square_outline(outer, thick, dash, scale) {
+            canvas.fill(lines, color);
+        }
+        return;
+    }
+    let (line, stroke) = rounded_outline(outer, (radius, curve), thick, dash, scale);
+    canvas
+        .clip(ring, FillRule::EvenOdd)
+        .stroke(line, color, stroke)
+        .restore();
+}
 /// A dashed or dotted outline (`Scene::outline_style`) of a box of `style`
 /// `width` by `height`, on a canvas the size of the outline's outer box
 /// (`Outline::outer`), at its origin: a ring of the outline's width, its
@@ -341,6 +917,18 @@ pub fn outline_canvas(
     outline_style: BorderStyle,
     width: f32,
     height: f32,
+) -> Result<Canvas, GpuError> {
+    outline_canvas_at(style, outline, outline_style, (width, height), 1.)
+}
+/// `outline_canvas` for drawing at `scale` device pixels a point: a square
+/// one's dashes or CSS's dots (`BorderStyle::DOTTED`) laid out in device
+/// pixels, as Blink lays them (`square_outline`).
+pub(crate) fn outline_canvas_at(
+    style: &QuadStyle,
+    outline: &zgx::scene::Outline,
+    outline_style: BorderStyle,
+    (width, height): (f32, f32),
+    scale: f32,
 ) -> Result<Canvas, GpuError> {
     let grown = outline.offset + outline.width;
     let outer = Rect::new(0., 0., width + 2. * grown, height + 2. * grown);
@@ -358,7 +946,25 @@ pub fn outline_canvas(
         };
         (radius, radius)
     });
-    let w = outline.width.min(outer.width / 2.).min(outer.height / 2.);
+    // Dashes, or CSS's dots, laid out as Blink lays them, in device pixels,
+    // its width whole too.
+    let blink = match outline_style {
+        // CSS's dashes, in its ratio for the width on screen.
+        style if style.is_css_dashed() => Some(Some(BorderStyle::dash_ratio(
+            (outline.width * scale).round().max(1.),
+        ))),
+        BorderStyle::Dashed { length, gap } => match (length > 0., gap > 0.) {
+            (true, true) => Some(Some((length * scale, gap * scale))),
+            (false, false) => Some(None),
+            _ => None,
+        },
+        _ => None,
+    };
+    let w = match blink {
+        Some(_) => (outline.width * scale).round().max(1.) / scale,
+        None => outline.width,
+    };
+    let w = w.min(outer.width / 2.).min(outer.height / 2.);
     let inner = Rect::new(w, w, outer.width - 2. * w, outer.height - 2. * w);
     let mut ring = Path::builder();
     ring.append(&rounded(outer, corners));
@@ -369,6 +975,29 @@ pub fn outline_canvas(
         ));
     }
     let mut canvas = Canvas::new();
+    if let Some(dash) = blink {
+        let width = (w * scale).round();
+        if corners.iter().all(|c| c.0 <= 0.) {
+            if let Some(lines) = square_outline(outer, width, dash, scale) {
+                canvas.fill(lines, outline.color);
+            }
+        } else {
+            let corners = (corners, CornerCurve::Circular);
+            let (line, stroke) = rounded_outline(outer, corners, width, dash, scale);
+            canvas
+                .clip(ring.build().unwrap(), FillRule::EvenOdd)
+                .stroke(line, outline.color, stroke)
+                .restore();
+        }
+        return Ok(canvas);
+    }
+    if relief(outline_style) {
+        // Blink paints a box's outline as a border of its style.
+        let frame = (rounded as Shape, (outer, corners));
+        let line = (outline_style, outline.color);
+        css_relief(&mut canvas, frame, [w; 4], line, scale);
+        return Ok(canvas);
+    }
     styled_ring(
         &mut canvas,
         ring.build().unwrap(),

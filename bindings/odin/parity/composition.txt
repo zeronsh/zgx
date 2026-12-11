@@ -1,0 +1,81 @@
+# Composition: owners adding at the elements selectors name, the tables
+# ui.contribute and ui.filter take, and subtrees moving under a key. Its
+# Rust API is doc-hidden until it is published, held in step all the same
+# (crates/zgx-c/tests/odin_parity.rs's `composition`).
+# One line per item: its Odin proc, or an exception with its reason.
+HookContribution.after                      Place
+HookContribution.append                     Place
+HookContribution.before                     Place
+HookContribution.prepend                    Place
+HookContribution.priority                   contribute
+HookContribution.remove                     Place
+HookContribution.replace                    Place
+HookContribution.target                     contribute
+HookContribution.wrap                       contribute_wrap
+HookFilter.class                            filter_text
+HookFilter.disabled                         filter_bool
+HookFilter.hidden                           filter_bool
+HookFilter.items                            luau-only: a list of Luau values passed through; Odin's lists hold a count and a row function, no values to filter
+HookFilter.label                            filter_text
+HookFilter.on_aux_click                     filter_handler
+HookFilter.on_blur                          filter_handler
+HookFilter.on_click                         filter_handler
+HookFilter.on_double_click                  filter_handler
+HookFilter.on_file_drop                     filter_handler
+HookFilter.on_file_hover                    filter_handler
+HookFilter.on_focus                         filter_handler
+HookFilter.on_hover                         filter_handler
+HookFilter.on_key                           filter_handler
+HookFilter.on_key_up                        filter_handler
+HookFilter.on_navigate                      filter_handler
+HookFilter.on_pinch                         filter_handler
+HookFilter.on_pointer_lock                  filter_handler
+HookFilter.on_pointer_move                  filter_handler
+HookFilter.on_press                         filter_handler
+HookFilter.on_release                       filter_handler
+HookFilter.on_wheel                         filter_handler
+HookFilter.order                            filter_text
+HookFilter.priority                         filter
+HookFilter.style                            filter_number
+HookFilter.target                           filter
+HookFilter.text                             filter_text
+HookFilter.tooltip                          filter_text
+rust:Composition::of                        owner
+rust:Composition::owner                     owner
+rust:Owner::contribute                      contribute
+rust:Owner::filter                          filter
+rust:Owner::filter_bool                     filter_bool
+rust:Owner::filter_handler                  filter_handler
+rust:Owner::filter_number                   filter_number
+rust:Owner::filter_style                    odin-core: Odin filters a style by its value's kind, filter_number for a number and filter_text for text (a colour's #rrggbbaa, 50%)
+rust:Owner::filter_text                     filter_text
+rust:Owner::from_raw                        Owner
+rust:Owner::priority                        contribute
+rust:Owner::raw                             Owner
+rust:Owner::retract                         retract
+rust:Ranked::contribute                     contribute
+rust:Ranked::filter                         filter
+rust:Ranked::filter_bool                    filter_bool
+rust:Ranked::filter_handler                 filter_handler
+rust:Ranked::filter_number                  filter_number
+rust:Ranked::filter_style                   odin-core: Odin filters a style by its value's kind, filter_number for a number and filter_text for text (a colour's #rrggbbaa, 50%)
+rust:Ranked::filter_text                    filter_text
+rust:View::class                            class
+rust:View::hook                             hook
+rust:View::label                            label
+rust:View::targets                          not-for-apps: what selectors read of a view, for zgx-script's matching; Odin names a node with id, class, hook and label
+rust:View::untargeted                       not-for-apps: zgx-script marks its own elements untargeted, which their script composes instead
+rust:zgx::compose::ViewTargets              not-for-apps: what selectors read of a view, for zgx-script's matching; Odin names a node with id, class, hook and label
+rust:zgx::compose::portable                 portable
+rust:zgx::compose::portable_adopting        not-for-apps: zgx-script's wraps adopt an element mounted elsewhere as a portable; an app makes one with portable
+rust:zgx_script::composition::Adding        contribute
+rust:zgx_script::composition::Around        contribute_wrap
+rust:zgx_script::composition::Builds        contribute
+rust:zgx_script::composition::ComposeError  Compose_Error
+rust:zgx_script::composition::Composition   owner
+rust:zgx_script::composition::Own           contribute_plain
+rust:zgx_script::composition::Owner         Owner
+rust:zgx_script::composition::Place         Place
+rust:zgx_script::composition::Ranked        contribute
+rust:zgx_script::composition::StyleValue    odin-core: Odin filters a style by its value's kind, filter_number for a number and filter_text for text (a colour's #rrggbbaa, 50%)
+ui.portable                                 portable
