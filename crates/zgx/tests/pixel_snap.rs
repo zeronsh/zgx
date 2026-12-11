@@ -254,3 +254,70 @@ fn a_read_before_the_frame_sees_what_the_writer_set() {
     scene.flush();
     assert_eq!(scene.transform(node), at(10.5));
 }
+
+/// A rounded clip lies on the device pixels its box does, its radii as
+/// they are: Blink clips to a box's pixel-snapped rounded border. A card
+/// 10 points in at 1.25x, 12.5 pixels, clips its child from pixel 13 to
+/// 108 across (as its box paints), not from 12.5.
+#[test]
+fn a_rounded_clip_lies_on_the_pixels_its_box_does() {
+    let mut ui = Ui::new(200., 100.);
+    ui.scene.borrow_mut().set_pixel_scale(1.25);
+    let fill = zgx::scene::Color(9, 9, 9, 255);
+    let view = ui.mount(
+        div().p(10.).child(
+            div()
+                .size(76., 60.)
+                .rounded(12.)
+                .overflow_hidden()
+                .child(div().size(76., 60.).bg(fill)),
+        ),
+    );
+    ui.prepare_frame();
+    ui.scene.borrow_mut().flush();
+    let scene = ui.scene.borrow();
+    let card = scene.children(view.node())[0];
+    let child = scene.children(card)[0];
+    let item = scene
+        .layer_items(None)
+        .into_iter()
+        .find(|item| item.id == child)
+        .unwrap();
+    let clip = item.rounded()[0].expect("its card's rounded clip");
+    let pixels = |at: f32| at * 1.25;
+    let edges = [
+        pixels(clip.rect.x),
+        pixels(clip.rect.y),
+        pixels(clip.rect.x + clip.rect.width),
+        pixels(clip.rect.y + clip.rect.height),
+    ];
+    for (edge, whole) in edges.into_iter().zip([13., 13., 108., 88.]) {
+        assert!((edge - whole).abs() < 1e-3, "{edges:?}");
+    }
+    assert_eq!(clip.radii, [12.; 4]);
+    drop(scene);
+    // Its inset rounded (CSS `clip-path: inset(… round 12px)`), a path's
+    // clip: where it lies, as Chrome draws a path.
+    let inset = ui.mount(
+        div().p(10.).child(
+            div()
+                .size(76., 60.)
+                .rounded(12.)
+                .overflow_hidden()
+                .clip_inset(4., 4., 4., 4.)
+                .child(div().size(76., 60.).bg(fill)),
+        ),
+    );
+    ui.prepare_frame();
+    ui.scene.borrow_mut().flush();
+    let scene = ui.scene.borrow();
+    let card = scene.children(inset.node())[0];
+    let child = scene.children(card)[0];
+    let item = scene
+        .layer_items(None)
+        .into_iter()
+        .find(|item| item.id == child)
+        .unwrap();
+    let clip = item.rounded()[0].expect("its inset's rounded clip");
+    assert!((pixels(clip.rect.x) - 17.5).abs() < 1e-3, "{:?}", clip.rect);
+}

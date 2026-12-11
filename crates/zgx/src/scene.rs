@@ -3471,11 +3471,26 @@ pub struct RoundRect {
 /// A rounded clip's feather, in points: stored as its bits plus one, never
 /// zero, so an `Option<RoundRect>` takes no more room for it (the option
 /// uses the zero) and paint items, carrying two, copy no more than without.
+/// Its top bit, clear in any feather's, marks a path's clip (`of_path`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Feather(std::num::NonZeroU32);
 impl Feather {
+    /// The bit `of_path` sets.
+    const PATH: u32 = 1 << 31;
     /// None: cut at the edge.
     pub const NONE: Self = Self(std::num::NonZeroU32::MIN);
+    /// The same feather on a path's clip (CSS `clip-path`, as a clip inset
+    /// cuts): where it lies, as Chrome draws a path, not on the device
+    /// pixels a box's rounded border snaps to (`Scene::snap_rounded`).
+    #[doc(hidden)]
+    pub fn of_path(self) -> Self {
+        Self(self.0 | Self::PATH)
+    }
+    /// Whether it is a path's clip (`of_path`).
+    #[doc(hidden)]
+    pub fn is_path(self) -> bool {
+        self.0.get() & Self::PATH != 0
+    }
     /// `points` of feather; none unless positive and finite.
     pub fn new(points: f32) -> Self {
         if points > 0. && points.is_finite() {
@@ -3487,7 +3502,7 @@ impl Feather {
     }
     /// In points; 0 for none.
     pub fn points(self) -> f32 {
-        f32::from_bits(self.0.get() - 1)
+        f32::from_bits((self.0.get() & !Self::PATH) - 1)
     }
 }
 impl Default for Feather {
@@ -18942,9 +18957,51 @@ impl Scene {
         }
         // Items share their clips, most in runs: the last one's, snapped.
         let mut last = SnappedClip::NONE;
+        // And their rounded clips, in the extras they share.
+        let mut last_rounded = None;
         for item in items {
             self.snap_item(item.id, &mut item.bounds, &mut item.clip, &mut last);
+            if item.extras.as_ref().is_some_and(|extras| rounds(extras)) {
+                self.snap_rounded(&mut item.extras, &mut last_rounded);
+            }
         }
+    }
+    /// An item's rounded clips (`extras`) on whole device pixels, each box
+    /// by the rule its clip takes (`snap_item`) and its radii as they are:
+    /// Blink clips to a box's pixel-snapped rounded border. A path's clip
+    /// (`Feather::of_path`) stays where it lies. `last` is the
+    /// extras last met and what they became: a subtree shares one.
+    #[cold]
+    #[inline(never)]
+    fn snap_rounded(
+        &self,
+        extras: &mut Option<std::rc::Rc<PaintExtras>>,
+        last: &mut Option<(std::rc::Rc<PaintExtras>, std::rc::Rc<PaintExtras>)>,
+    ) {
+        let Some(given) = extras.as_ref() else {
+            return;
+        };
+        if let Some((from, to)) = last.as_ref()
+            && std::rc::Rc::ptr_eq(from, given)
+        {
+            *extras = Some(to.clone());
+            return;
+        }
+        let mut rounded = given.rounded;
+        for clip in rounded.iter_mut().flatten() {
+            if !clip.feather.is_path() {
+                clip.rect = snap_flagged(clip.rect, self.pixel_scale);
+            }
+        }
+        let snapped = match rounded == given.rounded {
+            true => given.clone(),
+            false => std::rc::Rc::new(PaintExtras {
+                rounded,
+                ..(**given).clone()
+            }),
+        };
+        *last = Some((given.clone(), snapped.clone()));
+        *extras = Some(snapped);
     }
     /// An item's box (`snapped_bounds`) and its clip on whole device
     /// pixels, its clip by the same rule (each edge to its nearest pixel,
@@ -19056,6 +19113,9 @@ impl Scene {
     #[doc(hidden)]
     pub fn snap_kept_item(&self, item: &mut PaintItem<'_>) {
         snap_kept_entry(self, item.id, &mut item.bounds, &mut item.clip);
+        if item.extras.as_ref().is_some_and(|extras| rounds(extras)) && self.kept_snaps(item.id) {
+            self.snap_rounded(&mut item.extras, &mut None);
+        }
     }
     /// `snap_kept_item` for `box_in`'s box, from what it `inherited`.
     /// Plumbing for zgx-gpu, not a stable API.
@@ -19346,6 +19406,11 @@ fn snap_kept_entry(scene: &Scene, id: NodeId, bounds: &mut Rect, clip: &mut Opti
     if scene.kept_snaps(id) {
         scene.snap_item(id, bounds, clip, &mut SnappedClip::fresh());
     }
+}
+/// Whether `extras` hold a rounded clip (`Scene::snap_rounded`).
+#[inline(always)]
+fn rounds(extras: &PaintExtras) -> bool {
+    extras.rounded[0].is_some() || extras.rounded[1].is_some()
 }
 /// The last clip a snapping pass met (`Scene::snap_item`), by its bits,
 /// with the same on whole device pixels and whether that moves it: the
@@ -19825,7 +19890,7 @@ fn inset_clips(
             Some(RoundRect {
                 rect: inset,
                 radii: [0.; 4],
-                feather: Feather::NONE,
+                feather: Feather::NONE.of_path(),
             }),
             rounded[0],
         ],
@@ -19842,6 +19907,7 @@ fn round_inset(mut clip: RoundedClip, inset: Rect) -> RoundedClip {
         let most = inset.width.min(inset.height).max(0.) / 2.;
         own.rect = inset;
         own.radii = own.radii.map(|radius| radius.min(most));
+        own.feather = own.feather.of_path();
     }
     clip
 }
@@ -29620,6 +29686,10 @@ mod local_transform_tests {
         assert_eq!(std::mem::size_of::<RoundedClip>(), 72);
         for points in [0., 0.5, 24., 1e30] {
             assert_eq!(Feather::new(points).points(), points);
+            // A path's clip keeps its feather.
+            let path = Feather::new(points).of_path();
+            assert!(path.is_path() && !Feather::new(points).is_path());
+            assert_eq!(path.points(), points);
         }
         for none in [-1., f32::NAN, f32::INFINITY] {
             assert_eq!(Feather::new(none), Feather::NONE);
