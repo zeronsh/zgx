@@ -870,3 +870,39 @@ settle :: proc(o: Optimistic, kept: bool) {
 		}
 	}
 }
+
+// Persisted states (Luau's `ui.persist(key, initial)`): a state saved
+// across runs, each key one JSON file in the app's storage, read the first
+// time it is asked for (`initial` with none) and the same state after;
+// what it is set to is saved within 250 ms, off the interface's thread,
+// and at quit. `run` with an `application_id` stores them in the
+// platform's directory for its data; `persist_storage` says where
+// otherwise. Nil if `key` holds another type's state.
+//
+//	sidebar := ui.persist("sidebar_width", 240.0)
+persist_int :: proc(key: string, initial: int) -> Int {
+	return Int(zgx_persist_int(current_runtime, raw_data(key), uint(len(key)), i64(initial)))
+}
+persist_num :: proc(key: string, initial: f64) -> Num {
+	return Num(zgx_persist_num(current_runtime, raw_data(key), uint(len(key)), initial))
+}
+persist_bool :: proc(key: string, initial: bool) -> Bool {
+	return Bool(zgx_persist_bool(current_runtime, raw_data(key), uint(len(key)), initial))
+}
+persist_str :: proc(key: string, initial: string) -> Str {
+	return Str(zgx_persist_str(current_runtime, raw_data(key), uint(len(key)), raw_data(initial), uint(len(initial))))
+}
+persist :: proc {
+	persist_int,
+	persist_num,
+	persist_bool,
+	persist_str,
+}
+// Where persisted states are saved from now on: the platform's directory
+// for application `app_id`'s data, or `dir` itself. False for an id that
+// isn't one name.
+persist_storage :: proc(app_id := "", dir := "") -> bool {
+	return zgx_persist_storage(raw_data(app_id), uint(len(app_id)), raw_data(dir), uint(len(dir)))
+}
+// Saves what changed now, returning once it is on disk.
+save_persisted :: proc() {zgx_persist_save()}

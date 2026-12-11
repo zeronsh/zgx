@@ -139,6 +139,8 @@ ui.on_mount                       on_mount
 ui.optimistic                     optimistic
 ui.paged                          paged
 ui.persist                        luau-only: zgx's Rust API has no persisted state either; it keeps a script's values in its host's storage, where an Odin app reads and writes its own files (core:os, core:encoding/json)
+
+ui.persist                        persist
 ui.ref                            ref
 ui.resource                       resource
 ui.shared                         luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts

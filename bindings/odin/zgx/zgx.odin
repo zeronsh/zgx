@@ -1382,6 +1382,7 @@ run :: proc(window: Window, build: proc() -> Node, app: App_Options = {}) -> int
 	assert(zgx_abi() == ABI, "zgx: the library and these bindings are of different versions")
 	handler_context = context
 	running := Running{build}
+	if app.application_id != "" {persist_storage(app_id = app.application_id)}
 	raw := raw_app(window, app)
 	ran := int(zgx_app_run_with(&raw, setup, &running))
 	release_builder()

@@ -6,7 +6,11 @@ import "core:slice"
 
 import "core:slice"
 import "core:strings"
+
+import "core:strings"
+import "core:os"
 import "core:testing"
+import "core:time"
 import ui "lib:zgx"
 
 Effect_Seen :: struct {
@@ -534,4 +538,51 @@ optimistic_writes_settle_as_their_saves_answer :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.peek(name), "saved")
 	ui.settle(e, false)
 	testing.expect_value(t, ui.peek(name), "draft")
+}
+
+@(test)
+persisted_states_are_saved_across_interfaces :: proc(t: ^testing.T) {
+	temp, _ := os.temp_directory(context.temp_allocator)
+	dir := fmt.tprintf("%s/zgx-odin-persist-%d", temp, os.get_pid())
+	defer os.remove_all(dir)
+	testing.expect(t, ui.persist_storage(dir = dir))
+	testing.expect(t, !ui.persist_storage(app_id = "../elsewhere"))
+	{
+		h := ui.headless()
+		ui.mount(h, ui.column({ui.text({"settings"})}))
+		count := ui.persist("count", 1)
+		name := ui.persist("name", "café")
+		testing.expect_value(t, ui.peek(count), 1)
+		// The same key is the same state; another type's is none.
+		testing.expect(t, ui.persist("count", 7) == count && ui.persist("count", "seven") == nil)
+		ui.set(count, 5)
+		ui.wait(h, 300)
+		// Saved within 250 ms of the change, the interface still up (by
+		// the writer's thread: looked for until it has written).
+		saved: []u8
+		for _ in 0 ..< 200 {
+			saved, _ = os.read_entire_file_from_path(fmt.tprintf("%s/count.json", dir), context.temp_allocator)
+			if string(saved) == "5" {break}
+			time.sleep(5 * time.Millisecond)
+		}
+		testing.expect_value(t, string(saved), "5")
+		ui.set(name, "naïve \"quoted\"")
+		// The rest as the interface ends.
+		ui.destroy(h)
+	}
+	{
+		h := ui.headless()
+		defer ui.destroy(h)
+		testing.expect_value(t, ui.peek(ui.persist("count", 1)), 5)
+		testing.expect_value(t, ui.peek(ui.persist("name", "")), "naïve \"quoted\"")
+		// A file that isn't the type: its initial value.
+		_ = os.write_entire_file(fmt.tprintf("%s/flag.json", dir), transmute([]u8)string(`"yes"`))
+		testing.expect_value(t, ui.peek(ui.persist("flag", true)), true)
+		on := ui.persist("ratio", 0.5)
+		ui.set(on, 0.25)
+		ui.save_persisted()
+		saved, _ := os.read_entire_file_from_path(fmt.tprintf("%s/ratio.json", dir), context.temp_allocator)
+		testing.expect_value(t, string(saved), "0.25")
+	}
+	ui.persist_storage()
 }

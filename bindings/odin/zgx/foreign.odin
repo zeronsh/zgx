@@ -276,6 +276,12 @@ foreign lib {
 	zgx_timer_running :: proc(timer: rawptr) -> bool ---
 	zgx_timer_stop :: proc(timer: rawptr) ---
 	zgx_use_context :: proc(name: [^]u8, len: uint, out: ^u64) -> bool ---
+	zgx_persist_storage :: proc(app_id: [^]u8, app_id_len: uint, dir: [^]u8, dir_len: uint) -> bool ---
+	zgx_persist_int :: proc(runtime: Raw_Runtime, key: [^]u8, len: uint, initial: i64) -> rawptr ---
+	zgx_persist_num :: proc(runtime: Raw_Runtime, key: [^]u8, len: uint, initial: f64) -> rawptr ---
+	zgx_persist_bool :: proc(runtime: Raw_Runtime, key: [^]u8, len: uint, initial: bool) -> rawptr ---
+	zgx_persist_str :: proc(runtime: Raw_Runtime, key: [^]u8, len: uint, initial: [^]u8, initial_len: uint) -> rawptr ---
+	zgx_persist_save :: proc() ---
 	zgx_frames_begin :: proc(window_ms: f64, done: proc "c" (data, user: rawptr, frames: ^Raw_Frames), data, user: rawptr) -> rawptr ---
 	zgx_frames_finish :: proc(measure: rawptr) ---
 	zgx_frames_free :: proc(measure: rawptr) ---

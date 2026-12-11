@@ -595,6 +595,8 @@ unsafe fn run(app: zgx_desktop::Application, shown: bool, setup: Setup, data: *m
         // SAFETY: the caller's.
         unsafe { setup(data, &mut app) };
     });
+    // Persisted states changed in its last 250 ms are saved.
+    zgx_script::native::areas::reactive::end_persisted();
     // Ended: what waits is freed unrun, and a post from now on only frees.
     post::POSTS.end();
     windows::end_app();
@@ -1684,6 +1686,7 @@ pub unsafe extern "C" fn zgx_headless_type(
 /// `headless` came from `zgx_headless_new`, freed once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_headless_free(headless: *mut Headless) {
+    zgx_script::native::areas::reactive::end_persisted();
     // SAFETY: the caller's.
     drop(unsafe { Box::from_raw(headless) });
 }
