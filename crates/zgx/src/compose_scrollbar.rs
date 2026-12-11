@@ -593,6 +593,58 @@ fn thumb_geometry(
     ((thumb).max(0.), (room - thumb).max(0.), reserve)
 }
 
+/// How far the track's corner sits from the view's start across it: its
+/// thickness in from the far edge.
+fn thickness_from(horizontal: bool, width: f32, height: f32, thickness: f32) -> f32 {
+    let cross = if horizontal { height } else { width };
+    cross - thickness
+}
+
+/// Chrome's macOS overlay thumb at device scale `scale`, as Blink places it
+/// in whole device pixels: its rect the view's share of the `track`
+/// (`shown` of `total`) rounded, at least the least thumb with its ends
+/// (floored), at `at` (0..1) of the rest truncated
+/// (`ScrollbarTheme::ThumbLength`, `ThumbPosition`); drawn inset in it by
+/// its `ends` along and its gap (`side`) across, each rounded, in a track
+/// as thick as its points' ceiling. `cross` is the view's size across;
+/// `flip`: its start is at the track's end (right to left, across), and
+/// `far`: it sits at the view's far edge. Where it starts along the track,
+/// how long it is, where it sits across from the view's start edge, how
+/// thick: in points, whole device pixels apart.
+fn device_thumb(
+    scale: f32,
+    (track, shown, total): (f32, f32, f32),
+    at: f32,
+    (ends, min): (f32, f32),
+    (cross, thickness): (f32, f32),
+    (side, across): (f32, f32),
+    (flip, far): (bool, bool),
+) -> (f32, f32, f32, f32) {
+    let px = |points: f32| (points * scale).round();
+    let (track, end) = (px(track), px(ends));
+    let least = ((min + 2. * ends) * scale).floor();
+    let length = (shown / total.max(1.) * track)
+        .round()
+        .max(least)
+        .min(track);
+    let position = ((track - length) * at).floor().max(0.);
+    let position = if flip {
+        track - length - position
+    } else {
+        position
+    };
+    let gap = px(side);
+    let thick =
+        ((thickness * scale).ceil() - gap - px((thickness - side - across).max(0.))).max(1.);
+    let from = if far { px(cross) - gap - thick } else { gap };
+    (
+        (position + end) / scale,
+        (length - 2. * end).max(thick) / scale,
+        from / scale,
+        thick / scale,
+    )
+}
+
 /// An arrow button's wash under the pointer (`SubtleFillColorSecondary`).
 fn wash_kind(color: Color, radius: f32) -> NodeKind {
     NodeKind::Quad(QuadStyle {
@@ -1084,10 +1136,12 @@ pub(crate) fn mount(
     });
     ui.retain(overlay, fade.clone());
     let weak = ui.downgrade();
+    let pixel_scale = ui.pixel_scale();
     ui.bind(overlay, move || {
         let Some(mut ui) = weak.upgrade() else {
             return;
         };
+        let scale = pixel_scale.get();
         let overlay_mode = overlay_mode.get();
         let alpha = if overlay_mode { fade.alpha.get() } else { 1. };
         // Fading in from nothing, it is there from its first step.
@@ -1189,6 +1243,26 @@ pub(crate) fn mount(
         } else {
             0.
         };
+        // Chrome's macOS thumb (`Look::view_share`), on whole device pixels
+        // from the view's edges (`device_thumb`): where it starts along its
+        // track and how long it is, where it sits across from the view's
+        // start and how thick.
+        let device = match look.side {
+            Some(side) if look.view_share && scale > 0. && thumb_length > 0. && limit > 0. => {
+                Some(device_thumb(
+                    scale,
+                    (track_len, length, total),
+                    offset.get().clamp(0., limit) / limit,
+                    (arrow_room + look.ends, look.min_thumb as f32),
+                    (if horizontal { height } else { width }, thickness),
+                    (side, across),
+                    (rtl && horizontal, horizontal || !rtl),
+                ))
+            }
+            _ => None,
+        };
+        let (along, across) =
+            device.map_or((along, across), |(_, along, _, across)| (along, across));
         let drawn = if along <= 0. {
             (0., 0.)
         } else if horizontal {
@@ -1301,7 +1375,19 @@ pub(crate) fn mount(
             Some(side) => thickness - side - across,
             None => (thickness - look.margin * 2. - across) / 2. + look.margin,
         };
-        let (start, side) = (position + look.inset, side.max(0.));
+        let (start, side) = match device {
+            // From the track's corner, which sits `thickness` in from the
+            // view's far edge (its left right to left).
+            Some((start, _, from, _)) => (
+                start,
+                from - if !horizontal && rtl {
+                    0.
+                } else {
+                    thickness_from(horizontal, width, height, thickness)
+                },
+            ),
+            None => (position + look.inset, side.max(0.)),
+        };
         scene.set_transform(
             thumb,
             if horizontal {

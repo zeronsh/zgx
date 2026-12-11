@@ -295,3 +295,57 @@ fn a_scroll_views_fade_leaves_its_scrollbar_whole() {
         );
     }
 }
+
+/// zgx's own thumb, as Chrome draws macOS's overlay thumb at a fractional
+/// scale: on whole device pixels from the view's edges, as Blink lays its
+/// scrollbar out in them. At 1.25 a view 10 from the corner, 100 by 120,
+/// scrolled 140 of 400: Chrome's thumb covers device pixels 127 to 135
+/// across and 68 to 107 along (measured), where zgx's fell between them.
+#[test]
+fn a_thumb_lands_on_device_pixels_as_chromes_does() {
+    let mut ui = Ui::new(300., 200.);
+    ui.scene.borrow_mut().set_pixel_scale(1.25);
+    let offset = ui.signal(0.);
+    ui.mount(
+        scroll(offset.clone())
+            .absolute()
+            .left(10.)
+            .top(10.)
+            .w(100.)
+            .h(120.)
+            .scrollbar(true)
+            .scrollbar_style(zgx::compose::ScrollbarStyle {
+                platform: Some(false),
+                ..Default::default()
+            })
+            .child(div().w(80.).h(400.)),
+    );
+    ui.prepare_frame();
+    ui.dispatch(InputEvent::Scroll {
+        x: 50.,
+        y: 50.,
+        delta_x: 0.,
+        delta_y: 140.,
+    });
+    ui.prepare_frame();
+    assert_eq!(offset.get(), 140.);
+    let bar = bar(&ui);
+    let scene = ui.scene.borrow();
+    let thumb = scene
+        .layer_items(None)
+        .into_iter()
+        .filter(|item| scene.parent(item.id) == Some(bar))
+        .map(|item| item.bounds)
+        .find(|bounds| bounds.width > 0. && bounds.height < 100.)
+        .expect("the thumb paints");
+    let device = [
+        thumb.x,
+        thumb.y,
+        thumb.x + thumb.width,
+        thumb.y + thumb.height,
+    ]
+    .map(|v| v * 1.25);
+    for (got, want) in device.iter().zip([127., 68., 135., 107.]) {
+        assert!((got - want).abs() < 1e-3, "{device:?}");
+    }
+}
