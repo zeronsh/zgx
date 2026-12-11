@@ -496,9 +496,20 @@ fn fallback_spans<'a>(
             ranges.push((start..start + grapheme.len(), selected));
         }
     }
+    // A fallback family's spans keep the first's face's ascent and descent:
+    // a line box at a set line height takes only its primary font's.
+    let strut = faces[0]
+        .as_ref()
+        .map_or(0, |face| fonts.strut_index(face.id()));
     ranges
         .into_iter()
-        .map(|(range, index)| (&text[range], base.clone().family(family(families[index]))))
+        .map(|(range, index)| {
+            let attrs = base.clone().family(family(families[index]));
+            (
+                &text[range],
+                if index > 0 { attrs.strut(strut) } else { attrs },
+            )
+        })
         .collect()
 }
 /// Whether the buffer's last line ends in a line break, leaving no row for a

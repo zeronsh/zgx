@@ -805,6 +805,13 @@ fn shape_run(
         pad(&mut glyphs[glyph_start..], line, attrs_list, &attrs);
     }
 
+    // zgx: a span in a fallback family keeps its primary face's ascent and
+    // descent (`Attrs::strut`).
+    let strut = attrs.cache_key_flags.bits() >> 16;
+    if strut != 0 {
+        span_strut(font_system, &mut glyphs[glyph_start..], strut as u16, attrs.weight);
+    }
+
     /*
     for glyph in glyphs.iter() {
         log::trace!("'{}': {}, {}, {}, {}", &line[glyph.start..glyph.end], glyph.x_advance, glyph.y_advance, glyph.x_offset, glyph.y_offset);
@@ -813,6 +820,29 @@ fn shape_run(
 
     // Restore the scripts buffer.
     font_system.shape_buffer.scripts = scripts;
+}
+
+/// zgx: a fallback family's span's `glyphs` take the ascent and descent
+/// (em) of `face`, its text's primary font, as Blink's line box takes only
+/// that font's at a set line height (`InlineBoxState::ComputeTextMetrics`):
+/// a Hebrew or Arabic face's deeper descent put the baseline a pixel higher
+/// than Chrome's.
+#[cold]
+#[inline(never)]
+fn span_strut(font_system: &mut FontSystem, glyphs: &mut [ShapeGlyph], index: u16, weight: fontdb::Weight) {
+    // The glyphs are keyed (drawn, cached) as any other's.
+    for glyph in glyphs.iter_mut() {
+        glyph.cache_key_flags.remove(CacheKeyFlags::STRUT);
+    }
+    let face = font_system.strut_face(index);
+    let Some(font) = face.and_then(|face| font_system.get_font(face, weight)) else {
+        return;
+    };
+    let [ascent, descent, _] = font.line_metrics();
+    for glyph in glyphs {
+        glyph.ascent = ascent;
+        glyph.descent = descent;
+    }
 }
 
 /// zgx: a padded run's `glyphs` (`line` its text, `attrs` its first
