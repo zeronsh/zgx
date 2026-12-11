@@ -3966,11 +3966,13 @@ fn bounded_blur_damage_cached_layer_root_samples_changed_parent_backdrop() {
     assert_eq!(stats.layer_cache_hits, 1);
     assert!(stats.damaged_pixels < 260 * 156);
     assert_blur_matches_fresh(&gpu, &scene, 260, 156, 1.3);
+    // Moved by whole pixels (10 points, 13 pixels), it lands where a fresh
+    // frame draws it: on the window's pixels (`layer_pixel_grid`).
     scene.set_transform(
         group,
         Transform {
-            x: 45.625,
-            y: 32.375,
+            x: 52.25,
+            y: 40.125,
         },
     );
     let damage = scene.flush().damage;
