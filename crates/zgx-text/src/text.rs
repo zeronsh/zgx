@@ -622,12 +622,6 @@ pub fn set_buffer_text(
     if zgx::text_layout::FontFeatures::words_kept_anywhere() {
         buffer.set_wrap(wrap(font));
     }
-    // Its paragraphs right to left, whatever they begin with.
-    if font.rtl {
-        for line in &mut buffer.lines {
-            line.set_rtl(true);
-        }
-    }
 }
 /// How `font`'s lines wrap: between words, and a word too wide for any
 /// line between its graphemes, unless it keeps its words whole (CSS's

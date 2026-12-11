@@ -1539,8 +1539,6 @@ pub(crate) fn mount_style_with_intrinsic(
                             .unwrap_or(parent.font.underline.is_some())
                             .then(|| crate::text_layout::TextUnderline::new(offset))
                     },
-                    // The scene's, from its node's direction (`Scene::set_font`).
-                    rtl: false,
                 },
             }
         };

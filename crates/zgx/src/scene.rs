@@ -3728,6 +3728,13 @@ pub struct WalkItem {
     /// The clip it paints within (its ancestors' clips and the viewport).
     pub clip: Option<Rect>,
 }
+/// `Scene::font_work`: a node says a language.
+const FONT_LANGUAGES: u8 = 1;
+/// `Scene::font_work`: a node has run right to left.
+const FONT_RTL: u8 = 2;
+/// `Scene::font_work`: the pixel scale rounds a normal line otherwise
+/// (`LineHeight::normal_at`).
+const FONT_ROUNDS: u8 = 4;
 /// A retained tree of nodes with their styles, laid out and painted
 /// incrementally: a change invalidates only the layout, paint or
 /// compositing that depends on it, and [`Scene::flush`] does that work
@@ -3910,15 +3917,15 @@ pub struct Scene {
     /// Nodes with `Style::relative`: none keeps every absolute child placed
     /// by its parent, with no ancestor walk.
     relative_count: usize,
-    /// A node says a language (`set_language`): a font set is then given
-    /// the one its text is in. Kept out of the cold maps so that a text in
-    /// a scene with none pays one test for it (`set_font`).
-    languages: bool,
-    /// A font set is adjusted before it is kept (`set_font_adjusted`): a
-    /// node says a language (`languages`), or the pixel scale rounds a
-    /// normal line otherwise (`LineHeight::normal_at`). One test in
-    /// `set_font` for both, and only for a font that changed.
-    adjusts_fonts: bool,
+    /// What a font set is given before it is kept (`set_font_adjusted`):
+    /// `FONT_LANGUAGES`, a node says a language (`set_language`), the one
+    /// its text is in; `FONT_RTL`, a node has run right to left
+    /// (`refresh_direction`, never reset), its node's base level;
+    /// `FONT_ROUNDS`, the pixel scale rounds a normal line otherwise
+    /// (`LineHeight::normal_at`). Kept out of the cold maps so that a text
+    /// in a scene with none pays one test for them, and only for a font that
+    /// changed (`set_font`).
+    font_work: u8,
     /// Two counts in one word, each a single test: below `SPECIAL_UNIT`,
     /// the nodes whose children's changes and styles need looking at
     /// (contents nodes, zoomed ones and parents painting raised children in
@@ -4302,8 +4309,7 @@ impl Scene {
             syncing: 0,
             overfull: Vec::new(),
             relative_count: 0,
-            languages: false,
-            adjusts_fonts: false,
+            font_work: 0,
             contents_count: 0,
             corner_boxes: 0,
             kinds_watched: false,
@@ -6862,6 +6868,9 @@ impl Scene {
             return;
         }
         self.node_mut(id).rtl = rtl;
+        if rtl {
+            self.font_work |= FONT_RTL;
+        }
         // Children first: a contents node lays out as its last child.
         if turned {
             if ENTRY {
@@ -6878,10 +6887,17 @@ impl Scene {
             self.restyle(id, given, true);
         }
         // Its text's base level and logical alignment follow it.
-        if turned && (self.node(id).font.rtl != rtl || self.node(id).align_logical.is_some()) {
+        if turned
+            && (self.node(id).font.features.rtl() != rtl || self.node(id).align_logical.is_some())
+        {
             let mut font = self.node(id).font.clone();
             if let Some(logical) = self.node(id).align_logical {
                 font.align = logical;
+            }
+            // Its own font, which would compare equal: given its new base
+            // level here.
+            if font.features.rtl() != rtl {
+                font.features = font.features.with_rtl(rtl);
             }
             self.set_font(id, font);
         }
@@ -7969,7 +7985,6 @@ impl Scene {
         use crate::text_layout::TextAlign;
         let node = self.node(id);
         let kept = (1..=1000).contains(&font.weight)
-            && font.rtl == node.rtl
             && match font.align {
                 TextAlign::Start => !node.rtl,
                 TextAlign::End => false,
@@ -7982,7 +7997,7 @@ impl Scene {
         if node.font == *font && node.align_logical == logical {
             return;
         }
-        if self.adjusts_fonts {
+        if self.font_work != 0 {
             return self.set_font_adjusted(id, font.clone(), logical);
         }
         self.store_font(id, font.clone(), logical);
@@ -7996,9 +8011,6 @@ impl Scene {
         use crate::text_layout::TextAlign;
         let logical = matches!(font.align, TextAlign::Start | TextAlign::End).then_some(font.align);
         let rtl = self.node(id).rtl;
-        // And its paragraphs' base level is right to left (CSS's
-        // `direction`), so a line beginning in English ends at its left.
-        font.rtl = rtl;
         font.align = match font.align {
             TextAlign::Start if rtl => TextAlign::Right,
             TextAlign::End if rtl => TextAlign::Left,
@@ -8008,12 +8020,13 @@ impl Scene {
         if self.node(id).font == font && self.node(id).align_logical == logical {
             return;
         }
-        // The language its text is in, where it or what holds it says one
-        // (`language_features`), and a normal line at the pixel scale
-        // (`LineHeight::normal_at`): looked at only for a font that changed
-        // (a text that took one compares unequal until it has taken it
-        // again). Most text is in a scene that says no language, at 1x.
-        if self.adjusts_fonts {
+        // Its base level, the language its text is in and a normal line at
+        // the pixel scale, where a node runs right to left or says a
+        // language, or the scale rounds lines (`set_font_adjusted`): looked
+        // at only for a font that changed (a text that took them compares
+        // unequal until it has taken them again). Most text is in a scene
+        // with none of them, at 1x.
+        if self.font_work != 0 {
             return self.set_font_adjusted(id, font, logical);
         }
         self.store_font(id, font, logical);
@@ -8032,9 +8045,12 @@ impl Scene {
         self.invalidate(id, PAINT);
         self.invalidate_layout(id);
     }
-    /// `set_font` in a scene that adjusts fonts (`adjusts_fonts`): `font`
-    /// given the language its text is in (`language_features`), where a
-    /// node says one, and a normal line the pixel scale's
+    /// `set_font` in a scene that adjusts fonts (`font_work`): `font` given
+    /// its node's base level where a node has run right to left (CSS's
+    /// `direction`, so a line beginning in English ends at its left: a tag
+    /// in its features, `FontFeatures::RTL`, which text left to right
+    /// doesn't carry), the language its text is in (`language_features`),
+    /// where a node says one, and a normal line the pixel scale's
     /// (`LineHeight::normal_at`): its font's metrics round at the device's
     /// pixels, as Chrome's do there (12 px of Geist is 15.5 points at 2x,
     /// not 16).
@@ -8046,10 +8062,16 @@ impl Scene {
         mut font: crate::text_layout::FontStyle,
         logical: Option<crate::text_layout::TextAlign>,
     ) {
-        if font.line_height.is_normal() {
+        if self.font_work & FONT_RTL != 0 {
+            let rtl = self.node(id).rtl;
+            if font.features.rtl() != rtl {
+                font.features = font.features.with_rtl(rtl);
+            }
+        }
+        if self.font_work & (FONT_LANGUAGES | FONT_ROUNDS) != 0 && font.line_height.is_normal() {
             font.line_height = crate::text_layout::LineHeight::normal_at(self.pixel_scale);
         }
-        if self.languages {
+        if self.has_languages() {
             font.features = self.language_features(id, &font.features);
         }
         if self.node(id).font == font && self.node(id).align_logical == logical {
@@ -9936,6 +9958,10 @@ impl Scene {
     pub fn numeric_step(&self, id: NodeId) -> Option<f64> {
         self.cold.as_ref()?.steps.get(&id).copied()
     }
+    /// Whether any node says a language (`set_language`).
+    fn has_languages(&self) -> bool {
+        self.font_work & FONT_LANGUAGES != 0
+    }
     /// `features`, a text's of node `id`, with the language its text is in:
     /// their own where they say one (a span's `lang`), else the nearest of
     /// `id` and its ancestors' (`set_language`), marked inherited to be
@@ -9968,10 +9994,10 @@ impl Scene {
         id: NodeId,
         rich: std::sync::Arc<crate::rich_text::RichText>,
     ) -> std::sync::Arc<crate::rich_text::RichText> {
-        if !self.adjusts_fonts {
+        if self.font_work & (FONT_LANGUAGES | FONT_ROUNDS) == 0 {
             return rich;
         }
-        self.relayered(id, &rich, self.languages)
+        self.relayered(id, &rich, self.has_languages())
             .map_or(rich, std::sync::Arc::new)
     }
     /// `rich` with its runs' fonts adjusted again (`rich_with_languages`),
@@ -10060,8 +10086,7 @@ impl Scene {
             None => maps.languages.remove(&id),
         };
         maps.language_revision += 1;
-        self.languages = !maps.languages.is_empty();
-        self.adjusts_fonts = self.languages || rounds_lines(self.pixel_scale);
+        self.font_work = self.font_work & !FONT_LANGUAGES | u8::from(!maps.languages.is_empty());
         self.sync_cold(id);
         self.retake_languages(id);
     }
@@ -10622,8 +10647,8 @@ impl Scene {
             maps.text_gradients.remove(&id);
             if maps.languages.remove(&id).is_some() {
                 maps.language_revision += 1;
-                self.languages = !maps.languages.is_empty();
-                self.adjusts_fonts = self.languages || rounds_lines(self.pixel_scale);
+                self.font_work =
+                    self.font_work & !FONT_LANGUAGES | u8::from(!maps.languages.is_empty());
             }
             if maps.drop_shadows.remove(&id).is_some() {
                 self.filtered.set(self.filtered.get() - 1);
@@ -17489,7 +17514,8 @@ impl Scene {
             return;
         }
         self.pixel_scale = scale;
-        self.adjusts_fonts = self.languages || rounds_lines(scale);
+        self.font_work =
+            self.font_work & !FONT_ROUNDS | if rounds_lines(scale) { FONT_ROUNDS } else { 0 };
         self.watch_kinds();
         // Which boxes lie off the new grid (`off_grid`), each node's.
         self.off_grid_count = 0;
@@ -17550,7 +17576,7 @@ impl Scene {
             let NodeKind::RichText { text } = &self.node(id).kind else {
                 continue;
             };
-            if let Some(rich) = self.relayered(id, text, self.languages) {
+            if let Some(rich) = self.relayered(id, text, self.has_languages()) {
                 self.set_kind(
                     id,
                     NodeKind::RichText {
@@ -23027,6 +23053,40 @@ mod tests {
         scene.flush();
         let bounds = scene.bounds(label);
         assert_eq!(scene.text_ink(label, bounds), bounds);
+    }
+    #[test]
+    fn a_texts_base_level_follows_its_direction_through_font_changes() {
+        let mut scene = Scene::new(300., 100.);
+        let label = scene.append(scene.root(), text("hello"), Style::default());
+        let other = scene.append(scene.root(), text("world"), Style::default());
+        scene.flush();
+        assert!(!scene.font(label).features.rtl());
+        scene.set_direction(label, Some(Direction::Rtl));
+        scene.flush();
+        assert!(scene.font(label).features.rtl(), "turned right to left");
+        // A font given without its base level takes its node's.
+        let mut bold = scene.font(other).clone();
+        bold.weight = 700;
+        scene.set_font(label, bold.clone());
+        scene.set_font(other, bold.clone());
+        scene.flush();
+        assert!(scene.font(label).features.rtl() && scene.font(label).weight == 700);
+        assert!(
+            !scene.font(other).features.rtl(),
+            "its neighbour left to right"
+        );
+        // Given again: no change.
+        scene.set_font(label, bold);
+        assert!(scene.font(label).features.rtl());
+        // With a language said too.
+        scene.set_language(label, Some("ja".into()));
+        scene.flush();
+        assert!(scene.font(label).features.rtl());
+        assert_eq!(scene.font(label).features.han(), 1, "in Japanese");
+        scene.set_direction(label, Some(Direction::Ltr));
+        scene.flush();
+        assert!(!scene.font(label).features.rtl(), "turned back");
+        assert_eq!(scene.font(label).features.han(), 1, "still in Japanese");
     }
     #[test]
     fn flex_distribution_respects_limits_and_resizes() {
