@@ -41,6 +41,33 @@ a_notification_says_how_it_went :: proc(t: ^testing.T) {
 	testing.expect_value(t, notified, ui.Notified.Unsupported)
 }
 
+clicked_tags: [dynamic]string
+
+@(test)
+a_clicked_notification_runs_its_on_click :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"x"}))
+	defer {for tag in clicked_tags {delete(tag)}; delete(clicked_tags); clicked_tags = nil}
+	heard :: proc(tag: string) {append(&clicked_tags, strings.clone(tag))}
+	// By the tag it was shown with, and one made for one without.
+	ui.notify("Ada", "Lunch?", tag = "chat-ada", on_click = heard)
+	ui.notify("Saved", on_click = heard)
+	ui.notify("Grace", "Ship it", tag = "chat-grace")
+	ui.wait(h, 0)
+	testing.expect(t, ui.click_notification(h, "chat-ada"))
+	// One without its own on_click, and one never shown: nothing runs.
+	testing.expect(t, ui.click_notification(h, "chat-grace"))
+	testing.expect(t, ui.click_notification(h, "chat-none"))
+	testing.expect(t, ui.click_notification(h, "zgx-notification-1"))
+	ui.wait(h, 0)
+	testing.expect_value(t, len(clicked_tags), 2)
+	if len(clicked_tags) == 2 {
+		testing.expect_value(t, clicked_tags[0], "chat-ada")
+		testing.expect_value(t, clicked_tags[1], "zgx-notification-1")
+	}
+}
+
 dialog_paths: int
 // Whether each said it has no dialogs (what it said is lent for the call).
 dialog_refused, save_refused: bool

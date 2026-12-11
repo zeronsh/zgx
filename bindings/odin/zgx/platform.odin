@@ -16,6 +16,7 @@ package zgx
 
 import "base:runtime"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 
 @(private)
@@ -83,8 +84,30 @@ call_notified :: proc "c" (data: rawptr, user: rawptr, outcome: u32, why: [^]u8,
 }
 // Shows a system notification: `title` in bold, `body` under it; one with
 // the same `tag` replaces it. `done` (if any) hears how it went once the
-// system has it, and why not (the text lent for the call).
-notify :: proc(title: string, body := "", tag := "", done: proc(outcome: Notified, why: string) = nil) {
+// system has it, and why not (the text lent for the call). `on_click` runs
+// when the person clicks it, the app's window brought forward first, given
+// its tag (one made for it if it has none): open the conversation the tag
+// names. A click is heard while the app runs.
+//
+//	ui.notify(from, text, tag = conversation_id, on_click = proc(tag: string) {open_conversation(tag)})
+notify :: proc(title: string, body := "", tag := "", done: proc(outcome: Notified, why: string) = nil, on_click: proc(tag: string) = nil) {
+	tag := tag
+	if on_click != nil {
+		if tag == "" {
+			notifications_made += 1
+			buf: [32]u8
+			tag = strings.concatenate({"zgx-notification-", strconv.write_int(buf[:], i64(notifications_made), 10)}, context.temp_allocator)
+		}
+		if notification_clicks == nil {
+			notification_clicks = make(map[string]proc(tag: string), runtime.heap_allocator())
+			zgx_notification_clicks(call_notification_click, nil, nil)
+		}
+		if _, had := notification_clicks[tag]; had {
+			notification_clicks[tag] = on_click
+		} else {
+			notification_clicks[strings.clone(tag, runtime.heap_allocator())] = on_click
+		}
+	}
 	zgx_notify(
 		raw_data(title),
 		uint(len(title)),
@@ -96,6 +119,18 @@ notify :: proc(title: string, body := "", tag := "", done: proc(outcome: Notifie
 		rawptr(done),
 		nil,
 	)
+}
+// Each notification's `on_click`, by its tag (Luau's keeps them so too):
+// the interface's thread's, as what hears the clicks is.
+@(private, thread_local)
+notification_clicks: map[string]proc(tag: string)
+@(private, thread_local)
+notifications_made: int
+@(private)
+call_notification_click :: proc "c" (_, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	tag := string(at[:len])
+	if on_click, ok := notification_clicks[tag]; ok {on_click(tag)}
 }
 
 // File dialogs: what one shows. Empty texts are none; a filter's

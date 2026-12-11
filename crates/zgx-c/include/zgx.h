@@ -239,6 +239,9 @@ void zgx_headless_system(zgx_headless *headless, uint32_t prefers, uint32_t held
 /* Pastes its clipboard (zgx_clipboard_write's) into the focused input (else
  * the first, clicked), its on_paste first; false if there is no input. */
 bool zgx_headless_paste(zgx_headless *headless);
+/* The person clicks the notification tagged `tag`, as the system tells it;
+ * false before anything is mounted. */
+bool zgx_headless_click_notification(zgx_headless *headless, const uint8_t *tag, size_t len);
 /* Presses and lets go the key named `name` ("Tab", "ArrowDown", "F5", a
  * character), `held` shift 1, ctrl 2, alt 4, meta 8, 16 the platform's
  * shortcut key (meta on macOS, ctrl elsewhere); false if no key's. */

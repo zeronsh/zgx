@@ -126,6 +126,9 @@ pub unsafe extern "C" fn zgx_notify(
     let Some(platform) = platform() else {
         return tell(1, "no system here (headless)");
     };
+    // Its click heard, if clicks are (a listener the interface's tasks
+    // dropped as it went started again).
+    listen();
     let shown = platform.0.notify(notification);
     spawn(async move {
         match shown.await {
@@ -133,6 +136,60 @@ pub unsafe extern "C" fn zgx_notify(
             Err(NotifyError::Unsupported(why)) => tell(1, &why),
             Err(NotifyError::Denied(why)) => tell(2, &why),
             Err(NotifyError::Failed(why)) => tell(3, &why),
+        }
+    });
+}
+
+thread_local! {
+    /// What hears notification clicks (`zgx_notification_clicks`).
+    static CLICKS: std::cell::Cell<Option<(TextFn, *mut c_void, *mut c_void)>> =
+        const { std::cell::Cell::new(None) };
+    /// Whether a task waits on the platform's clicks.
+    static LISTENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f` hears the tag of each notification the person clicks (lent for the
+/// call: the tag it was shown with), the app brought forward first, with
+/// `data` and `user`; null hears none. Clicks are heard while the
+/// interface shown when it was set, or a notification since was shown,
+/// lives (Luau's `ui.notify`'s `on_click`).
+///
+/// # Safety
+/// `f` may be called with `data` and `user` until another is set.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_notification_clicks(
+    f: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    CLICKS.set(f.map(|f| (f, data, user)));
+    listen();
+}
+
+/// A task waiting on the platform's clicks, unless one does or none is
+/// heard: it runs on the interface's tasks, going with them.
+fn listen() {
+    if LISTENING.get() || CLICKS.get().is_none() {
+        return;
+    }
+    let Some(platform) = platform() else {
+        return;
+    };
+    struct Listening;
+    impl Drop for Listening {
+        fn drop(&mut self) {
+            LISTENING.set(false);
+        }
+    }
+    LISTENING.set(true);
+    let listening = Listening;
+    spawn(async move {
+        let _listening = listening;
+        while let Some(tag) = platform.0.next_notification_click().await {
+            if let Some((f, data, user)) = CLICKS.get() {
+                // SAFETY: the caller's (`zgx_notification_clicks`).
+                unsafe { f(data, user, tag.as_ptr(), tag.len()) };
+            }
         }
     });
 }
