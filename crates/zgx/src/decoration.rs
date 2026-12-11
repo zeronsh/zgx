@@ -119,7 +119,9 @@ impl BorderStyle {
 pub enum Background {
     /// A brush: one colour, a gradient or stripes.
     Brush(Brush),
-    /// Angle in clockwise radians; endpoints span the allocated box.
+    /// Angle in clockwise radians; endpoints span the allocated box (its
+    /// border box). Styles give a box with a border CSS's gradient, over its
+    /// padding box and repeated under the border, as `Layers`.
     Linear {
         /// The direction, in radians clockwise from left to right.
         angle: f32,
@@ -141,6 +143,115 @@ pub enum Background {
     /// corners, under its border and children. Its uniforms are the node's
     /// (`Scene::set_shader_uniforms`).
     Shader(Arc<FillShader>),
+    /// Backgrounds laid as CSS lays them (see `BackgroundLayers`): what
+    /// styles give a box whose background a plain fill or `Linear` can't
+    /// say, a gradient inside a border among them. Rasterized, its corners
+    /// cut, under its border and children.
+    #[doc(hidden)]
+    Layers(Arc<BackgroundLayers>),
+}
+/// `quad`'s decoration with its background laid as CSS lays it, where a
+/// plain `Background::Linear` would not: a linear gradient inside a border
+/// spans the padding box and repeats under the border. `None`: it is laid
+/// as CSS's already. Out of line: styles ask it of decorated boxes alone.
+#[doc(hidden)]
+#[inline(never)]
+pub fn css_layers(quad: &crate::scene::QuadStyle) -> Option<Arc<Decoration>> {
+    let detail = quad.decoration.as_deref()?;
+    let Some(Background::Linear { angle, stops }) = &detail.background else {
+        return None;
+    };
+    if quad.layout_border() == Insets::default() {
+        return None;
+    }
+    let layer = BackgroundLayer {
+        paint: LayerPaint::Linear {
+            angle: *angle,
+            stops: stops.clone(),
+        },
+        clip: BackgroundBox::Border,
+        origin: BackgroundBox::Padding,
+    };
+    Some(Arc::new(Decoration {
+        background: Some(Background::Layers(Arc::new(BackgroundLayers {
+            layers: vec![layer],
+            clip: BackgroundBox::Border,
+            padding: Insets::default(),
+        }))),
+        ..detail.clone()
+    }))
+}
+/// A box's backgrounds as CSS lays them: its colour (the box's `fill`) cut to
+/// `clip`, and over it each layer, the first on top, each laid over its
+/// origin box and repeated out to its clip box.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct BackgroundLayers {
+    /// The layers, the first on top (CSS's `background-image` list).
+    pub layers: Vec<BackgroundLayer>,
+    /// The box its `fill` colour is cut to (CSS's: the last layer's clip).
+    pub clip: BackgroundBox,
+    /// Its padding, where the content box lies inside the padding box.
+    pub padding: Insets,
+}
+/// One background layer (`BackgroundLayers`).
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct BackgroundLayer {
+    /// What it paints.
+    pub paint: LayerPaint,
+    /// The box it is cut to (CSS's `background-clip`; the border box).
+    pub clip: BackgroundBox,
+    /// The box it is laid over (CSS's `background-origin`; the padding box),
+    /// repeated out to the clip.
+    pub origin: BackgroundBox,
+}
+/// What a background layer paints.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum LayerPaint {
+    /// A linear gradient along `angle` (radians clockwise from left to
+    /// right), its ends spanning the origin box, as `Background::Linear`
+    /// spans the whole box.
+    Linear {
+        /// The direction.
+        angle: f32,
+        /// The colours along it, in offset order.
+        stops: Arc<[GradientStop]>,
+    },
+}
+/// One of a box's three nested boxes, as CSS's `background-clip` and
+/// `background-origin` name them: the box to its border's outer edge, inside
+/// its border, or inside its padding too.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BackgroundBox {
+    /// To the border's outer edge (`border-box`).
+    Border,
+    /// Inside the border (`padding-box`).
+    Padding,
+    /// Inside the border and the padding (`content-box`).
+    Content,
+}
+impl BackgroundBox {
+    /// From CSS's name: `"border-box"`, `"padding-box"` or `"content-box"`
+    /// (or without `-box`).
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.strip_suffix("-box").unwrap_or(name) {
+            "border" => Some(Self::Border),
+            "padding" => Some(Self::Padding),
+            "content" => Some(Self::Content),
+            _ => None,
+        }
+    }
+    /// CSS's name for it.
+    pub fn css(self) -> &'static str {
+        match self {
+            Self::Border => "border-box",
+            Self::Padding => "padding-box",
+            Self::Content => "content-box",
+        }
+    }
 }
 /// A fill written as a WGSL function the GPU runs for every pixel of a box:
 ///
