@@ -8,8 +8,10 @@ a PNG decodes to its size and straight RGBA pixels, a drawing renders to a
 PNG, a menu it opens chooses, a file picked in the browser's file picker
 reads back, a file saves through the save picker's handle and, without
 one, downloads, a prompt shows in the page, answered by a press and by
-Escape, and a folder of the page's own is written, listed and read, kept,
-and found again once the page reloads.
+Escape, a folder of the page's own is written, listed and read, kept,
+and found again once the page reloads, and other windows open as panels
+over the page: one renamed from inside, its close refused and then
+allowed, and one declared, its close button setting its state false.
 
     python3 scripts/odin_web_smoke.py <site>
 
@@ -158,6 +160,7 @@ def main() -> int:
             driver.click("Français")
             ok = until("asked for French, it formats from fr.json",
                        lambda: "Messages de 2 fichiers" in driver.text(), end)
+        ok = windows(driver, end) and ok
         driver.click("Use folder")
         ok = until("a folder of the page's own is written, listed and read, and kept",
                    lambda: "folder a.txt 11 | in a folder | kept true" in driver.text(), end) and ok
@@ -223,6 +226,34 @@ def files(driver: Driver, end: float) -> bool:
     ok = until("with no save picker, the file downloads",
                lambda: os.path.exists(saved) and open(saved).read() == "saved by odin", end) and ok
     shutil.rmtree(folder, ignore_errors=True)
+    return ok
+
+
+def windows(driver: Driver, end: float) -> bool:
+    """Other windows as panels over the page."""
+    panel = "*[@data-layer]"
+    def shows(title: str) -> bool:
+        return bool(driver.script(f"""
+            return [...document.querySelectorAll('[data-layer]')].some(p =>
+                p.matches(':popover-open') && p.textContent.includes({json.dumps(title)}));"""))
+    driver.click("Open window")
+    ok = until("a window the app opens shows as a panel over the page, its content in it",
+               lambda: "window open" in driver.text() and shows("Notes inside") and shows("Notes"), end)
+    driver.click("Rename", panel + "//button")
+    ok = until("its title follows set_window_title", lambda: shows("Renamed notes"), end) and ok
+    driver.click("", panel + "//button[@aria-label='Close']")
+    ok = until("its close button asks on_close_request, which keeps it open",
+               lambda: "close refused" in driver.text() and shows("Notes inside"), end) and ok
+    driver.click("Allow close", panel + "//button")
+    driver.click("", panel + "//button[@aria-label='Close']")
+    ok = until("allowed, it closes, and on_window_closed hears it",
+               lambda: "window closed" in driver.text() and not shows("Notes inside"), end) and ok
+    driver.click("Settings")
+    ok = until("a declared window opens as its state turns true",
+               lambda: "settings true" in driver.text() and shows("Settings inside"), end) and ok
+    driver.click("", panel + "//button[@aria-label='Close']")
+    ok = until("closed by its button, its state turns false",
+               lambda: "settings false" in driver.text() and not shows("Settings inside"), end) and ok
     return ok
 
 

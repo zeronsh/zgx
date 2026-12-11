@@ -162,6 +162,18 @@ files (Odin's `core:os` reaches none in a page), and `ui.remember_folder`,
 `ui.remembered_folder` and `ui.forget_folder` keep its grant in the page's
 storage, `file` naming it there rather than a path.
 
+A page's other windows are panels over it. `ui.open_window`, `ui.window`
+and `ui.windows` open each in the page's top layer, the page live around
+it, its title in a title bar a drag moves, a close button beside it, and
+its content `width` by `height` CSS pixels (480 by 320 if not given); each
+after the first opens a step down and right of the last. While its
+content is built, `ui.on_close_request` and `ui.on_window_closed` hook its
+close button and its closing, as a desktop window's;
+`ui.set_window_title`, `ui.set_window_size` and `ui.close_window` reach it
+by its number. Where it sits on a display, its glass, full screen and the
+rest of `ui.Window` ask nothing there, and a window's own state
+(`ui.window_shown`, `ui.window_size`) reads as a headless window's.
+
 CI builds counter, tasks and notes for a page (linux-wasm), and runs
 `bindings/odin/tests/web` in headless Chrome (`scripts/odin_web_smoke.py`):
 its text, an f16 round trip through Odin's helpers, a press of its button,
@@ -171,8 +183,10 @@ into a PNG by `ui.render_canvas` and decoded back, and a menu opened by
 `ui.show_context_menu` whose item's action comes to its handler, a file
 picked in the browser's picker and read, one saved through the save
 picker's handle and one downloaded, a prompt answered by a press and by
-Escape, and a folder of the page's own written, listed, read, kept and
-found again once the page reloads. It checks that each C function Odin's package declares is in a page's library, or is a
+Escape, other windows as panels (one renamed from inside, its close
+refused, then allowed and heard; one declared, its close button setting
+its state false), and a folder of the page's own written, listed, read,
+kept and found again once the page reloads. It checks that each C function Odin's package declares is in a page's library, or is a
 gap `bindings/odin/web/not-in-a-page.txt` lists (`scripts/odin_web_exports.py`:
 3D and video's, now), and `odin_parity` lists zgx-dom's API as it does
 zgx-desktop's (`bindings/odin/parity/web.txt`). Counter, messages,
@@ -186,8 +200,9 @@ same API, as it does for Luau there:
 | | On the desktop | In a page, for now |
 | --- | --- | --- |
 | `ui.replace_font` | the family is shaped with the new font | the font is added, as `ui.load_font` adds it |
-| `ui.on_close_request`, `ui.on_window_closed` | asked and told as the window closes | a page isn't closed by the app: false |
-| Other windows, the menu bar | as the platform has them | none, as for a headless interface |
+| `ui.on_close_request`, `ui.on_window_closed` | asked and told as the window closes | a panel's (another window's) are; the page's own isn't closed by the app: false |
+| Other windows | as the platform has them | panels over the page, placed in it rather than on a display |
+| The menu bar | as the platform has it | none, as for a headless interface |
 | A folder of the person's | `ui.open_folder`'s dialog | the page's own folder (OPFS), no dialog |
 | 3D scenes and video | `scene3d`, `video` | not in the page's build |
 | Sound (`ui.audio_*`) | the app's engine on the system's output | plays nothing, as a desktop build without `audio` (zgx-dom's engine on the page's AudioContext is given to Luau hosts only) |

@@ -499,11 +499,33 @@ pub struct Mounted {
     block: Option<Block>,
     /// The element it mounted into, adopted into the node table.
     parent: u32,
+    /// Its scope, where panels it opens mount.
+    scope: Scope,
 }
 impl Mounted {
     /// Remove the view, its nodes and everything it holds.
     pub fn unmount(mut self) {
         self.remove();
+    }
+    /// A window opened over the page from this view, as [`show_panel`]
+    /// opens one from the page's first: in its scope (its runtime) and
+    /// beside it. None once it is unmounted.
+    #[doc(hidden)]
+    pub fn show_panel(
+        &self,
+        title: String,
+        width: f32,
+        height: f32,
+        content: impl FnOnce(&Panel) -> View,
+    ) -> Option<Panel> {
+        let (scope, host) = self.panel_host()?;
+        Some(open_panel(&scope, host, title, width, height, content))
+    }
+    /// Its scope and root, where panels it opens go: none once unmounted.
+    #[cfg_attr(not(feature = "luau"), allow(dead_code))]
+    pub(crate) fn panel_host(&self) -> Option<(Scope, u32)> {
+        let block = self.block.as_ref()?;
+        Some((self.scope.clone(), block.root))
     }
     fn remove(&mut self) {
         if let Some(block) = self.block.take() {
@@ -530,16 +552,7 @@ impl Mounted {
 /// size and family, and apply its DOM at once.
 pub fn mount(runtime: &Runtime, parent: &web_sys::Element, view: View) -> Mounted {
     start();
-    // The browser's clipboard and links, as a desktop window provides its
-    // own (a view may provide another inside).
-    let view = zgx::compose::provide(
-        zgx::platform::PlatformService(Rc::new(crate::platform::Browser)),
-        view,
-    );
-    // Its tasks, timers and animation frames, run by the browser's event
-    // loop.
-    let (tasks, frames) = crate::tasks::services();
-    let view = zgx::compose::provide(frames, zgx::compose::provide(tasks, view));
+    let view = in_page(view);
     let scope = Scope::root(runtime);
     crate::idle::watch(runtime);
     // Adopting writes the table at once, so what is pending (a free of the
@@ -583,7 +596,21 @@ pub fn mount(runtime: &Runtime, parent: &web_sys::Element, view: View) -> Mounte
     Mounted {
         block: Some(block),
         parent: parent_id,
+        scope,
     }
+}
+
+/// `view` with what the page gives a view mounted in it: the browser's
+/// clipboard and links, as a desktop window provides its own (a view may
+/// provide another inside), and its tasks, timers and animation frames, run
+/// by the browser's event loop.
+fn in_page(view: View) -> View {
+    let view = zgx::compose::provide(
+        zgx::platform::PlatformService(Rc::new(crate::platform::Browser)),
+        view,
+    );
+    let (tasks, frames) = crate::tasks::services();
+    zgx::compose::provide(frames, zgx::compose::provide(tasks, view))
 }
 
 /// [`mount`] into the document's body.
@@ -1660,6 +1687,256 @@ pub fn show_prompt(
     ops::with(|ops| ops.op(&[ops::APPEND, host, wrapper]));
     PROMPTS.with(|prompts| prompts.borrow_mut().push((block, wrapper, open, closed)));
     true
+}
+
+/// What a panel keeps: its state, and what hears it close.
+struct PanelState {
+    open: zgx::reactive::Signal<bool>,
+    title: zgx::reactive::Signal<String>,
+    size: zgx::reactive::Signal<(f32, f32)>,
+    /// Its top left, in the page's CSS pixels.
+    at: zgx::reactive::Signal<(f32, f32)>,
+    /// What its close button asks: false keeps it open.
+    asks: RefCell<Option<Box<dyn FnMut() -> bool>>>,
+    /// What runs as it closes, in order, each once.
+    closed: RefCell<Vec<Box<dyn FnOnce()>>>,
+}
+
+/// A window the app opened in a page (`show_panel`): a panel over the page,
+/// in its top layer, with a title bar that moves it and a close button.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct Panel(Rc<PanelState>);
+
+impl Panel {
+    /// Whether it shows: not once closed.
+    pub fn is_open(&self) -> bool {
+        self.0.open.with_untracked(|open| *open)
+    }
+    /// Its title, shown in its title bar.
+    pub fn set_title(&self, title: impl Into<String>) {
+        self.0.title.set(title.into());
+    }
+    /// Its content's size, in CSS pixels.
+    pub fn set_size(&self, width: f32, height: f32) {
+        self.0.size.set((width, height));
+    }
+    /// `f` is asked as the person presses its close button (or the app asks
+    /// it to close, `ask_close`): false keeps it open. In place of one given
+    /// before.
+    pub fn on_close_request(&self, f: impl FnMut() -> bool + 'static) {
+        *self.0.asks.borrow_mut() = Some(Box::new(f));
+    }
+    /// `f` runs once as it closes, however it does (each given runs, in
+    /// order); at once if it has closed.
+    pub fn on_closed(&self, f: impl FnOnce() + 'static) {
+        if self.is_open() {
+            self.0.closed.borrow_mut().push(Box::new(f));
+        } else {
+            f();
+        }
+    }
+    /// Closes as its close button does: what `on_close_request` gave is
+    /// asked first, and may keep it open. Whether it closed.
+    pub fn ask_close(&self) -> bool {
+        let asks = self.0.asks.borrow_mut().take();
+        let keep = match asks {
+            Some(mut ask) => {
+                let close = ask();
+                let mut slot = self.0.asks.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some(ask);
+                }
+                !close
+            }
+            None => false,
+        };
+        if !keep {
+            self.close();
+        }
+        !keep
+    }
+    /// Closes at once, asking nothing.
+    pub fn close(&self) {
+        if !self.is_open() {
+            return;
+        }
+        self.0.open.set(false);
+        let closed = std::mem::take(&mut *self.0.closed.borrow_mut());
+        for f in closed {
+            f();
+        }
+    }
+}
+
+/// A panel shown (`show_panel`): its block, its wrapper and the panel.
+type ShownPanel = (Block, u32, Panel);
+thread_local! {
+    /// The panels shown; closed ones go as the next opens.
+    static PANELS: RefCell<Vec<ShownPanel>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Where the `n`th panel open opens: across the middle of the page, a third
+/// of the way down, each after the first a step down and right of the last.
+fn panel_place(n: usize, (width, height): (f32, f32)) -> (f32, f32) {
+    let (page_w, page_h) = web_sys::window().map_or((0., 0.), |w| {
+        let side = |v: Result<wasm_bindgen::JsValue, _>| {
+            v.ok().and_then(|v| v.as_f64()).unwrap_or(0.) as f32
+        };
+        (side(w.inner_width()), side(w.inner_height()))
+    });
+    let step = 24. * (n % 8) as f32;
+    let x = ((page_w - width) / 2.).max(0.) + step;
+    let y = ((page_h - height - PANEL_BAR) / 3.).max(0.) + step;
+    (x, y)
+}
+
+/// A panel's title bar's height, in CSS pixels.
+const PANEL_BAR: f32 = 32.;
+
+/// A window the app opens in a page, as a desktop opens another window: a
+/// panel over the page (in its top layer, as a layer: the page stays live
+/// around it) of `width` by `height` CSS pixels of content made by
+/// `content`, under a title bar showing `title`, which a drag moves, and a
+/// close button. Panels open across the page's middle, each after the
+/// first a step down and right. None before a view is mounted.
+#[doc(hidden)]
+pub fn show_panel(
+    title: String,
+    width: f32,
+    height: f32,
+    content: impl FnOnce(&Panel) -> View,
+) -> Option<Panel> {
+    let (Some(scope), Some(host)) = (
+        MENU_SCOPE.with(|scope| scope.borrow().clone()),
+        MENU_HOST.with(|host| host.get()),
+    ) else {
+        return None;
+    };
+    Some(open_panel(&scope, host, title, width, height, content))
+}
+
+/// A panel (`show_panel`) mounted in `scope`, appended to `host`.
+pub(crate) fn open_panel(
+    scope: &Scope,
+    host: u32,
+    title: String,
+    width: f32,
+    height: f32,
+    content: impl FnOnce(&Panel) -> View,
+) -> Panel {
+    use zgx::{
+        compose::{button, column, modal, row, text, text_signal},
+        input::InputEvent,
+        style::Styled,
+        theme::tok,
+    };
+    let open_now = PANELS.with(|panels| {
+        let mut panels = panels.borrow_mut();
+        panels.retain(|(_, wrapper, panel)| {
+            let showing = panel.is_open();
+            if !showing {
+                ops::with(|ops| ops.op(&[ops::REMOVE, *wrapper]));
+            }
+            showing
+        });
+        panels.len()
+    });
+    let runtime = scope.runtime().clone();
+    let size = (width.max(0.), height.max(0.));
+    let panel = Panel(Rc::new(PanelState {
+        open: runtime.signal(true),
+        title: runtime.signal(title.clone()),
+        size: runtime.signal(size),
+        at: runtime.signal(panel_place(open_now, size)),
+        asks: RefCell::default(),
+        closed: RefCell::default(),
+    }));
+    let body = in_page(runtime.untracked(|| content(&panel)));
+    // A press on the title bar: where it and the panel were.
+    type Grab = Option<(f32, f32, f32, f32)>;
+    let grab: Rc<std::cell::Cell<Grab>> = Rc::default();
+    // The bar but its close button: what a drag moves the panel by.
+    let handle = row()
+        .grow()
+        .h_full()
+        .items_center()
+        .on_event({
+            let at = panel.0.at.clone();
+            move |cx| match (&cx.event, grab.get()) {
+                (&InputEvent::PointerDown { x, y, .. }, _) => {
+                    let (left, top) = at.with_untracked(|at| *at);
+                    grab.set(Some((x, y, left, top)));
+                    cx.capture_pointer();
+                }
+                // The title bar kept in reach: not above the page.
+                (&InputEvent::PointerMove { x, y }, Some((x0, y0, left, top))) => {
+                    at.set((left + x - x0, (top + y - y0).max(0.)));
+                }
+                (InputEvent::PointerUp { .. }, Some(_)) => {
+                    grab.set(None);
+                    cx.release_pointer();
+                }
+                _ => {}
+            }
+        })
+        .child(text_signal({
+            let title = panel.0.title.clone();
+            move || title.get()
+        }));
+    let bar = row()
+        .h(PANEL_BAR)
+        .shrink_0()
+        .pl(12.)
+        .pr(4.)
+        .gap(8.)
+        .items_center()
+        .border_edges(zgx::scene::Insets {
+            bottom: 1.,
+            ..Default::default()
+        })
+        .border_color(tok::BORDER_SUBTLE)
+        .child(handle)
+        .child(
+            button()
+                .accessible_label("Close")
+                .on_click({
+                    let panel = panel.clone();
+                    move || {
+                        panel.ask_close();
+                    }
+                })
+                .child(text("×")),
+        );
+    let window = column()
+        .absolute()
+        .bg(tok::SURFACE_RAISED)
+        .rounded(tok::RADIUS_LG)
+        .border_1()
+        .border_color(tok::BORDER)
+        .shadow(tok::SHADOW_LG)
+        .overflow_hidden()
+        .reactive_style({
+            let (at, size) = (panel.0.at.clone(), panel.0.size.clone());
+            move || {
+                let (left, top) = at.get();
+                let (width, height) = size.get();
+                zgx::style::Styles::new()
+                    .left(left)
+                    .top(top)
+                    .w(width)
+                    .h(height + PANEL_BAR)
+            }
+        })
+        .child(bar)
+        .child(column().grow().min_h(0.).overflow_hidden().child(body));
+    let view = modal(title, panel.0.open.clone()).layer().child(window);
+    let mut block = Block::default();
+    let wrapper = runtime.batch(|| runtime.untracked(|| mount_view(view, scope, &mut block)));
+    block.root = wrapper;
+    ops::with(|ops| ops.op(&[ops::APPEND, host, wrapper]));
+    PANELS.with(|panels| panels.borrow_mut().push((block, wrapper, panel.clone())));
+    panel
 }
 
 /// A link's click: its action run (batched), and its `href` kept from
