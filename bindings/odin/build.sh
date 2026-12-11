@@ -46,7 +46,11 @@ if [ -n "$web" ]; then
 	# A debug script engine is too slow for a page: `dev` is the browser
 	# tests' profile (optimized, no LTO), sharing their crates.
 	[ "$profile" = dev ] && profile=wasm-test
+	# A page's features: video (its sounds, compositions and a live preview;
+	# no GPU draws or writes its frames). `ZGX_C_WEB_FEATURES=` builds it
+	# without.
 	cargo rustc --profile "$profile" --locked -p zgx-c --lib --crate-type staticlib \
+		--features "${ZGX_C_WEB_FEATURES-video}" \
 		--target wasm32-unknown-unknown --manifest-path "$root/Cargo.toml"
 	dir="$out/zgx/js-wasm32"
 	rm -rf "$dir"

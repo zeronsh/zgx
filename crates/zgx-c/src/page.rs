@@ -100,46 +100,109 @@ fn set_title(title: &str) {
     }
 }
 
-/// The files in the page's folder `dir`, by name, sorted: the app's folder
-/// as `web/build.sh` put it in the page (`zgx.js` hands it over as
-/// `zgxAppFiles`: `root` the folder's path as the app was built, `files`
-/// each file's bytes by its path in it). `dir` is a path under `root` (an
-/// app's `#directory`) or one relative to it; why not, if it's neither.
-pub(crate) fn files_in(dir: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
-    use js_sys::{Object, Reflect, Uint8Array};
+/// The app's files the page has (`zgx.js` hands them over as
+/// `zgxAppFiles`, as `web/build.sh` put them in): `root` the app's folder's
+/// path as it was built, and each file's bytes by its path in it.
+fn app_files() -> Result<(String, js_sys::Object), String> {
+    use js_sys::{Object, Reflect};
     let field = |of: &wasm_bindgen::JsValue, name: &str| Reflect::get(of, &name.into()).ok();
     let app = field(&js_sys::global(), "zgxAppFiles").filter(|a| a.is_object());
-    let (Some(root), Some(files)) = (
+    match (
         app.as_ref().and_then(|a| field(a, "root")?.as_string()),
         app.as_ref()
             .and_then(|a| field(a, "files")?.dyn_into::<Object>().ok()),
-    ) else {
-        return Err("the page has no app files (web/build.sh puts them in)".into());
-    };
+    ) {
+        (Some(root), Some(files)) => Ok((root, files)),
+        _ => Err("the page has no app files (web/build.sh puts them in)".into()),
+    }
+}
+/// `path` in the app's folder `root`: one under it, or relative to it,
+/// `/`-separated with no `./` or `/` at its ends; why not, if neither.
+fn in_app(root: &str, path: &str) -> Result<String, String> {
     let outside = || format!("not in the app's folder ({root}), as the page has it");
-    let under = match dir.strip_prefix(root.trim_end_matches('/')) {
+    let under = match path.strip_prefix(root.trim_end_matches('/')) {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => rest,
         Some(_) => return Err(outside()),
-        None if dir.starts_with('/') => return Err(outside()),
-        None => dir,
+        None if path.starts_with('/') => return Err(outside()),
+        None => path,
     };
-    let under = under.trim_start_matches("./").trim_matches('/');
-    let prefix = if under.is_empty() {
-        String::new()
-    } else {
-        format!("{under}/")
-    };
-    let mut found: Vec<(String, Vec<u8>)> = Object::keys(&files)
+    Ok(under.trim_start_matches("./").trim_matches('/').to_owned())
+}
+/// Files by name, and their bytes.
+type Files = Vec<(String, Vec<u8>)>;
+/// Each app file whose path in the app's folder `keep` takes, by the name
+/// it gives, and its bytes; sorted.
+fn app_files_where(files: &js_sys::Object, keep: impl Fn(&str) -> Option<String>) -> Files {
+    let mut found: Files = js_sys::Object::keys(files)
         .iter()
         .filter_map(|path| {
             let path = path.as_string()?;
-            let name = path.strip_prefix(&prefix).filter(|n| !n.contains('/'))?;
-            let bytes = field(&files, &path)?.dyn_into::<Uint8Array>().ok()?;
-            Some((name.to_owned(), bytes.to_vec()))
+            let name = keep(&path)?;
+            let bytes = js_sys::Reflect::get(files, &path.as_str().into()).ok()?;
+            Some((name, bytes.dyn_into::<js_sys::Uint8Array>().ok()?.to_vec()))
         })
         .collect();
     found.sort();
-    Ok(found)
+    found
+}
+/// `/`-joined `dir` and a name, `dir` empty the folder itself.
+fn below(dir: &str) -> String {
+    if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    }
+}
+
+/// The files in the page's folder `dir`, by name, sorted: the app's folder
+/// as the page has it (`app_files`). `dir` is a path under its `root` (an
+/// app's `#directory`) or one relative to it; why not, if it's neither.
+pub(crate) fn files_in(dir: &str) -> Result<Files, String> {
+    let (root, files) = app_files()?;
+    let prefix = below(&in_app(&root, dir)?);
+    Ok(app_files_where(&files, |path| {
+        let name = path.strip_prefix(&prefix).filter(|n| !n.contains('/'))?;
+        Some(name.to_owned())
+    }))
+}
+
+/// The app's file at `path` (as `files_in` takes a folder): its bytes, or
+/// why not.
+#[cfg(feature = "video")]
+pub(crate) fn file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    let (root, files) = app_files()?;
+    let name = in_app(&root, &path.to_string_lossy())
+        .map_err(|why| format!("{}: {why}", path.display()))?;
+    js_sys::Reflect::get(&files, &name.as_str().into())
+        .ok()
+        .and_then(|bytes| bytes.dyn_into::<js_sys::Uint8Array>().ok())
+        .map(|bytes| bytes.to_vec())
+        .ok_or_else(|| format!("{}: not among the page's app files", path.display()))
+}
+
+/// A script among the app's files (`path` a file, or a folder it starts in,
+/// as `files_in` takes one): where its folder is (under the app's `root`),
+/// every file below it by its path from there, and the one it starts at
+/// (empty: the folder's own, by its name).
+#[cfg(feature = "video")]
+pub(crate) fn script_files(path: &str) -> Result<(String, Files, String), String> {
+    let (root, files) = app_files()?;
+    let at = in_app(&root, path).map_err(|why| format!("{path}: {why}"))?;
+    let is_file = js_sys::Reflect::has(&files, &at.as_str().into()).unwrap_or(false);
+    let (dir, entry) = match at.rsplit_once('/') {
+        _ if !is_file => (at.as_str(), ""),
+        Some((dir, name)) => (dir, name),
+        None => ("", at.as_str()),
+    };
+    let prefix = below(dir);
+    let found = app_files_where(&files, |path| Some(path.strip_prefix(&prefix)?.to_owned()));
+    let root = root.trim_end_matches('/');
+    let folder = if dir.is_empty() {
+        root.to_owned()
+    } else {
+        format!("{root}/{dir}")
+    };
+    Ok((folder, found, entry.to_owned()))
 }
 
 /// Mounts `view` in the page's body, kept with the page.

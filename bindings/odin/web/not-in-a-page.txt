@@ -7,4 +7,12 @@ zgx_model_            3D scenes: zgx-c's scene3d isn't in a page's build
 zgx_environment_      3D scenes: zgx-c's scene3d isn't in a page's build
 zgx_texture_          3D scenes: zgx-c's scene3d isn't in a page's build
 zgx_camera_matrices   3D scenes: zgx-c's scene3d isn't in a page's build
-zgx_video_            video: zgx-c's video isn't in a page's build
+zgx_video_render      exporting video: no GPU in a page to draw frames, nor a disk to write them
+zgx_video_still_      exporting video: no GPU in a page to draw frames, nor a disk to write them
+zgx_video_stage_      exporting video: no GPU in a page to draw frames, nor a disk to write them
+zgx_video_film_       exporting video: no GPU in a page to draw frames, nor a disk to write them
+zgx_video_concat      exporting video: no GPU in a page to draw frames, nor a disk to write them
+zgx_video_entry_of    a script on the disk: a page's are the app's files, fixed as it's built
+zgx_video_watch_      a script on the disk: a page's are the app's files, fixed as it's built
+zgx_video_ffmpeg      exporting video: no GPU in a page to draw frames, nor a disk to write them
+zgx_video_sink_       exporting video: no GPU in a page to draw frames, nor a disk to write them
