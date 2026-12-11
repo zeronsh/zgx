@@ -171,6 +171,12 @@ Style :: enum u16 {
 	Origin = 162,
 	Filter = 163,
 	Clip_Path = 164,
+	Bg_Clip = 165,
+	Bg_Origin = 166,
+	Bg_Size = 167,
+	Bg_Position = 168,
+	Bg_Repeat = 169,
+	Bg_Layers = 170,
 }
 
 // A word a style takes (`ui.items(.Center)`), by its place.
@@ -361,6 +367,7 @@ TAG_GRADIENT :: u8(17)
 TAG_RADIAL :: u8(18)
 TAG_SHADOWS :: u8(19)
 TAG_STATE_TEXT :: u8(20)
+TAG_LAYERS :: u8(21)
 EXTRA_TEXT :: u16(0xf000)
 EXTRA_ON_CLICK :: u16(0xf001)
 EXTRA_LIST_COUNT :: u16(0xf002)

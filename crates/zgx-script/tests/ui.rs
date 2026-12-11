@@ -669,6 +669,146 @@ fn a_box_takes_its_corner_curve() {
     );
 }
 
+/// `bg_clip` and `bg_origin` name CSS's boxes; a content box carries the
+/// padding it lies inside.
+#[test]
+fn a_box_takes_its_background_boxes() {
+    use zgx::decoration::{Background, BackgroundBox};
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.div { id = "padding", w = 40, h = 40, border = 4, bg = "#f00", bg_clip = "padding-box" },
+            ui.div { id = "content", w = 40, h = 40, p = 6, gradient = { "#f00", "#00f" },
+                bg_clip = "content-box", bg_origin = "border-box" },
+            ui.div { id = "plain", w = 40, h = 40, rounded = 4, bg = "#f00" } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["padding", "content", "plain"].map(|id| h.find(id).unwrap());
+    let scene = h.ui.scene.borrow();
+    let laid = ids.map(|id| match scene.kind(id) {
+        zgx::scene::NodeKind::Quad(q) | zgx::scene::NodeKind::Panel { quad: q, .. } => {
+            q.decoration.as_ref().and_then(|d| match &d.background {
+                Some(Background::Layers(layers)) => Some(layers.clone()),
+                _ => None,
+            })
+        }
+        other => panic!("{other:?}"),
+    });
+    // Its colour alone, cut inside the border.
+    let padding = laid[0].as_ref().expect("the colour laid as CSS's");
+    assert!(padding.layers.is_empty());
+    assert_eq!(padding.clip, BackgroundBox::Padding);
+    // A gradient laid over the border box, cut to the content box: the
+    // padding it lies inside carried.
+    let content = laid[1].as_ref().expect("the gradient laid as CSS's");
+    assert_eq!(
+        (
+            content.layers[0].clip,
+            content.layers[0].origin,
+            content.clip
+        ),
+        (
+            BackgroundBox::Content,
+            BackgroundBox::Border,
+            BackgroundBox::Content
+        )
+    );
+    assert_eq!(content.padding, zgx::scene::Insets::all(6.));
+    assert!(laid[2].is_none(), "unset: CSS's defaults, a plain fill");
+}
+
+/// `bg_size`, `bg_position` and `bg_repeat` read CSS's syntax and lay a
+/// gradient's tiles; a value CSS wouldn't take leaves CSS's default.
+#[test]
+fn a_box_lays_its_background_tiles() {
+    use zgx::decoration::{
+        Background, BackgroundPosition, BackgroundRepeat, BackgroundSize, LayerLength, Repeat,
+    };
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.div { id = "tiled", w = 40, h = 40, gradient = { "#f00", "#00f" },
+                bg_size = "10px 50%", bg_position = "right 4px bottom", bg_repeat = "space" },
+            ui.div { id = "odd", w = 40, h = 40, gradient = { "#f00", "#00f" },
+                bg_size = "10px", bg_position = "sideways", bg_repeat = "tile" } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["tiled", "odd"].map(|id| h.find(id).unwrap());
+    let scene = h.ui.scene.borrow();
+    let layer = |id| match scene.kind(id) {
+        zgx::scene::NodeKind::Quad(q) | zgx::scene::NodeKind::Panel { quad: q, .. } => {
+            match &q.decoration.as_ref().unwrap().background {
+                Some(Background::Layers(layers)) => layers.layers[0].clone(),
+                other => panic!("{other:?}"),
+            }
+        }
+        other => panic!("{other:?}"),
+    };
+    let tiled = layer(ids[0]);
+    assert_eq!(
+        tiled.size,
+        BackgroundSize::Sized(LayerLength::Points(10.), LayerLength::Fraction(0.5))
+    );
+    assert_eq!(
+        Some(tiled.position),
+        BackgroundPosition::parse("right 4px bottom")
+    );
+    assert_eq!(
+        tiled.repeat,
+        BackgroundRepeat {
+            x: Repeat::Space,
+            y: Repeat::Space
+        }
+    );
+    let odd = layer(ids[1]);
+    assert_eq!(
+        odd.size,
+        BackgroundSize::Sized(LayerLength::Points(10.), LayerLength::Auto)
+    );
+    assert_eq!(odd.position, BackgroundPosition::default());
+    assert_eq!(odd.repeat, BackgroundRepeat::default());
+}
+
+/// `bg_layers` lowers a list of tables onto the box's layers, the first on
+/// top, each with CSS's properties in CSS's syntax; a layer whose image
+/// hasn't loaded is left out.
+#[test]
+fn a_box_lays_its_background_layers() {
+    use zgx::decoration::{Background, BackgroundBox, BackgroundRepeat, LayerPaint};
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.div { id = "layered", w = 40, h = 40, bg = "#0f0", bg_repeat = "no-repeat",
+                bg_layers = {
+                    { gradient = { "#f00", "#f00" }, bg_size = "10px 10px", bg_position = "center" },
+                    { bg_image = "missing.png" },
+                    { gradient = { angle = 90, stops = { "#00f", "#fff" } }, bg_clip = "padding-box",
+                        bg_repeat = "repeat-x" },
+                } } }"##,
+    );
+    h.ui.prepare_frame();
+    let id = h.find("layered").unwrap();
+    let scene = h.ui.scene.borrow();
+    let laid = match scene.kind(id) {
+        zgx::scene::NodeKind::Quad(q) | zgx::scene::NodeKind::Panel { quad: q, .. } => {
+            match &q.decoration.as_ref().unwrap().background {
+                Some(Background::Layers(layers)) => layers.clone(),
+                other => panic!("{other:?}"),
+            }
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(laid.layers.len(), 2, "the unloaded image left out");
+    assert!(matches!(laid.layers[0].paint, LayerPaint::Linear { .. }));
+    assert_eq!(
+        laid.layers[0].repeat,
+        BackgroundRepeat::parse("no-repeat").unwrap(),
+        "the box's own"
+    );
+    assert_eq!(
+        laid.layers[1].repeat,
+        BackgroundRepeat::parse("repeat-x").unwrap()
+    );
+    assert_eq!(laid.clip, BackgroundBox::Padding, "the last one's clip");
+}
+
 /// `border_style = "dotted"` dots the border and `"dashed"` dashes it, as
 /// CSS's; `outline_style` and `outline_dash` break the outline.
 #[test]

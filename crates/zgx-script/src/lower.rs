@@ -4821,6 +4821,8 @@ fn styled(
     // A background image: over `bg`, under the border and children, cut by
     // the corners. It goes in the node's one reactive style, after anything
     // animated, so an animated `bg` keeps it.
+    // Background layers too (a node with them carries a `bg_image` of
+    // `false`, so this one scan finds them), each image loaded by its path.
     let bg_image = node
         .props
         .iter()
@@ -4883,7 +4885,7 @@ fn styled(
         // An `if`, not `bool::then`: its closure would take the three by
         // value (a shader's parameters are 64 bytes) on every node.
         let extras = if bg_image.is_some() || shader.is_some() || params_only.is_some() {
-            Some(Box::new((bg_image, shader, params_only)))
+            Some(extras_of(bg_image, shader, params_only, node))
         } else {
             None
         };
@@ -4956,7 +4958,7 @@ fn styled(
             };
             // An image and a shader, from their box: a node with neither
             // takes this one branch.
-            let Some((bg_image, shader, params_only)) = extras.as_deref() else {
+            let Some((bg_image, shader, params_only, pictures)) = extras.as_deref() else {
                 return styles;
             };
             let image = bg_image.as_ref().and_then(|(src, fit, low)| {
@@ -4968,6 +4970,10 @@ fn styled(
             let styles = match image {
                 Some((image, fit)) => styles.bg_image(image, fit),
                 None => styles,
+            };
+            let styles = match (bg_image, pictures) {
+                (Some((_, _, low)), Some(pictures)) => with_pictures(styles, pictures, low, &vm),
+                _ => styles,
             };
             // A shader fill, with its literal parameters unless animated.
             match shader {
@@ -6232,6 +6238,159 @@ fn remote_status_in(
         runtime.batch(|| arriving.set(READY));
     });
     ready.get()
+}
+/// A node's background image: its source, fit and lowering.
+type BgImage = (Owned, ObjectFit, Rc<Lowering>);
+/// A node's shader fill: the shader, its parameters, the theme tokens bound
+/// to them and whether a drive keeps it.
+type ShaderFill = (
+    Arc<zgx::decoration::FillShader>,
+    [[f32; 4]; 4],
+    [Option<zgx::theme::TokenId>; 4],
+    bool,
+);
+/// A node's background image, shader fill and parameters, as `styled`'s
+/// style keeps them, with what it shows beside its image (`Pictures`).
+type Extras = (
+    Option<BgImage>,
+    Option<ShaderFill>,
+    Option<[[f32; 4]; 4]>,
+    Option<Box<Pictures>>,
+);
+/// `Extras`, boxed out of `styled`: built there, its code cost every node
+/// (`styled`'s registers held more across its loop over the props).
+#[inline(never)]
+fn extras_of(
+    bg_image: Option<BgImage>,
+    shader: Option<ShaderFill>,
+    params_only: Option<[[f32; 4]; 4]>,
+    node: &Node,
+) -> Box<Extras> {
+    let pictures = bg_image.as_ref().and_then(|_| pictures(node));
+    Box::new((bg_image, shader, params_only, pictures))
+}
+/// What a node shows beside its `bg_image` (boxed, as few nodes have any):
+/// its background layers, and its image if the `bg_image` found first was
+/// the `false` beside them (`node::RARE_FIELDS`).
+struct Pictures {
+    image: Option<(Owned, ObjectFit)>,
+    layers: Option<Owned>,
+}
+/// `node`'s `Pictures`: none if it has no layers.
+#[cold]
+#[inline(never)]
+fn pictures(node: &Node) -> Option<Box<Pictures>> {
+    let layers = node.rare.as_deref()?.bg_layers.as_ref()?;
+    let marked = node
+        .props
+        .iter()
+        .find(|(p, _)| *p == Prop::BgImage)
+        .is_some_and(|(_, found)| matches!(found, Source::Lit(Lit::Bool(_))));
+    let image = node
+        .props
+        .iter()
+        .find(|(p, s)| *p == Prop::BgImage && !matches!(s, Source::Lit(Lit::Bool(_))))
+        .filter(|_| marked)
+        .map(|(_, source)| (resolve_owned(source), bg_fit(node)));
+    Some(Box::new(Pictures {
+        image,
+        layers: Some(resolve_owned(layers)),
+    }))
+}
+/// `node`'s `bg_fit`.
+fn bg_fit(node: &Node) -> ObjectFit {
+    let fit = node.props.iter().find_map(|(p, s)| match (p, s) {
+        (Prop::BgFit, Source::Lit(Lit::Str(v))) => Some(match &**v {
+            "contain" => ObjectFit::Contain,
+            "fill" => ObjectFit::Fill,
+            "none" => ObjectFit::None,
+            "scale_down" => ObjectFit::ScaleDown,
+            _ => ObjectFit::Cover,
+        }),
+        _ => None,
+    });
+    fit.unwrap_or(ObjectFit::Cover)
+}
+/// `styles` with `pictures` resolved: an image and its `bg_layers`, each
+/// image loaded by path, a layer whose image hasn't loaded left out
+/// until it has.
+#[cold]
+#[inline(never)]
+fn with_pictures(styles: Styles, pictures: &Pictures, low: &Lowering, vm: &Rc<Vm>) -> Styles {
+    use crate::node::{GradientLit, LayerSource};
+    use zgx::decoration::{LayerPaint, LayerStyle};
+    let image =
+        pictures
+            .image
+            .as_ref()
+            .and_then(|(src, fit)| match resolve(src, Ty::Str, None, vm) {
+                Some(Lit::Str(path)) => load_image(vm, low, &path).map(|image| (image, *fit)),
+                _ => None,
+            });
+    let mut styles = match image {
+        Some((image, fit)) => styles.bg_image(image, fit),
+        None => styles,
+    };
+    let list =
+        pictures
+            .layers
+            .as_ref()
+            .and_then(|source| match resolve(source, Ty::Layers, None, vm)? {
+                Lit::Gradient(g) => match &*g {
+                    GradientLit::Layers(list) => Some(list.clone()),
+                    _ => None,
+                },
+                _ => None,
+            });
+    if let Some(list) = list {
+        let layers: Vec<LayerStyle> = list
+            .iter()
+            .filter_map(|layer| {
+                Some(LayerStyle {
+                    paint: match &layer.paint {
+                        LayerSource::Linear(angle, stops) => LayerPaint::Linear {
+                            angle: *angle,
+                            stops: stops.clone(),
+                        },
+                        LayerSource::Image(image) => LayerPaint::Image(image.clone()),
+                        LayerSource::Path(path) => LayerPaint::Image(load_image(vm, low, path)?),
+                    },
+                    css: layer.css,
+                })
+            })
+            .collect();
+        styles = styles.bg_layers(layers);
+    }
+    styles
+}
+/// `s` with `layers` (`GradientLit::Layers`), as a native tree gives them:
+/// their gradients and bitmaps, as no path loads here (nor a native tree's
+/// `bg_image`).
+#[cold]
+#[inline(never)]
+fn given_layers<S: Styled>(s: S, layers: &crate::node::GradientLit) -> S {
+    use crate::node::{GradientLit, LayerSource};
+    use zgx::decoration::{LayerPaint, LayerStyle};
+    let GradientLit::Layers(list) = layers else {
+        return s;
+    };
+    let layers: Vec<LayerStyle> = list
+        .iter()
+        .filter_map(|layer| {
+            Some(LayerStyle {
+                paint: match &layer.paint {
+                    LayerSource::Linear(angle, stops) => LayerPaint::Linear {
+                        angle: *angle,
+                        stops: stops.clone(),
+                    },
+                    LayerSource::Image(image) => LayerPaint::Image(image.clone()),
+                    LayerSource::Path(_) => return None,
+                },
+                css: layer.css,
+            })
+        })
+        .collect();
+    s.bg_layers(layers)
 }
 /// `src`'s picture, if it has one to show: a picture that can't be (a file
 /// gone or not a picture, a remote one that failed) is logged and draws
@@ -8296,6 +8455,11 @@ fn gradient_of(gradient: &crate::node::GradientLit) -> zgx::decoration::Gradient
             center: radial.center,
             radius: radial.radius,
             stops: radial.stops,
+        },
+        // (A list of tables lists no gradient: none.)
+        crate::node::GradientLit::Layers(_) => zgx::decoration::Gradient::Linear {
+            angle: 0.,
+            stops: Arc::from([]),
         },
     }
 }
@@ -10805,25 +10969,14 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             s.text_gradient(gradient_of(gradient))
         }
         (MaskGradient | MaskRadial, Lit::Gradient(gradient)) => {
-            s.mask_gradient(match &**gradient {
-                crate::node::GradientLit::Linear(angle, stops) => {
-                    zgx::decoration::Gradient::Linear {
-                        angle: *angle,
-                        stops: stops.clone(),
-                    }
-                }
-                crate::node::GradientLit::Radial(radial) => zgx::decoration::Gradient::Radial {
-                    center: radial.center,
-                    radius: radial.radius,
-                    stops: radial.stops,
-                },
-            })
+            s.mask_gradient(gradient_of(gradient))
         }
         (Gradient | Radial, Lit::Gradient(gradient)) => match &**gradient {
             crate::node::GradientLit::Linear(angle, stops) => s.bg_gradient(*angle, stops.clone()),
             crate::node::GradientLit::Radial(radial) => {
                 s.bg_radial(radial.center, radial.radius, radial.stops)
             }
+            crate::node::GradientLit::Layers(_) => s,
         },
         (TextColor, Lit::Color(c)) => s.text_color(*c),
         (Rounded, Lit::Num(v)) => s.rounded(*v),
@@ -10922,6 +11075,29 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         }
         // Points inside its rounded clip that its content fades out over.
         (ClipFeather, Lit::Num(v)) => s.clip_feather(*v),
+        (BgClip, Lit::Str(name)) => match zgx::decoration::BackgroundBox::parse(name) {
+            Some(to) => s.bg_clip(to),
+            None => s,
+        },
+        (BgOrigin, Lit::Str(name)) => match zgx::decoration::BackgroundBox::parse(name) {
+            Some(over) => s.bg_origin(over),
+            None => s,
+        },
+        // CSS's syntax: "cover", "40px 20px", "50% auto".
+        (BgSize, Lit::Str(css)) => match zgx::decoration::BackgroundSize::parse(css) {
+            Some(size) => s.bg_size(size),
+            None => s,
+        },
+        // CSS's syntax: "center", "right 10px bottom 20%", "25% 75%".
+        (BgPosition, Lit::Str(css)) => match zgx::decoration::BackgroundPosition::parse(css) {
+            Some(at) => s.bg_position(at),
+            None => s,
+        },
+        // CSS's syntax: "repeat-x", "space", "round no-repeat".
+        (BgRepeat, Lit::Str(css)) => match zgx::decoration::BackgroundRepeat::parse(css) {
+            Some(repeat) => s.bg_repeat(repeat),
+            None => s,
+        },
         (CornerCurve, Lit::Str(name)) => s.corner_curve(match &**name {
             "continuous" => zgx::decoration::CornerCurve::Continuous,
             _ => zgx::decoration::CornerCurve::Circular,
@@ -10931,7 +11107,9 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             s.fade_sides(c.top_left, c.top_right, c.bottom_right, c.bottom_left)
         }
         (Layer, Lit::Bool(v)) => s.isolated(*v),
-        (BgImage | BgFit, _) => s,
+        // A native tree's (a script's are read apart, `node::RARE_FIELDS`).
+        (BgLayers, Lit::Gradient(layers)) => given_layers(s, layers),
+        (BgImage | BgFit | BgLayers, _) => s,
         (ObjectPosition, Lit::Pair(x, y)) => s.object_position(*x, *y),
         (ImageRendering, Lit::Str(v)) => s.image_rendering(match &**v {
             "pixelated" => zgx::image::ImageRendering::Pixelated,

@@ -824,6 +824,11 @@ pub(crate) struct ColdStyles {
     pub(crate) z: Option<i32>,
     /// `Styled::corner_curve`.
     pub(crate) corner_curve: Option<crate::decoration::CornerCurve>,
+    /// `Styled::bg_clip`, `bg_origin`, `bg_size`, `bg_position` and
+    /// `bg_repeat`.
+    pub(crate) background: crate::decoration::CssBackground,
+    /// `Styled::bg_layers`.
+    pub(crate) background_layers: Option<std::sync::Arc<[crate::decoration::LayerStyle]>>,
     /// `Styled::display_contents`.
     pub(crate) display_contents: bool,
     /// `Styled::sticky_top`.
@@ -1126,6 +1131,15 @@ impl RareStyles {
             }
             if theirs.corner_curve.is_some() {
                 mine.corner_curve = theirs.corner_curve;
+            }
+            let (bg, theirs_bg) = (&mut mine.background, &theirs.background);
+            bg.clip = theirs_bg.clip.or(bg.clip);
+            bg.origin = theirs_bg.origin.or(bg.origin);
+            bg.size = theirs_bg.size.or(bg.size);
+            bg.position = theirs_bg.position.or(bg.position);
+            bg.repeat = theirs_bg.repeat.or(bg.repeat);
+            if theirs.background_layers.is_some() {
+                mine.background_layers = theirs.background_layers.clone();
             }
             mine.display_contents |= theirs.display_contents;
             if let Some(template) = &theirs.grid_template {
@@ -2336,7 +2350,8 @@ pub trait Styled: Sized {
         self
     }
     /// Fill the background with a linear gradient through `stops`, at `angle`
-    /// clockwise radians, its ends spanning the box (CSS `linear-gradient`).
+    /// clockwise radians, its ends spanning the padding box and repeated under
+    /// the border (CSS `linear-gradient`).
     fn bg_gradient(
         mut self,
         angle: f32,
@@ -2570,6 +2585,67 @@ pub trait Styled: Sized {
     fn clip_feather(mut self, px: f32) -> Self {
         self.styles_mut().rare_mut().clip_feather =
             Some(if px.is_finite() { px.max(0.) } else { 0. });
+        self
+    }
+    /// Cut its background colour, gradient and image to `to` (CSS's
+    /// `background-clip`; by default the border box), laid as
+    /// `decoration::css_layers` lays them. A shader keeps the border box.
+    #[doc(hidden)]
+    fn bg_clip(mut self, to: crate::decoration::BackgroundBox) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background.clip = Some(to);
+        self
+    }
+    /// Lay its gradient or image over `over`, repeated out to the clip
+    /// (CSS's `background-origin`; by default the padding box), as
+    /// `decoration::css_layers` lays it.
+    #[doc(hidden)]
+    fn bg_origin(mut self, over: crate::decoration::BackgroundBox) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background.origin = Some(over);
+        self
+    }
+    /// Its gradient's or image's tiles `size` (CSS's `background-size`;
+    /// `BackgroundSize::parse` reads CSS's syntax). A gradient's are its
+    /// origin box by default, an image's as its `bg_image` fit says.
+    #[doc(hidden)]
+    fn bg_size(mut self, size: crate::decoration::BackgroundSize) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background.size = Some(size);
+        self
+    }
+    /// Where its gradient's or image's first tile lies in its origin box
+    /// (CSS's `background-position`; `BackgroundPosition::parse` reads
+    /// CSS's syntax). A gradient's is the top-left corner by default, an
+    /// image's the middle.
+    #[doc(hidden)]
+    fn bg_position(mut self, at: crate::decoration::BackgroundPosition) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background.position = Some(at);
+        self
+    }
+    /// Its background as CSS's list of layers, the first on top, over its
+    /// `bg` colour (cut to the last one's clip): each a gradient or an
+    /// image, with its own clip, origin, size, position and repeat (where
+    /// unset, its `bg_clip`, `bg_size`... or else CSS's defaults: the border
+    /// box, the padding box, its own size, top left, repeated). It replaces
+    /// its `bg_gradient` and `bg_image`.
+    #[doc(hidden)]
+    fn bg_layers(
+        mut self,
+        layers: impl Into<std::sync::Arc<[crate::decoration::LayerStyle]>>,
+    ) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background_layers = Some(layers.into());
+        self
+    }
+    /// How its gradient or image repeats out to the clip (CSS's
+    /// `background-repeat`; `BackgroundRepeat::parse` reads CSS's syntax).
+    /// A gradient repeats every way by default; an image lies once.
+    #[doc(hidden)]
+    fn bg_repeat(mut self, repeat: crate::decoration::BackgroundRepeat) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background.repeat = Some(repeat);
         self
     }
     /// The shape of its rounded corners (see `Scene::set_corner_curve`,
