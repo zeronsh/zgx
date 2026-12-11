@@ -3308,6 +3308,9 @@ impl Host {
                     editor.input_mode()
                 }),
         );
+        let spellcheck = editor
+            .as_ref()
+            .is_some_and(zgx::widgets::EditorHandle::spelling_checked);
         // A field with its own keys (`InputMode::None`) shows no touch keyboard.
         #[cfg(windows)]
         let keyboard = target.is_some()
@@ -3353,6 +3356,7 @@ impl Host {
                 crate::native_ime::discard_native_composition(window);
             }
             if target.is_some() {
+                crate::native_ime::set_ime_spellcheck(window, spellcheck);
                 window.set_ime_purpose(purpose);
                 window.set_ime_allowed(true);
             }

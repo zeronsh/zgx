@@ -75,6 +75,19 @@ pub(crate) fn ime_purpose(mode: zgx::text_edit::InputMode) -> winit::window::Ime
     }
 }
 
+/// Whether the input method may check and correct the spelling of what it
+/// composes into: an editor whose own is checked or corrected
+/// (`View::spellcheck`, `View::autocorrect`), as Chrome's text-input-v3
+/// says a field's is (its spellcheck content hint; the vendored winit's
+/// `WindowExtWayland::set_ime_spellcheck`). Nothing elsewhere.
+#[cfg(all(target_os = "linux", zgx_winit_patched))]
+pub(crate) fn set_ime_spellcheck(window: &winit::window::Window, spellcheck: bool) {
+    use winit::platform::wayland::WindowExtWayland;
+    window.set_ime_spellcheck(spellcheck);
+}
+#[cfg(not(all(target_os = "linux", zgx_winit_patched)))]
+pub(crate) fn set_ime_spellcheck(_: &winit::window::Window, _: bool) {}
+
 /// Whether a password field has the keyboard: on macOS the host turns on
 /// secure keyboard entry meanwhile (`secure_input`), as Chrome and AppKit's
 /// secure text fields do, so no other process reads what it types.

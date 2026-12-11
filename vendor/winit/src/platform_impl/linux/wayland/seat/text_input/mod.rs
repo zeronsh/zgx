@@ -73,7 +73,8 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
 
                 if window.ime_allowed() {
                     text_input.enable();
-                    text_input.set_content_type_by_purpose(window.ime_purpose());
+                    text_input
+                        .set_content_type_by_purpose(window.ime_purpose(), window.ime_spellcheck());
                     text_input.commit();
                     state.events_sink.push_window_event(WindowEvent::Ime(Ime::Enabled), window_id);
                 }
@@ -158,14 +159,18 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
 }
 
 pub trait ZwpTextInputV3Ext {
-    fn set_content_type_by_purpose(&self, purpose: ImePurpose);
+    fn set_content_type_by_purpose(&self, purpose: ImePurpose, spellcheck: bool);
 }
 
 impl ZwpTextInputV3Ext for ZwpTextInputV3 {
-    fn set_content_type_by_purpose(&self, purpose: ImePurpose) {
+    // zgx patch: `spellcheck` (`WindowExtWayland::set_ime_spellcheck`), and a
+    // password's text hidden as well as sensitive, as Chrome and GTK say it.
+    fn set_content_type_by_purpose(&self, purpose: ImePurpose, spellcheck: bool) {
         let (hint, purpose) = match purpose {
             ImePurpose::Normal => (ContentHint::None, ContentPurpose::Normal),
-            ImePurpose::Password => (ContentHint::SensitiveData, ContentPurpose::Password),
+            ImePurpose::Password => {
+                (ContentHint::HiddenText | ContentHint::SensitiveData, ContentPurpose::Password)
+            },
             ImePurpose::Terminal => (ContentHint::None, ContentPurpose::Terminal),
             // zgx patch: HTML's input modes (vendor/winit/ZGX_PATCH.md).
             ImePurpose::Email => (ContentHint::None, ContentPurpose::Email),
@@ -173,6 +178,10 @@ impl ZwpTextInputV3Ext for ZwpTextInputV3 {
             ImePurpose::Number => (ContentHint::None, ContentPurpose::Number),
             ImePurpose::Digits => (ContentHint::None, ContentPurpose::Digits),
             ImePurpose::Phone => (ContentHint::None, ContentPurpose::Phone),
+        };
+        let hint = match spellcheck && purpose != ContentPurpose::Password {
+            true => hint | ContentHint::Spellcheck,
+            false => hint,
         };
         self.set_content_type(hint, purpose);
     }
