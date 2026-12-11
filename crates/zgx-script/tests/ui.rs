@@ -1045,6 +1045,50 @@ fn clip_path_takes_css_clip_paths() {
     assert_eq!((inset.offset, inset.size), ((10., 10.), (20., 20.)));
 }
 
+/// `bg_image` takes CSS's gradients as `background-image` does, repeating
+/// ones and conics too, their colours written as anywhere else; following a
+/// state, it changes with it.
+#[test]
+fn bg_image_takes_css_gradients() {
+    use zgx::decoration::{Background, CssGradient, CssGradientKind};
+    let mut h = Harness::inline(
+        r##"local kind = ui.state("kind", "repeating-linear-gradient(45deg, red 0 10px, blue 10px 20px)")
+        return ui.column {
+            ui.div { id = "fixed", w = 40, h = 20,
+                bg_image = "conic-gradient(from 90deg, hsl(270, 50%, 40%), orange)" },
+            ui.div { id = "followed", w = 40, h = 20, bg_image = kind },
+            ui.button { id = "swap", on_click = function()
+                kind:set("radial-gradient(circle, #fff, #000)") end } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["fixed", "followed"].map(|id| h.find(id).unwrap());
+    let background = |h: &Harness, id| {
+        let scene = h.ui.scene.borrow();
+        match scene.kind(id) {
+            zgx::scene::NodeKind::Quad(q) | zgx::scene::NodeKind::Panel { quad: q, .. } => {
+                match q.decoration.as_ref().and_then(|d| d.background.clone()) {
+                    Some(Background::Css(gradient)) => Some((*gradient).clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    };
+    let conic = background(&h, ids[0]).expect("a conic");
+    assert!(matches!(conic.kind, CssGradientKind::Conic { .. }));
+    assert_eq!(conic.stops[0].color, zgx::scene::Color(102, 51, 153, 255));
+    let stripes = background(&h, ids[1]).expect("stripes");
+    assert!(stripes.repeating);
+    assert_eq!(stripes.stops.len(), 4);
+    h.click("swap");
+    h.ui.prepare_frame();
+    let swapped = background(&h, ids[1]).expect("a radial");
+    assert_eq!(
+        swapped,
+        CssGradient::parse("radial-gradient(circle, #fff, #000)").unwrap()
+    );
+}
+
 /// `text_gradient` and `text_radial` fill text with a gradient; text
 /// without one is no layer.
 #[test]
