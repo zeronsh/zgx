@@ -4944,4 +4944,25 @@ mod skia_glyph_masks {
             );
         }
     }
+
+    /// A contour after a close with no move of its own starts where the
+    /// last one did (`SkPathBuilder`'s implicit move), and verbs past the
+    /// points are dropped: masks as of the paths spelled out.
+    #[test]
+    fn an_implicit_move_and_points_run_short() {
+        let mask = |points: &[Vector], verbs: &[Verb]| {
+            let (p, data) = cosmic_text::skia_glyph_mask(points, verbs, Vector::new(0.25, 0.));
+            ((p.left, p.top, p.width, p.height), data)
+        };
+        let square = [M(0.3, 0.2), L(6.1, 0.2), L(6.1, 6.4), L(0.3, 6.4), Z];
+        let (points, mut verbs) = outline(&[&square[..], &[L(9.6, 0.2), L(9.6, 3.7), Z]].concat());
+        let spelled = outline(&[&square[..], &[M(0.3, 0.2), L(9.6, 0.2), L(9.6, 3.7), Z]].concat());
+        assert_eq!(mask(&points, &verbs), mask(&spelled.0, &spelled.1));
+        verbs.extend([Verb::MoveTo, Verb::QuadTo]);
+        assert_eq!(mask(&points, &verbs), mask(&spelled.0, &spelled.1));
+        // A line with no point left: the path up to it.
+        let short = &points[..points.len() - 1];
+        let spelled = outline(&[&square[..], &[M(0.3, 0.2), L(9.6, 0.2)]].concat());
+        assert_eq!(mask(short, &verbs[..7]), mask(&spelled.0, &spelled.1));
+    }
 }
