@@ -10,12 +10,14 @@
 //! its atlas on the target too, but any other fill into the atlas first,
 //! transposed there when that packs it better, so its samples fall at the
 //! standard positions with x and y swapped (`AtlasPathRenderer::
-//! onCanDrawPath`, `addPathToAtlas`).
+//! onCanDrawPath`, `addPathToAtlas`). Where the target isn't multisampled
+//! (Chrome on Windows), a stroke goes there too, as its outline's fill, and
+//! the atlas's samples are 8 a pixel.
 use alloc::vec::Vec;
 #[allow(unused_imports)]
 use core_maths::CoreFloat;
 
-use crate::{FillRule, Mask, Verb};
+use crate::{FillRule, Mask, Msaa4, Verb};
 
 /// The standard 4× sample positions (Direct3D's, Metal's, Vulkan's), from a
 /// pixel's top-left: one per quarter row, each at its own x.
@@ -32,34 +34,83 @@ const TRANSPOSED: [(f32, f32); 4] = [
     (0.625, 0.125),
     (0.875, 0.625),
 ];
-/// The atlas's limits with MSAA to fall back on: a side of at most 1024
-/// pixels, an area of at most 128² (`kAtlasMaxPathWidth`,
-/// `kAtlasMaxPathHeightWithMSAAFallback`).
+/// The standard 8× sample positions (Direct3D's), from a pixel's top-left:
+/// its offsets in sixteenths from the centre, (1, −3), (−1, 3), (5, 1),
+/// (−3, −5), (−5, 5), (−7, −1), (3, 7), (7, −7).
+const STANDARD_SAMPLES_8: [(f32, f32); 8] = [
+    (0.5625, 0.3125),
+    (0.4375, 0.6875),
+    (0.8125, 0.5625),
+    (0.3125, 0.1875),
+    (0.1875, 0.8125),
+    (0.0625, 0.4375),
+    (0.6875, 0.9375),
+    (0.9375, 0.0625),
+];
+/// `STANDARD_SAMPLES_8` with x and y swapped.
+const TRANSPOSED_8: [(f32, f32); 8] = [
+    (0.3125, 0.5625),
+    (0.6875, 0.4375),
+    (0.5625, 0.8125),
+    (0.1875, 0.3125),
+    (0.8125, 0.1875),
+    (0.4375, 0.0625),
+    (0.9375, 0.6875),
+    (0.0625, 0.9375),
+];
+
+/// The standard positions of `count` samples (4 or 8).
+pub(crate) fn standard(count: u8) -> &'static [(f32, f32)] {
+    match count {
+        8 => &STANDARD_SAMPLES_8,
+        _ => &STANDARD_SAMPLES,
+    }
+}
+
+/// The atlas's limits: a side of at most 1024 pixels, an area of at most
+/// 128² with a multisampled target to fall back on, 256² without
+/// (`kAtlasMaxPathWidth`, `kAtlasMaxPathHeight[WithMSAAFallback]`).
 const ATLAS_SIDE: f32 = 1024.;
 const ATLAS_AREA: f32 = 128. * 128.;
+const ATLAS_AREA_ALONE: f32 = 256. * 256.;
 
 /// Which samples a fill of `points` takes: the atlas's, transposed or not,
 /// for a fill that isn't convex and fits; the target's otherwise.
-pub(crate) fn fill_samples(points: &[[f32; 2]], verbs: &[Verb]) -> &'static [(f32, f32); 4] {
+pub(crate) fn fill_samples(
+    points: &[[f32; 2]],
+    verbs: &[Verb],
+    gpu: Msaa4,
+) -> &'static [(f32, f32)] {
     if crate::raster::is_convex_path(points, verbs) {
-        return &STANDARD_SAMPLES;
+        return standard(gpu.samples);
     }
     let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for p in points {
         (l, t, r, b) = (l.min(p[0]), t.min(p[1]), r.max(p[0]), b.max(p[1]));
     }
+    atlas_samples([l, t, r, b], gpu)
+}
+
+/// The samples of a path over `bounds` (device pixels) in the atlas:
+/// transposed when that packs it better, the target's where it doesn't fit.
+pub(crate) fn atlas_samples([l, t, r, b]: [f32; 4], gpu: Msaa4) -> &'static [(f32, f32)] {
+    let area = match gpu.coverage_target {
+        true => ATLAS_AREA_ALONE,
+        false => ATLAS_AREA,
+    };
     let (w, h) = (r.ceil() - l.floor(), b.ceil() - t.floor());
-    if !(w > 0. && h > 0. && w <= ATLAS_SIDE && h <= ATLAS_SIDE && w * h <= ATLAS_AREA) {
-        return &STANDARD_SAMPLES;
+    if !(w > 0. && h > 0. && w <= ATLAS_SIDE && h <= ATLAS_SIDE && w * h <= area) {
+        return standard(gpu.samples);
     }
     let (w, h) = (w as u32, h as u32);
     let transposed = match w.next_power_of_two() == h.next_power_of_two() {
         true => w > h,
         false => h > w,
     };
-    match transposed {
-        true => &TRANSPOSED,
-        false => &STANDARD_SAMPLES,
+    match (transposed, gpu.samples) {
+        (true, 8) => &TRANSPOSED_8,
+        (true, _) => &TRANSPOSED,
+        (false, n) => standard(n),
     }
 }
 
@@ -69,7 +120,7 @@ pub(crate) fn fill(
     points: &[[f32; 2]],
     verbs: &[Verb],
     rule: FillRule,
-    samples: &[(f32, f32); 4],
+    samples: &[(f32, f32)],
     subpixel_bits: u8,
     clip: Option<[i32; 4]>,
 ) -> Mask {
@@ -81,7 +132,7 @@ pub(crate) fn fill(
 pub(crate) fn fill_lines(
     mut lines: Vec<[f32; 4]>,
     rule: FillRule,
-    samples: &[(f32, f32); 4],
+    samples: &[(f32, f32)],
     subpixel_bits: u8,
     clip: Option<[i32; 4]>,
 ) -> Mask {
@@ -134,8 +185,13 @@ pub(crate) fn fill_lines(
         })
         .collect();
     edges.sort_unstable_by(|a, b| a.lo.total_cmp(&b.lo));
-    let mut order = *samples;
+    let mut order = [(0f32, 0f32); 8];
+    let order = &mut order[..samples.len().min(8)];
+    order.copy_from_slice(&samples[..order.len()]);
     order.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+    // A pixel's coverage, its samples' share inside, as the resolve rounds it.
+    let n = order.len() as u32;
+    let level: [u8; 9] = core::array::from_fn(|c| ((c as u32).min(n) * 510 / n).div_ceil(2) as u8);
     let mut data = alloc::vec![0u8; (width * height) as usize];
     // Each row's sample counts as differences: +1 where a span starts, −1
     // past where it ends.
@@ -144,7 +200,7 @@ pub(crate) fn fill_lines(
     let mut next = 0;
     for row in 0..height {
         let mut any = false;
-        for &(sx, sy) in &order {
+        for &(sx, sy) in order.iter() {
             let y = (top + row) as f32 + sy;
             while next < edges.len() && edges[next].lo <= y {
                 active.push(next);
@@ -186,13 +242,12 @@ pub(crate) fn fill_lines(
             }
         }
         if any {
-            const LEVEL: [u8; 5] = [0, 64, 128, 191, 255];
             let out = &mut data[(row * width) as usize..][..width as usize];
             let mut count = 0i16;
             for (px, delta) in out.iter_mut().zip(&mut deltas) {
                 count += *delta;
                 *delta = 0;
-                *px = LEVEL[count as usize];
+                *px = level[count as usize];
             }
             deltas[width as usize] = 0;
         }
@@ -511,5 +566,44 @@ fn round_even(x: f32) -> f32 {
     match x.abs() < 4_194_304. {
         true => (x + MAGIC) - MAGIC,
         false => x,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The coverage of the pixel at x = 10 (row 5) under a rect from x = 2
+    /// to `right`, sampled at `samples`.
+    fn edge(right: f32, samples: &[(f32, f32)]) -> u8 {
+        let points = [[2., 2.], [right, 2.], [right, 12.], [2., 12.]];
+        let verbs = [Verb::Move, Verb::Line, Verb::Line, Verb::Line, Verb::Close];
+        let mask = fill(&points, &verbs, FillRule::NonZero, samples, 0, None);
+        mask.data[((5 - mask.top) * mask.width as i32 + 10 - mask.left) as usize]
+    }
+
+    #[test]
+    fn eight_samples_cover_a_pixel_in_eighths() {
+        let eight = standard(8);
+        // Samples left of 0.125, 0.25 and 0.5 into the pixel: 1, 2 and 4.
+        assert_eq!(edge(10.125, eight), 32);
+        assert_eq!(edge(10.25, eight), 64);
+        assert_eq!(edge(10.5, eight), 128);
+        assert_eq!(edge(10.95, eight), 255);
+        // Four samples step in quarters.
+        assert_eq!(edge(10.125, standard(4)), 0);
+        assert_eq!(edge(10.25, standard(4)), 64);
+        assert_eq!(edge(10.5, standard(4)), 128);
+    }
+
+    #[test]
+    fn the_atlas_takes_larger_paths_with_no_multisampled_target_behind_it() {
+        // A 200 × 100 path: over 128², under 256².
+        let bounds = [0., 0., 200., 100.];
+        assert_eq!(atlas_samples(bounds, Msaa4::GANESH), standard(4));
+        // Wider than tall in the same power of two: transposed.
+        let tall = [0., 0., 200., 150.];
+        assert_eq!(atlas_samples(tall, Msaa4::D3D11), &TRANSPOSED_8);
+        assert_eq!(atlas_samples(bounds, Msaa4::D3D11), standard(8));
     }
 }

@@ -145,13 +145,20 @@ pub(crate) fn stroke(
             ]);
         }
     }
-    msaa::fill_lines(
-        lines,
-        FillRule::NonZero,
-        &msaa::STANDARD_SAMPLES,
-        gpu.subpixel_bits,
-        clip,
-    )
+    // Without a multisampled target, Ganesh fills the stroke's outline
+    // through its atlas.
+    let samples = match gpu.coverage_target {
+        true => {
+            let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for &[x0, y0, x1, y1] in &lines {
+                (l, t) = (l.min(x0).min(x1), t.min(y0).min(y1));
+                (r, b) = (r.max(x0).max(x1), b.max(y0).max(y1));
+            }
+            msaa::atlas_samples([l, t, r, b], gpu)
+        }
+        false => msaa::standard(gpu.samples),
+    };
+    msaa::fill_lines(lines, FillRule::NonZero, samples, gpu.subpixel_bits, clip)
 }
 
 /// A piece of a contour, as Skia keeps it (an arc as its conic).

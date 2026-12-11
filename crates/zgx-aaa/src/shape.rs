@@ -48,6 +48,7 @@ pub(crate) fn coverage(
     shape: Shape,
     style: Style,
     transform: [f32; 6],
+    coverage_target: bool,
     clip: Option<[i32; 4]>,
 ) -> Option<Mask> {
     let [sx, ky, kx, sy, tx, ty] = transform;
@@ -107,6 +108,17 @@ pub(crate) fn coverage(
         Style::Stroke { width, .. } => (width / grad[0]).min(width / grad[1]),
     };
     let scale = thickness.min(1.);
+    // Ganesh's stroked rect on a target that isn't multisampled
+    // (`AAStrokeRectOp`): its ramps a pixel wide, from `inset` (half the
+    // stroke, at most half a pixel) inside its edges out, at `2·inset /
+    // (inset + ½)` coverage within them.
+    let stroke_rect = match style {
+        Style::Stroke { width, .. } if coverage_target && radii == [0.; 2] => {
+            let inset = (0.5 * width / grad[0]).min(0.5 * width / grad[1]).min(0.5);
+            Some((inset, 2. * inset / (inset + 0.5)))
+        }
+        _ => None,
+    };
     let (outer, inner) = match style {
         Style::Fill => (base, None),
         Style::Stroke { width, join, .. } => {
@@ -182,7 +194,10 @@ pub(crate) fn coverage(
             if let Some(inner) = &inner {
                 d = d.min(-distance(inner, q, inv, grad));
             }
-            let c = (scale * (d + 1. - 0.5 * scale)).clamp(0., 1.);
+            let c = match stroke_rect {
+                Some((inset, full)) => full * (d + 1. - inset).clamp(0., 1.),
+                None => (scale * (d + 1. - 0.5 * scale)).clamp(0., 1.),
+            };
             data.push((c * 255. + 0.5) as u8);
         }
     }
@@ -221,6 +236,16 @@ mod tests {
     use super::*;
 
     const ID: [f32; 6] = [1., 0., 0., 1., 0., 0.];
+
+    /// Covered on a multisampled target (Chrome on macOS, Linux).
+    fn coverage(
+        shape: Shape,
+        style: Style,
+        transform: [f32; 6],
+        clip: Option<[i32; 4]>,
+    ) -> Option<Mask> {
+        super::coverage(shape, style, transform, false, clip)
+    }
 
     /// The coverage at (x, y), none outside the mask.
     fn at(mask: &Mask, x: i32, y: i32) -> u8 {
@@ -380,5 +405,39 @@ mod tests {
         )
         .unwrap();
         assert_eq!([19, 20, 21].map(|x| at(&wide, x, 5)), [0, 255, 64]);
+    }
+
+    #[test]
+    fn ganesh_strokes_a_rect_under_a_pixel_wide_with_its_coverage_scaled() {
+        // Windows Chrome's stroked rects: a quarter-pixel stroke on a pixel
+        // edge covers 0.2 either side, half a pixel one 0.333, and three
+        // quarters centred on a pixel 0.857.
+        let rect = |width: f32, x: f32| {
+            let style = Style::Stroke {
+                width,
+                join: Join::Miter,
+                cap: Cap::Butt,
+            };
+            super::coverage(
+                Shape::RoundRect([x, 10., x + 16., 34.], [0.; 2]),
+                style,
+                ID,
+                true,
+                None,
+            )
+            .unwrap()
+        };
+        let quarter = rect(0.25, 18.);
+        assert_eq!(
+            [16, 17, 18, 19].map(|x| at(&quarter, x, 20)),
+            [0, 51, 51, 0]
+        );
+        let half = rect(0.5, 18.);
+        assert_eq!([17, 18].map(|x| at(&half, x, 20)), [85, 85]);
+        let three = rect(0.75, 18.5);
+        assert_eq!([17, 18, 19].map(|x| at(&three, x, 20)), [0, 219, 0]);
+        // Two pixels wide, it is the rect's edge ramps as on any target.
+        let wide = rect(2., 18.);
+        assert_eq!([16, 17, 18, 19].map(|x| at(&wide, x, 20)), [0, 255, 255, 0]);
     }
 }

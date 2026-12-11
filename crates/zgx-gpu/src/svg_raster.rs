@@ -18,14 +18,22 @@ pub enum SvgRaster {
     /// Chrome's Ganesh on a GPU (Windows, Linux): small fills that aren't
     /// convex go through its path atlas.
     Ganesh,
+    /// Ganesh on Direct3D 11 (Chrome on Windows): onto a target that isn't
+    /// multisampled, its paths and strokes through an 8-sample atlas, a
+    /// stroke under a pixel as a hairline, a stroked rect and a dashed
+    /// circle covered analytically.
+    D3D11,
     /// Ganesh on SwiftShader, as Chrome draws headless without a GPU (the
     /// parity baselines on Linux): vertices on sixteenths of a pixel.
     SwiftShader,
 }
 
-static RASTER: AtomicU8 = AtomicU8::new(match cfg!(target_os = "macos") {
-    true => SvgRaster::Metal as u8,
-    false => SvgRaster::Ganesh as u8,
+static RASTER: AtomicU8 = AtomicU8::new(if cfg!(target_os = "macos") {
+    SvgRaster::Metal as u8
+} else if cfg!(windows) {
+    SvgRaster::D3D11 as u8
+} else {
+    SvgRaster::Ganesh as u8
 });
 
 /// Follows `raster` for SVGs drawn after (Chrome on this platform's by
@@ -52,6 +60,7 @@ fn rasterize(
     let gpu = match raster {
         r if r == SvgRaster::Metal as u8 => Msaa4::METAL,
         r if r == SvgRaster::SwiftShader as u8 => Msaa4::SWIFTSHADER,
+        r if r == SvgRaster::D3D11 as u8 => Msaa4::D3D11,
         _ => Msaa4::GANESH,
     };
     let t = transform;
@@ -79,6 +88,11 @@ fn rasterize(
         }),
     };
     let metal = raster == SvgRaster::Metal as u8;
+    if gpu.coverage_target
+        && let Some(mask) = dashed_circle(path, shape, outline, matrix, clip)
+    {
+        return Some(coverage(mask));
+    }
     if let Some(analytic) = analytic(path, shape, outline, transform, metal) {
         let drawn = match style {
             None => zgx_aaa::Style::Fill,
@@ -88,9 +102,20 @@ fn rasterize(
                 cap: s.cap,
             },
         };
-        if let Some(mask) = zgx_aaa::shape_coverage(analytic, drawn, matrix, clip) {
+        if let Some(mask) = zgx_aaa::shape_coverage(analytic, drawn, matrix, gpu, clip) {
             return Some(coverage(mask));
         }
+    }
+    // Under a pixel wide, Ganesh draws an undashed stroke as a hairline on
+    // a target that isn't multisampled.
+    if gpu.coverage_target
+        && let resvg::Shape::Stroke(stroke, None) = shape
+        && let Some(c) = zgx_aaa::hairline_coverage_of(stroke.width, matrix)
+    {
+        let (points, verbs) = points_and_verbs(path);
+        return Some(coverage(zgx_aaa::hairline(
+            &points, &verbs, matrix, c, clip,
+        )));
     }
     let mask = match (shape, style) {
         (resvg::Shape::Fill(rule), _) => {
@@ -173,6 +198,39 @@ fn analytic(
         }
         resvg::Shape::Stroke(..) => None,
     }
+}
+
+/// A `circle` (or an `ellipse` as round) stroked with butt caps and dashed
+/// one interval on, one off, as Ganesh covers it: analytically, where Chrome
+/// on macOS (Graphite) draws it as a path (Chrome parity's `svg_dashes` on
+/// Windows: 1.56 mean at 1x multisampled).
+fn dashed_circle(
+    path: &tiny_skia::Path,
+    shape: resvg::Shape<'_>,
+    outline: resvg::usvg::Outline,
+    matrix: [f32; 6],
+    clip: Option<[i32; 4]>,
+) -> Option<zgx_aaa::Mask> {
+    let resvg::Shape::Stroke(stroke, Some((&[on, off], phase))) = shape else {
+        return None;
+    };
+    if outline != resvg::usvg::Outline::Ellipse || stroke.line_cap != tiny_skia::LineCap::Butt {
+        return None;
+    }
+    let b = path.bounds();
+    let (w, h) = (b.width(), b.height());
+    if (w - h).abs() > w.max(h) * 1e-5 {
+        return None;
+    }
+    let centre = [(b.left() + b.right()) * 0.5, (b.top() + b.bottom()) * 0.5];
+    zgx_aaa::dashed_circle_coverage(
+        centre,
+        w * 0.5,
+        stroke.width,
+        [on, off, phase],
+        matrix,
+        clip,
+    )
 }
 
 /// Whether `path` is a rect, as Skia's `SkPath::isRect` finds one: four
@@ -263,12 +321,19 @@ mod tests {
     const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 2v2M12 20v2"/><circle cx="18.5" cy="5.5" r="1.5"/></svg>"##;
     const FILLS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.3"/><path d="M2 3h5l2 2h5v8H2z" fill-rule="evenodd"/></svg>"##;
 
-    /// A path in opaque black drawn 4x multisampled covers each pixel by
-    /// none, one, two, three or four of its samples (tiny-skia's
-    /// supersampling gave sixteen levels): a fill, a stroke, a dashed one, and
-    /// a clip's.
+    /// The coverage a multisampled path's pixel takes on this platform's
+    /// raster: in quarters, or in eighths on Windows (Direct3D 11's atlas).
+    const LEVELS: &[u8] = if cfg!(windows) {
+        &[0, 32, 64, 96, 128, 159, 191, 223, 255]
+    } else {
+        &[0, 64, 128, 191, 255]
+    };
+
+    /// A path in opaque black drawn multisampled covers each pixel by as
+    /// many of its samples as fall inside (tiny-skia's supersampling gave
+    /// sixteen levels): a fill, a stroke, a dashed one, and a clip's.
     #[test]
-    fn paths_cover_pixels_by_four_samples() {
+    fn paths_cover_pixels_by_their_samples() {
         let svgs = [
             r#"<path d="M2.7 12a9.3 9.3 0 1 0 18.6 0a9.3 9.3 0 1 0 -18.6 0"/>"#,
             r#"<path d="M2 3h5l2 2h5v8H2zM4 6h3v4H4z" fill-rule="evenodd"/>"#,
@@ -293,17 +358,15 @@ mod tests {
                 "{svg} at {size}: no edge"
             );
             for a in alphas {
-                assert!(
-                    [0, 64, 128, 191, 255].contains(&a),
-                    "{svg} at {size}: coverage {a}"
-                );
+                assert!(LEVELS.contains(&a), "{svg} at {size}: coverage {a}");
             }
         }
     }
 
     /// What Chrome draws as a shape of its own (an oval, a rounded rect, a
-    /// rect, a lone line) keeps analytic coverage, levels between four
-    /// samples': the same outline as a `path` takes four.
+    /// rect, a lone line; on Windows, a circle dashed one on, one off) keeps
+    /// analytic coverage, levels between its samples': the same outline as
+    /// a `path` takes the samples'.
     #[test]
     fn shapes_stay_analytic() {
         let alphas = |body: &str| -> Vec<u8> {
@@ -319,23 +382,28 @@ mod tests {
                 .map(|p| p[3])
                 .collect()
         };
-        let sampled = |alphas: &[u8]| alphas.iter().all(|a| [0, 64, 128, 191, 255].contains(a));
-        for shape in [
+        let sampled = |alphas: &[u8]| alphas.iter().all(|a| LEVELS.contains(a));
+        let dashed_circle = r#"<circle cx="12" cy="12" r="8" fill="none" stroke="black" stroke-width="2" stroke-dasharray="4 2"/>"#;
+        let (shapes, paths) = match cfg!(windows) {
+            true => (Some(dashed_circle), None),
+            false => (None, Some(dashed_circle)),
+        };
+        for shape in shapes.into_iter().chain([
             r#"<circle cx="12" cy="12" r="9.3"/>"#,
             r#"<ellipse cx="12" cy="12" rx="9.3" ry="5.1" fill="none" stroke="black"/>"#,
             r#"<rect x="2.3" y="3.3" width="18" height="15" rx="2"/>"#,
             r#"<rect x="2.3" y="3.3" width="18" height="15" transform="rotate(20 12 12)"/>"#,
             r#"<path d="M2.3 3.3H20.3V18.3H2.3Z" fill="none" stroke="black"/>"#,
             r#"<line x1="2" y1="3" x2="21" y2="17" stroke="black" stroke-width="2"/>"#,
-        ] {
+        ]) {
             assert!(!sampled(&alphas(shape)), "{shape}");
         }
-        for path in [
+        for path in paths.into_iter().chain([
             r#"<path d="M2.7 12a9.3 9.3 0 1 0 18.6 0a9.3 9.3 0 1 0 -18.6 0"/>"#,
             r#"<path d="M2.3 3.3H20.3V18.3H2.3Z" fill="none" stroke="black" stroke-dasharray="4 1"/>"#,
             r#"<line x1="2" y1="3" x2="21" y2="17" stroke="black" stroke-width="2" stroke-linecap="round"/>"#,
             r#"<path d="M2 3L21 17L2 17" fill="none" stroke="black" stroke-width="2"/>"#,
-        ] {
+        ]) {
             assert!(sampled(&alphas(path)), "{path}");
         }
     }
