@@ -2148,13 +2148,30 @@ pub(crate) struct RadialLit {
 }
 /// One `Lit` variant for both: a third with a heap pointer takes `Lit`'s drop
 /// out of line, and every styled node pays for it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) enum GradientLit {
     Linear(f32, Arc<[GradientStop]>),
     Radial(RadialLit),
     /// Background layers (`bg_layers`, `Ty::Layers`): here, not in a `Lit`
     /// of their own, for the same reason.
     Layers(Arc<[LayerLit]>),
+}
+// By hand: a derived `eq` comparing layers inline grew `Lit`'s, which
+// styles compare on every node.
+impl PartialEq for GradientLit {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (GradientLit::Linear(a, s), GradientLit::Linear(b, t)) => a == b && s == t,
+            (GradientLit::Radial(a), GradientLit::Radial(b)) => a == b,
+            (GradientLit::Layers(a), GradientLit::Layers(b)) => layers_eq(a, b),
+            _ => false,
+        }
+    }
+}
+#[cold]
+#[inline(never)]
+fn layers_eq(a: &[LayerLit], b: &[LayerLit]) -> bool {
+    a == b
 }
 /// One of `bg_layers`' layers, its image a path still to load (or a
 /// bitmap).

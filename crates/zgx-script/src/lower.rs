@@ -4883,10 +4883,7 @@ fn styled(
         // An `if`, not `bool::then`: its closure would take the three by
         // value (a shader's parameters are 64 bytes) on every node.
         let extras = if bg_image.is_some() || shader.is_some() || params_only.is_some() {
-            // What it shows beside its image, if anything: asked here, as
-            // a variable for it cost every node.
-            let pictures = bg_image.as_ref().and_then(|_| pictures(node));
-            Some(Box::new((bg_image, shader, params_only, pictures)))
+            Some(extras_of(bg_image, shader, params_only, node))
         } else {
             None
         };
@@ -6239,6 +6236,36 @@ fn remote_status_in(
         runtime.batch(|| arriving.set(READY));
     });
     ready.get()
+}
+/// A node's background image: its source, fit and lowering.
+type BgImage = (Owned, ObjectFit, Rc<Lowering>);
+/// A node's shader fill: the shader, its parameters, the theme tokens bound
+/// to them and whether a drive keeps it.
+type ShaderFill = (
+    Arc<zgx::decoration::FillShader>,
+    [[f32; 4]; 4],
+    [Option<zgx::theme::TokenId>; 4],
+    bool,
+);
+/// A node's background image, shader fill and parameters, as `styled`'s
+/// style keeps them, with what it shows beside its image (`Pictures`).
+type Extras = (
+    Option<BgImage>,
+    Option<ShaderFill>,
+    Option<[[f32; 4]; 4]>,
+    Option<Box<Pictures>>,
+);
+/// `Extras`, boxed out of `styled`: built there, its code cost every node
+/// (`styled`'s registers held more across its loop over the props).
+#[inline(never)]
+fn extras_of(
+    bg_image: Option<BgImage>,
+    shader: Option<ShaderFill>,
+    params_only: Option<[[f32; 4]; 4]>,
+    node: &Node,
+) -> Box<Extras> {
+    let pictures = bg_image.as_ref().and_then(|_| pictures(node));
+    Box::new((bg_image, shader, params_only, pictures))
 }
 /// What a node shows beside its `bg_image` (boxed, as few nodes have any):
 /// its background layers, and its image if the `bg_image` found first was
