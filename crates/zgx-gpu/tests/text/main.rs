@@ -59,6 +59,8 @@ mod rtl_editors;
 mod span_box;
 #[path = "../span_corners.rs"]
 mod span_corners;
+#[path = "../strike_scaled.rs"]
+mod strike_scaled;
 #[path = "../text_scripts.rs"]
 mod text_scripts;
 #[path = "../text_selection.rs"]
