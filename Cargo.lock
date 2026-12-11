@@ -3994,6 +3994,7 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "log",
+ "png 0.17.16",
  "tiny-skia-path 0.11.4",
 ]
 
@@ -5469,13 +5470,13 @@ dependencies = [
 
 [[package]]
 name = "zgx-aaa"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "core_maths",
  "png 0.18.1",
  "serde_json",
  "svgtypes",
- "tiny-skia",
+ "tiny-skia 0.11.4",
 ]
 
 [[package]]
@@ -5732,6 +5733,7 @@ dependencies = [
  "winit",
  "x11rb",
  "zgx",
+ "zgx-aaa",
  "zgx-cosmic-text",
  "zgx-fx",
  "zgx-harfrust",

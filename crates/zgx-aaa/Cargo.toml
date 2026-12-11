@@ -5,8 +5,7 @@ edition.workspace = true
 license = "BSD-3-Clause"
 repository.workspace = true
 rust-version.workspace = true
-description = "Skia's analytic anti-aliased path fill, ported: a path and a fill rule in, an A8 coverage mask out."
-publish = false
+description = "Path coverage as Chrome's rasters give it: Skia's analytic anti-aliased fill, and fills and strokes as Chrome's GPU raster samples them (4x MSAA)."
 
 [features]
 default = ["std"]
