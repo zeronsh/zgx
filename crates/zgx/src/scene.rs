@@ -178,6 +178,29 @@ fn clamps_flex(style: &Style) -> bool {
         | fractional(style.flex_grow)
         | fractional(style.flex_shrink)
 }
+/// `FLOORED` if a node of `style` and `kind` has padding or a border.
+#[inline(always)]
+fn floors(style: &Style, kind: &NodeKind) -> u8 {
+    // Tested whole, without a branch each (a padding of -0 counts: a stale
+    // bit costs nothing but working the floor out).
+    if (style.padding.to_bits() != 0) | style.padding_edges.is_some() | layout_bordered(kind) {
+        FLOORED
+    } else {
+        0
+    }
+}
+/// Whether `kind` is a panel that may have a border, which takes room in
+/// layout: one of a width, or with a decoration (which may set its sides'),
+/// read without a branch each or following the decoration.
+#[inline(always)]
+fn layout_bordered(kind: &NodeKind) -> bool {
+    match kind {
+        NodeKind::Panel { quad, .. } => {
+            (quad.border_width.to_bits() != 0) | quad.decoration.is_some()
+        }
+        _ => false,
+    }
+}
 /// Whether an absolute node of `style` is aligned across by itself
 /// (`align_self`), which `static_places` places by.
 #[inline]
@@ -2126,6 +2149,10 @@ const SCROLL_COPY: u8 = 1;
 /// or style comes, never cleared: a stale one costs a look at the line's
 /// absolute children.
 const STATIC_PLACED: u8 = 2;
+/// `Node::flags`: has padding or a border (a panel's), which its size is
+/// never under, as CSS's border-box (`sized_box_floor`). Set as a style or
+/// kind gives one, never cleared: a stale one costs working the floor out.
+const FLOORED: u8 = 4;
 /// `Node::flags`: a row or column a child of which has a minimum or
 /// maximum, or a flex factor between 0 and 1, so its flexible lengths
 /// resolve out of line (`flex_rounds_clamped`). Set as such a child comes
@@ -8995,6 +9022,11 @@ impl Scene {
         node.boxed &= !HIT_INSIDE;
         self.invalidate(id, if colour { PAINT | PAINT_ONLY } else { PAINT });
         if !layout_unchanged {
+            // A border come (a panel's): what it is never under.
+            let node = self.node_mut(id);
+            if layout_bordered(&node.kind) {
+                node.flags |= FLOORED;
+            }
             self.invalidate_layout(id);
         }
     }
@@ -9193,6 +9225,7 @@ impl Scene {
         if given.is_some() {
             style = laid_out_style(style, way);
         }
+        let flags = floors(&style, &kind);
         let node = Node {
             cursor: None,
             parent: Some(parent),
@@ -9225,7 +9258,7 @@ impl Scene {
             clip_inset: None,
             shader_uniforms: None,
             promoted: false,
-            flags: 0,
+            flags,
             special: Special::None,
             boxed: 0,
             rtl,
@@ -11147,6 +11180,10 @@ impl Scene {
             self.note_static_places(id);
         }
         let node = self.node_mut(id);
+        // Padding come (`paints`, as a change of padding is).
+        if paints && (style.padding != 0.0 || style.padding_edges.is_some()) {
+            node.flags |= FLOORED;
+        }
         node.style = style;
         let absolute = node.style.absolute;
         node.style_writes = node.style_writes.wrapping_add(1);
@@ -15093,12 +15130,13 @@ impl Scene {
             .force_width
             .or(style.width)
             .or_else(|| percentage(style.width_percent, constraints.percent_width))
-            .map(|w| dimension(w, style.min_width, style.max_width));
+            // No smaller than its padding and border, as CSS's border-box.
+            .map(|w| dimension(w, style.min_width, style.max_width).max(horizontal_padding));
         let explicit_h = constraints
             .force_height
             .or(style.height)
             .or_else(|| percentage(style.height_percent, constraints.percent_height))
-            .map(|h| dimension(h, style.min_height, style.max_height));
+            .map(|h| dimension(h, style.min_height, style.max_height).max(vertical_padding));
         let available_w = explicit_w
             .or_else(|| {
                 constraints
@@ -16014,7 +16052,7 @@ impl Scene {
             .force_width
             .or(style.width)
             .or_else(|| percentage(style.width_percent, constraints.percent_width))
-            .map(|w| dimension(w, style.min_width, style.max_width))?;
+            .map(|w| dimension(w, style.min_width, style.max_width).max(horizontal_padding))?;
         let explicit_h = constraints
             .force_height
             .or(style.height)
@@ -16208,8 +16246,9 @@ impl Scene {
     }
     /// An empty box whose size its style or constraints fix (a bar, a
     /// swatch), as the rest of `measure_uncached` works it out: its width and
-    /// height, with no padding, children or advanced layout to weigh, and
-    /// its style read in place rather than copied. `None` for any other node.
+    /// height, no smaller than its padding and border, with no children or
+    /// advanced layout to weigh, and its style read in place rather than
+    /// copied. `None` for any other node.
     fn measure_sized_box(&mut self, id: NodeId, constraints: Constraints) -> Option<(f32, f32)> {
         // Checked by `measured`, through `measure_uncached`.
         let node = self.tree_node(id);
@@ -16231,10 +16270,14 @@ impl Scene {
             .or(style.height)
             .or_else(|| percentage(style.height_percent, constraints.percent_height))?;
         // Each clamped to its limits once: a second clamp would not move it.
-        let size = (
+        let mut size = (
             dimension(explicit_w, style.min_width, style.max_width),
             dimension(explicit_h, style.min_height, style.max_height),
         );
+        // No smaller than its padding and border, as CSS's border-box.
+        if node.flags & FLOORED != 0 {
+            size = self.sized_box_floor(id, size);
+        }
         // As `measure_uncached` leaves it: no advanced layout, and the last
         // result's lists, when this pass replaces it, kept for this one.
         let pass = self.layout_pass;
@@ -16267,6 +16310,20 @@ impl Scene {
         children.clear();
         self.store_measurement(id, constraints, size, children);
         Some(size)
+    }
+    /// `size` raised to sized box `id`'s padding and border, each way.
+    #[cold]
+    #[inline(never)]
+    fn sized_box_floor(&self, id: NodeId, size: (f32, f32)) -> (f32, f32) {
+        let style = &self.tree_node(id).style;
+        let padding = style.padding_edges.unwrap_or(Insets::all(style.padding));
+        let border = self.layout_border(id);
+        (
+            size.0
+                .max(padding.left.max(0.0) + padding.right.max(0.0) + border.left + border.right),
+            size.1
+                .max(padding.top.max(0.0) + padding.bottom.max(0.0) + border.top + border.bottom),
+        )
     }
     /// Wrapping plain text `id`'s size at `limit`, measured with the widths
     /// it holds for (`set_font_text_reach_measurer`): one measured at
