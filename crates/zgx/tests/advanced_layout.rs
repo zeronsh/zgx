@@ -637,3 +637,105 @@ fn a_flex_basis_holds_its_padding_and_border_and_shrinking_weighs_content() {
     assert_eq!((a.width, a.height), (20., 20.));
     assert_eq!(bounds(&ui, &view, "g").height, 20.);
 }
+
+#[test]
+fn an_absolute_box_without_insets_lies_where_it_would_alone() {
+    // CSS's static position: as the sole item of its parent, placed by the
+    // parent's `justify` and its own or the parent's alignment across.
+    let mut ui = Ui::new(400., 400.);
+    let size = ui.signal(10_f32);
+    let grown = size.clone();
+    let view = ui.mount(
+        column()
+            .w(400.)
+            .items_start()
+            .child(
+                row()
+                    .w(200.)
+                    .h(100.)
+                    .justify_center()
+                    .items_center()
+                    .child(div().id("centred").absolute().size(10., 10.))
+                    .child(div().size(10., 10.)),
+            )
+            .child(
+                column().w(200.).h(100.).justify_end().child(
+                    div()
+                        .id("end")
+                        .absolute()
+                        .size(10., 10.)
+                        .align_self(Align::End),
+                ),
+            )
+            .child(
+                overlay()
+                    .w(200.)
+                    .h(100.)
+                    .items_center()
+                    .justify_end()
+                    .child(div().id("overlaid").absolute().size(10., 10.)),
+            )
+            .child(
+                row().w(200.).h(100.).items_center().child(
+                    column().id("growing").absolute().w(10.).child(
+                        div()
+                            .w(10.)
+                            .reactive_style(move || zgx::style::Styles::new().h(grown.get())),
+                    ),
+                ),
+            ),
+    );
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "centred"), Rect::new(95., 45., 10., 10.));
+    assert_eq!(bounds(&ui, &view, "end"), Rect::new(190., 190., 10., 10.));
+    assert_eq!(
+        bounds(&ui, &view, "overlaid"),
+        Rect::new(95., 290., 10., 10.)
+    );
+    assert_eq!(bounds(&ui, &view, "growing").y, 345.);
+    // What it holds grows it, and so moves it: placed again, still centred.
+    size.set(50.);
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "growing").y, 325.);
+}
+
+#[test]
+fn an_absolute_box_moves_to_its_static_place_as_alignments_come() {
+    // The line's alignment, and the box's own, given after the box came.
+    let mut ui = Ui::new(400., 400.);
+    let centred = ui.signal(false);
+    let ends = ui.signal(false);
+    let (line, own) = (centred.clone(), ends.clone());
+    let view =
+        ui.mount(
+            column()
+                .w(400.)
+                .items_start()
+                .child(
+                    row()
+                        .w(200.)
+                        .h(100.)
+                        .reactive_style(move || match line.get() {
+                            true => zgx::style::Styles::new().justify_center().items_center(),
+                            false => zgx::style::Styles::new(),
+                        })
+                        .child(div().id("line").absolute().size(10., 10.)),
+                )
+                .child(column().w(200.).h(100.).child(
+                    div().id("own").absolute().size(10., 10.).reactive_style(
+                        move || match own.get() {
+                            true => zgx::style::Styles::new().align_self(Align::End),
+                            false => zgx::style::Styles::new(),
+                        },
+                    ),
+                )),
+        );
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "line"), Rect::new(0., 0., 10., 10.));
+    assert_eq!(bounds(&ui, &view, "own"), Rect::new(0., 100., 10., 10.));
+    centred.set(true);
+    ends.set(true);
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "line"), Rect::new(95., 45., 10., 10.));
+    assert_eq!(bounds(&ui, &view, "own"), Rect::new(190., 100., 10., 10.));
+}
