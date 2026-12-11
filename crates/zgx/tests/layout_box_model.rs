@@ -911,3 +911,54 @@ fn a_box_is_never_smaller_than_its_padding_and_border() {
         assert_eq!(at("c2").y - at("c").y, 16., "{path}");
     }
 }
+
+#[test]
+fn padding_and_a_border_given_later_raise_a_box_set_under_them() {
+    // The floor of `a_box_is_never_smaller_than_its_padding_and_border`,
+    // given by a style or a border after the box came.
+    for taffy in [false, true] {
+        let mut ui = Ui::new(600., 400.);
+        let given = ui.signal(false);
+        let (pad, edge) = (given.clone(), given.clone());
+        let extra = || taffy.then(advanced);
+        let h =
+            ui.mount(
+                column()
+                    .items_start()
+                    .child(
+                        row()
+                            .items_start()
+                            .child(div().id("p").w(2.).h(2.).reactive_style(
+                                move || match pad.get() {
+                                    true => Styles::new().pt(6.).pb(6.).pl(12.).pr(12.),
+                                    false => Styles::new(),
+                                },
+                            ))
+                            .children(extra()),
+                    )
+                    .child(
+                        row()
+                            .items_start()
+                            .child(div().id("b").w(4.).h(4.).reactive_style(
+                                move || match edge.get() {
+                                    true => Styles::new().border(5.).border_color(RED),
+                                    false => Styles::new(),
+                                },
+                            ))
+                            .children(extra()),
+                    ),
+            );
+        ui.prepare_frame();
+        let path = if taffy { "taffy" } else { "ordinary" };
+        let size = |id: &str| {
+            let r = rect(&ui, &h, id);
+            (r.width, r.height)
+        };
+        assert_eq!(size("p"), (2., 2.), "{path}");
+        assert_eq!(size("b"), (4., 4.), "{path}");
+        given.set(true);
+        ui.prepare_frame();
+        assert_eq!(size("p"), (24., 12.), "{path}");
+        assert_eq!(size("b"), (10., 10.), "{path}");
+    }
+}

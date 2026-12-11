@@ -150,19 +150,41 @@ fn column_sized_by_children(node: &Node) -> bool {
         && style.justify == Justify::Start
         && style.align != Align::Baseline
 }
-/// The room `kind`'s border takes of a column's layout.
-/// Whether an absolute child without insets, aligned `across` in a parent
-/// of `justify`, lies at the parent's content box's top left
-/// (`static_place` there), in a row, a column or an overlay alike.
-#[inline]
+/// `FLOORED` if a node of `style` and `kind` has padding or a border.
+#[inline(always)]
+fn floors(style: &Style, kind: &NodeKind) -> u8 {
+    // Tested whole, without a branch each (a padding of -0 counts: a stale
+    // bit costs nothing but working the floor out).
+    if (style.padding.to_bits() != 0) | style.padding_edges.is_some() | layout_bordered(kind) {
+        FLOORED
+    } else {
+        0
+    }
+}
+/// Whether `kind` is a panel that may have a border, which takes room in
+/// layout: one of a width, or with a decoration (which may set its sides'),
+/// read without a branch each or following the decoration.
+#[inline(always)]
+fn layout_bordered(kind: &NodeKind) -> bool {
+    match kind {
+        NodeKind::Panel { quad, .. } => {
+            (quad.border_width.to_bits() != 0) | quad.decoration.is_some()
+        }
+        _ => false,
+    }
+}
 /// Whether an absolute node of `style` is aligned across by itself
 /// (`align_self`), which `static_places` places by.
+#[inline]
 fn self_aligned(style: &Style) -> bool {
     style
         .layout_options
         .as_deref()
         .is_some_and(|options| options.align_self.is_some())
 }
+/// Whether an absolute child without insets, aligned `across` in a parent
+/// of `justify`, lies at the parent's content box's top left
+/// (`static_place` there), in a row, a column or an overlay alike.
 fn places_at_start(justify: Justify, across: Align) -> bool {
     let along = matches!(
         justify,
@@ -198,6 +220,7 @@ fn static_place(
         Layout::Column | Layout::Overlay => (across(free_w), along(free_h)),
     }
 }
+/// The room `kind`'s border takes of a column's layout.
 fn column_border(kind: &NodeKind) -> Insets {
     match kind {
         NodeKind::Panel { quad, .. } => quad.layout_border(),
@@ -2098,6 +2121,10 @@ const SCROLL_COPY: u8 = 1;
 /// or style comes, never cleared: a stale one costs a look at the line's
 /// absolute children.
 const STATIC_PLACED: u8 = 2;
+/// `Node::flags`: has padding or a border (a panel's), which its size is
+/// never under, as CSS's border-box (`sized_box_floor`). Set as a style or
+/// kind gives one, never cleared: a stale one costs working the floor out.
+const FLOORED: u8 = 4;
 /// Repaints a scene holds for a renderer before giving up on its patching
 /// (`Scene::repaints`): past them, it would draw the frame whole anyway.
 const REPAINTS_KEPT: usize = 1 << 14;
@@ -8956,6 +8983,12 @@ impl Scene {
         let node = self.node_mut(id);
         node.kind = kind;
         node.boxed &= !HIT_INSIDE;
+        // A border come (a panel's): what it is never under. Marked on the
+        // node at hand, and only as its layout changes: an unchanged
+        // layout's border was marked as it came.
+        if !layout_unchanged {
+            node.flags |= u8::from(layout_bordered(&node.kind)) * FLOORED;
+        }
         self.invalidate(id, if colour { PAINT | PAINT_ONLY } else { PAINT });
         if !layout_unchanged {
             self.invalidate_layout(id);
@@ -9153,6 +9186,7 @@ impl Scene {
         if given.is_some() {
             style = laid_out_style(style, way);
         }
+        let flags = floors(&style, &kind);
         let node = Node {
             cursor: None,
             parent: Some(parent),
@@ -9185,7 +9219,7 @@ impl Scene {
             clip_inset: None,
             shader_uniforms: None,
             promoted: false,
-            flags: 0,
+            flags,
             special: Special::None,
             boxed: 0,
             rtl,
@@ -11103,6 +11137,9 @@ impl Scene {
         let absolute = node.style.absolute;
         node.style_writes = node.style_writes.wrapping_add(1);
         if paints {
+            // Padding come (a change of padding paints): marked without
+            // reading it, as a stale mark costs only working the floor out.
+            node.flags |= FLOORED;
             self.damage_subtree(id);
             self.invalidate(id, PAINT);
             // Clipped otherwise, say: what is under the pointer may differ
@@ -16222,17 +16259,7 @@ impl Scene {
             dimension(explicit_h, style.min_height, style.max_height),
         );
         // No smaller than its padding and border, as CSS's border-box.
-        let bordered = match &node.kind {
-            NodeKind::Panel { quad, .. } => {
-                quad.border_width != 0.0
-                    || quad
-                        .decoration
-                        .as_ref()
-                        .is_some_and(|d| d.border_widths.is_some())
-            }
-            _ => false,
-        };
-        if style.padding != 0.0 || style.padding_edges.is_some() || bordered {
+        if node.flags & FLOORED != 0 {
             size = self.sized_box_floor(id, size);
         }
         // As `measure_uncached` leaves it: no advanced layout, and the last
