@@ -2499,6 +2499,18 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     if let Some(blur) = o.blur.get() {
         let _ = write!(css, "backdrop-filter:blur({}px);", num(blur));
     }
+    // An image's picture in its box: its canvas is a replaced element, and
+    // the browser fits it as Chrome does an `<img>`.
+    if let Some(fit) = o.object_fit {
+        let fit = match fit {
+            crate::style::ObjectFit::Fill => "fill",
+            crate::style::ObjectFit::Contain => "contain",
+            crate::style::ObjectFit::Cover => "cover",
+            crate::style::ObjectFit::None => "none",
+            crate::style::ObjectFit::ScaleDown => "scale-down",
+        };
+        let _ = write!(css, "object-fit:{fit};");
+    }
     if let Some(options) = &s.layout_options {
         layout_css(options, css);
     }
@@ -2755,6 +2767,20 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         }
         if let Some(mask) = cold.css_mask().filter(|mask| mask.masks()) {
             css.push_str(&mask.css());
+        }
+        if let Some((x, y)) = cold.object_position {
+            let _ = write!(
+                css,
+                "object-position:{}% {}%;",
+                num(x * 100.),
+                num(y * 100.)
+            );
+        }
+        if let Some(rendering) = cold.image_rendering {
+            css.push_str(match rendering {
+                crate::image::ImageRendering::Pixelated => "image-rendering:pixelated;",
+                _ => "image-rendering:auto;",
+            });
         }
         if let Some(z) = cold.z {
             let _ = write!(css, "z-index:{z};");

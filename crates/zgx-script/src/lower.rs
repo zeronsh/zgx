@@ -11282,15 +11282,17 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         // Read together, with the node's style (`mask_sources`).
         (MaskImage | MaskSize | MaskPosition | MaskRepeat, _) => s,
         (ObjectPosition, Lit::Pair(x, y)) => s.object_position(*x, *y),
+        // CSS's keywords: `crisp-edges` samples the nearest pixel as
+        // `pixelated` does in Chrome; `smooth` and `high-quality` as `auto`.
         (ImageRendering, Lit::Str(v)) => s.image_rendering(match &**v {
-            "pixelated" => zgx::image::ImageRendering::Pixelated,
+            "pixelated" | "crisp-edges" => zgx::image::ImageRendering::Pixelated,
             _ => zgx::image::ImageRendering::Auto,
         }),
         (Fit, Lit::Str(v)) => s.object_fit(match &**v {
             "contain" => ObjectFit::Contain,
             "cover" => ObjectFit::Cover,
             "none" => ObjectFit::None,
-            "scale_down" => ObjectFit::ScaleDown,
+            "scale_down" | "scale-down" => ObjectFit::ScaleDown,
             _ => ObjectFit::Fill,
         }),
         (Cursor, Lit::Str(v)) => s.cursor(cursor(v)),

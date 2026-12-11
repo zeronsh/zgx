@@ -40,6 +40,8 @@ mod clips;
 mod filters;
 #[path = "chrome_parity/gradients.rs"]
 mod gradients;
+#[path = "chrome_parity/images.rs"]
+mod images;
 #[path = "chrome_parity/masks.rs"]
 mod masks;
 #[path = "chrome_parity/text_breadth.rs"]
@@ -1267,6 +1269,7 @@ fn scenes() -> Vec<Scene> {
     .chain(backgrounds::scenes())
     .chain(gradients::scenes())
     .chain(masks::scenes())
+    .chain(images::scenes())
     .collect()
 }
 
