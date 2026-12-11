@@ -151,32 +151,50 @@ pub enum Background {
     Layers(Arc<BackgroundLayers>),
 }
 /// `quad`'s decoration with its background laid as CSS lays it, where a
-/// plain `Background::Linear` would not: a linear gradient inside a border
-/// spans the padding box and repeats under the border. `None`: it is laid
-/// as CSS's already. Out of line: styles ask it of decorated boxes alone.
+/// plain fill or `Background::Linear` would not: a linear gradient inside a
+/// border spans the padding box and repeats under the border, and `clip`
+/// and `origin` (CSS's `background-clip` and `background-origin`; `None`,
+/// CSS's border and padding boxes) cut its colour and gradient and lay its
+/// gradient, the content box `padding` inside the padding box. `None`: it
+/// is laid as CSS's already (and image and shader backgrounds keep the
+/// border box). Out of line: styles ask it of decorated boxes alone.
 #[doc(hidden)]
 #[inline(never)]
-pub fn css_layers(quad: &crate::scene::QuadStyle) -> Option<Arc<Decoration>> {
+pub fn css_layers(
+    quad: &crate::scene::QuadStyle,
+    clip: Option<BackgroundBox>,
+    origin: Option<BackgroundBox>,
+    padding: Insets,
+) -> Option<Arc<Decoration>> {
     let detail = quad.decoration.as_deref()?;
-    let Some(Background::Linear { angle, stops }) = &detail.background else {
-        return None;
-    };
-    if quad.layout_border() == Insets::default() {
-        return None;
-    }
-    let layer = BackgroundLayer {
-        paint: LayerPaint::Linear {
-            angle: *angle,
-            stops: stops.clone(),
-        },
-        clip: BackgroundBox::Border,
-        origin: BackgroundBox::Padding,
+    let (clip, origin) = (
+        clip.unwrap_or(BackgroundBox::Border),
+        origin.unwrap_or(BackgroundBox::Padding),
+    );
+    let layers = match &detail.background {
+        // Its colour alone: as plain unless cut inside the border.
+        None if clip != BackgroundBox::Border => vec![],
+        Some(Background::Linear { angle, stops })
+            if clip != BackgroundBox::Border
+                || origin != BackgroundBox::Padding
+                || quad.layout_border() != Insets::default() =>
+        {
+            vec![BackgroundLayer {
+                paint: LayerPaint::Linear {
+                    angle: *angle,
+                    stops: stops.clone(),
+                },
+                clip,
+                origin,
+            }]
+        }
+        _ => return None,
     };
     Some(Arc::new(Decoration {
         background: Some(Background::Layers(Arc::new(BackgroundLayers {
-            layers: vec![layer],
-            clip: BackgroundBox::Border,
-            padding: Insets::default(),
+            layers,
+            clip,
+            padding,
         }))),
         ..detail.clone()
     }))

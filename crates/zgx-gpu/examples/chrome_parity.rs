@@ -27,6 +27,8 @@ use zgx::scene::{BlendMode, BoxShadow, Color, Insets, Transform};
 use zgx::widgets::Ui;
 use zgx_gpu::GpuRenderer;
 
+#[path = "chrome_parity/backgrounds.rs"]
+mod backgrounds;
 #[path = "chrome_parity/borders.rs"]
 mod borders;
 #[path = "chrome_parity/clips.rs"]
@@ -1249,6 +1251,7 @@ fn scenes() -> Vec<Scene> {
     .chain(outlines::scenes())
     .chain(filters::scenes())
     .chain(clips::scenes())
+    .chain(backgrounds::scenes())
     .collect()
 }
 

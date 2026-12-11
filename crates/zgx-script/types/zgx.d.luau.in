@@ -2328,6 +2328,11 @@ export type Styles = {
 	-- `rounded` and an animated clip inset, a soft oval that opens.
 	clip_feather: number?,
 	corner_curve: ("circular" | "continuous")?,
+	-- The box its bg colour and gradient are cut to (CSS's background-clip;
+	-- "border-box" by default), and the one its gradient is laid over,
+	-- repeated out to the clip (background-origin; "padding-box").
+	bg_clip: ("border-box" | "padding-box" | "content-box")?,
+	bg_origin: ("border-box" | "padding-box" | "content-box")?,
 	layer: boolean?,
 	-- Where an image lies in its box, as fractions of the room to spare:
 	-- { 0.5, 0 } keeps a portrait's top under fit = "cover".
@@ -2534,6 +2539,8 @@ export type StyleProps = {
 	clip_inset: Reactive<Sides>?,
 	clip_feather: Reactive<number>?,
 	corner_curve: ("circular" | "continuous")?,
+	bg_clip: Reactive<"border-box" | "padding-box" | "content-box">?,
+	bg_origin: Reactive<"border-box" | "padding-box" | "content-box">?,
 	layer: Reactive<boolean>?,
 	object_position: Reactive<{ number }>?,
 	fit: Reactive<Fit>?,

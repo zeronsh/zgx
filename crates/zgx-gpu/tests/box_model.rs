@@ -214,7 +214,7 @@ fn a_gradient_spans_the_padding_box() {
             ..Default::default()
         };
         // As styles lay it (`bg_gradient` on a bordered box).
-        quad.decoration = zgx::decoration::css_layers(&quad);
+        quad.decoration = zgx::decoration::css_layers(&quad, None, None, Insets::default());
         assert!(quad.decoration.is_some(), "laid as CSS's");
         scene.append(
             scene.root(),
@@ -250,6 +250,92 @@ fn a_gradient_spans_the_padding_box() {
     assert!(r >= 245 && b <= 10, "the padding box's top, red: {r} {b}");
     let [r, _, b, _] = pixel(&p, 100, 138);
     assert!(b >= 245 && r <= 10, "its bottom, blue: {r} {b}");
+}
+/// A background cut to the padding or content box, and a gradient laid
+/// over the content box and repeated out to the clip, as CSS's
+/// `background-clip` and `background-origin` (as styles lay them).
+#[test]
+fn a_background_takes_its_clip_and_origin() {
+    use zgx::decoration::{Background, BackgroundBox};
+    let _gpu_fixture = gpu_fixture();
+    let draw =
+        |background: Option<Background>,
+         border: f32,
+         (clip, origin, padding): (Option<BackgroundBox>, Option<BackgroundBox>, f32)| {
+            let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+            let mut quad = QuadStyle {
+                fill: color(RED),
+                border_width: border,
+                border_color: Color(0, 0, 0, 0),
+                decoration: Some(Arc::new(Decoration {
+                    background,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            };
+            quad.decoration =
+                zgx::decoration::css_layers(&quad, clip, origin, Insets::all(padding));
+            assert!(quad.decoration.is_some(), "laid as CSS's");
+            scene.append(
+                scene.root(),
+                NodeKind::Quad(quad),
+                Style {
+                    margin: Insets {
+                        left: 50.,
+                        top: 50.,
+                        ..Default::default()
+                    },
+                    ..fixed(100., 100.)
+                },
+            );
+            let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+            render(&mut gpu, &mut scene)
+        };
+    let red = |p: &[u8], y| pixel(p, 100, y) == RED;
+    // The box is (50, 50) to (150, 150), a transparent 10-point border.
+    let p = draw(None, 10., (Some(BackgroundBox::Padding), None, 0.));
+    assert!(
+        !red(&p, 55),
+        "cut from under the border: {:?}",
+        pixel(&p, 100, 55)
+    );
+    assert!(red(&p, 62), "inside it");
+    let p = draw(None, 10., (Some(BackgroundBox::Content), None, 10.));
+    assert!(
+        !red(&p, 65),
+        "cut from the padding: {:?}",
+        pixel(&p, 100, 65)
+    );
+    assert!(red(&p, 72), "inside it");
+    // A red-to-blue gradient over the content box, (70, 70) to (130, 130)
+    // inside 20 points of padding, repeated out to the border box.
+    let gradient = Background::Linear {
+        angle: std::f32::consts::FRAC_PI_2,
+        stops: Arc::from([
+            zgx::canvas::GradientStop {
+                offset: 0.,
+                color: color(RED),
+            },
+            zgx::canvas::GradientStop {
+                offset: 1.,
+                color: Color(0, 0, 255, 255),
+            },
+        ]),
+    };
+    let p = draw(
+        Some(gradient),
+        0.,
+        (None, Some(BackgroundBox::Content), 20.),
+    );
+    let [r, _, b, _] = pixel(&p, 100, 71);
+    assert!(r >= 245 && b <= 10, "the content box's top, red: {r} {b}");
+    let [r, _, b, _] = pixel(&p, 100, 128);
+    assert!(b >= 235 && r <= 20, "its bottom, blue: {r} {b}");
+    let [r, _, b, _] = pixel(&p, 100, 60);
+    assert!(
+        b > 150 && r < 105,
+        "in the padding above, the tile above's end: {r} {b}"
+    );
 }
 
 /// A blurred inset shadow: darkest at the box's edge, half its colour on the
