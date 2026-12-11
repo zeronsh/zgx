@@ -115,6 +115,43 @@ a_file_is_written_appended_to_and_read_back :: proc(t: ^testing.T) {
 	testing.expect_value(t, read_back, .Missing)
 }
 
+// What a list should hear, and whether it did (what it hears is lent for
+// the call).
+list_expected: string
+list_matched: bool
+
+@(test)
+a_folder_lists_what_it_holds_in_name_order :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"x"}))
+	temp, _ := os.temp_directory(context.temp_allocator)
+	dir := fmt.tprintf("%s/zgx-odin-list-%d", temp, os.get_pid())
+	defer os.remove_all(dir)
+	testing.expect(t, os.make_directory_all(fmt.tprintf("%s/deep", dir)) == nil)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/deep/a.txt", dir), transmute([]u8)string("in a folder")) == nil)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/b.txt", dir), transmute([]u8)string("beside")) == nil)
+	heard :: proc(entries: []ui.Folder_Entry, err: string) {
+		b := strings.builder_make(context.temp_allocator)
+		for e in entries {fmt.sbprintf(&b, "%s:%v:%d ", e.path, e.folder, e.size)}
+		fmt.sbprintf(&b, "%s", err)
+		said := strings.to_string(b)
+		list_matched = said == list_expected || (strings.has_suffix(list_expected, "*") && strings.has_prefix(said, list_expected[:len(list_expected) - 1]))
+	}
+	list_expected = "b.txt:false:6 deep:true:0 deep/a.txt:false:11 "
+	ui.list_folder(dir, heard, recursive = true)
+	ui.wait(h, 0)
+	testing.expect(t, list_matched)
+	list_expected, list_matched = "b.txt:false:6 deep:true:0 ", false
+	ui.list_folder(dir, heard)
+	ui.wait(h, 0)
+	testing.expect(t, list_matched)
+	list_expected, list_matched = "no/such/folder: *", false
+	ui.list_folder("no/such/folder", heard)
+	ui.wait(h, 0)
+	testing.expect(t, list_matched)
+}
+
 Opened :: struct {
 	calls:       int,
 	file_ok:     bool,

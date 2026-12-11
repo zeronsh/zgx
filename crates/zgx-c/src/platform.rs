@@ -632,6 +632,164 @@ pub unsafe extern "C" fn zgx_write_file(
     });
 }
 
+/// A folder's entry as `zgx_list_folder` tells it: its path within the
+/// folder listed, whether it's a folder, and a file's size.
+#[repr(C)]
+pub struct RawFolderEntry {
+    pub path: RawStr,
+    pub folder: bool,
+    pub size: u64,
+}
+/// What a list hears: its entries, or why not (`error` not empty), each
+/// lent for the call.
+pub type EntriesFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    entries: *const RawFolderEntry,
+    count: usize,
+    error: *const u8,
+    error_len: usize,
+);
+
+/// Lists what the folder at `path` holds (`ui.list_folder`): `done` hears
+/// each entry's path within it, depth first in name order with
+/// `recursive` (each folder before what it holds), or why not, once, on
+/// the interface's thread. A desktop's folder is read from disk (links
+/// not followed into); a page's own (`zgx_open_folder` there) from its
+/// origin's private file system.
+///
+/// # Safety
+/// `path` is as long as it says, live for the call; `done` may be called
+/// with `data` and `user` until it has been, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_folder(
+    path: RawStr,
+    recursive: bool,
+    done: EntriesFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let path = std::path::PathBuf::from(unsafe { given(path) }.unwrap_or_default());
+    let kept = platform().and_then(|platform| platform.0.list_folder(&path, recursive, usize::MAX));
+    spawn(async move {
+        let listed = match kept {
+            Some(listed) => listed.await,
+            None => list_disk(&path, recursive),
+        };
+        let (entries, error) = match listed {
+            Ok(entries) => (entries, String::new()),
+            Err(why) => (Vec::new(), why),
+        };
+        let raw: Vec<RawFolderEntry> = entries
+            .iter()
+            .map(|e| RawFolderEntry {
+                path: RawStr {
+                    at: e.path.as_ptr(),
+                    len: e.path.len(),
+                },
+                folder: e.folder,
+                size: e.size,
+            })
+            .collect();
+        // SAFETY: the caller's: once.
+        unsafe {
+            done(
+                data,
+                user,
+                raw.as_ptr(),
+                raw.len(),
+                error.as_ptr(),
+                error.len(),
+            )
+        }
+    });
+}
+
+/// The folder at `root` as `zgx_list_folder` tells it, from disk.
+fn list_disk(
+    root: &std::path::Path,
+    recursive: bool,
+) -> Result<Vec<zgx::platform::FolderEntry>, String> {
+    let mut out = Vec::new();
+    let mut waiting = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = waiting.pop() {
+        let read = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut names: Vec<_> = read.filter_map(Result::ok).collect();
+        names.sort_by_key(std::fs::DirEntry::file_name);
+        let mut inner = Vec::new();
+        for entry in names {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = match prefix.is_empty() {
+                true => name,
+                false => format!("{prefix}/{name}"),
+            };
+            let size = match kind.is_file() {
+                true => entry.metadata().map_or(0, |m| m.len()),
+                false => 0,
+            };
+            if recursive && kind.is_dir() {
+                inner.push((entry.path(), path.clone()));
+            }
+            out.push(zgx::platform::FolderEntry {
+                path,
+                folder: kind.is_dir(),
+                size,
+            });
+        }
+        waiting.extend(inner.into_iter().rev());
+    }
+    Ok(out)
+}
+
+/// Keeps `value` under `key` past this run where the app has no disk (a
+/// page's storage), or forgets `key` with `forget`: whether it was kept.
+/// A desktop keeps none this way (an app writes its own files there).
+///
+/// # Safety
+/// `key` and `value` are as long as they say, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_keep(key: RawStr, value: RawStr, forget: bool) -> bool {
+    // SAFETY: the caller's.
+    let (Some(key), value) = (unsafe { text(key.at, key.len) }, unsafe {
+        crate::bytes(value.at, value.len)
+    }) else {
+        return false;
+    };
+    let Some(platform) = platform() else {
+        return false;
+    };
+    platform.0.keep(key, (!forget).then_some(value))
+}
+
+/// What `zgx_keep` kept under `key`, lent to `f` (with `data` and `user`)
+/// for the call; false, and `f` not called, when nothing is.
+///
+/// # Safety
+/// `key` is as long as it says, live for the call; `f` may be called with
+/// `data` and `user` during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_kept(
+    key: RawStr,
+    f: TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(key) = (unsafe { text(key.at, key.len) }) else {
+        return false;
+    };
+    let Some(value) = platform().and_then(|platform| platform.0.kept(key)) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    unsafe { f(data, user, value.as_ptr(), value.len()) };
+    true
+}
+
 /// `bytes` onto the end of `path`, or beside it then over it (never half
 /// a file), as Luau's `ui.write_file` writes.
 fn write_disk(path: &std::path::Path, bytes: &[u8], append: bool) -> Result<(), String> {

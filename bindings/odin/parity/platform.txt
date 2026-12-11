@@ -50,10 +50,10 @@ FilePickerOptions.name               Picker.file_name
 FilePickerOptions.title              Picker.title
 Folder.file                          odin-core: Odin reaches a picked folder's files with core:os (no script sandbox to pass)
 Folder.forget                        forget_folder
-Folder.list                          odin-core: Odin lists a picked folder with core:os (no script sandbox to pass)
+Folder.list                          list_folder
 Folder.name                          odin-core: a folder is its path (core:path/filepath's base)
-Folder.read                          odin-core: Odin reads a picked folder's files with core:os (no script sandbox to pass)
-Folder.write                         odin-core: Odin writes a picked folder's files with core:os (no script sandbox to pass)
+Folder.read                          read_file
+Folder.write                         write_file
 FolderEntry.file                     odin-core: core:os opens a listed file by its File_Info fullpath
 FolderEntry.kind                     odin-core: core:os File_Info's type, as core:os read_dir gives it
 FolderEntry.modified                 odin-core: core:os File_Info's modification_time, as core:os read_dir gives it

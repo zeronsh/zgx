@@ -3,9 +3,7 @@
 // says how); in a browser, platform_folders_js.odin's.
 package zgx
 
-import "base:runtime"
 import "core:os"
-import "core:strings"
 
 // Keeps `folder`'s grant in `file`; whether the platform made one and it
 // was written.
@@ -13,24 +11,6 @@ remember_folder :: proc(folder, file: string) -> bool {
 	grant := Read_Into{allocator = context.temp_allocator}
 	if !zgx_folder_grant(raw_str(folder), read_into, &grant, nil) {return false}
 	return os.write_entire_file(file, transmute([]u8)grant.text) == nil
-}
-
-@(private)
-Resolved_Into :: struct {
-	path:      string,
-	renewed:   []u8,
-	stale:     bool,
-	allocator: runtime.Allocator,
-}
-@(private)
-resolved_into :: proc "c" (data, _: rawptr, path, renewed: Raw_Str, has_renewed: bool) {
-	context = handler_context
-	into := cast(^Resolved_Into)data
-	into.path = strings.clone(string(path.at[:path.len]), into.allocator)
-	if has_renewed {
-		into.renewed = transmute([]u8)strings.clone(string(renewed.at[:renewed.len]), context.temp_allocator)
-		into.stale = true
-	}
 }
 
 // The folder whose grant `file` keeps, made with `allocator`, if it still

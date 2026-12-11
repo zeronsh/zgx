@@ -151,7 +151,7 @@ pub(crate) fn file_value(path: &Path) -> Value {
 fn kept_file_value(platform: &PlatformService, path: &Path) -> Value {
     sized_file_value(path, platform.0.file_size(path))
 }
-fn sized_file_value(path: &Path, size: Option<u64>) -> Value {
+pub(crate) fn sized_file_value(path: &Path, size: Option<u64>) -> Value {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

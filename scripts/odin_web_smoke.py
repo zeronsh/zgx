@@ -7,8 +7,9 @@ work it gave `ui.background` ran after its `main` returned and posted back,
 a PNG decodes to its size and straight RGBA pixels, a drawing renders to a
 PNG, a menu it opens chooses, a file picked in the browser's file picker
 reads back, a file saves through the save picker's handle and, without
-one, downloads, and a prompt shows in the page, answered by a press and
-by Escape.
+one, downloads, a prompt shows in the page, answered by a press and by
+Escape, and a folder of the page's own is written, listed and read, kept,
+and found again once the page reloads.
 
     python3 scripts/odin_web_smoke.py <site>
 
@@ -157,6 +158,14 @@ def main() -> int:
             driver.click("Français")
             ok = until("asked for French, it formats from fr.json",
                        lambda: "Messages de 2 fichiers" in driver.text(), end)
+        driver.click("Use folder")
+        ok = until("a folder of the page's own is written, listed and read, and kept",
+                   lambda: "folder a.txt 11 | in a folder | kept true" in driver.text(), end) and ok
+        driver.call("POST", "/url", {"url": page})
+        until("the page loads again", lambda: "Hello from Odin" in driver.text(), end)
+        driver.click("Find folder")
+        ok = until("after a reload, the kept folder is found",
+                   lambda: "found /opfs/notes" in driver.text(), end) and ok
         errors = [e["message"] for e in driver.call("POST", "/se/log", {"type": "browser"}) or []
                   if e.get("level") == "SEVERE"]
         for e in errors:

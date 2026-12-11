@@ -51,6 +51,18 @@ impl Notification {
         self
     }
 }
+/// What a folder the platform keeps holds (`Platform::list_folder`): one
+/// entry, its path within the folder listed.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderEntry {
+    /// Its path within the listed folder, `/` between its parts.
+    pub path: String,
+    /// A folder, not a file.
+    pub folder: bool,
+    /// A file's size in bytes.
+    pub size: u64,
+}
 /// A folder a kept grant names (`Platform::resolve_folder`), its access
 /// begun.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -341,6 +353,34 @@ pub trait Platform {
         let _ = path;
         None
     }
+    /// What the folder at `path` holds, where the platform keeps it itself
+    /// (a page's, in its origin's private file system): each entry's path
+    /// within it, depth first in name order with `recursive`, `limit` at
+    /// most. None for a folder on disk.
+    #[doc(hidden)]
+    fn list_folder(
+        &self,
+        path: &std::path::Path,
+        recursive: bool,
+        limit: usize,
+    ) -> Option<Pending<Result<Vec<FolderEntry>, String>>> {
+        let _ = (path, recursive, limit);
+        None
+    }
+    /// `value` kept under `key` past this run where the host has no folder
+    /// of its own for it (a page's storage), or `key` forgotten with none:
+    /// whether the platform keeps it.
+    #[doc(hidden)]
+    fn keep(&self, key: &str, value: Option<&[u8]>) -> bool {
+        let _ = (key, value);
+        false
+    }
+    /// What `keep` kept under `key`, if anything.
+    #[doc(hidden)]
+    fn kept(&self, key: &str) -> Option<Vec<u8>> {
+        let _ = key;
+        None
+    }
     /// A grant to `folder`, which the user picked, kept past this run: what
     /// to store, for `resolve_folder` on a later launch. macOS's is a
     /// security-scoped bookmark, which reaches the folder sandboxed or not
@@ -481,6 +521,9 @@ pub fn unforwarded(wrap: impl FnOnce(PlatformService) -> PlatformService) -> Vec
     drop(w.read_file(folder));
     drop(w.write_file(folder, Vec::new(), false));
     let _ = w.file_size(folder);
+    drop(w.list_folder(folder, false, 0));
+    let _ = w.keep("", None);
+    let _ = w.kept("");
     let _ = w.bookmark_folder(folder);
     let _ = w.resolve_folder(&[]);
     w.release_folder(folder);
@@ -511,7 +554,7 @@ struct Probe {
 }
 impl Probe {
     /// Every `Platform` method, in the trait's order.
-    const METHODS: [&'static str; 39] = [
+    const METHODS: [&'static str; 42] = [
         "clipboard_text",
         "set_clipboard_text",
         "primary_text",
@@ -544,6 +587,9 @@ impl Probe {
         "read_file",
         "write_file",
         "file_size",
+        "list_folder",
+        "keep",
+        "kept",
         "bookmark_folder",
         "resolve_folder",
         "release_folder",
@@ -691,6 +737,23 @@ impl Platform for Probe {
     }
     fn file_size(&self, _: &std::path::Path) -> Option<u64> {
         self.heard("file_size");
+        None
+    }
+    fn list_folder(
+        &self,
+        _: &std::path::Path,
+        _: bool,
+        _: usize,
+    ) -> Option<Pending<Result<Vec<FolderEntry>, String>>> {
+        self.heard("list_folder");
+        None
+    }
+    fn keep(&self, _: &str, _: Option<&[u8]>) -> bool {
+        self.heard("keep");
+        false
+    }
+    fn kept(&self, _: &str) -> Option<Vec<u8>> {
+        self.heard("kept");
         None
     }
     fn bookmark_folder(&self, _: &std::path::Path) -> Option<Vec<u8>> {

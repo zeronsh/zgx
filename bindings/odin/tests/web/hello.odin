@@ -11,7 +11,10 @@
 // in-page menu) whose item's action comes to its handler, a file picked in
 // the browser's picker read (`ui.open_files`, `ui.read_file`), files saved
 // through the browser's save picker and as a download (`ui.save_file`,
-// `ui.write_file`), and a prompt answered in the page (`ui.prompt`).
+// `ui.write_file`), a prompt answered in the page (`ui.prompt`), and a
+// folder of the page's own written, listed and read (`ui.open_folder`,
+// `ui.list_folder`), kept and found again after the page reloads
+// (`ui.remember_folder`, `ui.remembered_folder`).
 //
 //	bindings/odin/web/build.sh bindings/odin/tests/web target/odin-web-hello \
 //	  -collection:lib=bindings/odin -collection:foreign=<folder>
@@ -19,6 +22,7 @@
 package hello
 
 import "core:fmt"
+import "core:strings"
 import ui "lib:zgx"
 
 LOCALES :: #directory + "/locales"
@@ -31,6 +35,9 @@ menu_said: ui.Str
 file_said: ui.Str
 saved_said: ui.Str
 asked: ui.Str
+folder_said: ui.Str
+folder_path: string
+folder_listed: string
 main_returned: bool
 
 add_one :: proc(n: ui.Int) {ui.add(n, 1)}
@@ -77,6 +84,40 @@ save :: proc() {
 		})
 	})
 }
+// A folder of the page's own: a file written in it, listed, read back, and
+// the folder kept for a later visit.
+use_folder :: proc() {
+	ui.open_folder({file_name = "notes"}, proc(path: string, err: string) {
+		if path == "" {
+			ui.set(folder_said, fmt.tprintf("no folder: %s", err))
+			return
+		}
+		folder_path = strings.clone(path)
+		ui.write_file(fmt.tprintf("%s/a.txt", path), transmute([]u8)string("in a folder"), proc(err: string) {
+			if err != "" {
+				ui.set(folder_said, fmt.tprintf("write failed: %s", err))
+				return
+			}
+			ui.list_folder(folder_path, proc(entries: []ui.Folder_Entry, err: string) {
+				if err != "" || len(entries) != 1 {
+					ui.set(folder_said, fmt.tprintf("listed %d: %s", len(entries), err))
+					return
+				}
+				folder_listed = fmt.aprintf("%s %d", entries[0].path, entries[0].size)
+				ui.read_file(fmt.tprintf("%s/a.txt", folder_path), proc(bytes: []u8, err: string) {
+					kept := ui.remember_folder(folder_path, "notes-folder")
+					ui.set(folder_said, fmt.tprintf("folder %s | %s | kept %v", folder_listed, string(bytes) if err == "" else err, kept))
+				})
+			})
+		})
+	})
+}
+// The folder kept on an earlier visit.
+find_folder :: proc() {
+	path, ok := ui.remembered_folder("notes-folder", context.temp_allocator)
+	ui.set(folder_said, fmt.tprintf("found %s", path) if ok else "none found")
+}
+
 ask :: proc() {
 	ui.prompt({title = "Discard changes?", description = "They can't be had back.", buttons = .Yes_No, level = .Warning}, proc(r: ui.Prompt_Response, _: string) {
 		ui.set(asked, fmt.tprintf("answered %v", r))
@@ -139,6 +180,7 @@ app :: proc() -> ui.Node {
 	file_said = ui.state("file waits")
 	saved_said = ui.state("save waits")
 	asked = ui.state("prompt waits")
+	folder_said = ui.state("folder waits")
 	ui.on_menu_action(heard_menu)
 	if !ui.background(work) {ui.set(done, "background didn't start")}
 	loaded := "i18n ok"
@@ -165,6 +207,9 @@ app :: proc() -> ui.Node {
 		ui.text({saved_said}),
 		ui.button({ui.on_click(ask), "Ask"}),
 		ui.text({asked}),
+		ui.button({ui.on_click(use_folder), "Use folder"}),
+		ui.button({ui.on_click(find_folder), "Find folder"}),
+		ui.text({folder_said}),
 	})
 }
 
