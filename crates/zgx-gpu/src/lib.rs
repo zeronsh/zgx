@@ -956,7 +956,20 @@ enum Shading {
 fn full_shading(quad: &Quad) -> Shading {
     match quad.shape[1] > 0. && quad.shape[2] > 0. && quad.shape[3] < 1.5 {
         true if quad.options[2] < 0.5 => Shading::Full,
+        _ if quad.shape[1] < 0. => ring_shading(quad),
         _ => Shading::Plain,
+    }
+}
+/// An unblurred shadow's ring (`shape.y` below zero, `chrome_shadow`):
+/// `Shading::Plain`, or the corners module's (chord.wgsl) for a rounded one
+/// whose corners are Skia's lines (`mask.y` below zero). Out of line: one
+/// test on the path of every other quad.
+#[cold]
+#[inline(never)]
+fn ring_shading(quad: &Quad) -> Shading {
+    match quad.mask[1] < 0. {
+        true => Shading::Continuous,
+        false => Shading::Plain,
     }
 }
 fn shading(quad: &Quad, scale: f32) -> Shading {
@@ -9564,6 +9577,18 @@ impl GpuRenderer {
             )
         });
     }
+    /// An unblurred shadow's rounded ring (`chrome_shadow`), its corners
+    /// drawn as Chrome's raster draws them by the corners module (chord.wgsl,
+    /// `ring_shading`), its quad alone: as a circle's while the module
+    /// compiles, and again once it has, as a continuous box is.
+    #[cold]
+    #[inline(never)]
+    fn chords_ready(&mut self, ring: &mut Quad) {
+        if !self.prepare_continuous() {
+            ring.mask[1] = 0.;
+            self.images_awaited = true;
+        }
+    }
     /// A box with continuous corners (`Scene::corner_curve`): its draw takes
     /// their pipeline and its quads say so. Out of line, and reached only in
     /// frames of scenes that have such boxes (`render_flat_taking::<_, true>`).
@@ -11869,13 +11894,15 @@ impl GpuRenderer {
                                     border: corners,
                                     mask: [0., spread, 0., 0.],
                                 };
-                                chrome_shadow(
+                                if chrome_shadow(
                                     &mut quad,
                                     style,
                                     shadow,
                                     item.effects.opacity,
                                     curved,
-                                );
+                                ) {
+                                    self.chords_ready(&mut quad);
+                                }
                                 let hole = own.iter().copied().fold(0., f32::max);
                                 // (Continuous corners' shadows paint under their
                                 // box too: drawn whole.)
@@ -23352,12 +23379,27 @@ pub(crate) fn continuous_source() -> String {
         );
         source = source.replace(line, continuous);
     }
+    assert!(
+        source.matches(RING_EDGE_LINE.0).count() == 1,
+        "draw.wgsl's ring edge"
+    );
+    source = source.replace(RING_EDGE_LINE.0, RING_EDGE_LINE.1);
     format!(
-        "{source}\n{}\n{}",
+        "{source}\n{}\n{}\n{}",
         wgsl!("continuous.wgsl"),
-        wgsl!("reach.wgsl")
+        wgsl!("reach.wgsl"),
+        wgsl!("chord.wgsl")
     )
 }
+/// draw.wgsl's ring's outer edge, and in the corners module that of a ring
+/// asking for Skia's lines at its corners (`mask.y` below zero, an
+/// unblurred shadow's: `chrome_shadow`), chord.wgsl's.
+const RING_EDGE_LINE: (&str, &str) = (
+    wgsl_text!("     color.a*=max(saturate(0.5-distance/aa)-hollow,0.);\n"),
+    wgsl_text!(
+        "     var ring_edge=saturate(0.5-distance/aa);\n     if v.mask.y<0.&&radius>0.&&min(q.x,q.y)>0.&&limit<0.75 {\n       let toward=select(vec2(-1.),vec2(1.),vec2(right,bottom));\n       let centre=(v.fade.xy+v.fade.zw*0.5+toward*(v.fade.zw*0.5-vec2(radius)))*viewport.z;\n       ring_edge=zgx_chord(v.position.xy,q,centre,toward,radius*viewport.z);\n     }\n     color.a*=max(ring_edge-hollow,0.);\n"
+    ),
+);
 /// The blends quads draw with besides premultiplied alpha, by name: gradient
 /// text's (`Shading::SourceIn`, `Shading::Behind`), for `tests/every_shader.rs`
 /// to make draw.wgsl's pipelines with.
@@ -23837,7 +23879,7 @@ fn chrome_shadow(
     shadow: &zgx::scene::BoxShadow,
     opacity: f32,
     curved: bool,
-) {
+) -> bool {
     let background = match style
         .decoration
         .as_deref()
@@ -23887,11 +23929,18 @@ fn chrome_shadow(
                 1.,
             ];
             quad.mask = NO_MASK;
-            return;
+            // Rounded: its corners Skia's lines, as Chrome's raster draws
+            // them (chord.wgsl, in the corners module: `ring_shading`).
+            let rounded = !square;
+            if rounded {
+                quad.mask[1] = -1.;
+            }
+            return rounded;
         }
     }
     quad.mask[1] = spread + inset;
     quad.shape[0] = (quad.shape[0] - inset).max(0.);
+    false
 }
 /// `push_shadow` for a box large enough to have an interior to leave out.
 #[inline(never)]

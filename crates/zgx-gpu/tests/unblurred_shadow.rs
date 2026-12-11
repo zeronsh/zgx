@@ -98,3 +98,101 @@ fn an_unblurred_shadows_edge_between_pixels_is_antialiased() {
         }
     }
 }
+
+/// A white pill (80 by 70, corners 35) at 15, 10 in a white window, ringed
+/// by an unblurred black shadow spread 4 points: its device pixels' red, row
+/// by row.
+fn ringed_pill(scale: f32) -> (usize, Vec<u8>) {
+    let (w, h) = (120., 100.);
+    let mut scene = Scene::new(w, h);
+    scene.set_pixel_scale(scale);
+    let root = scene.root();
+    scene.set_kind(
+        root,
+        NodeKind::Panel {
+            layout: Layout::Overlay,
+            quad: QuadStyle {
+                fill: WHITE,
+                ..Default::default()
+            },
+        },
+    );
+    let node = scene.append(
+        root,
+        NodeKind::Panel {
+            layout: Layout::Overlay,
+            quad: QuadStyle {
+                fill: WHITE,
+                radius: 35.,
+                shadow: Some(BoxShadow {
+                    color: Color(0, 0, 0, 255),
+                    offset: Transform { x: 0., y: 0. },
+                    blur_radius: 0.,
+                    spread: 4.,
+                }),
+                ..Default::default()
+            },
+        },
+        Style {
+            width: Some(80.),
+            height: Some(70.),
+            ..Default::default()
+        },
+    );
+    scene.set_transform(node, Transform { x: 15., y: 10. });
+    let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
+    let mut gpu = GpuRenderer::new(pw, ph).unwrap();
+    gpu.set_scale_factor(scale);
+    scene.prepare_layout();
+    scene.flush();
+    gpu.render(&scene, &[Rect::new(0., 0., w, h)]).unwrap();
+    let pixels = gpu.readback().unwrap();
+    (pw as usize, pixels.chunks(4).map(|p| p[0]).collect())
+}
+
+/// Device pixels from a pill's corner, with Chrome's coverage of each (of 255).
+type ChromeCovers = &'static [((i32, i32), u8)];
+
+/// A rounded shadow's ring is the lines Chrome's raster (Skia) makes of its
+/// curve, a little inside the circle, so its curve's edge pixels cover what
+/// Chrome's do: read from Chrome's own picture of such a ring (a white one
+/// spread 4 round a 35 px pill at the same place on the pixel grid), where
+/// the circle covered more than twice as much.
+#[test]
+fn a_rounded_unblurred_shadows_curve_covers_as_chromes_does() {
+    let _gpu_fixture = gpu_fixture();
+    let chrome: [(f32, ChromeCovers); 2] = [
+        (
+            1.,
+            &[
+                ((4, 10), 28),
+                ((16, 0), 29),
+                ((5, 9), 58),
+                ((0, 16), 30),
+                ((69, 65), 25),
+            ],
+        ),
+        (
+            2.,
+            &[
+                ((30, 2), 21),
+                ((24, 6), 42),
+                ((32, 1), 55),
+                ((6, 24), 54),
+                ((135, 133), 50),
+            ],
+        ),
+    ];
+    for (scale, pixels) in chrome {
+        let (width, red) = ringed_pill(scale);
+        let corner = ((15. * scale) as i32, (10. * scale) as i32);
+        for &((x, y), cover) in pixels {
+            let at = ((corner.1 + y) as usize) * width + (corner.0 + x) as usize;
+            let drawn = 255 - i32::from(red[at]);
+            assert!(
+                (drawn - i32::from(cover)).abs() <= 10,
+                "scale {scale}: pixel {x}, {y} covers {drawn}, Chrome's {cover}"
+            );
+        }
+    }
+}
