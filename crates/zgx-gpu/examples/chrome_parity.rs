@@ -33,6 +33,8 @@ mod borders;
 mod clips;
 #[path = "chrome_parity/filters.rs"]
 mod filters;
+#[path = "chrome_parity/gradients.rs"]
+mod gradients;
 
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
 const INK: Color = Color(24, 24, 27, 255);
@@ -817,6 +819,7 @@ fn scenes() -> Vec<Scene> {
     .chain(outlines::scenes())
     .chain(filters::scenes())
     .chain(clips::scenes())
+    .chain(gradients::scenes())
     .collect()
 }
 
