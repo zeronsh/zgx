@@ -458,6 +458,9 @@ fn is_convex(points: &[P], verbs: &[PVerb]) -> bool {
     if verbs.is_empty() {
         return true;
     }
+    if has_second_contour(verbs) {
+        return false;
+    }
     if is_concave_by_sign(points) {
         return false;
     }
@@ -506,6 +509,25 @@ fn is_convex(points: &[P], verbs: &[PVerb]) -> bool {
         return false;
     }
     !(state.first_dir == FirstDir::Unknown && state.reversals >= 3)
+}
+
+/// Whether a verb draws after the first contour ends: the loop of
+/// `is_convex` gives up there (a path of two contours isn't convex), sooner
+/// found by the verbs alone.
+fn has_second_contour(verbs: &[PVerb]) -> bool {
+    let mut drawn = false;
+    for (i, &verb) in verbs.iter().enumerate() {
+        let ends = match verb {
+            PVerb::Move => drawn,
+            PVerb::Close => true,
+            _ => false,
+        };
+        if ends {
+            return verbs[i + 1..].iter().any(|&v| v != PVerb::Move);
+        }
+        drawn |= verb != PVerb::Move;
+    }
+    false
 }
 
 fn is_concave_by_sign(points: &[P]) -> bool {
