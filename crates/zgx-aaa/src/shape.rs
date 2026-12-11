@@ -3,7 +3,8 @@
 //! pixel by its centre's distance to the shape's edge in device pixels,
 //! `saturate(d + 0.5)`, an ellipse's distance taken to first order
 //! (`f / |∇f|`). A stroke covers what its outer shape does and its inner
-//! one doesn't: `saturate(min(d_outer, −d_inner) + 0.5)`.
+//! one doesn't: `saturate(min(d_outer, −d_inner) + 0.5)`. A shape thinner
+//! than a pixel covers in proportion to its thickness.
 
 use alloc::vec::Vec;
 #[allow(unused_imports)]
@@ -98,6 +99,14 @@ pub(crate) fn coverage(
         half: [(r - l) * 0.5, (b - t) * 0.5],
         radii: [radii[0].min((r - l) * 0.5), radii[1].min((b - t) * 0.5)],
     };
+    // A shape thinner than a pixel covers in proportion: its distance's ramp
+    // narrowed to its thickness, `saturate(s · (d + 1 − s/2))` (Skia's
+    // analytic rrect, `s` its device thickness up to 1).
+    let thickness = match style {
+        Style::Fill => (2. * base.half[0] / grad[0]).min(2. * base.half[1] / grad[1]),
+        Style::Stroke { width, .. } => (width / grad[0]).min(width / grad[1]),
+    };
+    let scale = thickness.min(1.);
     let (outer, inner) = match style {
         Style::Fill => (base, None),
         Style::Stroke { width, join, .. } => {
@@ -173,7 +182,8 @@ pub(crate) fn coverage(
             if let Some(inner) = &inner {
                 d = d.min(-distance(inner, q, inv, grad));
             }
-            data.push(((d + 0.5).clamp(0., 1.) * 255. + 0.5) as u8);
+            let c = (scale * (d + 1. - 0.5 * scale)).clamp(0., 1.);
+            data.push((c * 255. + 0.5) as u8);
         }
     }
     Some(Mask {
@@ -339,5 +349,36 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn a_shape_thinner_than_a_pixel_covers_in_proportion() {
+        // A quarter-pixel line over [20, 20.25]: Chrome's 24 and 40 (its
+        // ramp narrowed to a quarter), where saturate(d + 0.5) gives 0 and 64.
+        let stroke = Style::Stroke {
+            width: 0.25,
+            join: Join::Miter,
+            cap: Cap::Butt,
+        };
+        let line = coverage(Shape::Line([20.125, 0.], [20.125, 10.]), stroke, ID, None).unwrap();
+        assert_eq!([19, 20, 21].map(|x| at(&line, x, 5)), [24, 40, 0],);
+        // A filled rect as thin covers the same.
+        let rect = coverage(
+            Shape::RoundRect([20., 0., 20.25, 10.], [0.; 2]),
+            Style::Fill,
+            ID,
+            None,
+        )
+        .unwrap();
+        assert_eq!([19, 20, 21].map(|x| at(&rect, x, 5)), [24, 40, 0]);
+        // A pixel or more wide, the ramp is the whole pixel's.
+        let wide = coverage(
+            Shape::RoundRect([20., 0., 21.25, 10.], [0.; 2]),
+            Style::Fill,
+            ID,
+            None,
+        )
+        .unwrap();
+        assert_eq!([19, 20, 21].map(|x| at(&wide, x, 5)), [0, 255, 64]);
     }
 }
