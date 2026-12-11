@@ -132,8 +132,42 @@ fn faces_back_to_back_show_one_at_a_time_as_their_card_turns() {
 
 #[test]
 fn children_kept_in_3d_paint_from_the_farthest() {
-    // Turned 60 degrees about y, its left side comes nearer: the left
-    // child, first as written, paints (and hits) over the right one.
+    // Two cards stood up 40 points apart along the parent's depth: the
+    // nearer, written first, paints over the farther.
+    let card = |color| div().absolute().left(40.).top(10.).w(40.).h(40.).bg(color);
+    let (mut ui, parent, children) = tilted_box(
+        (100., 60.),
+        (120., 60.),
+        (0., 30.),
+        true,
+        vec![card(BLUE), card(GOLD)],
+    );
+    for (child, z) in children.iter().zip([20., -20.]) {
+        let css = zgx::css_transform::CssTransform {
+            transform: zgx::css_transform::parse_transform(&format!("translateZ({z}px)")),
+            ..Default::default()
+        };
+        (ui.scene.borrow_mut()).set_css_transform(*child, Some(std::sync::Arc::new(css)));
+    }
+    frame(&mut ui);
+    let order = |ui: &Ui| {
+        let scene = ui.scene.borrow();
+        let items = scene.layer_items(Some(parent));
+        let at = |id: NodeId| items.iter().position(|item| item.id == id).unwrap();
+        at(children[0]) > at(children[1])
+    };
+    assert!(order(&ui), "the nearer card paints last");
+    // Flat again, in order as written.
+    ui.scene.borrow_mut().set_preserve_3d(parent, false);
+    frame(&mut ui);
+    assert!(!order(&ui));
+    assert!(!ui.scene.borrow().preserves_3d(parent));
+}
+
+#[test]
+fn children_in_their_parents_plane_paint_as_written() {
+    // In the parent's own plane, turned either way, as Chrome orders
+    // planes that lie on one another: as written.
     let child = |left: f32, color| div().absolute().left(left).top(10.).w(40.).h(40.).bg(color);
     let (mut ui, parent, children) = tilted_box(
         (100., 60.),
@@ -142,14 +176,13 @@ fn children_kept_in_3d_paint_from_the_farthest() {
         true,
         vec![child(0., BLUE), child(80., GOLD)],
     );
-    let order = |ui: &Ui| {
+    let written = |ui: &Ui| {
         let scene = ui.scene.borrow();
         let items = scene.layer_items(Some(parent));
         let at = |id: NodeId| items.iter().position(|item| item.id == id).unwrap();
-        at(children[0]) > at(children[1])
+        at(children[0]) < at(children[1])
     };
-    assert!(order(&ui), "the nearer, left child paints last");
-    // Turned the other way, its right side comes nearer.
+    assert!(written(&ui));
     ui.scene.borrow_mut().set_local_transform(
         parent,
         zgx::scene::LocalTransform {
@@ -158,10 +191,56 @@ fn children_kept_in_3d_paint_from_the_farthest() {
         },
     );
     frame(&mut ui);
-    assert!(!order(&ui), "the nearer, right child paints last");
-    // Flat again, in order as written.
+    assert!(written(&ui));
+}
+
+#[test]
+fn a_card_crossing_its_floor_paints_in_two_parts_around_it() {
+    // A floor tipped back 50 degrees and a card standing out of it turned
+    // 60 degrees about its upright middle, its right side away: its right
+    // half, behind the floor, paints under it, its left half over it
+    // (Chrome's BSP split).
+    let floor = div().absolute().left(0.).top(0.).w(120.).h(80.).bg(GOLD);
+    let (mut ui, parent, children) = tilted_box(
+        (100., 60.),
+        (120., 80.),
+        (50., 0.),
+        true,
+        vec![floor, standing()],
+    );
+    let parts = |ui: &Ui| {
+        let scene = ui.scene.borrow();
+        let items = scene.layer_items(Some(parent));
+        (items.iter())
+            .filter(|item| children.contains(&item.id))
+            .map(|item| (item.id, item.bounds))
+            .collect::<Vec<_>>()
+    };
+    let got = parts(&ui);
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert_eq!(
+        (got[0].0, got[1].0, got[2].0),
+        (children[1], children[0], children[1])
+    );
+    assert!(ui.scene.borrow().paints_in_parts(children[1]));
+    assert!(!ui.scene.borrow().paints_in_parts(children[0]));
+    // Each part its half of the card's 60-point box, cut down its middle.
+    let (far, near, floor) = (got[0].1, got[2].1, got[1].1);
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    assert!(close(far.width, 30.) && close(near.width, 30.), "{got:?}");
+    assert!(
+        close(far.x - near.x, 30.) && close(far.height, 50.),
+        "{got:?}"
+    );
+    assert!(
+        close(floor.width, 120.) && close(floor.height, 80.),
+        "{got:?}"
+    );
+    // Drawn flat on the floor, it paints whole.
     ui.scene.borrow_mut().set_preserve_3d(parent, false);
     frame(&mut ui);
-    assert!(!order(&ui));
-    assert!(!ui.scene.borrow().preserves_3d(parent));
+    let got = parts(&ui);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(close(got[1].1.width, 60.), "{got:?}");
+    assert!(!ui.scene.borrow().paints_in_parts(children[1]));
 }

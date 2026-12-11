@@ -2538,6 +2538,29 @@ pub(crate) enum MadeMask {
     /// `set_css_mask`'s.
     Css(crate::decoration::CssMask),
 }
+/// A parent keeping 3D whose children cross: the order they paint in and
+/// each cut child's parts (`SeenMaps::sequences`, `SeenMaps::pieces`).
+type Split = (Vec<NodeId>, Vec<(NodeId, Vec<[f32; 4]>)>);
+/// Children of a parent keeping 3D past which `place_seen` orders them by
+/// their centres alone, not cut (`plane_split` compares each pair).
+const SPLIT_CHILDREN: usize = 64;
+/// `hits` each once, where it is first (topmost).
+#[cold]
+#[inline(never)]
+fn once_each(hits: &mut Vec<NodeId>) {
+    let mut seen: Vec<NodeId> = Vec::with_capacity(hits.len());
+    hits.retain(|hit| {
+        let first = !seen.contains(hit);
+        seen.push(*hit);
+        first
+    });
+}
+/// The parents `place_seen` last gave a paint sequence.
+fn cold_split_parents(scene: &Scene) -> impl Iterator<Item = NodeId> + '_ {
+    (scene.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+        .into_iter()
+        .flat_map(|seen| seen.sequences.keys().copied())
+}
 /// Parents seeing their children in perspective or keeping them in 3D, and
 /// those children (`ColdMaps::seen`).
 #[derive(Default)]
@@ -2555,6 +2578,13 @@ struct SeenMaps {
     /// Nodes moved by a CSS transform the box's size or a depth makes
     /// (`set_css_transform`), made at each one's size as it flushes.
     css: NodeMap<Arc<crate::css_transform::CssTransform>>,
+    /// Parents keeping 3D whose children cross, the order they paint in
+    /// (`plane_split`): a child cut by another's plane is in it again for
+    /// each part (`Scene::paint_sequence`).
+    sequences: NodeMap<Box<[NodeId]>>,
+    /// Those cut children's parts, in the order they paint
+    /// (`Scene::paints_in_parts`).
+    pieces: NodeMap<Box<[[f32; 4]]>>,
 }
 /// What few scenes have, by node; each entry goes with its node.
 #[derive(Default)]
@@ -7312,6 +7342,57 @@ impl Scene {
             None => self.children_raw(node),
         }
     }
+    /// Whether layer `id` paints in parts, crossing another's plane in 3D
+    /// (`Scene::set_preserve_3d`): then each of its items is one part, its
+    /// `bounds` that part of its box, which a renderer cuts its composite
+    /// to (what it holds past its box's uncut sides is cut too).
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn paints_in_parts(&self, id: NodeId) -> bool {
+        (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+            .is_some_and(|seen| seen.pieces.contains_key(&id))
+    }
+    /// Whether any child in 3D paints in parts (`SeenMaps::sequences`).
+    #[inline]
+    fn paints_pieces(&self) -> bool {
+        (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+            .is_some_and(|seen| !seen.pieces.is_empty())
+    }
+    /// Each part of a child in 3D cut by another's plane its part of its
+    /// box as its bounds (`paints_in_parts`), its composites in the order
+    /// they paint. After the walk, which gives each the whole box.
+    #[cold]
+    #[inline(never)]
+    fn give_pieces(&self, items: &mut [PaintItem<'_>]) {
+        let Some(seen) = self.cold.as_ref().and_then(|cold| cold.seen.as_deref()) else {
+            return;
+        };
+        let mut given: Vec<(NodeId, usize)> = Vec::new();
+        for item in items {
+            let Some(pieces) = seen.pieces.get(&item.id).filter(|_| item.isolated) else {
+                continue;
+            };
+            let at = match given.iter_mut().find(|(id, _)| *id == item.id) {
+                Some((_, at)) => {
+                    *at += 1;
+                    *at
+                }
+                None => {
+                    given.push((item.id, 0));
+                    0
+                }
+            };
+            let Some(&piece) = pieces.get(at) else {
+                continue;
+            };
+            let b = item.bounds;
+            let (x0, y0) = (b.x + piece[0].max(0.), b.y + piece[1].max(0.));
+            let x1 = (b.x + piece[2].min(b.width)).max(x0);
+            let y1 = (b.y + piece[3].min(b.height)).max(y0);
+            item.bounds = Rect::new(x0, y0, x1 - x0, y1 - y0);
+        }
+    }
     /// How many nodes hit tests have visited so far: a test's measure of
     /// their work. Debug builds count; a release build says 0.
     #[doc(hidden)]
@@ -7818,6 +7899,10 @@ impl Scene {
             hits.retain(|hit| !self.inert.iter().any(|inert| self.is_within(*hit, *inert)));
         }
         hits.reverse();
+        // A child cut in 3D paints, so is walked, once a part.
+        if POPUPS && self.paints_pieces() {
+            once_each(&mut hits);
+        }
         hits
     }
     /// `hit_test_walk` for a scene with hit targets (`set_hit_target`): the
@@ -7982,6 +8067,10 @@ impl Scene {
             hits.retain(|hit| !self.inert.iter().any(|inert| self.is_within(*hit, *inert)));
         }
         hits.reverse();
+        // A child cut in 3D paints, so is walked, once a part.
+        if POPUPS && self.paints_pieces() {
+            once_each(&mut hits);
+        }
         hits
     }
     /// The topmost node at `x`, `y`, containers included; call after
@@ -10159,6 +10248,8 @@ impl Scene {
                         || seen.preserved.contains_key(&id)
                         || seen.depth_ranks.contains_key(&id)
                         || seen.css.contains_key(&id)
+                        || seen.sequences.contains_key(&id)
+                        || seen.pieces.contains_key(&id)
                 })
         }) || self.has_own_text_shadows(id)
             || self.backface_hidden(id);
@@ -10354,6 +10445,9 @@ impl Scene {
         parents.dedup();
         let mut wanted: NodeMap<Seen> = NodeMap::default();
         let mut orders: Vec<(NodeId, Vec<NodeId>)> = Vec::new();
+        // Each parent keeping 3D: its paint sequence and its cut children's
+        // parts, where any child is cut.
+        let mut split: Vec<(NodeId, Option<Split>)> = Vec::new();
         for (_, parent) in parents {
             let node = self.node(parent);
             let b = node.bounds;
@@ -10392,7 +10486,46 @@ impl Scene {
                     },
                 );
             }
-            if within {
+            if within && children.len() <= SPLIT_CHILDREN {
+                // Farthest first, as Chrome orders them (`plane_split`):
+                // a child crossing another's plane twice, a part on each
+                // side, where it can be cut.
+                let planes: Vec<crate::plane_split::Plane> = (children.iter())
+                    .map(|&child| {
+                        let b = self.node(child).bounds;
+                        crate::plane_split::Plane {
+                            map: Solid::translation(b.x, b.y)
+                                .then(own_map(child))
+                                .then(after),
+                            size: (b.width as f64, b.height as f64),
+                            cuttable: self.is_layer(child)
+                                && !cold.preserved.contains_key(&child)
+                                && self.stack_level(child) == 0,
+                        }
+                    })
+                    .collect();
+                let parts = crate::plane_split::order(&planes);
+                let mut order: Vec<NodeId> = Vec::with_capacity(children.len());
+                for part in &parts {
+                    if !order.contains(&children[part.index]) {
+                        order.push(children[part.index]);
+                    }
+                }
+                if parts.len() > children.len() {
+                    let sequence = parts.iter().map(|part| children[part.index]).collect();
+                    let pieces = (children.iter().enumerate())
+                        .filter(|(index, _)| parts.iter().filter(|p| p.index == *index).count() > 1)
+                        .map(|(index, &child)| {
+                            let crops = parts.iter().filter(|p| p.index == index);
+                            (child, crops.map(|p| p.crop).collect())
+                        })
+                        .collect();
+                    split.push((parent, Some((sequence, pieces))));
+                } else {
+                    split.push((parent, None));
+                }
+                orders.push((parent, order));
+            } else if within {
                 // Farthest first: by how near each one's centre comes.
                 let mut by_depth: Vec<(f64, NodeId)> = (children.iter())
                     .map(|&child| {
@@ -10406,6 +10539,7 @@ impl Scene {
                     .collect();
                 by_depth.sort_by(|a, b| a.0.total_cmp(&b.0));
                 orders.push((parent, by_depth.into_iter().map(|(_, id)| id).collect()));
+                split.push((parent, None));
             }
         }
         for (&id, css) in &cold.css {
@@ -10474,6 +10608,16 @@ impl Scene {
                 restacked.push(parent);
             }
         }
+        // Parents whose children no longer cross, or no longer keep 3D.
+        let kept: Vec<NodeId> = (cold_split_parents(self))
+            .filter(|parent| !split.iter().any(|(id, _)| id == parent))
+            .collect();
+        split.extend(kept.into_iter().map(|parent| (parent, None)));
+        for (parent, wanted) in split {
+            if self.set_split(parent, wanted) {
+                restacked.push(parent);
+            }
+        }
         restacked.sort_by_key(|id| id.index);
         restacked.dedup();
         for parent in restacked {
@@ -10482,6 +10626,51 @@ impl Scene {
                 self.damage_subtree(parent);
             }
         }
+    }
+    /// Give `parent` keeping 3D its children's paint sequence and their
+    /// parts where any is cut (`plane_split`), or none: whether that
+    /// changed, which repaints it.
+    #[cold]
+    #[inline(never)]
+    fn set_split(&mut self, parent: NodeId, wanted: Option<Split>) -> bool {
+        let Some(maps) = self.cold.as_mut().and_then(|cold| cold.seen.as_deref_mut()) else {
+            return false;
+        };
+        let same = match (&wanted, maps.sequences.get(&parent)) {
+            (None, None) => true,
+            (Some((sequence, pieces)), Some(held)) => {
+                **held == **sequence
+                    && (pieces.iter()).all(|(child, crops)| {
+                        maps.pieces.get(child).is_some_and(|c| **c == **crops)
+                    })
+            }
+            _ => false,
+        };
+        if same {
+            return false;
+        }
+        let held = maps.sequences.remove(&parent);
+        let mut touched: Vec<NodeId> = held.iter().flat_map(|s| s.iter().copied()).collect();
+        for child in &touched {
+            maps.pieces.remove(child);
+        }
+        if let Some((sequence, pieces)) = wanted {
+            touched.extend(sequence.iter().copied());
+            maps.sequences.insert(parent, sequence.into_boxed_slice());
+            for (child, crops) in pieces {
+                maps.pieces.insert(child, crops.into_boxed_slice());
+            }
+        }
+        touched.push(parent);
+        touched.sort_by_key(|id| id.index);
+        touched.dedup();
+        for id in touched {
+            if self.contains(id) {
+                self.sync_cold(id);
+            }
+        }
+        self.geometry_revision = self.geometry_revision.wrapping_add(1);
+        true
     }
     /// Keep `id` at `top` below the top of the scroll view around it once
     /// scrolling would take it past, inside its parent (CSS's `position:
@@ -11163,7 +11352,10 @@ impl Scene {
     #[inline(never)]
     fn restack(&mut self, parent: NodeId) {
         self.finish_pending_children();
-        let order = {
+        let sequence = (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+            .and_then(|seen| seen.sequences.get(&parent))
+            .map(|sequence| sequence.to_vec());
+        let order = sequence.or_else(|| {
             let children = self.children_raw(self.tree_node(parent));
             children
                 .iter()
@@ -11175,7 +11367,7 @@ impl Scene {
                     order.sort_by_key(|child| (self.stack_level(*child), self.depth_rank(*child)));
                     order
                 })
-        };
+        });
         // Painted, and hit, in another order (`interaction_revision`).
         self.geometry_revision = self.geometry_revision.wrapping_add(1);
         let maps = self.cold.get_or_insert_default();
@@ -11256,6 +11448,8 @@ impl Scene {
                 seen.given.remove(&id);
                 seen.depth_ranks.remove(&id);
                 seen.css.remove(&id);
+                seen.sequences.remove(&id);
+                seen.pieces.remove(&id);
             }
             if maps.corner_radii.remove(&id).is_some() {
                 self.corner_boxes -= 1;
@@ -20979,6 +21173,11 @@ macro_rules! layer_items_walk_impl {
         // put right after the walk, which takes no check for them.
         if scene.has_outside_fade() {
             scene.outside_own_fades(&mut result);
+        }
+        // Parts of children cut in 3D, in a parent painting in its own
+        // order alone.
+        if $popups && scene.paints_pieces() {
+            scene.give_pieces(&mut result);
         }
         result
     }};

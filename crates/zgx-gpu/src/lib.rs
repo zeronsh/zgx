@@ -11626,6 +11626,12 @@ impl GpuRenderer {
                     // perspective (`options.z` 2), divided by `w` there too.
                     let mut m = matrix.unwrap_or_default();
                     let projective = matrix.is_some_and(|m| m.affine().is_none());
+                    // In perspective, it may be a part of a layer cut in 3D:
+                    // its quad cut to it.
+                    let (bounds, uv) = match projective {
+                        true => part_quad(scene, bounds, uv, &item),
+                        false => (bounds, uv),
+                    };
                     // Zoomed: its corner on a pixel of this target, so its texels
                     // land on pixels (`prepare_layer`).
                     if layer.exact && !projective {
@@ -22117,6 +22123,39 @@ fn bled_quad(bounds: Rect, uv: [f32; 4], reach: Rect) -> (Rect, [f32; 4]) {
             uv[1] + (grown.y - bounds.y) * dv,
             grown.width * du,
             grown.height * dv,
+        ],
+    )
+}
+/// A layer's quad in perspective cut to `item`'s bounds where it is a part
+/// of a layer cut in 3D (`Scene::paints_in_parts`): what of it lies there,
+/// its uv cut alike. Out of line: only a layer crossing another's plane in
+/// 3D paints in parts.
+#[cold]
+#[inline(never)]
+fn part_quad(
+    scene: &zgx::scene::Scene,
+    bounds: Rect,
+    uv: [f32; 4],
+    item: &zgx::scene::PaintItem<'_>,
+) -> (Rect, [f32; 4]) {
+    if !scene.paints_in_parts(item.id) {
+        return (bounds, uv);
+    }
+    let part = item.bounds;
+    let (x0, y0) = (bounds.x.max(part.x), bounds.y.max(part.y));
+    let x1 = (bounds.x + bounds.width).min(part.x + part.width).max(x0);
+    let y1 = (bounds.y + bounds.height).min(part.y + part.height).max(y0);
+    let (du, dv) = (
+        uv[2] / bounds.width.max(1e-6),
+        uv[3] / bounds.height.max(1e-6),
+    );
+    (
+        Rect::new(x0, y0, x1 - x0, y1 - y0),
+        [
+            uv[0] + (x0 - bounds.x) * du,
+            uv[1] + (y0 - bounds.y) * dv,
+            (x1 - x0) * du,
+            (y1 - y0) * dv,
         ],
     )
 }

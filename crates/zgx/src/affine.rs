@@ -530,6 +530,12 @@ impl Solid {
         let m = self.0;
         m[2][0] * x as f64 + m[2][1] * y as f64 + m[2][3]
     }
+    /// Where it takes the plane's point (`x`, `y`): x, y, z and w, not yet
+    /// divided.
+    pub(crate) fn apply(self, x: f64, y: f64) -> [f64; 4] {
+        let m = self.0;
+        std::array::from_fn(|row| m[row][0] * x + m[row][1] * y + m[row][3])
+    }
     /// Whether it turns the plane's back to the eye, as Chrome tells
     /// (`gfx::Transform::IsBackFaceVisible`): the inverse's depth-to-depth
     /// factor is negative. A mirror in the plane (a negative scale) is not.
