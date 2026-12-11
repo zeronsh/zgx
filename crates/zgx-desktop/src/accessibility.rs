@@ -5416,6 +5416,61 @@ mod atspi_tests {
         assert!(state("Alpha").contains(State::Expandable | State::Expanded));
         assert!(state("Beta").contains(State::Expandable | State::Collapsed));
         assert!(!state("Apple").contains(State::Expandable));
+        // Each one's level, as a browser tells a tree item's.
+        let level = |name| {
+            named(AtspiRole::TreeItem, name)
+                .attributes()
+                .unwrap()
+                .get("level")
+                .cloned()
+        };
+        assert_eq!(level("Alpha").as_deref(), Some("1"));
+        assert_eq!(level("Apple").as_deref(), Some("2"));
+    }
+
+    /// A heading tells its level (`level`), which Orca says ("heading level
+    /// 2"), as a browser's does.
+    #[test]
+    fn a_heading_tells_its_level() {
+        let mut ui = Ui::new(400., 300.);
+        ui.mount(
+            column()
+                .child(text("Title").heading(1))
+                .child(text("Section").heading(2))
+                .child(text("Body")),
+        );
+        ui.prepare_frame();
+        let update = AccessibilityTree::new().update(
+            &ui.scene.borrow(),
+            &ui.semantics.borrow(),
+            None,
+            "Test",
+            1.,
+        );
+        let adapter = Adapter::new(
+            &AppContext::new(None),
+            Quiet,
+            update,
+            true,
+            WindowBounds::default(),
+            Ignore,
+        );
+        let mut nodes = Vec::new();
+        walk(
+            &adapter,
+            adapter.platform_node(adapter.root_id()),
+            &mut nodes,
+        );
+        let level = |name: &str| {
+            let node = nodes
+                .iter()
+                .find(|n| n.name().unwrap() == name || n.text(0, -1).is_ok_and(|t| t == name))
+                .unwrap_or_else(|| panic!("no {name}"));
+            node.attributes().unwrap().get("level").cloned()
+        };
+        assert_eq!(level("Title").as_deref(), Some("1"));
+        assert_eq!(level("Section").as_deref(), Some("2"));
+        assert_eq!(level("Body"), None);
     }
 
     #[test]

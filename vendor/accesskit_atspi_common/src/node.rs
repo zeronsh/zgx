@@ -467,6 +467,11 @@ impl NodeWrapper<'_> {
         if let Some(toolkit) = self.0.author_id().and_then(crate::embedded_toolkit) {
             attributes.insert("toolkit", toolkit.to_string());
         }
+        // zgx patch: a heading's or a tree item's level, as a browser tells
+        // it (ZGX_PATCH.md): Orca says "heading level 2" from it.
+        if let Some(level) = self.0.level() {
+            attributes.insert("level", level.to_string());
+        }
         // zgx patch: a drop-down's choice, as GTK 4 tells it (ZGX_PATCH.md):
         // what Orca reads first for a combo box's value. A drop-down opens
         // as a button does; an editable combo box's value is its text.

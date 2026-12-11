@@ -121,6 +121,11 @@ Chromium give it:
    pixels, which went out unchanged, so a 14 px text said "14" where GTK
    says "10.5".
 
+13. A heading's or a tree item's level (`accesskit_atspi_common/src/node.rs`,
+   `attributes`) as its `level` object attribute, as Chrome and WebKit tell
+   it, which Orca reads for "heading level 2". AccessKit had it on the node
+   but never told AT-SPI.
+
 zgx-desktop's `atspi_tests` (`src/accessibility.rs`, Linux) read a zgx
 data grid and tree, and an invalid field, through the patched adapter.
 Run the vendored tests with

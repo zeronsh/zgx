@@ -24,6 +24,8 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
             colour as default attributes and as its run's, as GTK's does,
             and Orca's read-formatting (Orca+F) says them (before, both
             were empty and Orca said none).
+  heading   The heading tells its level (`level` 1), as a browser's does,
+            which Orca says as "heading level 1" (before, no level).
   orca-keys The window says it is active (window:activate), and Orca's
             commands stay Orca's: keypad Enter ("where am I") in the text
             view is spoken and types nothing, as in GTK, where before it
@@ -41,7 +43,7 @@ import sys
 import time
 from platform_smoke import private_runtime, stop, wait_for_wm
 
-CHECKS = ("password", "text", "editable", "drop-down", "attributes", "orca-keys")
+CHECKS = ("password", "text", "editable", "drop-down", "attributes", "heading", "orca-keys")
 
 
 class Session:
@@ -385,6 +387,15 @@ def check_attributes(s, report):
     if not any("Sans" in said or "size" in said.lower() for said in speech):
         failures.append(f"Orca's read-formatting said none of the entry's attributes: {speech!r}")
     assert not failures, "; ".join(failures)
+
+
+def check_heading(s, report):
+    """Chrome and WebKit: a heading's `level` object attribute."""
+    heading = next((node for node in s.nodes() if node.get_role_name() == "heading"), None)
+    assert heading is not None, "no heading on the AT-SPI desktop"
+    attributes = s.Atspi.Accessible.get_attributes(heading) or {}
+    report.update(heading_attributes=dict(attributes))
+    assert attributes.get("level") == "1", f"the heading's level is {attributes.get('level')!r}, not '1': {dict(attributes)}"
 
 
 def check_orca_keys(s, report):
