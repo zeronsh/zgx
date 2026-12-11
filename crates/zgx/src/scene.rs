@@ -150,37 +150,34 @@ fn column_sized_by_children(node: &Node) -> bool {
         && style.justify == Justify::Start
         && style.align != Align::Baseline
 }
-/// The room `kind`'s border takes of a column's layout.
-/// Whether an absolute child without insets, aligned `across` in a parent
-/// of `justify`, lies at the parent's content box's top left
-/// (`static_place` there), in a row, a column or an overlay alike.
-#[inline]
 /// Whether a flex child of `style` may meet a limit or share out less than
-/// the room (`FLEX_CLAMPS`).
+/// the room (`FLEX_CLAMPS`): a limit the flex loop reads (its options'
+/// aren't), or a factor between 0 and 1.
 #[inline(always)]
 fn clamps_flex(style: &Style) -> bool {
-    let fractional = |factor: f32| factor > 0.0 && factor < 1.0;
+    // Between 0 and 1, as one compare of its bits (a positive float's
+    // order is its bits'); tested whole, without a branch each.
+    let fractional = |factor: f32| factor.to_bits().wrapping_sub(1) < 1.0_f32.to_bits() - 1;
     style.min_width.is_some()
-        || style.max_width.is_some()
-        || style.min_height.is_some()
-        || style.max_height.is_some()
-        || fractional(style.flex_grow)
-        || fractional(style.flex_shrink)
-        || style.layout_options.as_deref().is_some_and(|o| {
-            o.min_width.is_some()
-                || o.max_width.is_some()
-                || o.min_height.is_some()
-                || o.max_height.is_some()
-        })
+        | style.max_width.is_some()
+        | style.min_height.is_some()
+        | style.max_height.is_some()
+        | fractional(style.flex_grow)
+        | fractional(style.flex_shrink)
 }
 /// Whether an absolute node of `style` is aligned across by itself
 /// (`align_self`), which `static_places` places by.
+#[inline]
 fn self_aligned(style: &Style) -> bool {
     style
         .layout_options
         .as_deref()
         .is_some_and(|options| options.align_self.is_some())
 }
+/// Whether an absolute child without insets, aligned `across` in a parent
+/// of `justify`, lies at the parent's content box's top left
+/// (`static_place` there), in a row, a column or an overlay alike.
+#[inline]
 fn places_at_start(justify: Justify, across: Align) -> bool {
     let along = matches!(
         justify,
@@ -216,6 +213,7 @@ fn static_place(
         Layout::Column | Layout::Overlay => (across(free_w), along(free_h)),
     }
 }
+/// The room `kind`'s border takes of a column's layout.
 fn column_border(kind: &NodeKind) -> Insets {
     match kind {
         NodeKind::Panel { quad, .. } => quad.layout_border(),
@@ -14796,8 +14794,12 @@ impl Scene {
         kept: &mut [Constraints],
         allocated: &mut [bool],
         bases: &[f32],
+        // The flex loop's own lists and round, as it passes them (the call
+        // as it was, so the loop's code is too): the resolution starts over.
+        _frozen: &mut Vec<bool>,
         floors: &mut [Option<f32>],
-        remaining: f32,
+        _weights: &mut Vec<f32>,
+        (_, remaining, _): (usize, f32, f32),
     ) {
         let FlexRounds {
             id,
@@ -15348,8 +15350,10 @@ impl Scene {
                                 &mut kept,
                                 &mut allocated,
                                 &bases,
+                                &mut frozen,
                                 &mut floors,
-                                remaining,
+                                &mut weights,
+                                (0, remaining, weight),
                             );
                             break 'round;
                         }
@@ -15411,8 +15415,10 @@ impl Scene {
                                     &mut kept,
                                     &mut allocated,
                                     &bases,
+                                    &mut frozen,
                                     &mut floors,
-                                    remaining,
+                                    &mut weights,
+                                    (i, remaining, weight),
                                 );
                                 break 'round;
                             }
