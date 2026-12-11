@@ -28,6 +28,10 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
             colour as default attributes and as its run's, as GTK's does,
             and Orca's read-formatting (Orca+F) says them (before, both
             were empty and Orca said none).
+  rich      Rich text's spans each tell their look as attribute runs, as
+            GTK's label with Pango markup and a browser's paragraph do: the
+            bold span weight 700 over its four characters, the struck one
+            strikethrough (before, the text had no attributes at all).
   heading   The heading tells its level (`level` 1), as a browser's does,
             which Orca says as "heading level 1" (before, no level).
   states    Controls' states and relations as GTK's: the slider, progress
@@ -53,7 +57,7 @@ import sys
 import time
 from platform_smoke import private_runtime, stop, wait_for_wm
 
-CHECKS = ("password", "text", "editable", "drop-down", "combo", "attributes", "heading", "states", "orca-keys")
+CHECKS = ("password", "text", "editable", "drop-down", "combo", "attributes", "rich", "heading", "states", "orca-keys")
 
 
 class Session:
@@ -420,6 +424,27 @@ def check_attributes(s, report):
         failures.append(f"the entry's run at 0 is {start}..{end}, not its whole text, 0..34")
     if not any("Sans" in said or "size" in said.lower() for said in speech):
         failures.append(f"Orca's read-formatting said none of the entry's attributes: {speech!r}")
+    assert not failures, "; ".join(failures)
+
+
+def check_rich(s, report):
+    """GTK3: a label with markup "Plain <b>bold</b> and <s>struck</s> end"
+    has runs 0..6 (none beyond the defaults), 6..10 weight 700, 15..21
+    strikethrough true."""
+    Text, label = s.Atspi.Text, s.find("Plain bold and struck end")
+    assert label is not None, "no rich text label on the AT-SPI desktop"
+    runs = {}
+    for offset in (0, 6, 15):
+        attributes, start, end = Text.get_attribute_run(label, offset, False)
+        runs[offset] = (dict(attributes or {}), start, end)
+    report.update(rich_runs={str(k): list(v) for k, v in runs.items()})
+    failures = []
+    if runs[6][1:] != (6, 10) or runs[6][0].get("weight") != "700":
+        failures.append(f"the bold span's run is {runs[6]}, not weight 700 over 6..10")
+    if runs[15][1:] != (15, 21) or runs[15][0].get("strikethrough") != "true":
+        failures.append(f"the struck span's run is {runs[15]}, not strikethrough over 15..21")
+    if runs[0][1:] != (0, 6) or "weight" in runs[0][0]:
+        failures.append(f"the plain span's run is {runs[0]}, not 0..6 at the defaults")
     assert not failures, "; ".join(failures)
 
 

@@ -164,6 +164,9 @@ pub struct AccessibilityTree {
     /// The atoms a field's runs took as one character each (`fold_units`),
     /// for the fields that have any.
     run_units: HashMap<NodeId, std::sync::Arc<[zgx::semantics::TextUnit]>>,
+    /// The rich text whose spans' looks a label's runs were told
+    /// (`TextLook::spans`), for the labels showing one.
+    rich_looks: HashMap<NodeId, std::sync::Arc<zgx::rich_text::RichText>>,
     /// The scene's `language_revision` at the last update: changed, every
     /// node is projected again, its language perhaps an ancestor's.
     language_revision: u64,
@@ -656,13 +659,18 @@ impl AccessibilityTree {
     }
     /// Label `id`'s text runs as AccessKit's `TextRun` nodes, given ids
     /// kept across updates, into `nodes`.
+    /// A rich text's runs are split where its `spans` change look, each
+    /// told its span's.
     fn push_runs(
         &mut self,
         id: NodeId,
         runs: Vec<TextRunData>,
+        spans: &[(std::ops::Range<usize>, TextLook<'_>)],
         (fx, fy): (f64, f64),
         nodes: &mut Vec<(AccessibleId, Node)>,
     ) {
+        let runs = split_runs(runs, spans);
+        let mut span = 0;
         let ids = self.text_runs.entry(id).or_default();
         ids.truncate(runs.len());
         while ids.len() < runs.len() {
@@ -677,6 +685,15 @@ impl AccessibilityTree {
         let count = runs.len();
         for (index, run) in runs.into_iter().enumerate() {
             let mut text = Node::new(accesskit::Role::TextRun);
+            while spans
+                .get(span)
+                .is_some_and(|(range, _)| range.end <= run.offsets[0])
+            {
+                span += 1;
+            }
+            if let Some((_, look)) = spans.get(span) {
+                look.set_on(&mut text);
+            }
             text.set_value(run.value);
             text.set_character_lengths(run.lengths);
             text.set_word_starts(run.words);
@@ -699,6 +716,18 @@ impl AccessibilityTree {
             }
             self.text_positions.insert(ids[index], (id, run.offsets));
             nodes.push((ids[index], text));
+        }
+    }
+    /// Keep `rich`, the rich text `id`'s runs were just told the looks of,
+    /// or forget the last if it shows none.
+    fn note_rich(&mut self, id: NodeId, rich: Option<&std::sync::Arc<zgx::rich_text::RichText>>) {
+        match rich {
+            Some(rich) => {
+                self.rich_looks.insert(id, rich.clone());
+            }
+            None => {
+                self.rich_looks.remove(&id);
+            }
         }
     }
     /// What changed in the accessible tree since the last update: nodes whose
@@ -955,10 +984,22 @@ impl AccessibilityTree {
             let field = matches!(semantic.role, Role::TextInput | Role::MultilineTextInput)
                 || (matches!(semantic.role, Role::SpinButton | Role::ComboBox)
                     && semantic.text_selection.is_some());
-            let look = (text || field)
+            let look_node = (text || field)
                 .then(|| semantics.text_node(id).or(text.then_some(id)))
                 .flatten()
-                .and_then(|node| TextLook::of(scene, node));
+                .filter(|node| scene.contains(*node));
+            let look = look_node.and_then(|node| TextLook::of(scene, node));
+            // A rich text's spans, each its own look, told by its runs: a
+            // change to any (a span recoloured) projects them again.
+            let rich = look_node.and_then(|node| match scene.kind(node) {
+                zgx::scene::NodeKind::RichText { text } => Some(text),
+                _ => None,
+            });
+            let rich_unchanged = match (rich, self.rich_looks.get(&id)) {
+                (None, None) => true,
+                (Some(now), Some(was)) => same_spans(now, was),
+                _ => false,
+            };
             // Reuse the existing cached node's geometry/children instead of
             // retaining another copy in the revision cache. Text runs must still
             // have live cached nodes/positions before omitting this projection.
@@ -984,6 +1025,7 @@ impl AccessibilityTree {
             if self.projection_revisions.get(&id) == Some(&revision)
                 && (far || self.run_boxes.get(&id).copied() == runs_at.filter(|_| !runs.is_empty()))
                 && self.blocks.contains(&id) == block
+                && rich_unchanged
                 && self.cache.get(&native).is_some_and(|cached| {
                     let counted = list_items.get(&id);
                     (far || cached.bounds() == Some(bounds))
@@ -1349,6 +1391,7 @@ impl AccessibilityTree {
                     })
                     && self.blocks.contains(&id) == block
                     && self.run_units.get(&id) == semantic.text_units.as_ref()
+                    && rich_unchanged
                     && self.text_runs.get(&id).is_none_or(|ids| {
                         ids.iter().all(|run| {
                             self.cache.contains_key(run) && self.text_positions.contains_key(run)
@@ -1421,7 +1464,9 @@ impl AccessibilityTree {
                     let lines = shown_box.map(|rect| vec![estimated_line(value, rect)]);
                     if let Some(runs) = text_run_data_on(value, block, lines.as_deref(), scale) {
                         let runs = self.fold_units(id, runs, semantic.text_units.as_ref());
-                        self.push_runs(id, cut_runs(runs, &cuts), (fx, fy), &mut nodes);
+                        let spans = TextLook::spans(scene, look_node, text_value);
+                        self.push_runs(id, cut_runs(runs, &cuts), &spans, (fx, fy), &mut nodes);
+                        self.note_rich(id, rich);
                     }
                 } else if let Some((dx, dy, now)) = shifted {
                     self.run_boxes.insert(id, now);
@@ -1463,10 +1508,13 @@ impl AccessibilityTree {
                         text_run_data_on(text_value.unwrap_or(""), block, lines.as_deref(), scale)
                     {
                         let runs = self.fold_units(id, runs, semantic.text_units.as_ref());
-                        self.push_runs(id, cut_runs(runs, &cuts), (fx, fy), &mut nodes);
+                        let spans = TextLook::spans(scene, look_node, text_value);
+                        self.push_runs(id, cut_runs(runs, &cuts), &spans, (fx, fy), &mut nodes);
+                        self.note_rich(id, rich);
                     } else {
                         self.text_runs.remove(&id);
                         self.run_units.remove(&id);
+                        self.rich_looks.remove(&id);
                     }
                 }
                 if let Some(ids) = self.text_runs.get(&id) {
@@ -1490,6 +1538,7 @@ impl AccessibilityTree {
             } else {
                 self.text_runs.remove(&id);
                 self.run_units.remove(&id);
+                self.rich_looks.remove(&id);
                 self.blocks.remove(&id);
             }
             if let Some(selection) = semantic.document_selection {
@@ -1710,6 +1759,7 @@ impl AccessibilityTree {
         self.text_runs.retain(|owner, _| visible.contains(owner));
         self.run_boxes.retain(|owner, _| visible.contains(owner));
         self.run_units.retain(|owner, _| visible.contains(owner));
+        self.rich_looks.retain(|owner, _| visible.contains(owner));
         self.blocks.retain(|owner| visible.contains(owner));
         self.long_runs.retain(|owner, _| visible.contains(owner));
         let (holders, contents, frames, moving, riding) =
@@ -2006,38 +2056,85 @@ fn cut_runs(
             while i < count && !cut(run.offsets[i]) {
                 i += 1;
             }
-            let (from, to) = (
-                run.offsets[start] - run.offsets[0],
-                run.offsets[i] - run.offsets[0],
-            );
-            let geometry = run.geometry.as_ref().map(|g| {
-                let (first, last) = (g.positions[start], g.positions[i - 1] + g.widths[i - 1]);
-                let (x0, x1) = if g.rtl {
-                    (g.bounds.x1 - last as f64, g.bounds.x1 - first as f64)
-                } else {
-                    (g.bounds.x0 + first as f64, g.bounds.x0 + last as f64)
-                };
-                RunGeometry {
-                    bounds: accesskit::Rect::new(x0, g.bounds.y0, x1, g.bounds.y1),
-                    positions: g.positions[start..i].iter().map(|p| p - first).collect(),
-                    widths: g.widths[start..i].to_vec(),
-                    rtl: g.rtl,
-                }
-            });
-            out.push(TextRunData {
-                value: run.value[from..to].to_owned(),
-                lengths: run.lengths[start..i].to_vec(),
-                offsets: run.offsets[start..=i].to_vec(),
-                words: (run.words.iter())
-                    .filter(|w| (start..i).contains(&(**w as usize)))
-                    .map(|w| w - start as u8)
-                    .collect(),
-                geometry,
-                wraps: run.wraps && i == count,
-            });
+            out.push(run_piece(&run, start..i));
         }
     }
     out
+}
+/// `run`'s characters `chars`, as a run of their own: its places kept, and
+/// its wrap if they end it.
+fn run_piece(run: &TextRunData, chars: std::ops::Range<usize>) -> TextRunData {
+    let (start, i) = (chars.start, chars.end);
+    let (from, to) = (
+        run.offsets[start] - run.offsets[0],
+        run.offsets[i] - run.offsets[0],
+    );
+    let geometry = run.geometry.as_ref().map(|g| {
+        let (first, last) = (g.positions[start], g.positions[i - 1] + g.widths[i - 1]);
+        let (x0, x1) = if g.rtl {
+            (g.bounds.x1 - last as f64, g.bounds.x1 - first as f64)
+        } else {
+            (g.bounds.x0 + first as f64, g.bounds.x0 + last as f64)
+        };
+        RunGeometry {
+            bounds: accesskit::Rect::new(x0, g.bounds.y0, x1, g.bounds.y1),
+            positions: g.positions[start..i].iter().map(|p| p - first).collect(),
+            widths: g.widths[start..i].to_vec(),
+            rtl: g.rtl,
+        }
+    });
+    TextRunData {
+        value: run.value[from..to].to_owned(),
+        lengths: run.lengths[start..i].to_vec(),
+        offsets: run.offsets[start..=i].to_vec(),
+        words: (run.words.iter())
+            .filter(|w| (start..i).contains(&(**w as usize)))
+            .map(|w| w - start as u8)
+            .collect(),
+        geometry,
+        wraps: run.wraps && i == run.lengths.len(),
+    }
+}
+/// `runs` split where a rich text's `spans` change look (an offset into
+/// its text), so each run has one look, as a browser's inline text boxes
+/// do.
+fn split_runs(
+    runs: Vec<TextRunData>,
+    spans: &[(std::ops::Range<usize>, TextLook<'_>)],
+) -> Vec<TextRunData> {
+    if spans.len() < 2 {
+        return runs;
+    }
+    let starts = |offset: &usize| {
+        spans[1..]
+            .binary_search_by_key(offset, |(range, _)| range.start)
+            .is_ok()
+    };
+    let mut out = Vec::with_capacity(runs.len() + spans.len());
+    for run in runs {
+        let count = run.lengths.len();
+        let mut start = 0;
+        for i in 1..count {
+            if starts(&run.offsets[i]) {
+                out.push(run_piece(&run, start..i));
+                start = i;
+            }
+        }
+        if start == 0 {
+            out.push(run);
+        } else {
+            out.push(run_piece(&run, start..count));
+        }
+    }
+    out
+}
+/// Whether rich texts `now` and `was` style the same: the one kept, or
+/// equal runs.
+fn same_spans(
+    now: &std::sync::Arc<zgx::rich_text::RichText>,
+    was: &std::sync::Arc<zgx::rich_text::RichText>,
+) -> bool {
+    std::sync::Arc::ptr_eq(now, was) || now.runs() == was.runs()
 }
 /// A text node's children as a reader goes through them: `kids`, then its
 /// `runs` with each control inline in its text (`cuts`) before the first
@@ -2410,9 +2507,10 @@ fn role(r: Role) -> accesskit::Role {
 }
 
 /// Translate native page-scroll actions through the same routing as wheel input.
-/// How a plain text looks, as AccessKit tells it (AT-SPI's text attributes,
+/// How a text looks, as AccessKit tells it (AT-SPI's text attributes,
 /// macOS's and UIA's): set on the field or label that holds it, which its
-/// runs inherit. GTK tells the same of its entries and labels.
+/// runs inherit. GTK tells the same of its entries and labels. A rich
+/// text's runs each tell their span's (`spans`).
 #[derive(Debug, PartialEq)]
 struct TextLook<'a> {
     family: &'a str,
@@ -2421,25 +2519,80 @@ struct TextLook<'a> {
     italic: bool,
     color: accesskit::Color,
     underline: bool,
+    strikethrough: bool,
+    background: Option<accesskit::Color>,
     align: accesskit::TextAlign,
 }
 
 impl<'a> TextLook<'a> {
-    /// Of `node`, the scene's text a field or label shows; none for rich
-    /// text, whose spans differ.
+    /// Of `node`, the scene's text a field or label shows. For rich text,
+    /// the look most of it has, less what a run cannot take back (italics,
+    /// lines, a background: AccessKit's runs inherit those but cannot
+    /// clear them), which its runs tell (`spans`).
     fn of(scene: &'a zgx::scene::Scene, node: NodeId) -> Option<Self> {
         if !scene.contains(node) {
             return None;
         }
-        let zgx::scene::NodeKind::Text {
-            color, font_size, ..
-        } = scene.kind(node)
-        else {
-            return None;
-        };
         let font = scene.font(node);
+        match scene.kind(node) {
+            zgx::scene::NodeKind::Text {
+                color, font_size, ..
+            } => Some(Self::new(font, *font_size, *color, font.align)),
+            zgx::scene::NodeKind::RichText { text } => {
+                // The first of the longest.
+                let run = (text.runs().iter().rev()).max_by_key(|run| run.range.len())?;
+                Some(Self {
+                    italic: false,
+                    underline: false,
+                    ..Self::new(&run.font, run.font_size, run.color, font.align)
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Each span's look of the rich text `node` shows, where it shows
+    /// `value` (a label's text), spans that look alike as one; none for
+    /// other text.
+    fn spans(
+        scene: &'a zgx::scene::Scene,
+        node: Option<NodeId>,
+        value: Option<&str>,
+    ) -> Vec<(std::ops::Range<usize>, Self)> {
+        let Some(node) = node else {
+            return Vec::new();
+        };
+        let zgx::scene::NodeKind::RichText { text } = scene.kind(node) else {
+            return Vec::new();
+        };
+        if value != Some(text.text()) {
+            return Vec::new();
+        }
+        let align = scene.font(node).align;
+        let mut spans: Vec<(std::ops::Range<usize>, Self)> = Vec::new();
+        for run in text.runs() {
+            let look = Self {
+                strikethrough: run.strikethrough.is_some(),
+                background: run.background.map(color),
+                underline: run.underline.is_some() || run.font.underline.is_some(),
+                ..Self::new(&run.font, run.font_size, run.color, align)
+            };
+            match spans.last_mut() {
+                Some((range, last)) if *last == look => range.end = run.range.end,
+                _ => spans.push((run.range.clone(), look)),
+            }
+        }
+        spans
+    }
+
+    fn new(
+        font: &'a zgx::text_layout::FontStyle,
+        size: f32,
+        text_color: zgx::scene::Color,
+        align: zgx::text_layout::TextAlign,
+    ) -> Self {
         use zgx::text_layout::{FontFamily, TextAlign};
-        Some(Self {
+        Self {
             // Fontconfig's names for the platform's own, as GTK's are.
             family: match &font.family {
                 FontFamily::SansSerif => "Sans",
@@ -2447,23 +2600,20 @@ impl<'a> TextLook<'a> {
                 FontFamily::Monospace => "Monospace",
                 FontFamily::Named(name) => name,
             },
-            size: *font_size,
+            size,
             weight: f32::from(font.weight),
             italic: font.italic,
-            color: accesskit::Color {
-                red: color.0,
-                green: color.1,
-                blue: color.2,
-                alpha: color.3,
-            },
+            color: color(text_color),
             underline: font.underline.is_some(),
-            align: match font.align {
+            strikethrough: false,
+            background: None,
+            align: match align {
                 TextAlign::Start | TextAlign::Left => accesskit::TextAlign::Left,
                 TextAlign::Center => accesskit::TextAlign::Center,
                 TextAlign::Right | TextAlign::End => accesskit::TextAlign::Right,
                 TextAlign::Justify => accesskit::TextAlign::Justify,
             },
-        })
+        }
     }
 
     fn set_on(&self, n: &mut Node) {
@@ -2474,11 +2624,18 @@ impl<'a> TextLook<'a> {
             n.set_italic();
         }
         n.set_foreground_color(self.color);
+        let line = accesskit::TextDecoration {
+            style: accesskit::TextDecorationStyle::Solid,
+            color: self.color,
+        };
         if self.underline {
-            n.set_underline(accesskit::TextDecoration {
-                style: accesskit::TextDecorationStyle::Solid,
-                color: self.color,
-            });
+            n.set_underline(line);
+        }
+        if self.strikethrough {
+            n.set_strikethrough(line);
+        }
+        if let Some(background) = self.background {
+            n.set_background_color(background);
         }
         n.set_text_align(self.align);
     }
@@ -2491,7 +2648,18 @@ impl<'a> TextLook<'a> {
             && n.is_italic() == self.italic
             && n.foreground_color() == Some(self.color)
             && n.underline().is_some() == self.underline
+            && n.strikethrough().is_some() == self.strikethrough
+            && n.background_color() == self.background
             && n.text_align() == Some(self.align)
+    }
+}
+
+fn color(color: zgx::scene::Color) -> accesskit::Color {
+    accesskit::Color {
+        red: color.0,
+        green: color.1,
+        blue: color.2,
+        alpha: color.3,
     }
 }
 
@@ -2743,6 +2911,67 @@ mod editor_text_tests {
         let again = label_of(&update).expect("the label sent again, its font changed");
         assert_eq!(again.font_weight(), Some(700.));
         assert!(again.is_italic());
+    }
+
+    /// Rich text's runs each tell their span's look, split where it
+    /// changes, as a browser's inline text boxes do; its label the look
+    /// most of it has, less what a run cannot take back (italics, lines).
+    #[test]
+    fn rich_text_tells_each_spans_look() {
+        let mut ui = Ui::new(400., 200.);
+        let red = zgx::scene::Color(200, 0, 0, 255);
+        let struck = ui.signal(red);
+        let spans = struck.clone();
+        ui.mount(rich_text_signal(move || {
+            vec![
+                text_span("Plain "),
+                text_span("bold").font_bold(),
+                text_span(" and "),
+                text_span("struck")
+                    .strikethrough(Decoration::new(1.))
+                    .text_color(spans.get()),
+                text_span(" end").italic(true),
+            ]
+        }));
+        ui.prepare_frame();
+        let mut adapter = AccessibilityTree::new();
+        let update = adapter.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.);
+        let runs = |update: &TreeUpdate| {
+            update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == accesskit::Role::TextRun)
+                .map(|(_, n)| (n.value().unwrap().to_owned(), n.clone()))
+                .collect::<Vec<_>>()
+        };
+        let label = &update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == accesskit::Role::Label)
+            .unwrap()
+            .1;
+        assert_eq!(label.font_weight(), Some(400.));
+        assert!(!label.is_italic() && label.strikethrough().is_none());
+        let sent = runs(&update);
+        let values: Vec<&str> = sent.iter().map(|(v, _)| v.as_str()).collect();
+        assert_eq!(values, ["Plain ", "bold", " and ", "struck", " end"]);
+        let run = |value: &str| &sent.iter().find(|(v, _)| v == value).unwrap().1;
+        assert_eq!(run("bold").font_weight(), Some(700.));
+        assert_eq!(run("Plain ").font_weight(), Some(400.));
+        assert!(run("struck").strikethrough().is_some());
+        assert_eq!(run("struck").foreground_color().map(|c| c.red), Some(200));
+        assert!(run(" end").is_italic() && !run("bold").is_italic());
+        // A span recoloured alone, its text the same: its runs go out again.
+        struck.set(zgx::scene::Color(0, 0, 200, 255));
+        ui.prepare_frame();
+        let update = adapter.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.);
+        let again = runs(&update);
+        let recoloured = &again
+            .iter()
+            .find(|(v, _)| v == "struck")
+            .expect("sent again")
+            .1;
+        assert_eq!(recoloured.foreground_color().map(|c| c.blue), Some(200));
     }
 
     #[test]
