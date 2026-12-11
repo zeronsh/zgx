@@ -396,7 +396,8 @@ fn shape_fallback(
 /// zgx: the scripts of `run` (text not all ASCII) besides Common, Latin
 /// and Inherited, added to `scripts`; whether a cluster in it asks for
 /// emoji presentation (U+FE0F after it, or a keycap's U+20E3, both
-/// Inherited).
+/// Inherited, or a character presented as emoji unless told otherwise:
+/// `emoji_presentation`).
 ///
 /// Han goes as the line's attributes say (`FontFeatures::HAN`, from its
 /// kana or hangul, or a text's language): a Japanese line's kanji in a
@@ -414,6 +415,7 @@ fn run_scripts(
     for c in run.chars() {
         match c.script() {
             Script::Inherited if matches!(c, '\u{FE0F}' | '\u{20E3}') => emoji = true,
+            Script::Common if emoji_presentation(c) => emoji = true,
             Script::Common | Script::Inherited | Script::Latin | Script::Unknown => (),
             script => {
                 let script = match script {
@@ -585,14 +587,220 @@ fn han_hint(line: &str) -> u32 {
 }
 
 /// zgx: the clusters of `glyphs` asking for emoji presentation, added to
-/// `missing` (`shape_run`).
+/// `missing` (`shape_run`): those saying so (U+FE0F, a keycap), and with
+/// `by_default` those that are emoji with nothing after them saying so
+/// (`emoji_presentation`), unless U+FE0E asks for text.
 #[cold]
 #[inline(never)]
-fn emoji_presentation_missing(line: &str, glyphs: &[ShapeGlyph], missing: &mut Vec<usize>) {
+fn emoji_presentation_missing(
+    line: &str,
+    glyphs: &[ShapeGlyph],
+    missing: &mut Vec<usize>,
+    by_default: bool,
+) {
     for glyph in glyphs {
         let cluster = line.get(glyph.start..glyph.end).unwrap_or_default();
-        if cluster.contains(['\u{FE0F}', '\u{20E3}']) && !missing.contains(&glyph.start) {
+        let asks = cluster.contains(['\u{FE0F}', '\u{20E3}'])
+            || (by_default
+                && cluster.chars().next().is_some_and(emoji_presentation)
+                && !cluster.contains('\u{FE0E}'));
+        if asks && !missing.contains(&glyph.start) {
             missing.push(glyph.start);
+        }
+    }
+}
+
+/// zgx: whether `font` is the system's sans-serif face, which a family
+/// falls back to first, as Chrome's family list ends in `system-ui,
+/// sans-serif`: like the run's own face, it keeps the emoji it has
+/// (`shape_run`). With sans-serif's family not installed (cosmic-text's
+/// Open Sans, on most Linux systems), the face text in it falls back to:
+/// the first common fallback installed (DejaVu Sans, which fontconfig's
+/// sans-serif, and so Chrome's, is there too).
+#[cold]
+#[inline(never)]
+fn is_system_face(font_system: &FontSystem, font: &Font) -> bool {
+    let db = font_system.db();
+    let Some(face) = db.face(font.id()) else {
+        return false;
+    };
+    let named = |name: &str| face.families.iter().any(|(family, _)| family == name);
+    let installed = |name: &str| {
+        db.faces()
+            .any(|face| face.families.iter().any(|(family, _)| family == name))
+    };
+    let sans = db.family_name(&fontdb::Family::SansSerif);
+    if installed(sans) {
+        return named(sans);
+    }
+    font_system
+        .fallbacks
+        .common_fallback()
+        .iter()
+        .find(|name| installed(name))
+        .is_some_and(|name| named(name))
+}
+
+/// zgx: whether `c` is presented as emoji with nothing after it saying so
+/// (Unicode's Emoji_Presentation: 😀, 🚀, ✅, a flag's regional
+/// indicators), as Chrome takes it. Chrome draws it from the text's own
+/// families and then system-ui and sans-serif if they have it (DejaVu Sans
+/// has 😀, in black), but past them its fallback asks for the color emoji
+/// font first,
+/// where zgx took the first face with a glyph (✅ in black, a flag as two
+/// boxed letters).
+fn emoji_presentation(c: char) -> bool {
+    // Emoji_Presentation in Unicode 16's emoji-data.txt, ranges merged.
+    const RANGES: [(u32, u32); 80] = [
+    (0x231A, 0x231B),
+    (0x23E9, 0x23EC),
+    (0x23F0, 0x23F0),
+    (0x23F3, 0x23F3),
+    (0x25FD, 0x25FE),
+    (0x2614, 0x2615),
+    (0x2648, 0x2653),
+    (0x267F, 0x267F),
+    (0x2693, 0x2693),
+    (0x26A1, 0x26A1),
+    (0x26AA, 0x26AB),
+    (0x26BD, 0x26BE),
+    (0x26C4, 0x26C5),
+    (0x26CE, 0x26CE),
+    (0x26D4, 0x26D4),
+    (0x26EA, 0x26EA),
+    (0x26F2, 0x26F3),
+    (0x26F5, 0x26F5),
+    (0x26FA, 0x26FA),
+    (0x26FD, 0x26FD),
+    (0x2705, 0x2705),
+    (0x270A, 0x270B),
+    (0x2728, 0x2728),
+    (0x274C, 0x274C),
+    (0x274E, 0x274E),
+    (0x2753, 0x2755),
+    (0x2757, 0x2757),
+    (0x2795, 0x2797),
+    (0x27B0, 0x27B0),
+    (0x27BF, 0x27BF),
+    (0x2B1B, 0x2B1C),
+    (0x2B50, 0x2B50),
+    (0x2B55, 0x2B55),
+    (0x1F004, 0x1F004),
+    (0x1F0CF, 0x1F0CF),
+    (0x1F18E, 0x1F18E),
+    (0x1F191, 0x1F19A),
+    (0x1F1E6, 0x1F1FF),
+    (0x1F201, 0x1F201),
+    (0x1F21A, 0x1F21A),
+    (0x1F22F, 0x1F22F),
+    (0x1F232, 0x1F236),
+    (0x1F238, 0x1F23A),
+    (0x1F250, 0x1F251),
+    (0x1F300, 0x1F320),
+    (0x1F32D, 0x1F335),
+    (0x1F337, 0x1F37C),
+    (0x1F37E, 0x1F393),
+    (0x1F3A0, 0x1F3CA),
+    (0x1F3CF, 0x1F3D3),
+    (0x1F3E0, 0x1F3F0),
+    (0x1F3F4, 0x1F3F4),
+    (0x1F3F8, 0x1F43E),
+    (0x1F440, 0x1F440),
+    (0x1F442, 0x1F4FC),
+    (0x1F4FF, 0x1F53D),
+    (0x1F54B, 0x1F54E),
+    (0x1F550, 0x1F567),
+    (0x1F57A, 0x1F57A),
+    (0x1F595, 0x1F596),
+    (0x1F5A4, 0x1F5A4),
+    (0x1F5FB, 0x1F64F),
+    (0x1F680, 0x1F6C5),
+    (0x1F6CC, 0x1F6CC),
+    (0x1F6D0, 0x1F6D2),
+    (0x1F6D5, 0x1F6D7),
+    (0x1F6DC, 0x1F6DF),
+    (0x1F6EB, 0x1F6EC),
+    (0x1F6F4, 0x1F6FC),
+    (0x1F7E0, 0x1F7EB),
+    (0x1F7F0, 0x1F7F0),
+    (0x1F90C, 0x1F93A),
+    (0x1F93C, 0x1F945),
+    (0x1F947, 0x1F9FF),
+    (0x1FA70, 0x1FA7C),
+    (0x1FA80, 0x1FA89),
+    (0x1FA8F, 0x1FAC6),
+    (0x1FACE, 0x1FADC),
+    (0x1FADF, 0x1FAE9),
+    (0x1FAF0, 0x1FAF8),
+    ];
+    let c = c as u32;
+    if c < RANGES[0].0 {
+        return false;
+    }
+    let at = RANGES.partition_point(|&(_, last)| last < c);
+    RANGES.get(at).is_some_and(|&(first, _)| first <= c)
+}
+
+/// zgx: `fb_glyphs`' clusters among `missing` and not among `fb_missing`
+/// put in place of `glyphs`' from `glyph_start` (out of `shape_run`'s
+/// fallback loop, for the emoji kept for last too).
+fn insert_found(
+    glyphs: &mut Vec<ShapeGlyph>,
+    glyph_start: usize,
+    missing: &mut Vec<usize>,
+    mut fb_glyphs: Vec<ShapeGlyph>,
+    fb_missing: &[usize],
+) {
+    // Insert all matching glyphs
+    let mut fb_i = 0;
+    while fb_i < fb_glyphs.len() {
+        let start = fb_glyphs[fb_i].start;
+        let end = fb_glyphs[fb_i].end;
+
+        // Skip clusters that are not missing, or where the fallback font is missing
+        if !missing.contains(&start) || fb_missing.contains(&start) {
+            fb_i += 1;
+            continue;
+        }
+
+        let mut missing_i = 0;
+        while missing_i < missing.len() {
+            if missing[missing_i] >= start && missing[missing_i] < end {
+                // println!("No longer missing {}", missing[missing_i]);
+                missing.remove(missing_i);
+            } else {
+                missing_i += 1;
+            }
+        }
+
+        // Find prior glyphs
+        let mut i = glyph_start;
+        while i < glyphs.len() {
+            if glyphs[i].start >= start && glyphs[i].end <= end {
+                break;
+            }
+            i += 1;
+        }
+
+        // Remove prior glyphs
+        while i < glyphs.len() {
+            if glyphs[i].start >= start && glyphs[i].end <= end {
+                let _glyph = glyphs.remove(i);
+                // log::trace!("Removed {},{} from {}", _glyph.start, _glyph.end, i);
+            } else {
+                break;
+            }
+        }
+
+        while fb_i < fb_glyphs.len() {
+            if fb_glyphs[fb_i].start >= start && fb_glyphs[fb_i].end <= end {
+                let fb_glyph = fb_glyphs.remove(fb_i);
+                // log::trace!("Insert {},{} from font {} at {}", fb_glyph.start, fb_glyph.end, font_i, i);
+                glyphs.insert(i, fb_glyph);
+                i += 1;
+            } else {
+                break;
+            }
         }
     }
 }
@@ -636,6 +844,8 @@ fn shape_run(
     let attrs = attrs_list.get_span(start_run);
 
     let (fonts, kept) = font_matches(font_system, &attrs);
+    // zgx: whether the run's first face is its family's own.
+    let own = kept.is_some();
 
     let default_families = [&attrs.family];
     let mut font_iter = FontFallbackIter::new(
@@ -717,11 +927,15 @@ fn shape_run(
     // zgx: a cluster asking for emoji presentation is missing from a font
     // without color glyphs, so the fallback finds the emoji font, as browsers
     // do: Segoe UI has `1` and the keycap mark, and drew 1️⃣ in black. With
-    // no emoji font, it keeps what it had.
+    // no emoji font, it keeps what it had. Emoji with nothing after them
+    // saying so keep the run's own face's glyphs and the system face's, as
+    // Chrome's family list does (`emoji_presentation`).
     if emoji && !font.is_color() {
-        emoji_presentation_missing(line, &glyphs[glyph_start..], &mut missing);
+        let by_default = !own && !is_system_face(font_iter.font_system(), &font);
+        emoji_presentation_missing(line, &glyphs[glyph_start..], &mut missing, by_default);
     }
 
+    let mut plain: Option<(Vec<ShapeGlyph>, Vec<usize>)> = None;
     //TODO: improve performance!
     while !missing.is_empty() {
         if !searched {
@@ -749,65 +963,26 @@ fn shape_run(
             end_run,
             span_rtl,
         );
-        if emoji && !fb_font.is_color() {
-            emoji_presentation_missing(line, &fb_glyphs, &mut fb_missing);
-        }
         // zgx: a fallback face's glyphs keep the run's own face's ascent
         // and descent, which place the line's baseline (`own_strut`).
         own_strut(&font, &mut fb_glyphs);
-
-        // Insert all matching glyphs
-        let mut fb_i = 0;
-        while fb_i < fb_glyphs.len() {
-            let start = fb_glyphs[fb_i].start;
-            let end = fb_glyphs[fb_i].end;
-
-            // Skip clusters that are not missing, or where the fallback font is missing
-            if !missing.contains(&start) || fb_missing.contains(&start) {
-                fb_i += 1;
-                continue;
-            }
-
-            let mut missing_i = 0;
-            while missing_i < missing.len() {
-                if missing[missing_i] >= start && missing[missing_i] < end {
-                    // println!("No longer missing {}", missing[missing_i]);
-                    missing.remove(missing_i);
-                } else {
-                    missing_i += 1;
-                }
-            }
-
-            // Find prior glyphs
-            let mut i = glyph_start;
-            while i < glyphs.len() {
-                if glyphs[i].start >= start && glyphs[i].end <= end {
-                    break;
-                }
-                i += 1;
-            }
-
-            // Remove prior glyphs
-            while i < glyphs.len() {
-                if glyphs[i].start >= start && glyphs[i].end <= end {
-                    let _glyph = glyphs.remove(i);
-                    // log::trace!("Removed {},{} from {}", _glyph.start, _glyph.end, i);
-                } else {
-                    break;
-                }
-            }
-
-            while fb_i < fb_glyphs.len() {
-                if fb_glyphs[fb_i].start >= start && fb_glyphs[fb_i].end <= end {
-                    let fb_glyph = fb_glyphs.remove(fb_i);
-                    // log::trace!("Insert {},{} from font {} at {}", fb_glyph.start, fb_glyph.end, font_i, i);
-                    glyphs.insert(i, fb_glyph);
-                    i += 1;
-                } else {
-                    break;
-                }
+        if emoji && !fb_font.is_color() {
+            let found = fb_missing.len();
+            let kept = fb_missing.clone();
+            let by_default = !is_system_face(font_iter.font_system(), &fb_font);
+            emoji_presentation_missing(line, &fb_glyphs, &mut fb_missing, by_default);
+            // The first face without color glyphs that has an emoji's,
+            // kept for it should no face with color glyphs have it.
+            if fb_missing.len() > found && plain.is_none() {
+                plain = Some((fb_glyphs.clone(), kept));
             }
         }
+        insert_found(glyphs, glyph_start, &mut missing, fb_glyphs, &fb_missing);
+    }
+    // zgx: emoji no face with color glyphs has, in the first face with
+    // glyphs for them, as before they asked for one.
+    if let Some((fb_glyphs, fb_missing)) = plain.filter(|_| !missing.is_empty()) {
+        insert_found(glyphs, glyph_start, &mut missing, fb_glyphs, &fb_missing);
     }
 
     // Debug missing font fallbacks

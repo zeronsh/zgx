@@ -20,6 +20,8 @@ mod direct_write_glyphs;
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
 mod editor_selection;
+#[path = "../emoji_presentation.rs"]
+mod emoji_presentation;
 #[path = "../fallback_baseline.rs"]
 mod fallback_baseline;
 #[path = "../fallback_per_character.rs"]
