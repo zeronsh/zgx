@@ -9,7 +9,8 @@ cursor, Return commits it, Escape drops it. F8 reads the text around the
 client's caret, logs it, deletes the character before the caret and
 commits "Z" in its place, as a reconverting engine (Hangul's, Thai's)
 edits what was typed. F5 turns it direct: it takes no key but F6, which
-turns it back. What it hears (focus, the caret's place, the surrounding text)
+turns it back. What it hears (focus, the content type, the caret's place, the
+surrounding text)
 goes to the log, a JSON object a line.
 """
 import json
@@ -39,6 +40,9 @@ class ProbeEngine(IBus.Engine):
 
     def do_set_capabilities(self, caps):
         log(event='capabilities', caps=caps)
+
+    def do_set_content_type(self, purpose, hints):
+        log(event='content-type', purpose=purpose, hints=hints)
 
     def do_focus_in(self):
         log(event='focus-in')

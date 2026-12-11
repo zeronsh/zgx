@@ -10291,8 +10291,15 @@ impl Host {
         let Some(ibus) = &self.ibus else {
             return;
         };
+        // Its purpose and hints, as GTK's IBus module sends them: spelling
+        // checked where the editor's is (`View::spellcheck`), as a Wayland
+        // input method hears it (`set_ime_spellcheck`).
         let (purpose, hints) = editor.map_or((0, 0), |editor| {
-            crate::ibus::content_type(editor.input_mode(), false, editor.is_secure())
+            crate::ibus::content_type(
+                editor.input_mode(),
+                editor.spelling_checked(),
+                editor.is_secure(),
+            )
         });
         ibus.content_type(purpose, hints);
         ibus.focus_in();

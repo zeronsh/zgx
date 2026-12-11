@@ -5,7 +5,11 @@ An owned Xvfb, Openbox, session bus and ibus-daemon (ibus-x11 too, for the
 XIM a client could fall back to), and `ibus_probe_engine.py` as the engine.
 native_ime's first field focused:
 
-- its context has the focus, the caret's place in the root window's
+- its context has the focus and its content type, as GTK's IBus module
+  sends it: an email address whose spelling is checked (`--input-modes
+  --content-hints`),
+  purpose 6 (email) with the spellcheck hint (before, never the hint);
+- its context has the caret's place in the root window's
   pixels (`SetCursorLocation`), where the candidates go;
 - styling: "abc" composed, all before the engine's cursor (its background),
   draws one thick underline; Left, thick then thin, the thin after;
@@ -129,7 +133,8 @@ def main():
 
             log = args.output / 'application.log'
             with log.open('w') as output:
-                app = subprocess.Popen([str(args.binary.resolve())], env=env, stdout=output, stderr=output)
+                app = subprocess.Popen([str(args.binary.resolve()), '--input-modes', '--content-hints'], env=env,
+                                       stdout=output, stderr=output)
             deadline = time.monotonic() + 20
             while True:
                 found = subprocess.run(['xdotool', 'search', '--onlyvisible', '--pid', str(app.pid)],
@@ -172,6 +177,12 @@ def main():
                     raise AssertionError('no input context took the focus at the click')
                 time.sleep(.05)
             time.sleep(.3)
+            # Its content type, sent before the focus: GtkInputPurpose's
+            # email (6) and GtkInputHints' spellcheck (1), not
+            # no-spellcheck (2).
+            types = heard('content-type')
+            if not types or types[-1]['purpose'] != 6 or types[-1]['hints'] & 3 != 1:
+                raise AssertionError(f'the field went to IBus as {types[-1:]}, not email with spellcheck')
 
             # Styling: the engine's background thick, its underline thin.
             key('a', 'b', 'c')
@@ -263,7 +274,7 @@ def main():
             except subprocess.TimeoutExpired:
                 pass
             result = dict(result='pass', backend='X11 IBus over D-Bus / probe engine',
-                          checks=['the context focused, the caret placed', 'background thick, underline thin',
+                          checks=['the context focused, the caret placed', 'email, spelling checked', 'background thick, underline thin',
                                   'surrounding text read and edited', f'{len(burst)} keys in order, the shortcut once',
                                   f'keys through after IBus stopped ({waited:.1f} s)', 'idle thread asleep'],
                           surrounding=said[0], waited=waited, idle_wakes=woke, stages=stages)

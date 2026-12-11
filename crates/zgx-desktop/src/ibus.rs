@@ -331,7 +331,7 @@ impl Context {
         self.ask(Request::Surrounding(text, cursor, anchor));
     }
 
-    /// GTK's input purpose and hints (`SetContentType`).
+    /// GTK's input purpose and hints (the context's `ContentType`).
     pub(crate) fn content_type(&self, purpose: u32, hints: u32) {
         self.ask(Request::ContentType(purpose, hints));
     }
@@ -427,8 +427,12 @@ fn message(path: &str, request: Request) -> Option<(Message, Option<u64>)> {
             method(path, "SetSurroundingText")?.append3(ibus_text(&text, &[]), cursor, anchor),
             None,
         ),
+        // A property, not a method (as GTK's IBus module sets it): the
+        // context has no `SetContentType`, and IBus drops a call to one.
         Request::ContentType(purpose, hints) => (
-            method(path, "SetContentType")?.append2(purpose, hints),
+            Message::new_method_call(SERVICE, path, "org.freedesktop.DBus.Properties", "Set")
+                .ok()?
+                .append3(CONTEXT, "ContentType", Variant((purpose, hints))),
             None,
         ),
         Request::Key {
@@ -834,6 +838,26 @@ mod tests {
         assert!(!with(&[("ZGX_IME", "xim"), ("GTK_IM_MODULE", "ibus")]));
         assert!(with(&[("ZGX_IME", "ibus"), ("XMODIFIERS", "@im=fcitx")]));
         assert!(!with(&[("WAYLAND_DISPLAY", "wayland-1")]));
+    }
+
+    /// The content type is the context's `ContentType` property, set as
+    /// GTK's IBus module sets it: IBus has no `SetContentType` method.
+    #[test]
+    fn the_content_type_is_set_as_a_property() {
+        let (message, id) = message("/ctx", Request::ContentType(6, 1)).unwrap();
+        assert_eq!(id, None);
+        assert_eq!(
+            &*message.interface().unwrap(),
+            "org.freedesktop.DBus.Properties"
+        );
+        assert_eq!(&*message.member().unwrap(), "Set");
+        let (interface, name, value): (String, String, Variant<(u32, u32)>) =
+            message.read3().unwrap();
+        assert_eq!(
+            (interface.as_str(), name.as_str()),
+            (CONTEXT, "ContentType")
+        );
+        assert_eq!(value.0, (6, 1));
     }
 
     #[test]
