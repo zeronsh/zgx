@@ -1093,6 +1093,64 @@ pub fn shadow_tile(corners: [f32; 4], sigma: f32, side: u32, notches: bool) -> V
     tile
 }
 
+/// The texels each way of each corner of an unblurred shadow's corner
+/// tile at `scale` (`sharp_shadow_tile`): a quarter of a device pixel apart
+/// or closer, from half a device pixel outside the corner's sides to its
+/// radius and half a pixel in; none for a corner too round for the
+/// largest tile.
+#[doc(hidden)]
+pub fn sharp_shadow_tile_side(corners: [f32; 4], scale: f32) -> Option<u32> {
+    let radius = corners.into_iter().fold(0., f32::max);
+    // (Written so a NaN fits nothing.)
+    if !(scale > 0. && radius.is_finite()) {
+        return None;
+    }
+    let spacings = 4. * (radius * scale + 1.);
+    [32, 64, 96, 128]
+        .into_iter()
+        .find(|&side| (side - 1) as f32 >= spacings)
+}
+
+/// An unblurred shadow's corner tile, laid out and read as `shadow_tile`'s
+/// is with a sigma of an eighth of a device pixel (its span four sigmas
+/// either side of the corner's sides: half a device pixel): each texel the
+/// rounded box's cover there antialiased across a device pixel, as
+/// draw.wgsl's `rounded` covers the box it cuts out, and as Chrome fills a
+/// rounded rectangle. A blur of nothing (erfc's step at a pixel's centre)
+/// left a curve or an edge between device pixels whole or bare.
+#[doc(hidden)]
+pub fn sharp_shadow_tile(corners: [f32; 4], scale: f32, side: u32) -> Vec<u16> {
+    let n = side as usize;
+    let pixel = 1. / scale;
+    let quadrant = |radius: f32| -> Vec<u16> {
+        let step = (radius + pixel) / (n - 1) as f32;
+        let mut texels = Vec::with_capacity(n * n);
+        for j in 0..n {
+            let y = j as f32 * step - 0.5 * pixel;
+            texels.extend((0..n).map(|i| {
+                let x = i as f32 * step - 0.5 * pixel;
+                // Its distance outside the box (the corner's centre a
+                // radius in from both sides).
+                let (qx, qy) = (radius - x, radius - y);
+                let outside = qx.max(0.).hypot(qy.max(0.)) + qx.max(qy).min(0.) - radius;
+                let cover = (0.5 - outside * scale).clamp(0., 1.);
+                (cover * 65535. + 0.5) as u16
+            }));
+        }
+        texels
+    };
+    let quadrants = corners.map(quadrant);
+    // Rows top to bottom: corners 0 and 1, then 3 and 2.
+    let mut tile = Vec::with_capacity(4 * n * n);
+    for (left, right) in [(0, 1), (3, 2)] {
+        for j in 0..n {
+            tile.extend_from_slice(&quadrants[left][j * n..(j + 1) * n]);
+            tile.extend_from_slice(&quadrants[right][j * n..(j + 1) * n]);
+        }
+    }
+    tile
+}
+
 /// A corner's notches blurred (`notch`) on a tile's grid: the notch's rows
 /// taken once for the corner, at even steps of u = √y (as `notch` takes
 /// them, as finely), each row's blur across worked out once for each column

@@ -11840,18 +11840,41 @@ impl GpuRenderer {
                                 // Its box blurred read from its corners' tile
                                 // in the atlas (draw.wgsl's shadow), but a
                                 // continuous corner's, which isn't CSS's.
-                                let (tile, at) = match curved {
-                                    true => (0., [0.; 2]),
-                                    false => self.shadow_tile(
+                                // Unblurred, rounded and moved: its corners'
+                                // tile antialiased, not blurred
+                                // (`sharp_shadow_tile`). Unmoved or square, it
+                                // is a ring (`chrome_shadow`).
+                                let moved = shadow.offset.x != 0. || shadow.offset.y != 0.;
+                                let sharp = match shadow.blur_radius <= 0. && !curved && moved {
+                                    true => self.sharp_shadow_tile(
                                         decoration::shadow_tile_corners(
                                             corners,
                                             core.width,
                                             core.height,
                                         ),
-                                        sigma,
                                         (core.width, core.height),
                                         &mut stats,
                                     ),
+                                    false => None,
+                                };
+                                let (tile, at, sigma, outer) = match (curved, sharp) {
+                                    (_, Some((tile, at, sigma))) => {
+                                        (tile, at, sigma, core.expand(4. * sigma))
+                                    }
+                                    (true, None) => (0., [0.; 2], sigma, outer),
+                                    (false, None) => {
+                                        let (tile, at) = self.shadow_tile(
+                                            decoration::shadow_tile_corners(
+                                                corners,
+                                                core.width,
+                                                core.height,
+                                            ),
+                                            sigma,
+                                            (core.width, core.height),
+                                            &mut stats,
+                                        );
+                                        (tile, at, sigma, outer)
+                                    }
                                 };
                                 let mut quad = Quad {
                                     rect: [outer.x, outer.y, outer.width, outer.height],
@@ -18446,8 +18469,29 @@ impl GpuRenderer {
             (corners.map(f32::to_bits), sigma.to_bits(), small).hash(&mut hash);
             SHADOW_CELL | (hash.finish() >> 2)
         };
-        let (x, y) = match self.image_cells.get(&key) {
-            Some(&(x, y, _, _)) => (x, y),
+        let Some((x, y)) = self.shadow_tile_cell(key, side, stats, || match small {
+            None => decoration::shadow_tile(corners, sigma, side, false),
+            Some((width, height)) => {
+                decoration::shadow_tile_whole(corners, sigma, side, width, height)
+            }
+        }) else {
+            return (0., [0.; 2]);
+        };
+        self.shadows_tiled = true;
+        ((side - 1) as f32, [-(x as f32 + 0.5), -(y as f32 + 0.5)])
+    }
+    /// A shadow's corner tile `key`, `side` texels a corner, in the atlas:
+    /// its cell's place, made (`make`) and uploaded the first time, or None
+    /// past what a frame's new tiles may take.
+    fn shadow_tile_cell(
+        &mut self,
+        key: u64,
+        side: u32,
+        stats: &mut GpuStats,
+        make: impl FnOnce() -> Vec<u16>,
+    ) -> Option<(u32, u32)> {
+        match self.image_cells.get(&key) {
+            Some(&(x, y, _, _)) => Some((x, y)),
             None => {
                 // A shadow whose blur or radius moves each frame wants a new
                 // tile each frame (a few milliseconds for a large one, and
@@ -18464,15 +18508,10 @@ impl GpuRenderer {
                 let texels = (2 * side + 3).pow(2);
                 if texels > credit {
                     self.shadow_tile_credit = (self.frame, 0);
-                    return (0., [0.; 2]);
+                    return None;
                 }
                 self.shadow_tile_credit = (self.frame, credit - texels);
-                let tile = match small {
-                    None => decoration::shadow_tile(corners, sigma, side, false),
-                    Some((width, height)) => {
-                        decoration::shadow_tile_whole(corners, sigma, side, width, height)
-                    }
-                };
+                let tile = make();
                 let wide = 2 * side;
                 let cell = self.atlas_cell_even(wide, wide, |rgba, (stride, rows), (left, top)| {
                     let wide = wide as usize;
@@ -18496,15 +18535,53 @@ impl GpuRenderer {
                     }
                 });
                 let Ok(cell) = cell else {
-                    return (0., [0.; 2]);
+                    return None;
                 };
                 self.image_cells.insert(key, (cell.0, cell.1, wide, wide));
                 stats.glyph_uploads += 1;
-                cell
+                Some(cell)
             }
+        }
+    }
+    /// An unblurred shadow's corner tile (`decoration::sharp_shadow_tile`):
+    /// its rounded box antialiased across a device pixel, read as a blurred
+    /// one's tile is, with the sigma that spans (an eighth of a device
+    /// pixel). None for a square one (a ring, `chrome_shadow`), a corner too
+    /// round for the largest tile, or a box too small for a corner's (drawn
+    /// as before, a blur of nothing).
+    #[cold]
+    #[inline(never)]
+    fn sharp_shadow_tile(
+        &mut self,
+        corners: [f32; 4],
+        size: (f32, f32),
+        stats: &mut GpuStats,
+    ) -> Option<(f32, [f32; 2], f32)> {
+        // (Square: a ring, `chrome_shadow`.)
+        if corners.iter().all(|radius| *radius <= 0.) {
+            return None;
+        }
+        let scale = self.scale;
+        let sigma = 0.125 / scale;
+        let side = decoration::sharp_shadow_tile_side(corners, scale)?;
+        if decoration::shadow_tile_small(corners, sigma, size.0, size.1) {
+            return None;
+        }
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hash = rustc_hash::FxHasher::default();
+            ("sharp", corners.map(f32::to_bits), scale.to_bits()).hash(&mut hash);
+            SHADOW_CELL | (hash.finish() >> 2)
         };
+        let (x, y) = self.shadow_tile_cell(key, side, stats, || {
+            decoration::sharp_shadow_tile(corners, scale, side)
+        })?;
         self.shadows_tiled = true;
-        ((side - 1) as f32, [-(x as f32 + 0.5), -(y as f32 + 0.5)])
+        Some((
+            (side - 1) as f32,
+            [-(x as f32 + 0.5), -(y as f32 + 0.5)],
+            sigma,
+        ))
     }
     /// A cell of the atlas as `atlas_cell` takes one, its texels from an
     /// even column and row: `fill` pushes the cell's texels, its `rows` of
