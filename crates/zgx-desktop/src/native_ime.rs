@@ -232,16 +232,32 @@ pub(crate) fn dispatch(
     session_target: Option<NodeId>,
     event: Ime,
 ) -> Result<Option<bool>, LayoutFeedbackError> {
+    // How an X input method marks the composition (XIM feedback), as clauses.
+    let clauses = match &event {
+        Ime::Preedit(text, _) => xim_clauses(text),
+        _ => None,
+    };
+    dispatch_marked(ui, native_focused, session_target, event, clauses)
+}
+
+/// `dispatch`, a preedit marked with `clauses` as its input method marks it
+/// (none: the composition's own underline).
+pub(crate) fn dispatch_marked(
+    ui: &mut Ui,
+    native_focused: bool,
+    session_target: Option<NodeId>,
+    event: Ime,
+    clauses: Option<Vec<(std::ops::Range<usize>, ClauseStyle)>>,
+) -> Result<Option<bool>, LayoutFeedbackError> {
     if !native_focused
         || session_target.is_none()
         || session_target != editable_editor(ui, true).map(|editor| editor.node)
     {
         return Ok(None);
     }
-    // How an X input method marks the composition (XIM feedback), as clauses.
-    let styled = match &event {
-        Ime::Preedit(text, cursor) => {
-            xim_clauses(text).map(|clauses| (text.clone(), preedit_cursor(text, *cursor), clauses))
+    let styled = match (&event, clauses) {
+        (Ime::Preedit(text, cursor), Some(clauses)) => {
+            Some((text.clone(), preedit_cursor(text, *cursor), clauses))
         }
         _ => None,
     };
@@ -294,7 +310,7 @@ fn xim_clauses(_: &str) -> Option<Vec<(std::ops::Range<usize>, ClauseStyle)>> {
 
 /// `xim_clauses` of `runs`, each `XIMFeedback` over a byte range of `text`.
 #[cfg_attr(not(all(target_os = "linux", zgx_winit_patched)), allow(dead_code))]
-fn clauses_of_feedback(
+pub(crate) fn clauses_of_feedback(
     text: &str,
     runs: Vec<(std::ops::Range<usize>, u32)>,
 ) -> Option<Vec<(std::ops::Range<usize>, ClauseStyle)>> {

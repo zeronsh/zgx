@@ -533,3 +533,20 @@ only the marks), and each preedit update carries them as byte ranges
 `event_processor.rs`): `winit::platform::x11::ime_preedit_feedback`
 (`src/platform/x11.rs`). zgx-desktop draws the reversed or highlighted run
 as the clause converted. `scripts/x11_xim_fcitx_smoke.py --styles`.
+
+## X11: no XIM for an app with its own input method, and its keys' X events
+
+An app talking to IBus over D-Bus, as GTK does, must not have its keys go
+through `XFilterEvent` to an XIM server as well.
+- `platform::x11::disable_input_method` makes an event loop built after it
+  open no input method (`NO_INPUT_METHOD`, `platform_impl/linux/x11/mod.rs`),
+  so no `Ime` events come.
+- Each `KeyboardInput` made from an X key event carries that event while it
+  is handled (`platform::x11::key_event`): its keysym with its modifiers,
+  its X keycode, and its X state, which IBus's `ProcessKeyEvent` takes.
+  winit's `ModifiersState` has no Lock or NumLock, and no release bit.
+  This is set in `xinput_key_input` (`event_processor.rs`).
+- `platform::x11::keysym_to_key` names a keysym as winit names a key
+  event's, for keys an input method sends back (`ForwardKeyEvent`).
+
+zgx-desktop's `ibus.rs`; `scripts/x11_ibus_smoke.py`.

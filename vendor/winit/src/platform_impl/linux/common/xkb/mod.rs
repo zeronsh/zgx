@@ -21,6 +21,9 @@ use crate::platform_impl::KeyEventExtra;
 
 mod compose;
 mod keymap;
+// zgx patch: for `platform::x11::keysym_to_key`.
+#[cfg(x11_platform)]
+pub(crate) use keymap::keysym_to_key;
 mod state;
 
 use compose::{ComposeStatus, XkbComposeState, XkbComposeTable};

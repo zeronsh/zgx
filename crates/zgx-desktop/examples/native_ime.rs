@@ -177,7 +177,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 String::new()
             });
             let second = cx.ui.signal(String::new());
-            let editor = |label: &'static str, model| {
+            let editor = |label: &'static str, model: zgx::reactive::Signal<String>| {
+                let typed = model.clone();
                 text_input(label, model)
                     .id(label)
                     .size(560., 44.)
@@ -198,6 +199,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                                 InputEvent::ImeCommit(text) => println!("COMMIT {label} {text:?}"),
                                 InputEvent::Focus => println!("FOCUS {label}"),
+                                // A shortcut, counted where it went among the
+                                // keys typed (`x11_ibus_smoke.py`'s burst).
+                                InputEvent::KeyDown {
+                                    key: zgx::input::Key::Character(c),
+                                    modifiers,
+                                    ..
+                                } if modifiers.control && c == "k" => {
+                                    println!("SHORTCUT {label} after {:?}", typed.get())
+                                }
                                 InputEvent::Blur => println!("BLUR {label}"),
                                 _ => {}
                             }
