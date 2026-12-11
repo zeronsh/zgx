@@ -1,6 +1,44 @@
 # Odin's core: the elements, state, styles by recipe, themes and composition it started with.
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
+FocusSnapshot.restore                     luau-only: internal to zgx-script's reload (puts focus back after a hot reload), documented as subject to change.
+HookContribution.after                    contribute_plain.place
+HookContribution.append                   contribute_plain.place
+HookContribution.before                   contribute_plain.place
+HookContribution.prepend                  contribute_plain.place
+HookContribution.priority                 contribute_plain.priority
+HookContribution.remove                   contribute_plain.place
+HookContribution.replace                  contribute_plain.place
+HookContribution.target                   contribute_plain.target
+HookContribution.wrap                     contribute_wrap.wrap
+HookFilter.class                         filter_text
+HookFilter.disabled                      filter_bool
+HookFilter.hidden                        filter_bool
+HookFilter.items                         filter_items
+HookFilter.label                         filter_text
+HookFilter.on_aux_click                  filter_handler
+HookFilter.on_blur                       filter_handler
+HookFilter.on_click                      filter_handler
+HookFilter.on_double_click               filter_handler
+HookFilter.on_file_drop                  filter_handler
+HookFilter.on_file_hover                 filter_handler
+HookFilter.on_focus                      filter_handler
+HookFilter.on_hover                      filter_handler
+HookFilter.on_key                        filter_handler
+HookFilter.on_key_up                     filter_handler
+HookFilter.on_navigate                   filter_handler
+HookFilter.on_pinch                      filter_handler
+HookFilter.on_pointer_lock               filter_handler
+HookFilter.on_pointer_move               filter_handler
+HookFilter.on_press                      filter_handler
+HookFilter.on_release                    filter_handler
+HookFilter.on_wheel                      filter_handler
+HookFilter.order                         filter_text
+HookFilter.priority                      filter_text.priority
+HookFilter.style                         filter_number
+HookFilter.target                        filter_text.target
+HookFilter.text                          filter_text
+HookFilter.tooltip                       filter_text
 JsonData.__iter                           luau-only: ui.json's data, for Lua tables; Odin has core:encoding/json.
 JsonData.__len                            luau-only: ui.json's data, for Lua tables; Odin has core:encoding/json.
 ListProps.ahead                           list_ahead
@@ -29,6 +67,8 @@ ListProps.start_distance                  on_list_start
 ListProps.sticky                          list
 ListProps.sticky_top                      list
 ListProps.virtualize                      virtualize_in_ancestor
+ModuleOverride.module                     luau-only: replaces one of an app's Luau modules; Odin apps have no script modules to replace.
+ModuleOverride.with                       luau-only: replaces one of an app's Luau modules; Odin apps have no script modules to replace.
 NodeProps.active                          active
 NodeProps.class                           class
 NodeProps.disabled                        disabled
@@ -38,7 +78,57 @@ NodeProps.hover                           hover
 NodeProps.id                              id
 NodeProps.theme                           theme
 NodeProps.variants                        variant
+Query.max_height                          Query.max_h
+Query.max_width                           Query.max_w
+Query.min_height                          Query.min_h
+Query.min_width                           Query.min_w
+Query.style                               when_container.args
 TextProps.literal                         odin-core: Odin's text shows a string as it is, braces and all: it is never a template (a state or a computed follows a value).
+Tokens.accent                             Color_Token
+Tokens.backdrop                           Color_Token
+Tokens.background                         Color_Token
+Tokens.border                             Color_Token
+Tokens.button                             Color_Token
+Tokens.caption                            Color_Token
+Tokens.control                            Number_Token
+Tokens.danger                             Color_Token
+Tokens.find                               Color_Token
+Tokens.focus                              Color_Token
+Tokens.font                               Font_Token
+Tokens.glass                              Color_Token
+Tokens.hover                              Color_Token
+Tokens.info                               Color_Token
+Tokens.input                              Color_Token
+Tokens.mark                               Number_Token
+Tokens.menu                               Color_Token
+Tokens.motion                             Number_Token
+Tokens.popover                            Color_Token
+Tokens.pressed                            Color_Token
+Tokens.radius                             Radius
+Tokens.scrollbar                          Color_Token
+Tokens.selection                          Color_Token
+Tokens.shadow                             Shadow_Token
+Tokens.space                              Space
+Tokens.success                            Color_Token
+Tokens.surface                            Color_Token
+Tokens.terminal                           Color_Token
+Tokens.text                               Color_Token
+Tokens.warning                            Color_Token
+ThemeApi.current                              current_theme
+ThemeApi.default                              default_theme
+ThemeApi.follow_system                        follow_system_theme
+ThemeApi.get                                  token_value
+ThemeApi.kind                                 current_theme
+ThemeApi.load                                 load_theme
+ThemeApi.names                                theme_names
+ThemeApi.register                             register_theme
+ThemeApi.set                                  set_theme
+ThemeApi.strict                               luau-only: the design lint reads a script's styles for colours no token names; Odin's styles take tokens by type
+ThemeApi.tokens                               declare
+ThemeTable.extends                            register_theme
+ThemeTable.name                               register_theme
+ThemeTable.tokens                             register_theme
+ThemeTable.type                               register_theme
 rust:View::active                         active
 rust:View::child                          column
 rust:View::child_when                     show
@@ -57,6 +147,19 @@ rust:zgx::compose::RowAlign               Row_Align
 rust:zgx::compose::RowsWatch              list
 rust:zgx::compose::Slot                   odin-core: a Rust child closure built later, inside its parent's providers; an Odin child is a Node built where it is written
 rust:zgx::compose::VariableHeights        list
+rust:zgx::compose::VariableHeights::anchor_end      list
+rust:zgx::compose::VariableHeights::content_height  list
+rust:zgx::compose::VariableHeights::is_empty        list
+rust:zgx::compose::VariableHeights::len             list
+rust:zgx::compose::VariableHeights::new             list
+rust:zgx::compose::VariableHeights::replace         list
+rust:zgx::compose::VariableHeights::resize          list
+rust:zgx::compose::VariableHeights::row_at          list
+rust:zgx::compose::VariableHeights::row_height      list
+rust:zgx::compose::VariableHeights::row_offset      scroll_to_row
+rust:zgx::compose::VariableHeights::set_height      list
+rust:zgx::compose::VariableHeights::set_heights     list
+rust:zgx::compose::VariableHeights::try_new         list
 rust:zgx::compose::View                   Node
 rust:zgx::compose::button                 button
 rust:zgx::compose::column                 column
@@ -85,6 +188,10 @@ ui.div                                    div
 ui.filter                                 filter
 ui.focus_snapshot                         luau-only: internal to zgx-script's reload (puts focus back after a hot reload), documented as subject to change.
 ui.json                                   luau-only: JSON for Lua tables; Odin has core:encoding/json, marshalling its own types.
+ui.json.data                              luau-only: JSON for Lua tables; Odin has core:encoding/json, marshalling its own types.
+ui.json.decode                            luau-only: JSON for Lua tables; Odin has core:encoding/json, marshalling its own types.
+ui.json.encode                            luau-only: JSON for Lua tables; Odin has core:encoding/json, marshalling its own types.
+ui.json.load                              luau-only: JSON for Lua tables; Odin has core:encoding/json, marshalling its own types.
 ui.list                                   list
 ui.map                                    mapped
 ui.module                                 luau-only: a script reaching the native modules its app loaded; Odin calls native code directly.
@@ -103,3 +210,182 @@ ui.theme                                  set_theme
 ui.toggle                                 toggle
 ui.tokens                                 token
 ui.variants                               variants
+
+rust:zgx::deep                            not-for-apps: the engine's guard for its own recursions over a tree (mounting, lowering, layout), which runs them on a fresh stack segment when the thread's runs low; an app's trees go through it already
+rust:zgx::theme                           theme
+rust:zgx::theme::Appearance                      follow_system_theme
+rust:zgx::theme::ColorToken                      Color_Token
+rust:zgx::theme::DARK                            set_theme
+rust:zgx::theme::Field                           declare
+rust:zgx::theme::FontToken                       Font_Token
+rust:zgx::theme::LIGHT                           set_theme
+rust:zgx::theme::NumberToken                     Number_Token
+rust:zgx::theme::ShadowToken                     Shadow_Token
+rust:zgx::theme::SystemPreferences               prefers
+rust:zgx::theme::TERMINAL_ANSI                   Color_Token
+rust:zgx::theme::TextToken                       token
+rust:zgx::theme::Theme                           make_theme
+rust:zgx::theme::Theme::extending                register_theme
+rust:zgx::theme::Theme::from_json                register_theme
+rust:zgx::theme::Theme::from_vscode              register_theme
+rust:zgx::theme::Theme::from_vscode_with         load_theme
+rust:zgx::theme::Theme::get                      token_value
+rust:zgx::theme::Theme::new                      register_theme
+rust:zgx::theme::Theme::to_json                  not-for-apps: writing a theme back out as JSON, what zgx's own tools do with themes they convert
+rust:zgx::theme::Theme::tokens                   register_theme
+rust:zgx::theme::Theme::with                     register_theme
+rust:zgx::theme::Theme::with_expr                register_theme
+rust:zgx::theme::ThemeError                      register_theme
+rust:zgx::theme::ThemeKind                       Theme_Kind
+rust:zgx::theme::ThemeKind::as_str               Theme_Kind
+rust:zgx::theme::ThemeKind::is_dark              Theme_Kind
+rust:zgx::theme::ThemeKind::parse                Theme_Kind
+rust:zgx::theme::ThemeOverride                   make_theme
+rust:zgx::theme::ThemeOverride::fixed_text_size  make_theme.fixed_text_size
+rust:zgx::theme::ThemeOverride::is_empty         make_theme
+rust:zgx::theme::ThemeOverride::new              make_theme
+rust:zgx::theme::ThemeOverride::theme            make_theme.name
+rust:zgx::theme::ThemeOverride::with             make_theme.tokens
+rust:zgx::theme::ThemeOverride::with_expr        make_theme.tokens
+rust:zgx::theme::ThemeReader                     not-for-apps: a Rust app's theme files compiled into its binary; Odin reads them with #load and registers them with register_theme
+rust:zgx::theme::ThemeScope                      theme
+rust:zgx::theme::ThemeScope::child               theme
+rust:zgx::theme::ThemeScope::color               token_value
+rust:zgx::theme::ThemeScope::color_untracked     token_value
+rust:zgx::theme::ThemeScope::font                token_value
+rust:zgx::theme::ThemeScope::get                 token_value
+rust:zgx::theme::ThemeScope::get_untracked       token_value
+rust:zgx::theme::ThemeScope::is_defined          token_value
+rust:zgx::theme::ThemeScope::number              token_value
+rust:zgx::theme::ThemeScope::number_untracked    token_value
+rust:zgx::theme::ThemeScope::revision            not-for-apps: a count the scene compares to restyle what reads tokens, which Odin's styles and token_value follow
+rust:zgx::theme::ThemeScope::set_override        theme
+rust:zgx::theme::ThemeScope::shadows             token_value
+rust:zgx::theme::ThemeScope::signal_count        not-for-apps: how many token signals a scope keeps, for zgx's memory reports and tests
+rust:zgx::theme::ThemeScope::text                token_value
+rust:zgx::theme::ThemeScope::theme_kind          current_theme
+rust:zgx::theme::ThemeScope::theme_name          current_theme
+rust:zgx::theme::Themed                          token
+rust:zgx::theme::Themes                          theme_names
+rust:zgx::theme::Themes::color                   token_value
+rust:zgx::theme::Themes::current                 current_theme
+rust:zgx::theme::Themes::declare                 declare
+rust:zgx::theme::Themes::declare_expr            declare
+rust:zgx::theme::Themes::files                   not-for-apps: the theme files a watcher keeps an eye on, which the desktop host reloads
+rust:zgx::theme::Themes::follow_system           follow_system_theme
+rust:zgx::theme::Themes::follows_system          follow_system_theme
+rust:zgx::theme::Themes::get                     token_value
+rust:zgx::theme::Themes::kind                    current_theme
+rust:zgx::theme::Themes::load                    load_theme
+rust:zgx::theme::Themes::names                   theme_names
+rust:zgx::theme::Themes::number                  token_value
+rust:zgx::theme::Themes::of                      current_theme
+rust:zgx::theme::Themes::register                register_theme
+rust:zgx::theme::Themes::reload_if_changed       not-for-apps: the desktop host reading changed theme files again as it watches them
+rust:zgx::theme::Themes::rest                    not-for-apps: what a window at rest frees of theme scopes no longer used, which the host runs
+rust:zgx::theme::Themes::revision                not-for-apps: a count the scene compares to restyle what reads tokens, which Odin's styles and token_value follow
+rust:zgx::theme::Themes::root                    theme
+rust:zgx::theme::Themes::set                     set_theme
+rust:zgx::theme::Themes::set_default             default_theme
+rust:zgx::theme::Themes::set_reader              not-for-apps: a Rust app's theme files compiled into its binary; Odin reads them with #load and registers them with register_theme
+rust:zgx::theme::Themes::set_system_appearance   not-for-apps: the desktop host reporting the system's appearance, which follow_system_theme follows
+rust:zgx::theme::Themes::set_system_preferences  not-for-apps: the desktop host reporting the system's display settings, which prefers reads
+rust:zgx::theme::Themes::set_system_text_scale   not-for-apps: the desktop host reporting the system's text size, which every theme's font sizes follow
+rust:zgx::theme::Themes::set_system_tokens       not-for-apps: the desktop host giving tokens the platform's values (macOS's selection colours)
+rust:zgx::theme::Themes::system_appearance       follow_system_theme
+rust:zgx::theme::Themes::system_preferences      prefers
+rust:zgx::theme::Themes::system_text_scale       not-for-apps: the system's text size as the host reported it, which every theme's font sizes already follow
+rust:zgx::theme::Themes::theme                   make_theme
+rust:zgx::theme::Themes::token_names             not-for-apps: every token's name, for zgx's tools (the inspector, the types zgx writes)
+rust:zgx::theme::TokenId                         Token
+rust:zgx::theme::TokenId::name                   token
+rust:zgx::theme::TokenInput                      Theme_Token
+rust:zgx::theme::TokenInput::kind                Theme_Token
+rust:zgx::theme::TokenInput::parse               Theme_Token.expr
+rust:zgx::theme::TokenInput::refers_to           Theme_Token.expr
+rust:zgx::theme::TokenKind                       Token_Value
+rust:zgx::theme::TokenValue                      Token_Value
+rust:zgx::theme::TokenValue::color               Token_Value
+rust:zgx::theme::TokenValue::font                Token_Value
+rust:zgx::theme::TokenValue::kind                Token_Value
+rust:zgx::theme::TokenValue::number              Token_Value
+rust:zgx::theme::TokenValue::shadows             Token_Value
+rust:zgx::theme::TokenValue::text                Token_Value
+rust:zgx::theme::alpha                           odin-core: Odin's Rgba is a u32 an app does arithmetic on, and a token's theme expression has alpha() for what it derives
+rust:zgx::theme::family_name                     token_value
+rust:zgx::theme::font_family                     font
+rust:zgx::theme::hex                             odin-core: core:fmt writes an Rgba's u32 as hex (%08x), as a theme expression writes a colour
+rust:zgx::theme::interned                        not-for-apps: every token named so far, for zgx's tools (the inspector, the types zgx writes)
+rust:zgx::theme::linux_look                      not-for-apps: the GNOME look the desktop host gives the built-in themes on Linux
+rust:zgx::theme::lookup                          token
+rust:zgx::theme::mix                             odin-core: Odin's Rgba is a u32 an app does arithmetic on, and a token's theme expression has mix() for what it derives
+rust:zgx::theme::over                            odin-core: Odin's Rgba is a u32 an app does arithmetic on, and a token's theme expression composites with over()
+rust:zgx::theme::parse_color                     Theme_Token.expr
+rust:zgx::theme::standard                        Color_Token
+rust:zgx::theme::standard_kind                   Token_Value
+rust:zgx::theme::standard_unset                  token_value
+rust:zgx::theme::tok                             Color_Token
+rust:zgx::theme::token                           token
+rust:zgx::theme::windows_look                    not-for-apps: the Windows 11 look the desktop host gives the built-in themes on Windows
+rust:zgx::keyed                           each
+rust:zgx::keyed::KeyedChildren                   each
+rust:zgx::keyed::KeyedChildren::get              each
+rust:zgx::keyed::KeyedChildren::get_mut          each
+rust:zgx::keyed::KeyedChildren::keys             each
+rust:zgx::keyed::KeyedChildren::mount            each
+rust:zgx::keyed::KeyedChildren::reconcile        each
+rust:zgx::keyed::KeyedChildren::root             each
+rust:zgx::keyed::KeyedChildren::services_mut     not-for-apps: the services a Rust view provides its keyed children, which Odin's provide and use give each row
+rust:zgx::keyed::ReconcileError                  each
+rust:zgx::keyed::ReconcileReport                 each
+rust:zgx::semantics                       role
+rust:zgx::semantics::Live                        Live
+rust:zgx::semantics::PopupKind                   Popup_Kind
+rust:zgx::semantics::Role                        aria_role
+rust:zgx::semantics::ScrollAxis                  not-for-apps: a scroll view's axis as its semantics plumbing tells assistive technology; Odin's scroll elements set it
+rust:zgx::semantics::SemanticNode                Semantics
+rust:zgx::semantics::SemanticNode::new           aria_role
+rust:zgx::semantics::SemanticRare                Semantics
+rust:zgx::semantics::SemanticRevision            not-for-apps: the host's token for sending assistive technology only what changed
+rust:zgx::semantics::Semantics                   not-for-apps: the host's store of what assistive technology reads; apps set it through each element's role, label and live, and describe reads it headless
+rust:zgx::semantics::SortOrder                   not-for-apps: a column header's sort as a component's semantics plumbing tells assistive technology (Data_Grid's sortable columns set it)
+rust:zgx::semantics::TablePlace                  not-for-apps: a grid's and its cells' places as a component's semantics plumbing tells assistive technology (Data_Grid sets them)
+rust:zgx::compose                                rich
+rust:zgx::view                                   mount
+rust:zgx::view::ViewScope                           mount
+rust:zgx::view::ViewScope::append                   column
+rust:zgx::view::ViewScope::bind_text                text
+rust:zgx::view::ViewScope::child                    column
+rust:zgx::view::ViewScope::clear_children           each
+rust:zgx::view::ViewScope::effect                   effect
+rust:zgx::view::ViewScope::mount                    mount
+rust:zgx::view::ViewScope::retain                   on_cleanup
+rust:zgx::view::ViewScope::root                     ref
+rust:zgx::view::ViewScope::services                 use_context
+rust:zgx::view::ViewScope::services_mut             provide
+rust:zgx::view::ViewScope::spawn                    odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::view::ViewScope::text                     text
+
+# zgx-module: an app's own Rust, called from Luau as a native module. An
+# Odin app is native code and calls zgx and its own procs directly.
+rust:zgx_module::abi                      odin-core: the C interface between a native module and the Luau runtime that loads it (manifest, value layout, call codes); Odin links zgx-c's own C API instead
+rust:zgx_module::export                   odin-core: the attribute that makes a module's Rust function callable from Luau; an Odin app calls its procs itself
+rust:zgx_module::module                   odin-core: the attribute that makes a Rust module a native module for scripts; an Odin app is native code already
+rust:zgx_module::Failed                   odin-core: the error a native module's function hands back to the script that called it; Odin procs return their own errors
+rust:zgx_module::FromValue                odin-core: reading a Luau value into a module's Rust argument; Odin passes its own typed values
+rust:zgx_module::Host                     odin-core: what a native module registers its functions, actions and states with, for scripts to call; an Odin app is its own host
+rust:zgx_module::ImageBuffer              odin-core: pixels a native module hands a script's image; Odin draws its own pixels with bitmap
+rust:zgx_module::IntoValue                odin-core: making a Luau value from a module's Rust result; Odin returns its own typed values
+rust:zgx_module::List                     odin-core: a Luau list as a module's argument, read where the runtime holds it; Odin passes slices
+rust:zgx_module::Map                      odin-core: a Luau table as a module's argument; Odin passes its own structs and maps
+rust:zgx_module::Observer                 odin-core: a native module watching a script's state; Odin watches states with effect
+rust:zgx_module::Place                    odin-core: where a native module's value lives (borrowed from the runtime or its own); Odin values are its own
+rust:zgx_module::Promise                  odin-core: a native module's answer to a script that comes later; Odin runs work with core:thread and comes back with post
+rust:zgx_module::Record                   odin-core: the derive that turns a module's Rust struct into a Luau table; Odin passes its structs
+rust:zgx_module::Ref                      odin-core: a borrowed view of a Luau value inside a module's call; Odin has no Luau values
+rust:zgx_module::Shared                   odin-core: the model a native module publishes for scripts to read and follow; Odin reads and writes zgx's states directly
+rust:zgx_module::State                    odin-core: a native module's own state kept across calls from scripts; an Odin app keeps its own
+rust:zgx_module::Text                     odin-core: a Luau string as a module reads it (borrowed or owned); Odin passes strings
+rust:zgx_module::Timer                    odin-core: a native module's timer, run on the script's loop; Odin has every and after
+rust:zgx_module::Ui                       odin-core: a native module's threads posting jobs back to the interface's thread; Odin's threads do that with post
+rust:zgx_module::Value                    odin-core: a Luau value as a native module holds it; Odin has no Luau values

@@ -82,6 +82,35 @@ pub unsafe extern "C" fn zgx_state_text_set(state: *const c_void, text: *const u
         state.set(TextValue::from(&*value));
     }
 }
+/// Adds the `len` bytes at `text` to the state's end: a long text's new
+/// value shares every chunk but its last (a log, a reply streamed in), a
+/// short one's goes into chunks once it grows long.
+///
+/// # Safety
+/// `state` is a live long text state; `text` is `len` bytes, live for the
+/// call.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_state_text_append(state: *const c_void, text: *const u8, len: usize) {
+    // SAFETY: the caller's.
+    let value = String::from_utf8_lossy(unsafe { crate::bytes(text, len) });
+    if value.is_empty() {
+        return;
+    }
+    // SAFETY: the caller's.
+    let state = unsafe { lent::<TextValue>(state) };
+    let next = match state.with_untracked(Clone::clone) {
+        TextValue::Long(mut long) => {
+            long.append(&value);
+            TextValue::Long(long)
+        }
+        TextValue::Flat(mut flat) => {
+            flat.push_str(&value);
+            TextValue::from(flat)
+        }
+    };
+    state.set(next);
+}
 /// Lets go of the caller's handle; the state lives on while views show it.
 ///
 /// # Safety

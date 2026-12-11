@@ -2477,6 +2477,18 @@ pub trait Styled: Sized {
             .outline_inner = Some(Some((width.max(0.), color)));
         self
     }
+    /// The inner ring's width (`outline_inner`), keeping its colour (the
+    /// theme's background if none was set, as keyboard focus's band is): a
+    /// script's `outline_inner`, beside `outline_inner_color`.
+    #[doc(hidden)]
+    fn outline_inner_width(mut self, width: f32) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        let Some(Some((_, color))) = cold.outline_inner else {
+            return self.outline_inner(width, crate::theme::tok::BACKGROUND);
+        };
+        cold.outline_inner = Some(Some((width.max(0.), color)));
+        self
+    }
     /// The inner ring's colour (`outline_inner`), keeping its width (1
     /// point if none was set).
     fn outline_inner_color(mut self, value: impl Into<crate::theme::Themed<Color>>) -> Self {

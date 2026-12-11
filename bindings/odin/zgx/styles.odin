@@ -11,8 +11,10 @@ w_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.W, t.id)}
 @(private = "file")
 w_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.W, v)}
 @(private = "file")
+w_text :: #force_inline proc(v: string) -> Prop {return text_prop(.W, v)}
+@(private = "file")
 w_followed :: #force_inline proc(s: Num) -> Group {return followed(.W, TAG_STATE_NUM, rawptr(s))}
-w :: proc {w_num, w_scale, w_token, w_percent, w_followed}
+w :: proc {w_num, w_scale, w_token, w_percent, w_text, w_followed}
 
 @(private = "file")
 h_num :: #force_inline proc(v: f32) -> Prop {return num(.H, v)}
@@ -23,8 +25,10 @@ h_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.H, t.id)}
 @(private = "file")
 h_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.H, v)}
 @(private = "file")
+h_text :: #force_inline proc(v: string) -> Prop {return text_prop(.H, v)}
+@(private = "file")
 h_followed :: #force_inline proc(s: Num) -> Group {return followed(.H, TAG_STATE_NUM, rawptr(s))}
-h :: proc {h_num, h_scale, h_token, h_percent, h_followed}
+h :: proc {h_num, h_scale, h_token, h_percent, h_text, h_followed}
 
 @(private = "file")
 min_w_num :: #force_inline proc(v: f32) -> Prop {return num(.Min_W, v)}
@@ -35,8 +39,10 @@ min_w_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Min_W, t
 @(private = "file")
 min_w_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Min_W, v)}
 @(private = "file")
+min_w_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Min_W, v)}
+@(private = "file")
 min_w_followed :: #force_inline proc(s: Num) -> Group {return followed(.Min_W, TAG_STATE_NUM, rawptr(s))}
-min_w :: proc {min_w_num, min_w_scale, min_w_token, min_w_percent, min_w_followed}
+min_w :: proc {min_w_num, min_w_scale, min_w_token, min_w_percent, min_w_text, min_w_followed}
 
 @(private = "file")
 max_w_num :: #force_inline proc(v: f32) -> Prop {return num(.Max_W, v)}
@@ -47,8 +53,10 @@ max_w_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Max_W, t
 @(private = "file")
 max_w_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Max_W, v)}
 @(private = "file")
+max_w_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Max_W, v)}
+@(private = "file")
 max_w_followed :: #force_inline proc(s: Num) -> Group {return followed(.Max_W, TAG_STATE_NUM, rawptr(s))}
-max_w :: proc {max_w_num, max_w_scale, max_w_token, max_w_percent, max_w_followed}
+max_w :: proc {max_w_num, max_w_scale, max_w_token, max_w_percent, max_w_text, max_w_followed}
 
 @(private = "file")
 min_h_num :: #force_inline proc(v: f32) -> Prop {return num(.Min_H, v)}
@@ -59,8 +67,10 @@ min_h_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Min_H, t
 @(private = "file")
 min_h_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Min_H, v)}
 @(private = "file")
+min_h_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Min_H, v)}
+@(private = "file")
 min_h_followed :: #force_inline proc(s: Num) -> Group {return followed(.Min_H, TAG_STATE_NUM, rawptr(s))}
-min_h :: proc {min_h_num, min_h_scale, min_h_token, min_h_percent, min_h_followed}
+min_h :: proc {min_h_num, min_h_scale, min_h_token, min_h_percent, min_h_text, min_h_followed}
 
 @(private = "file")
 max_h_num :: #force_inline proc(v: f32) -> Prop {return num(.Max_H, v)}
@@ -71,8 +81,136 @@ max_h_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Max_H, t
 @(private = "file")
 max_h_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Max_H, v)}
 @(private = "file")
+max_h_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Max_H, v)}
+@(private = "file")
 max_h_followed :: #force_inline proc(s: Num) -> Group {return followed(.Max_H, TAG_STATE_NUM, rawptr(s))}
-max_h :: proc {max_h_num, max_h_scale, max_h_token, max_h_percent, max_h_followed}
+max_h :: proc {max_h_num, max_h_scale, max_h_token, max_h_percent, max_h_text, max_h_followed}
+
+@(private = "file")
+m_num :: #force_inline proc(v: f32) -> Prop {return num(.M, v)}
+@(private = "file")
+m_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.M, u32(t))}
+@(private = "file")
+m_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.M, t.id)}
+@(private = "file")
+m_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.M, v)}
+@(private = "file")
+m_text :: #force_inline proc(v: string) -> Prop {return text_prop(.M, v)}
+@(private = "file")
+m_followed :: #force_inline proc(s: Num) -> Group {return followed(.M, TAG_STATE_NUM, rawptr(s))}
+m :: proc {m_num, m_scale, m_token, m_percent, m_text, m_followed}
+
+@(private = "file")
+mx_num :: #force_inline proc(v: f32) -> Prop {return num(.Mx, v)}
+@(private = "file")
+mx_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Mx, u32(t))}
+@(private = "file")
+mx_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Mx, t.id)}
+@(private = "file")
+mx_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Mx, v)}
+@(private = "file")
+mx_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Mx, v)}
+@(private = "file")
+mx_followed :: #force_inline proc(s: Num) -> Group {return followed(.Mx, TAG_STATE_NUM, rawptr(s))}
+mx :: proc {mx_num, mx_scale, mx_token, mx_percent, mx_text, mx_followed}
+
+@(private = "file")
+my_num :: #force_inline proc(v: f32) -> Prop {return num(.My, v)}
+@(private = "file")
+my_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.My, u32(t))}
+@(private = "file")
+my_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.My, t.id)}
+@(private = "file")
+my_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.My, v)}
+@(private = "file")
+my_text :: #force_inline proc(v: string) -> Prop {return text_prop(.My, v)}
+@(private = "file")
+my_followed :: #force_inline proc(s: Num) -> Group {return followed(.My, TAG_STATE_NUM, rawptr(s))}
+my :: proc {my_num, my_scale, my_token, my_percent, my_text, my_followed}
+
+@(private = "file")
+mt_num :: #force_inline proc(v: f32) -> Prop {return num(.Mt, v)}
+@(private = "file")
+mt_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Mt, u32(t))}
+@(private = "file")
+mt_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Mt, t.id)}
+@(private = "file")
+mt_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Mt, v)}
+@(private = "file")
+mt_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Mt, v)}
+@(private = "file")
+mt_followed :: #force_inline proc(s: Num) -> Group {return followed(.Mt, TAG_STATE_NUM, rawptr(s))}
+mt :: proc {mt_num, mt_scale, mt_token, mt_percent, mt_text, mt_followed}
+
+@(private = "file")
+mr_num :: #force_inline proc(v: f32) -> Prop {return num(.Mr, v)}
+@(private = "file")
+mr_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Mr, u32(t))}
+@(private = "file")
+mr_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Mr, t.id)}
+@(private = "file")
+mr_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Mr, v)}
+@(private = "file")
+mr_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Mr, v)}
+@(private = "file")
+mr_followed :: #force_inline proc(s: Num) -> Group {return followed(.Mr, TAG_STATE_NUM, rawptr(s))}
+mr :: proc {mr_num, mr_scale, mr_token, mr_percent, mr_text, mr_followed}
+
+@(private = "file")
+mb_num :: #force_inline proc(v: f32) -> Prop {return num(.Mb, v)}
+@(private = "file")
+mb_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Mb, u32(t))}
+@(private = "file")
+mb_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Mb, t.id)}
+@(private = "file")
+mb_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Mb, v)}
+@(private = "file")
+mb_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Mb, v)}
+@(private = "file")
+mb_followed :: #force_inline proc(s: Num) -> Group {return followed(.Mb, TAG_STATE_NUM, rawptr(s))}
+mb :: proc {mb_num, mb_scale, mb_token, mb_percent, mb_text, mb_followed}
+
+@(private = "file")
+ml_num :: #force_inline proc(v: f32) -> Prop {return num(.Ml, v)}
+@(private = "file")
+ml_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Ml, u32(t))}
+@(private = "file")
+ml_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Ml, t.id)}
+@(private = "file")
+ml_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Ml, v)}
+@(private = "file")
+ml_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Ml, v)}
+@(private = "file")
+ml_followed :: #force_inline proc(s: Num) -> Group {return followed(.Ml, TAG_STATE_NUM, rawptr(s))}
+ml :: proc {ml_num, ml_scale, ml_token, ml_percent, ml_text, ml_followed}
+
+@(private = "file")
+ms_num :: #force_inline proc(v: f32) -> Prop {return num(.Ms, v)}
+@(private = "file")
+ms_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Ms, u32(t))}
+@(private = "file")
+ms_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Ms, t.id)}
+@(private = "file")
+ms_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Ms, v)}
+@(private = "file")
+ms_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Ms, v)}
+@(private = "file")
+ms_followed :: #force_inline proc(s: Num) -> Group {return followed(.Ms, TAG_STATE_NUM, rawptr(s))}
+ms :: proc {ms_num, ms_scale, ms_token, ms_percent, ms_text, ms_followed}
+
+@(private = "file")
+me_num :: #force_inline proc(v: f32) -> Prop {return num(.Me, v)}
+@(private = "file")
+me_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Me, u32(t))}
+@(private = "file")
+me_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Me, t.id)}
+@(private = "file")
+me_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Me, v)}
+@(private = "file")
+me_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Me, v)}
+@(private = "file")
+me_followed :: #force_inline proc(s: Num) -> Group {return followed(.Me, TAG_STATE_NUM, rawptr(s))}
+me :: proc {me_num, me_scale, me_token, me_percent, me_text, me_followed}
 
 @(private = "file")
 p_num :: #force_inline proc(v: f32) -> Prop {return num(.P, v)}
@@ -157,90 +295,6 @@ pl_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Pl, v
 @(private = "file")
 pl_followed :: #force_inline proc(s: Num) -> Group {return followed(.Pl, TAG_STATE_NUM, rawptr(s))}
 pl :: proc {pl_num, pl_scale, pl_token, pl_percent, pl_followed}
-
-@(private = "file")
-m_num :: #force_inline proc(v: f32) -> Prop {return num(.M, v)}
-@(private = "file")
-m_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.M, u32(t))}
-@(private = "file")
-m_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.M, t.id)}
-@(private = "file")
-m_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.M, v)}
-@(private = "file")
-m_followed :: #force_inline proc(s: Num) -> Group {return followed(.M, TAG_STATE_NUM, rawptr(s))}
-m :: proc {m_num, m_scale, m_token, m_percent, m_followed}
-
-@(private = "file")
-mx_num :: #force_inline proc(v: f32) -> Prop {return num(.Mx, v)}
-@(private = "file")
-mx_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Mx, u32(t))}
-@(private = "file")
-mx_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Mx, t.id)}
-@(private = "file")
-mx_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Mx, v)}
-@(private = "file")
-mx_followed :: #force_inline proc(s: Num) -> Group {return followed(.Mx, TAG_STATE_NUM, rawptr(s))}
-mx :: proc {mx_num, mx_scale, mx_token, mx_percent, mx_followed}
-
-@(private = "file")
-my_num :: #force_inline proc(v: f32) -> Prop {return num(.My, v)}
-@(private = "file")
-my_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.My, u32(t))}
-@(private = "file")
-my_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.My, t.id)}
-@(private = "file")
-my_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.My, v)}
-@(private = "file")
-my_followed :: #force_inline proc(s: Num) -> Group {return followed(.My, TAG_STATE_NUM, rawptr(s))}
-my :: proc {my_num, my_scale, my_token, my_percent, my_followed}
-
-@(private = "file")
-mt_num :: #force_inline proc(v: f32) -> Prop {return num(.Mt, v)}
-@(private = "file")
-mt_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Mt, u32(t))}
-@(private = "file")
-mt_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Mt, t.id)}
-@(private = "file")
-mt_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Mt, v)}
-@(private = "file")
-mt_followed :: #force_inline proc(s: Num) -> Group {return followed(.Mt, TAG_STATE_NUM, rawptr(s))}
-mt :: proc {mt_num, mt_scale, mt_token, mt_percent, mt_followed}
-
-@(private = "file")
-mr_num :: #force_inline proc(v: f32) -> Prop {return num(.Mr, v)}
-@(private = "file")
-mr_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Mr, u32(t))}
-@(private = "file")
-mr_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Mr, t.id)}
-@(private = "file")
-mr_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Mr, v)}
-@(private = "file")
-mr_followed :: #force_inline proc(s: Num) -> Group {return followed(.Mr, TAG_STATE_NUM, rawptr(s))}
-mr :: proc {mr_num, mr_scale, mr_token, mr_percent, mr_followed}
-
-@(private = "file")
-mb_num :: #force_inline proc(v: f32) -> Prop {return num(.Mb, v)}
-@(private = "file")
-mb_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Mb, u32(t))}
-@(private = "file")
-mb_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Mb, t.id)}
-@(private = "file")
-mb_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Mb, v)}
-@(private = "file")
-mb_followed :: #force_inline proc(s: Num) -> Group {return followed(.Mb, TAG_STATE_NUM, rawptr(s))}
-mb :: proc {mb_num, mb_scale, mb_token, mb_percent, mb_followed}
-
-@(private = "file")
-ml_num :: #force_inline proc(v: f32) -> Prop {return num(.Ml, v)}
-@(private = "file")
-ml_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Ml, u32(t))}
-@(private = "file")
-ml_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Ml, t.id)}
-@(private = "file")
-ml_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Ml, v)}
-@(private = "file")
-ml_followed :: #force_inline proc(s: Num) -> Group {return followed(.Ml, TAG_STATE_NUM, rawptr(s))}
-ml :: proc {ml_num, ml_scale, ml_token, ml_percent, ml_followed}
 
 @(private = "file")
 gap_num :: #force_inline proc(v: f32) -> Prop {return num(.Gap, v)}
@@ -363,30 +417,6 @@ pe_followed :: #force_inline proc(s: Num) -> Group {return followed(.Pe, TAG_STA
 pe :: proc {pe_num, pe_scale, pe_token, pe_percent, pe_followed}
 
 @(private = "file")
-ms_num :: #force_inline proc(v: f32) -> Prop {return num(.Ms, v)}
-@(private = "file")
-ms_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Ms, u32(t))}
-@(private = "file")
-ms_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Ms, t.id)}
-@(private = "file")
-ms_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Ms, v)}
-@(private = "file")
-ms_followed :: #force_inline proc(s: Num) -> Group {return followed(.Ms, TAG_STATE_NUM, rawptr(s))}
-ms :: proc {ms_num, ms_scale, ms_token, ms_percent, ms_followed}
-
-@(private = "file")
-me_num :: #force_inline proc(v: f32) -> Prop {return num(.Me, v)}
-@(private = "file")
-me_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Me, u32(t))}
-@(private = "file")
-me_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Me, t.id)}
-@(private = "file")
-me_percent :: #force_inline proc(v: Percent) -> Prop {return percent_prop(.Me, v)}
-@(private = "file")
-me_followed :: #force_inline proc(s: Num) -> Group {return followed(.Me, TAG_STATE_NUM, rawptr(s))}
-me :: proc {me_num, me_scale, me_token, me_percent, me_followed}
-
-@(private = "file")
 inset_start_num :: #force_inline proc(v: f32) -> Prop {return num(.Inset_Start, v)}
 @(private = "file")
 inset_start_scale :: #force_inline proc(t: Space) -> Prop {return token_prop(.Inset_Start, u32(t))}
@@ -489,6 +519,14 @@ outline_offset_token :: #force_inline proc(t: Token) -> Prop {return token_prop(
 @(private = "file")
 outline_offset_followed :: #force_inline proc(s: Num) -> Group {return followed(.Outline_Offset, TAG_STATE_NUM, rawptr(s))}
 outline_offset :: proc {outline_offset_num, outline_offset_token, outline_offset_followed}
+
+@(private = "file")
+outline_inner_num :: #force_inline proc(v: f32) -> Prop {return num(.Outline_Inner, v)}
+@(private = "file")
+outline_inner_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Outline_Inner, t.id)}
+@(private = "file")
+outline_inner_followed :: #force_inline proc(s: Num) -> Group {return followed(.Outline_Inner, TAG_STATE_NUM, rawptr(s))}
+outline_inner :: proc {outline_inner_num, outline_inner_token, outline_inner_followed}
 
 @(private = "file")
 brightness_num :: #force_inline proc(v: f32) -> Prop {return num(.Brightness, v)}
@@ -751,6 +789,16 @@ outline_color_followed :: #force_inline proc(s: Int) -> Group {return followed(.
 outline_color :: proc {outline_color_scale, outline_color_token, outline_color_rgba, outline_color_followed}
 
 @(private = "file")
+outline_inner_color_scale :: #force_inline proc(t: Color_Token) -> Prop {return token_prop(.Outline_Inner_Color, u32(t))}
+@(private = "file")
+outline_inner_color_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Outline_Inner_Color, t.id)}
+@(private = "file")
+outline_inner_color_rgba :: #force_inline proc(c: Rgba) -> Prop {return rgba_prop(.Outline_Inner_Color, c)}
+@(private = "file")
+outline_inner_color_followed :: #force_inline proc(s: Int) -> Group {return followed(.Outline_Inner_Color, TAG_STATE_INT, rawptr(s))}
+outline_inner_color :: proc {outline_inner_color_scale, outline_inner_color_token, outline_inner_color_rgba, outline_inner_color_followed}
+
+@(private = "file")
 text_size_num :: #force_inline proc(v: f32) -> Prop {return num(.Text_Size, v)}
 @(private = "file")
 text_size_scale :: #force_inline proc(t: Font_Size) -> Prop {return token_prop(.Text_Size, u32(t))}
@@ -777,8 +825,10 @@ line_height_scale :: #force_inline proc(t: Line_Height) -> Prop {return token_pr
 @(private = "file")
 line_height_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Line_Height, t.id)}
 @(private = "file")
+line_height_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Line_Height, v)}
+@(private = "file")
 line_height_followed :: #force_inline proc(s: Num) -> Group {return followed(.Line_Height, TAG_STATE_NUM, rawptr(s))}
-line_height :: proc {line_height_num, line_height_scale, line_height_token, line_height_followed}
+line_height :: proc {line_height_num, line_height_scale, line_height_token, line_height_text, line_height_followed}
 
 @(private = "file")
 rounded_num :: #force_inline proc(v: f32) -> Prop {return num(.Rounded, v)}
@@ -861,7 +911,11 @@ text_radial :: #force_inline proc(r: Radial_Gradient) -> Prop {return radial_pro
 font_scale :: #force_inline proc(t: Font_Token) -> Prop {return token_prop(.Font, u32(t))}
 @(private = "file")
 font_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Font, t.id)}
-font :: proc {font_scale, font_token}
+@(private = "file")
+font_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Font, v)}
+@(private = "file")
+font_followed :: #force_inline proc(s: Str) -> Group {return followed(.Font, TAG_STATE_STR, rawptr(s))}
+font :: proc {font_scale, font_token, font_text, font_followed}
 
 @(private = "file")
 cols_num :: #force_inline proc(v: f32) -> Prop {return num(.Cols, v)}
@@ -885,6 +939,10 @@ fade :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Fade, a, b)}
 
 fade_x :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Fade_X, a, b)}
 
+fade_insets :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Fade_Insets, a, b)}
+
+fade_insets_x :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Fade_Insets_X, a, b)}
+
 object_position :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Object_Position, a, b)}
 
 origin :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Origin, a, b)}
@@ -900,6 +958,8 @@ corners :: #force_inline proc(tl, tr, br, bl: f32) -> Prop {return four_prop(.Co
 border_sides :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Border_Sides, top, right, bottom, left)}
 
 clip_inset :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Clip_Inset, top, right, bottom, left)}
+
+clip_inset_percent :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Clip_Inset_Percent, top, right, bottom, left)}
 
 fade_sides :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Fade_Sides, top, right, bottom, left)}
 
@@ -1025,6 +1085,14 @@ outline_style_text :: #force_inline proc(v: string) -> Prop {return text_prop(.O
 outline_style_followed :: #force_inline proc(s: Str) -> Group {return followed(.Outline_Style, TAG_STATE_STR, rawptr(s))}
 outline_style :: proc {outline_style_text, outline_style_followed}
 
+@(private = "file")
+wrap_on :: #force_inline proc(on := true) -> Prop {return flag(.Wrap, on)}
+@(private = "file")
+wrap_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Wrap, v)}
+@(private = "file")
+wrap_followed :: #force_inline proc(s: Bool) -> Group {return followed(.Wrap, TAG_STATE_BOOL, rawptr(s))}
+wrap :: proc {wrap_on, wrap_text, wrap_followed}
+
 items :: #force_inline proc(v: Word) -> Prop {return word_prop(.Items, v)}
 
 justify :: #force_inline proc(v: Word) -> Prop {return word_prop(.Justify, v)}
@@ -1100,12 +1168,6 @@ truncate_on :: #force_inline proc(on := true) -> Prop {return flag(.Truncate, on
 @(private = "file")
 truncate_followed :: #force_inline proc(s: Bool) -> Group {return followed(.Truncate, TAG_STATE_BOOL, rawptr(s))}
 truncate :: proc {truncate_on, truncate_followed}
-
-@(private = "file")
-wrap_on :: #force_inline proc(on := true) -> Prop {return flag(.Wrap, on)}
-@(private = "file")
-wrap_followed :: #force_inline proc(s: Bool) -> Group {return followed(.Wrap, TAG_STATE_BOOL, rawptr(s))}
-wrap :: proc {wrap_on, wrap_followed}
 
 @(private)
 grid_style :: #force_inline proc(on := true) -> Prop {return flag(.Grid, on)}

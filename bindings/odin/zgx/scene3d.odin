@@ -2,6 +2,7 @@ package zgx
 
 import "base:runtime"
 import "core:math"
+import "core:math/linalg"
 
 // 3D scenes (zgx-3d, the library's `scene3d` feature): a world of meshes,
 // groups, lights, glTF models and the light around them, shown by
@@ -420,14 +421,27 @@ scene_exposure :: proc(s: ^Scene, stops: f32) {zgx_scene_exposure(s.raw, stops)}
 // The camera (an orbiting view's takes over as it's dragged). Unsaid `fov`
 // is 45°, `near` 0.05, `far` 200.
 scene_set_camera :: proc(s: ^Scene, c: Camera3D) {
-	c := c
-	if c.fov == 0 {c.fov = 45}
-	if c.near == 0 {c.near = 0.05}
-	if c.far == 0 {c.far = 200}
+	c := camera_said(c)
 	zgx_scene_set_camera(s.raw, &c)
 }
 scene_camera :: proc(s: ^Scene) -> (c: Camera3D) {
 	zgx_scene_camera(s.raw, &c)
+	return
+}
+@(private)
+camera_said :: proc(c: Camera3D) -> Camera3D {
+	c := c
+	if c.fov == 0 {c.fov = 45}
+	if c.near == 0 {c.near = 0.05}
+	if c.far == 0 {c.far = 200}
+	return c
+}
+// Camera `c`'s view (the scene to its frame) and its projection for a box
+// `aspect` wide for 1 high, as a scene draws it (depth 0 near to 1 far);
+// unsaid numbers as `scene_set_camera`'s.
+camera_matrices :: proc(c: Camera3D, aspect: f32) -> (view, projection: matrix[4, 4]f32) {
+	c := camera_said(c)
+	zgx_camera_matrices(&c, aspect, &view, &projection)
 	return
 }
 // The light all around: the environment, `intensity` times as bright (0:
@@ -593,6 +607,25 @@ scene_set_parent :: proc(s: ^Scene, o, parent: Object3D) {zgx_scene_set_parent(s
 // Its parent (0: the scene, or no such object; a removed one's id stays
 // until it's given another).
 scene_parent :: proc(s: ^Scene, o: Object3D) -> Object3D {return Object3D(zgx_scene_parent(s.raw, u64(o)))}
+// Object `o` as it is now: its transform (its rotation as a quaternion),
+// its material (`double_sided` isn't read back: false) and whether it
+// shows; not ok if it's gone.
+scene_object :: proc(s: ^Scene, o: Object3D) -> (t: Transform3D, m: Material3D, visible, ok: bool) {
+	raw_t: Raw_Transform
+	raw_m: Raw_Material
+	if !zgx_scene_object(s.raw, u64(o), &raw_t, &raw_m, &visible) {return}
+	t = {position = raw_t.position, quaternion = raw_t.quaternion, scale = raw_t.scale}
+	byte :: proc(c: f32) -> u32 {return u32(math.round(clamp(c, 0, 1) * 255))}
+	c := raw_m.color
+	m = {
+		color = rgba(byte(c[0]) << 24 | byte(c[1]) << 16 | byte(c[2]) << 8 | byte(c[3])),
+		metallic = raw_m.metallic,
+		roughness = raw_m.roughness,
+		emissive = rgb(byte(raw_m.emissive.x) << 16 | byte(raw_m.emissive.y) << 8 | byte(raw_m.emissive.z)),
+		unlit = raw_m.unlit,
+	}
+	return t, m, visible, true
+}
 // Its matrix in the world, its ancestors' applied; not ok if it's gone,
 // hidden or under a hidden one.
 scene_world_matrix :: proc(s: ^Scene, o: Object3D) -> (m: matrix[4, 4]f32, ok: bool) {
@@ -630,6 +663,23 @@ scene_set_specular :: proc(s: ^Scene, o: Object3D, factor: Maybe(f32), color := 
 	color := color
 	zgx_scene_set_specular(s.raw, u64(o), factor.? or_else -1, &color, ior)
 }
+// How light passes through it; not ok for none.
+scene_transmission :: proc(s: ^Scene, o: Object3D) -> (t: Transmission3D, ok: bool) {
+	ok = zgx_scene_transmission(s.raw, u64(o), &t)
+	return
+}
+// Its clear coat; not ok for none.
+scene_clearcoat :: proc(s: ^Scene, o: Object3D) -> (factor, roughness: f32, ok: bool) {
+	out: [2]f32
+	ok = zgx_scene_clearcoat(s.raw, u64(o), &out)
+	return out[0], out[1], ok
+}
+// Its specular; not ok for glTF's default.
+scene_specular :: proc(s: ^Scene, o: Object3D) -> (factor: f32, color: Vec3, ior: f32, ok: bool) {
+	out: [5]f32
+	ok = zgx_scene_specular(s.raw, u64(o), &out)
+	return out[0], {out[1], out[2], out[3]}, out[4], ok
+}
 // Draws `t` (nil: none) as its `which` map, placed by `placement`.
 scene_set_map :: proc(s: ^Scene, o: Object3D, which: Map3D, t: Texture, placement: Maybe(Placement3D) = nil) {
 	if p, ok := placement.?; ok {
@@ -638,6 +688,12 @@ scene_set_map :: proc(s: ^Scene, o: Object3D, which: Map3D, t: Texture, placemen
 	} else {
 		zgx_scene_set_map(s.raw, u64(o), u32(which), rawptr(t), nil)
 	}
+}
+// The texture it draws as its `which` map (yours to release) and where it
+// lies; not ok for none.
+scene_map :: proc(s: ^Scene, o: Object3D, which: Map3D) -> (t: Texture, placement: Placement3D, ok: bool) {
+	t = Texture(zgx_scene_map(s.raw, u64(o), u32(which), &placement))
+	return t, placement, t != nil
 }
 
 // Lights.
@@ -669,6 +725,14 @@ texture_size :: proc(t: Texture) -> (size: [2]u32) {
 	zgx_texture_size(rawptr(t), &size)
 	return
 }
+// A texture `width` by `height` pixels, four bytes each (sRGB red, green,
+// blue and alpha, rows top to bottom; copied); why not, if there aren't
+// that many.
+texture_from_pixels :: proc(width, height: u32, pixels: []u8, allocator := context.temp_allocator) -> (t: Texture, error: string) {
+	into := Read_Into{allocator = allocator}
+	t = Texture(zgx_texture_from_pixels(width, height, raw_data(pixels), uint(len(pixels)), read_into, &into, nil))
+	return t, into.text
+}
 
 // Environments.
 
@@ -678,6 +742,25 @@ studio_environment :: proc() -> Environment {return Environment(zgx_environment_
 // A Radiance `.hdr` file's (equirectangular), read and prefiltered off the
 // main thread.
 load_environment :: proc(path: string) -> Environment {return Environment(zgx_environment_load(raw_data(path), uint(len(path))))}
+// A Radiance `.hdr` file's bytes (copied), decoded and prefiltered off the
+// main thread.
+environment_from_hdr :: proc(bytes: []u8) -> Environment {return Environment(zgx_environment_from_hdr(raw_data(bytes), uint(len(bytes))))}
+// An equirectangular panorama `width` by `height`, three linear floats a
+// pixel (copied), prefiltered off the main thread.
+environment_from_equirect :: proc(width, height: u32, rgb: []f32) -> Environment {
+	return Environment(zgx_environment_from_equirect(width, height, raw_data(rgb), uint(len(rgb))))
+}
+// A cube's six faces (+x, -x, +y, -y, +z, -z), each `side` square, three
+// linear floats a pixel (copied), prefiltered off the main thread.
+environment_from_cube :: proc(side: u32, faces: [6][]f32) -> Environment {
+	at: [6][^]f32
+	n := len(faces[0])
+	for f, i in faces {
+		at[i] = raw_data(f)
+		n = min(n, len(f))
+	}
+	return Environment(zgx_environment_from_cube(side, &at, uint(n)))
+}
 environment_ready :: proc(e: Environment) -> bool {return zgx_environment_ready(rawptr(e))}
 // Why it couldn't be made; not ok if it could (or isn't yet).
 environment_error :: proc(e: Environment, allocator := context.temp_allocator) -> (string, bool) {
@@ -712,4 +795,38 @@ model_clip_info :: proc(m: Model, index: int, allocator := context.temp_allocato
 	into := Read_Into{allocator = allocator}
 	seconds = zgx_model_clip(rawptr(m), uint(index), read_into, &into, nil)
 	return into.text, seconds, seconds >= 0
+}
+// Its box as the file has it, lowest corner and highest; not ok until it's
+// read, or with nothing in it.
+model_bounds :: proc(m: Model) -> (low, high: Vec3, ok: bool) {
+	out: [6]f32
+	ok = zgx_model_bounds(rawptr(m), &out)
+	return {out[0], out[1], out[2]}, {out[3], out[4], out[5]}, ok
+}
+// Model `o`'s cameras (`model`'s group) where its nodes are now, for
+// `scene_set_camera`; none until it's placed.
+model_cameras :: proc(s: ^Scene, o: Object3D, allocator := context.temp_allocator) -> []Camera3D {
+	n := zgx_scene_model_cameras(s.raw, u64(o), nil, 0)
+	cameras := make([]Camera3D, n, allocator)
+	zgx_scene_model_cameras(s.raw, u64(o), raw_data(cameras), n)
+	return cameras
+}
+// Model `o`'s lights, set, turned off or removed as any; none until it's
+// placed.
+model_lights :: proc(s: ^Scene, o: Object3D, allocator := context.temp_allocator) -> []Light_Id {
+	n := zgx_scene_model_lights(s.raw, u64(o), nil, 0)
+	lights := make([]Light_Id, n, allocator)
+	zgx_scene_model_lights(s.raw, u64(o), raw_data(lights), n)
+	return lights
+}
+// The box holding triangles' positions, lowest corner and highest; zero
+// for none.
+triangles_bounds :: proc(t: Triangles3D) -> (low, high: Vec3) {
+	if len(t.positions) < 3 {return}
+	low, high = math.F32_MAX, -math.F32_MAX
+	for i := 0; i + 2 < len(t.positions); i += 3 {
+		p := Vec3{t.positions[i], t.positions[i + 1], t.positions[i + 2]}
+		low, high = linalg.min(low, p), linalg.max(high, p)
+	}
+	return
 }

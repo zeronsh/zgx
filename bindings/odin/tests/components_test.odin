@@ -110,6 +110,57 @@ dates_and_times_show_their_values :: proc(t: ^testing.T) {
 	testing.expect(t, !ui.is_leap_year(2026))
 }
 
+@(test)
+dates_and_times_count_as_the_calendar_does :: proc(t: ^testing.T) {
+	d, ok := ui.date_parse(" 2026-10-23 ")
+	testing.expect(t, ok)
+	testing.expect_value(t, d, ui.Date{2026, 10, 23})
+	testing.expect_value(t, ui.date_string(d), "2026-10-23")
+	_, ok = ui.date(2026, 2, 29)
+	testing.expect(t, !ok)
+	_, ok = ui.date_parse("2026-13-01")
+	testing.expect(t, !ok)
+	_, ok = ui.date_parse("2026-10")
+	testing.expect(t, !ok)
+	// Days from 1 January 1970, either way.
+	testing.expect_value(t, ui.date_days({1970, 1, 1}), 0)
+	testing.expect_value(t, ui.date_days({1969, 12, 31}), -1)
+	testing.expect_value(t, ui.date_days(d), 20_749)
+	testing.expect_value(t, ui.date_from_days(20_749), d)
+	testing.expect_value(t, ui.date_from_days(-719_528), ui.Date{0, 1, 1})
+	testing.expect_value(t, ui.date_weekday(d), 5)
+	testing.expect_value(t, ui.date_weekday({1969, 12, 28}), 0)
+	testing.expect_value(t, ui.date_add_days(d, 10), ui.Date{2026, 11, 2})
+	testing.expect_value(t, ui.date_add_days(d, -300), ui.Date{2025, 12, 27})
+	// A month on keeps the day, or the month's last.
+	testing.expect_value(t, ui.date_add_months({2026, 1, 31}, 1), ui.Date{2026, 2, 28})
+	testing.expect_value(t, ui.date_add_months({2026, 1, 31}, -2), ui.Date{2025, 11, 30})
+	testing.expect_value(t, ui.date_add_months({2028, 3, 31}, -1), ui.Date{2028, 2, 29})
+	testing.expect_value(t, ui.date_first_of_month(d), ui.Date{2026, 10, 1})
+	testing.expect_value(t, ui.date_clamp(d, ui.Date{2026, 11, 1}), ui.Date{2026, 11, 1})
+	testing.expect_value(t, ui.date_clamp(d, nil, ui.Date{2026, 1, 1}), ui.Date{2026, 1, 1})
+	testing.expect_value(t, ui.date_clamp(d), d)
+	today := ui.date_today()
+	_, ok = ui.date(today.year, today.month, today.day)
+	testing.expect(t, ok && today.year >= 2026)
+
+	at, at_ok := ui.time_of_day_parse("9:05")
+	testing.expect(t, at_ok)
+	testing.expect_value(t, at, ui.Time_Of_Day{9, 5})
+	testing.expect_value(t, ui.time_of_day_string(at), "09:05")
+	_, at_ok = ui.time_of_day_parse("24:00")
+	testing.expect(t, !at_ok)
+	_, at_ok = ui.time_of_day_parse("0930")
+	testing.expect(t, !at_ok)
+	_, at_ok = ui.time_of_day(23, 60)
+	testing.expect(t, !at_ok)
+	now := ui.time_of_day_now()
+	_, at_ok = ui.time_of_day(now.hour, now.minute)
+	testing.expect(t, at_ok)
+	// Local time is UTC moved by the offset.
+	testing.expect(t, abs(ui.local_seconds() - (i64(ui.now() / 1000) + i64(ui.utc_offset()))) <= 2)
+}
+
 ran_command: string
 run_command :: proc(id: string) {ran_command = strings.clone(id, context.temp_allocator)}
 
