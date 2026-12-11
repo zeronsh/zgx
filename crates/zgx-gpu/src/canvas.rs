@@ -2505,10 +2505,13 @@ fn blend_glyphs(
     mask: Option<&sk::Mask>,
 ) {
     // A mask's coverage firmed below 2x by how light the text is, as
-    // `draw.wgsl`'s `firm` does (not on Linux: `FIRMS_GLYPHS`).
+    // `draw.wgsl`'s `firm` does (not on Linux: `FIRMS_GLYPHS`; nor on
+    // Windows, whose masks came with Chrome's contrast: `rasterize_scaled`).
     let (r, g, b) = (label.color.0, label.color.1, label.color.2);
     let light = (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)) / 255.;
-    let firmness = if !cfg!(target_os = "linux") && zoom < crate::SHARP_TEXT_BELOW {
+    let firmness = if !cfg!(any(target_os = "linux", target_os = "windows"))
+        && zoom < crate::SHARP_TEXT_BELOW
+    {
         (light * 2.).clamp(0., 1.)
     } else {
         0.
@@ -2581,7 +2584,7 @@ fn label_box(label: &CanvasText, text: &mut crate::text::CpuTextRaster) -> (f32,
 /// `text` rasterized by `raster` at `scale` device pixels a point, each
 /// glyph placed as the GPU renderer places it (`styled_glyphs`: below 2x on
 /// whole pixels) and thickened as it does for `color` (macOS's font
-/// smoothing): its position and image in pixels.
+/// smoothing, Windows' text contrast): its position and image in pixels.
 #[allow(clippy::too_many_arguments)]
 fn rasterize_scaled(
     raster: &mut crate::text::CpuTextRaster,

@@ -165,10 +165,13 @@ return ui.column {
 }
 
 #[test]
-fn an_arabic_locale_runs_the_script_right_to_left() {
+fn an_arabic_locale_runs_the_script_right_to_left_and_says_so() {
     let code = COUNTER.replace(
         "return ui.column {",
-        "ui.command { id = \"ar\", run = function() ui.locale:set(\"ar\") end }\nreturn ui.column { id = \"root\",",
+        "ui.command { id = \"ar\", run = function() ui.locale:set(\"ar\") end }\n\
+         return ui.column { id = \"root\",\n    \
+         ui.text { function() return ui.locale.direction end, id = \"direction\" },\n    \
+         ui.text { table.concat(ui.locale:locales(), \" \"), id = \"locales\" },",
     );
     let path = app("rtl", &code, &[("en", EN), ("ar", AR)]);
     let mut h = harness(&path);
@@ -177,9 +180,12 @@ fn an_arabic_locale_runs_the_script_right_to_left() {
         h.ui.scene.borrow().direction(root)
     };
     assert_eq!(direction(&mut h), zgx::scene::Direction::Ltr);
+    assert_eq!(h.text("direction"), "ltr");
+    assert_eq!(h.text("locales"), "en ar");
     assert!(h.host.run_command("ar"));
     h.settle();
     assert_eq!(direction(&mut h), zgx::scene::Direction::Rtl);
+    assert_eq!(h.text("direction"), "rtl");
     assert_eq!(h.text("greeting"), "مرحبا، Ada");
 }
 

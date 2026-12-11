@@ -17,6 +17,7 @@
 package zgx
 
 import "base:runtime"
+import "core:fmt"
 import "core:strconv"
 import "core:strings"
 
@@ -263,6 +264,121 @@ time_field :: proc(t: Time_Field, args: []Arg = nil) -> Node {
 // A day's count in a month (1 to 12) of a year.
 days_in_month :: proc(year, month: int) -> int {return int(zgx_days_in_month(i32(year), u8(month)))}
 is_leap_year :: proc(year: int) -> bool {return zgx_is_leap_year(i32(year))}
+
+// A day of the calendar: its year (negative before 1 BC's 0), month (1 for
+// January) and day (from 1), as a calendar's value writes it
+// ("2026-10-23": `date_parse`, `date_string`). Dates compare in order by
+// `date_days`.
+Date :: struct {
+	year, month, day: int,
+}
+// The day, if there is one: `date(2026, 2, 30)` is none.
+date :: proc(year, month, day: int) -> (d: Date, ok: bool) {
+	if month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) {return}
+	return {year, month, day}, true
+}
+// The day `days` after 1 January 1970 (before it, negative).
+date_from_days :: proc(days: i64) -> Date {
+	// Howard Hinnant's `civil_from_days`.
+	z := days + 719_468
+	era := floor_div(z, 146_097)
+	doe := z - era * 146_097
+	yoe := (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+	doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
+	mp := (5 * doy + 2) / 153
+	day := doy - (153 * mp + 2) / 5 + 1
+	month := mp + 3 if mp < 10 else mp - 9
+	return {int(yoe + era * 400 + (1 if month <= 2 else 0)), int(month), int(day)}
+}
+// Days since 1 January 1970.
+date_days :: proc(d: Date) -> i64 {
+	year := i64(d.year) - (1 if d.month <= 2 else 0)
+	era := floor_div(year, 400)
+	yoe := year - era * 400
+	mp := (i64(d.month) + 9) % 12
+	doy := (153 * mp + 2) / 5 + i64(d.day) - 1
+	doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
+	return era * 146_097 + doe - 719_468
+}
+@(private)
+floor_div :: proc(a, b: i64) -> i64 {
+	q := a / b
+	return q - 1 if (a % b != 0) && ((a < 0) != (b < 0)) else q
+}
+// Its day of the week: 0 for Sunday to 6 for Saturday.
+date_weekday :: proc(d: Date) -> int {
+	w := (date_days(d) + 4) % 7
+	return int(w + 7 if w < 0 else w)
+}
+// The day `n` days on (back, negative).
+date_add_days :: proc(d: Date, n: i64) -> Date {return date_from_days(date_days(d) + n)}
+// The same day `n` months on, or the month's last if it has fewer.
+date_add_months :: proc(d: Date, n: int) -> Date {
+	months := i64(d.year) * 12 + i64(d.month) - 1 + i64(n)
+	year := floor_div(months, 12)
+	month := int(months - year * 12) + 1
+	return {int(year), month, min(d.day, days_in_month(int(year), month))}
+}
+// Its month's first day.
+date_first_of_month :: proc(d: Date) -> Date {return {d.year, d.month, 1}}
+// Today, here: the system's clock in the local time zone.
+date_today :: proc() -> Date {return date_from_days(floor_div(zgx_local_seconds(), 86_400))}
+// Seconds since 1 January 1970 here: UTC's moved by `utc_offset`.
+local_seconds :: proc() -> i64 {return zgx_local_seconds()}
+// Seconds east of UTC local time is now (daylight saving moves it): what
+// the system says in an app's window, else 0.
+utc_offset :: proc() -> int {return int(zgx_utc_offset())}
+// A date written `2026-10-23` (ISO 8601's), if it is one.
+date_parse :: proc(text: string) -> (d: Date, ok: bool) {
+	parts := strings.split_n(strings.trim_space(text), "-", 3, context.temp_allocator)
+	if len(parts) < 3 {return}
+	year, y_ok := strconv.parse_int(parts[0], 10)
+	month, m_ok := strconv.parse_int(parts[1], 10)
+	day, d_ok := strconv.parse_int(parts[2], 10)
+	if !y_ok || !m_ok || !d_ok {return}
+	return date(year, month, day)
+}
+// It written `2026-10-23`, in `allocator`.
+date_string :: proc(d: Date, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("%04d-%02d-%02d", d.year, d.month, d.day, allocator = allocator)
+}
+// It no earlier than `lo` and no later than `hi`, each if given.
+date_clamp :: proc(d: Date, lo: Maybe(Date) = nil, hi: Maybe(Date) = nil) -> Date {
+	d := d
+	if m, ok := lo.?; ok && date_days(d) < date_days(m) {d = m}
+	if m, ok := hi.?; ok && date_days(d) > date_days(m) {d = m}
+	return d
+}
+
+// A time of day, as a time field's value writes it ("09:30":
+// `time_of_day_parse`, `time_of_day_string`).
+Time_Of_Day :: struct {
+	hour, minute: int,
+}
+// The time, if there is one: an hour 0 to 23 and a minute 0 to 59.
+time_of_day :: proc(hour, minute: int) -> (t: Time_Of_Day, ok: bool) {
+	if hour < 0 || hour > 23 || minute < 0 || minute > 59 {return}
+	return {hour, minute}, true
+}
+// Now, here: the system's clock in the local time zone.
+time_of_day_now :: proc() -> Time_Of_Day {
+	s := zgx_local_seconds() % 86_400
+	if s < 0 {s += 86_400}
+	return {int(s / 3600), int(s / 60 % 60)}
+}
+// A time written `09:30` (24-hour), if it is one.
+time_of_day_parse :: proc(text: string) -> (t: Time_Of_Day, ok: bool) {
+	hour_text, sep, minute_text := strings.partition(strings.trim_space(text), ":")
+	if sep == "" {return}
+	hour, h_ok := strconv.parse_int(hour_text, 10)
+	minute, m_ok := strconv.parse_int(minute_text, 10)
+	if !h_ok || !m_ok {return}
+	return time_of_day(hour, minute)
+}
+// It written `09:30`, in `allocator`.
+time_of_day_string :: proc(t: Time_Of_Day, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("%02d:%02d", t.hour, t.minute, allocator = allocator)
+}
 
 // Command palette.
 

@@ -13,6 +13,9 @@ mod color_glyphs;
 mod core_text_glyphs;
 #[path = "../decoration_lines.rs"]
 mod decoration_lines;
+#[cfg(windows)]
+#[path = "../direct_write_glyphs.rs"]
+mod direct_write_glyphs;
 #[path = "../editor_mark_turn.rs"]
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]

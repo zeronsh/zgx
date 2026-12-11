@@ -601,6 +601,13 @@ pub unsafe fn animate_raw(targets: &str, params: *mut c_void) -> Result<*const c
 ///
 /// # Safety
 /// `props` came from [`table_new`] (taken).
+/// Makes the showing interface's engine now if it has none: what is built
+/// after names elements anime's at once (trees built before are built
+/// again). Whether one is there (none before an interface shows).
+#[doc(hidden)]
+pub fn engine_ready() -> bool {
+    engine().is_ok()
+}
 #[doc(hidden)]
 pub unsafe fn set_raw(targets: &str, props: *mut c_void) -> Result<(), String> {
     // SAFETY: the caller's.

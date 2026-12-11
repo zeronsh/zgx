@@ -135,7 +135,7 @@ a_folder_kept_is_found_on_a_later_run :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
 	ui.mount(h, ui.text({"x"}))
-	grant_file := "target/odin-test-folder-grant"
+	grant_file := "odin-test-folder-grant" // beside the tests, which run from the root: target/ may be elsewhere
 	defer os.remove(grant_file)
 	// The stand-in's grant is the folder's path, as off macOS.
 	testing.expect(t, ui.remember_folder("bindings/odin/tests", grant_file))
@@ -285,4 +285,85 @@ a_prompt_with_no_native_window_says_it_could_not_show :: proc(t: ^testing.T) {
 	})
 	testing.expect_value(t, prompt_answer, ui.Prompt_Response.Failed)
 	testing.expect(t, prompt_why_len > 0)
+}
+
+Clip_Heard :: struct {
+	wrote, png: bool,
+	told:       int,
+	read:       ui.Bitmap,
+}
+clip_heard: Clip_Heard
+
+// A 1×1 PNG.
+ONE_PIXEL_PNG := [?]u8 {
+	0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+	0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+	0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+	0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+	0x42, 0x60, 0x82,
+}
+
+// HTML, types of the app's own and images, each copy replacing the last.
+@(test)
+the_clipboard_holds_html_types_and_images :: proc(t: ^testing.T) {
+	clip_heard = {}
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"x"}))
+	testing.expect(t, ui.clipboard_write_html("bold", "<b>bold</b>"))
+	html, has_html := ui.clipboard_read_html(context.temp_allocator)
+	testing.expect(t, has_html)
+	testing.expect_value(t, html, "<b>bold</b>")
+	text, _ := ui.clipboard_read(context.temp_allocator)
+	testing.expect_value(t, text, "bold")
+
+	// Text, HTML and a type of the app's own, in one change.
+	testing.expect(t, ui.clipboard_write_content({text = "Ada", html = "<i>Ada</i>", types = {{"application/x-person", `{"name":"Ada"}`}}}))
+	typed, has_type := ui.clipboard_read_type("application/x-person", context.temp_allocator)
+	testing.expect(t, has_type)
+	testing.expect_value(t, typed, `{"name":"Ada"}`)
+	_, other := ui.clipboard_read_type("application/x-other", context.temp_allocator)
+	testing.expect(t, !other)
+	html, _ = ui.clipboard_read_html(context.temp_allocator)
+	testing.expect_value(t, html, "<i>Ada</i>")
+	// Plain text replaces them.
+	testing.expect(t, ui.clipboard_write("plain"))
+	_, has_html = ui.clipboard_read_html(context.temp_allocator)
+	_, has_type = ui.clipboard_read_type("application/x-person", context.temp_allocator)
+	testing.expect(t, !has_html && !has_type)
+
+	// An image, written and read back off the thread.
+	pixels: [2 * 3 * 4]u8
+	b := ui.bitmap_rgba(2, 3, pixels[:])
+	defer ui.release_bitmap(b)
+	ui.clipboard_write_image(b, proc(ok: bool) {clip_heard.wrote = ok; clip_heard.told += 1})
+	ui.wait(h, 0)
+	testing.expect(t, clip_heard.wrote)
+	ui.clipboard_read_image(proc(b: ui.Bitmap) {clip_heard.read = b; clip_heard.told += 1})
+	ui.wait(h, 0)
+	testing.expect(t, clip_heard.read != nil)
+	if clip_heard.read != nil {
+		w, ht := ui.bitmap_size(clip_heard.read)
+		testing.expect(t, w == 2 && ht == 3)
+		ui.release_bitmap(clip_heard.read)
+	}
+	// A PNG beside the text, in one change.
+	testing.expect(t, ui.clipboard_write_content({text = "pic", types = {{"application/x-pic", "1"}}, image = ONE_PIXEL_PNG[:]}, proc(ok: bool) {clip_heard.png = ok; clip_heard.told += 1}))
+	ui.wait(h, 0)
+	testing.expect(t, clip_heard.png)
+	text, _ = ui.clipboard_read(context.temp_allocator)
+	testing.expect_value(t, text, "pic")
+	clip_heard.read = nil
+	ui.clipboard_read_image(proc(b: ui.Bitmap) {clip_heard.read = b; clip_heard.told += 1})
+	ui.wait(h, 0)
+	if clip_heard.read != nil {
+		w, ht := ui.bitmap_size(clip_heard.read)
+		testing.expect(t, w == 1 && ht == 1)
+		ui.release_bitmap(clip_heard.read)
+	} else {
+		testing.fail_now(t, "the PNG's image wasn't on the clipboard")
+	}
+	testing.expect_value(t, clip_heard.told, 4)
+	// Bytes that aren't a PNG's aren't asked.
+	testing.expect(t, !ui.clipboard_write_content({text = "x", image = {1, 2, 3}}))
 }
