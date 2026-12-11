@@ -150,6 +150,14 @@ fn brush_words(ops: &mut Ops, brush: &Brush) {
             ops.words.push(4);
             gradient_words(ops, transform, stops);
         }
+        // Only a box's raster draws one; the DOM writes a box's as CSS.
+        Brush::Css { gradient, .. } => {
+            let first = gradient
+                .stops
+                .first()
+                .map_or(Color(0, 0, 0, 0), |s| s.color);
+            ops.words.extend_from_slice(&[0, rgba(first)]);
+        }
         Brush::Slash {
             background,
             foreground,
@@ -162,6 +170,8 @@ fn brush_words(ops: &mut Ops, brush: &Brush) {
             spacing.to_bits(),
             width.to_bits(),
         ]),
+        // A brush this target predates: transparent.
+        _ => ops.words.extend_from_slice(&[0, 0]),
     }
 }
 

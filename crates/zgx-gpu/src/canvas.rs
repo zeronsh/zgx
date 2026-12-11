@@ -1757,6 +1757,71 @@ fn conic_tile(
     }
     Ok(Some(((x0, y0), tile)))
 }
+/// The device pixels `path`, drawn under `transform` and reaching `reach`
+/// past its outline, can cover within a `size` raster: their left, top,
+/// right and bottom, or `None` where it covers none.
+fn device_reach(
+    path: &sk::Path,
+    reach: f32,
+    transform: sk::Transform,
+    (width, height): (u32, u32),
+) -> Option<(i32, i32, i32, i32)> {
+    let bounds = path.bounds();
+    let device = sk::Rect::from_ltrb(
+        bounds.left() - reach,
+        bounds.top() - reach,
+        bounds.right() + reach,
+        bounds.bottom() + reach,
+    )
+    .and_then(|r| r.transform(transform))?;
+    let x0 = (device.left().floor().max(0.)) as i32;
+    let y0 = (device.top().floor().max(0.)) as i32;
+    let x1 = (device.right().ceil().min(width as f32)) as i32;
+    let y1 = (device.bottom().ceil().min(height as f32)) as i32;
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+/// A CSS gradient's pixels (`Brush::Css`, `resolved` over `rect`) over the
+/// device pixels `path`, drawn under `transform` and reaching `reach` past
+/// its outline, can cover within a `size` raster: where they start and the
+/// pixels, each its colour at its middle worked out exactly (Skia's
+/// gradients are, and a ramp would blur hard stops), or `None` where it
+/// covers none.
+fn css_tile(
+    path: &sk::Path,
+    reach: f32,
+    transform: sk::Transform,
+    (resolved, rect): (&zgx::decoration::ResolvedGradient, zgx::scene::Rect),
+    size: (u32, u32),
+) -> Result<Option<Tile>, GpuError> {
+    let Some((x0, y0, x1, y1)) = device_reach(path, reach, transform, size) else {
+        return Ok(None);
+    };
+    // Device pixels back to the gradient's box.
+    let to_box = transform
+        .pre_translate(rect.x, rect.y)
+        .invert()
+        .ok_or_else(|| GpuError("invalid gradient geometry".into()))?;
+    let (tw, th) = ((x1 - x0) as u32, (y1 - y0) as u32);
+    let mut tile =
+        sk::Pixmap::new(tw, th).ok_or_else(|| GpuError("canvas allocation failed".into()))?;
+    let pixels = tile.pixels_mut();
+    for y in 0..th {
+        for x in 0..tw {
+            let mut at = [sk::Point::from_xy(
+                x0 as f32 + x as f32 + 0.5,
+                y0 as f32 + y as f32 + 0.5,
+            )];
+            to_box.map_points(&mut at);
+            let [r, g, b, a] = resolved
+                .color(at[0].x, at[0].y)
+                .map(|v| (v * 255.).round().clamp(0., 255.) as u8);
+            pixels[(y * tw + x) as usize] =
+                sk::PremultipliedColorU8::from_rgba(r.min(a), g.min(a), b.min(a), a)
+                    .unwrap_or(sk::PremultipliedColorU8::TRANSPARENT);
+        }
+    }
+    Ok(Some(((x0, y0), tile)))
+}
 fn point(point: Point) -> sk::Point {
     sk::Point::from_xy(point.x, point.y)
 }
@@ -3045,6 +3110,31 @@ fn paint_commands<'a>(
                     to_user.pre_translate(tile_at.0 as f32, tile_at.1 as f32),
                 )
             }
+            Brush::Css { gradient, rect } => {
+                let reach = match command {
+                    Draw::Stroke { style, .. } => style.width.max(0.) * style.miter_limit.max(1.),
+                    _ => 0.,
+                };
+                let Some(resolved) = gradient.resolve(rect.width, rect.height) else {
+                    continue;
+                };
+                let Some((tile_at, pixels)) =
+                    css_tile(&path, reach, transform, (&resolved, *rect), (w, h))?
+                else {
+                    continue;
+                };
+                tile = pixels;
+                let to_user = transform
+                    .invert()
+                    .ok_or_else(|| GpuError("invalid canvas transform".into()))?;
+                sk::Pattern::new(
+                    tile.as_ref(),
+                    sk::SpreadMode::Pad,
+                    sk::FilterQuality::Nearest,
+                    1.,
+                    to_user.pre_translate(tile_at.0 as f32, tile_at.1 as f32),
+                )
+            }
             Brush::Slash {
                 background,
                 foreground,
@@ -3080,6 +3170,8 @@ fn paint_commands<'a>(
                     sk::Transform::from_scale(spacing / side as f32, spacing / side as f32),
                 )
             }
+            // A brush this renderer predates paints nothing.
+            _ => continue,
         };
         match command {
             Draw::Fill { rule, .. } => pixmap.fill_path(
