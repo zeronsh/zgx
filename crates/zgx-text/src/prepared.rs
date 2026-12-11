@@ -1172,6 +1172,7 @@ impl Entry {
                     })
             }
         };
+        let size = (crate::text::layout_width(size.0, width), size.1);
         if self.sizes.len() == SIZES {
             self.sizes.remove(0);
         }
@@ -1388,6 +1389,7 @@ impl TextCache {
             return *size;
         }
         let size = self.clamped_measure(fonts, rich, width);
+        let size = (crate::text::clamped_width(size.0, width), size.1);
         if self.clamped.len() >= CLAMPED {
             self.clamped.clear();
         }
@@ -1548,6 +1550,10 @@ impl TextCache {
             (None, Some(words)) => words.measure(width, entry.metrics.line_height),
             (None, None) => return (self.sized(fonts, hash, width), 0.),
         };
+        let reach = (
+            (crate::text::layout_width(reach.0.0, width), reach.0.1),
+            reach.1,
+        );
         if entry.sizes.len() == SIZES {
             entry.sizes.remove(0);
         }
@@ -1564,7 +1570,7 @@ impl TextCache {
             let size = self.entries[&hash].min_content(rich.text());
             self.evict(hash);
             if let Some(size) = size {
-                return size;
+                return (crate::text::layout_width(size.0, None), size.1);
             }
         }
         self.measure(fonts, &rich.min_content_lines(), None)
@@ -1586,7 +1592,7 @@ impl TextCache {
             let size = self.entries[&hash].min_content(text);
             self.evict(hash);
             if let Some(size) = size {
-                return size;
+                return (crate::text::layout_width(size.0, None), size.1);
             }
         }
         self.min_content_copy(fonts, text, font_size, font)
