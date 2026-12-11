@@ -20,6 +20,43 @@ pub fn glyph_image(
     fonts: &mut FontSystem,
     key: cosmic_text::CacheKey,
 ) -> Option<cosmic_text::SwashImage> {
+    let mut kept = std::mem::take(&mut swash.image_cache);
+    let image = glyph_coverage(swash, fonts, key, Some(&mut kept)).map(|(image, contrast)| {
+        let mut image = image.into_owned();
+        if let Some(table) = contrast {
+            for a in &mut image.data {
+                *a = table[usize::from(*a)];
+            }
+        }
+        image
+    });
+    swash.image_cache = kept;
+    image
+}
+/// `glyph_image` before Chrome's contrast: the coverage, and for a mask on
+/// Windows and Linux the table that gives it its class's (`chrome_contrast`),
+/// for a caller that copies the mask anyway to take it there (the GPU
+/// renderer's atlas texels). A coverage kept in `kept` (the swash cache's
+/// image map, taken out of it while the caller reads one) is lent, not
+/// copied; with none (a caller drawing its glyphs in one class), nothing
+/// is kept.
+#[doc(hidden)]
+pub fn glyph_coverage<'a, S: std::hash::BuildHasher>(
+    swash: &mut cosmic_text::SwashCache,
+    fonts: &mut FontSystem,
+    key: cosmic_text::CacheKey,
+    kept: Option<
+        &'a mut std::collections::HashMap<
+            cosmic_text::CacheKey,
+            Option<cosmic_text::SwashImage>,
+            S,
+        >,
+    >,
+) -> Option<(
+    std::borrow::Cow<'a, cosmic_text::SwashImage>,
+    Option<&'static [u8; 256]>,
+)> {
+    use std::borrow::Cow;
     let size = f32::from_bits(key.font_size_bits);
     if size.is_nan() || size > MAX_GLYPH_SIZE {
         return None;
@@ -33,29 +70,50 @@ pub fn glyph_image(
     // `Render::dilate_box`).
     #[cfg(target_os = "macos")]
     if let Some(image) = crate::core_text_glyphs::glyph_image(fonts, key) {
+        return Some((Cow::Owned(image), None));
+    }
+    let Some(platform) = ChromeText::HERE else {
+        return drawn(swash, fonts, key).map(|image| (Cow::Owned(image), None));
+    };
+    // Every class's mask is one coverage given its class's table: drawn
+    // once, at level 0's key, and kept in the swash cache's image map
+    // (`KEPT_COVERAGE` at most, till the renderer rests: `GpuRenderer::trim`)
+    // for the other classes' (a colour's own glyphs, beside the same
+    // text's in another colour).
+    let plain = smoothed(key, 0);
+    let coverage = match kept {
+        Some(kept) => {
+            if kept.len() >= KEPT_COVERAGE && !kept.contains_key(&plain) {
+                kept.clear();
+            }
+            Cow::Borrowed(
+                kept.entry(plain)
+                    .or_insert_with(|| drawn(swash, fonts, plain))
+                    .as_ref()?,
+            )
+        }
+        None => Cow::Owned(drawn(swash, fonts, plain)?),
+    };
+    let level = ((key.flags & cosmic_text::CacheKeyFlags::SMOOTHING).bits() >> 6) as u8;
+    let contrast = (coverage.content == cosmic_text::SwashContent::Mask)
+        .then(|| chrome_contrast_table(level, platform));
+    Some((coverage, contrast))
+}
+/// The most glyphs' coverage `glyph_image` keeps for their other classes:
+/// a few hundred kilobytes of small masks.
+const KEPT_COVERAGE: usize = 1024;
+/// `key`'s glyph as its rasterizer draws it: on Windows DirectWrite's, as
+/// Chrome draws it there (`direct_write_glyphs`), else swash's.
+fn drawn(
+    swash: &mut cosmic_text::SwashCache,
+    fonts: &mut FontSystem,
+    key: cosmic_text::CacheKey,
+) -> Option<cosmic_text::SwashImage> {
+    #[cfg(target_os = "windows")]
+    if let Some(image) = crate::direct_write_glyphs::glyph_image(fonts, key) {
         return Some(image);
     }
-    // On Windows, DirectWrite's, as Chrome draws it there
-    // (`direct_write_glyphs`), else swash's; on Windows and Linux given
-    // Chrome's contrast.
-    #[cfg(target_os = "windows")]
-    let image = crate::direct_write_glyphs::glyph_image(fonts, key)
-        .or_else(|| swash.get_image_uncached(fonts, key));
-    #[cfg(not(target_os = "windows"))]
-    let image = swash.get_image_uncached(fonts, key);
-    let Some(platform) = ChromeText::HERE else {
-        return image;
-    };
-    image.map(|mut image| {
-        if image.content == cosmic_text::SwashContent::Mask {
-            let level = ((key.flags & cosmic_text::CacheKeyFlags::SMOOTHING).bits() >> 6) as u8;
-            let table = chrome_contrast_table(level, platform);
-            for a in &mut image.data {
-                *a = table[usize::from(*a)];
-            }
-        }
-        image
-    })
+    swash.get_image_uncached(fonts, key)
 }
 /// The platforms whose text zgx gives Chrome's contrast (`chrome_contrast`),
 /// each with the gamma and contrast Chromium builds Skia with there
@@ -407,6 +465,7 @@ static LINUX_CONTRAST: [[u8; 256]; 8] = [
 ];
 /// A 3-bit value repeated through a byte, as Skia widens a luminance class
 /// (`sk_t_scale255<3>`): 2 is 0x49.
+#[inline]
 fn scale255(class: u8) -> u8 {
     let class = class & 7;
     class << 5 | class << 2 | class >> 1
@@ -418,6 +477,7 @@ fn scale255(class: u8) -> u8 {
 /// (`SkScalerContext::PreprocessRec`). So (50, 200, 30) is 5, where its
 /// own channels' luminance, 155, would be 4.
 #[doc(hidden)]
+#[inline]
 pub fn luminance_class(color: zgx::scene::Color) -> u8 {
     let channel = |c: u8| u32::from(scale255(c >> 5));
     let luminance = (channel(color.0) * 54 + channel(color.1) * 183 + channel(color.2) * 19) >> 8;
@@ -462,6 +522,7 @@ pub fn glyph_images(
 /// (black, as glyphs not keyed by a colour are drawn) to 7 (white). 0
 /// elsewhere.
 #[doc(hidden)]
+#[inline]
 pub fn smoothing(color: zgx::scene::Color) -> u8 {
     #[cfg(target_os = "macos")]
     if font_smoothing() {
