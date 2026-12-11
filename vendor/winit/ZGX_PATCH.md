@@ -306,6 +306,17 @@ content purpose could not say email, URL, number, digits or phone (zgx's
 those content purposes (`seat/text_input/mod.rs`); other platforms ignore a
 purpose, as before. zgx-desktop sets it as an editor takes the input method.
 
+Its content hints were none but a password's `sensitive_data`. Chrome's
+text-input-v3 (`ui/ozone/platform/wayland/host/zwp_text_input_v3.cc`) sends
+`spellcheck` for a field checked or corrected as it is typed, and Chrome and
+GTK (`gtkimcontextwayland.c`) send a password's text as `hidden_text` and
+`sensitive_data`. `WindowExtWayland::set_ime_spellcheck`
+(`src/platform/wayland.rs`) keeps whether to send `spellcheck` beside the
+purpose (`window/state.rs`), sent with it (`seat/text_input/mod.rs`), and a
+password sends both. zgx-desktop sets it for an editor's `spellcheck` or
+`autocorrect`; `scripts/wayland_ime_smoke.py --content-hints` reads the
+hints sent.
+
 ## macOS: a trackpad's swipe between pages
 
 Safari, Finder and Xcode go back and forward on a trackpad's swipe between

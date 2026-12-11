@@ -1015,6 +1015,15 @@ one, the client sends each field's content purpose with the input method's
 enable (`set_content_type` with email, then digits), as HTML's `inputmode`
 asks. What an input method or on-screen keyboard makes of it is not asserted.
 
+`wayland-ime-content-hints` (`wayland_ime_smoke.py --content-hints`) runs
+`native_ime --content-hints`: its first field's spelling is checked
+(`View::spellcheck`), its second's isn't. Focusing each, the client sends
+`set_content_type` with the spellcheck hint (2) on the first and no hint on
+the second, both of normal purpose, as Chrome's text-input-v3 does for a
+field checked or corrected as it is typed. A password field takes no input
+method, so the hints its purpose carries (`hidden_text` and
+`sensitive_data`, as Chrome and GTK send) are not probed.
+
 The [initial passing run](platform-validation/wayland-ime/native/result.json)
 and [metadata](platform-validation/wayland-ime/metadata.json) preserve 162 inputs
 and a freshly rebuilt native fixture. No Rust code changed. Later functional

@@ -246,6 +246,11 @@ impl Window {
     pub(crate) fn window_geometry_origin(&self) -> (i32, i32) {
         self.window_state.lock().unwrap().window_geometry_origin()
     }
+
+    // zgx patch: text-input-v3's spellcheck content hint.
+    pub(crate) fn set_ime_spellcheck(&self, spellcheck: bool) {
+        self.window_state.lock().unwrap().set_ime_spellcheck(spellcheck);
+    }
 }
 
 impl Window {

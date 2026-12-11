@@ -14,6 +14,9 @@
 //! opens it through IMM32 (`scripts/windows_tsf_japanese_smoke.py`).
 //! `--input-modes`: the first editor takes an email address and the second
 //! digits (`InputMode::Email`, `Numeric`): Windows' touch keyboard follows.
+//! `--content-hints`: the first editor's spelling is checked, the second's
+//! isn't (`View::spellcheck`): a Wayland input method hears which
+//! (`scripts/wayland_ime_smoke.py --content-hints`).
 use std::time::Duration;
 use zgx::{
     compose::prelude::*,
@@ -148,6 +151,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let atom = std::env::args().any(|arg| arg == "--atom");
     let replace = std::env::args().any(|arg| arg == "--replace-while-composing");
     let modes = std::env::args().any(|arg| arg == "--input-modes");
+    let hints = std::env::args().any(|arg| arg == "--content-hints");
     let mode = |mode| {
         if modes {
             mode
@@ -209,7 +213,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .child({
                         let first = editor("first", first.clone())
                             .secure(password)
-                            .input_mode(mode(zgx::text_edit::InputMode::Email));
+                            .input_mode(mode(zgx::text_edit::InputMode::Email))
+                            .spellcheck(hints);
                         if atom {
                             first.atoms_when(|editor| {
                                 vec![zgx::text_edit::Atom::new(editor.new_atom_id(), 4..13)]
