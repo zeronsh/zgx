@@ -642,6 +642,53 @@ fn scenes() -> Vec<Scene> {
                 ),
             ],
         ),
+        // Opacity over a drop shadow fades the two as one, as CSS's does:
+        // where the box covers its shadow, the shadow doesn't show through.
+        scene("opacity_drop_shadow", "blending", (380., 100.), PAPER, {
+            let faded = |x: f32,
+                         fill: Color,
+                         radius: f32,
+                         opacity: f32,
+                         (dx, dy, blur, shadow): (f32, f32, f32, Color)| {
+                let (v, s) = placed(x, 15., 70., 55.);
+                (
+                    v.bg(fill)
+                        .rounded(radius)
+                        .opacity(opacity)
+                        .drop_shadow(dx, dy, blur, shadow),
+                    el(&format!(
+                        "{s}background:{};border-radius:{radius}px;opacity:{opacity};\
+                         filter:drop-shadow({dx}px {dy}px {blur}px {})",
+                        css(fill),
+                        css(shadow)
+                    )),
+                )
+            };
+            let card = {
+                let (v, s) = placed(190., 15., 70., 55.);
+                let shadow = Color(0, 0, 0, 90);
+                (
+                    v.bg(PAPER)
+                        .rounded(8.)
+                        .opacity(0.6)
+                        .drop_shadow(0., 4., 8., shadow)
+                        .child(rect(10., 10., 40., 20., BLUE, 4.).0),
+                    format!(
+                        "<div style=\"{s}background:{};border-radius:8px;opacity:0.6;\
+                         filter:drop-shadow(0px 4px 8px {})\">{}</div>",
+                        css(PAPER),
+                        css(shadow),
+                        rect(10., 10., 40., 20., BLUE, 4.).1
+                    ),
+                )
+            };
+            vec![
+                faded(10., BLUE, 10., 0.5, (0., 8., 6., Color(0, 0, 0, 153))),
+                faded(100., Color(220, 38, 38, 255), 0., 0.5, (10., 10., 0., BLUE)),
+                card,
+                faded(280., INK, 6., 0.25, (6., 6., 2., Color(22, 163, 74, 255))),
+            ]
+        }),
         scene(
             "text_body",
             "text",
