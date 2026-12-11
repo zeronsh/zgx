@@ -1279,6 +1279,41 @@ fn a_still_shrunk_layer_keeps_its_edges_hard() {
     }
 }
 
+/// A still, shrunk layer's edges between pixels are covered once, by its
+/// raster (at its scale, on the window's pixels): its composite edges it
+/// at its content's enclosing texels, as Chrome's compositor does, not at
+/// its box's edges again, which halved them (0.55 about the centre takes
+/// the box's left edge at 11 to 28.55: 45% of pixel 28 covered).
+#[test]
+fn a_still_shrunk_layers_edges_are_covered_once() {
+    use zgx::{compose::prelude::*, widgets::Ui};
+    let _gpu_fixture = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+    // Rounded: its edges where they fall, not snapped to the raster's
+    // pixels as a plain rect's are. Scaled itself, so its box is what its
+    // layer paints.
+    let shape = div()
+        .absolute()
+        .left(11.)
+        .top(11.)
+        .w(78.)
+        .h(78.)
+        .rounded(6.)
+        .bg(rgb(0xff0000))
+        .scale_xy(0.55, 0.55);
+    ui.mount(div().w(100.).h(100.).child(shape));
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let a = alphas(&gpu.readback().unwrap());
+    let row: Vec<u8> = (26..32).map(|x| a[(50 * SIZE + x) as usize]).collect();
+    // 45% of 255, give or take the raster's own filtering (covered twice,
+    // 86).
+    assert!(row[2].abs_diff(115) <= 12, "{row:?}");
+    assert!(row[3] >= 250, "{row:?}");
+}
+
 /// Shrinking, a layer keeps to √2 steps, drawn once per step it crosses;
 /// held still, it is drawn once more at its scale exactly, then kept.
 #[test]
