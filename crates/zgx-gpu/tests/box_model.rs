@@ -183,6 +183,75 @@ fn an_absolute_box_sits_in_its_relative_ancestors_corner() {
     }
 }
 
+/// A gradient lies over the padding box and repeats under the border, as
+/// CSS's does: a 10-point border shows the next tile's end on each side,
+/// and an opaque border leaves the whole gradient inside it.
+#[test]
+fn a_gradient_spans_the_padding_box() {
+    let _gpu_fixture = gpu_fixture();
+    let blue = Color(0, 0, 255, 255);
+    let boxed = |border: Color| {
+        let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+        let mut quad = QuadStyle {
+            border_width: 10.,
+            border_color: border,
+            decoration: Some(Arc::new(Decoration {
+                background: Some(zgx::decoration::Background::Linear {
+                    angle: std::f32::consts::FRAC_PI_2,
+                    stops: Arc::from([
+                        zgx::canvas::GradientStop {
+                            offset: 0.,
+                            color: color(RED),
+                        },
+                        zgx::canvas::GradientStop {
+                            offset: 1.,
+                            color: blue,
+                        },
+                    ]),
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        // As styles lay it (`bg_gradient` on a bordered box).
+        quad.decoration = zgx::decoration::css_layers(&quad);
+        assert!(quad.decoration.is_some(), "laid as CSS's");
+        scene.append(
+            scene.root(),
+            NodeKind::Quad(quad),
+            Style {
+                margin: Insets {
+                    left: 50.,
+                    top: 50.,
+                    ..Default::default()
+                },
+                ..fixed(100., 100.)
+            },
+        );
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        render(&mut gpu, &mut scene)
+    };
+    // The box is (50, 50) to (150, 150), its padding box (60, 60) to
+    // (140, 140): red at y = 60, blue at y = 140.
+    let p = boxed(Color(0, 0, 0, 0));
+    let [r, _, b, _] = pixel(&p, 100, 55);
+    assert!(
+        b > 200 && r < 55,
+        "under the top border, the tile above's end: {r} {b}"
+    );
+    let [r, _, b, _] = pixel(&p, 100, 145);
+    assert!(
+        r > 200 && b < 55,
+        "under the bottom border, the tile below's start: {r} {b}"
+    );
+    let p = boxed(color(DARK));
+    assert_eq!(pixel(&p, 100, 55), DARK, "the border over it");
+    let [r, _, b, _] = pixel(&p, 100, 61);
+    assert!(r >= 245 && b <= 10, "the padding box's top, red: {r} {b}");
+    let [r, _, b, _] = pixel(&p, 100, 138);
+    assert!(b >= 245 && r <= 10, "its bottom, blue: {r} {b}");
+}
+
 /// A blurred inset shadow: darkest at the box's edge, half its colour on the
 /// hole's, gone well inside, even all round and cut to the corners; an offset
 /// moves it, and a sharp one is as it was.
