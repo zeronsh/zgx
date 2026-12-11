@@ -56,6 +56,7 @@ use alloc::{vec, vec::Vec};
 #[cfg(feature = "no_std")]
 use core_maths::CoreFloat;
 
+use core::cmp::Ordering;
 use swash::zeno::{Placement, Vector, Verb};
 
 /// zgx: `points` and `verbs` (y up, as swash scales them) offset by
@@ -1806,21 +1807,20 @@ impl<S: Store> Edges<S> {
         let mut list = core::mem::take(&mut self.list);
         {
             let e = &self.e;
-            let less = |a: &u32, b: &u32| {
-                let (a, b) = (&e[*a], &e[*b]);
+            tq_sort(&mut list, &|&a: &u32, &b: &u32| {
+                let (a, b) = (&e[a], &e[b]);
                 if a.upper_y != b.upper_y {
-                    return a.upper_y < b.upper_y;
+                    return a.upper_y.cmp(&b.upper_y);
                 }
                 if a.x != b.x {
-                    return a.x < b.x;
+                    return a.x.cmp(&b.x);
                 }
-                a.dx < b.dx
-            };
-            tq_sort(&mut list, &less);
+                a.dx.cmp(&b.dx)
+            });
         }
-        for i in 1..list.len() {
-            self.e[list[i - 1]].next = list[i];
-            self.e[list[i]].prev = list[i - 1];
+        for pair in list.windows(2) {
+            self.e[pair[0]].next = pair[1];
+            self.e[pair[1]].prev = pair[0];
         }
         let (first, last) = (list[0], list[list.len() - 1]);
         let head = &mut self.e[HEAD];
@@ -1889,60 +1889,48 @@ enum Combine {
     Total,
 }
 
-/// `SkTQSort`: Skia's introsort, so edges that compare equal keep its order.
-fn tq_sort(a: &mut [u32], less: &impl Fn(&u32, &u32) -> bool) {
+/// `SkTQSort`: Skia's introsort, so edges that compare equal keep its order
+/// (`cmp` a total order).
+fn tq_sort<T: Copy>(a: &mut [T], cmp: &impl Fn(&T, &T) -> Ordering) {
     let n = a.len();
     if n <= 1 {
         return;
     }
     let depth = 2 * (32 - ((n - 1) as u32 - 1).leading_zeros() as i32);
-    intro_sort(depth, a, less);
+    intro_sort(depth, a, cmp);
 }
 
-fn intro_sort(mut depth: i32, mut a: &mut [u32], less: &impl Fn(&u32, &u32) -> bool) {
+fn intro_sort<T: Copy>(mut depth: i32, mut a: &mut [T], cmp: &impl Fn(&T, &T) -> Ordering) {
     loop {
         if a.len() <= 32 {
-            insertion_sort(a, less);
+            insertion_sort(a, cmp);
             return;
         }
         if depth == 0 {
-            heap_sort(a, less);
+            heap_sort(a, cmp);
             return;
         }
         depth -= 1;
         let middle = (a.len() - 1) >> 1;
-        let pivot = partition(a, middle, less);
+        let pivot = partition(a, middle, cmp);
         let (left, right) = core::mem::take(&mut a).split_at_mut(pivot);
-        intro_sort(depth, left, less);
+        intro_sort(depth, left, cmp);
         a = &mut right[1..];
     }
 }
 
-fn insertion_sort(a: &mut [u32], less: &impl Fn(&u32, &u32) -> bool) {
-    for next in 1..a.len() {
-        if !less(&a[next], &a[next - 1]) {
-            continue;
-        }
-        let insert = a[next];
-        let mut hole = next;
-        loop {
-            a[hole] = a[hole - 1];
-            hole -= 1;
-            if !(0 < hole && less(&insert, &a[hole - 1])) {
-                break;
-            }
-        }
-        a[hole] = insert;
-    }
+/// `SkTInsertionSort`, which is stable: any stable sort's order.
+fn insertion_sort<T: Copy>(a: &mut [T], cmp: &impl Fn(&T, &T) -> Ordering) {
+    a.sort_by(cmp);
 }
 
-fn partition(a: &mut [u32], pivot: usize, less: &impl Fn(&u32, &u32) -> bool) -> usize {
+fn partition<T: Copy>(a: &mut [T], pivot: usize, cmp: &impl Fn(&T, &T) -> Ordering) -> usize {
     let right = a.len() - 1;
     let value = a[pivot];
     a.swap(pivot, right);
     let mut new_pivot = 0;
     for left in 0..right {
-        if less(&a[left], &value) {
+        if cmp(&a[left], &value).is_lt() {
             a.swap(left, new_pivot);
             new_pivot += 1;
         }
@@ -1951,29 +1939,29 @@ fn partition(a: &mut [u32], pivot: usize, less: &impl Fn(&u32, &u32) -> bool) ->
     new_pivot
 }
 
-fn heap_sort(a: &mut [u32], less: &impl Fn(&u32, &u32) -> bool) {
+fn heap_sort<T: Copy>(a: &mut [T], cmp: &impl Fn(&T, &T) -> Ordering) {
     let count = a.len();
     let mut i = count >> 1;
     while i > 0 {
-        sift_down(a, i, count, less);
+        sift_down(a, i, count, cmp);
         i -= 1;
     }
     let mut i = count - 1;
     while i > 0 {
         a.swap(0, i);
-        sift_up(a, 1, i, less);
+        sift_up(a, 1, i, cmp);
         i -= 1;
     }
 }
 
-fn sift_down(a: &mut [u32], mut root: usize, bottom: usize, less: &impl Fn(&u32, &u32) -> bool) {
+fn sift_down<T: Copy>(a: &mut [T], mut root: usize, bottom: usize, cmp: &impl Fn(&T, &T) -> Ordering) {
     let x = a[root - 1];
     let mut child = root << 1;
     while child <= bottom {
-        if child < bottom && less(&a[child - 1], &a[child]) {
+        if child < bottom && cmp(&a[child - 1], &a[child]).is_lt() {
             child += 1;
         }
-        if less(&x, &a[child - 1]) {
+        if cmp(&x, &a[child - 1]).is_lt() {
             a[root - 1] = a[child - 1];
             root = child;
             child = root << 1;
@@ -1984,12 +1972,12 @@ fn sift_down(a: &mut [u32], mut root: usize, bottom: usize, less: &impl Fn(&u32,
     a[root - 1] = x;
 }
 
-fn sift_up(a: &mut [u32], mut root: usize, bottom: usize, less: &impl Fn(&u32, &u32) -> bool) {
+fn sift_up<T: Copy>(a: &mut [T], mut root: usize, bottom: usize, cmp: &impl Fn(&T, &T) -> Ordering) {
     let x = a[root - 1];
     let start = root;
     let mut j = root << 1;
     while j <= bottom {
-        if j < bottom && less(&a[j - 1], &a[j]) {
+        if j < bottom && cmp(&a[j - 1], &a[j]).is_lt() {
             j += 1;
         }
         a[root - 1] = a[j - 1];
@@ -1998,7 +1986,7 @@ fn sift_up(a: &mut [u32], mut root: usize, bottom: usize, less: &impl Fn(&u32, &
     }
     j = root >> 1;
     while j >= start {
-        if less(&a[j - 1], &x) {
+        if cmp(&a[j - 1], &x).is_lt() {
             a[root - 1] = a[j - 1];
             root = j;
             j = root >> 1;
