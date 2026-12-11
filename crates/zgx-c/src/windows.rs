@@ -4,9 +4,12 @@
 //! Windows by number (`zgx_window_id`): the app's own (`zgx_window_main`), each
 //! one opened (`zgx_window_open`, a declared window as its state opens it,
 //! an item's), or a headless interface's stand-in. A window's record lives
-//! while it is open: its states (what Luau's `ui.window` and `win` give),
-//! made as first asked, are lent that long; a number whose window has
-//! closed does nothing. Every window shares the app's runtime, so state one
+//! while it is open: its states (what Luau's `ui.window` and `win` give) are
+//! made as first asked. As it closes they settle where a closed window is
+//! (neither active nor shown) and follow nothing more, but stay lent until
+//! the app ends, as an app's computed values may still read them; a number
+//! whose window has closed, or never was, gives states of no window, and
+//! does nothing else. Every window shares the app's runtime, so state one
 //! shows, the others follow.
 //!
 //! Nothing here runs for an app that asks nothing of its windows but the
@@ -56,6 +59,8 @@ struct Win {
 type Release = unsafe fn(*const c_void);
 /// A state lent: its handle, how it is let go, and what keeps it.
 type LentState = (*const c_void, Release, Option<Effect>);
+/// A state lent that follows nothing: its handle, and how it is let go.
+type Lent = (*const c_void, Release);
 unsafe fn release_bool(raw: *const c_void) {
     // SAFETY: a handle this made, let go once.
     drop(unsafe { Signal::<bool>::from_raw(raw.cast()) });
@@ -89,6 +94,9 @@ thread_local! {
     /// The menus the app set (`zgx_set_menus`), its commands added to them
     /// as they are published.
     static SET_MENUS: RefCell<Vec<AppMenu>> = const { RefCell::new(Vec::new()) };
+    /// The states lent for windows that have closed, settled (`closed`), and
+    /// those of no window (window 0's): lent until the app ends.
+    static CLOSED: RefCell<HashMap<(WindowId, u32), Lent>> = RefCell::default();
 }
 
 fn next_id() -> WindowId {
@@ -104,6 +112,67 @@ fn win(id: WindowId) -> Option<Rc<Win>> {
 fn forget(id: WindowId) {
     let gone = WINDOWS.with(|w| w.borrow_mut().remove(&id));
     drop(gone);
+}
+/// Window `id` has closed: its states, settled where a closed window is and
+/// following nothing more, stay lent until the app ends (`CLOSED`).
+fn closed(id: WindowId) {
+    let Some(gone) = WINDOWS.with(|w| w.borrow_mut().remove(&id)) else {
+        return;
+    };
+    let states: Vec<_> = gone.states.borrow_mut().drain().collect();
+    for (which, (raw, release, effect)) in states {
+        drop(effect);
+        if matches!(
+            which,
+            which::ACTIVE | which::SHOWN | which::FULL_SCREEN | which::MAXIMIZED | which::VISIBLE
+        ) {
+            // SAFETY: a bool state this made, still lent.
+            let state = unsafe { lent::<bool>(raw) };
+            if state.with_untracked(|was| *was) {
+                state.set(false);
+            }
+        }
+        CLOSED.with(|c| c.borrow_mut().insert((id, which), (raw, release)));
+    }
+    drop(gone);
+}
+/// Lets go of the states `CLOSED` lent.
+fn release_closed() {
+    let all: Vec<_> = CLOSED.with(|c| c.borrow_mut().drain().collect());
+    for (_, (raw, release)) in all {
+        // SAFETY: each handle this made, let go once.
+        unsafe { release(raw) };
+    }
+}
+/// Window `id`'s state `which` once it has closed, or for a number that is
+/// no window's (`no_window`'s): null only before any runtime is.
+fn closed_state(id: WindowId, which: u32) -> *const c_void {
+    if let Some((raw, _)) = CLOSED.with(|c| c.borrow().get(&(id, which)).copied()) {
+        return raw;
+    }
+    no_window(which)
+}
+/// State `which` of no window: not active, not shown, at 100% and no size;
+/// setting it does nothing. Made as first asked, on the app's runtime (or
+/// the headless interface's).
+fn no_window(which: u32) -> *const c_void {
+    if let Some((raw, _)) = CLOSED.with(|c| c.borrow().get(&(0, which)).copied()) {
+        return raw;
+    }
+    let runtime = FACTORY
+        .with(|f| f.borrow().as_ref().map(|(_, runtime)| runtime.clone()))
+        .or_else(|| win(MAIN.with(Cell::get)).map(|w| w.runtime.clone()));
+    let Some(runtime) = runtime else {
+        return std::ptr::null();
+    };
+    let (raw, release): Lent = match which {
+        which::ACTIVE..=which::ZOOMABLE => (runtime.signal(false).into_raw().cast(), release_bool),
+        which::ZOOM => (runtime.signal(1f64).into_raw().cast(), release_num),
+        which::WIDTH | which::HEIGHT => (runtime.signal(0f64).into_raw().cast(), release_num),
+        _ => return std::ptr::null(),
+    };
+    CLOSED.with(|c| c.borrow_mut().insert((0, which), (raw, release)));
+    raw
 }
 
 /// Keeps `cx`'s window as `id`, until it closes; it hears the menus.
@@ -130,7 +199,7 @@ fn keep(id: WindowId, cx: &mut WindowContext, visible: bool) {
             unsafe { f(data, user, action.0.as_ptr(), action.0.len()) }
         }
     });
-    cx.on_closed(move || forget(id));
+    cx.on_closed(move || closed(id));
 }
 
 /// Keeps the app's first window as the main one (`zgx_app_run`).
@@ -167,8 +236,10 @@ pub(crate) fn forget_headless(id: WindowId) {
     MAIN.with(|m| {
         if m.get() == id {
             m.set(0);
-            // Its commands were made on its runtime.
+            // Its commands were made on its runtime, and so were the states
+            // of no window.
             commands::clear();
+            release_closed();
         }
     });
 }
@@ -176,6 +247,7 @@ pub(crate) fn forget_headless(id: WindowId) {
 pub(crate) fn end_app() {
     let all: Vec<_> = WINDOWS.with(|w| w.borrow_mut().drain().collect());
     drop(all);
+    release_closed();
     MAIN.with(|m| m.set(0));
     FACTORY.with(|f| f.borrow_mut().take());
     crate::embed::audio::app_ended();
@@ -236,18 +308,23 @@ fn mirror<T: Clone + PartialEq + 'static>(
 
 /// Window `id`'s boolean state `which` (0 active, 1 shown, 2 in full screen,
 /// 3 maximized: each followed, read-only; 4 visible, 5 zoomable: setting
-/// it shows or hides the window, turns its zoom keys on or off): lent while
-/// it is open. Null for a window that isn't.
+/// it shows or hides the window, turns its zoom keys on or off): lent until
+/// the app ends. Once the window has closed, false, following nothing (as
+/// for a number that is no window's); null for a `which` that is none, or
+/// before the app runs.
 #[unsafe(no_mangle)]
 pub extern "C" fn zgx_window_bool(id: WindowId, which: u32) -> *const c_void {
-    let Some(w) = win(id) else {
+    if which > which::ZOOMABLE {
         return std::ptr::null();
+    }
+    let Some(w) = win(id) else {
+        return closed_state(id, which);
     };
     if let Some((raw, ..)) = w.states.borrow().get(&which) {
         return *raw;
     }
     let Some(ui) = w.ui.upgrade() else {
-        return std::ptr::null();
+        return closed_state(id, which);
     };
     let constant = |w: &Win, v: bool| (w.runtime.signal(v), None);
     let (state, effect) = match which {
@@ -294,19 +371,26 @@ pub extern "C" fn zgx_window_bool(id: WindowId, which: u32) -> *const c_void {
 
 /// Window `id`'s number state `which` (0 its zoom, 1 at 100%: set, it
 /// zooms the window, within 0.25 to 5; 1 its width and 2 its height in
-/// points, followed, read-only): lent while it is open. Null for a window
-/// that isn't.
+/// points, followed, read-only): lent until the app ends. Once the window
+/// has closed, as it last was, following nothing (for a number that is no
+/// window's, 1 and 0); null for a `which` that is none, or before the app
+/// runs.
 #[unsafe(no_mangle)]
 pub extern "C" fn zgx_window_num(id: WindowId, which: u32) -> *const c_void {
-    let which = which::ZOOM + which;
-    let Some(w) = win(id) else {
+    let Some(which) = which::ZOOM
+        .checked_add(which)
+        .filter(|w| *w <= which::HEIGHT)
+    else {
         return std::ptr::null();
+    };
+    let Some(w) = win(id) else {
+        return closed_state(id, which);
     };
     if let Some((raw, ..)) = w.states.borrow().get(&which) {
         return *raw;
     }
     let Some(ui) = w.ui.upgrade() else {
-        return std::ptr::null();
+        return closed_state(id, which);
     };
     let (state, effect) = match which {
         which::ZOOM => {
