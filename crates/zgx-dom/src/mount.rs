@@ -1000,6 +1000,14 @@ impl __dom::Hooks for NodeHooks {
         }
         crate::atom_editor::text_edits(self.node)
     }
+    #[cfg(feature = "webgpu")]
+    fn gpu_view(&self, label: &str, view: &zgx::gpu_view::GpuView) {
+        let Some((size, _)) = self.sizes() else {
+            return;
+        };
+        let shown = crate::webgpu::show(self.node, label, view, size, &self.runtime);
+        self.retain(shown);
+    }
     fn scroll_into_view(&self, how: &zgx::compose::ScrollIntoView) -> bool {
         use zgx::compose::RowAlign;
         if !self.state.borrow().alive {

@@ -21,7 +21,8 @@
 // as a page has it: a WAV among its files decoded, measured as a drawing
 // would and made into a WAV's bytes again, a format's name read, a
 // script's compositions listed, and one previewed live: opened, sought
-// and played.
+// and played. And a 3D scene (`ui.scene3d`), drawn through the browser's
+// WebGPU into a canvas: a red cube, lit, on a dark gray background.
 //
 //	bindings/odin/web/build.sh bindings/odin/tests/web target/odin-web-hello \
 //	  -collection:lib=bindings/odin -collection:foreign=<folder>
@@ -56,6 +57,7 @@ settings_open: ui.Bool
 settings_said: ui.Str
 player: ^ui.Video_Player
 player_said: ui.Str
+cube: ^ui.Scene
 
 add_one :: proc(n: ui.Int) {ui.add(n, 1)}
 in_french :: proc() {ui.set_locale("fr")}
@@ -278,6 +280,13 @@ app :: proc() -> ui.Node {
 		}
 		if why != "" {ui.set(player_said, fmt.tprintf("no player: %s", why))}
 	}
+	if cube == nil {
+		cube = ui.scene()
+		ui.scene_background(cube, ui.rgb(0x202020))
+		ui.light(cube, {kind = .Hemisphere})
+		ui.light(cube, {direction = ui.Vec3{0, -1, 0}, intensity = 3})
+		_ = ui.mesh(cube, {material = {color = ui.rgb(0xff2020), roughness = 0.5}})
+	}
 	ui.on_menu_action(heard_menu)
 	if !ui.background(work) {ui.set(done, "background didn't start")}
 	loaded := "i18n ok"
@@ -318,6 +327,7 @@ app :: proc() -> ui.Node {
 		ui.button({ui.on_click(play_pulse), "Play"}),
 		ui.button({ui.on_click(stop_pulse), "Stop"}),
 		ui.text({player_said}),
+		ui.scene3d(cube, {ui.w(120), ui.h(120), ui.scene_label("A red cube")}),
 	})
 }
 

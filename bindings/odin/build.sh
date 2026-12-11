@@ -48,7 +48,8 @@ if [ -n "$web" ]; then
 	[ "$profile" = dev ] && profile=wasm-test
 	# A page's features: video (its sounds, compositions and a live preview;
 	# no GPU draws or writes its frames). `ZGX_C_WEB_FEATURES=` builds it
-	# without.
+	# without; `ZGX_C_WEB_FEATURES=video,scene3d` adds 3D scenes, drawn
+	# through the browser's WebGPU (a bigger page: they're opt-in).
 	cargo rustc --profile "$profile" --locked -p zgx-c --lib --crate-type staticlib \
 		--features "${ZGX_C_WEB_FEATURES-video}" \
 		--target wasm32-unknown-unknown --manifest-path "$root/Cargo.toml"

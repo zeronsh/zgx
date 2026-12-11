@@ -78,6 +78,11 @@ gif = { version = "=0.14.2", default-features = false, features = ["std"], optio
 
 # GL (EGL), where no Vulkan driver is: VMs and GPUs without one, and
 # systems that ship none. Never loaded where Vulkan is (`GpuContext::create`).
+# In a page: the browser's WebGPU, and naga's WGSL reader.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "29.0.4", default-features = false, features = ["webgpu", "fragile-send-sync-non-atomic-wasm"] }
+naga = { version = "29.0.4", default-features = false, features = ["wgsl-in"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 wgpu = { version = "29.0.4", default-features = false, features = ["gles"] }
 # Vulkan's types, for a present's partial copy and its regions (lib.rs,
