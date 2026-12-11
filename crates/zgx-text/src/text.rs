@@ -4756,6 +4756,45 @@ mod hinted_outline_tests {
         assert!(kept.hinted().0 > 0, "outlines kept");
         assert_eq!(each.hinted(), (0, 0), "none kept when off");
     }
+
+    /// A slanted glyph (italic asked of a face without one) is drawn from
+    /// its unhinted outline, as Chrome's Skia hints no glyph that isn't axis
+    /// aligned: DejaVu Sans's "x" at 15 px, whose hinted x-height is 9 whole
+    /// rows, is 8.2 slanted in Chrome, its top row part covered.
+    #[test]
+    fn a_slanted_glyph_is_drawn_unhinted() {
+        use cosmic_text::{CacheKeyFlags, Style};
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec());
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut cache = SwashCache::new();
+        let mut key_of = |style| {
+            let mut buffer = Buffer::new_empty(Metrics::new(15., 20.));
+            let attrs = Attrs::new()
+                .family(Family::Name("DejaVu Sans"))
+                .style(style);
+            buffer.set_text("x", &attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(&mut fonts, false);
+            let run = buffer.layout_runs().next().expect("a line");
+            run.glyphs[0].physical((0., 0.), 1.).cache_key
+        };
+        let (upright, slanted) = (key_of(Style::Normal), key_of(Style::Italic));
+        assert!(slanted.flags.contains(CacheKeyFlags::FAKE_ITALIC));
+        let mut image = |key: cosmic_text::CacheKey| {
+            let image = cache.get_image_uncached(&mut fonts, key).expect("x");
+            (image.data, image.placement.top, image.placement.height)
+        };
+        let unhinted = |key: cosmic_text::CacheKey| cosmic_text::CacheKey {
+            flags: key.flags | CacheKeyFlags::DISABLE_HINTING,
+            ..key
+        };
+        assert_ne!(image(upright), image(unhinted(upright)), "hinted upright");
+        assert_eq!(
+            image(slanted),
+            image(unhinted(slanted)),
+            "slanted, unhinted"
+        );
+    }
 }
 
 /// A text's width as Blink lays it out (`zgx::text_layout::layout_width`).
