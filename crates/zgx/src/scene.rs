@@ -17587,6 +17587,9 @@ impl Scene {
         self.node_mut(id).kind = kind;
         self.invalidate(id, PAINT);
         if relaid {
+            // Its parent's tree maps its border (`leaf_insets`) again.
+            let node = self.node_mut(id);
+            node.style_writes = node.style_writes.wrapping_add(1);
             self.invalidate_children_layout(id);
         }
     }
