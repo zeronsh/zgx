@@ -252,6 +252,22 @@ fn a_list_that_never_scrolled_builds_nothing_ahead() {
 }
 
 #[test]
+fn a_host_sees_a_list_moved_by_its_offset_alone() {
+    // No input: an animation, say, setting the offset. A host holds what
+    // the scroll draws from while this changes.
+    let mut ui = hosted();
+    let (offset, _rows) = fixed(&mut ui, 10_000);
+    let rest = ui.lists_moved();
+    scroll_to(&ui, &offset, 0.);
+    assert_eq!(ui.lists_moved(), rest, "not moved");
+    scroll_to(&ui, &offset, 100.);
+    let moved = ui.lists_moved();
+    assert_ne!(moved, rest);
+    scroll_to(&ui, &offset, 200.);
+    assert_ne!(ui.lists_moved(), moved);
+}
+
+#[test]
 fn at_rest_a_list_goes_back_and_frees_what_it_let_go_of_with_no_frame() {
     let mut ui = hosted();
     let (offset, rows) = fixed(&mut ui, 10_000);
