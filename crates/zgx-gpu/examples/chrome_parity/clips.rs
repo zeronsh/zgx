@@ -1,5 +1,6 @@
-//! CSS's `clip-path` (`css_clip_path`), against Chrome's.
-use super::{PAPER, Scene, css, placed, scene};
+//! CSS's `clip-path` (`css_clip_path`, and `clip_inset` for `inset()`),
+//! against Chrome's.
+use super::{BLUE, INK, PAPER, Scene, css, gradient, placed, rect, scene};
 use zgx::compose::prelude::*;
 use zgx::decoration::CssClipPath;
 use zgx::scene::{BoxShadow, Color, Transform};
@@ -54,6 +55,46 @@ fn boxed(x: f32, y: f32, clip: &str) -> (View, String) {
             css(border),
             css(gold)
         ),
+    )
+}
+
+/// A drop shadow's colour.
+const SHADOW: Color = Color(0, 0, 0, 160);
+/// An 80 by 60 tile at (`x`, `y`) through `f` in zgx and `style` in CSS: a
+/// hue sweep under a translucent chip, a white bar and a dark rule along
+/// its edges, so a clip shows at every side.
+fn tile(x: f32, y: f32, f: impl FnOnce(View) -> View, style: &str) -> (View, String) {
+    let sweep = [
+        (0., STRIPES[0]),
+        (0.33, STRIPES[3]),
+        (0.66, STRIPES[1]),
+        (1., BLUE),
+    ];
+    let (g, gh) = gradient(0., 0., 80., 60., 90., &sweep);
+    let (c, ch) = rect(8., 8., 34., 34., Color(124, 58, 237, 160), 6.);
+    let (b, bh) = rect(48., 36., 24., 14., PAPER, 0.);
+    let (r, rs) = placed(0., 0., 80., 60.);
+    let rule = format!("<div style=\"{rs}border:2px solid {}\"></div>", css(INK));
+    let (v, s) = placed(x, y, 80., 60.);
+    (
+        f(v.child(g)
+            .child(c)
+            .child(b)
+            .child(r.border(2.).border_color(INK))),
+        format!("<div style=\"{s}{style}\">{gh}{ch}{bh}{rule}</div>"),
+    )
+}
+/// A row of four tiles, each its own way.
+fn tiles(name: &'static str, row: [(&dyn Fn(View) -> View, String); 4]) -> Scene {
+    scene(
+        name,
+        "clips",
+        (370., 80.),
+        PAPER,
+        row.into_iter()
+            .enumerate()
+            .map(|(k, (f, c))| tile(10. + 90. * k as f32, 10., f, &c))
+            .collect(),
     )
 }
 
@@ -133,6 +174,93 @@ pub(super) fn scenes() -> Vec<Scene> {
                     ),
                 )
             }],
+        ),
+        // `clip_inset` in pixels (a half one too), in percent, past the box
+        // and none.
+        tiles(
+            "clip_inset",
+            [
+                (
+                    &|v: View| v.clip_inset(8., 12., 16., 4.),
+                    "clip-path:inset(8px 12px 16px 4px)".into(),
+                ),
+                (
+                    &|v: View| v.clip_inset_percent(10., 20., 10., 20.),
+                    "clip-path:inset(10% 20%)".into(),
+                ),
+                (
+                    &|v: View| v.clip_inset(-4., 10., 6.5, 10.5),
+                    "clip-path:inset(-4px 10px 6.5px 10.5px)".into(),
+                ),
+                (
+                    &|v: View| v.clip_inset(0., 0., 0., 0.),
+                    "clip-path:inset(0)".into(),
+                ),
+            ],
+        ),
+        // `inset(… round r)`: zgx rounds the inset box by the view's own
+        // corners where it clips its overflow.
+        tiles(
+            "clip_inset_round",
+            [
+                (
+                    &|v: View| v.rounded(12.).overflow_hidden().clip_inset(8., 8., 8., 8.),
+                    "clip-path:inset(8px round 12px)".into(),
+                ),
+                (
+                    &|v: View| v.rounded(30.).overflow_hidden().clip_inset(4., 4., 4., 4.),
+                    "clip-path:inset(4px round 30px)".into(),
+                ),
+                (
+                    &|v: View| {
+                        v.rounded_corners(Corners {
+                            top_left: 20.,
+                            top_right: 4.,
+                            bottom_right: 20.,
+                            bottom_left: 4.,
+                        })
+                        .overflow_hidden()
+                        .clip_inset(6., 10., 6., 10.)
+                    },
+                    "clip-path:inset(6px 10px round 20px 4px)".into(),
+                ),
+                (
+                    &|v: View| {
+                        v.rounded(10.)
+                            .overflow_hidden()
+                            .clip_inset_percent(0., 0., 30., 0.)
+                    },
+                    "clip-path:inset(0 0 30% 0 round 10px)".into(),
+                ),
+            ],
+        ),
+        // A clip with opacity and filters on the same box: CSS filters the
+        // box, clips what that made, then fades it as a group (`isolated`:
+        // zgx's opacity is item by item without it), so a blur's and a
+        // shadow's spill past the clip is cut.
+        tiles(
+            "clip_mix",
+            [
+                (
+                    &|v: View| v.clip_inset(8., 8., 8., 8.).opacity(0.5).isolated(true),
+                    "clip-path:inset(8px);opacity:0.5".into(),
+                ),
+                (
+                    &|v: View| v.clip_inset(8., 8., 8., 8.).saturate(0.),
+                    "clip-path:inset(8px);filter:saturate(0)".into(),
+                ),
+                (
+                    &|v: View| v.clip_inset(8., 8., 8., 8.).filter_blur(3.),
+                    "clip-path:inset(8px);filter:blur(3px)".into(),
+                ),
+                (
+                    &|v: View| v.clip_inset(8., 8., 8., 8.).drop_shadow(4., 6., 3., SHADOW),
+                    format!(
+                        "clip-path:inset(8px);filter:drop-shadow(4px 6px 3px {})",
+                        css(SHADOW)
+                    ),
+                ),
+            ],
         ),
     ]
 }
