@@ -2,12 +2,16 @@
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 Element.blur                      blur
+Element.copy                      copy_text
+Element.cut                       cut_text
+Element.edit                      edit
 Element.focus                     focus
 Element.has_class                 luau-only: a script reads back what it declared on an element it reached by an event or a selector; Odin reaches elements only through its own refs, whose id and class it gave them
 Element.height                    ref_bounds
 Element.id                        luau-only: a script reads back what it declared on an element it reached by an event or a selector; Odin reaches elements only through its own refs, whose id and class it gave them
 Element.lock_pointer              lock_pointer
 Element.mounted                   mounted
+Element.range_boxes               range_boxes
 Element.replace_selection         replace_selection
 Element.scroll_info               scroll_info
 Element.scroll_into_view          scroll_into_view
@@ -15,6 +19,7 @@ Element.scroll_to_row             scroll_to_row
 Element.select_all                select_all
 Element.selection                 selection
 Element.selection_bytes           selection_bytes
+Element.set_history_limits        set_history_limits
 Element.set_selection             set_selection
 Element.set_selection_bytes       set_selection_bytes
 Element.snapshot                  snapshot
@@ -107,15 +112,101 @@ UiError.status                    luau-only: a script's errors are values with s
 UiError.sub                       luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
 UiError.upper                     luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
 UiError.value                     luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+rust:Context::frames              odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:Context::retain              on_cleanup
+rust:Context::runtime             odin-core: one runtime per interface, made by run or headless and current while its procs run (current_runtime); an app never makes one
+rust:Context::service             use_context
+rust:Context::slot                odin-core: a caller hands an Odin component its content as built Nodes, so what that content read with use_context is the caller's already: nothing to capture
+rust:Context::state               state
+rust:Context::tasks               odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:Context::text_measure        measure_text
+rust:Context::theme               theme
+rust:Context::try_service         use_context
+rust:Effect::number               not-for-apps: an effect's id for zgx's profiler and inspector; an app never calls it
+rust:Effect::refresher            not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime), which zgx-c's procs stand on; an app never calls it
+rust:Effect::stop                 release_effect
+rust:NodeHandle::after_layout     after_layout
+rust:NodeHandle::assistive_technology assistive_technology
+rust:NodeHandle::blur             blur_ref
+rust:NodeHandle::editing          editing
+rust:NodeHandle::editor           replace_selection
+rust:NodeHandle::focus            focus_ref
+rust:NodeHandle::focus_with       focus_ref
+rust:NodeHandle::holds            ref_holds
+rust:NodeHandle::is_mounted       mounted
+rust:NodeHandle::leave            not-for-apps: what a list's exit motion does to a row playing its exit (presence's, each's), for every app
+rust:NodeHandle::lock_pointer     lock_pointer
+rust:NodeHandle::node             not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime), which zgx-c's procs stand on; an app never calls it
+rust:NodeHandle::observe_assistive_technology assistive_technology
+rust:NodeHandle::observe_bounds   layout_bounds
+rust:NodeHandle::observe_shown    window_shown
+rust:NodeHandle::observe_size     on_resize
+rust:NodeHandle::observe_text_geometry text_geometry
+rust:NodeHandle::observe_visibility on_visible
+rust:NodeHandle::observe_visibility_within visible_margin
+rust:NodeHandle::on_event         on_event
+rust:NodeHandle::on_layout        on_layout
+rust:NodeHandle::pointer          pointer_at
+rust:NodeHandle::refresh_interval refresh_interval
+rust:NodeHandle::retain           on_cleanup
+rust:NodeHandle::scene            not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime), which zgx-c's procs stand on; an app never calls it
+rust:NodeHandle::scroll_to_row    scroll_to_row
+rust:NodeHandle::select_all       select_all
+rust:NodeHandle::selection        selection
+rust:NodeHandle::set_selection    set_selection
+rust:NodeHandle::snapshot         snapshot
+rust:NodeHandle::sweep_mask       mask_sweep
+rust:NodeHandle::touch_semantics  not-for-apps: a component's own semantics plumbing (a grid's active cell, a virtual row's place), which zgx's components do for every app
+rust:NodeHandle::unlock_pointer   unlock_pointer
+rust:NodeHandle::update_semantics not-for-apps: a component's own semantics plumbing (a grid's active cell, a virtual row's place), which zgx's components do for every app
+rust:NodeHandle::window_bounds    ref_bounds
+rust:Runtime::batch               batch
+rust:Runtime::deferring           not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime), which zgx-c's procs stand on; an app never calls it
+rust:Runtime::downgrade           not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime), which zgx-c's procs stand on; an app never calls it
+rust:Runtime::effect              effect
+rust:Runtime::effect_count        not-for-apps: a test's count of live effects, for leak checks inside zgx; an app never calls it
+rust:Runtime::effect_now          effect
+rust:Runtime::extension           not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime), which zgx-c's procs stand on; an app never calls it
+rust:Runtime::flush               not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime), which zgx-c's procs stand on; an app never calls it
+rust:Runtime::memory              not-for-apps: the memory report's walk of the runtime (zgx inspect, the gate's memory rows); an app never calls it
+rust:Runtime::new                 odin-core: one runtime per interface, made by run or headless and current while its procs run (current_runtime); an app never makes one
+rust:Runtime::own                 on_cleanup
+rust:Runtime::running             not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime), which zgx-c's procs stand on; an app never calls it
+rust:Runtime::settle              flush_sync
+rust:Runtime::signal              state
+rust:Runtime::stop_effects        release_effect
+rust:Runtime::untracked           untracked
+rust:Signal::addr                 odin-core: an Odin state is a handle, compared with ==
+rust:Signal::downgrade            not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime), which zgx-c's procs stand on; an app never calls it
+rust:Signal::get                  get
+rust:Signal::is_observed          not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime), which zgx-c's procs stand on; an app never calls it
+rust:Signal::mutate               update
+rust:Signal::ptr_eq               odin-core: an Odin state is a handle, compared with ==
+rust:Signal::same                 odin-core: an Odin state is a handle, compared with ==
+rust:Signal::set                  set
+rust:Signal::update               update
+rust:Signal::version              not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime), which zgx-c's procs stand on; an app never calls it
+rust:Signal::with                 get
+rust:Signal::with_untracked       peek
+rust:Tasks::spawn                 odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::compose::Context        component
 rust:zgx::compose::Followed       label
+rust:zgx::compose::Followed::get               get
 rust:zgx::compose::FollowedLabel  label
+rust:zgx::compose::FollowedLabel::around       label
+rust:zgx::compose::FollowedLabel::take         label
 rust:zgx::compose::LocalFuture    odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::compose::NodeHandle     ref
 rust:zgx::compose::TaskRunner     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::compose::TaskToken      odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::compose::Tasks          odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::compose::ViewHandle     ref
+rust:zgx::compose::ViewHandle::find            ref
+rust:zgx::compose::ViewHandle::find_all        ref
+rust:zgx::compose::ViewHandle::ids             ref
+rust:zgx::compose::ViewHandle::is_mounted      mounted
+rust:zgx::compose::ViewHandle::node            ref
+rust:zgx::compose::ViewHandle::unmount         show
 rust:zgx::compose::component      component
 rust:zgx::compose::provide        provide
 rust:zgx::compose::provide_with   provide
@@ -150,3 +241,57 @@ ui.task                           odin-core: Odin runs work off the interface's 
 ui.try                            luau-only: catches an error a script raised; Rust and Odin return failures as values beside the result, so there is nothing to catch
 ui.use_context                    use_context
 ui.use_state                      state
+
+rust:zgx::reactive                             state
+rust:zgx::reactive::Effect                     effect
+rust:zgx::reactive::Refresh                    not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime); an app never calls it
+rust:zgx::reactive::Running                    not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime); an app never calls it
+rust:zgx::reactive::Runtime                    odin-core: one runtime per interface, made by run or headless and current while it runs
+rust:zgx::reactive::ServiceScope               provide
+rust:zgx::reactive::ServiceScope::child        provide
+rust:zgx::reactive::ServiceScope::get          use_context
+rust:zgx::reactive::ServiceScope::new          provide
+rust:zgx::reactive::ServiceScope::provide      provide
+rust:zgx::reactive::Signal                     state
+rust:zgx::reactive::WeakRuntime                not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime); an app never calls it
+rust:zgx::reactive::WeakSignal                 not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime); an app never calls it
+rust:zgx::collections                          items_of
+rust:zgx::collections::List                    Items
+rust:zgx::collections::List::append            push
+rust:zgx::collections::List::at                item_at
+rust:zgx::collections::List::capacity          odin-core: Odin's items grow as they're pushed to, with no fixed capacity
+rust:zgx::collections::List::is_empty          count_items
+rust:zgx::collections::List::len               count_items
+rust:zgx::collections::List::new               items_of
+rust:zgx::collections::List::remove            remove_at
+rust:zgx::collections::ListError               odin-core: Odin's items procs answer ok, or false, rather than an error
+rust:zgx::collections::Row                     item_at
+rust:zgx::collections::Row::id                 index_of
+rust:zgx::collections::Row::read               item_at
+rust:zgx::collections::Row::with               item_at
+rust:zgx::collections::Row::write              set_key
+rust:zgx::task                                 odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::timer                                after
+rust:zgx::timer::Hosted                        not-for-apps: an event loop's hold on the timers, so it fires them as it wakes; a host's
+rust:zgx::timer::MAX_SLEEP                     not-for-apps: the longest a host's event loop sleeps between timers
+rust:zgx::timer::Sleep                         after
+rust:zgx::timer::host                          not-for-apps: an event loop's hold on the timers, so it fires them as it wakes; a host's
+rust:zgx::timer::sleep                         after
+rust:zgx::timer::sleep_until                   after
+rust:zgx::clock                                now
+rust:zgx::clock::VirtualClock                  headless
+rust:zgx::clock::VirtualClock::advance         wait
+rust:zgx::clock::VirtualClock::elapsed         now
+rust:zgx::clock::VirtualClock::new             headless
+rust:zgx::clock::VirtualClock::next_deadline   not-for-apps: when a host's loop next has a sleep to wake; wait does it for a headless interface
+rust:zgx::clock::VirtualClock::now             now
+rust:zgx::clock::VirtualClock::start           headless
+rust:zgx::clock::VirtualClock::with_epoch      headless
+rust:zgx::clock::is_virtual                    not-for-apps: whether the thread's time is a headless interface's or a video's; the same now answers either way
+rust:zgx::clock::now                           now
+rust:zgx::clock::since                         now
+rust:zgx::clock::system_now                    now
+rust:zgx::local_time                           local_seconds
+rust:zgx::local_time::now_seconds              local_seconds
+rust:zgx::local_time::offset                   utc_offset
+rust:zgx::local_time::set_offset               not-for-apps: the host tells zgx the time zone's offset (zgx-desktop reads the system's)

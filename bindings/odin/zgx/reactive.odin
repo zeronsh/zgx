@@ -295,10 +295,69 @@ set_selection_bytes :: proc(r: Ref, anchor: int, focus := -1) -> bool {
 	f := anchor if focus < 0 else focus
 	return zgx_ref_set_selection(rawptr(r), u64(max(anchor, 0)), u64(max(f, 0)), true)
 }
+// An input's selected text, as its Copy puts it on the clipboard (empty in
+// a password field); not ok for other elements.
+copy_text :: proc(r: Ref, allocator := context.temp_allocator) -> (text: string, ok: bool) {
+	into := Read_Into{allocator = allocator}
+	ok = zgx_ref_copy(rawptr(r), false, read_into, &into, nil)
+	return into.text, ok
+}
+// The same, then deleted where the field is editable, as its Cut does.
+cut_text :: proc(r: Ref, allocator := context.temp_allocator) -> (text: string, ok: bool) {
+	into := Read_Into{allocator = allocator}
+	ok = zgx_ref_copy(rawptr(r), true, read_into, &into, nil)
+	return into.text, ok
+}
+// The box (x, y, width, height in the window's points) of each line an
+// input's text from `start` to `finish` (characters) runs on, in order: a
+// mention's chip wrapped across lines has one on each. Empty for other
+// elements.
+range_boxes :: proc(r: Ref, start, finish: int, allocator := context.temp_allocator) -> [][4]f32 {
+	s, f := u64(max(start, 0)), u64(max(finish, 0))
+	n := zgx_ref_range_boxes(rawptr(r), s, f, false, nil, 0)
+	if n == 0 {return nil}
+	out := make([][4]f32, n, allocator)
+	zgx_ref_range_boxes(rawptr(r), s, f, false, raw_data(out), n)
+	return out
+}
 // Replaces an input's selection with `text` as typing it would (one step
 // of undo): a search's Replace, a snippet. False for other elements.
 replace_selection :: proc(r: Ref, text: string) -> bool {
 	return zgx_ref_replace_selection(rawptr(r), raw_data(text), uint(len(text)))
+}
+// A caret move or a deletion `edit` runs, as its key does it (Luau's
+// `el:edit`).
+Edit :: enum u32 {
+	Left,
+	Right,
+	Word_Left,
+	Word_Right,
+	Line_Start,
+	Line_End,
+	Paragraph_Up,
+	Paragraph_Down,
+	Paragraph_Start_Up,
+	Paragraph_Start_Down,
+	Document_Start,
+	Document_End,
+	Backspace,
+	Delete_Word_Backward,
+	Delete_Forward,
+	Delete_Word_Forward,
+	Delete_To_Line_Start,
+	Delete_To_Line_End,
+	Transpose,
+}
+// Runs `e` on an input as its key would, a move extending the selection
+// with `extend` (one step of undo for a change): whether the selection or
+// the text changed. False for other elements, and for a change to a
+// read-only field.
+edit :: proc(r: Ref, e: Edit, extend := false) -> bool {return zgx_ref_edit(rawptr(r), u32(e), extend)}
+// Bounds an input's undo and redo stacks each to `entries` steps and
+// `bytes` of the text they keep: a long log's field that keeps little
+// history. False for other elements.
+set_history_limits :: proc(r: Ref, entries, bytes: int) -> bool {
+	return zgx_ref_history_limits(rawptr(r), u64(max(entries, 0)), u64(max(bytes, 0)))
 }
 // How far a scroll view or list is scrolled along its axis and how far it
 // can go, in points; `at_start`, `at_end` within half a point of either.
@@ -439,6 +498,73 @@ release_sorted :: proc(s: ^Sorted) {
 	delete(s.shown)
 	free(s)
 }
+
+// What a component reads of its node, through a ref's first: Rust's
+// `NodeHandle`'s.
+
+// Whether `inner`'s first node lies inside `r`'s (a descendant, not the
+// node itself), in the same window.
+ref_holds :: proc(r, inner: Ref) -> bool {return zgx_ref_holds(rawptr(r), rawptr(inner))}
+// Whether a text field holds keyboard focus in `r`'s interface: a bare-key
+// shortcut (`j`, `k`) gives way to typing then.
+editing :: proc(r: Ref) -> bool {return zgx_ref_editing(rawptr(r))}
+// Whether assistive technology reads `r`'s interface now: in a computed
+// value or an effect, followed as a reader starts and stops (what only a
+// reader needs is made then).
+assistive_technology :: proc(r: Ref) -> bool {return zgx_ref_assistive(rawptr(r))}
+// The refresh period of the display `r`'s interface shows on, in
+// milliseconds (0 while none shows): how often what arrives from elsewhere
+// is worth reading for a frame.
+refresh_interval :: proc(r: Ref) -> f64 {return zgx_ref_refresh_ms(rawptr(r))}
+// Where the pointer last was over `r`'s window (where it stays while
+// locked), in points; not ok outside it.
+pointer_at :: proc(r: Ref) -> (at: [2]f32, ok: bool) {
+	ok = zgx_ref_pointer(rawptr(r), &at)
+	return
+}
+// Where `r`'s first element is laid out (x, y, width, height), followed:
+// a computed value or an effect reading it runs again after a layout moves
+// or resizes it (`ref_bounds` reads once). Not ok while none is mounted.
+layout_bounds :: proc(r: Ref) -> (rect: [4]f32, ok: bool) {
+	ok = zgx_ref_layout_bounds(rawptr(r), &rect)
+	return
+}
+// A number that changes when text's geometry may have (the window's scale
+// factor, the font backend), followed: what measures text by device pixels
+// measures again then. 0 while `r` holds no element.
+text_geometry :: proc(r: Ref) -> u64 {return zgx_ref_text_geometry(rawptr(r))}
+// `f` once after the next frame's layout, before it is drawn: where a
+// change just put things (`ref_bounds`). False if `r` holds no node.
+after_layout_plain :: proc(r: Ref, f: proc()) -> bool {return zgx_ref_after_layout(rawptr(r), call_plain, rawptr(f), nil)}
+after_layout_data :: proc(r: Ref, f: proc(data: ^$T), data: ^T) -> bool {
+	return zgx_ref_after_layout(rawptr(r), call_with, rawptr(f), data)
+}
+after_layout :: proc {
+	after_layout_plain,
+	after_layout_data,
+}
+// `f` after every layout pass that changes the layout (not frames that only
+// move, fade or scroll), until `r`'s first node is removed.
+on_layout_plain :: proc(r: Ref, f: proc()) -> bool {return zgx_ref_on_layout(rawptr(r), call_plain, rawptr(f), nil)}
+on_layout_data :: proc(r: Ref, f: proc(data: ^$T), data: ^T) -> bool {
+	return zgx_ref_on_layout(rawptr(r), call_with, rawptr(f), data)
+}
+on_layout :: proc {
+	on_layout_plain,
+	on_layout_data,
+}
+// Calls `f`, what it reads not followed by the computed value or effect
+// running it (a component built inside one).
+untracked_plain :: proc(f: proc()) {zgx_untracked(current_runtime, call_plain, rawptr(f), nil)}
+untracked_data :: proc(f: proc(data: ^$T), data: ^T) {zgx_untracked(current_runtime, call_with, rawptr(f), data)}
+untracked :: proc {
+	untracked_plain,
+	untracked_data,
+}
+// Runs what waits to follow the states set so far now, even inside a
+// `batch` (React's `flushSync`): for code about to read what an effect
+// writes.
+flush_sync :: proc() {zgx_settle(current_runtime)}
 
 // A state's value, not followed: a computed value or an effect reading it
 // isn't run again as it changes (Luau's `state:peek()`). For handlers, and

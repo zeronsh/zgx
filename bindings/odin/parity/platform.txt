@@ -94,13 +94,21 @@ Zip.add_canvas                       luau-only: zgx's Rust API has no zip writer
 Zip.close                            luau-only: zgx's Rust API has no zip writer either; it streams a script's entries to a picked file on a thread as its memory is capped, where an Odin app writes files itself (core:os) with the archive code it links
 rust:zgx_desktop::FileDialogError    open_files
 rust:zgx_desktop::FileDialogOptions  Picker
+rust:zgx_desktop::FileDialogOptions::directory  Picker.directory
+rust:zgx_desktop::FileDialogOptions::file_name  Picker.file_name
+rust:zgx_desktop::FileDialogOptions::filter     Picker.filters
+rust:zgx_desktop::FileDialogOptions::new        Picker
 rust:zgx_desktop::FileDialogResult   open_files
 rust:zgx_desktop::FileDialogs        open_files
 rust:zgx_desktop::FileFilter         File_Filter
+rust:zgx_desktop::FileFilter::new               File_Filter
 rust:zgx_desktop::OpenUrlError       open_url
 rust:zgx_desktop::PromptButtons      Prompt_Buttons
 rust:zgx_desktop::PromptLevel        Prompt_Level
 rust:zgx_desktop::PromptOptions      Prompt_Options
+rust:zgx_desktop::PromptOptions::buttons        Prompt_Options.buttons
+rust:zgx_desktop::PromptOptions::level          Prompt_Options.level
+rust:zgx_desktop::PromptOptions::new            Prompt_Options
 rust:zgx_desktop::PromptResponse     Prompt_Response
 rust:zgx_desktop::file_dialog        open_files
 rust:zgx_desktop::open_url           open_url
@@ -115,6 +123,7 @@ ui.clipboard.write_html              clipboard_write_html
 ui.clipboard.write_image             clipboard_write_image
 ui.controls                          luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
 ui.fetch                             fetch
+ui.find_in_page                      find_open
 ui.modifiers                         modifiers
 ui.modifiers.alt                     modifiers
 ui.modifiers.control                 modifiers
@@ -134,5 +143,21 @@ ui.remembered_folder                 remembered_folder
 ui.save_file                         save_file
 ui.socket                            socket
 ui.text_of                           luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+ui.text_selection                    selected_text
 ui.write_file                        odin-core: Odin writes where a save dialog said with core:os (no script sandbox to pass)
 ui.zip                               luau-only: zgx's Rust API has no zip writer either; it streams a script's entries to a picked file on a thread as its memory is capped, where an Odin app writes files itself (core:os) with the archive code it links
+
+rust:zgx::platform                              not-for-apps: the platform a desktop host implements and gives the window (dialogs, clipboard, notifications, spelling); an app calls it through Odin's own procs (open_files, notify, clipboard_read)
+rust:zgx::platform::FilePicker                  open_files
+rust:zgx::platform::LinkGuard                   on_link_open
+rust:zgx::platform::Notification                notify
+rust:zgx::platform::Notification::new           notify
+rust:zgx::platform::Notification::tag           notify
+rust:zgx::platform::NotifyError                 notify
+rust:zgx::platform::Pending                     not-for-apps: the platform a desktop host implements and gives the window (dialogs, clipboard, notifications, spelling); an app calls it through Odin's own procs (open_files, notify, clipboard_read)
+rust:zgx::platform::Platform                    not-for-apps: the platform a desktop host implements and gives the window (dialogs, clipboard, notifications, spelling); an app calls it through Odin's own procs (open_files, notify, clipboard_read)
+rust:zgx::platform::PlatformService             not-for-apps: the platform a desktop host implements and gives the window (dialogs, clipboard, notifications, spelling); an app calls it through Odin's own procs (open_files, notify, clipboard_read)
+rust:zgx::platform::ResolvedFolder              remembered_folder
+rust:zgx::platform::ResolvedFolder::new         not-for-apps: the platform a desktop host implements and gives the window (dialogs, clipboard, notifications, spelling); an app calls it through Odin's own procs (open_files, notify, clipboard_read)
+rust:zgx::platform::ResolvedFolder::renewed     remembered_folder
+rust:zgx::platform::Substitutions               not-for-apps: the platform a desktop host implements and gives the window (dialogs, clipboard, notifications, spelling); an app calls it through Odin's own procs (open_files, notify, clipboard_read)

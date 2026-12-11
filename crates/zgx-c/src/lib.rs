@@ -523,6 +523,206 @@ pub unsafe extern "C" fn zgx_theme_set(
     }
 }
 
+/// Applies `name` unless the app chose a theme, a default reloads keep
+/// (`ui.theme.default`). False if no theme has that name.
+///
+/// # Safety
+/// `runtime` is live; `name` is `len` bytes, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_default(
+    runtime: *const Runtime,
+    name: *const u8,
+    len: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    match unsafe { text(name, len) } {
+        // SAFETY: the caller's.
+        Some(name) => Themes::of(unsafe { &*runtime }).set_default(name).is_ok(),
+        None => false,
+    }
+}
+
+/// Registers the theme `json` holds (a theme file's JSON, or a VS Code
+/// colour theme's), lending its name to `f`; false, and `f` lent why, if it
+/// isn't one (`ui.theme.register`).
+///
+/// # Safety
+/// `runtime` is live; `json` is `len` bytes, live for the call; `f` is
+/// called with `data` and `user` during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_register(
+    runtime: *const Runtime,
+    json: *const u8,
+    len: usize,
+    f: platform::TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let made = match unsafe { text(json, len) } {
+        Some(json) => zgx::theme::Theme::from_json(json)
+            .or_else(|e| zgx::theme::Theme::from_vscode(json).map_err(|_| e))
+            .map_err(|e| e.to_string()),
+        None => Err("not UTF-8".to_owned()),
+    };
+    let (ok, said) = match made {
+        Ok(theme) => {
+            let name = theme.name.clone();
+            // SAFETY: the caller's.
+            Themes::of(unsafe { &*runtime }).register(theme);
+            (true, name)
+        }
+        Err(why) => (false, why),
+    };
+    // SAFETY: the caller's.
+    unsafe { f(data, user, said.as_ptr(), said.len()) };
+    ok
+}
+
+/// Each theme's name, lent to `f` in turn (`ui.theme.names`).
+///
+/// # Safety
+/// `runtime` is live; `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_names(
+    runtime: *const Runtime,
+    f: platform::TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    for name in Themes::of(unsafe { &*runtime }).names() {
+        // SAFETY: the caller's.
+        unsafe { f(data, user, name.as_ptr(), name.len()) };
+    }
+}
+
+/// The applied theme's name, lent to `f`, and its kind (0 dark, 1 light, 2
+/// high contrast, 3 high contrast light): both followed, an effect or
+/// computed reading them running again as the theme changes.
+///
+/// # Safety
+/// `runtime` is live; `f` is null or called with `data` and `user` during
+/// the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_current(
+    runtime: *const Runtime,
+    f: Option<platform::TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> u32 {
+    // SAFETY: the caller's.
+    let themes = Themes::of(unsafe { &*runtime });
+    let name = themes.current();
+    if let Some(f) = f {
+        // SAFETY: the caller's.
+        unsafe { f(data, user, name.as_ptr(), name.len()) };
+    }
+    themes.kind() as u32
+}
+
+/// Applies `dark` or `light` as the system's appearance changes; a null
+/// `dark` stops following it (`ui.theme.follow_system`).
+///
+/// # Safety
+/// `runtime` is live; `dark` and `light` are their lengths' bytes, live for
+/// the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_follow_system(
+    runtime: *const Runtime,
+    dark: *const u8,
+    dark_len: usize,
+    light: *const u8,
+    light_len: usize,
+) {
+    // SAFETY: the caller's.
+    let pair = (!dark.is_null())
+        .then(|| unsafe { (text(dark, dark_len), text(light, light_len)) })
+        .and_then(|(d, l)| Some((d?, l?)));
+    // SAFETY: the caller's.
+    Themes::of(unsafe { &*runtime }).follow_system(pair);
+}
+
+/// A shadow a token holds, as `Shadow` is in a style.
+#[repr(C)]
+pub struct RawTokenShadow {
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    /// `0xRRGGBBAA`.
+    pub color: u32,
+}
+/// Token `token`'s value in the applied theme, followed (`ui.theme.get`):
+/// its kind (0 unset, 1 a colour, `0xRRGGBBAA`, returned; 2 a number, into
+/// `number`; 3 a font family's name, 5 text, both lent to `text`; 4
+/// shadows, lent to `shadows`).
+///
+/// # Safety
+/// `runtime` is live; `number` holds an `f64`; `text` and `shadows` are
+/// called with `data` and `user` during the call; `color` holds a `u32`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_get(
+    runtime: *const Runtime,
+    token: u32,
+    color: *mut u32,
+    number: *mut f64,
+    text: platform::TextFn,
+    shadows: unsafe extern "C" fn(
+        data: *mut c_void,
+        user: *mut c_void,
+        at: *const RawTokenShadow,
+        len: usize,
+    ),
+    data: *mut c_void,
+    user: *mut c_void,
+) -> u32 {
+    use zgx::theme::TokenValue;
+    let Some(token) = TokenId::from_raw(token) else {
+        return 0;
+    };
+    let rgba = |zgx::scene::Color(r, g, b, a): zgx::scene::Color| u32::from_be_bytes([r, g, b, a]);
+    // SAFETY: the caller's.
+    let lend = |said: &str| unsafe { text(data, user, said.as_ptr(), said.len()) };
+    // SAFETY: the caller's.
+    match Themes::of(unsafe { &*runtime }).get(token) {
+        TokenValue::Unset => 0,
+        TokenValue::Color(c) => {
+            // SAFETY: the caller's.
+            unsafe { *color = rgba(c) };
+            1
+        }
+        TokenValue::Number(n) => {
+            // SAFETY: the caller's.
+            unsafe { *number = f64::from(n) };
+            2
+        }
+        TokenValue::Font(family) => {
+            lend(&zgx::theme::family_name(&family));
+            3
+        }
+        TokenValue::Shadow(list) => {
+            let raw: Vec<RawTokenShadow> = list
+                .iter()
+                .map(|s| RawTokenShadow {
+                    x: s.offset.x,
+                    y: s.offset.y,
+                    blur: s.blur_radius * 2.,
+                    spread: s.spread,
+                    color: rgba(s.color),
+                })
+                .collect();
+            // SAFETY: the caller's.
+            unsafe { shadows(data, user, raw.as_ptr(), raw.len()) };
+            4
+        }
+        TokenValue::Text(said) => {
+            lend(&said);
+            5
+        }
+    }
+}
+
 // Composition: owners adding at the elements selectors name.
 mod compose;
 pub use compose::*;
@@ -591,9 +791,11 @@ unsafe fn run(app: zgx_desktop::Application, shown: bool, setup: Setup, data: *m
         post::POSTS.start(Box::new(move || wake.wake()));
         windows::keep_main(cx, shown);
         windows::follow_first(cx);
+        let was = windows::set_building(cx);
         let mut app = App { cx };
         // SAFETY: the caller's.
         unsafe { setup(data, &mut app) };
+        windows::set_building(was);
     });
     // Persisted states changed in its last 250 ms are saved.
     zgx_script::native::areas::reactive::end_persisted();

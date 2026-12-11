@@ -249,6 +249,8 @@ anime.utils.shuffle                 odin-core: core:math/rand shuffle shuffles a
 anime.utils.snap                    utils_snap
 anime.utils.wrap                    utils_wrap
 rust:zgx::compose::TextFade         fade_in
+rust:zgx::compose::TextFade::at      fade_in
+rust:zgx::compose::TextFade::fading  fade_in
 rust:zgx::compose::fade_now         fade_now
 ui.loop                             loop
 ui.spring                           spring

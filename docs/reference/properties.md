@@ -301,6 +301,7 @@ return ui.div {
 | `border_style` | `"solid" \| "dotted"` | `"solid"` | `"dotted"`: round dots as wide as the border, as far apart as they're wide, spread evenly round the box (CSS's `dotted`) |
 | `shadow` | `Shadow` | none | `{ x, y, blur, spread, color }` (CSS `box-shadow`; `color` `#0000005a` by default), a list of them, or `false` |
 | `outline`, `outline_color`, `outline_offset` | `number`, `Color`, `number` | none, black, `0` | an outline around the box (CSS's): its width, colour, and where it starts outside the box; a negative offset puts it over the edge (an inset focus ring is `outline = 1, outline_offset = -1`) |
+| `outline_inner`, `outline_inner_color` | `number`, `Color` | none, the background's | a second ring that wide inside the outline, between it and the box: a contrasting band under the outline, as Windows draws keyboard focus (give the outline an offset at least as wide) |
 | `outline_style`, `outline_dash` | `"solid" \| "dotted"`, `Pair` | `"solid"` | how the outline is drawn (CSS's `outline-style`): `"dotted"`, round dots as wide as the outline; `outline_dash = { length, gap }`, dashed |
 | `inset_shadow` | `Shadow` | none | shadows inside the box (CSS's `inset`), over its fill and under its border and children: the box less itself moved by `x`, `y` and shrunk by `spread`, cut to its corners; `blur` softens it into the box, half its colour on that edge, as CSS's does. A 1-point top highlight is `{ x = 0, y = 1, color = "#ffffff1f" }`. A box with a shader fill draws none: the shader shades it whole |
 | `opacity` | `number` | `1` | 0 to 1 |
@@ -311,6 +312,7 @@ return ui.div {
 | `backdrop_blur` | `number` | `0` | blurs what is behind it: frosted glass |
 | `fade` | `Pair` | | a clipping view's top and bottom edges fade over those widths |
 | `fade_x` | `Pair` | | its left and right edges |
+| `fade_insets`, `fade_insets_x` | `Pair` | | where `fade`'s and `fade_x`'s bands end, that far in from the clip's edges, hiding what runs past them: a scroll view running on under a bar fades out by the bar's edge |
 | `fade_sides` | `Sides` | | each edge: `{ top, right, bottom, left }`. A fade inside another fade is faded by both (the nearest two apply) |
 | `layer` | `boolean` | `false` | paint the subtree into its own layer |
 | `fit` | `"fill" \| "contain" \| "cover" \| "none" \| "scale_down"` | `"fill"` | how an image fills its box |
@@ -340,6 +342,7 @@ return ui.div {
 | `layer_bleed` | `number` | `0` | how many points past the box the layer shader runs and paints (a glow, a ripple): cut by the clips around the node, not its own, and taking no layout |
 | `layer_reach` | `number` | `0` | how many points past the box and bleed its `zgx_backdrop(p)` reads (a haze's or a lens's displacement); a read past that holds at its edge |
 | `clip_inset` | `Sides` | | paints only inside the box shrunk by `{ top, right, bottom, left }` (CSS `clip-path: inset()`); animate `clipTop`, `clipRight`, `clipBottom`, `clipLeft` |
+| `clip_inset_percent` | `Sides` | | `clip_inset` in percent of the node's own height (top, bottom) and width (left, right), following it as it resizes: `{ 0, 0, 100, 0 }` closes it to its top edge |
 | `clip_feather` | `number` | `0` | where it clips (`overflow = "hidden"`), its content fades out over this many points inside its rounded edge rather than being cut there, in the fragment shader quads already run (no layer, no mask). Its corners follow its clip inset, held to half the inset box: with `rounded = 9999` and the clip inset animated from the middle out, a soft circle opens, compositing alone |
 | `corner_curve` | `"circular" \| "continuous"` | `"circular"` | **Not for apps yet:** on macOS and iOS a window that has drawn one `"continuous"` box leaves direct Metal for the wgpu path, for good, until direct Metal draws the curve; Direct3D 11 draws it circular. The shape of its rounded corners: `"continuous"` is `CALayer`'s `cornerCurve = .continuous`, the function QuartzCore's shader runs: the curve eases out of the sides, starting 1.53 radii along them, and turns circular as the box gets too small for that. Its fill, border (dashed and dotted too), shadows, sharp inset shadows and solid outline follow it; what it clips, blurred inset shadows, a dashed or dotted outline, a backdrop blur and a shader fill stay circular for now |
 
@@ -364,11 +367,11 @@ return ui.div {
 | `weight` | `number` | `400` | `bold = true` is 700 |
 | `bold`, `italic` | `boolean` | `false` | |
 | `align` | `"start" \| "left" \| "center" \| "right"` | `"start"` | |
-| `font` | `string` | the system's | `"mono"` (`"monospace"`), `"sans"` (`"sans-serif"`), `"serif"`, or a family name the host registered |
+| `font` | `string` | the system's | `"mono"` (`"monospace"`), `"sans"` (`"sans-serif"`), `"serif"`, or a family name the host registered; a list, `"Inter, Noto Sans, sans"`, tries the rest in order before the platform's fallback (CSS's `font-family`) |
 | `wrap` | `boolean \| "balance"` | `false` | wrap at the box's width. `"balance"` also balances the lines (CSS's `text-wrap: balance`): they break at the narrowest width that keeps as many, so a heading's last line isn't left short, for up to six lines, the box as it was. It's inherited: on a container, the text in it balances |
 | `truncate` | `boolean` | `false` | end the text with "…" where it overflows: on one line, or on the last of `lines` when that is set, here or on a parent |
 | `lines` | `number` | all | clamp to that many lines |
-| `line_height` | `number` | the font's | points |
+| `line_height` | `number \| "normal"` | the font's | points; `"normal"` the font's own spacing again, undoing what it inherited |
 | `letter_spacing` | `number` | `0` | points |
 | `tabular` | `boolean` | `false` | tabular figures: every digit one width, so a changing number holds still |
 | `font_features` | `string` | none | OpenType features, as CSS's `font-feature-settings`: `"ss01 cv02=3 liga=0"`, a tag on, or `tag=value` (`0` off). `hyphens` breaks words at their hyphenation points with a hyphen, as CSS's `hyphens: auto`, in the system's language (zgx's `hyphens` feature; without it, an error where scripts are linted: a debug build, `zgx lint`. `hyphens = "auto"` of its own comes in 0.2). What the font lacks does nothing, and what isn't a four-letter tag with a number is left out. Replaces `tabular`: give `"tnum"` here too |

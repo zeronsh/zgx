@@ -752,6 +752,124 @@ pub unsafe extern "C" fn zgx_ref_replace_selection(
     true
 }
 
+/// Runs edit `edit` on an input as its key would (`zgx::text_edit::EditAction`'s
+/// order: 0 left … 18 transpose), a move extending the selection with
+/// `extend`: whether the selection or the text changed. False for other
+/// elements, an edit past the last, and a change to a read-only field.
+///
+/// # Safety
+/// `r` is a live ref.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_edit(r: *const c_void, edit: u32, extend: bool) -> bool {
+    let Some(&(_, edit)) = zgx::text_edit::EditAction::ALL.get(edit as usize) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    unsafe { editor_of(r) }.is_some_and(|editor| editor.edit(edit, extend))
+}
+
+/// Bounds an input's undo and redo stacks each to `entries` steps and
+/// `bytes` of the text they keep (`TextEditor::set_history_limits`): a
+/// long log's field that keeps little history. False for other elements.
+///
+/// # Safety
+/// `r` is a live ref.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_history_limits(
+    r: *const c_void,
+    entries: u64,
+    bytes: u64,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(editor) = (unsafe { editor_of(r) }) else {
+        return false;
+    };
+    let clamp = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+    editor
+        .editor
+        .borrow_mut()
+        .set_history_limits(clamp(entries), clamp(bytes));
+    true
+}
+
+/// Selects all of the selectable text holding the ref's first node (the
+/// window's text selection, not a field's): false where none holds it.
+///
+/// # Safety
+/// `r` is a live ref.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_select_all_text(r: *const c_void) -> bool {
+    // SAFETY: the caller's.
+    unsafe { first(r) }.is_some_and(|n| n.ui().is_some_and(|ui| ui.select_all_text(n.node())))
+}
+
+/// An input's selected text, as its Copy puts on the clipboard (nothing in
+/// a password field), lent to `f` (with `data` and `user`) for the call;
+/// with `cut`, then deleted where the field is editable. False, `f` not
+/// called, for other elements.
+///
+/// # Safety
+/// `r` is a live ref; `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_copy(
+    r: *const c_void,
+    cut: bool,
+    f: crate::platform::TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(editor) = (unsafe { editor_of(r) }) else {
+        return false;
+    };
+    let text = if cut { editor.cut() } else { editor.copy() };
+    // SAFETY: the caller's.
+    unsafe { f(data, user, text.as_ptr(), text.len()) };
+    true
+}
+
+/// The box (x, y, width, height in the window's points) of each line an
+/// input's text from `start` to `end` runs on, in order, in characters or
+/// in bytes with `bytes`: the first `cap` written to `out`, how many there
+/// are returned (0 for other elements).
+///
+/// # Safety
+/// `r` is a live ref; `out` has room for `cap` boxes of four floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_range_boxes(
+    r: *const c_void,
+    start: u64,
+    end: u64,
+    bytes: bool,
+    out: *mut f32,
+    cap: usize,
+) -> usize {
+    // SAFETY: the caller's.
+    let Some(editor) = (unsafe { editor_of(r) }) else {
+        return 0;
+    };
+    let (start, end) = if bytes {
+        (start as usize, end as usize)
+    } else {
+        let held = editor.editor.borrow();
+        let text = held.text();
+        let byte = |chars: u64| {
+            text.char_indices()
+                .nth(chars as usize)
+                .map_or(text.len(), |(at, _)| at)
+        };
+        (byte(start), byte(end))
+    };
+    let boxes = editor.range_boxes(start..end);
+    for (i, b) in boxes.iter().take(cap).enumerate() {
+        // SAFETY: the caller's: room for `cap` boxes.
+        unsafe {
+            std::ptr::copy_nonoverlapping([b.x, b.y, b.width, b.height].as_ptr(), out.add(i * 4), 4)
+        };
+    }
+    boxes.len()
+}
+
 /// How far a scroll view or list is scrolled along its axis and how far
 /// it can go, in points, written to `out`. False for other elements.
 ///
@@ -985,4 +1103,186 @@ pub unsafe extern "C" fn zgx_persist_str(
 #[unsafe(no_mangle)]
 pub extern "C" fn zgx_persist_save() {
     zgx_script::native::areas::reactive::save_persisted();
+}
+
+// What a Rust component reads of its node (`NodeHandle`'s), through a ref's
+// first mounted node.
+
+/// Whether `other`'s first node lies inside `r`'s (a descendant, not the
+/// node itself), in the same window.
+///
+/// # Safety
+/// `r` and `other` are live refs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_holds(r: *const c_void, other: *const c_void) -> bool {
+    // SAFETY: the caller's.
+    match unsafe { (first(r), first(other)) } {
+        (Some(r), Some(other)) => r.holds(&other),
+        _ => false,
+    }
+}
+
+/// Whether a text field holds keyboard focus in the ref's interface: a
+/// bare-key shortcut (`j`, `k`) gives way to typing then.
+///
+/// # Safety
+/// `r` is a live ref.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_editing(r: *const c_void) -> bool {
+    // SAFETY: the caller's.
+    unsafe { first(r) }.is_some_and(|n| n.editing())
+}
+
+/// Whether assistive technology reads the ref's interface now: read in a
+/// computed value or an effect, followed as a reader starts and stops.
+///
+/// # Safety
+/// `r` is a live ref.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_assistive(r: *const c_void) -> bool {
+    // SAFETY: the caller's.
+    unsafe { node_ref(r) }
+        .first()
+        .and_then(|n| n.observe_assistive_technology())
+        .is_some_and(|reading| reading.get())
+}
+
+/// The refresh period of the display the ref's interface shows on, in
+/// milliseconds (0 while none shows): how often what arrives from
+/// elsewhere is worth reading for a frame.
+///
+/// # Safety
+/// `r` is a live ref.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_refresh_ms(r: *const c_void) -> f64 {
+    // SAFETY: the caller's.
+    unsafe { first(r) }
+        .and_then(|n| n.refresh_interval())
+        .map_or(0., |d| d.as_secs_f64() * 1000.)
+}
+
+/// Where the pointer last was over the ref's window (where it stays while
+/// locked), in points, into `out` (two floats); false outside it.
+///
+/// # Safety
+/// `r` is a live ref; `out` has room for two floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_pointer(r: *const c_void, out: *mut f32) -> bool {
+    // SAFETY: the caller's.
+    let Some((x, y)) = unsafe { first(r) }.and_then(|n| n.pointer()) else {
+        return false;
+    };
+    // SAFETY: the caller's: two floats.
+    unsafe { std::ptr::copy_nonoverlapping([x, y].as_ptr(), out, 2) };
+    true
+}
+
+/// The ref's first node's world bounds (x, y, width, height) into `out`,
+/// followed: a computed value or an effect reading them runs again after
+/// a frame's layout moves or resizes the node. False while none is
+/// mounted.
+///
+/// # Safety
+/// `r` is a live ref; `out` has room for four floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_layout_bounds(r: *const c_void, out: *mut f32) -> bool {
+    // SAFETY: the caller's.
+    let Some(bounds) = unsafe { node_ref(r) }
+        .first()
+        .and_then(|n| n.observe_bounds())
+    else {
+        return false;
+    };
+    let b = bounds.get();
+    // SAFETY: the caller's: four floats.
+    unsafe { std::ptr::copy_nonoverlapping([b.x, b.y, b.width, b.height].as_ptr(), out, 4) };
+    true
+}
+
+/// A number that changes when text's geometry may have (the window's scale
+/// factor, the font backend), followed: for what measures text by device
+/// pixels, to measure again. 0 while the ref holds no node.
+///
+/// # Safety
+/// `r` is a live ref.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_text_geometry(r: *const c_void) -> u64 {
+    // SAFETY: the caller's.
+    unsafe { node_ref(r) }
+        .first()
+        .and_then(|n| n.observe_text_geometry())
+        .map_or(0, |s| s.get())
+}
+
+/// Calls `f` (with `data` and `user`) once after the next frame's layout,
+/// before that frame is drawn: for reading where a change just put things.
+/// False if the ref holds no node.
+///
+/// # Safety
+/// `r` is a live ref; `f` may be called with `data` and `user` until then.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_after_layout(
+    r: *const c_void,
+    f: Callback,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(n) = (unsafe { first(r) }) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    n.after_layout(move || unsafe { f(data, user) });
+    true
+}
+
+/// Calls `f` (with `data` and `user`) after every layout pass that changes
+/// the layout (not frames that only move, fade or scroll), until the ref's
+/// first node is removed. False if the ref holds no node.
+///
+/// # Safety
+/// `r` is a live ref; `f` may be called with `data` and `user` while the
+/// node is mounted.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_on_layout(
+    r: *const c_void,
+    f: Callback,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(n) = (unsafe { first(r) }) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    n.on_layout(move || unsafe { f(data, user) });
+    true
+}
+
+/// Calls `f` (with `data` and `user`), what it reads not followed by the
+/// computed value or effect running it.
+///
+/// # Safety
+/// `runtime` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_untracked(
+    runtime: *const Runtime,
+    f: Callback,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    unsafe { &*runtime }.untracked(|| unsafe { f(data, user) });
+}
+
+/// Runs what waits to follow the states set so far now, even inside a
+/// batch (React's `flushSync`): for code about to read what an effect
+/// writes.
+///
+/// # Safety
+/// `runtime` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_settle(runtime: *const Runtime) {
+    // SAFETY: the caller's.
+    unsafe { &*runtime }.settle();
 }

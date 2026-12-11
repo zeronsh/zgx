@@ -1281,3 +1281,56 @@ return ui.column {
     assert!(text.contains("time budget"), "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_link_opens_only_where_every_guard_over_it_lets_it() {
+    let dir = app(
+        "link-guard",
+        &[(
+            "links.test.luau",
+            r##"
+test("a guard keeps its links shut, and asks with the one further out", function()
+    local app = mount()
+    app:click('role:link "Open"')
+    expect(#app:opened()).to_be(1)
+    expect(app:opened()[1]).to_be("https://example.com/open")
+    app:click('role:link "Blocked"')
+    expect(#app:opened()).to_be(1)
+    app:click('role:link "Inner"')
+    expect(#app:opened()).to_be(1)
+    expect(app:state("asked")).to_be("outer https://example.com/open;outer https://example.com/blocked;inner https://example.com/inner;")
+end)
+"##,
+        )],
+    );
+    std::fs::write(
+        dir.join("app.luau"),
+        r##"local asked = ui.state("asked", "")
+local function note(s) asked:set(asked:peek() .. s .. ";") end
+return ui.column {
+    w = 600, p = 20, gap = 20,
+    on_link_open = function(url)
+        note("outer " .. url)
+        return not string.find(url, "blocked")
+    end,
+    ui.rich {
+        w = 560,
+        ui.span { "Open", href = "https://example.com/open" },
+        " and ",
+        ui.span { "Blocked", href = "https://example.com/blocked" },
+    },
+    ui.column {
+        on_link_open = function(url)
+            note("inner " .. url)
+            return false
+        end,
+        ui.rich { w = 560, ui.span { "Inner", href = "https://example.com/inner" } },
+    },
+}
+"##,
+    )
+    .unwrap();
+    let (code, output) = run(&dir, &[]);
+    assert_eq!(code, Some(0), "{output}");
+    assert!(output.contains("1 passed"), "{output}");
+}

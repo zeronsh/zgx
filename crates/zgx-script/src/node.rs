@@ -193,6 +193,16 @@ fn made_web(
 ) -> mlua::Result<zgx::web_view::WebView> {
     Ok(zgx::web_view::WebView::new(&env(lua)?.runtime, options))
 }
+/// `web:find`'s `{ backwards, case_sensitive }`.
+fn find_options(opts: Option<&Table>) -> mlua::Result<zgx::web_view::FindOptions> {
+    let options = zgx::web_view::FindOptions::default();
+    let Some(opts) = opts else {
+        return Ok(options);
+    };
+    Ok(options
+        .backwards(opts.get::<Option<bool>>("backwards")?.unwrap_or(false))
+        .case_sensitive(opts.get::<Option<bool>>("case_sensitive")?.unwrap_or(false)))
+}
 pub(crate) fn install_web(lua: &Lua, ui: &Table, webs: Rc<Webs>) -> mlua::Result<()> {
     ui.set(
         "web",
@@ -210,7 +220,7 @@ pub(crate) fn install_web(lua: &Lua, ui: &Table, webs: Rc<Webs>) -> mlua::Result
             };
             let make = |lua: &Lua| -> mlua::Result<zgx::web_view::WebView> {
                 let options: zgx::web_view::WebViewOptions = match &opts {
-                    Some(t) => web_options(t)?,
+                    Some(t) => web_options(lua, t)?,
                     None => Default::default(),
                 };
                 made_web(lua, options)
@@ -279,6 +289,10 @@ impl UserData for WebUd {
                 .theme_color()
                 .map(|zgx::scene::Color(r, g, b, a)| format!("#{r:02x}{g:02x}{b:02x}{a:02x}")))
         });
+        // The pages back from this one, and forward, nearest first: each
+        // `{ url, title }`.
+        fields.add_field_method_get("back_list", |_, w| Ok(history(w.0.back_list())));
+        fields.add_field_method_get("forward_list", |_, w| Ok(history(w.0.forward_list())));
         fields.add_field_method_get("error", |_, w| Ok(w.0.state().get().error));
         fields.add_field_method_get("full_screen", |_, w| {
             Ok(w.0.state().with(|state| state.full_screen))
@@ -328,6 +342,87 @@ impl UserData for WebUd {
             w.0.go_forward();
             Ok(())
         });
+        // `n` pages through its history (-1 back, 1 forward).
+        methods.add_method("go_to_history", |_, w, n: i32| {
+            w.0.go_to_history(n);
+            Ok(())
+        });
+        // The platform's print dialog for the page, as its `window.print()`.
+        methods.add_method("print", |_, w, ()| {
+            w.0.print();
+            Ok(())
+        });
+        // `web:find(text, { backwards, case_sensitive })`: a promise of
+        // `{ found, matches }` (`matches` nil where the platform doesn't
+        // count), the match selected and in view; asking again steps on.
+        methods.add_method("find", |lua, w, (text, opts): (String, Option<Table>)| {
+            let options = find_options(opts.as_ref())?;
+            let (tell, mut heard) = zgx::task::latest::<zgx::web_view::FindResult>();
+            let promise = crate::calls::pending(lua, "web:find".to_owned())?;
+            w.0.find(&text, options, move |found| {
+                tell.send(found);
+            });
+            crate::calls::settle_failing(lua, &promise, async move {
+                let found = heard.recv().await.unwrap_or_default();
+                Ok(Value::record([
+                    ("found", Value::Bool(found.found)),
+                    (
+                        "matches",
+                        found.matches.map_or(Value::Nil, |n| Value::Num(n.into())),
+                    ),
+                ]))
+            })?;
+            Ok(crate::calls::PromiseUd(promise))
+        });
+        // The find's match unselected, its highlights gone.
+        methods.add_method("clear_find", |_, w, ()| {
+            w.0.clear_find();
+            Ok(())
+        });
+        // `web:set_navigation_policy(function(nav) return true end)` decides
+        // each navigation before it starts, answering at once (false cancels
+        // it): `nav` is `{ url, main_frame, kind, source_url }`, `kind` one of
+        // "link", "form", "back_forward", "reload", "form_again", "other".
+        // Nil lets every one go.
+        methods.add_method(
+            "set_navigation_policy",
+            |lua, w, policy: Option<Function>| {
+                use zgx::web_view::NavigationKind;
+                let Some(policy) = policy else {
+                    w.0.set_navigation_policy(|_| true);
+                    return Ok(());
+                };
+                let vm = env(lua)?.vm.clone();
+                w.0.set_navigation_policy(move |request| {
+                    let Some(vm) = vm.upgrade() else {
+                        return true;
+                    };
+                    let kind = match request.kind {
+                        NavigationKind::Link => "link",
+                        NavigationKind::FormSubmission => "form",
+                        NavigationKind::BackForward => "back_forward",
+                        NavigationKind::Reload => "reload",
+                        NavigationKind::FormResubmission => "form_again",
+                        NavigationKind::Other => "other",
+                    };
+                    let nav = Value::record([
+                        ("url", Value::Str(request.url.as_str().into())),
+                        ("main_frame", Value::Bool(request.main_frame)),
+                        ("kind", Value::Str(kind.into())),
+                        ("source_url", Value::Str(request.source_url.as_str().into())),
+                    ]);
+                    match vm.call_as::<Option<bool>>("a web view's navigation policy", &policy, nav)
+                    {
+                        Ok(allowed) => allowed.unwrap_or(true),
+                        Err(e) => {
+                            vm.report(e);
+                            true
+                        }
+                    }
+                });
+                Ok(())
+            },
+        );
         methods.add_method("reload", |_, w, ()| {
             w.0.reload();
             Ok(())
@@ -461,6 +556,21 @@ impl UserData for WebUd {
         });
     }
 }
+/// A web view's history as script data: a list of `{ url, title }`.
+fn history(pages: Vec<zgx::web_view::HistoryItem>) -> Value {
+    Value::List(
+        pages
+            .into_iter()
+            .map(|page| {
+                Value::record([
+                    ("url", Value::Str(page.url.as_str().into())),
+                    ("title", Value::Str(page.title.as_str().into())),
+                ])
+            })
+            .collect::<Vec<_>>()
+            .into(),
+    )
+}
 /// JSON as script data (objects as maps, arrays as lists).
 pub(crate) fn json_value(json: &str) -> Value {
     crate::json::parse(json).unwrap_or_else(|_| Value::Str(json.into()))
@@ -491,7 +601,7 @@ pub(crate) fn from_json(v: serde_json::Value) -> Value {
     }
 }
 /// A controller's options from a script table.
-fn web_options(table: &Table) -> mlua::Result<zgx::web_view::WebViewOptions> {
+fn web_options(lua: &Lua, table: &Table) -> mlua::Result<zgx::web_view::WebViewOptions> {
     use zgx::web_view::{WebProfile, WebViewOptions};
     let defaults = WebViewOptions::default();
     let profile = match table.get::<Option<String>>("profile")?.as_deref() {
@@ -530,8 +640,106 @@ fn web_options(table: &Table) -> mlua::Result<zgx::web_view::WebViewOptions> {
         accelerated: table
             .get::<Option<bool>>("accelerated")?
             .unwrap_or(defaults.accelerated),
-        // Scripts and schemes are set from Rust, not from Luau.
-        ..defaults
+        scripts: web_scripts(table)?,
+        schemes: web_schemes(lua, table)?,
+    })
+}
+/// `scripts = { "js", { source = "js", main_frame_only = true } }`: run in
+/// each page before its own.
+fn web_scripts(table: &Table) -> mlua::Result<Vec<zgx::web_view::UserScript>> {
+    let Some(list) = table.get::<Option<Table>>("scripts")? else {
+        return Ok(Vec::new());
+    };
+    list.sequence_values::<mlua::Value>()
+        .map(|script| match script? {
+            mlua::Value::String(source) => Ok(zgx::web_view::UserScript {
+                source: source.to_str()?.to_owned(),
+                main_frame_only: false,
+            }),
+            mlua::Value::Table(script) => Ok(zgx::web_view::UserScript {
+                source: script.get("source")?,
+                main_frame_only: script
+                    .get::<Option<bool>>("main_frame_only")?
+                    .unwrap_or(false),
+            }),
+            other => Err(mlua::Error::runtime(format!(
+                "a web view's scripts are strings or {{ source, main_frame_only }}, not {}",
+                other.type_name()
+            ))),
+        })
+        .collect()
+}
+/// `schemes = { myapp = function(request) return { status, headers, body } end }`:
+/// each scheme the app serves, its function answering each request at once
+/// (nil fails it, as a network error does).
+fn web_schemes(lua: &Lua, table: &Table) -> mlua::Result<Vec<zgx::web_view::SchemeHandler>> {
+    let Some(schemes) = table.get::<Option<Table>>("schemes")? else {
+        return Ok(Vec::new());
+    };
+    let vm = env(lua)?.vm.clone();
+    let mut handlers = Vec::new();
+    for pair in schemes.pairs::<String, Function>() {
+        let (scheme, serve) = pair?;
+        if !zgx::web_view::is_app_scheme(&scheme) {
+            return Err(mlua::Error::runtime(format!(
+                "web view scheme `{scheme}`: one the platform's web view doesn't serve itself, as `myapp`"
+            )));
+        }
+        let vm = vm.clone();
+        handlers.push(zgx::web_view::SchemeHandler::new(
+            scheme,
+            move |request, responder| {
+                let Some(vm) = vm.upgrade() else {
+                    return;
+                };
+                let headers = Value::record(
+                    request
+                        .headers
+                        .iter()
+                        .map(|(name, value)| (name.as_str(), Value::Str(value.as_str().into()))),
+                );
+                let asked = Value::record([
+                    ("url", Value::Str(request.url.as_str().into())),
+                    (
+                        "main_document_url",
+                        Value::Str(request.main_document_url.as_str().into()),
+                    ),
+                    ("method", Value::Str(request.method.as_str().into())),
+                    ("headers", headers),
+                    (
+                        "body",
+                        Value::Str(String::from_utf8_lossy(&request.body).as_ref().into()),
+                    ),
+                ]);
+                match vm.call_as::<Option<Table>>("a web view's scheme", &serve, asked) {
+                    Ok(Some(answer)) => match scheme_response(&answer) {
+                        Ok(response) => responder.respond(response),
+                        Err(e) => vm.report(e),
+                    },
+                    Ok(None) => {}
+                    Err(e) => vm.report(e),
+                }
+            },
+        ));
+    }
+    Ok(handlers)
+}
+/// A scheme function's answer: `{ status = 200, headers = { … }, body = "…" }`.
+fn scheme_response(answer: &Table) -> mlua::Result<zgx::web_view::SchemeResponse> {
+    let mut headers = Vec::new();
+    if let Some(given) = answer.get::<Option<Table>>("headers")? {
+        for pair in given.pairs::<String, String>() {
+            headers.push(pair?);
+        }
+        headers.sort();
+    }
+    Ok(zgx::web_view::SchemeResponse {
+        status: answer.get::<Option<u16>>("status")?.unwrap_or(200),
+        headers,
+        body: answer
+            .get::<Option<mlua::LuaString>>("body")?
+            .map(|body| body.as_bytes().to_vec())
+            .unwrap_or_default(),
     })
 }
 
@@ -832,6 +1040,29 @@ impl UserData for BitmapUd {
         fields.add_field_method_get("w", |_, b| Ok(b.0.width()));
         fields.add_field_method_get("h", |_, b| Ok(b.0.height()));
     }
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        // Its straight RGBA, four bytes a pixel, row by row.
+        methods.add_method("pixels", |lua, b, ()| {
+            lua.create_buffer(bitmap_pixels(&b.0))
+        });
+    }
+}
+
+/// A picture's straight RGBA, four bytes a pixel, row by row (a kept
+/// file's decoded for this; a renderer's premultiplied frame divided back).
+pub(crate) fn bitmap_pixels(image: &zgx::image::ImageData) -> Vec<u8> {
+    let mut pixels = image.pixels_now().to_vec();
+    if image.is_premultiplied() {
+        for px in pixels.as_chunks_mut::<4>().0 {
+            let a = u16::from(px[3]);
+            if a != 0 && a != 255 {
+                for c in &mut px[..3] {
+                    *c = ((u16::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+    }
+    pixels
 }
 
 /// How a node's size follows its content.
@@ -1156,6 +1387,9 @@ pub(crate) struct RareEvents {
     /// of it puts on the clipboard, `{ text, html }`, or nil for the
     /// selection's own (`View::on_selection_copy`).
     pub copy: Option<Function>,
+    /// `fn(url)` asked before a link in its text opens (a click, the Open
+    /// Link menu item): false leaves it unopened (`platform::LinkGuard`).
+    pub link_open: Option<Function>,
     /// `context_menu_open = state`: kept saying whether its context menu
     /// shows; written false, the menu closes.
     pub context_menu_open: Option<Signal<Value>>,
@@ -2379,6 +2613,9 @@ props! {
     "slice" => Slice: Corners,
     "geometry" => Geometry: Str,
     "corner_curve" => CornerCurve: Str,
+    "outline_inner" => OutlineInner: Num, "outline_inner_color" => OutlineInnerColor: Color,
+    "fade_insets" => FadeInsets: Pair, "fade_insets_x" => FadeInsetsX: Pair,
+    "clip_inset_percent" => ClipInsetPercent: Corners,
     // Transforms: after layout, about `origin` (fractions of the node).
     // Last, so that `is_transform` is a single comparison.
     "x" => X: Num, "y" => Y: Num,
@@ -3502,6 +3739,17 @@ fn grid_lit(value: &Value, ty: Ty) -> Option<Lit> {
     })
 }
 
+/// A number property's word: `line_height = "normal"`, the font's own
+/// spacing again (what it inherited undone). Apart, so a number pays nothing.
+#[cold]
+#[inline(never)]
+fn word_num(value: &Value) -> Option<Lit> {
+    match value {
+        Value::Str(s) if &**s == "normal" => Some(Lit::Str(s.clone())),
+        _ => None,
+    }
+}
+
 /// Converts a value to a property's type, or `None` if it does not fit.
 pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
     if let Value::Str(s) = value
@@ -3512,7 +3760,10 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
         return Some(Lit::Token(zgx::theme::token(name)));
     }
     Some(match (ty, value) {
-        (Ty::Num, v) => Lit::Num(v.as_f64()? as f32),
+        (Ty::Num, v) => match v.as_f64() {
+            Some(n) => Lit::Num(n as f32),
+            None => return word_num(v),
+        },
         (Ty::Bool, v) => Lit::Bool(v.truthy()),
         // `wrap = "balance"`: wrapped, its lines balanced.
         (Ty::Wrap, Value::Str(s)) if &**s == "balance" => Lit::Str(s.clone()),
@@ -3691,6 +3942,10 @@ fn source_linted(
                 None => {
                     let value = lua.unpack::<Value>(other)?;
                     match lit(&value, ty) {
+                        // `"normal"` is `line_height`'s alone.
+                        Some(Lit::Str(_)) if matches!(ty, Ty::Num) && name != "line_height" => {
+                            refused_lit(&value, ty, name)?
+                        }
                         Some(lit) => lit,
                         None => refused_lit(&value, ty, name)?,
                     }
@@ -4838,6 +5093,14 @@ fn set_handler(
                 return Err(mlua::Error::runtime("on_copy takes a function"));
             };
             events.rare.get_or_insert_default().copy = Some(f);
+            return Ok(None);
+        }
+        // A link guard over its subtree: no input handler either.
+        "on_link_open" => {
+            let mlua::Value::Function(f) = value else {
+                return Err(mlua::Error::runtime("on_link_open takes a function"));
+            };
+            events.rare.get_or_insert_default().link_open = Some(f);
             return Ok(None);
         }
         _ => return Ok(Some(value)),
@@ -7243,7 +7506,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         "webview",
         lua.create_function(|lua, table: Table| {
             let web = match table.get::<mlua::Value>("web")? {
-                mlua::Value::Nil => made_web(lua, web_options(&table)?)?,
+                mlua::Value::Nil => made_web(lua, web_options(lua, &table)?)?,
                 mlua::Value::UserData(ud) => ud.borrow::<WebUd>()?.0.clone(),
                 other => {
                     return Err(mlua::Error::runtime(format!(
@@ -7476,7 +7739,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 for x in 0..w {
                     let a: f64 = f.call((x, y))?;
                     let a = (a.clamp(0., 1.) * 255.).round() as u8;
-                    pixels.extend_from_slice(&[a, a, a, a]);
+                    // Straight, as `ImageData::new` takes them: white
+                    // (premultiplied grey drew darker than white).
+                    pixels.extend_from_slice(&[255, 255, 255, a]);
                 }
             }
             let image = zgx::image::ImageData::new(w, h, pixels)

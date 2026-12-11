@@ -586,3 +586,77 @@ persisted_states_are_saved_across_interfaces :: proc(t: ^testing.T) {
 	}
 	ui.persist_storage()
 }
+
+// What the test below reads: this test's alone.
+handle_layouts: int
+handle_width: ui.Num
+handle_seen: ui.Int
+handle_followed: int
+handle_box: ui.Ref
+handle_widths: f32
+handle_runs: int
+
+@(test)
+a_component_reads_its_node_as_rusts_do :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	outer, field := ui.ref(), ui.ref()
+	defer ui.release_ref(outer)
+	defer ui.release_ref(field)
+	handle_width = ui.state(40.0)
+	handle_box = ui.ref()
+	defer ui.release_ref(handle_box)
+	ui.mount(h, ui.column({ui.ref(outer), ui.column({ui.ref(handle_box), ui.w(handle_width), ui.h(10), ui.text({"box"})}), ui.input({ui.ref(field)})}))
+	testing.expect(t, ui.ref_holds(outer, field) && !ui.ref_holds(field, outer))
+	testing.expect(t, !ui.editing(outer))
+	testing.expect(t, ui.focus_ref(field) && ui.editing(outer))
+	_ = ui.assistive_technology(outer)
+	ms := ui.refresh_interval(outer)
+	testing.expect(t, ms >= 0 && ms < 1000)
+	handle_layouts = 0
+	testing.expect(t, ui.on_layout(outer, proc() {handle_layouts += 1}))
+	@(static) after: int
+	after = 0
+	testing.expect(t, ui.after_layout(outer, proc() {after += 1}))
+	ui.set(handle_width, 80.0)
+	ui.wait(h, 50)
+	ui.set(handle_width, 120.0)
+	ui.wait(h, 50)
+	testing.expect_value(t, after, 1)
+	testing.expect(t, handle_layouts >= 2)
+	r, _ := ui.headless_bounds(h, "box", 1)
+	testing.expect_value(t, r[2], 120)
+	// Followed bounds: an effect reading them runs again as layout moves.
+	handle_widths = 0
+	sized := ui.effect(proc() {
+		if b, ok := ui.layout_bounds(handle_box); ok {handle_widths = b[2]}
+	})
+	defer ui.release_effect(sized)
+	ui.wait(h, 50)
+	testing.expect_value(t, handle_widths, 120)
+	ui.set(handle_width, 60.0)
+	ui.wait(h, 50)
+	testing.expect_value(t, handle_widths, 60)
+	_ = ui.text_geometry(handle_box)
+	// Untracked reads: setting what they read runs nothing again.
+	handle_seen = ui.state(1)
+	handle_runs = 0
+	e := ui.effect(proc() {
+		handle_runs += 1
+		ui.untracked(proc() {_ = ui.get(handle_seen)})
+	})
+	defer ui.release_effect(e)
+	ui.set(handle_seen, 2)
+	ui.wait(h, 1)
+	testing.expect_value(t, handle_runs, 1)
+	// flush_sync: inside a batch, what follows a state runs now.
+	follows := ui.effect(proc() {handle_followed = 2 * ui.get(handle_seen)})
+	defer ui.release_effect(follows)
+	@(static) inside: int
+	ui.batch(proc() {
+		ui.set(handle_seen, 5)
+		ui.flush_sync()
+		inside = handle_followed
+	})
+	testing.expect_value(t, inside, 10)
+}

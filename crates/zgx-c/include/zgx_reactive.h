@@ -56,6 +56,16 @@ void zgx_list_replace(const void *list, const uint64_t *items, size_t count);
 bool zgx_ref_selection(const void *r, bool bytes, uint64_t *out);
 bool zgx_ref_set_selection(const void *r, uint64_t anchor, uint64_t focus, bool bytes);
 bool zgx_ref_replace_selection(const void *r, const uint8_t *text, size_t len);
+bool zgx_ref_edit(const void *r, uint32_t edit, bool extend);
+bool zgx_ref_history_limits(const void *r, uint64_t entries, uint64_t bytes);
+bool zgx_ref_select_all_text(const void *r);
+/* An input's selected text as Copy gives it (lent to `f` for the call),
+ * then deleted with `cut` where editable; the box of each line its text
+ * from `start` to `end` (characters, or bytes with `bytes`) runs on, the
+ * first `cap` written to `out` as x, y, width, height, how many returned. */
+bool zgx_ref_copy(const void *r, bool cut, void (*f)(void *data, void *user, const uint8_t *at, size_t len),
+                  void *data, void *user);
+size_t zgx_ref_range_boxes(const void *r, uint64_t start, uint64_t end, bool bytes, float *out, size_t cap);
 /* A scroll view's or list's offset and range along its axis, in points. */
 bool zgx_ref_scroll_info(const void *r, float *out);
 /* An input's text measured at `width` points. */
@@ -121,6 +131,23 @@ const void *zgx_persist_num(const zgx_runtime *runtime, const uint8_t *key, size
 const void *zgx_persist_bool(const zgx_runtime *runtime, const uint8_t *key, size_t len, bool initial);
 const void *zgx_persist_str(const zgx_runtime *runtime, const uint8_t *key, size_t len, const uint8_t *initial, size_t initial_len);
 void zgx_persist_save(void);
+
+/* Through a ref's first node: whether other's lies inside it; whether a
+ * text field holds focus; whether assistive technology reads (followed);
+ * the display's refresh period in ms; the pointer's place (two floats); f
+ * once after the next layout, or after each that changes it. */
+bool zgx_ref_holds(const void *r, const void *other);
+bool zgx_ref_editing(const void *r);
+bool zgx_ref_assistive(const void *r);
+double zgx_ref_refresh_ms(const void *r);
+bool zgx_ref_pointer(const void *r, float *out);
+bool zgx_ref_layout_bounds(const void *r, float *out);
+uint64_t zgx_ref_text_geometry(const void *r);
+bool zgx_ref_after_layout(const void *r, zgx_callback f, void *data, void *user);
+bool zgx_ref_on_layout(const void *r, zgx_callback f, void *data, void *user);
+/* f with what it reads not followed; what waits to run, now. */
+void zgx_untracked(const zgx_runtime *runtime, zgx_callback f, void *data, void *user);
+void zgx_settle(const zgx_runtime *runtime);
 
 #ifdef __cplusplus
 }

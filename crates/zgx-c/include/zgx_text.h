@@ -10,6 +10,10 @@ extern "C" {
  * and with none: each family it holds told to `family`; false, `why` told,
  * if it isn't a font (`zgx_text_fn`: zgx_platform.h). */
 bool zgx_load_font(const uint8_t *bytes, size_t len, zgx_text_fn family, zgx_text_fn why, void *data, void *user);
+/* zgx_load_font, its families shaped with it in place of the font they had
+ * (a bundled one loaded before, or the system's); a family not had before
+ * is added. */
+bool zgx_replace_font(const uint8_t *bytes, size_t len, zgx_text_fn family, zgx_text_fn why, void *data, void *user);
 /* Milliseconds since the Unix epoch on zgx's clock: a span's fade start. */
 double zgx_fade_now(void);
 /* `n` as Luau's `ui.number` formats it, lent to `f`: `decimals` after the
@@ -48,6 +52,10 @@ void zgx_locale_set(const uint8_t *locale, size_t len);
 bool zgx_locale_get(bool tracked, zgx_text_fn f, void *data, void *user);
 /* The locale messages show (followed), lent to `f`; false with no catalog. */
 bool zgx_locale_current(zgx_text_fn f, void *data, void *user);
+/* The way the locale shown runs (followed): 1 right to left, 0 left to
+ * right; the locales the app has, the source first, each lent to `f`. */
+uint32_t zgx_locale_direction(void);
+bool zgx_locales(zgx_text_fn f, void *data, void *user);
 
 /* Makes markdown nodes (the text area's MARKDOWN kind) draw: call it
  * before an app first builds one. An app that never does doesn't link the

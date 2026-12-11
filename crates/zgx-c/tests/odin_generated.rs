@@ -212,15 +212,18 @@ fn generated() -> String {
 /// Which values a style takes in the bindings: each a proc of a group named
 /// after the style (`ui.p(8)`, `ui.p(.Space_4)`, `ui.p(tokens[.Gutter])`).
 const TAKES: &[(&str, &[&str])] = &[
+    // Sizes, which also take CSS's math (`"calc(100% - 24px)"`, `"min(320,
+    // 100%)"`, `"fit-content"`) or `"auto"`, and margins `"auto"`.
+    (
+        "f32 Space Token Percent string",
+        &[
+            "w", "h", "min_w", "max_w", "min_h", "max_h", "m", "mx", "my", "mt", "mr", "mb", "ml",
+            "ms", "me",
+        ],
+    ),
     (
         "f32 Space Token Percent",
         &[
-            "w",
-            "h",
-            "min_w",
-            "max_w",
-            "min_h",
-            "max_h",
             "p",
             "px",
             "py",
@@ -228,13 +231,6 @@ const TAKES: &[(&str, &[&str])] = &[
             "pr",
             "pb",
             "pl",
-            "m",
-            "mx",
-            "my",
-            "mt",
-            "mr",
-            "mb",
-            "ml",
             "gap",
             "gap_x",
             "gap_y",
@@ -245,8 +241,6 @@ const TAKES: &[(&str, &[&str])] = &[
             "basis",
             "ps",
             "pe",
-            "ms",
-            "me",
             "inset_start",
             "inset_end",
         ],
@@ -264,6 +258,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "letter_spacing",
             "lines",
             "outline_offset",
+            "outline_inner",
             "brightness",
             "contrast",
             "saturate",
@@ -296,11 +291,18 @@ const TAKES: &[(&str, &[&str])] = &[
     ),
     (
         "Color_Token Token Rgba",
-        &["bg", "color", "border_color", "outline_color"],
+        &[
+            "bg",
+            "color",
+            "border_color",
+            "outline_color",
+            "outline_inner_color",
+        ],
     ),
     ("f32 Font_Size Token", &["text_size"]),
     ("f32 Font_Weight Token", &["weight"]),
-    ("f32 Line_Height Token", &["line_height"]),
+    // Or `"normal"`: the font's own spacing again.
+    ("f32 Line_Height Token string", &["line_height"]),
     (
         "f32 Radius Token",
         &[
@@ -317,7 +319,8 @@ const TAKES: &[(&str, &[&str])] = &[
     ("gradient", &["gradient", "mask_gradient", "text_gradient"]),
     // A radial gradient's centre, radius and stops.
     ("radial", &["radial", "mask_radial", "text_radial"]),
-    ("Font_Token Token", &["font"]),
+    // A family's name, or several (`"Inter, Noto Sans, sans"`).
+    ("Font_Token Token string", &["font"]),
     // A grid's columns: a count, or tracks ("1fr 2fr", "repeat(3, 1fr)").
     ("f32 string", &["cols", "rows"]),
     // Two numbers: a dash's length and gap, a fade's two edges, a point in
@@ -328,6 +331,8 @@ const TAKES: &[(&str, &[&str])] = &[
             "border_dash",
             "fade",
             "fade_x",
+            "fade_insets",
+            "fade_insets_x",
             "object_position",
             "origin",
             "outline_dash",
@@ -339,7 +344,13 @@ const TAKES: &[(&str, &[&str])] = &[
     ("corners", &["corners"]),
     (
         "sides",
-        &["border_sides", "clip_inset", "fade_sides", "slice"],
+        &[
+            "border_sides",
+            "clip_inset",
+            "clip_inset_percent",
+            "fade_sides",
+            "slice",
+        ],
     ),
     // Text, as a script gives it, checked as the element styles.
     (
@@ -367,6 +378,8 @@ const TAKES: &[(&str, &[&str])] = &[
             "outline_style",
         ],
     ),
+    // Wrapping, or `"balance"`: wrapped, its lines balanced.
+    ("bool string", &["wrap"]),
     (
         "Word",
         &[
@@ -393,7 +406,6 @@ const TAKES: &[(&str, &[&str])] = &[
             "bold",
             "italic",
             "truncate",
-            "wrap",
             "grid",
             "wrap_reverse",
             "col_span_full",
@@ -440,8 +452,8 @@ fn styles() -> String {
                 _ if ELEMENTS_TOO.contains(style) => None,
                 _ if has("f32") => Some("Num"),
                 _ if has("Rgba") => Some("Int"),
-                _ if has("string") => Some("Str"),
                 _ if has("bool") => Some("Bool"),
+                _ if has("string") => Some("Str"),
                 _ => None,
             };
             let all: Vec<&str> = takes.split(' ').chain(state).collect();

@@ -164,6 +164,7 @@ messages_follow_their_locale_and_arguments :: proc(t: ^testing.T) {
 	files := [?][2]string {
 		{"en.json", `{"inbox": {"count": "{n, plural, one {# message} other {# messages}}"}, "hi": "Hello {name}"}`},
 		{"fr.json", `{"inbox": {"count": "{n, plural, one {# message} other {# messages}}"}, "hi": "Bonjour {name}"}`},
+		{"ar.json", `{"hi": "مرحبا {name}"}`},
 	}
 	for f in files {
 		path, _ := filepath.join({dir, f[0]}, context.temp_allocator)
@@ -204,6 +205,12 @@ messages_follow_their_locale_and_arguments :: proc(t: ^testing.T) {
 	testing.expect(t, key_ok && key == "inbox.count")
 	_, plain := ui.message_key(name)
 	testing.expect(t, !plain)
+	// Each locale it has, and the way the one shown runs.
+	testing.expect_value(t, len(ui.locales(context.temp_allocator)), 3)
+	testing.expect_value(t, ui.locale_direction(), ui.Locale_Direction.Ltr)
+	ui.set_locale("ar")
+	testing.expect_value(t, ui.locale_direction(), ui.Locale_Direction.Rtl)
+	testing.expect(t, ui.has_text(h, "مرحبا Ada!"))
 	// The system's languages again.
 	ui.set_locale(nil)
 	_, asked = ui.locale_peek()
@@ -349,4 +356,129 @@ a_copy_answers_with_types_of_the_apps_own :: proc(t: ^testing.T) {
 		ui.text({"lower"}),
 	}))
 	testing.expect(t, ui.has_text(h, "lower"))
+}
+
+// Find in page and the window's text selection, as an app's own Find bar
+// and Copy reach them.
+@(test)
+a_page_finds_its_words_and_selects_its_text :: proc(t: ^testing.T) {
+	h := ui.headless(400, 300)
+	defer ui.destroy(h)
+	r := ui.ref()
+	defer ui.release_ref(r)
+	ui.mount(h, ui.column({ui.selectable(), ui.ref(r), ui.text({"apple pie"}), ui.text({"apple tart"}), ui.text({"plum"})}))
+	ui.wait(h, 0)
+	testing.expect(t, ui.find_open())
+	ui.find_query("apple")
+	ui.wait(h, 0)
+	status, ok := ui.find_status()
+	testing.expect(t, ok && status.open)
+	testing.expect_value(t, status.query, "apple")
+	testing.expect_value(t, status.count, 2)
+	testing.expect_value(t, status.current, 0)
+	ui.find_next()
+	status, _ = ui.find_status()
+	testing.expect_value(t, status.current, 1)
+	ui.find_next()
+	status, _ = ui.find_status()
+	testing.expect_value(t, status.current, 0)
+	ui.find_previous()
+	status, _ = ui.find_status()
+	testing.expect_value(t, status.current, 1)
+	ui.find_close()
+	status, _ = ui.find_status()
+	testing.expect(t, !status.open)
+	// Nothing selected, then all of it.
+	ui.clear_text_selection()
+	_, has := ui.selected_text()
+	testing.expect(t, !has)
+	testing.expect(t, ui.select_all_text(r))
+	text, selected := ui.selected_text()
+	testing.expect(t, selected)
+	testing.expect(t, strings.contains(text, "apple pie") && strings.contains(text, "plum"))
+	html, _ := ui.selected_html()
+	testing.expect(t, strings.contains(html, "apple tart"))
+	// Find what is selected, as ⌘E does.
+	testing.expect(t, ui.find_use_selection())
+	ui.clear_text_selection()
+	_, has = ui.selected_text()
+	testing.expect(t, !has)
+	testing.expect(t, !ui.find_use_selection(), "nothing selected")
+	// Off: ⌘F is the app's.
+	ui.find_enabled(false)
+	ui.find_enabled(true)
+}
+
+// An input's Copy and Cut, and the boxes its text runs on.
+@(test)
+an_input_copies_cuts_and_boxes_its_text :: proc(t: ^testing.T) {
+	h := ui.headless(400, 300)
+	defer ui.destroy(h)
+	words := ui.state("one two three")
+	r := ui.ref()
+	defer ui.release_ref(r)
+	ui.mount(h, ui.column({ui.input({ui.ref(r), ui.value(words)})}))
+	ui.wait(h, 0)
+	testing.expect(t, ui.set_selection(r, 4, 7))
+	copied, ok := ui.copy_text(r)
+	testing.expect(t, ok)
+	testing.expect_value(t, copied, "two")
+	testing.expect_value(t, ui.get(words), "one two three")
+	cut, _ := ui.cut_text(r)
+	testing.expect_value(t, cut, "two")
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.get(words), "one  three")
+	boxes := ui.range_boxes(r, 0, 3)
+	testing.expect_value(t, len(boxes), 1)
+	if len(boxes) == 1 {
+		testing.expect(t, boxes[0][2] > 0 && boxes[0][3] > 0)
+		wider := ui.range_boxes(r, 0, 10)
+		testing.expect(t, len(wider) == 1 && wider[0][2] > boxes[0][2])
+	}
+	// A password field gives nothing to copy.
+	secret := ui.state("hunter2")
+	p := ui.ref()
+	defer ui.release_ref(p)
+	ui.mount(h, ui.column({ui.input({ui.ref(p), ui.value(secret), ui.secure()})}))
+	ui.wait(h, 0)
+	testing.expect(t, ui.select_all(p))
+	hidden, _ := ui.copy_text(p)
+	testing.expect_value(t, hidden, "")
+	// Not an input.
+	plain := ui.ref()
+	defer ui.release_ref(plain)
+	ui.mount(h, ui.column({ui.text({ui.ref(plain), "plain"})}))
+	_, is_input := ui.copy_text(plain)
+	testing.expect(t, !is_input)
+	testing.expect(t, ui.range_boxes(plain, 0, 2) == nil)
+}
+
+links_asked: [dynamic]string
+outer_guard :: proc(url: string) -> bool {
+	append(&links_asked, strings.concatenate({"outer ", url}, context.temp_allocator))
+	return !strings.contains(url, "blocked")
+}
+inner_guard :: proc(url: string) -> bool {
+	append(&links_asked, strings.concatenate({"inner ", url}, context.temp_allocator))
+	return false
+}
+
+// A link asks every guard over it before it opens, the nearest first.
+@(test)
+a_link_asks_the_guards_over_it :: proc(t: ^testing.T) {
+	h := ui.headless(400, 300)
+	defer ui.destroy(h)
+	links_asked = make([dynamic]string, context.temp_allocator)
+	ui.mount(h, ui.column({
+		ui.on_link_open(outer_guard),
+		ui.rich({ui.span({"Open", ui.href("https://example.com/open")})}),
+		ui.column({ui.on_link_open(inner_guard), ui.rich({ui.span({"Inner", ui.href("https://example.com/inner")})})}),
+	}))
+	testing.expect(t, ui.click(h, "Open"))
+	testing.expect(t, ui.click(h, "Inner"))
+	testing.expect_value(t, len(links_asked), 2)
+	if len(links_asked) == 2 {
+		testing.expect_value(t, links_asked[0], "outer https://example.com/open")
+		testing.expect_value(t, links_asked[1], "inner https://example.com/inner")
+	}
 }

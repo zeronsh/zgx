@@ -525,6 +525,53 @@ fn outlines_take_width_colour_and_offset() {
     );
 }
 
+/// Rust's last styles, in scripts too: an outline's inner ring (its colour
+/// the background's until given), where edge fades end, a clip in percent
+/// of the node, and the font's own line spacing again.
+#[test]
+fn inner_rings_fade_insets_and_percent_clips_reach_the_scene() {
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.div { id = "ring", w = 20, h = 20, outline = 2, outline_offset = 3,
+                outline_inner = 2, outline_inner_color = "#00ff00" },
+            ui.div { id = "band", w = 20, h = 20, outline = 2, outline_inner = 1 },
+            ui.scroll { id = "s", w = 100, h = 40, fade = { 8, 8 }, fade_insets = { 4, 6 },
+                fade_x = { 2, 2 }, fade_insets_x = { 1, 3 }, ui.div { w = 100, h = 300 } },
+            ui.div { id = "clip", w = 20, h = 20, clip_inset_percent = { 0, 0, 50, 0 } },
+            ui.text { id = "normal", line_height = "normal", font = "Nothing Installed, sans", "normal" },
+        }"##,
+    );
+    h.ui.prepare_frame();
+    let [ring, band, s, clip] = ["ring", "band", "s", "clip"].map(|id| h.find(id).unwrap());
+    let scene = h.ui.scene.borrow();
+    let ring = scene.outline_inner(ring).expect("a ring");
+    assert_eq!(ring, (2., zgx::scene::Color(0, 255, 0, 255)));
+    let (width, _) = scene.outline_inner(band).expect("a band");
+    assert_eq!(width, 1.);
+    let fades = scene.style(s);
+    assert_eq!(
+        (fades.fade_insets, fades.fade_insets_x),
+        ([4., 6.], [1., 3.])
+    );
+    let clip = scene.clip_inset(clip).expect("a clip");
+    assert_eq!(clip.bottom, zgx::layout::Length::Percent(0.5));
+    drop(scene);
+    assert_eq!(h.error(), None);
+}
+
+/// A script's `"normal"` is `line_height`'s alone: another number's errs.
+#[test]
+fn normal_is_line_heights_alone() {
+    let Err(err) = zgx_script::testing::TestApp::try_new(|runtime| {
+        zgx_script::ScriptHost::inline(runtime, "app", r##"return ui.div { opacity = "normal" }"##)
+    }) else {
+        panic!("opacity took \"normal\"");
+    };
+    assert!(err.contains("`opacity` expects a Num"), "{err}");
+    let h = Harness::inline(r##"return ui.text { line_height = "normal", "normal" }"##);
+    assert_eq!(h.error(), None);
+}
+
 /// `drop_shadow` gives a node a drop shadow, the box shadow's form; it
 /// paints as a layer while it has one.
 #[test]
@@ -5556,6 +5603,56 @@ fn a_progress_bar_takes_a_number_or_a_function() {
     assert!(h.find("number").is_some() && h.find("function").is_some());
 }
 
+/// `el:edit` moves the caret and deletes as keys do, a move extending the
+/// selection with `extend`; `el:set_history_limits` bounds what undo keeps.
+#[test]
+fn an_input_moves_and_deletes_as_its_keys_do() {
+    let mut h = Harness::inline(
+        r##"local text = ui.state("text", "one two three")
+        local box = ui.ref()
+        local said = ui.state("said", "")
+        local function run(name, extend)
+            local el = box:get()
+            local changed = el:edit(name, extend)
+            local a, f = el:selection()
+            said:set(string.format("%s %d %d %s", tostring(changed), a, f, text:get()))
+        end
+        ui.command { id = "end", run = function() box:get():set_selection(13) end }
+        ui.command { id = "word_left", run = function() run("word_left", true) end }
+        ui.command { id = "delete", run = function() run("backspace") end }
+        ui.command { id = "again", run = function() run("document_end") end }
+        ui.command { id = "undo", run = function() said:set(tostring(ui.editor.undo(box:get()))) end }
+        ui.command { id = "limit", run = function() box:get():set_history_limits(0, 0) end }
+        ui.command { id = "bad", run = function()
+            local _, err = pcall(function() box:get():edit("sideways") end)
+            said:set(tostring(err))
+        end }
+        return ui.column {
+            ui.input { id = "box", ref = box, value = text, w = 200 },
+            ui.text { id = "said", "{said}" },
+        }"##,
+    );
+    h.frames(1);
+    assert_eq!(h.host.error().get(), None);
+    let run = |h: &mut Harness, command: &str| {
+        assert!(h.host.run_command(command), "{command}");
+        h.frames(1);
+        h.text("said")
+    };
+    run(&mut h, "end");
+    assert_eq!(run(&mut h, "word_left"), "true 13 8 one two three");
+    assert_eq!(run(&mut h, "delete"), "true 8 8 one two ");
+    assert_eq!(run(&mut h, "again"), "false 8 8 one two ");
+    assert_eq!(run(&mut h, "undo"), "true");
+    // Nothing kept: nothing to undo.
+    run(&mut h, "end");
+    run(&mut h, "word_left");
+    run(&mut h, "delete");
+    run(&mut h, "limit");
+    assert_eq!(run(&mut h, "undo"), "false");
+    assert!(run(&mut h, "bad").contains("el:edit(`sideways`): one of left, right"));
+}
+
 #[test]
 fn a_paste_is_heard_first_and_may_be_taken() {
     let mut h = Harness::inline(
@@ -6811,4 +6908,223 @@ fn a_component_takes_nodes_nested_in_its_props() {
     for id in ["in", "a1", "a2"] {
         assert!(h.find(id).is_some(), "{id}");
     }
+}
+
+/// `ui.find_in_page` drives the window's find bar and reads its status;
+/// `ui.text_selection` reads, selects and clears the window's selected
+/// text; an input's `el:copy()`, `el:cut()` and `el:range_boxes()`.
+#[test]
+fn a_script_finds_in_its_page_and_copies_its_text() {
+    let mut h = Harness::inline(
+        r##"local text = ui.state("text", "one two three")
+        local box = ui.ref()
+        local page = ui.ref()
+        local said = ui.state("said", "")
+        local find = ui.find_in_page
+        local sel = ui.text_selection
+        local function status()
+            local s = find.status()
+            return string.format("%s %s %d %d", tostring(s.open), s.query, s.count, s.current or 0)
+        end
+        ui.command { id = "find", run = function()
+            find.open()
+            find.find("apple")
+            said:set(status())
+        end }
+        ui.command { id = "next", run = function() find.next(); said:set(status()) end }
+        ui.command { id = "previous", run = function() find.previous(); said:set(status()) end }
+        ui.command { id = "close", run = function() find.close(); said:set(status()) end }
+        ui.command { id = "select", run = function()
+            sel.select_all(page:get())
+            said:set(string.format("%s|%s", tostring(sel.has()), sel.text() or ""))
+        end }
+        ui.command { id = "clear", run = function()
+            sel.clear()
+            said:set(string.format("%s|%s", tostring(sel.has()), tostring(sel.text())))
+        end }
+        ui.command { id = "copy", run = function()
+            local el = box:get()
+            el:set_selection(4, 7)
+            local copied = el:copy()
+            local cut = el:cut()
+            local boxes = el:range_boxes(0, 3)
+            local wider = el:range_boxes(0, 9)
+            said:set(string.format("%s %s %s %d %s", copied, cut, text:get(), #boxes,
+                tostring(#boxes == 1 and #wider == 1 and wider[1].width > boxes[1].width and boxes[1].height > 0)))
+        end }
+        return ui.column {
+            ui.column { ref = page, selectable = true,
+                ui.text { "apple pie" }, ui.text { "apple tart" }, ui.text { "plum" } },
+            ui.input { id = "box", ref = box, value = text, w = 200 },
+            ui.text { id = "said", "{said}" },
+        }"##,
+    );
+    h.frames(1);
+    assert_eq!(h.host.error().get(), None);
+    let run = |h: &mut Harness, command: &str| {
+        assert!(h.host.run_command(command), "{command}");
+        h.frames(1);
+        assert_eq!(h.host.error().get(), None, "{command}");
+        h.text("said")
+    };
+    assert_eq!(run(&mut h, "find"), "true apple 2 1");
+    assert_eq!(run(&mut h, "next"), "true apple 2 2");
+    assert_eq!(run(&mut h, "previous"), "true apple 2 1");
+    assert_eq!(run(&mut h, "close"), "false  0 0");
+    let selected = run(&mut h, "select");
+    assert!(selected.starts_with("true|apple pie"), "{selected}");
+    assert!(selected.contains("plum"), "{selected}");
+    assert_eq!(run(&mut h, "clear"), "false|");
+    assert_eq!(run(&mut h, "copy"), "two two one  three 1 true");
+}
+
+/// An engine that finds two of anything and records what it is told.
+struct Finding(RefCell<Vec<String>>);
+impl zgx::web_view::WebViewBackend for Finding {
+    fn run(&self, command: zgx::web_view::WebViewCommand) {
+        self.0.borrow_mut().push(format!("{command:?}"));
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn print(&self) {
+        self.0.borrow_mut().push("print".into());
+    }
+    fn find(
+        &self,
+        text: &str,
+        options: &zgx::web_view::FindOptions,
+        reply: Box<dyn FnOnce(zgx::web_view::FindResult)>,
+    ) {
+        self.0
+            .borrow_mut()
+            .push(format!("find {text} {}", options.backwards));
+        let mut found = zgx::web_view::FindResult::default();
+        found.found = true;
+        found.matches = Some(2);
+        zgx::native_view::post(move || reply(found));
+    }
+    fn clear_find(&self) {
+        self.0.borrow_mut().push("clear_find".into());
+    }
+}
+
+/// A script's page runs its scripts first, serves its scheme, finds,
+/// prints, steps its history and decides its navigations.
+#[test]
+fn a_web_view_serves_its_scheme_finds_and_decides_its_navigations() {
+    use zgx::{
+        native_view::NativeContent,
+        web_view::{
+            HistoryItem, NavigationKind, NavigationRequest, SchemeRequest, SchemeResponder,
+        },
+    };
+    let mut h = Harness::inline(
+        r##"local web = ui.web {
+            profile = "ephemeral",
+            scripts = { "window.a = 1", { source = "window.b = 2", main_frame_only = true } },
+            schemes = {
+                myapp = function(r)
+                    if r.url == "myapp://missing" then return nil end
+                    return { headers = { ["Content-Type"] = "text/plain" }, body = r.method .. " " .. r.headers.Accept }
+                end,
+            },
+        }
+        local said = ui.state("said", "")
+        web:set_navigation_policy(function(nav)
+            return nav.kind == "link" and nav.main_frame and not string.find(nav.url, "blocked")
+        end)
+        ui.command { id = "find", run = function()
+            web:find("zgx", { backwards = true }):after(function(r)
+                said:set(string.format("%s %d", tostring(r.found), r.matches))
+            end)
+        end }
+        ui.command { id = "print", run = function() web:print(); web:clear_find(); web:go_to_history(-1) end }
+        ui.command { id = "open", run = function() web:set_navigation_policy(nil) end }
+        return ui.column {
+            ui.webview { id = "page", web = web, w = 200, h = 100 },
+            ui.text { id = "history", function()
+                local out = {}
+                for _, p in web.back_list do table.insert(out, p.title) end
+                table.insert(out, "|")
+                for _, p in web.forward_list do table.insert(out, p.title) end
+                return table.concat(out, " ")
+            end },
+            ui.text { id = "said", "{said}" },
+        }"##,
+    );
+    h.frames(1);
+    assert_eq!(h.host.error().get(), None);
+    let page = h.find("page").unwrap();
+    let Some(NativeContent::Web(web)) = h.natives.content(page) else {
+        panic!("no page")
+    };
+    let options = web.options();
+    assert_eq!(options.scripts.len(), 2);
+    assert_eq!(options.scripts[0].source, "window.a = 1");
+    assert!(!options.scripts[0].main_frame_only && options.scripts[1].main_frame_only);
+    assert_eq!(options.schemes[0].scheme, "myapp");
+    // The scheme serves from the script's function, at once.
+    for (url, want) in [
+        ("myapp://page", Some((200, "GET text/html".to_owned()))),
+        ("myapp://missing", None),
+    ] {
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let into = heard.clone();
+        let responder = SchemeResponder::new(move |response| {
+            *into.lock().unwrap() = Some(response.map(|r| {
+                assert_eq!(
+                    r.headers,
+                    [("Content-Type".to_owned(), "text/plain".to_owned())]
+                );
+                (r.status, String::from_utf8(r.body).unwrap())
+            }));
+        });
+        let request = SchemeRequest {
+            url: url.into(),
+            method: "GET".into(),
+            headers: vec![("Accept".into(), "text/html".into())],
+            ..SchemeRequest::default()
+        };
+        (options.schemes[0].serve)(request, responder);
+        assert_eq!(heard.lock().unwrap().take().unwrap(), want, "{url}");
+    }
+    assert_eq!(h.host.error().get(), None);
+    // The policy decides.
+    let nav = |url: &str, kind| NavigationRequest {
+        url: url.into(),
+        main_frame: true,
+        kind,
+        source_url: String::new(),
+    };
+    assert!(web.allows(&nav("https://ok/", NavigationKind::Link)));
+    assert!(!web.allows(&nav("https://blocked/", NavigationKind::Link)));
+    assert!(!web.allows(&nav("https://ok/", NavigationKind::Reload)));
+    let backend = Rc::new(Finding(RefCell::new(Vec::new())));
+    web.attach(backend.clone());
+    assert!(h.host.run_command("find"));
+    zgx::native_view::deliver_posted();
+    h.settle();
+    assert_eq!(h.text("said"), "true 2");
+    assert!(h.host.run_command("print"));
+    h.frames(1);
+    let log = backend.0.borrow().clone();
+    assert!(log.contains(&"find zgx true".to_owned()), "{log:?}");
+    assert!(log.contains(&"print".to_owned()) && log.contains(&"clear_find".to_owned()));
+    assert!(log.iter().any(|l| l.contains("GoToHistory(-1)")), "{log:?}");
+    // Its history follows the page.
+    web.update_state(|s| {
+        let item = |title: &str| HistoryItem {
+            title: title.into(),
+            ..HistoryItem::default()
+        };
+        s.back_list = vec![item("B"), item("A")];
+        s.forward_list = vec![item("C")];
+    });
+    h.frames(1);
+    assert_eq!(h.text("history"), "B A | C");
+    assert!(h.host.run_command("open"));
+    h.frames(1);
+    assert!(web.allows(&nav("https://blocked/", NavigationKind::Reload)));
+    assert_eq!(h.host.error().get(), None);
 }

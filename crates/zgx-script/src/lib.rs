@@ -5671,6 +5671,8 @@ impl ScriptHost {
         // Last: a module's names are looked for in order, and few scripts
         // name these.
         lazy.ui(&["controls", "press", "text_of"], controls::install);
+        lazy.ui(&["find_in_page"], controls::install_find);
+        lazy.ui(&["text_selection"], controls::install_selection);
         self.install_require(&lua, script.dir(), files.clone(), root)
             .map_err(fail)?;
         lazy::attach(&lua, &ui, lazy).map_err(fail)?;
