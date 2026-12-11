@@ -2,7 +2,7 @@
 // `ZGX_BLESS=1 cargo test -p zgx-c --test odin_generated` writes it. Don't edit.
 package zgx
 
-ABI :: 4
+ABI :: 6
 
 // A style, by its index (zgx-script's property table: the names scripts write).
 Style :: enum u16 {
@@ -156,19 +156,36 @@ Style :: enum u16 {
 	Slice = 147,
 	Geometry = 148,
 	Corner_Curve = 149,
-	X = 150,
-	Y = 151,
-	Scale = 152,
-	Scale_X = 153,
-	Scale_Y = 154,
-	Rotate = 155,
-	Skew = 156,
-	Skew_X = 157,
-	Skew_Y = 158,
-	Rotate_X = 159,
-	Rotate_Y = 160,
-	Perspective = 161,
-	Origin = 162,
+	Outline_Inner = 150,
+	Outline_Inner_Color = 151,
+	Fade_Insets = 152,
+	Fade_Insets_X = 153,
+	Clip_Inset_Percent = 154,
+	X = 155,
+	Y = 156,
+	Scale = 157,
+	Scale_X = 158,
+	Scale_Y = 159,
+	Rotate = 160,
+	Skew = 161,
+	Skew_X = 162,
+	Skew_Y = 163,
+	Rotate_X = 164,
+	Rotate_Y = 165,
+	Perspective = 166,
+	Origin = 167,
+	Filter = 168,
+	Clip_Path = 169,
+	Bg_Clip = 170,
+	Bg_Origin = 171,
+	Bg_Size = 172,
+	Bg_Position = 173,
+	Bg_Repeat = 174,
+	Bg_Layers = 175,
+	Border_Image = 176,
+	Border_Image_Slice = 177,
+	Border_Image_Width = 178,
+	Border_Image_Repeat = 179,
 }
 
 // A word a style takes (`ui.items(.Center)`), by its place.
@@ -337,6 +354,8 @@ KIND_DIV :: u16(2)
 KIND_TEXT :: u16(3)
 KIND_BUTTON :: u16(4)
 KIND_LIST :: u16(5)
+KIND_INPUT :: u16(6)
+KIND_ORIGINAL :: u16(7)
 TAG_NUM :: u8(1)
 TAG_PERCENT :: u8(2)
 TAG_COLOR :: u8(3)
@@ -349,6 +368,15 @@ TAG_FN :: u8(9)
 TAG_STATE_F32 :: u8(10)
 TAG_WORD :: u8(11)
 TAG_INDEX :: u8(12)
+TAG_STATE_BOOL :: u8(13)
+TAG_STATE_STR :: u8(14)
+TAG_PAIR :: u8(15)
+TAG_CORNERS :: u8(16)
+TAG_GRADIENT :: u8(17)
+TAG_RADIAL :: u8(18)
+TAG_SHADOWS :: u8(19)
+TAG_STATE_TEXT :: u8(20)
+TAG_LAYERS :: u8(21)
 EXTRA_TEXT :: u16(0xf000)
 EXTRA_ON_CLICK :: u16(0xf001)
 EXTRA_LIST_COUNT :: u16(0xf002)
@@ -362,15 +390,25 @@ EXTRA_LIST_MEASURED :: u16(0xf009)
 EXTRA_LIST_KEYS :: u16(0xf00a)
 EXTRA_LIST_KEYED_ROW :: u16(0xf00b)
 EXTRA_LIST_FOLLOW :: u16(0xf00c)
+EXTRA_INPUT_VALUE :: u16(0xf00d)
+EXTRA_PLACEHOLDER :: u16(0xf00e)
+EXTRA_MULTILINE :: u16(0xf00f)
 EXTRA_ID :: u16(0xf010)
 EXTRA_CLASS :: u16(0xf011)
 EXTRA_HOOK :: u16(0xf012)
 EXTRA_ROLE :: u16(0xf013)
 EXTRA_LABEL :: u16(0xf014)
+EXTRA_AREA :: u16(0xf100)
+EXTRA_ON_SUBMIT :: u16(0xf015)
+EXTRA_FOLLOW :: u16(0xf016)
 SLOT_HOVER :: u8(1)
 SLOT_ACTIVE :: u8(2)
 SLOT_FOCUS :: u8(3)
 SLOT_DISABLED :: u8(4)
+SLOT_CONTEXT_MENU :: u8(5)
+SLOT_QUERY :: u8(6)
 NODE_STYLED :: u16(1)
+NODE_NAMED :: u16(2)
+NODE_AREA :: u16(4)
 LAYER_BASE :: u16(0xffff)
 LAYER_COMPOUND :: u16(0xfffe)

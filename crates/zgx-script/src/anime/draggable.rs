@@ -1,21 +1,23 @@
 //! anime.js `createDraggable(target, params)`: drags an element's
 //! translation with the pointer, within a container if given, and on
 //! release throws it with its velocity onto a snap point with a spring.
-//! Everything per move and per frame runs in Rust; scripts hear the
-//! callbacks they set.
+//! Everything per move and per frame runs in Rust; scripts and apps hear the
+//! callbacks they set. Its parameters are read through `P` and `Tbl`, a
+//! script's or an app's alike.
 use super::{
+    build::{self, Ctx},
     ease::{Ease, Spring},
     engine::{Callbacks, Clip, Engine},
+    param::{AppFn, ClipOwner, Func, P, Targets, Tbl},
     target::{Key, Target},
     value::V,
 };
 use crate::time::Instant;
 use crate::{
-    Vm,
     element::Element,
     node::{Lit, Prop},
 };
-use mlua::{Function, Lua, MetaMethod, Table, UserData, UserDataMethods};
+use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -54,7 +56,8 @@ enum Container {
     None,
     /// Translation limits: top, right, bottom, left.
     Bounds([f64; 4]),
-    Target(mlua::Value),
+    /// An element's box (the first `Targets` names).
+    Target(Targets),
 }
 
 #[derive(Default)]
@@ -74,9 +77,9 @@ struct DragState {
 
 pub(crate) struct Draggable {
     engine: Rc<Engine>,
-    /// Whose state it lives in (its userdata): through this, not a handle
-    /// of its own, which would keep the state from closing.
-    owner: Weak<Vm>,
+    /// Whose it is, a script's or an app's: weakly, so it keeps neither
+    /// from going.
+    owner: ClipOwner,
     x: Axis,
     y: Axis,
     container: Container,
@@ -88,7 +91,7 @@ pub(crate) struct Draggable {
     min_velocity: f64,
     release: (f64, f64, f64),
     cursor: bool,
-    callbacks: [Option<Function>; 6],
+    callbacks: [Option<Func>; 6],
     state: RefCell<DragState>,
     this: RefCell<Weak<Draggable>>,
 }
@@ -113,11 +116,26 @@ impl Draggable {
         let Some(f) = &self.callbacks[which] else {
             return;
         };
-        let (Some(vm), Some(this)) = (self.owner.upgrade(), self.this.borrow().upgrade()) else {
+        let Some(this) = self.this.borrow().upgrade() else {
             return;
         };
-        if let Err(e) = vm.call::<()>(f, DraggableUd(this)) {
-            vm.report(e);
+        match f {
+            Func::Script(f) => f.draggable(&this),
+            Func::App(f) => {
+                if let AppFn::Drag(f) = &**f {
+                    f(&this)
+                }
+            }
+        }
+    }
+    /// The script it belongs to, if a live one does.
+    pub(crate) fn owner(&self) -> &ClipOwner {
+        &self.owner
+    }
+    fn ctx(&self) -> Ctx {
+        Ctx {
+            script: self.owner.vm(),
+            engine: self.engine.clone(),
         }
     }
     /// Translation limits from the container, as [top, right, bottom, left].
@@ -132,16 +150,11 @@ impl Draggable {
         match &self.container {
             Container::None => unbounded,
             Container::Bounds(b) => *b,
-            Container::Target(v) => {
-                let Some(vm) = self.owner.upgrade() else {
+            Container::Target(targets) => {
+                if !self.owner.alive() {
                     return unbounded;
-                };
-                let ctx = super::build::Ctx {
-                    lua: vm.lua.clone(),
-                    vm,
-                    engine: self.engine.clone(),
-                };
-                let Ok(targets) = super::api::targets(&ctx, v.clone()) else {
+                }
+                let Ok(targets) = build::targets(&self.ctx(), targets) else {
                     return unbounded;
                 };
                 let Some(Target::Element(container)) = targets.into_iter().next() else {
@@ -311,20 +324,14 @@ impl Draggable {
         if self.y.enabled {
             writes.push((target, Key::Y, V::Num(ty)));
         }
-        let settle = self.callbacks[SETTLE].clone().map(|f| {
+        let settle = self.callbacks[SETTLE].as_ref().map(|_| {
             let this = Rc::downgrade(self);
-            let Some(vm) = self.owner.upgrade() else {
-                return f;
-            };
             // The settle callback receives the draggable, not the clip.
-            vm.lua
-                .create_function(move |_, _: mlua::MultiValue| {
-                    if let Some(this) = this.upgrade() {
-                        this.call(SETTLE);
-                    }
-                    Ok(())
-                })
-                .unwrap_or(f)
+            Func::App(Rc::new(AppFn::Clip(Box::new(move |_| {
+                if let Some(this) = this.upgrade() {
+                    this.call(SETTLE);
+                }
+            }))))
         });
         let clip = self.engine.tween(
             self.owner.clone(),
@@ -373,54 +380,102 @@ impl Draggable {
     }
 }
 
+/// What [`Draggable::act`] does, or reads.
+pub(crate) mod op {
+    pub const ENABLE: u32 = 0;
+    pub const DISABLE: u32 = 1;
+    /// Stops its throw where it is.
+    pub const STOP: u32 = 2;
+    /// Back to where it began, dragging on.
+    pub const RESET: u32 = 3;
+    /// Back to where it began, dragging no more.
+    pub const REVERT: u32 = 4;
+    /// Its `x` (or `y`) made `arg`.
+    pub const SET_X: u32 = 5;
+    pub const SET_Y: u32 = 6;
+    // What it is: `arg` unused.
+    pub const X: u32 = 32;
+    pub const Y: u32 = 33;
+    pub const DRAGGING: u32 = 34;
+    pub const ENABLED: u32 = 35;
+    /// How fast it moves, px/ms.
+    pub const VELOCITY: u32 = 36;
+}
+
+impl Draggable {
+    /// Does `op` with `arg`, or reads what it names: what it read (a
+    /// boolean 0 or 1), 0 for what it did.
+    pub(crate) fn act(&self, op: u32, arg: f64) -> f64 {
+        let flag = |b: bool| b as u8 as f64;
+        match op {
+            op::ENABLE => self.state.borrow_mut().enabled = true,
+            op::DISABLE => self.state.borrow_mut().enabled = false,
+            op::STOP => {
+                if let Some(release) = self.state.borrow_mut().release.take() {
+                    release.cancel();
+                }
+            }
+            op::RESET => self.write(0., 0.),
+            op::REVERT => {
+                self.detach();
+                self.write(0., 0.);
+            }
+            op::SET_X => {
+                let y = self.position().1;
+                self.write(arg, y);
+            }
+            op::SET_Y => {
+                let x = self.position().0;
+                self.write(x, arg);
+            }
+            op::X => return self.position().0,
+            op::Y => return self.position().1,
+            op::DRAGGING => return flag(self.state.borrow().dragging),
+            op::ENABLED => return flag(self.state.borrow().enabled),
+            op::VELOCITY => {
+                let (vx, vy) = self.state.borrow().velocity;
+                return (vx * vx + vy * vy).sqrt();
+            }
+            _ => {}
+        }
+        0.
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct DraggableUd(pub Rc<Draggable>);
 impl UserData for DraggableUd {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_meta_method(MetaMethod::Index, |lua, this, key: String| {
             let d = this.0.clone();
+            let read = |op| mlua::Value::Number(d.act(op, 0.));
             Ok(match key.as_str() {
-                "x" => mlua::Value::Number(d.position().0),
-                "y" => mlua::Value::Number(d.position().1),
-                "isDragging" => mlua::Value::Boolean(d.state.borrow().dragging),
-                "enabled" => mlua::Value::Boolean(d.state.borrow().enabled),
-                "velocity" => {
-                    let (vx, vy) = d.state.borrow().velocity;
-                    mlua::Value::Number((vx * vx + vy * vy).sqrt())
-                }
+                "x" => read(op::X),
+                "y" => read(op::Y),
+                "isDragging" => mlua::Value::Boolean(d.act(op::DRAGGING, 0.) != 0.),
+                "enabled" => mlua::Value::Boolean(d.act(op::ENABLED, 0.) != 0.),
+                "velocity" => read(op::VELOCITY),
                 "enable" | "disable" | "reset" | "revert" | "stop" | "setX" | "setY" => {
+                    let which = match key.as_str() {
+                        "enable" => op::ENABLE,
+                        "disable" => op::DISABLE,
+                        "stop" => op::STOP,
+                        "reset" => op::RESET,
+                        "setX" => op::SET_X,
+                        "setY" => op::SET_Y,
+                        _ => op::REVERT,
+                    };
                     let f = lua.create_function(move |_, args: mlua::MultiValue| {
                         let mut args: Vec<mlua::Value> = args.into_iter().collect();
                         if matches!(args.first(), Some(mlua::Value::UserData(ud)) if ud.is::<DraggableUd>()) {
                             args.remove(0);
                         }
-                        let number = |i: usize| match args.get(i) {
+                        let arg = match args.first() {
                             Some(mlua::Value::Integer(n)) => *n as f64,
                             Some(mlua::Value::Number(n)) => *n,
                             _ => 0.,
                         };
-                        match key.as_str() {
-                            "enable" => d.state.borrow_mut().enabled = true,
-                            "disable" => d.state.borrow_mut().enabled = false,
-                            "stop" => {
-                                if let Some(release) = d.state.borrow_mut().release.take() {
-                                    release.cancel();
-                                }
-                            }
-                            "reset" => d.write(0., 0.),
-                            "setX" => {
-                                let y = d.position().1;
-                                d.write(number(0), y);
-                            }
-                            "setY" => {
-                                let x = d.position().0;
-                                d.write(x, number(0));
-                            }
-                            _ => {
-                                d.detach();
-                                d.write(0., 0.);
-                            }
-                        }
+                        d.act(which, arg);
                         Ok(())
                     })?;
                     mlua::Value::Function(f)
@@ -431,80 +486,76 @@ impl UserData for DraggableUd {
     }
 }
 
-fn axis(v: mlua::Value) -> mlua::Result<Axis> {
+fn axis(v: P) -> Result<Axis, String> {
     Ok(match v {
-        mlua::Value::Nil | mlua::Value::Boolean(true) => Axis {
+        P::Nil | P::Bool(true) => Axis {
             enabled: true,
             snap: Snap::None,
         },
-        mlua::Value::Boolean(false) => Axis::default(),
-        mlua::Value::Table(t) => Axis {
+        P::Bool(false) => Axis::default(),
+        P::Table(t) => Axis {
             enabled: true,
-            snap: snap(t.get("snap")?)?,
+            snap: snap(t.get("snap"))?,
         },
         other => {
-            return Err(mlua::Error::runtime(format!(
+            return Err(format!(
                 "an axis is true, false or a table, not {}",
                 other.type_name()
-            )));
+            ));
         }
     })
 }
-fn snap(v: mlua::Value) -> mlua::Result<Snap> {
+fn number(v: &P) -> Result<f64, String> {
+    build::number(v).ok_or_else(|| format!("expected a number, got {}", v.type_name()))
+}
+fn snap(v: P) -> Result<Snap, String> {
     Ok(match v {
-        mlua::Value::Nil => Snap::None,
-        mlua::Value::Integer(n) => Snap::Step(n as f64),
-        mlua::Value::Number(n) => Snap::Step(n),
-        mlua::Value::Table(t) => {
-            Snap::Points(t.sequence_values::<f64>().collect::<mlua::Result<_>>()?)
-        }
+        P::Nil => Snap::None,
+        P::Num(n) => Snap::Step(n),
+        P::Table(t) => Snap::Points(t.list()?.iter().map(number).collect::<Result<_, _>>()?),
         other => {
-            return Err(mlua::Error::runtime(format!(
+            return Err(format!(
                 "snap is a step or a list of points, not {}",
                 other.type_name()
-            )));
+            ));
         }
     })
 }
-fn four(v: mlua::Value) -> mlua::Result<[f64; 4]> {
+fn four(v: &P) -> Result<[f64; 4], String> {
     Ok(match v {
-        mlua::Value::Integer(n) => [n as f64; 4],
-        mlua::Value::Number(n) => [n; 4],
-        mlua::Value::Table(t) => {
-            let v: Vec<f64> = t.sequence_values().collect::<mlua::Result<_>>()?;
+        P::Num(n) => [*n; 4],
+        P::Table(t) => {
+            let v: Vec<f64> = t.list()?.iter().map(number).collect::<Result<_, _>>()?;
             match v.as_slice() {
                 [a] => [*a; 4],
                 [a, b] => [*a, *b, *a, *b],
                 [a, b, c, d] => [*a, *b, *c, *d],
-                _ => return Err(mlua::Error::runtime("give one, two or four values")),
+                _ => return Err("give one, two or four values".into()),
             }
         }
         _ => [0.; 4],
     })
 }
 
-/// `anime.createDraggable(target, params)`.
-pub(crate) fn create(
-    lua: &Lua,
-    target: mlua::Value,
-    params: Option<Table>,
-) -> mlua::Result<DraggableUd> {
-    let env = crate::node::env(lua)?;
-    crate::reloads::top_level(lua, "anime.createDraggable");
-    let engine = env.engine.clone();
-    let owner = env.vm.clone();
-    drop(env);
-    let params = match params {
-        Some(p) => p,
-        None => lua.create_table()?,
+/// A draggable of `params` for `owner`, its container given: attached by
+/// [`attach_when_mounted`].
+fn new(
+    engine: Rc<Engine>,
+    owner: ClipOwner,
+    params: &Tbl,
+    container: Container,
+) -> Result<Rc<Draggable>, String> {
+    let get = |k: &str| params.get(k);
+    let number = |k: &str, d: f64| -> Result<f64, String> {
+        match get(k) {
+            P::Nil => Ok(d),
+            v => number(&v).map_err(|e| format!("{k}: {e}")),
+        }
     };
-    let get = |k: &str| params.get::<mlua::Value>(k);
-    let number =
-        |k: &str, d: f64| -> mlua::Result<f64> { Ok(params.get::<Option<f64>>(k)?.unwrap_or(d)) };
-    let mut x = axis(get("x")?)?;
-    let mut y = axis(get("y")?)?;
+    let mut x = axis(get("x"))?;
+    let mut y = axis(get("y"))?;
     // A shared `snap` applies to both axes.
-    if let s @ (Snap::Step(_) | Snap::Points(_)) = snap(get("snap")?)? {
+    if let s @ (Snap::Step(_) | Snap::Points(_)) = snap(get("snap"))? {
         if matches!(x.snap, Snap::None) {
             x.snap = s.clone();
         }
@@ -512,28 +563,17 @@ pub(crate) fn create(
             y.snap = s;
         }
     }
-    let container = match get("container")? {
-        mlua::Value::Nil => Container::None,
-        mlua::Value::Table(t) if t.raw_len() == 4 => {
-            Container::Bounds(four(mlua::Value::Table(t))?)
-        }
-        other => Container::Target(other),
-    };
-    let callback = |names: &[&str]| -> mlua::Result<Option<Function>> {
-        for n in names {
-            if let Some(f) = params.get::<Option<Function>>(*n)? {
-                return Ok(Some(f));
-            }
-        }
-        Ok(None)
+    let callback = |names: [&str; 2]| match names.map(get) {
+        [P::Func(f), _] | [_, P::Func(f)] => Some(f),
+        _ => None,
     };
     let draggable = Rc::new(Draggable {
-        engine: engine.clone(),
+        engine,
         owner,
         x,
         y,
         container,
-        padding: four(get("containerPadding")?)?,
+        padding: four(&get("containerPadding"))?,
         friction: number("containerFriction", 0.8)?,
         drag_speed: number("dragSpeed", 1.)?,
         velocity_multiplier: number("velocityMultiplier", 1.)?,
@@ -544,14 +584,14 @@ pub(crate) fn create(
             number("releaseStiffness", 80.)?,
             number("releaseDamping", 20.)?,
         ),
-        cursor: !matches!(get("cursor")?, mlua::Value::Boolean(false)),
+        cursor: !matches!(get("cursor"), P::Bool(false)),
         callbacks: [
-            callback(&["onGrab", "on_grab"])?,
-            callback(&["onDrag", "on_drag"])?,
-            callback(&["onUpdate", "on_update"])?,
-            callback(&["onRelease", "on_release"])?,
-            callback(&["onSnap", "on_snap"])?,
-            callback(&["onSettle", "on_settle"])?,
+            callback(["onGrab", "on_grab"]),
+            callback(["onDrag", "on_drag"]),
+            callback(["onUpdate", "on_update"]),
+            callback(["onRelease", "on_release"]),
+            callback(["onSnap", "on_snap"]),
+            callback(["onSettle", "on_settle"]),
         ],
         state: RefCell::new(DragState {
             enabled: true,
@@ -560,22 +600,21 @@ pub(crate) fn create(
         this: RefCell::default(),
     });
     *draggable.this.borrow_mut() = Rc::downgrade(&draggable);
-    // The target may not be mounted yet: attach once it is. Until then the
-    // pending attachment keeps the draggable.
+    Ok(draggable)
+}
+
+/// Attaches `draggable` to the first element `target` names once it is
+/// mounted. Until then the pending attachment keeps the draggable.
+fn attach_when_mounted(draggable: &Rc<Draggable>, target: Targets) {
     let (this, attached) = (draggable.clone(), Rc::new(Cell::new(false)));
-    engine.defer(Rc::new(move || {
+    draggable.engine.defer(Rc::new(move || {
         if attached.get() {
             return true;
         }
-        let Some(vm) = this.owner.upgrade() else {
+        if !this.owner.alive() {
             return true;
-        };
-        let ctx = super::build::Ctx {
-            lua: vm.lua.clone(),
-            vm,
-            engine: this.engine.clone(),
-        };
-        let Ok(targets) = super::api::targets(&ctx, target.clone()) else {
+        }
+        let Ok(targets) = build::targets(&this.ctx(), &target) else {
             return true;
         };
         match targets.into_iter().find_map(|t| match t {
@@ -590,7 +629,65 @@ pub(crate) fn create(
             None => false,
         }
     }));
+}
+
+/// `anime.createDraggable(target, params)`.
+pub(crate) fn create(
+    lua: &Lua,
+    target: mlua::Value,
+    params: Option<Table>,
+) -> mlua::Result<DraggableUd> {
+    let env = crate::node::env(lua)?;
+    crate::reloads::top_level(lua, "anime.createDraggable");
+    let engine = env.engine.clone();
+    let owner: Weak<dyn super::script::ScriptVm> = env.vm.clone();
+    drop(env);
+    let params = match params {
+        Some(p) => p,
+        None => lua.create_table()?,
+    };
+    let container = match params.get::<mlua::Value>("container")? {
+        mlua::Value::Nil => Container::None,
+        mlua::Value::Table(t) if t.raw_len() == 4 => Container::Bounds(
+            four(&P::from_lua(mlua::Value::Table(t))).map_err(mlua::Error::runtime)?,
+        ),
+        other => Container::Target(Targets::Lua(super::script::value(other))),
+    };
+    let draggable = new(
+        engine,
+        ClipOwner::Script(owner),
+        &super::script::table(params),
+        container,
+    )
+    .map_err(mlua::Error::runtime)?;
+    attach_when_mounted(&draggable, Targets::Lua(super::script::value(target)));
     Ok(DraggableUd(draggable))
+}
+
+/// `createDraggable(target, params)` for an app (Odin's, C's): the first
+/// element `target` names (`#id`, `.class`) dragged, its container
+/// (`container`) a selector or four limits.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+pub(crate) fn create_app(
+    engine: Rc<Engine>,
+    owner: ClipOwner,
+    target: &str,
+    params: &Tbl,
+) -> Result<Rc<Draggable>, String> {
+    let container = match params.get("container") {
+        P::Nil => Container::None,
+        P::Str(s) => Container::Target(Targets::Selectors(s)),
+        bounds @ P::Table(_) => Container::Bounds(four(&bounds)?),
+        other => {
+            return Err(format!(
+                "a container is a selector or four limits, not {}",
+                other.type_name()
+            ));
+        }
+    };
+    let draggable = new(engine, owner, params, container)?;
+    attach_when_mounted(&draggable, Targets::Selectors(Rc::from(target)));
+    Ok(draggable)
 }
 
 /// Window point (`x`, `y`) in the space the element's `x` and `y` move it

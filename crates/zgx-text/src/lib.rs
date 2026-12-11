@@ -12,8 +12,11 @@ mod core_text_fallback;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use core_text_fallback::{
-    core_text_advance, install_chrome_core_text_fallback, install_core_text_fallback,
+    core_text_advance, core_text_advance_from, install_chrome_core_text_fallback,
+    install_core_text_fallback,
 };
+#[cfg(target_os = "linux")]
+mod autohint_styles;
 #[cfg(target_os = "macos")]
 mod core_text_glyphs;
 #[cfg(windows)]
@@ -24,7 +27,7 @@ pub mod prepared;
 pub mod text;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
-pub use core_text_glyphs::core_text_glyph;
+pub use core_text_glyphs::{core_text_glyph, read_faces_whole};
 /// The fonts Core Text drew glyphs with, let go for an app at rest: Core
 /// Text keeps their glyphs while they live. Drawn again, they are made again.
 #[cfg(target_os = "macos")]

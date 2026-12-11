@@ -68,6 +68,21 @@ impl NativeSurface {
             format,
         })
     }
+    /// [`from_pixel_buffer`](Self::from_pixel_buffer) for a `CVPixelBufferRef`
+    /// another language holds: retained here, its count the caller's still.
+    ///
+    /// # Safety
+    /// `buffer` is a live `CVPixelBuffer` (or null: an error), with
+    /// `from_pixel_buffer`'s contract.
+    #[doc(hidden)]
+    pub unsafe fn from_raw(buffer: *mut std::ffi::c_void) -> Result<Self, &'static str> {
+        let buffer =
+            std::ptr::NonNull::new(buffer.cast::<CVPixelBuffer>()).ok_or("no pixel buffer")?;
+        // SAFETY: the caller's: a live buffer, retained once more here.
+        let buffer = unsafe { CFRetained::retain(buffer) };
+        // SAFETY: the caller's.
+        unsafe { Self::from_pixel_buffer(buffer) }
+    }
     /// Its identity, unique in the process among images, SVGs and surfaces.
     pub fn id(&self) -> u64 {
         self.id

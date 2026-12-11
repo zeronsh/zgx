@@ -1,0 +1,726 @@
+//! The breadth of text: the system font and Geist across weights and sizes,
+//! italic and synthetic bold and italic, CJK and colour emoji, mixed scripts
+//! and their fallback, right to left and bidi, alignment and tabs, wrapping
+//! at narrow widths and long words, and text on colours and translucent.
+//! Each line is set at an explicit line height, so its baseline compares
+//! how the text is drawn rather than what `normal` means (`line_height_*`
+//! scenes compare that).
+use super::*;
+use zgx::scene::Direction;
+use zgx::text_layout::{FontFamily, TextAlign};
+
+/// How a run of text is set, in both.
+#[derive(Clone, Copy)]
+struct Face {
+    /// A family by name; `None` is zgx's default sans-serif, CSS's `system-ui`.
+    family: Option<&'static str>,
+    size: f32,
+    weight: u16,
+    italic: bool,
+    line: f32,
+    color: Color,
+}
+fn geist(size: f32, weight: u16) -> Face {
+    Face {
+        family: Some("Geist"),
+        size,
+        weight,
+        italic: false,
+        line: (size * 1.4).round(),
+        color: INK,
+    }
+}
+fn system(size: f32, weight: u16) -> Face {
+    Face {
+        family: None,
+        ..geist(size, weight)
+    }
+}
+impl Face {
+    fn italic(self) -> Self {
+        Face {
+            italic: true,
+            ..self
+        }
+    }
+    fn color(self, color: Color) -> Self {
+        Face { color, ..self }
+    }
+    fn family(self, family: &'static str) -> Self {
+        Face {
+            family: Some(family),
+            ..self
+        }
+    }
+}
+
+/// What else a block of text says.
+#[derive(Clone, Copy, Default)]
+struct Block {
+    align: Option<TextAlign>,
+    /// CSS's `text-align: justify`, which zgx has no word for: zgx's side
+    /// starts its lines at the left.
+    justify: bool,
+    rtl: bool,
+    lang: Option<&'static str>,
+    /// Tabs and spaces kept (`white-space: pre-wrap`).
+    pre: bool,
+    opacity: Option<f32>,
+    /// Families tried, in order, for what the face lacks, before the
+    /// platform's own fallback.
+    fallbacks: &'static [&'static str],
+}
+
+fn escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Text at (`x`, `y`), `w` wide, wrapping, set in `face` as `block` says.
+fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, String) {
+    let mut v = text(value)
+        .absolute()
+        .left(x)
+        .top(y)
+        .w(w)
+        .text_wrap(true)
+        .font_weight(face.weight)
+        .text_size(face.size)
+        .line_height(face.line)
+        .text_color(face.color);
+    let mut family = match face.family {
+        Some(name) => {
+            v = v.font_family(name);
+            format!("'{name}'")
+        }
+        None => "system-ui".into(),
+    };
+    if !block.fallbacks.is_empty() {
+        let list: Vec<FontFamily> = block.fallbacks.iter().map(|&n| n.into()).collect();
+        v = v.font_fallbacks(list);
+        for name in block.fallbacks {
+            let _ = write!(family, ",'{name}'");
+        }
+    }
+    let mut style = format!(
+        "position:absolute;left:{x}px;top:{y}px;width:{w}px;font:{}{} {}px/{}px {family};color:{}",
+        if face.italic { "italic " } else { "" },
+        face.weight,
+        face.size,
+        face.line,
+        css(face.color)
+    );
+    if face.italic {
+        v = v.italic(true);
+    }
+    if let Some(align) = block.align {
+        v = v.text_align(align);
+        // CSS's word is the variant's (`Start`: `start`).
+        let name = format!("{align:?}").to_lowercase();
+        let _ = write!(style, ";text-align:{name}");
+    }
+    if block.justify {
+        style.push_str(";text-align:justify");
+    }
+    if block.rtl {
+        v = v.direction(Direction::Rtl);
+        style.push_str(";direction:rtl");
+    }
+    let mut attrs = String::new();
+    if let Some(lang) = block.lang {
+        v = v.lang(lang);
+        let _ = write!(attrs, " lang=\"{lang}\"");
+    }
+    if block.pre {
+        style.push_str(";white-space:pre-wrap");
+    }
+    if let Some(opacity) = block.opacity {
+        v = v.opacity(opacity);
+        let _ = write!(style, ";opacity:{opacity}");
+    }
+    (
+        v,
+        format!("<div style=\"{style}\"{attrs}>{}</div>", escape(value)),
+    )
+}
+fn plain(x: f32, y: f32, w: f32, value: &str, face: Face) -> (View, String) {
+    set(x, y, w, value, face, Block::default())
+}
+
+const WEIGHTS: [u16; 9] = [100, 200, 300, 400, 500, 600, 700, 800, 900];
+const SIZES: [f32; 10] = [9., 10., 11., 12., 13., 14., 16., 18., 20., 24.];
+const DISPLAY: [f32; 4] = [28., 36., 48., 72.];
+
+/// One line per weight, at 15 px.
+fn weights(name: &'static str, face: fn(f32, u16) -> Face) -> Scene {
+    let items = WEIGHTS
+        .iter()
+        .enumerate()
+        .map(|(k, &weight)| {
+            plain(
+                10.,
+                8. + 22. * k as f32,
+                400.,
+                &format!("Weight {weight}: Sphinx of black quartz, judge my vow"),
+                face(15., weight),
+            )
+        })
+        .collect();
+    scene(name, "text", (420., 214.), PAPER, items)
+}
+/// One line per size from 9 to 24 px, at 400.
+fn sizes(name: &'static str, face: fn(f32, u16) -> Face) -> Scene {
+    let mut y = 6.;
+    let items = SIZES
+        .iter()
+        .map(|&size| {
+            let f = face(size, 400);
+            let item = plain(
+                10.,
+                y,
+                440.,
+                &format!("{size} px: Sphinx of black quartz, judge my vow"),
+                f,
+            );
+            y += f.line;
+            item
+        })
+        .collect();
+    scene(name, "text", (460., y + 6.), PAPER, items)
+}
+/// Display sizes, 28 to 72 px, at 600.
+fn display(name: &'static str, face: fn(f32, u16) -> Face) -> Scene {
+    let mut y = 4.;
+    let items = DISPLAY
+        .iter()
+        .map(|&size| {
+            let f = face(size, 600);
+            let item = plain(10., y, 440., &format!("Quartz {size}"), f);
+            y += f.line;
+            item
+        })
+        .collect();
+    scene(name, "text", (460., y + 4.), PAPER, items)
+}
+
+pub(super) fn scenes() -> Vec<Scene> {
+    let red = Color(220, 38, 38, 255);
+    let yellow = Color(250, 204, 21, 255);
+    let green = Color(22, 163, 74, 255);
+    let wash = Color(243, 244, 246, 255);
+    // Hebrew and Arabic in faces named in both: which face a family
+    // without them falls back to is `text_scripts_mixed`'s to compare
+    // (Chrome's headless shell takes Times New Roman for both).
+    const SEMITIC: &[&str] = &["Arial Hebrew", "Geeza Pro"];
+    let named = Block {
+        fallbacks: SEMITIC,
+        ..Block::default()
+    };
+    let rtl = Block { rtl: true, ..named };
+    vec![
+        weights("text_weights_geist", geist),
+        weights("text_weights_system", system),
+        sizes("text_sizes_geist", geist),
+        sizes("text_sizes_system", system),
+        display("text_display_geist", geist),
+        display("text_display_system", system),
+        // Geist has no italic: Chrome slants it (synthetic oblique), as
+        // zgx must. The system font has a true italic.
+        scene(
+            "text_italic",
+            "text",
+            (420., 160.),
+            PAPER,
+            vec![
+                plain(10., 8., 400., PANGRAM, geist(15., 400).italic()),
+                plain(10., 32., 400., PANGRAM, geist(15., 700).italic()),
+                plain(10., 56., 400., PANGRAM, system(15., 400).italic()),
+                plain(10., 80., 400., PANGRAM, system(15., 700).italic()),
+                plain(10., 106., 400., "Slanted 28", geist(28., 400).italic()),
+            ],
+        ),
+        // A family of one regular face (`GEIST_SINGLE`), the same on every
+        // platform: Chrome emboldens it for 700 and slants it for italic.
+        scene(
+            "text_synthetic",
+            "text",
+            (420., 150.),
+            PAPER,
+            vec![
+                plain(
+                    10.,
+                    8.,
+                    400.,
+                    PANGRAM,
+                    system(14., 400).family("Geist Single"),
+                ),
+                plain(
+                    10.,
+                    32.,
+                    400.,
+                    PANGRAM,
+                    system(14., 700).family("Geist Single"),
+                ),
+                plain(
+                    10.,
+                    56.,
+                    400.,
+                    PANGRAM,
+                    system(14., 700).family("Geist Single").italic(),
+                ),
+                plain(
+                    10.,
+                    84.,
+                    400.,
+                    "Bold 24",
+                    system(24., 700).family("Geist Single"),
+                ),
+                plain(
+                    210.,
+                    84.,
+                    200.,
+                    "Both 24",
+                    system(24., 700).family("Geist Single").italic(),
+                ),
+            ],
+        ),
+        scene(
+            "text_cjk",
+            "text",
+            (420., 170.),
+            PAPER,
+            vec![
+                set(
+                    10.,
+                    8.,
+                    400.,
+                    "中文排版测试：汉字与标点。",
+                    system(16., 400),
+                    Block {
+                        lang: Some("zh-Hans"),
+                        ..Block::default()
+                    },
+                ),
+                set(
+                    10.,
+                    36.,
+                    400.,
+                    "日本語の文章、ひらがなとカタカナ。",
+                    system(16., 400),
+                    Block {
+                        lang: Some("ja"),
+                        ..Block::default()
+                    },
+                ),
+                set(
+                    10.,
+                    64.,
+                    400.,
+                    "한국어 문장과 띄어쓰기 테스트.",
+                    system(16., 400),
+                    Block {
+                        lang: Some("ko"),
+                        ..Block::default()
+                    },
+                ),
+                set(
+                    10.,
+                    92.,
+                    400.,
+                    "漢字の見出し 24",
+                    system(24., 600),
+                    Block {
+                        lang: Some("ja"),
+                        ..Block::default()
+                    },
+                ),
+                set(
+                    10.,
+                    130.,
+                    400.,
+                    "Geist 和 中文 mixed かな",
+                    geist(16., 400),
+                    Block {
+                        lang: Some("zh-Hans"),
+                        ..Block::default()
+                    },
+                ),
+            ],
+        ),
+        scene(
+            "text_emoji",
+            "text",
+            (420., 130.),
+            PAPER,
+            vec![
+                plain(
+                    10.,
+                    8.,
+                    400.,
+                    "Ship it 🚀 done ✅ thumbs 👍🏽",
+                    geist(16., 400),
+                ),
+                plain(10., 36., 400., "System 🎉 party 🧪 lab", system(16., 400)),
+                plain(10., 66., 400., "🇯🇵 👨‍👩‍👧 ❤️ 🎉 😀", geist(32., 400)),
+            ],
+        ),
+        {
+            let mut x = 10.;
+            let items = [12., 16., 20., 24., 32., 48.]
+                .into_iter()
+                .map(|size| {
+                    let f = geist(size, 400);
+                    let item = plain(x, 8., size * 4., "A😀B", f);
+                    x += size * 3.5;
+                    item
+                })
+                .collect();
+            scene("text_emoji_sizes", "text", (x + 10., 84.), PAPER, items)
+        },
+        // Scripts Geist lacks, taken from the system's fallback in order.
+        scene(
+            "text_scripts_mixed",
+            "text",
+            (420., 120.),
+            PAPER,
+            vec![
+                plain(10., 8., 400., "Latin Ελληνικά Кириллица", geist(16., 400)),
+                plain(10., 36., 400., "हिन्दी ไทย ქართული Հայերեն", geist(16., 400)),
+                plain(
+                    10.,
+                    64.,
+                    400.,
+                    "Geist then עברית and العربية",
+                    geist(16., 400),
+                ),
+                plain(
+                    10.,
+                    92.,
+                    400.,
+                    "System: Ελληνικά Кириллица ไทย",
+                    system(14., 400),
+                ),
+            ],
+        ),
+        scene(
+            "text_rtl",
+            "text",
+            (420., 150.),
+            PAPER,
+            vec![
+                set(
+                    10.,
+                    8.,
+                    400.,
+                    "שלום עולם, זהו טקסט בעברית.",
+                    system(16., 400),
+                    rtl,
+                ),
+                set(
+                    10.,
+                    36.,
+                    400.,
+                    "مرحبا بالعالم، هذا نص عربي.",
+                    system(16., 400),
+                    rtl,
+                ),
+                set(
+                    10.,
+                    64.,
+                    200.,
+                    "טקסט ארוך יותר שנשבר לכמה שורות בתוך תיבה צרה.",
+                    system(14., 400),
+                    rtl,
+                ),
+                set(
+                    220.,
+                    64.,
+                    190.,
+                    "نص عربي أطول ينكسر إلى عدة أسطر داخل صندوق ضيق.",
+                    system(14., 400),
+                    rtl,
+                ),
+            ],
+        ),
+        scene(
+            "text_bidi",
+            "text",
+            (420., 130.),
+            PAPER,
+            vec![
+                set(
+                    10.,
+                    8.,
+                    400.,
+                    "Order 42: שלום עולם (3 items) shipped.",
+                    system(15., 400),
+                    named,
+                ),
+                set(
+                    10.,
+                    36.,
+                    400.,
+                    "ההזמנה ABC-123 נשלחה היום (2 פריטים).",
+                    system(15., 400),
+                    rtl,
+                ),
+                set(
+                    10.,
+                    64.,
+                    400.,
+                    "السعر 120 دولار، و Geist 3.5 كذلك.",
+                    system(15., 400),
+                    rtl,
+                ),
+                set(
+                    10.,
+                    92.,
+                    400.,
+                    "Mixed: 12 עברית 34 English!",
+                    geist(15., 400),
+                    named,
+                ),
+            ],
+        ),
+        {
+            let para = "Lines of this short paragraph align as asked.";
+            let aligned = |x: f32, y: f32, align: TextAlign| {
+                set(
+                    x,
+                    y,
+                    190.,
+                    para,
+                    geist(14., 400),
+                    Block {
+                        align: Some(align),
+                        ..Block::default()
+                    },
+                )
+            };
+            scene(
+                "text_align",
+                "text",
+                (420., 200.),
+                PAPER,
+                vec![
+                    rect(10., 8., 190., 40., wash, 0.),
+                    rect(220., 8., 190., 40., wash, 0.),
+                    rect(10., 58., 190., 40., wash, 0.),
+                    rect(220., 58., 190., 40., wash, 0.),
+                    aligned(10., 8., TextAlign::Left),
+                    aligned(220., 8., TextAlign::Center),
+                    aligned(10., 58., TextAlign::Right),
+                    aligned(220., 58., TextAlign::End),
+                    rect(10., 108., 190., 80., wash, 0.),
+                    rect(220., 108., 190., 80., wash, 0.),
+                    set(
+                        10.,
+                        108.,
+                        190.,
+                        para,
+                        geist(14., 400),
+                        Block {
+                            align: Some(TextAlign::Center),
+                            rtl: true,
+                            ..Block::default()
+                        },
+                    ),
+                    set(
+                        220.,
+                        108.,
+                        190.,
+                        "שורות הפסקה הקצרה הזאת מיושרות לפי הבקשה.",
+                        system(14., 400),
+                        Block {
+                            align: Some(TextAlign::Left),
+                            ..rtl
+                        },
+                    ),
+                ],
+            )
+        },
+        scene(
+            "text_justify",
+            "text",
+            (420., 120.),
+            PAPER,
+            vec![
+                set(
+                    10.,
+                    8.,
+                    190.,
+                    PARAGRAPH,
+                    geist(13., 400),
+                    Block {
+                        justify: true,
+                        ..Block::default()
+                    },
+                ),
+                set(
+                    220.,
+                    8.,
+                    190.,
+                    PARAGRAPH,
+                    system(13., 400),
+                    Block {
+                        justify: true,
+                        ..Block::default()
+                    },
+                ),
+            ],
+        ),
+        {
+            let pre = Block {
+                pre: true,
+                ..Block::default()
+            };
+            scene(
+                "text_tabs",
+                "text",
+                (420., 110.),
+                PAPER,
+                vec![
+                    set(10., 8., 400., "Name\tSize\tKind", geist(13., 400), pre),
+                    set(10., 28., 400., "a\tbb\tccc", geist(13., 400), pre),
+                    set(
+                        10.,
+                        48.,
+                        400.,
+                        "Longer name\t12 KB\tFile",
+                        geist(13., 400),
+                        pre,
+                    ),
+                    set(10., 74., 400., "\tIndented\tby tabs", system(13., 400), pre),
+                ],
+            )
+        },
+        scene(
+            "text_wrap_narrow",
+            "text",
+            (420., 260.),
+            PAPER,
+            vec![
+                plain(10., 8., 60., PARAGRAPH, geist(12., 400)),
+                plain(90., 8., 100., PARAGRAPH, geist(12., 400)),
+                plain(210., 8., 140., PARAGRAPH, system(12., 400)),
+            ],
+        ),
+        // CSS breaks no word by default: a word wider than its box runs out
+        // of it.
+        scene(
+            "text_long_words",
+            "text",
+            (420., 120.),
+            PAPER,
+            vec![
+                plain(
+                    10.,
+                    8.,
+                    120.,
+                    "Pneumonoultramicroscopicsilicovolcanoconiosis is long",
+                    geist(13., 400),
+                ),
+                plain(
+                    10.,
+                    60.,
+                    120.,
+                    "See https://example.com/a/very/long/path/without/any/spaces now",
+                    system(13., 400),
+                ),
+            ],
+        ),
+        scene(
+            "text_on_colors",
+            "text",
+            (420., 150.),
+            PAPER,
+            vec![
+                rect(10., 8., 195., 30., BLUE, 6.),
+                plain(
+                    20.,
+                    14.,
+                    180.,
+                    "White on blue 14",
+                    geist(14., 500).color(PAPER),
+                ),
+                rect(215., 8., 195., 30., yellow, 6.),
+                plain(225., 14., 180., "Ink on yellow 14", geist(14., 500)),
+                rect(10., 46., 195., 30., red, 6.),
+                plain(
+                    20.,
+                    52.,
+                    180.,
+                    "White on red 13",
+                    system(13., 400).color(PAPER),
+                ),
+                rect(215., 46., 195., 30., green, 6.),
+                plain(225., 52., 180., "Ink on green 13", system(13., 400)),
+                rect(10., 84., 400., 56., NIGHT, 8.),
+                plain(
+                    20.,
+                    90.,
+                    380.,
+                    "Small 11 on night: judge my vow",
+                    geist(11., 400).color(Color(229, 231, 235, 255)),
+                ),
+                plain(
+                    20.,
+                    110.,
+                    380.,
+                    "Yellow 16 on night",
+                    system(16., 600).color(yellow),
+                ),
+            ],
+        ),
+        scene(
+            "text_translucent",
+            "text",
+            (420., 150.),
+            PAPER,
+            vec![
+                plain(
+                    10.,
+                    8.,
+                    400.,
+                    PANGRAM,
+                    geist(15., 400).color(Color(24, 24, 27, 128)),
+                ),
+                plain(
+                    10.,
+                    32.,
+                    400.,
+                    PANGRAM,
+                    system(15., 500).color(Color(37, 99, 235, 77)),
+                ),
+                set(
+                    10.,
+                    56.,
+                    400.,
+                    PANGRAM,
+                    geist(15., 400),
+                    Block {
+                        opacity: Some(0.5),
+                        ..Block::default()
+                    },
+                ),
+                rect(10., 84., 400., 56., NIGHT, 8.),
+                plain(
+                    20.,
+                    90.,
+                    380.,
+                    PANGRAM,
+                    geist(15., 400).color(Color(255, 255, 255, 160)),
+                ),
+                plain(
+                    20.,
+                    114.,
+                    380.,
+                    "Translucent yellow 15",
+                    system(15., 600).color(Color(250, 204, 21, 140)),
+                ),
+            ],
+        ),
+    ]
+}

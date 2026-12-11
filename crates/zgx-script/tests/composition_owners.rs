@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use common::Harness;
 use zgx::compose::prelude::*;
-use zgx_script::{ComposeError, Placement, Script, ScriptHost, Value};
+use zgx_script::{ComposeError, Script, ScriptHost, StyleValue, Value, composition::Place};
 
 const APP: &str = r##"
 local Counter = ui.component(function()
@@ -63,8 +63,8 @@ fn a_native_owner_adds_and_takes_back_while_the_app_shows() {
     let mut h = app();
     let composition = h.host.composition();
     let owner = composition.owner("plugin");
-    composition
-        .contribute(owner, "#save", Placement::After, 0, labelled("Native"))
+    owner
+        .contribute("#save", Place::After, labelled("Native"))
         .unwrap();
     h.frames(2);
     let texts = h.texts();
@@ -76,15 +76,80 @@ fn a_native_owner_adds_and_takes_back_while_the_app_shows() {
         position(&texts, "Native") < position(&texts, "Open"),
         "{texts:?}"
     );
-    composition.retract(owner).unwrap();
+    owner.retract();
     h.frames(2);
     assert!(h.find("Native").is_none(), "{:?}", h.texts());
-    assert_eq!(composition.retract(owner), Err(ComposeError::StaleOwner));
-    assert_eq!(
-        composition.contribute(owner, "#save", Placement::Before, 0, labelled("Late")),
-        Err(ComposeError::StaleOwner)
-    );
     assert_eq!(h.error(), None);
+}
+
+/// An owner is a handle: dropped, what it added (contributions and
+/// filters) goes, as `retract` takes it; moved, it is still one owner,
+/// taken back once, as its last holder drops it.
+#[test]
+fn dropping_an_owner_takes_back_what_it_added_once_wherever_it_moved() {
+    let mut h = app();
+    let composition = h.host.composition();
+    let owner = composition.owner("plugin");
+    owner
+        .contribute("#save", Place::After, labelled("Native"))
+        .unwrap();
+    owner
+        .filter("#title", "text", |_| Value::Str("Filtered".into()))
+        .unwrap();
+    let other = composition.owner("other");
+    other
+        .contribute("#open", Place::After, labelled("Other"))
+        .unwrap();
+    h.frames(2);
+    assert!(h.find("Native").is_some(), "{:?}", h.texts());
+    assert_eq!(h.text("title"), "Filtered");
+
+    // Moved into what keeps it: still there.
+    struct Plugin {
+        _owner: zgx_script::Owner,
+    }
+    let moved = Box::new(Plugin { _owner: owner });
+    let kept = vec![moved];
+    h.frames(2);
+    assert!(h.find("Native").is_some(), "{:?}", h.texts());
+    assert_eq!(h.text("title"), "Filtered");
+
+    // Dropped with its holder: all of it goes, once; another owner's
+    // stays, and adding still works for it.
+    drop(kept);
+    h.frames(2);
+    assert!(h.find("Native").is_none(), "{:?}", h.texts());
+    assert_eq!(h.text("title"), "Title");
+    assert!(h.find("Other").is_some(), "{:?}", h.texts());
+    other
+        .contribute("#save", Place::Before, labelled("Later"))
+        .unwrap();
+    h.frames(2);
+    assert!(h.find("Later").is_some(), "{:?}", h.texts());
+    drop(other);
+    h.frames(2);
+    assert!(h.find("Other").is_none() && h.find("Later").is_none());
+    assert_eq!(h.error(), None);
+}
+
+/// An owner outliving its runtime takes nothing back as it drops, and
+/// adds nothing: no panic, no error.
+#[test]
+fn an_owner_dropped_after_its_runtime_is_quiet() {
+    let owner = {
+        let h = app();
+        let composition = h.host.composition();
+        let owner = composition.owner("late");
+        owner
+            .contribute("#save", Place::After, labelled("Native"))
+            .unwrap();
+        owner
+    };
+    assert_eq!(
+        owner.contribute("#save", Place::Before, labelled("Later")),
+        Ok(())
+    );
+    drop(owner);
 }
 
 #[test]
@@ -93,19 +158,71 @@ fn a_bad_target_or_prop_is_an_error_and_changes_nothing() {
     let composition = h.host.composition();
     let owner = composition.owner("plugin");
     for target in ["", "@3", "#list row 2", "#save[2]"] {
-        let result = composition.contribute(owner, target, Placement::After, 0, labelled("X"));
+        let result = owner.contribute(target, Place::After, labelled("X"));
         assert!(
             matches!(result, Err(ComposeError::BadTarget(_))),
             "{target:?}: {result:?}"
         );
     }
     assert_eq!(
-        composition.filter(owner, "#title", "colour", 0, |v| v),
+        owner.filter("#title", "colour", |v| v),
         Err(ComposeError::BadProp("colour".into()))
     );
     h.frames(2);
     assert!(h.find("X").is_none());
     assert_eq!(h.text("title"), "Title");
+}
+
+/// The typed filters each take one kind of prop, as C's and Odin's do,
+/// and refuse another; an owner's priority is 0 unless `priority` says.
+#[test]
+fn typed_filters_take_their_kind_of_prop_in_priority_order() {
+    let mut h = app();
+    let composition = h.host.composition();
+    let owner = composition.owner("plugin");
+    owner
+        .filter_text("#title", "text", |text| text.to_uppercase())
+        .unwrap();
+    owner
+        .filter_handler("#counter", "on_click", || false)
+        .unwrap();
+    // 60 doubled first (priority 0), then 10 more (priority 1), whichever
+    // was added first.
+    owner
+        .priority(1)
+        .filter_style("#save", "w", |w| match w {
+            StyleValue::Number(w) => StyleValue::Number(w + 10.),
+            other => other,
+        })
+        .unwrap();
+    owner.filter_number("#save", "w", |w| w * 2.).unwrap();
+    owner
+        .filter_bool("#open", "disabled", |disabled| !disabled)
+        .unwrap();
+    for (prop, refused) in [
+        (
+            "hidden",
+            owner.filter_text("#title", "hidden", |t| t.into()),
+        ),
+        ("text", owner.filter_bool("#title", "text", |b| b)),
+        ("text", owner.filter_number("#title", "text", |n| n)),
+        ("w", owner.filter_handler("#save", "w", || true)),
+        ("on_click", owner.filter_style("#save", "on_click", |v| v)),
+    ] {
+        assert_eq!(refused, Err(ComposeError::BadProp(prop.into())));
+    }
+    h.frames(2);
+    assert_eq!(h.text("title"), "TITLE");
+    h.click("counter");
+    h.frames(2);
+    assert_eq!(h.text("count"), "0", "its click filtered out");
+    let save = h.find("save").unwrap();
+    assert_eq!(h.ui.scene.borrow().bounds(save).width, 130.);
+    owner.retract();
+    h.frames(2);
+    assert_eq!(h.text("title"), "Title");
+    let save = h.find("save").unwrap();
+    assert_eq!(h.ui.scene.borrow().bounds(save).width, 60.);
 }
 
 /// The first owner to add builds the interface again (it was built with
@@ -122,30 +239,18 @@ fn a_sibling_components_state_survives_another_owner_adding_and_taking_back_besi
     let mut h = app();
     let composition = h.host.composition();
     let first = composition.owner("first");
-    composition
-        .contribute(first, "#open", Placement::After, 0, labelled("First"))
+    first
+        .contribute("#open", Place::After, labelled("First"))
         .unwrap();
     h.frames(2);
     counted_to_two(&mut h);
     // Beside the counter's neighbour, and beside the counter itself.
     let second = composition.owner("second");
-    composition
-        .contribute(
-            second,
-            "#save",
-            Placement::Before,
-            0,
-            labelled("Before save"),
-        )
+    second
+        .contribute("#save", Place::Before, labelled("Before save"))
         .unwrap();
-    composition
-        .contribute(
-            second,
-            "#counter",
-            Placement::After,
-            0,
-            labelled("After counter"),
-        )
+    second
+        .contribute("#counter", Place::After, labelled("After counter"))
         .unwrap();
     h.frames(2);
     let texts = h.texts();
@@ -155,7 +260,7 @@ fn a_sibling_components_state_survives_another_owner_adding_and_taking_back_besi
     );
     assert!(position(&texts, "After counter") < position(&texts, "Before save"));
     assert_eq!(h.text("count"), "2", "the counter kept its state");
-    composition.retract(second).unwrap();
+    second.retract();
     h.frames(2);
     assert!(
         !h.texts().iter().any(|t| t == "After counter"),
@@ -186,8 +291,8 @@ ui.contribute { target = "#save", after = Mine {} }
     let composition = h.host.composition();
     let owner = composition.owner("native");
     let counted = builds.clone();
-    composition
-        .contribute(owner, "#title", Placement::Before, 0, move || {
+    owner
+        .contribute("#title", Place::Before, move || {
             counted.set(counted.get() + 1);
             text("Built").id("built")
         })
@@ -195,8 +300,8 @@ ui.contribute { target = "#save", after = Mine {} }
     h.frames(2);
     assert_eq!(builds.get(), 1);
     let other = composition.owner("other");
-    composition
-        .contribute(other, "#open", Placement::After, 0, labelled("Elsewhere"))
+    other
+        .contribute("#open", Place::After, labelled("Elsewhere"))
         .unwrap();
     h.frames(2);
     assert!(h.find("Elsewhere").is_some());
@@ -206,7 +311,7 @@ ui.contribute { target = "#save", after = Mine {} }
         "the script's contribution kept its state"
     );
     assert_eq!(builds.get(), 1, "the native one wasn't built again");
-    composition.retract(other).unwrap();
+    other.retract();
     h.frames(2);
     assert_eq!(h.text("mine-count"), "1");
     assert_eq!(builds.get(), 1);
@@ -219,14 +324,18 @@ fn a_change_made_while_the_interface_builds_applies_after_it() {
     let owner = composition.owner("outer");
     let (inner, made) = (composition.clone(), Rc::new(Cell::new(false)));
     let once = made.clone();
-    composition
-        .contribute(owner, "#save", Placement::After, 0, move || {
+    // The inner owner, kept past the build that made it.
+    let kept: Rc<std::cell::RefCell<Vec<zgx_script::Owner>>> = Rc::default();
+    let keep = kept.clone();
+    owner
+        .contribute("#save", Place::After, move || {
             // Reading the registry as this builds, and changing it.
             if !once.replace(true) {
                 let owner = inner.owner("inner");
-                inner
-                    .contribute(owner, "#open", Placement::After, 0, labelled("Inner"))
+                owner
+                    .contribute("#open", Place::After, labelled("Inner"))
                     .unwrap();
+                keep.borrow_mut().push(owner);
             }
             text("Outer").id("Outer")
         })
@@ -259,10 +368,11 @@ return ui.row {
 "##,
         );
         let composition = host.composition();
+        let kept: std::cell::RefCell<Vec<zgx_script::Owner>> = Default::default();
         host.function("plug", move |_| {
             let owner = composition.owner("plug");
-            let _ =
-                composition.contribute(owner, "#save", Placement::Before, 0, labelled("Plugged"));
+            let _ = owner.contribute("#save", Place::Before, labelled("Plugged"));
+            kept.borrow_mut().push(owner);
             Value::Nil
         });
         host
@@ -283,8 +393,8 @@ fn a_native_filter_follows_what_it_reads() {
     let composition = h.host.composition();
     let owner = composition.owner("filters");
     let read = suffix.clone();
-    composition
-        .filter(owner, "#title", "text", 0, move |value| match value {
+    owner
+        .filter("#title", "text", move |value| match value {
             Value::Str(text) => Value::Str(format!("{text}{}", read.get()).into()),
             other => other,
         })
@@ -324,14 +434,15 @@ fn native_owners_go_by_priority_then_name() {
         composition.owner("z-early"),
         composition.owner("b"),
     );
-    composition
-        .contribute(late, "#save", Placement::After, 1, labelled("Late"))
+    late.priority(1)
+        .contribute("#save", Place::After, labelled("Late"))
         .unwrap();
-    composition
-        .contribute(named, "#save", Placement::After, 0, labelled("Named"))
+    named
+        .contribute("#save", Place::After, labelled("Named"))
         .unwrap();
-    composition
-        .contribute(early, "#save", Placement::After, -1, labelled("Early"))
+    early
+        .priority(-1)
+        .contribute("#save", Place::After, labelled("Early"))
         .unwrap();
     h.frames(2);
     let texts = h.texts();
@@ -412,8 +523,8 @@ fn a_native_owner_and_a_script_of_one_name_both_apply_and_retracting_one_leaves_
     )]);
     let composition = h.host.composition();
     let owner = composition.owner("plug.luau");
-    composition
-        .contribute(owner, "#save", Placement::After, 0, labelled("From native"))
+    owner
+        .contribute("#save", Place::After, labelled("From native"))
         .unwrap();
     h.frames(2);
     let texts = h.texts();
@@ -421,7 +532,7 @@ fn a_native_owner_and_a_script_of_one_name_both_apply_and_retracting_one_leaves_
         position(&texts, "From script") < position(&texts, "From native"),
         "a script's owner before a native one's: {texts:?}"
     );
-    composition.retract(owner).unwrap();
+    owner.retract();
     h.frames(2);
     assert!(!h.texts().iter().any(|t| t == "From native"));
     assert!(h.texts().iter().any(|t| t == "From script"));
@@ -435,15 +546,15 @@ fn what_an_owner_takes_back_drops_and_cycles_return_to_where_they_began() {
     let cycle = |h: &mut Harness| {
         let owner = composition.owner("cycling");
         let held = token.clone();
-        composition
-            .contribute(owner, "#save", Placement::After, 0, move || {
+        owner
+            .contribute("#save", Place::After, move || {
                 let _ = &held;
                 text("Cycling").id("Cycling")
             })
             .unwrap();
         let held = token.clone();
-        composition
-            .filter(owner, "#title", "text", 0, move |value| {
+        owner
+            .filter("#title", "text", move |value| {
                 let _ = &held;
                 value
             })
@@ -451,7 +562,7 @@ fn what_an_owner_takes_back_drops_and_cycles_return_to_where_they_began() {
         h.frames(2);
         assert!(h.find("Cycling").is_some());
         assert!(Rc::strong_count(&token) > 1);
-        composition.retract(owner).unwrap();
+        owner.retract();
         h.frames(2);
         assert!(h.find("Cycling").is_none());
         // The filter's text was a function of the app's script's: its

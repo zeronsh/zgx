@@ -245,6 +245,11 @@ pub struct FontSystem {
     /// zgx patch: the faces `query_face` found, by family, weight and style.
     face_queries: Vec<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<fontdb::ID>)>,
 
+    /// zgx patch: the faces spans in fallback families take their ascent
+    /// and descent from (`strut_index`), never forgotten: spans keep their
+    /// indices.
+    struts: Vec<fontdb::ID>,
+
     /// zgx patch: `primary_line_metrics`, by family, weight and style.
     line_faces: Vec<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<([f32; 3], bool)>)>,
     /// zgx patch: `primary_line_pitch`'s, their keys apart (`line_pitch_keys`)
@@ -307,7 +312,7 @@ pub(crate) struct Platform {
     /// How many of its faces for a word's characters the search under way
     /// has given (`FontFallbackIter::next_platform`).
     pub(crate) next: usize,
-    faces: HashMap<(char, u16, u16), Option<(fontdb::ID, u16)>>,
+    faces: HashMap<(char, u16, u16, Option<fontdb::ID>), Option<(fontdb::ID, u16)>>,
 }
 
 /// zgx patch: a face the platform's fallback picked (`set_platform_fallback`).
@@ -323,9 +328,13 @@ pub struct PlatformFace {
 }
 
 /// zgx patch: a platform's fallback: the face for a character at a weight
-/// and size (pixels), if it has one.
+/// and size (pixels), if it has one, starting from the face the run lacks
+/// it in (in its database), if the run has one: Blink asks Core Text from
+/// the run's own font (`font_data_to_substitute`), whose cascade differs
+/// from the system font's (a web font's `▾` is Lucida Grande's, not SF's).
 #[cfg(feature = "std")]
-pub type PlatformFallbackFn = dyn Fn(char, u16, u16) -> Option<PlatformFace> + Send + Sync;
+pub type PlatformFallbackFn =
+    dyn Fn(char, u16, u16, Option<(&fontdb::Database, fontdb::ID)>) -> Option<PlatformFace> + Send + Sync;
 
 impl fmt::Debug for FontSystem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -370,6 +379,13 @@ struct FirstFallback {
 }
 
 impl FontSystem {
+    /// zgx patch: how many shape plans shaping has made, for a test that
+    /// they're kept (`NUM_SHAPE_PLANS`).
+    #[doc(hidden)]
+    pub fn shape_plans_made(&self) -> usize {
+        self.shape_buffer.plans_made
+    }
+
     /// zgx patch: gives back the scratch of shaping, for an app at rest.
     pub fn rest(&mut self) {
         self.shape_buffer.rest();
@@ -488,6 +504,7 @@ impl FontSystem {
             first_font: Vec::new(),
             first_fallback: Vec::new(),
             face_queries: Vec::new(),
+            struts: Vec::new(),
             line_faces: Vec::new(),
             line_pitches: Vec::new(),
             line_pitch_keys: Vec::new(),
@@ -608,6 +625,7 @@ impl FontSystem {
                 .sum::<usize>()
             + self.face_queries.capacity()
                 * size_of::<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<fontdb::ID>)>()
+            + self.struts.capacity() * size_of::<fontdb::ID>()
             + self.line_faces.capacity()
                 * size_of::<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<([f32; 3], bool)>)>()
             + self.line_pitches.capacity() * size_of::<LinePitch>()
@@ -671,11 +689,17 @@ impl FontSystem {
     }
 
     /// zgx patch: the face the platform's fallback gives `c` at `weight` and
-    /// `size` (pixels), loaded into the database if it isn't, and the weight
-    /// to instance it at; asked once each.
+    /// `size` (pixels), from the run's face `base`, loaded into the database
+    /// if it isn't, and the weight to instance it at; asked once each.
     #[cfg(feature = "std")]
-    pub(crate) fn platform_face(&mut self, c: char, weight: u16, size: u16) -> Option<(fontdb::ID, u16)> {
-        if let Some(known) = self.platform.as_ref()?.faces.get(&(c, weight, size)) {
+    pub(crate) fn platform_face(
+        &mut self,
+        c: char,
+        weight: u16,
+        size: u16,
+        base: Option<fontdb::ID>,
+    ) -> Option<(fontdb::ID, u16)> {
+        if let Some(known) = self.platform.as_ref()?.faces.get(&(c, weight, size, base)) {
             return *known;
         }
         // (Out while the database may load a file, then back.)
@@ -692,11 +716,11 @@ impl FontSystem {
             (holds == Some(1)).then_some((id, weight))
         });
         if standard.is_some() {
-            platform.faces.insert((c, weight, size), standard);
+            platform.faces.insert((c, weight, size, base), standard);
             self.platform = Some(platform);
             return standard;
         }
-        let found = (platform.fallback)(c, weight, size).and_then(|face| {
+        let found = (platform.fallback)(c, weight, size, base.map(|id| (&self.db, id))).and_then(|face| {
             // By its name; a variable face's named instance (Core Text's
             // `.CJKSymbolsFallbackSC-Medium`) by the face it instances, in
             // the same file, named alike up to the style
@@ -725,7 +749,7 @@ impl FontSystem {
             })?;
             Some((id, face.weight))
         });
-        platform.faces.insert((c, weight, size), found);
+        platform.faces.insert((c, weight, size, base), found);
         self.platform = Some(platform);
         found
     }
@@ -768,6 +792,25 @@ impl FontSystem {
         self.face_queries
             .push((FamilyOwned::new(family), weight, style, id));
         id
+    }
+
+    /// zgx patch: the index `Attrs::strut` takes for `face`, the primary
+    /// font of a text with fallback families (1 on; 0, none, past the
+    /// 65,535th face).
+    pub fn strut_index(&mut self, face: fontdb::ID) -> u16 {
+        let at = match self.struts.iter().position(|&kept| kept == face) {
+            Some(at) => at,
+            None => {
+                self.struts.push(face);
+                self.struts.len() - 1
+            }
+        };
+        u16::try_from(at + 1).unwrap_or(0)
+    }
+
+    /// zgx patch: the face `strut_index` gave `index`.
+    pub(crate) fn strut_face(&self, index: u16) -> Option<fontdb::ID> {
+        self.struts.get(usize::from(index).checked_sub(1)?).copied()
     }
 
     /// Consume this [`FontSystem`] and return the locale and database.

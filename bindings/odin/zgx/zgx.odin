@@ -41,6 +41,7 @@ Arg :: union {
 	string,
 	Int,
 	Num,
+	Str,
 }
 
 // The tree being written: nodes after their children, their properties,
@@ -106,10 +107,10 @@ string_prop :: #force_inline proc(prop: u16, s: string) -> Raw_Prop {
 node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 	b := builder()
 	// A string given to a container is a text child: written first, so
-	// this node's properties stay together.
+	// this node's properties stay together. An input takes none.
 	words: [16]Node
 	words_len := 0
-	if kind != KIND_TEXT {
+	if kind != KIND_TEXT && kind != KIND_INPUT {
 		for arg in args {
 			if s, ok := arg.(string); ok && words_len < len(words) {
 				append(&b.props, string_prop(EXTRA_TEXT, s))
@@ -123,15 +124,27 @@ node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 	append(&b.props, ..own)
 	kids := u32(len(b.kids))
 	flags: u16
+	// An area's own properties (`controls.odin`'s, say): read by its area.
+	for p in own {
+		if p.prop >= EXTRA_AREA {flags |= NODE_AREA}
+	}
 	next_word := 0
 	for arg in args {
 		switch v in arg {
 		case Prop:
 			append(&b.props, Raw_Prop(v))
+			// What selectors match: a mount point.
+			if v.prop >= EXTRA_ID && v.prop <= EXTRA_LABEL {flags |= NODE_NAMED}
+			// An area's (`events.odin`'s handlers, say): read by its area.
+			if v.prop >= EXTRA_AREA {flags |= NODE_AREA}
 		case Group:
 			// Interaction styles or a variant: styled apart.
 			append(&b.props, ..b.staged[v.start:v.start + v.len])
 			flags |= NODE_STYLED
+			// A container query's bounds: read by its area.
+			for p in b.staged[v.start:v.start + v.len] {
+				if p.prop >= EXTRA_AREA {flags |= NODE_AREA}
+			}
 		case Node:
 			append(&b.kids, u32(v))
 		case string:
@@ -145,6 +158,10 @@ node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 			append(&b.props, Raw_Prop{prop = EXTRA_TEXT, tag = TAG_STATE_INT, a = u64(uintptr(v))})
 		case Num:
 			append(&b.props, Raw_Prop{prop = EXTRA_TEXT, tag = TAG_STATE_NUM, a = u64(uintptr(v))})
+		case Str:
+			// An input's text; a text's part.
+			prop := EXTRA_INPUT_VALUE if kind == KIND_INPUT else EXTRA_TEXT
+			append(&b.props, Raw_Prop{prop = prop, tag = TAG_STATE_STR, a = u64(uintptr(v))})
 		}
 	}
 	append(
@@ -187,6 +204,38 @@ style :: proc {
 	word_prop,
 }
 
+// A style following a state (`ui.w(width)` of a `ui.Num`, `ui.bg(shade)` of
+// an `ui.Int` holding 0xRRGGBBAA, below 0 for none): restyled in place as
+// it changes, never built again. Its element is styled apart, as one with
+// a hover style is, so a style given a value pays nothing for it.
+@(private)
+followed :: proc(s: Style, tag: u8, state: rawptr) -> Group {
+	b := builder()
+	start := u32(len(b.staged))
+	append(&b.staged, Raw_Prop{prop = u16(s), tag = tag, a = u64(uintptr(state))})
+	return {start, 1}
+}
+// Gives a style and its value (any style proc's result, `ui.fade(a, b)`),
+// reading what states it likes.
+Style_Fn :: proc(data: rawptr) -> Prop
+@(private)
+call_follow :: proc "c" (data, user: rawptr, out: ^Raw_Prop) {
+	context = handler_context
+	out^ = Raw_Prop((cast(Style_Fn)data)(user))
+}
+// Any style as `f` gives it, asked again as the states it reads change, as
+// Luau's `w = function() return n:get() end` is: what a state alone can't
+// carry (a pair, sides, corners, a token, a word), or a value made from
+// several. Restyled in place, never built again.
+//
+//	ui.column({ui.reactive_style(proc(_: rawptr) -> ui.Prop {return ui.fade(ui.get(edge), 8)}), ...})
+reactive_style :: proc(f: Style_Fn, data: rawptr = nil) -> Group {
+	b := builder()
+	start := u32(len(b.staged))
+	append(&b.staged, Raw_Prop{prop = EXTRA_FOLLOW, tag = TAG_FN, a = u64(uintptr(rawptr(call_follow))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))})
+	return {start, 1}
+}
+
 num :: #force_inline proc(s: Style, v: f32) -> Prop {
 	return {prop = u16(s), tag = TAG_NUM, a = transmute(u64)f64(v)}
 }
@@ -211,13 +260,115 @@ rgba_prop :: #force_inline proc(s: Style, c: Rgba) -> Prop {
 word_prop :: #force_inline proc(s: Style, w: Word) -> Prop {
 	return {prop = u16(s), tag = TAG_WORD, word = u32(w)}
 }
+// A style's two numbers (`fade`, `border_dash`).
+@(private)
+two_prop :: #force_inline proc(s: Style, x, y: f32) -> Prop {
+	return {prop = u16(s), tag = TAG_PAIR, a = transmute(u64)f64(x), b = transmute(u64)f64(y)}
+}
+// A style's four (`corners`, `border_sides`), in the order a script lists
+// them.
+@(private)
+four_prop :: #force_inline proc(s: Style, p, q, r, t: f32) -> Prop {
+	return {
+		prop = u16(s),
+		tag = TAG_CORNERS,
+		a = u64(transmute(u32)p) | u64(transmute(u32)q) << 32,
+		b = u64(transmute(u32)r) | u64(transmute(u32)t) << 32,
+	}
+}
+// A style's text (`cursor`, `cols`), live until the tree is mounted.
+@(private)
+text_prop :: #force_inline proc(s: Style, v: string) -> Prop {
+	return {prop = u16(s), tag = TAG_STR, a = u64(uintptr(raw_data(v))), b = u64(len(v))}
+}
+
+// A gradient's stop: where along it (0 to 1), and its colour.
+Gradient_Stop :: struct {
+	offset: f32,
+	color:  Rgba,
+}
+// A shadow as CSS gives one: its offset, blur and spread in points.
+Shadow :: struct {
+	x, y, blur, spread: f32,
+	color:              Rgba,
+}
+// A radial gradient: its centre in fractions of the box, its radius (1
+// reaches the farthest corner), and two or three stops, centre to edge.
+Radial_Gradient :: struct {
+	cx, cy, radius: f32,
+	stops:          []Gradient_Stop,
+}
+// A linear gradient at a CSS angle (0 up, 90 right, clockwise); its stops
+// are copied to the temp allocator, live until the tree is mounted.
+@(private)
+gradient_prop :: proc(s: Style, angle: f32, stops: []Gradient_Stop) -> Prop {
+	copied := make([]Gradient_Stop, len(stops), context.temp_allocator)
+	copy(copied, stops)
+	return {
+		prop = u16(s),
+		tag = TAG_GRADIENT,
+		word = transmute(u32)angle,
+		a = u64(uintptr(raw_data(copied))),
+		b = u64(len(copied)),
+	}
+}
+@(private)
+radial_prop :: proc(s: Style, r: Radial_Gradient) -> Prop {
+	copied := make([]Gradient_Stop, len(r.stops), context.temp_allocator)
+	copy(copied, r.stops)
+	shape := new([3]f32, context.temp_allocator)
+	shape^ = {r.cx, r.cy, r.radius}
+	return {
+		prop = u16(s),
+		tag = TAG_RADIAL,
+		a = u64(uintptr(raw_data(copied))),
+		b = u64(len(copied)),
+		c = u64(uintptr(shape)),
+	}
+}
+// A background layer (`bg_layers`), the first on top: a linear gradient
+// at a CSS angle through `stops`, or else the image at the path
+// `bg_image`; and the box's other background styles for it in CSS's
+// syntax ("40px auto", "right 10px bottom", "no-repeat", "padding-box"),
+// each left empty for the box's own (`bg_size`...) or CSS's default.
+Background_Layer :: struct {
+	angle:                                                f32,
+	stops:                                                []Gradient_Stop,
+	bg_image:                                             string,
+	bg_size, bg_position, bg_repeat, bg_clip, bg_origin: string,
+}
+// Layers and their stops copied to the temp allocator, live until the
+// tree is mounted (their texts must live as long).
+@(private)
+layers_prop :: proc(s: Style, layers: []Background_Layer) -> Prop {
+	copied := make([]Background_Layer, len(layers), context.temp_allocator)
+	for layer, i in layers {
+		copied[i] = layer
+		stops := make([]Gradient_Stop, len(layer.stops), context.temp_allocator)
+		copy(stops, layer.stops)
+		copied[i].stops = stops
+	}
+	return {prop = u16(s), tag = TAG_LAYERS, a = u64(uintptr(raw_data(copied))), b = u64(len(copied))}
+}
+@(private)
+shadows_prop :: proc(s: Style, shadows: []Shadow) -> Prop {
+	copied := make([]Shadow, len(shadows), context.temp_allocator)
+	copy(copied, shadows)
+	return {prop = u16(s), tag = TAG_SHADOWS, a = u64(uintptr(raw_data(copied))), b = u64(len(copied))}
+}
 
 // Selectors, for what targets elements: carried with the element.
 id :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ID, name))}
 class :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_CLASS, name))}
 hook :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_HOOK, name))}
 role :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ROLE, name))}
-label :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_LABEL, name))}
+label :: proc {
+	label_text,
+	label_state,
+}
+label_text :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_LABEL, name))}
+// Followed: what assistive technology names it changes with the state.
+label_state :: proc(name: Str) -> Prop {return {prop = EXTRA_LABEL_FOLLOWED, tag = TAG_STATE_STR, a = u64(uintptr(name))}}
 
 // Interaction styles: what an element's styles become while the pointer
 // is over it, while it is pressed, focused or disabled.
@@ -240,15 +391,62 @@ staged :: proc(args: []Arg, slot: u8) -> Group {
 }
 hover :: proc(args: []Arg) -> Group {return staged(args, SLOT_HOVER)}
 active :: proc(args: []Arg) -> Group {return staged(args, SLOT_ACTIVE)}
-focus :: proc(args: []Arg) -> Group {return staged(args, SLOT_FOCUS)}
-disabled :: proc(args: []Arg) -> Group {return staged(args, SLOT_DISABLED)}
+focus_style :: proc(args: []Arg) -> Group {return staged(args, SLOT_FOCUS)}
+// `disabled`: its styles while disabled (`ui.disabled({ui.opacity(0.5)})`),
+// or it disabled, taking no clicks or focus and reported disabled to
+// assistive technology: now, or as a state says (`ui.disabled(f.pending)`).
+disabled :: proc {
+	disabled_styles,
+	disabled_bool,
+	disabled_state,
+}
+disabled_styles :: proc(args: []Arg) -> Group {return staged(args, SLOT_DISABLED)}
+disabled_bool :: proc(on: bool) -> Prop {return area_flag(in_events(EXTRA_DISABLED), on)}
+disabled_state :: proc(on: Bool) -> Prop {return {prop = in_events(EXTRA_DISABLED), tag = TAG_STATE_BOOL, a = u64(uintptr(on))}}
+
+// A button's look (Luau's `variant`): its background, text and hover from
+// the theme. Put it before the button's own styles, which go over it.
+//
+//	ui.button({ui.button_variant(.Primary), "Save"})
+Button_Variant :: enum {
+	Default,
+	// The accent.
+	Primary,
+	// No background until hovered.
+	Ghost,
+	Danger,
+}
+button_variant :: proc(v: Button_Variant) -> Group {
+	b := builder()
+	start := u32(len(b.staged))
+	add :: proc(b: ^Builder, p: Prop, slot: u8) {
+		r := Raw_Prop(p)
+		r.slot = slot
+		append(&b.staged, r)
+	}
+	switch v {
+	case .Default:
+	case .Primary:
+		add(b, bg(Color_Token.Accent), 0)
+		add(b, color(Color_Token.Accent_Text), 0)
+		add(b, bg(Color_Token.Accent_Hover), SLOT_HOVER)
+	case .Danger:
+		add(b, bg(Color_Token.Danger), 0)
+		add(b, color(Color_Token.Accent_Text), 0)
+		add(b, num(.Brightness, 1.1), SLOT_HOVER)
+	case .Ghost:
+		add(b, bg(rgba(0)), 0)
+		add(b, bg(Color_Token.Hover), SLOT_HOVER)
+	}
+	return {start, u32(len(b.staged)) - start}
+}
 
 // Recipes: a component's styles by variant, as Luau's `ui.variants`. Made
 // once; an element picks its options, its own styles over the recipe's.
 //
 //	Tone :: enum { Primary, Ghost }
 //	Size :: enum { Small, Medium }
-//	button_style := ui.recipe2(Tone, Size,
+//	button_style := ui.variants2(Tone, Size,
 //		base = {ui.px(12), ui.rounded(.MD)},
 //		a = {.Primary = {ui.bg(.Accent), ui.hover({ui.bg(.Accent_Hover)})},
 //		     .Ghost = {ui.hover({ui.bg(.Surface_Raised)})}},
@@ -278,7 +476,7 @@ Recipe_Builder :: struct {
 }
 
 @(private)
-layer :: proc(r: ^Recipe_Builder, axis, option: u16, args: []Arg, matches: [4]u32 = {}) {
+recipe_layer :: proc(r: ^Recipe_Builder, axis, option: u16, args: []Arg, matches: [4]u32 = {}) {
 	start := u32(len(r.props))
 	b := builder()
 	for arg in args {
@@ -295,7 +493,7 @@ layer :: proc(r: ^Recipe_Builder, axis, option: u16, args: []Arg, matches: [4]u3
 @(private)
 options_of :: proc(r: ^Recipe_Builder, axis: u16, options: [$E][]Arg) {
 	for e in E {
-		layer(r, axis, u16(int(e) - int(min(E))), options[e])
+		recipe_layer(r, axis, u16(int(e) - int(min(E))), options[e])
 	}
 }
 
@@ -324,23 +522,23 @@ mask :: proc(set: bit_set[$E]) -> u32 {
 }
 
 // A recipe of one axis, `A`'s members its options.
-recipe :: proc($A: typeid, base: []Arg, options: [A][]Arg) -> Recipe(A) {
+variants :: proc($A: typeid, base: []Arg, options: [A][]Arg) -> Recipe(A) {
 	r := Recipe_Builder {
 		layers = make([dynamic]Raw_Layer, context.temp_allocator),
 		props  = make([dynamic]Raw_Prop, context.temp_allocator),
 	}
-	layer(&r, LAYER_BASE, 0, base)
+	recipe_layer(&r, LAYER_BASE, 0, base)
 	options_of(&r, 0, options)
 	return {made_recipe(&r, {u16(len(A)), 0, 0, 0})}
 }
 
 // A recipe of two axes, and the rules where both decide.
-recipe2 :: proc($A, $B: typeid, base: []Arg, a: [A][]Arg, b: [B][]Arg, compound: []Compound = nil) -> Recipe2(A, B) {
+variants2 :: proc($A, $B: typeid, base: []Arg, a: [A][]Arg, b: [B][]Arg, compound: []Compound = nil) -> Recipe2(A, B) {
 	r := Recipe_Builder {
 		layers = make([dynamic]Raw_Layer, context.temp_allocator),
 		props  = make([dynamic]Raw_Prop, context.temp_allocator),
 	}
-	layer(&r, LAYER_BASE, 0, base)
+	recipe_layer(&r, LAYER_BASE, 0, base)
 	options_of(&r, 0, a)
 	options_of(&r, 1, b)
 	waiting := builder().staged[:]
@@ -418,6 +616,64 @@ button :: proc(args: []Arg) -> Node {return node(KIND_BUTTON, args)}
 // a state's part following it as it is set.
 text :: proc(args: []Arg) -> Node {return node(KIND_TEXT, args)}
 
+// Inputs: a text editor bound to a text state, both ways, as Luau's
+// `ui.input` and `ui.textarea` (selection, undo, the clipboard and input
+// methods are zgx's editor's). Given a `Str`, it edits that state; a
+// `ui.label` is its accessible name.
+//
+//	draft := ui.state("")
+//	ui.input({draft, ui.placeholder("Write a note"), ui.on_submit(add_note), ui.w_full()})
+//
+// One line; `ui.textarea` (or `ui.multiline()`) several.
+input :: proc(args: []Arg) -> Node {return node(KIND_INPUT, args)}
+// An input of several lines: Enter inserts a line break, and ⌘Enter
+// (Ctrl+Enter off macOS) submits.
+textarea :: proc(args: []Arg) -> Node {
+	return node(KIND_INPUT, args, {{prop = EXTRA_MULTILINE, tag = TAG_BOOL, word = 1}})
+}
+// An input's text, both ways (a `Str` given to it says the same).
+value_str :: proc(s: Str) -> Prop {return {prop = EXTRA_INPUT_VALUE, tag = TAG_STATE_STR, a = u64(uintptr(s))}}
+multiline :: proc(on := true) -> Prop {return {prop = EXTRA_MULTILINE, tag = TAG_BOOL, word = u32(on)}}
+placeholder_text :: proc(text: string) -> Prop {return Prop(string_prop(EXTRA_PLACEHOLDER, text))}
+placeholder_state :: proc(s: Str) -> Prop {return {prop = EXTRA_PLACEHOLDER, tag = TAG_STATE_STR, a = u64(uintptr(s))}}
+// What an empty input shows, never part of its text: a text, or a state's.
+placeholder :: proc {
+	placeholder_text,
+	placeholder_state,
+}
+
+@(private)
+call_submit :: proc "c" (data, _: rawptr, text: [^]u8, text_len: uint) {
+	context = handler_context
+	(cast(proc(_: string))data)(string(text[:text_len]))
+}
+@(private)
+call_submit_with :: proc "c" (data, user: rawptr, text: [^]u8, text_len: uint) {
+	context = handler_context
+	(cast(proc(_: rawptr, _: string))data)(user, string(text[:text_len]))
+}
+on_submit_plain :: proc(handler: proc(text: string)) -> Arg {
+	return Prop{prop = EXTRA_ON_SUBMIT, tag = TAG_FN, a = u64(uintptr(rawptr(call_submit))), b = u64(uintptr(rawptr(handler)))}
+}
+// A handler given a pointer of its own type, and the text.
+on_submit_typed :: proc(handler: proc(data: ^$T, text: string), data: ^T) -> Arg {
+	return Prop {
+		prop = EXTRA_ON_SUBMIT,
+		tag = TAG_FN,
+		a = u64(uintptr(rawptr(call_submit_with))),
+		b = u64(uintptr(rawptr(handler))),
+		c = u64(uintptr(data)),
+	}
+}
+// Called with the input's text as it is submitted: Enter in a one-line
+// input (Shift+Enter is the input's), ⌘Enter (Ctrl+Enter off macOS) in a
+// textarea. The text lives for the call: clone what is kept. Setting the
+// input's state to "" clears it (a composer's send).
+on_submit :: proc {
+	on_submit_plain,
+	on_submit_typed,
+}
+
 // The tree written so far, as one view, its root `root` (the last element
 // written). The arrays are kept for the next tree.
 @(private)
@@ -482,12 +738,26 @@ List :: struct {
 	offset:   Scroll,
 	// What its procs are given: `Row.data`, and `key`'s second argument.
 	data:     rawptr,
+	// Rows of the heights it gives, by place (headers shorter than their
+	// section's rows): asked for every row at once, again as the count or
+	// a state it reads changes.
+	heights:  proc(r: Row) -> f32,
+	// With `heights`: rows that stick at the top while their section
+	// shows (section headers), pushed up by the next; asked as heights are.
+	sticky:   proc(r: Row) -> bool,
+	// How far below the top sticky rows stick.
+	sticky_top: f32,
+	// Rows measured as they are shown, until then the height this gives at
+	// the list's width (0 until it is laid out): asked again for the rows
+	// not shown as the width changes, so the scrollbar is right before
+	// rows are seen.
+	estimate: proc(r: Row, width: f32) -> f32,
 }
 
 list :: proc(l: List, args: []Arg = nil) -> Node {
-	own: [9]Raw_Prop
+	own: [13]Raw_Prop
 	n := 0
-	put :: proc(own: ^[9]Raw_Prop, n: ^int, p: Raw_Prop) {own[n^] = p; n^ += 1}
+	put :: proc(own: ^[13]Raw_Prop, n: ^int, p: Raw_Prop) {own[n^] = p; n^ += 1}
 	switch c in l.count {
 	case int:
 		put(&own, &n, {prop = EXTRA_LIST_COUNT, tag = TAG_NUM, a = transmute(u64)f64(c)})
@@ -511,7 +781,21 @@ list :: proc(l: List, args: []Arg = nil) -> Node {
 	} else {
 		put(&own, &n, {prop = EXTRA_LIST_ROW, tag = TAG_FN, a = u64(uintptr(rawptr(call_row))), b = row, c = data})
 	}
-	return node(KIND_LIST, args, own[:n])
+	if l.heights == nil && l.estimate == nil {
+		return node(KIND_LIST, args, own[:n])
+	}
+	// Heights given or estimated: the containers area's list.
+	if l.heights != nil {
+		put(&own, &n, {prop = in_containers(EXTRA_LIST_HEIGHTS), tag = TAG_FN, a = u64(uintptr(rawptr(call_heights))), b = u64(uintptr(rawptr(l.heights))), c = data})
+	}
+	if l.heights != nil && l.sticky != nil {
+		put(&own, &n, {prop = in_containers(EXTRA_LIST_STICKY), tag = TAG_FN, a = u64(uintptr(rawptr(call_sticky))), b = u64(uintptr(rawptr(l.sticky))), c = data})
+		put(&own, &n, {prop = in_containers(EXTRA_LIST_STICKY_TOP), tag = TAG_NUM, a = transmute(u64)f64(l.sticky_top)})
+	}
+	if l.estimate != nil {
+		put(&own, &n, {prop = in_containers(EXTRA_LIST_ESTIMATE), tag = TAG_FN, a = u64(uintptr(rawptr(call_estimate))), b = u64(uintptr(rawptr(l.estimate))), c = data})
+	}
+	return node(in_containers(KIND_SIZED_LIST), args, own[:n])
 }
 
 // A row's tree, handed to zgx in `out`: the arrays as they are (the row's
@@ -546,6 +830,27 @@ call_row :: proc "c" (data: rawptr, user: rawptr, index: u64, out: ^Raw_Tree) {
 call_keyed_row :: proc "c" (data: rawptr, user: rawptr, key: u64, index: u64, at: rawptr, out: ^Raw_Tree) {
 	context = handler_context
 	row_tree(cast(proc(r: Row) -> Node)data, {index = int(index), key = key, at = Int(at), data = user}, out)
+}
+@(private)
+call_heights :: proc "c" (data: rawptr, user: rawptr, count: u64, out: [^]f32) {
+	context = handler_context
+	height := cast(proc(r: Row) -> f32)data
+	for i in 0 ..< int(count) {
+		out[i] = height({index = i, data = user})
+	}
+}
+@(private)
+call_sticky :: proc "c" (data: rawptr, user: rawptr, count: u64, out: [^]bool) {
+	context = handler_context
+	sticky := cast(proc(r: Row) -> bool)data
+	for i in 0 ..< int(count) {
+		out[i] = sticky({index = i, data = user})
+	}
+}
+@(private)
+call_estimate :: proc "c" (data: rawptr, user: rawptr, index: u64, key: u64, width: f32) -> f32 {
+	context = handler_context
+	return (cast(proc(r: Row, width: f32) -> f32)data)({index = int(index), key = key, data = user}, width)
 }
 @(private)
 call_keys :: proc "c" (data: rawptr, user: rawptr, count: u64, out: [^]u64) {
@@ -621,13 +926,32 @@ computed :: proc {
 	computed_bool_with,
 }
 // Stops a computed value: what shows it keeps its last value.
-release_computed :: proc(s: $S) where S == Int || S == Num || S == Bool {zgx_computed_release(rawptr(s))}
+release_computed :: proc(s: $S) where S == Int || S == Num || S == Bool || S == Str {zgx_computed_release(rawptr(s))}
+
+// A state following `s` once it has stayed unchanged for `ms` milliseconds
+// (Luau's `ui.debounced(state, ms, { every })`): a search box's query, so
+// what loads by it waits for the typing to stop. Each change begins one
+// timer again (no frames meanwhile); with `every`, what reads it is told at
+// each rest, even at the value it already held (a view scrolled away and
+// back to where it last rested). `release_computed` stops it.
+debounced_int :: proc(s: Int, ms: f64, every := false) -> Int {return Int(zgx_debounced_int(current_runtime, rawptr(s), ms, every))}
+debounced_num :: proc(s: Num, ms: f64, every := false) -> Num {return Num(zgx_debounced_num(current_runtime, rawptr(s), ms, every))}
+debounced_bool :: proc(s: Bool, ms: f64, every := false) -> Bool {return Bool(zgx_debounced_bool(current_runtime, rawptr(s), ms, every))}
+debounced_str :: proc(s: Str, ms: f64, every := false) -> Str {return Str(zgx_debounced_str(current_runtime, rawptr(s), ms, every))}
+debounced :: proc {
+	debounced_int,
+	debounced_num,
+	debounced_bool,
+	debounced_str,
+}
 
 // States: one pointer each, read and set by one call.
 
 Int :: distinct rawptr
 Num :: distinct rawptr
 Bool :: distinct rawptr
+// A text state: an input's text, a text's part.
+Str :: distinct rawptr
 // A list's scroll position, in points from its top.
 Scroll :: distinct rawptr
 
@@ -637,35 +961,54 @@ current_runtime: Raw_Runtime
 state_int :: proc(value: int) -> Int {return Int(zgx_state_int_new(current_runtime, i64(value)))}
 state_num :: proc(value: f64) -> Num {return Num(zgx_state_num_new(current_runtime, value))}
 state_bool :: proc(value: bool) -> Bool {return Bool(zgx_state_bool_new(current_runtime, value))}
+state_str :: proc(value: string) -> Str {return Str(zgx_state_str_new(current_runtime, raw_data(value), uint(len(value))))}
 // A list's scroll position, at `y` points.
-scroll :: proc(y: f32 = 0) -> Scroll {return Scroll(zgx_state_f32_new(current_runtime, y))}
+scroll_state :: proc(y: f32 = 0) -> Scroll {return Scroll(zgx_state_f32_new(current_runtime, y))}
 // A state holding `value`, on the app's (or the headless interface's) runtime.
 state :: proc {
 	state_int,
 	state_num,
 	state_bool,
+	state_str,
 }
 
 get_int :: #force_inline proc(s: Int) -> int {return int(zgx_state_int_get(rawptr(s)))}
 get_num :: #force_inline proc(s: Num) -> f64 {return zgx_state_num_get(rawptr(s))}
 get_bool :: #force_inline proc(s: Bool) -> bool {return zgx_state_bool_get(rawptr(s))}
 get_scroll :: #force_inline proc(s: Scroll) -> f32 {return zgx_state_f32_get(rawptr(s))}
+// A text state's text, copied (into the temporary allocator unless given one).
+get_str :: proc(s: Str, allocator := context.temp_allocator) -> string {
+	room: [256]u8
+	n := int(zgx_state_str_get(rawptr(s), &room[0], len(room)))
+	out := make([]u8, n, allocator)
+	if n <= len(room) {
+		copy(out, room[:n])
+	} else {
+		zgx_state_str_get(rawptr(s), raw_data(out), uint(n))
+	}
+	return string(out)
+}
 get :: proc {
 	get_int,
 	get_num,
 	get_bool,
 	get_scroll,
+	get_str,
+	get_text,
 }
 
 set_int :: #force_inline proc(s: Int, v: int) {zgx_state_int_set(rawptr(s), i64(v))}
 set_num :: #force_inline proc(s: Num, v: f64) {zgx_state_num_set(rawptr(s), v)}
 set_bool :: #force_inline proc(s: Bool, v: bool) {zgx_state_bool_set(rawptr(s), v)}
 set_scroll :: #force_inline proc(s: Scroll, v: f32) {zgx_state_f32_set(rawptr(s), v)}
+set_str :: #force_inline proc(s: Str, v: string) {zgx_state_str_set(rawptr(s), raw_data(v), uint(len(v)))}
 set :: proc {
 	set_int,
 	set_num,
 	set_bool,
 	set_scroll,
+	set_str,
+	set_text,
 }
 
 add_int :: proc(s: Int, n: int) {set_int(s, get_int(s) + n)}
@@ -728,6 +1071,272 @@ on_click :: proc {
 	on_click_int,
 }
 
+// Posting: a proc to run on the app's thread, from any thread (a network
+// reader's, a worker's), at the loop's next turn, posts in the order made.
+// It wakes the loop for them; nothing runs or wakes while nothing is
+// posted. Posts made before the app runs wait, and run as it starts. Once
+// it has ended a post runs nothing; its `free`, if given, is called once
+// either way: after the proc, or in its place.
+//
+//	thread.create_and_start_with_poly_data(note, proc(n: ^Note) {
+//		ui.post(add_remote, n, free_note)   // on the app's thread: add_remote(n), then free_note(n)
+//	})
+
+@(private)
+Post_Pack :: struct {
+	run:  proc(data: rawptr),
+	free: proc(data: rawptr),
+	data: rawptr,
+}
+@(private)
+call_post :: proc "c" (data, _: rawptr) {
+	context = handler_context
+	pack := cast(^Post_Pack)data
+	pack.run(pack.data)
+}
+// Called on the app's thread, or on the posting one if no app runs: there,
+// in a context of its own.
+@(private)
+call_post_free :: proc "c" (data, _: rawptr) {
+	context = handler_context if handler_context.allocator.procedure != nil else runtime.default_context()
+	pack := cast(^Post_Pack)data
+	if pack.free != nil {pack.free(pack.data)}
+	free(pack, runtime.heap_allocator())
+}
+post_plain :: proc(f: proc()) {zgx_post(call_plain, rawptr(f), nil, nil)}
+post_typed :: proc(f: proc(data: ^$T), data: ^T) {zgx_post(call_with, rawptr(f), data, nil)}
+// `free` is called with `data` once, after `f` or in its place.
+post_freed :: proc(f: proc(data: ^$T), data: ^T, free: proc(data: ^T)) {
+	pack := new(Post_Pack, runtime.heap_allocator())
+	pack^ = {cast(proc(_: rawptr))f, cast(proc(_: rawptr))free, data}
+	zgx_post(call_post, pack, nil, call_post_free)
+}
+post :: proc {
+	post_plain,
+	post_typed,
+	post_freed,
+}
+
+// Composition: an owner adds at the elements a selector names (`#id`,
+// `.class`, `hook:name`, `role:button "Save"`: what `ui.id`, `ui.class`,
+// `ui.hook`, `ui.role` and `ui.label` give), at once wherever they are
+// mounted, here and in every script host on the runtime, until
+// `retract` takes all it added back.
+//
+//	tools := ui.owner("tools")
+//	ui.contribute(tools, "#save", .After, proc() -> ui.Node {return ui.text({"Saved?"})})
+//	ui.contribute(tools, "#card", .Wrap, proc(el: ui.Node) -> ui.Node {return ui.column({ui.text({"New"}), el})})
+//	ui.filter(tools, "#title", "text", proc(s: string) -> string {return "Draft: title"})
+//	ui.retract(tools)
+
+Owner :: distinct u64
+Place :: enum u32 {
+	Before,
+	After,
+	Replace,
+	// Its first child, and its last.
+	Prepend,
+	Append,
+	// Hidden as if it weren't there (no room, accessible node, focus, hits
+	// or paint): `build` is never called. Shows again, its state kept, as
+	// the owner is taken back.
+	Remove,
+	// Inside what a `proc(el: Node) -> Node` makes of it, `el` standing for
+	// the element: wraps stack by priority, the lowest innermost, and the
+	// element moves between them as they come and go, its state kept.
+	Wrap,
+}
+Compose_Error :: enum i32 {
+	None        = 0,
+	// Taken back, or no owner.
+	Stale_Owner = -1,
+	// The target is no selector.
+	Bad_Target  = -2,
+	// The prop is none this filter takes.
+	Bad_Prop    = -3,
+	Failed      = -4,
+}
+
+// A new owner, named `name`: owners of one priority apply in their names'
+// order.
+owner :: proc(name: string) -> Owner {
+	return Owner(zgx_owner_new(current_runtime, raw_data(name), uint(len(name))))
+}
+
+// A contribution's tree, made as an element it goes at mounts.
+@(private)
+contributed :: proc(build: proc(data: rawptr) -> Node, data: rawptr) -> Raw_View {
+	b := builder()
+	if b.left == {len(b.nodes), len(b.props), len(b.kids)} {
+		clear(&b.nodes)
+		clear(&b.props)
+		clear(&b.kids)
+		clear(&b.staged)
+	}
+	b.left = {}
+	return take(build(data))
+}
+@(private)
+call_build :: proc "c" (data, _: rawptr) -> Raw_View {
+	context = handler_context
+	return contributed(proc(f: rawptr) -> Node {return (cast(proc() -> Node)f)()}, data)
+}
+@(private)
+Pack :: struct {
+	build: proc(data: rawptr) -> Node,
+	free:  proc(data: rawptr),
+	data:  rawptr,
+}
+@(private)
+call_build_with :: proc "c" (data, _: rawptr) -> Raw_View {
+	context = handler_context
+	pack := cast(^Pack)data
+	return contributed(pack.build, pack.data)
+}
+@(private)
+call_free_pack :: proc "c" (data, _: rawptr) {
+	context = handler_context
+	pack := cast(^Pack)data
+	if pack.free != nil {pack.free(pack.data)}
+	free(pack, runtime.heap_allocator())
+}
+
+// What `build` makes, put `place` each element `target` names, among other
+// owners' by `priority` (lower first).
+contribute_plain :: proc(o: Owner, target: string, place: Place, build: proc() -> Node, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_contribute(current_runtime, u64(o), raw_data(target), uint(len(target)), u32(place), i32(priority), call_build, rawptr(build), nil, nil),
+	)
+}
+// The same, `build` given `data`; `free`, if given, is called with it once,
+// as the owner is taken back or the app ends (or at once, if refused).
+contribute_with :: proc(
+	o: Owner,
+	target: string,
+	place: Place,
+	build: proc(data: ^$T) -> Node,
+	data: ^T,
+	free: proc(data: ^T) = nil,
+	priority := 0,
+) -> Compose_Error {
+	pack := new(Pack, runtime.heap_allocator())
+	pack^ = {cast(proc(_: rawptr) -> Node)build, cast(proc(_: rawptr))free, data}
+	return Compose_Error(
+		zgx_contribute(current_runtime, u64(o), raw_data(target), uint(len(target)), u32(place), i32(priority), call_build_with, pack, nil, call_free_pack),
+	)
+}
+@(private)
+call_wrap :: proc "c" (data, _: rawptr) -> Raw_View {
+	context = handler_context
+	return contributed(proc(f: rawptr) -> Node {
+		return (cast(proc(el: Node) -> Node)f)(node(KIND_ORIGINAL, nil))
+	}, data)
+}
+// Each element `target` names inside what `wrap` makes of `el`, the
+// element (`place` is `.Wrap`; another is `.Bad_Prop`, nothing added).
+contribute_wrap :: proc(o: Owner, target: string, place: Place, wrap: proc(el: Node) -> Node, priority := 0) -> Compose_Error {
+	if place != .Wrap {return .Bad_Prop}
+	return Compose_Error(
+		zgx_contribute(current_runtime, u64(o), raw_data(target), uint(len(target)), u32(place), i32(priority), call_wrap, rawptr(wrap), nil, nil),
+	)
+}
+contribute :: proc {
+	contribute_plain,
+	contribute_with,
+	contribute_wrap,
+}
+
+@(private)
+call_filter_text :: proc "c" (data, _: rawptr, text: [^]u8, text_len: uint, out: Raw_Text_Out) {
+	context = handler_context
+	got := (cast(proc(_: string) -> string)data)(string(text[:text_len]))
+	zgx_text_out_set(out, raw_data(got), uint(len(got)))
+}
+@(private)
+call_filter_bool :: proc "c" (data, _: rawptr, value: bool) -> bool {
+	context = handler_context
+	return (cast(proc(_: bool) -> bool)data)(value)
+}
+@(private)
+call_filter_number :: proc "c" (data, _: rawptr, value: f64) -> f64 {
+	context = handler_context
+	return (cast(proc(_: f64) -> f64)data)(value)
+}
+@(private)
+call_filter_handler :: proc "c" (data, _: rawptr) -> bool {
+	context = handler_context
+	return (cast(proc() -> bool)data)()
+}
+
+// Text prop `prop` ("text", "label", "tooltip", "class", a style written as
+// text: a colour's "#rrggbbaa", "50%", or "order": the children's keys, each
+// its id or else its place from 1, apart by spaces, given back in the order
+// they go) of each element `target` names, as `f` gives it, after the filters
+// before it by `priority`; where it has none, `f` is given "". Every element
+// takes them, an Odin tree's too, its own value read back.
+filter_text :: proc(o: Owner, target, prop: string, f: proc(text: string) -> string, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_filter_text(
+			current_runtime, u64(o), raw_data(target), uint(len(target)), raw_data(prop), uint(len(prop)),
+			i32(priority), call_filter_text, rawptr(f), nil, nil,
+		),
+	)
+}
+// Yes-or-no prop `prop` ("hidden" or "disabled"), as `f` gives it.
+filter_bool :: proc(o: Owner, target, prop: string, f: proc(value: bool) -> bool, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_filter_bool(
+			current_runtime, u64(o), raw_data(target), uint(len(target)), raw_data(prop), uint(len(prop)),
+			i32(priority), call_filter_bool, rawptr(f), nil, nil,
+		),
+	)
+}
+// A style's number `prop` ("w", "opacity", "p"…), as `f` gives it: given the
+// element's own, an Odin tree's read back (NaN where it sets none).
+filter_number :: proc(o: Owner, target, prop: string, f: proc(value: f64) -> f64, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_filter_number(
+			current_runtime, u64(o), raw_data(target), uint(len(target)), raw_data(prop), uint(len(prop)),
+			i32(priority), call_filter_number, rawptr(f), nil, nil,
+		),
+	)
+}
+// Handler `prop`, any of the 17 ("on_click", "on_press", "on_key", "on_hover"…):
+// as it is called, the element's runs if `f` says so.
+filter_handler :: proc(o: Owner, target, prop: string, f: proc() -> bool, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_filter_handler(
+			current_runtime, u64(o), raw_data(target), uint(len(target)), raw_data(prop), uint(len(prop)),
+			i32(priority), call_filter_handler, rawptr(f), nil, nil,
+		),
+	)
+}
+// What a list (`each`, named by `id` or a class) shows of its items, as
+// `f` gives it: its words (`items`' words, `key`'s keys, or places from 0;
+// a script's list's numbers, or else its items' places from 0), returned
+// in the order they show, after the filters before it by `priority`.
+filter_items :: proc(o: Owner, target: string, f: proc(words: []u64) -> []u64, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_filter_items(current_runtime, u64(o), raw_data(target), uint(len(target)), i32(priority), call_filter_items, rawptr(f), nil, nil),
+	)
+}
+@(private)
+call_filter_items :: proc "c" (data, _: rawptr, words: [^]u64, n: uint, out: Raw_Items_Out) {
+	context = handler_context
+	got := (cast(proc(_: []u64) -> []u64)data)(words[:n])
+	zgx_items_out_set(out, raw_data(got), uint(len(got)))
+}
+filter :: proc {
+	filter_text,
+	filter_bool,
+	filter_number,
+	filter_handler,
+	filter_items,
+}
+
+// Takes back all `o` added, at once wherever it shows; `o` is stale after.
+retract :: proc(o: Owner) -> Compose_Error {return Compose_Error(zgx_retract(current_runtime, u64(o)))}
+
 // Tokens: the standard ones are the generated enums; an app's own are named
 // once, as it starts, from an enum of its own.
 //
@@ -786,13 +1395,7 @@ set_theme :: proc(name: string) -> bool {
 	return zgx_theme_set(current_runtime, raw_data(name), uint(len(name)))
 }
 
-// An app: a window, run until it closes.
-
-Window :: struct {
-	title:  string,
-	width:  f64,
-	height: f64,
-}
+// An app: a window (`windows.odin`'s `Window`), run until it closes.
 
 @(private, thread_local)
 current_app: Raw_App
@@ -811,14 +1414,17 @@ setup :: proc "c" (data: rawptr, app: Raw_App) {
 	zgx_app_render(app, take(running.build()))
 }
 
-// Opens a window and runs until it closes, `build` making its interface
-// (once: what changes, changes through states). 0 when it ran.
-run :: proc(window: Window, build: proc() -> Node) -> int {
+// Opens a window and runs until the app quits (as its last window closes,
+// unless `app.keep_running`), `build` making its interface (once: what
+// changes, changes through states). 0 when it ran; 1 when it couldn't
+// start; `RUN_BAD_APPLICATION_ID`.
+run :: proc(window: Window, build: proc() -> Node, app: App_Options = {}) -> int {
 	assert(zgx_abi() == ABI, "zgx: the library and these bindings are of different versions")
 	handler_context = context
 	running := Running{build}
-	raw := Raw_Window{raw_data(window.title), uint(len(window.title)), window.width, window.height}
-	ran := int(zgx_app_run(&raw, setup, &running))
+	if app.application_id != "" {persist_storage(app_id = app.application_id)}
+	raw := raw_app(window, app)
+	ran := int(zgx_app_run_with(&raw, setup, &running))
 	release_builder()
 	return ran
 }
@@ -836,7 +1442,7 @@ headless :: proc(width: f32 = 800, height: f32 = 600) -> Headless {
 }
 // Mounts the tree written so far, its root `root`, and lays it out.
 mount :: proc(h: Headless, root: Node) {zgx_headless_mount(Raw_Headless(h), take(root))}
-// Whether a text shows exactly `s`.
+// Whether a text (or a paragraph, all its runs) shows exactly `s`.
 has_text :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_has_text(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
@@ -844,15 +1450,149 @@ has_text :: proc(h: Headless, s: string) -> bool {
 click :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_click_text(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
+// Clicks it with mouse button `button`, numbered as `Event.button` (4 back,
+// 5 forward).
+click_button :: proc(h: Headless, s: string, button: int) -> bool {
+	return zgx_headless_click_button(Raw_Headless(h), raw_data(s), uint(len(s)), u32(button))
+}
 // Moves the pointer over the text showing exactly `s`.
 hover_over :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_hover_text(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
+// Turns the wheel over the text showing exactly `s` by `dx`, `dy` points
+// (positive `dy` scrolls content up, as a trackpad moving down does).
+wheel_over :: proc(h: Headless, s: string, dx, dy: f32) -> bool {
+	return zgx_headless_wheel_text(Raw_Headless(h), raw_data(s), uint(len(s)), dx, dy)
+}
+// Reports the system's display settings and the modifier keys held, as a
+// desktop host does: what `prefers()` and `modifiers()` read.
+report_system :: proc(h: Headless, prefers: bit_set[Preference;u32] = {}, held: bit_set[Held;u32] = {}) {
+	zgx_headless_system(Raw_Headless(h), transmute(u32)prefers, transmute(u32)held)
+}
+// Pastes the clipboard (`clipboard_write`'s) into the focused input (else
+// the first, clicked), as a person's paste does: its `on_paste` hears it
+// first. False if there is no input.
+paste :: proc(h: Headless) -> bool {return zgx_headless_paste(Raw_Headless(h))}
+// Sockets opened from now on reach a peer answering each message with
+// itself ("end" ends the connection, "fail" fails it), not the network;
+// false: the network again.
+echo_sockets :: proc(h: Headless, on := true) {zgx_headless_sockets(Raw_Headless(h), on)}
+// Save dialogs answer as if the person took the suggested name in folder
+// `dir` ("": none again, each saying there are no dialogs).
+answer_saves_in :: proc(h: Headless, dir: string) {zgx_headless_save_into(Raw_Headless(h), raw_str(dir))}
+@(private)
+call_saved :: proc "c" (data: rawptr, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	(cast(proc(path: string))data)(string(at[:len]))
+}
+// A download as a page starts one (`url`, `name`, `mime`), for a test of
+// what answers it: `saved` hears where it was saved ("" cancelled), the
+// path lent for the call; one saved finishes at once.
+test_download :: proc(url, name, mime: string, saved: proc(path: string)) -> Download {
+	return {zgx_headless_download(call_saved, rawptr(saved), nil), url, name, mime}
+}
+// Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
+// "F5", a character) where the focus is, `held` (of Shift, Ctrl, Alt,
+// Meta, and Cmd: Meta on macOS, Ctrl elsewhere) held; false if no key
+// has that name.
+press_key :: proc(h: Headless, name: string, held: bit_set[Held;u32] = {}) -> bool {
+	return zgx_headless_key(Raw_Headless(h), raw_data(name), uint(len(name)), transmute(u32)held)
+}
+// Steps back (or forward) over the text showing exactly `s`, as a
+// trackpad's swipe between pages there does; whether something took it.
+swipe :: proc(h: Headless, s: string, forward := false) -> bool {
+	return zgx_headless_swipe_text(Raw_Headless(h), raw_data(s), uint(len(s)), forward)
+}
+// Drags from the text showing exactly `from` to the one showing `to`, and
+// lets go there.
+drag_to :: proc(h: Headless, from, to: string) -> bool {
+	return zgx_headless_drag_text(Raw_Headless(h), raw_data(from), uint(len(from)), raw_data(to), uint(len(to)))
+}
 // Where the text showing exactly `s` is laid out (`up` levels above it: 1,
 // the button a label is in), as x, y, width and height.
-bounds :: proc(h: Headless, s: string, up := 0) -> (rect: [4]f32, ok: bool) {
+headless_bounds :: proc(h: Headless, s: string, up := 0) -> (rect: [4]f32, ok: bool) {
 	ok = zgx_headless_bounds(Raw_Headless(h), raw_data(s), uint(len(s)), u32(up), &rect)
 	return
+}
+// The first scrollbar shown: its track's box and its thumb's as drawn (0
+// tall while hidden), each x, y, width, height.
+headless_scrollbar :: proc(h: Headless) -> (track, thumb: [4]f32, ok: bool) {
+	out: [8]f32
+	ok = zgx_headless_scrollbar(Raw_Headless(h), &out)
+	return {out[0], out[1], out[2], out[3]}, {out[4], out[5], out[6], out[7]}, ok
+}
+// What assistive technology hears of a node: `describe(h, "Save", 1)`,
+// the button whose label is "Save". Its texts are lent until the next call.
+Semantics :: struct {
+	role, name, value, description, error: string,
+	checked, selected, expanded, pressed:  Maybe(bool),
+	hidden, modal, radio_item:             bool,
+	// 0 for none.
+	level:                                 int,
+	live:                                  Live,
+	numeric:                               Maybe(f64),
+}
+@(private)
+Raw_Semantics :: struct {
+	role, name, value, description, error: Raw_Str,
+	states, level, live:                   u32,
+	numeric:                               f64,
+}
+// What the node holding the text showing exactly `s` (`up` levels above
+// it) tells assistive technology; not ok if no text shows it.
+describe :: proc {
+	describe_text,
+	describe_ref,
+}
+describe_text :: proc(h: Headless, s: string, up := 0) -> (out: Semantics, ok: bool) {
+	raw: Raw_Semantics
+	ok = zgx_headless_semantics(Raw_Headless(h), raw_data(s), uint(len(s)), u32(up), &raw)
+	return semantics_of(raw), ok
+}
+// The same of the first element holding `r` (an input, whose text no text
+// shows); not ok while none is mounted.
+describe_ref :: proc(h: Headless, r: Ref) -> (out: Semantics, ok: bool) {
+	raw: Raw_Semantics
+	ok = zgx_headless_semantics_ref(Raw_Headless(h), rawptr(r), &raw)
+	return semantics_of(raw), ok
+}
+@(private)
+semantics_of :: proc(raw: Raw_Semantics) -> (out: Semantics) {
+	str :: proc(r: Raw_Str) -> string {return string(r.at[:r.len])}
+	known :: proc(states, on, set: u32) -> Maybe(bool) {
+		if states & set == 0 {return nil}
+		return states & on != 0
+	}
+	out = {
+		role        = str(raw.role),
+		name        = str(raw.name),
+		value       = str(raw.value),
+		description = str(raw.description),
+		error       = str(raw.error),
+		checked     = known(raw.states, 1, 2),
+		selected    = known(raw.states, 4, 8),
+		expanded    = known(raw.states, 16, 32),
+		pressed     = known(raw.states, 64, 128),
+		hidden      = raw.states & 256 != 0,
+		modal       = raw.states & 512 != 0,
+		radio_item  = raw.states & 1024 != 0,
+		level       = int(raw.level),
+		live        = Live(raw.live),
+	}
+	if raw.states & 2048 != 0 {out.numeric = raw.numeric}
+	return
+}
+// Moves the headless interface's time on by `ms` milliseconds: each timer
+// due by then fires, in order, and what it changed is laid out.
+wait :: proc(h: Headless, ms: f64) {zgx_headless_wait(Raw_Headless(h), ms)}
+// The headless display's refreshes a second, `hz` (0: 60, as by default):
+// what waits for frames (an animation, a frame measure) is given one each
+// refresh `wait` passes.
+headless_frames :: proc(h: Headless, hz: f64) {zgx_headless_frames(Raw_Headless(h), hz)}
+// Types `s` into the focused input (else the first, clicked), each "\n"
+// pressing Enter.
+type_text :: proc(h: Headless, s: string) -> bool {
+	return zgx_headless_type(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
 destroy :: proc(h: Headless) {
 	zgx_headless_free(Raw_Headless(h))

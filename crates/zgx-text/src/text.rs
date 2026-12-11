@@ -619,7 +619,9 @@ use zgx::scene::Rect;
 /// How far apart `font`'s lines are at `size`: its line height, or for
 /// `normal` what Chrome gives CSS's, from the first face its family has
 /// (its ascent, descent and line gap, `Font::line_metrics`, each rounded to
-/// a whole pixel, then summed).
+/// a whole pixel, then summed). Normal at a device scale
+/// (`LineHeight::normal_at`) rounds each to a whole device pixel, as Chrome
+/// does at that scale: in points, a multiple of a device pixel.
 pub fn line_pitch(fonts: &mut FontSystem, font: &zgx::text_layout::FontStyle, size: f32) -> f32 {
     match font.line_height.pixels() {
         Some(pixels) => pixels,
@@ -637,8 +639,11 @@ fn normal_pitch(fonts: &mut FontSystem, font: &zgx::text_layout::FontStyle, size
         FontFamily::Serif => 2,
         FontFamily::Monospace => 3,
     };
+    // A device scale's bits above the weight's 10 (`scale_bits`); none at
+    // 1x.
     let key = cosmic_text::PitchKey {
         words: u64::from(size.to_bits()) << 32
+            | u64::from(font.line_height.scale_bits())
             | u64::from(font.weight) << 1
             | u64::from(font.italic),
         name,
@@ -664,6 +669,7 @@ fn new_pitch(
     let adjusted = |family: &str| {
         cfg!(target_os = "macos") && matches!(family, "Times" | "Helvetica" | "Courier")
     };
+    let scale = font.line_height.normal_scale().unwrap_or(1.);
     fonts.primary_line_pitch(
         key,
         || cosmic_text::PitchAsk {
@@ -676,23 +682,27 @@ fn new_pitch(
         },
         adjusted,
         |found| match found {
-            Some((metrics, adjusted)) => skia_pitch(metrics, adjusted, clamped),
+            Some((metrics, adjusted)) => skia_pitch(metrics, adjusted, clamped, scale),
             None => font.line_height.resolve(size),
         },
     )
 }
 
 /// A face's pitch at `size` from its ascent, descent and line gap in ems,
-/// each rounded to a whole pixel as Skia rounds them (half up), the ascent
-/// grown by `adjusted`'s 15% (`normal_pitch`). Worked out once a face and
-/// size (`FontSystem::primary_line_pitch`).
-fn skia_pitch([ascent, descent, gap]: [f32; 3], adjusted: bool, size: f32) -> f32 {
-    let round = |ems: f32| (ems * size + 0.5).floor();
+/// each rounded to a whole device pixel at `scale` as Skia rounds them
+/// (half up), the ascent grown by `adjusted`'s 15% (`normal_pitch`), in
+/// points. Chrome lays out at the device's scale, so its fonts' metrics
+/// round there: 12 px of Geist is 31 device pixels at 2x, twice 15.5, not
+/// 16. Worked out once a face, size and scale
+/// (`FontSystem::primary_line_pitch`).
+fn skia_pitch([ascent, descent, gap]: [f32; 3], adjusted: bool, size: f32, scale: f32) -> f32 {
+    let device = size * scale;
+    let round = |ems: f32| (ems * device + 0.5).floor();
     let (mut ascent, descent) = (round(ascent), round(descent));
     if adjusted {
         ascent += ((ascent + descent) * 0.15 + 0.5).floor();
     }
-    ascent + descent + round(gap)
+    (ascent + descent + round(gap)) / scale
 }
 
 /// The width text wraps at: the box's, and a thousandth of a point more.
@@ -873,6 +883,7 @@ pub(crate) fn alignment(font: &zgx::text_layout::FontStyle) -> Option<cosmic_tex
         zgx::text_layout::TextAlign::Right | zgx::text_layout::TextAlign::End => {
             cosmic_text::Align::Right
         }
+        zgx::text_layout::TextAlign::Justify => cosmic_text::Align::Justified,
     })
 }
 fn family(family: &zgx::text_layout::FontFamily) -> Family<'_> {
@@ -899,7 +910,7 @@ fn fallback_spans<'a>(
     let families: Vec<_> = std::iter::once(&font.family)
         .chain(font.fallbacks.iter())
         .collect();
-    let faces: Vec<_> = families
+    let mut faces: Vec<_> = families
         .iter()
         .map(|f| {
             let id = fonts.query_face(
@@ -914,6 +925,13 @@ fn fallback_spans<'a>(
             id.and_then(|id| fonts.get_font(id, cosmic_text::Weight(font.weight)))
         })
         .collect();
+    // A generic family always has a face, as CSS's do: where the database
+    // names none installed (macOS's sans-serif), the one shaping takes for
+    // it. Without it the next family drew all it could: a Hebrew face the
+    // digits and spaces of the system font's text.
+    if faces[0].is_none() && !matches!(font.family, zgx::text_layout::FontFamily::Named(_)) {
+        faces[0] = fonts.primary_font(&base);
+    }
     let mut ranges: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
     for (start, grapheme) in text.grapheme_indices(true) {
         let selected = faces
@@ -937,9 +955,20 @@ fn fallback_spans<'a>(
             ranges.push((start..start + grapheme.len(), selected));
         }
     }
+    // A fallback family's spans keep the first's face's ascent and descent:
+    // a line box at a set line height takes only its primary font's.
+    let strut = faces[0]
+        .as_ref()
+        .map_or(0, |face| fonts.strut_index(face.id()));
     ranges
         .into_iter()
-        .map(|(range, index)| (&text[range], base.clone().family(family(families[index]))))
+        .map(|(range, index)| {
+            let attrs = base.clone().family(family(families[index]));
+            (
+                &text[range],
+                if index > 0 { attrs.strut(strut) } else { attrs },
+            )
+        })
         .collect()
 }
 /// Whether the buffer's last line ends in a line break, leaving no row for a
@@ -987,11 +1016,16 @@ thread_local! {
 pub struct ShapedText {
     buffer: Buffer,
     text: Arc<str>,
-    line_offsets: Vec<usize>,
+    /// Where each line starts: boxed, not a `Vec`, so its 8 bytes of
+    /// capacity hold `size` instead (a terminal's run is one a frame).
+    line_offsets: Box<[usize]>,
     line_height: f32,
     /// Whether `buffer` ends with a synthetic `'…'` appended by truncation
     /// (`glyph.metadata == usize::MAX`), which is not part of `self.text`.
     has_ellipsis: bool,
+    /// Its width and height (`size`), measured once: it is never laid out
+    /// again.
+    size: (f32, f32),
 }
 impl ShapedText {
     /// `text` shaped in the default font at `font_size`, wrapped at `width`
@@ -1040,12 +1074,15 @@ impl ShapedText {
                 start
             })
             .collect();
+        let size = runs_size(&buffer);
+        let size = (layout_width(size.0, buffer.size().0), size.1);
         Self {
             buffer,
             text,
             line_offsets,
             line_height,
             has_ellipsis: false,
+            size,
         }
     }
     /// Shape all styled spans together, preserving paragraph bidi and wrapping.
@@ -1097,25 +1134,28 @@ impl ShapedText {
                 start
             })
             .collect();
+        let size = runs_size(&buffer);
+        let size = match rich.options() == Default::default() {
+            true => (layout_width(size.0, buffer.size().0), size.1),
+            false => (clamped_width(size.0, width), size.1),
+        };
         Self {
             buffer,
             text: rich.text_arc(),
             line_offsets,
             line_height,
             has_ellipsis,
+            size,
         }
     }
     /// The text.
     pub fn text(&self) -> &str {
         &self.text
     }
-    /// Its width and height.
+    /// Its width and height: its width up to a 64th of a pixel, as Blink
+    /// lays text out (`layout_width`).
     pub fn size(&self) -> (f32, f32) {
-        self.buffer
-            .layout_runs()
-            .fold((0_f32, 0_f32), |(w, h), run| {
-                (w.max(run.line_w), h.max(run.line_top + run.line_height))
-            })
+        self.size
     }
     /// The caret position at `x`, `y`, if the text has one there.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<TextCursor> {
@@ -1372,7 +1412,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
         let mut bytes = std::mem::size_of::<Self>()
             .saturating_add(self.text.len())
             .saturating_add(2 * std::mem::size_of::<usize>())
-            .saturating_add(vector_bytes(&self.line_offsets))
+            .saturating_add(std::mem::size_of_val(&*self.line_offsets))
             .saturating_add(vector_bytes(&self.buffer.lines));
         for line in &self.buffer.lines {
             let family_bytes = match line.attrs_list().defaults().family {
@@ -1963,7 +2003,7 @@ impl CpuTextRaster {
                 }
             }
         }
-        (images, rich_decorations(&buffer, rich, &mut self.fonts))
+        (images, rich_decorations(&buffer, rich, &mut self.fonts, 1.))
     }
     /// Rasterize `text` at `size` in `font`, laid out in `width` by `height`:
     /// each glyph's position and image.
@@ -2644,11 +2684,12 @@ mod cache_weight_tests {
         assert!(
             weight > std::mem::size_of::<ShapedText>() + layout.text.len() + visible_glyph_bytes
         );
-        let prior_capacity = layout.line_offsets.capacity();
-        layout.line_offsets.reserve(2048);
+        let prior_capacity = layout.buffer.lines.capacity();
+        layout.buffer.lines.reserve(2048);
         assert_eq!(
             layout.cache_weight().unwrap() - weight,
-            (layout.line_offsets.capacity() - prior_capacity) * std::mem::size_of::<usize>()
+            (layout.buffer.lines.capacity() - prior_capacity)
+                * std::mem::size_of::<cosmic_text::BufferLine>()
         );
         let longer = ShapedText::new(&mut fonts, "alpha beta gamma\n".repeat(100), 18., Some(45.));
         assert!(longer.cache_weight().unwrap() > weight * 10);
@@ -3386,6 +3427,51 @@ mod rich_tests {
             "the two families differ: {regular} {geist}"
         );
         assert_eq!(medium, regular, "its own Book, not Geist's Medium");
+    }
+    /// A feed whose messages go through more scripts and feature sets than
+    /// six (DejaVu Sans's Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew
+    /// and Arabic, each plain and with tabular figures) makes each shape
+    /// plan once: with six kept, each message's words wanted the plans the
+    /// last ones had pushed out, and every word made one again.
+    #[test]
+    fn a_feed_in_many_scripts_makes_each_shape_plan_once() {
+        let mut fonts = bundled_test_fonts();
+        let words = [
+            "hello",
+            "καλημέρα",
+            "привет",
+            "բարեւ",
+            "გამარჯობა",
+            "שלום",
+            "مرحبا",
+        ];
+        let plain = FontStyle {
+            family: zgx::text_layout::FontFamily::Named("DejaVu Sans".into()),
+            ..Default::default()
+        };
+        let figures = FontStyle {
+            features: zgx::text_layout::FontFeatures::new([(*b"tnum", 1)]),
+            ..plain.clone()
+        };
+        let before = fonts.shape_plans_made();
+        let mut first = 0;
+        for message in 0..50 {
+            for font in [&plain, &figures] {
+                for word in words {
+                    // A word of its own each message (its figures take its
+                    // script), so none is one shaped before.
+                    let text = format!("{word}{message}");
+                    let _ = ShapedText::with_font(&mut fonts, text, 16., None, font);
+                }
+            }
+            if message == 0 {
+                first = fonts.shape_plans_made() - before;
+            }
+        }
+        // A plan for each script and feature set (and the figures' own
+        // left-to-right runs in Hebrew and Arabic), made by the first message.
+        assert!(first >= 2 * words.len(), "{first}");
+        assert_eq!(fonts.shape_plans_made() - before, first, "none made again");
     }
     #[test]
     fn one_line_ellipsis_cuts_inside_the_word_that_overflows() {
@@ -4205,31 +4291,73 @@ pub fn run_at(rich: &zgx::rich_text::RichText, index: usize) -> usize {
     runs.partition_point(|run| run.range.end <= index)
         .min(runs.len().saturating_sub(1))
 }
+/// A decoration line's thickness in device pixels at `scale`, as Blink
+/// resolves it (`TextDecorationThickness::Resolve`, at least a pixel:
+/// `TextDecorationInfo::ComputeThickness`): `None`, CSS's `auto`, a tenth of
+/// the font size; a length, rounded to whole pixels.
+fn line_thickness(thickness: Option<f32>, font_size: f32, scale: f32) -> f32 {
+    match thickness {
+        None => font_size * scale / 10.,
+        Some(points) => round_px(points * scale),
+    }
+    .max(1.)
+}
+/// How far below the baseline, in device pixels, an underline `thick`
+/// device pixels thick starts (Blink's `ComputeUnderlineOffsetAuto`):
+/// unset, a gap of a pixel, or half its thickness where that is more; a
+/// set offset rounded, with no gap.
+fn underline_below(offset: Option<f32>, thick: f32, scale: f32) -> f32 {
+    match offset {
+        None => (thick / 2.).ceil().max(1.),
+        Some(points) => round_px(points * scale),
+    }
+}
+/// A line's box in points from `top` and `thick`, both in device pixels at
+/// `scale`, on whole rows as Blink fills it (`SnapYAxis`): its top on the
+/// nearest pixel, its thickness rounded down, a pixel at least.
+fn line_rows(left: f32, width: f32, top: f32, thick: f32, scale: f32) -> Rect {
+    Rect::new(
+        left,
+        floor_px(top + 0.5) / scale,
+        width,
+        floor_px(thick).max(1.) / scale,
+    )
+}
 /// A plain text node's underline (`FontStyle::underline`): a line under
-/// each laid-out line's glyphs, drawn in the text's colour.
+/// each laid-out line's glyphs, drawn in the text's colour, where CSS's
+/// `text-decoration: underline` draws it at `scale`: as thick as `auto`
+/// and below each line's baseline as glyphs are drawn on it
+/// (`Baselines`).
 pub fn plain_underlines<'a>(
-    runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
+    mut runs: impl StrutRuns<'a>,
     font_size: f32,
     underline: zgx::text_layout::TextUnderline,
+    scale: f32,
 ) -> Vec<RichDecoration> {
-    let below = underline.offset().unwrap_or(font_size * 0.1);
-    runs.filter_map(|line| {
+    let thick = line_thickness(None, font_size, scale);
+    let below = underline_below(underline.offset(), thick, scale);
+    let mut baselines = Baselines::default();
+    let mut out = Vec::new();
+    while let Some(line) = runs.next() {
+        let baseline = baselines.of(&line, &runs, scale);
         let (left, right) = line
             .glyphs
             .iter()
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, r), g| {
                 (l.min(g.x), r.max(g.x + g.w))
             });
-        (right > left).then(|| RichDecoration {
-            bounds: Rect::new(left, line.line_y + below, right - left, 1.),
-            color: zgx::scene::Color(255, 255, 255, 255),
-            background: false,
-            radius: 0.,
-            run: 0,
-            strike: false,
-        })
-    })
-    .collect()
+        if right > left {
+            out.push(RichDecoration {
+                bounds: line_rows(left, right - left, baseline + below, thick, scale),
+                color: zgx::scene::Color(255, 255, 255, 255),
+                background: false,
+                radius: 0.,
+                run: 0,
+                strike: false,
+            });
+        }
+    }
+    out
 }
 /// The background `output` has for the run before `index` that a wash of
 /// `run`'s (`bounds`, `color`, `radius`) joins: on its line, touching it,
@@ -4294,18 +4422,31 @@ pub fn rich_decorations(
     buffer: &Buffer,
     rich: &zgx::rich_text::RichText,
     fonts: &mut FontSystem,
+    scale: f32,
 ) -> Vec<RichDecoration> {
-    rich_decorations_in(buffer.layout_runs(), &line_starts(buffer), rich, fonts)
+    rich_decorations_in(
+        buffer.layout_runs(),
+        &line_starts(buffer),
+        rich,
+        fonts,
+        scale,
+    )
 }
 /// `rich_decorations` over any laid-out runs, given where each line starts.
 pub fn rich_decorations_in<'a>(
-    runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
+    mut runs: impl StrutRuns<'a>,
     starts: &[usize],
     rich: &zgx::rich_text::RichText,
     fonts: &mut FontSystem,
+    scale: f32,
 ) -> Vec<RichDecoration> {
     let mut output = Vec::new();
-    for line in runs {
+    let mut baselines = Baselines::default();
+    while let Some(line) = runs.next() {
+        // Lines go under and through glyphs as they are drawn: from the
+        // line's baseline on its whole device pixel, worked out for a line
+        // that has one.
+        let mut drawn = None;
         let start = starts[line.line_i];
         for (index, run) in rich.runs().iter().enumerate() {
             if run.background.is_none() && run.underline.is_none() && run.strikethrough.is_none() {
@@ -4399,21 +4540,32 @@ pub fn rich_decorations_in<'a>(
                 } else {
                     (left, right)
                 };
-                for (decoration, y, strike) in [
-                    (
-                        run.underline,
-                        line.line_y
-                            + run
-                                .underline
-                                .and_then(|d| d.offset_px())
-                                .unwrap_or(run.font_size * 0.1),
-                        false,
-                    ),
-                    (run.strikethrough, line.line_y - run.font_size * 0.3, true),
-                ] {
+                for (decoration, strike) in [(run.underline, false), (run.strikethrough, true)] {
                     if let Some(style) = decoration {
+                        let baseline =
+                            *drawn.get_or_insert_with(|| baselines.of(&line, &runs, scale));
+                        let thick = line_thickness(Some(style.thickness()), run.font_size, scale);
+                        // An underline below the baseline (Blink's
+                        // `ComputeUnderlineOffsetAuto`); a line-through
+                        // centred two thirds down the font's ascent, in whole
+                        // pixels (`ComputeLineThroughLineData`).
+                        let top = if strike {
+                            let ascent = glyphs
+                                .clone()
+                                .next()
+                                .and_then(|g| {
+                                    let font = fonts.get_font(g.font_id, g.font_weight)?;
+                                    let m = font.metrics();
+                                    Some(m.ascent / f32::from(m.units_per_em.max(1)))
+                                })
+                                .unwrap_or(0.9);
+                            let ascent = round_px(ascent * run.font_size * scale);
+                            baseline - ascent / 3. - thick / 2.
+                        } else {
+                            baseline + underline_below(style.offset_px(), thick, scale)
+                        };
                         output.push(RichDecoration {
-                            bounds: Rect::new(left, y, right - left, style.thickness()),
+                            bounds: line_rows(left, right - left, top, thick, scale),
                             color: style.color.unwrap_or(run.color),
                             background: false,
                             radius: 0.,
@@ -4502,7 +4654,7 @@ mod wash_tests {
     fn washes(rich: &RichText) -> Vec<Rect> {
         let mut fonts = FontSystem::new();
         let buffer = rich_buffer(&mut fonts, rich, Some(600.), None);
-        rich_decorations(&buffer, rich, &mut fonts)
+        rich_decorations(&buffer, rich, &mut fonts, 1.)
             .into_iter()
             .filter(|d| d.background)
             .map(|d| d.bounds)
@@ -4534,7 +4686,7 @@ mod wash_tests {
             .unwrap();
             let mut fonts = FontSystem::new();
             let buffer = rich_buffer(&mut fonts, &rich, Some(600.), None);
-            rich_decorations(&buffer, &rich, &mut fonts)
+            rich_decorations(&buffer, &rich, &mut fonts, 1.)
                 .into_iter()
                 .filter(|d| !d.background && d.run == 1)
                 .map(|d| d.bounds.x)
@@ -4665,7 +4817,7 @@ mod wash_tests {
             let buffer = rich_buffer(fonts, &rich, None, None);
             let run = buffer.layout_runs().next().unwrap();
             let g = run.glyphs.iter().find(|g| g.start == 2).unwrap();
-            let ul = rich_decorations(&buffer, &rich, fonts)
+            let ul = rich_decorations(&buffer, &rich, fonts, 1.)
                 .into_iter()
                 .find(|d| !d.background && d.run == 1)
                 .unwrap();
@@ -4739,6 +4891,23 @@ mod line_pitch_tests {
                 "Geist at {size}"
             );
         }
+        // At 2x each metric rounds to a whole device pixel, as Chrome's do
+        // laying out at the device's scale: 12 px is 12.06 + 3.54 device
+        // pixels doubled, 24 + 7 = 31, half 15.5 points; 1x's 16 doubled
+        // would be 32. Chrome's own at 2x: 31, 34, 47 and 73.
+        let at_2x = FontStyle {
+            line_height: LineHeight::normal_at(2.),
+            ..geist.clone()
+        };
+        for (size, pitch) in [(12., 15.5), (13., 17.), (18., 23.5), (28., 36.5)] {
+            assert_eq!(
+                line_pitch(&mut fonts, &at_2x, size),
+                pitch,
+                "Geist at {size}, 2x"
+            );
+        }
+        // Not kept as 1x's, nor 1x's as it.
+        assert_eq!(line_pitch(&mut fonts, &geist, 12.), 16.);
         let set = FontStyle {
             line_height: LineHeight::px(30.),
             ..geist
@@ -4875,6 +5044,26 @@ mod line_pitch_tests {
         ] {
             assert_eq!(line_pitch(&mut fonts, &system, size), pitch, "SF at {size}");
         }
+        // At 2x, Chrome's `system-ui` heights: 28, 30, 33, 38, 47 and 56
+        // device pixels, each metric rounded there.
+        let at_2x = FontStyle {
+            line_height: LineHeight::normal_at(2.),
+            ..FontStyle::default()
+        };
+        for (size, pitch) in [
+            (12., 14.),
+            (13., 15.),
+            (14., 16.5),
+            (16., 19.),
+            (20., 23.5),
+            (24., 28.),
+        ] {
+            assert_eq!(
+                line_pitch(&mut fonts, &at_2x, size),
+                pitch,
+                "SF at {size}, 2x"
+            );
+        }
         let helvetica = FontStyle {
             family: FontFamily::Named("Helvetica".into()),
             ..Default::default()
@@ -4945,6 +5134,28 @@ mod hinted_outline_tests {
         assert!(kept.hinted().0 > 0, "outlines kept");
         assert_eq!(each.hinted(), (0, 0), "none kept when off");
     }
+}
+
+/// A text's width as Blink lays it out (`zgx::text_layout::layout_width`).
+pub(crate) use zgx::text_layout::layout_width;
+
+/// A clamped or ellipsized text's width (`layout_width`): measured at each
+/// width of its own, never held over a range, so within its room it is
+/// Blink's as an unwrapped text's is; only a rounding past its room's edge
+/// is left out.
+pub(crate) fn clamped_width(width: f32, room: Option<f32>) -> f32 {
+    let rounded = layout_width(width, None);
+    match room {
+        Some(room) if rounded > room => width,
+        _ => rounded,
+    }
+}
+
+/// The width and height `buffer`'s lines take.
+fn runs_size(buffer: &Buffer) -> (f32, f32) {
+    buffer.layout_runs().fold((0_f32, 0_f32), |(w, h), run| {
+        (w.max(run.line_w), h.max(run.line_top + run.line_height))
+    })
 }
 
 #[cfg(test)]

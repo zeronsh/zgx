@@ -564,8 +564,12 @@ any more would make every line larger and each copy of one longer.
 `FontSystem::set_platform_fallback` installs a platform's own choice of face
 for a character a run's face lacks; `FontFallbackIter` asks it after the
 run's family and before the fallback lists (`platform_face`), for the word's
-non-ASCII characters, once a character, weight and size
-(`FontSystem::platform_faces`, forgotten with the database). It gives a face
+non-ASCII characters, once a character, weight, size and run face
+(`FontSystem::platform_faces`, forgotten with the database). It is given the
+run's own face (the one its family's query picked; none for a family not
+installed), which the platform's search starts from, as Blink's does from
+the run's font: Core Text's cascade from an app's font differs from the
+system font's. It gives a face
 by PostScript name and file: the file is loaded if the database lacks it,
 and a variable face's named instance (Core Text's
 `.CJKSymbolsFallbackSC-Medium`) is found as the face it instances, in the
@@ -604,3 +608,12 @@ after. Its image is the one `Render` draws, byte for byte (zgx-text's
 bitmap, thickened, slanted and pixel-font glyphs aren't kept. The map is
 made by the first glyph kept, holds at most 2,048 outlines, and is dropped
 by `SwashCache::release_hinted` (zgx-gpu's `trim`, a renderer at rest).
+
+Up to 32 shape plans are kept (`NUM_SHAPE_PLANS`), not 6, first made first
+dropped as before. A feed in several scripts, faces and feature sets (a chat
+in Latin, CJK, Cyrillic and Devanagari, with bold and code) uses about 94
+plans; with 6 kept its next words kept wanting the plans just pushed out,
+and zgx's startup bench made 600 (7% of its start). At 32 it makes 121 (64
+make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
+plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
+held 9 KB. `FontSystem::shape_plans_made` counts them for a test.

@@ -105,6 +105,8 @@ class RuleTests(unittest.TestCase):
             ("scripts/test_semver_verdict.py", ("linux-lint",)),
             ("scripts/unpatched_check.sh", ("linux-lint", "macos")),
             ("scripts/perf/gate.py", ("linux-lint", "perf")),
+            ("scripts/parity/guard.py", ("linux-gpu",)),
+            ("scripts/parity/run.py", ("linux-gpu",)),
             ("scripts/fetch_release.sh", LINUX),
             ("scripts/something_new.py", LINUX),
             ("stylua.toml", ("linux-lint",)),
@@ -126,7 +128,9 @@ class RuleTests(unittest.TestCase):
                 if (script, run) in seen or not (ROOT / script).is_file():
                     continue
                 seen.add((script, run))
-                self.assertIn(job, plan.jobs_for(script), f"{job} runs {script}")
+                # A job's lines hold the steps of those folded into it too.
+                ran_by = {job, *(f for f, host in plan.FOLDED.items() if host == job)}
+                self.assertTrue(ran_by & set(plan.jobs_for(script)), f"{job} runs {script}")
                 source = (ROOT / script).read_text(errors="replace")
                 folder = str(pathlib.PurePosixPath(script).parent)
                 todo += [(f"{folder}/{m}.py", False) for m in re.findall(r"^\s*(?:from|import) (\w+)", source, re.M)]
@@ -166,12 +170,14 @@ class RuleTests(unittest.TestCase):
 
     def test_disabled_optional_dependencies_do_not_trigger_unrelated_jobs(self):
         # Optional crates that a job does not enable via features should not
-        # trigger that job (e.g. zgx-audio does not trigger perf/macos-metal/linux-gpu).
-        for job in ("linux-gpu", "linux-odin", "macos-metal", "perf"):
+        # trigger that job (e.g. zgx-audio does not trigger macos-metal/linux-gpu;
+        # zgx-c depends on it, so linux-odin and perf's micro_c_bench do).
+        for job in ("linux-gpu", "macos-metal"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-audio/src/lib.rs"), job)
         for job in ("linux-wasm", "linux-odin", "macos-metal"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-3d/src/lib.rs"), job)
-        for job in ("linux-gpu", "linux-odin", "macos-metal"):
+        # zgx-c's terminal embed depends on zgx-terminal: linux-odin runs.
+        for job in ("linux-gpu", "macos-metal"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-terminal/src/lib.rs"), job)
         for job in ("linux-gpu", "linux-probes", "linux-odin", "macos-metal", "perf"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-ghostty-sys/src/lib.rs"), job)
@@ -217,12 +223,14 @@ class RuleTests(unittest.TestCase):
                         examples_with_tests.add(target["name"])
                     elif tf.parent == src.parent / target["name"]:
                         examples_with_tests.add(target["name"])
-        for job in ("linux-test", "macos"):
-            block = re.search(rf"^  {re.escape(job)}:\n((?:    .*\n|\s*\n)*)", ci, re.M)
-            self.assertIsNotNone(block, job)
-            for ex in sorted(examples_with_tests):
-                self.assertIn(f"--example {ex}", block.group(1),
-                              f"example `{ex}` contains #[test] but is not listed in `{job}` in ci.yml")
+        block = re.search(r"^  linux-test:\n((?:    .*\n|\s*\n)*)", ci, re.M)
+        self.assertIsNotNone(block, "linux-test")
+        # macOS runs them from scripts/macos_tests.py's STEPS.
+        macos = (ROOT / "scripts/macos_tests.py").read_text(encoding="utf-8")
+        for ex in sorted(examples_with_tests):
+            self.assertIn(f"--example {ex}", block.group(1),
+                          f"example `{ex}` contains #[test] but is not listed in `linux-test` in ci.yml")
+            self.assertIn(f'"{ex}"', macos, f"example `{ex}` contains #[test] but is not in scripts/macos_tests.py")
 
     def test_core_and_ci_run_everything(self):
         self.check([
@@ -295,12 +303,13 @@ class SelectTests(unittest.TestCase):
     def test_core_change(self):
         jobs, _ = plan.select(["crates/zgx/src/layout.rs", "docs/layout.md"], "pull_request")
         self.assertTrue(all(on for job, on in jobs.items() if job != plan.PERF_XEON))
-        self.assertEqual(self.reserve(jobs), {"linux": 10, "windows": 2, "macos": 2})
+        # macos-metal runs in macos's job: one macOS runner (plan.FOLDED).
+        self.assertEqual(self.reserve(jobs), {"linux": 10, "windows": 2, "macos": 1})
         # On xeon, perf's parts are one job there: two hosted runners fewer.
         plan.use_xeon(jobs, {"perf": "`x`"}, "xeon")
         self.assertTrue(jobs[plan.PERF_XEON])
         self.assertFalse(any(jobs[part] for part in plan.PERF_PARTS))
-        self.assertEqual(self.reserve(jobs), {"linux": 8, "windows": 2, "macos": 2})
+        self.assertEqual(self.reserve(jobs), {"linux": 8, "windows": 2, "macos": 1})
 
     def test_perf_on_pull_requests_only_for_what_it_measures_or_the_label(self):
         tests_only = ["crates/zgx/tests/overlays.rs"]
@@ -342,6 +351,31 @@ class SelectTests(unittest.TestCase):
         waiting = {"name": "perf-xeon", "status": "queued", "created": now - 1200, "started": None}
         self.assertEqual(plan.perf_runner(True, True, [beat, running, waiting], now), (True, "xeon"))
 
+    def test_parity_guard_runs_where_its_scenes_draw(self):
+        """linux-gpu's Chrome parity step: what the scenes draw with, the
+        guard, a workflow change selecting linux-gpu, unknown changes, and
+        every main push linux-gpu runs on; never without linux-gpu."""
+        def guard(paths, event="pull_request", ref="refs/pull/1/merge", overrides=None):
+            jobs, _ = plan.select(paths, event, overrides=overrides)
+            return plan.parity(paths, event, ref, jobs)[0]
+        for path in ("crates/zgx/src/compose.rs", "crates/zgx-gpu/src/lib.rs", "crates/zgx-text/src/lib.rs",
+                     "vendor/wgpu/src/lib.rs", "Cargo.lock",
+                     "scripts/parity/guard.py", "scripts/parity/baseline-linux.json",
+                     ".github/ci/linux-image/Dockerfile"):
+            self.assertTrue(guard([path]), path)
+        # linux-gpu runs, its scenes untouched; or linux-gpu doesn't run.
+        self.assertFalse(guard(["crates/zgx-3d/src/lib.rs"]))
+        self.assertFalse(guard(["crates/zgx/tests/overlays.rs"]))
+        self.assertFalse(guard(["docs/validation.md"]))
+        self.assertFalse(guard(["crates/zgx-dom/tests/dom.rs"]))
+        # The workflow: where its change selects linux-gpu.
+        self.assertTrue(guard([plan.WORKFLOW], overrides={plan.WORKFLOW: ("linux-gpu",)}))
+        self.assertFalse(guard([plan.WORKFLOW], overrides={plan.WORKFLOW: ("linux-lint",)}))
+        self.assertTrue(guard(None))
+        # main: with every linux-gpu run.
+        self.assertTrue(guard(["crates/zgx-3d/src/lib.rs"], "push", "refs/heads/main"))
+        self.assertFalse(guard(["docs/validation.md"], "push", "refs/heads/main"))
+
     def test_perf_with_every_main_run(self):
         jobs, _ = plan.select(["crates/zgx/tests/overlays.rs"], "push")
         self.assertTrue(all(jobs[job] for job in PERF))
@@ -366,12 +400,16 @@ class SelectTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}\n", block)
 
     def test_workflow_jobs_match(self):
-        """ci.yml's jobs are plan.JOBS, each gated on the plan and admission (perf-xeon on the plan
-        alone: xeon is no runner of the shared pool), all in the result's needs."""
+        """ci.yml's jobs are plan.JOBS but those folded into another (plan.FOLDED), each gated on
+        the plan and admission (perf-xeon on the plan alone: xeon is no runner of the shared
+        pool), all in the result's needs; a job with others folded in runs for any of them, and
+        each one's steps only when it is selected."""
         text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         workflow = set(re.findall(r"^  ([\w-]+):\n(?:    #.*\n)*    needs: \[plan[\],]", text, re.M))
-        self.assertEqual(workflow, set(plan.JOBS))
+        self.assertEqual(workflow, set(plan.JOBS) - set(plan.FOLDED))
         for job, runner in plan.JOBS.items():
+            if job in plan.FOLDED:
+                continue
             block = re.search(rf"^  {re.escape(job)}:\n((?:    .*\n|\s*\n)*)", text, re.M)
             self.assertIsNotNone(block, job)
             # perf merges its parts' counts: created once they end (admit.py's LATE_JOBS).
@@ -382,11 +420,22 @@ class SelectTests(unittest.TestCase):
             admitted = ("${{ !cancelled() && needs.plan.result == 'success' && "
                         "contains(fromJSON('[\"success\", \"skipped\"]'), needs.admit.result)\n      && ")
             if job not in ("perf", plan.PERF_XEON):
-                self.assertIn(f"    if: {admitted}fromJSON(needs.plan.outputs.jobs)", block.group(1), job)
-            gate = re.search(r"if: (?:\$\{\{ !cancelled\(\) && .*\n?.*?)?fromJSON\(needs\.plan\.outputs\.jobs\)"
-                             r"(?:\.(\w+)|\['([\w-]+)'\])(?: \}\})?\n", block.group(1))
-            self.assertIsNotNone(gate, job)
-            self.assertEqual(gate.group(1) or gate.group(2), job)
+                self.assertIn(f"    if: {admitted}", block.group(1), job)
+            folded = [f for f, host in plan.FOLDED.items() if host == job]
+            if folded:
+                flags = " || ".join(f"fromJSON(needs.plan.outputs.jobs){plan_key}"
+                                    for plan_key in [f".{job}" if "-" not in job else f"['{job}']"]
+                                    + [f"['{f}']" if "-" in f else f".{f}" for f in folded])
+                self.assertIn(f"&& ({flags}) }}}}\n", block.group(1), job)
+                # Each one's steps on its own flag.
+                for name in [job, *folded]:
+                    self.assertIn(f"fromJSON(needs.plan.outputs.jobs){'.' + name if '-' not in name else repr([name])[1:-1].join('[]')}",
+                                  block.group(1), name)
+            else:
+                gate = re.search(r"if: (?:\$\{\{ !cancelled\(\) && .*\n?.*?)?fromJSON\(needs\.plan\.outputs\.jobs\)"
+                                 r"(?:\.(\w+)|\['([\w-]+)'\])(?: \}\})?\n", block.group(1))
+                self.assertIsNotNone(gate, job)
+                self.assertEqual(gate.group(1) or gate.group(2), job)
             runs_on = re.search(r"runs-on: (.+)\n", block.group(1)).group(1)
             if job in plan.LINUX:
                 # xeon-linux or hosted, as the plan says (linux_runner), in its image or none.
@@ -396,7 +445,7 @@ class SelectTests(unittest.TestCase):
                 continue
             self.assertIn({"linux": "ubuntu", "macos": "macos", "windows": "windows", "xeon": "xeon"}[runner], runs_on, job)
         needs = re.search(r"name: CI result\n\s+needs: \[(.*)\]", text).group(1)
-        self.assertEqual(set(needs.replace(" ", "").split(",")), {"plan", "admit", *plan.JOBS})
+        self.assertEqual(set(needs.replace(" ", "").split(",")), {"plan", "admit", *plan.JOBS} - set(plan.FOLDED))
 
     def test_result_passes_only_success_and_skipped(self):
         """`CI result` fails on anything but success or skipped: a result GitHub
@@ -446,6 +495,29 @@ class LinuxOnXeonTests(unittest.TestCase):
         # A few waiting is what it is for: still xeon-linux.
         few = up + [self.beat(status="queued", queued_ago=60)] * (plan.XEON_LINUX_BEHIND - 1)
         self.assertTrue(plan.linux_runner(True, True, True, few, self.NOW)[0])
+
+    def test_a_push_to_main_waits_for_xeon_linux_to_write_its_caches(self):
+        up = [self.beat()]
+        behind = up + [self.beat(status="queued", queued_ago=11 * 60, name="linux-test")] * plan.XEON_LINUX_BEHIND
+        self.assertFalse(plan.linux_runner(True, True, True, behind, self.NOW)[0])
+        on, why = plan.linux_runner(True, True, True, behind, self.NOW, waits="main's push writes its warm caches")
+        self.assertTrue(on)
+        self.assertIn("warm caches", why)
+        # Not when xeon-linux is down, a fork's, or its image isn't built.
+        for args in [(True, True, True, []), (True, True, True, [self.beat(started_ago=46 * 60)]),
+                     (True, False, True, up), (True, True, False, up), (False, True, True, up)]:
+            self.assertFalse(plan.linux_runner(*args, self.NOW, waits="a batch")[0], args)
+
+    def test_under_a_backlog_one_run_in_a_share_takes_xeon_linux(self):
+        few = plan.XEON_BACKLOG_RUNS - 1
+        for run in range(plan.XEON_LINUX_SHARE * 2):
+            self.assertEqual(plan.backlog_share(few, run), (True, "xeon-linux"))
+        many = [plan.backlog_share(plan.XEON_BACKLOG_RUNS, run) for run in range(plan.XEON_LINUX_SHARE * 3)]
+        self.assertEqual(sum(on for on, _ in many), 3)
+        self.assertTrue(all(why.startswith("hosted: ") and "runs queued" in why for on, why in many if not on))
+        on, why = plan.backlog_share(None, 0)
+        self.assertFalse(on)
+        self.assertIn("couldn't count", why)
 
     def test_linux_on_xeon_reserves_no_hosted_runner(self):
         jobs = {job: job in plan.LINUX for job in plan.JOBS}
@@ -548,13 +620,16 @@ class WorkflowChangeTests(unittest.TestCase):
         parts = plan.workflow_parts(self.text)
         # Every line is in one part.
         self.assertEqual("".join(parts.values()), self.text.replace("\njobs:\n", "", 1))
-        self.assertTrue(set(plan.JOBS) <= set(parts), set(plan.JOBS) - set(parts))
+        self.assertTrue(set(plan.JOBS) - set(plan.FOLDED) <= set(parts), set(plan.JOBS) - set(parts))
         self.assertEqual(set(parts) - set(plan.JOBS), {"", "plan", "admit", "result"})
 
     def test_a_job_changed_runs_that_job(self):
         self.assertEqual(plan.workflow_jobs(self.text, self.text), ())
-        self.assertEqual(plan.workflow_jobs(self.text, self.edit("macos-metal", "timeout-minutes: 60", "timeout-minutes: 61")),
-                         ("macos-metal",))
+        # A job others are folded into: those too, whose steps its lines hold.
+        self.assertEqual(plan.workflow_jobs(self.text, self.edit("macos", "    needs:", "    # a note\n    needs:")),
+                         ("macos", "macos-metal"))
+        self.assertEqual(plan.workflow_jobs(self.text, self.edit("windows", "    needs:", "    # a note\n    needs:")),
+                         ("windows",))
         self.assertEqual(plan.workflow_jobs(self.text, self.edit("linux-test", "    needs:", "    # a note\n    needs:")),
                          ("linux-test",))
         # A perf part: perf, which runs its parts.
@@ -580,7 +655,9 @@ class WorkflowChangeTests(unittest.TestCase):
             if users - set(plan.JOBS):
                 self.assertEqual(got, plan.ALL, action)
                 continue
-            self.assertEqual(set(got), {"perf" if u in plan.PERF_PARTS + (plan.PERF_XEON,) else u for u in users}, action)
+            want = {"perf" if u in plan.PERF_PARTS + (plan.PERF_XEON,) else u for u in users}
+            want |= {f for f, host in plan.FOLDED.items() if host in users}
+            self.assertEqual(set(got), want, action)
         # The Linux jobs' setup: no macOS job.
         self.assertFalse(set(plan.action_jobs(self.text, ".github/actions/linux-setup/action.yml")) & set(plan.MACOS))
         self.assertEqual(plan.action_jobs(self.text, ".github/actions/nobody-uses-it/action.yml"), plan.ALL)

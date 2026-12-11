@@ -1,8 +1,8 @@
 //! A span's text fading in (`fade_in`): clear at its start, its own colour
 //! once it has faded, in between on the way, and drawn a frame at a time in
 //! Rust: no script runs for it while it fades, and the paragraph doesn't lay
-//! out again. (Its time is the wall clock's, as `ui.now()`'s is: frames
-//! here are paced with real time between them.)
+//! out again. (Its time is the interface's clock's, as `ui.now()`'s is:
+//! the test holds it, 16 ms a frame, however slowly the frames come.)
 
 use std::time::Duration;
 
@@ -29,9 +29,9 @@ fn alphas(app: &mut TestApp, words: &str) -> Vec<(String, u8)> {
     panic!("no rich text under {words}");
 }
 
-fn paced(app: &TestApp, frames: usize) {
+fn paced(app: &TestApp, clock: &zgx::clock::VirtualClock, frames: usize) {
     for _ in 0..frames {
-        std::thread::sleep(Duration::from_millis(16));
+        clock.advance(clock.elapsed() + Duration::from_millis(16), || {});
         app.frames(1);
     }
 }
@@ -47,6 +47,8 @@ return ui.rich {
 
 #[test]
 fn a_span_fades_in_from_clear_to_its_colour_with_no_script_per_frame() {
+    // A loaded machine took longer than the whole fade for its 8 frames.
+    let clock = zgx::clock::VirtualClock::new();
     let mut app = TestApp::inline(SCRIPT);
     app.ui.scene.borrow_mut().resize(600., 200.);
     app.frames(1);
@@ -64,7 +66,7 @@ fn a_span_fades_in_from_clear_to_its_colour_with_no_script_per_frame() {
 
     // On its way: between clear and its own alpha, with no script call.
     let calls = app.calls();
-    paced(&app, 8);
+    paced(&app, &clock, 8);
     let between = alphas(&mut app, "Fading in.");
     assert!(
         between[1].1 > first[1].1 && between[1].1 < 0x80,
@@ -73,7 +75,7 @@ fn a_span_fades_in_from_clear_to_its_colour_with_no_script_per_frame() {
     assert_eq!(app.calls(), calls, "no script runs while it fades");
 
     // Done: its own colour, and no frames asked for after.
-    paced(&app, 20);
+    paced(&app, &clock, 20);
     let done = alphas(&mut app, "Fading in.");
     assert_eq!(done[1].1, 0x80, "faded in to its colour: {done:?}");
     assert_eq!(app.calls(), calls, "no script ran for the whole fade");

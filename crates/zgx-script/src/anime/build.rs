@@ -1,43 +1,58 @@
 //! Turns `animate` and timeline parameters into tracks, resolving them as
 //! anime.js does: per-target delays and durations (functions, `stagger`),
 //! keyframes in all four forms, explicit and current `from` values,
-//! relative values, units and spring durations.
+//! relative values, units and spring durations. A script's parameters and
+//! an app's (`param`) are read alike.
 use super::{
-    api::{EaseUd, ModifierUd, StaggerUd},
     ease::Ease,
     engine::{Callbacks, Composition, Engine, Mark, Modifier, Seg, Span, Timing, Track},
+    param::{AppFn, Func, P, Targets, Tbl},
+    stagger::{From, Stagger},
     target::{Key, Target, Unit},
     value::{self, Op, Raw, RawKind, V},
 };
-use crate::{Vm, element::ElementUd, value::Value};
-use mlua::{Lua, Table};
+use crate::{Vm, value::Value};
+use mlua::Lua;
 use std::rc::Rc;
 
 pub(crate) struct Ctx {
-    pub lua: Lua,
-    pub vm: Rc<Vm>,
+    /// The script making it; none for an app's animation (Odin's, C's).
+    pub script: Option<Rc<dyn super::script::ScriptVm>>,
     pub engine: Rc<Engine>,
 }
 
 /// Parameters with timeline defaults behind them.
 pub(crate) struct Params<'a> {
-    pub own: &'a Table,
-    pub defaults: Option<&'a Table>,
+    pub own: &'a Tbl,
+    pub defaults: Option<&'a Tbl>,
+    /// Set over both (a timeline's `set`: no duration, no ease).
+    pub fixed: &'a [(&'a str, P)],
 }
-impl Params<'_> {
+impl<'a> Params<'a> {
+    pub fn new(own: &'a Tbl, defaults: Option<&'a Tbl>) -> Self {
+        Self {
+            own,
+            defaults,
+            fixed: &[],
+        }
+    }
     /// The first of `names` set here or in the defaults (camelCase and
     /// snake_case spellings are both accepted).
-    pub fn get(&self, names: &[&str]) -> mlua::Value {
+    pub fn get(&self, names: &[&str]) -> P {
+        for (name, v) in self.fixed {
+            if names.contains(name) {
+                return v.clone();
+            }
+        }
         for table in [Some(self.own), self.defaults].into_iter().flatten() {
             for name in names {
-                if let Ok(v) = table.raw_get::<mlua::Value>(*name)
-                    && !v.is_nil()
-                {
+                let v = table.get(name);
+                if !v.is_nil() {
                     return v;
                 }
             }
         }
-        mlua::Value::Nil
+        P::Nil
     }
 }
 
@@ -83,15 +98,26 @@ const RESERVED: &[&str] = &[
     "direction",
 ];
 
-fn err(e: mlua::Error) -> String {
-    e.to_string()
+/// An ease parameter: a name, a function or a spring.
+pub(crate) fn ease(v: &P) -> Result<Option<Ease>, String> {
+    Ok(match v {
+        P::Nil => None,
+        P::Str(s) => Some(Ease::parse(s)?),
+        P::Func(f) => Some(Ease::Script(f.clone())),
+        P::Ease(e) => Some(e.clone()),
+        other => {
+            return Err(format!(
+                "an ease is a name, function or spring, not {}",
+                other.type_name()
+            ));
+        }
+    })
 }
-fn number(v: &mlua::Value) -> Option<f64> {
+pub(crate) fn number(v: &P) -> Option<f64> {
     match v {
-        mlua::Value::Integer(n) => Some(*n as f64),
-        mlua::Value::Number(n) => Some(*n),
-        mlua::Value::String(s) => value::parse_str(&s.to_string_lossy()).kind_num(),
-        mlua::Value::Boolean(b) => Some(*b as u8 as f64),
+        P::Num(n) => Some(*n),
+        P::Str(s) => value::parse_str(s).kind_num(),
+        P::Bool(b) => Some(*b as u8 as f64),
         _ => None,
     }
 }
@@ -105,55 +131,46 @@ impl Raw {
 }
 
 impl Ctx {
-    /// A target as function-based values receive it.
-    fn target_arg(&self, target: &Target) -> mlua::Value {
-        match target {
-            Target::Element(e) => self
-                .lua
-                .create_userdata(ElementUd(e.clone()))
-                .map(mlua::Value::UserData)
-                .unwrap_or(mlua::Value::Nil),
-            Target::State(s) => self
-                .lua
-                .create_userdata(crate::value::State::new(s.clone()))
-                .map(mlua::Value::UserData)
-                .unwrap_or(mlua::Value::Nil),
-            Target::Table(t) => mlua::Value::Table(t.clone()),
+    /// A script's context.
+    pub fn of(vm: Rc<dyn super::script::ScriptVm>, engine: Rc<Engine>) -> Self {
+        Self {
+            script: Some(vm),
+            engine,
+        }
+    }
+    pub fn vm(&self) -> Option<&Vm> {
+        self.script.as_ref().map(|s| s.vm())
+    }
+    pub fn lua(&self) -> Option<&Lua> {
+        self.script.as_ref().map(|s| &s.vm().lua)
+    }
+    /// `f` for target `i` of `n`: a script's function or an app's.
+    fn call_target(&self, f: &Func, target: &Target, i: usize, n: usize) -> Result<P, String> {
+        match f {
+            Func::Script(f) => f.per_target(self, target, i, n),
+            Func::App(f) => match &**f {
+                AppFn::Target(f) => Ok(f(target, i, n)),
+                AppFn::Num(f) => Ok(P::Num(f(i as f64))),
+                AppFn::Clip(_) | AppFn::Drag(_) => Err("a callback is no value".into()),
+            },
         }
     }
     /// Resolves function and stagger values for target `i` of `n`.
-    pub fn per_target(
-        &self,
-        v: mlua::Value,
-        target: &Target,
-        i: usize,
-        n: usize,
-    ) -> Result<mlua::Value, String> {
+    pub fn per_target(&self, v: P, target: &Target, i: usize, n: usize) -> Result<P, String> {
         match v {
-            mlua::Value::Function(f) => self
-                .vm
-                .call::<mlua::Value>(&f, (self.target_arg(target), i + 1, n))
-                .map_err(err),
-            mlua::Value::UserData(ud) if ud.is::<StaggerUd>() => {
-                let stagger = ud.borrow::<StaggerUd>().map_err(err)?.0.clone();
+            P::Func(f) => self.call_target(&f, target, i, n),
+            P::Stagger(stagger) => {
                 let custom = match &stagger.index {
-                    Some(f) => self
-                        .vm
-                        .call::<Option<f64>>(f, (self.target_arg(target), i + 1, n))
-                        .map_err(err)?,
+                    Some(f) => number(&self.call_target(f, target, i, n)?),
                     None => None,
                 };
                 let mut out = stagger.resolve(i, n, custom);
                 if let Some(m) = &stagger.modifier {
-                    out = self.vm.call::<f64>(m, out).map_err(err)?;
+                    out = m.num(out, self.vm());
                 }
                 Ok(match &stagger.unit {
-                    Some(unit) => mlua::Value::String(
-                        self.lua
-                            .create_string(format!("{}{unit}", value::format_number(out)))
-                            .map_err(err)?,
-                    ),
-                    None => mlua::Value::Number(out),
+                    Some(unit) => P::Str(Rc::from(format!("{}{unit}", value::format_number(out)))),
+                    None => P::Num(out),
                 })
             }
             other => Ok(other),
@@ -162,7 +179,7 @@ impl Ctx {
     /// A time in ms (`engine.timeUnit` converts seconds).
     pub fn time(
         &self,
-        v: mlua::Value,
+        v: P,
         target: &Target,
         i: usize,
         n: usize,
@@ -186,29 +203,14 @@ impl Ctx {
             Err(format!("{what} takes milliseconds, not {value}"))
         }
     }
-    pub fn ease(&self, v: &mlua::Value) -> Result<Option<Ease>, String> {
-        Ok(match v {
-            mlua::Value::Nil => None,
-            mlua::Value::String(s) => Some(Ease::parse(&s.to_string_lossy())?),
-            mlua::Value::Function(f) => Some(Ease::Script(f.clone())),
-            mlua::Value::UserData(ud) if ud.is::<EaseUd>() => {
-                Some(ud.borrow::<EaseUd>().map_err(err)?.0.clone())
-            }
-            other => {
-                return Err(format!(
-                    "an ease is a name, function or spring, not {}",
-                    other.type_name()
-                ));
-            }
-        })
+    pub fn ease(&self, v: &P) -> Result<Option<Ease>, String> {
+        ease(v)
     }
     fn modifier(&self, params: &Params) -> Result<Option<Modifier>, String> {
         Ok(match params.get(&["modifier"]) {
-            mlua::Value::Function(f) => Some(Modifier::Script(f)),
-            mlua::Value::UserData(ud) if ud.is::<ModifierUd>() => {
-                Some(ud.borrow::<ModifierUd>().map_err(err)?.0.clone())
-            }
-            mlua::Value::Nil => match number(&params.get(&["round"])) {
+            P::Func(f) => Some(Modifier::Script(f)),
+            P::Modifier(m) => Some(m),
+            P::Nil => match number(&params.get(&["round"])) {
                 // anime.js v3: `round: 10` keeps one decimal.
                 Some(r) if r > 0. => Some(Modifier::Round(r.log10().max(0.).round())),
                 _ => None,
@@ -221,10 +223,10 @@ impl Ctx {
             }
         })
     }
-    fn composition(v: &mlua::Value) -> Result<Option<Composition>, String> {
+    fn composition(v: &P) -> Result<Option<Composition>, String> {
         Ok(match v {
-            mlua::Value::Nil => None,
-            mlua::Value::String(s) => Some(match &*s.to_string_lossy() {
+            P::Nil => None,
+            P::Str(s) => Some(match &**s {
                 "replace" => Composition::Replace,
                 "none" => Composition::None,
                 "add" | "blend" => Composition::Add,
@@ -237,29 +239,22 @@ impl Ctx {
     /// A written value in the key's canonical unit, relative to `from`.
     fn to_v(
         &self,
-        v: &mlua::Value,
+        v: &P,
         key: &Key,
         target: &Target,
         from: &V,
     ) -> Result<(V, Option<Rc<str>>), String> {
         let raw = match v {
-            mlua::Value::Integer(n) => Raw {
-                op: Op::Set,
-                kind: RawKind::Num(*n as f64, None),
-            },
-            mlua::Value::Number(n) => Raw {
+            P::Num(n) => Raw {
                 op: Op::Set,
                 kind: RawKind::Num(*n, None),
             },
-            mlua::Value::String(s) => value::parse_str(&s.to_string_lossy()),
-            mlua::Value::Boolean(b) => Raw {
+            P::Str(s) => value::parse_str(s),
+            P::Bool(b) => Raw {
                 op: Op::Set,
                 kind: RawKind::Other(Value::Bool(*b)),
             },
-            other => {
-                let value: Value = self.lua.unpack(other.clone()).map_err(err)?;
-                value::parse(&value)
-            }
+            other => value::parse(&other.value(self.lua())?),
         };
         let base = from.num().unwrap_or(0.);
         let relative = |n: f64| match raw.op {
@@ -314,8 +309,8 @@ impl Ctx {
 
 /// One keyframe of one property.
 struct Kf {
-    to: mlua::Value,
-    from: Option<mlua::Value>,
+    to: P,
+    from: Option<P>,
     duration: Option<f64>,
     delay: f64,
     ease: Option<Ease>,
@@ -323,7 +318,7 @@ struct Kf {
     modifier: Option<Modifier>,
 }
 impl Kf {
-    fn to(to: mlua::Value) -> Self {
+    fn to(to: P) -> Self {
         Self {
             to,
             from: None,
@@ -338,44 +333,35 @@ impl Kf {
 
 /// Reads a property's value into keyframes and whether they split the
 /// duration evenly (value arrays and parameter arrays without durations).
-fn keyframes(
-    ctx: &Ctx,
-    v: mlua::Value,
-    target: &Target,
-    i: usize,
-    n: usize,
-) -> Result<Vec<Kf>, String> {
+fn keyframes(ctx: &Ctx, v: P, target: &Target, i: usize, n: usize) -> Result<Vec<Kf>, String> {
     let v = ctx.per_target(v, target, i, n)?;
-    let mlua::Value::Table(t) = &v else {
+    let P::Table(t) = &v else {
         return Ok(vec![Kf::to(v)]);
     };
-    if t.raw_len() == 0 {
+    if t.len() == 0 {
         // A tween parameter object: { to, from, duration, delay, ease, … }.
-        if t.contains_key("to").map_err(err)? || t.contains_key("from").map_err(err)? {
+        if t.has("to") || t.has("from") {
             return Ok(vec![object_kf(ctx, t, target, i, n)?]);
         }
         return Ok(vec![Kf::to(v)]);
     }
-    let items: Vec<mlua::Value> = t
-        .sequence_values::<mlua::Value>()
-        .collect::<mlua::Result<_>>()
-        .map_err(err)?;
+    let items = t.list()?;
     if items
         .iter()
-        .all(|item| matches!(item, mlua::Value::Table(t) if t.raw_len() == 0))
+        .all(|item| matches!(item, P::Table(t) if t.len() == 0))
     {
         return items
             .into_iter()
             .map(|item| match item {
-                mlua::Value::Table(t) => object_kf(ctx, &t, target, i, n),
+                P::Table(t) => object_kf(ctx, &t, target, i, n),
                 _ => unreachable!(),
             })
             .collect();
     }
     // A value array: the first value is where it starts.
     let mut items = items.into_iter();
-    let first = items.next().unwrap_or(mlua::Value::Nil);
-    let rest: Vec<mlua::Value> = items.collect();
+    let first = items.next().unwrap_or(P::Nil);
+    let rest: Vec<P> = items.collect();
     if rest.is_empty() {
         return Ok(vec![Kf::to(first)]);
     }
@@ -383,31 +369,28 @@ fn keyframes(
     kfs[0].from = Some(first);
     Ok(kfs)
 }
-fn object_kf(ctx: &Ctx, t: &Table, target: &Target, i: usize, n: usize) -> Result<Kf, String> {
-    let get = |k: &str| t.raw_get::<mlua::Value>(k).map_err(err);
-    let to = ctx.per_target(get("to")?, target, i, n)?;
-    let from = match get("from")? {
-        mlua::Value::Nil => None,
+fn object_kf(ctx: &Ctx, t: &Tbl, target: &Target, i: usize, n: usize) -> Result<Kf, String> {
+    let to = ctx.per_target(t.get("to"), target, i, n)?;
+    let from = match t.get("from") {
+        P::Nil => None,
         f => Some(ctx.per_target(f, target, i, n)?),
     };
-    let duration = match get("duration")? {
-        mlua::Value::Nil => None,
+    let duration = match t.get("duration") {
+        P::Nil => None,
         d => Some(ctx.time(d, target, i, n, 0.)?),
     };
-    let modifier = match get("modifier")? {
-        mlua::Value::Function(f) => Some(Modifier::Script(f)),
-        mlua::Value::UserData(ud) if ud.is::<ModifierUd>() => {
-            Some(ud.borrow::<ModifierUd>().map_err(err)?.0.clone())
-        }
+    let modifier = match t.get("modifier") {
+        P::Func(f) => Some(Modifier::Script(f)),
+        P::Modifier(m) => Some(m),
         _ => None,
     };
     Ok(Kf {
         to,
         from,
         duration,
-        delay: ctx.time(get("delay")?, target, i, n, 0.)?,
-        ease: ctx.ease(&get("ease")?)?,
-        composition: Ctx::composition(&get("composition")?)?,
+        delay: ctx.time(t.get("delay"), target, i, n, 0.)?,
+        ease: ctx.ease(&t.get("ease"))?,
+        composition: Ctx::composition(&t.get("composition"))?,
         modifier,
     })
 }
@@ -437,15 +420,7 @@ pub(crate) fn compile(
         Ctx::composition(&params.get(&["composition"]))?.unwrap_or(Composition::Replace);
     let modifier = ctx.modifier(params)?;
     let mut tracks: Vec<Track> = Vec::new();
-    let names: Vec<(String, mlua::Value)> = params
-        .own
-        .pairs::<mlua::Value, mlua::Value>()
-        .filter_map(|pair| match pair {
-            Ok((mlua::Value::String(k), v)) => Some((k.to_string_lossy(), v)),
-            _ => None,
-        })
-        .filter(|(k, _)| !RESERVED.contains(&k.as_str()))
-        .collect();
+    let names: Vec<(Rc<str>, P)> = params.own.named(RESERVED)?;
     for (i, target) in targets.iter().enumerate() {
         let delay = ctx.time(params.get(&["delay"]), target, i, n, 0.)?;
         let spring_duration = base_ease
@@ -560,14 +535,12 @@ pub(crate) fn compile(
         };
         for (name, v) in &names {
             let key = target.key_for(name)?;
-            if let mlua::Value::UserData(ud) = v
-                && let Ok(along) = ud.borrow::<super::api::PathValueUd>()
-            {
+            if let P::Path(sampler, axis) = v {
                 add(
                     key,
-                    vec![Kf::to(mlua::Value::Nil)],
+                    vec![Kf::to(P::Nil)],
                     false,
-                    Some((along.0.clone(), along.1)),
+                    Some((sampler.clone(), *axis)),
                 )?;
                 continue;
             }
@@ -576,7 +549,7 @@ pub(crate) fn compile(
             add(key, kfs, share, None)?;
         }
         // `keyframes`: a list of property sets, or percentages of the duration.
-        if let mlua::Value::Table(list) = params.get(&["keyframes"]) {
+        if let P::Table(list) = params.get(&["keyframes"]) {
             for (key, kfs) in keyframe_param(ctx, &list, target, i, n, duration)? {
                 add(key, kfs, false, None)?;
             }
@@ -602,7 +575,7 @@ pub(crate) fn compile(
 /// through every property; percentages place each at a share of `duration`.
 fn keyframe_param(
     ctx: &Ctx,
-    list: &Table,
+    list: &Tbl,
     target: &Target,
     i: usize,
     n: usize,
@@ -624,28 +597,23 @@ fn keyframe_param(
             per_key.push((key, vec![kf], end));
         }
     };
-    let props = |t: &Table| -> Result<Vec<(String, mlua::Value)>, String> {
-        t.pairs::<String, mlua::Value>()
-            .filter(|p| {
-                p.as_ref().map_or(true, |(k, _)| {
-                    !RESERVED.contains(&k.as_str()) || k == "ease"
-                })
-            })
-            .collect::<mlua::Result<Vec<_>>>()
-            .map_err(err)
-            .map(|v| v.into_iter().filter(|(k, _)| k != "ease").collect())
+    let props = |t: &Tbl| t.named(RESERVED);
+    let table = |p: P| match p {
+        P::Table(t) => Ok(t),
+        other => Err(format!("a keyframe is a table, not {}", other.type_name())),
     };
-    if list.raw_len() > 0 {
-        let frames: Vec<Table> = list
-            .sequence_values::<Table>()
-            .collect::<mlua::Result<_>>()
-            .map_err(err)?;
+    if list.len() > 0 {
+        let frames: Vec<Tbl> = list
+            .list()?
+            .into_iter()
+            .map(table)
+            .collect::<Result<_, String>>()?;
         let share = duration / frames.len().max(1) as f64;
         let mut cursor = 0.;
         for frame in &frames {
-            let length = ctx.time(frame.raw_get("duration").map_err(err)?, target, i, n, share)?;
-            let delay = ctx.time(frame.raw_get("delay").map_err(err)?, target, i, n, 0.)?;
-            let ease = ctx.ease(&frame.raw_get("ease").map_err(err)?)?;
+            let length = ctx.time(frame.get("duration"), target, i, n, share)?;
+            let delay = ctx.time(frame.get("delay"), target, i, n, 0.)?;
+            let ease = ctx.ease(&frame.get("ease"))?;
             let at = cursor + delay;
             for (name, v) in props(frame)? {
                 let key = target.key_for(&name)?;
@@ -657,23 +625,23 @@ fn keyframe_param(
             cursor = at + length;
         }
     } else {
-        let mut stops: Vec<(f64, Table)> = list
-            .pairs::<String, Table>()
-            .map(|p| {
-                let (k, t) = p.map_err(err)?;
+        let mut stops: Vec<(f64, Tbl)> = list
+            .named(&[])?
+            .into_iter()
+            .map(|(k, t)| {
                 let pct: f64 = k
                     .trim()
                     .trim_end_matches('%')
                     .parse()
                     .map_err(|_| format!("bad keyframe `{k}`"))?;
-                Ok((pct / 100., t))
+                Ok((pct / 100., table(t)?))
             })
             .collect::<Result<_, String>>()?;
         stops.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut last_at: Vec<(Key, f64)> = Vec::new();
         for (pct, frame) in &stops {
             let at = pct * duration;
-            let ease = ctx.ease(&frame.raw_get("ease").map_err(err)?)?;
+            let ease = ctx.ease(&frame.get("ease"))?;
             for (name, v) in props(frame)? {
                 let key = target.key_for(&name)?;
                 let previous = last_at.iter().find(|(k, _)| *k == key).map(|(_, t)| *t);
@@ -709,8 +677,8 @@ fn keyframe_param(
 /// Clip timing from playback parameters.
 pub(crate) fn timing(ctx: &Ctx, params: &Params) -> Result<Timing, String> {
     let loops = match params.get(&["loop"]) {
-        mlua::Value::Boolean(true) => f64::INFINITY,
-        mlua::Value::Nil | mlua::Value::Boolean(false) => 0.,
+        P::Bool(true) => f64::INFINITY,
+        P::Nil | P::Bool(false) => 0.,
         v => number(&v)
             .filter(|count| !count.is_nan())
             .ok_or("loop is a count or true")?
@@ -723,10 +691,11 @@ pub(crate) fn timing(ctx: &Ctx, params: &Params) -> Result<Timing, String> {
             v => Ok(v),
         }
     };
-    let flag = |names: &[&str]| matches!(params.get(names), mlua::Value::Boolean(true));
-    let direction = match params.get(&["direction"]) {
-        mlua::Value::String(s) => s.to_string_lossy(),
-        _ => String::new(),
+    let flag = |names: &[&str]| matches!(params.get(names), P::Bool(true));
+    let direction = params.get(&["direction"]);
+    let direction = match &direction {
+        P::Str(s) => &**s,
+        _ => "",
     };
     Ok(Timing {
         delay: 0.,
@@ -742,16 +711,17 @@ pub(crate) fn timing(ctx: &Ctx, params: &Params) -> Result<Timing, String> {
         playback_ease: ctx.ease(&params.get(&["playbackEase", "playback_ease"]))?,
         frame_rate: finite(&["frameRate", "frame_rate"], "frameRate")?,
         // `autoplay = onScroll(…)` hands playback to the scroll.
-        autoplay: !matches!(
-            params.get(&["autoplay"]),
-            mlua::Value::Boolean(false) | mlua::Value::UserData(_)
-        ),
+        autoplay: match params.get(&["autoplay"]) {
+            P::Bool(false) | P::Scroll(_) => false,
+            P::Other(v) => !v.is_userdata(),
+            _ => true,
+        },
     })
 }
 
 pub(crate) fn callbacks(params: &Params) -> Callbacks {
     let f = |names: &[&str]| match params.get(names) {
-        mlua::Value::Function(f) => Some(f),
+        P::Func(f) => Some(f),
         _ => None,
     };
     Callbacks {
@@ -812,31 +782,124 @@ pub(crate) fn unroll(tracks: Vec<Track>, timing: &Timing) -> (Vec<Track>, f64) {
 /// A timeline operation, replayed whenever the timeline builds.
 pub(crate) enum TlOp {
     Add {
-        targets: mlua::Value,
-        params: Table,
-        position: mlua::Value,
+        targets: Targets,
+        params: Tbl,
+        position: P,
     },
     Timer {
-        params: Table,
-        position: mlua::Value,
+        params: Tbl,
+        position: P,
     },
     Set {
-        targets: mlua::Value,
-        params: Table,
-        position: mlua::Value,
+        targets: Targets,
+        params: Tbl,
+        position: P,
     },
     Call {
-        f: mlua::Function,
-        position: mlua::Value,
+        f: Func,
+        position: P,
     },
     Label {
         name: String,
-        position: mlua::Value,
+        position: P,
     },
     Sync {
         clip: Rc<super::engine::Clip>,
-        position: mlua::Value,
+        position: P,
     },
+}
+
+/// `stagger(value, params)`: a script's or an app's.
+pub(crate) fn stagger(v: &P, params: &Tbl) -> Result<Stagger, String> {
+    let parse = |v: &P| -> Result<(f64, Option<Rc<str>>), String> {
+        Ok(match v {
+            P::Num(n) => (*n, None),
+            P::Str(s) => match value::parse_str(s).kind {
+                RawKind::Num(n, unit) => (n, unit),
+                _ => return Err("stagger takes a number, a number with a unit, or a range".into()),
+            },
+            other => return Err(format!("stagger cannot take {}", other.type_name())),
+        })
+    };
+    let (value, range_end, unit) = match v {
+        P::Table(t) => {
+            let range = t.list()?;
+            let (a, ua) = parse(range.first().unwrap_or(&P::Nil))?;
+            let (b, ub) = parse(range.get(1).unwrap_or(&P::Nil))?;
+            (a, Some(b), ub.or(ua))
+        }
+        other => {
+            let (a, u) = parse(other)?;
+            (a, None, u)
+        }
+    };
+    let from = match params.get("from") {
+        P::Nil => From::Index(0.),
+        P::Str(s) => match &*s {
+            "first" => From::Index(0.),
+            "center" => From::Center,
+            "last" => From::Last,
+            "random" => From::Random,
+            other => return Err(format!("unknown stagger from `{other}`")),
+        },
+        v => From::Index(number(&v).ok_or_else(|| {
+            format!(
+                "stagger's from is an index or a name, not {}",
+                v.type_name()
+            )
+        })?),
+    };
+    let grid = match params.get("grid") {
+        P::Table(g) => {
+            let sizes = g.list()?;
+            let size = |i: usize| {
+                sizes
+                    .get(i)
+                    .and_then(number)
+                    .map(|n| n as usize)
+                    .ok_or("a stagger's grid is { columns, rows }")
+            };
+            Some((size(0)?, size(1)?))
+        }
+        _ => None,
+    };
+    let axis = match params.get("axis") {
+        P::Str(a) => a.chars().next(),
+        _ => None,
+    };
+    let func = |key: &str| match params.get(key) {
+        P::Func(f) => Some(f),
+        _ => None,
+    };
+    let num = |key: &str| number(&params.get(key));
+    Ok(Stagger::new(
+        value,
+        range_end,
+        unit,
+        num("start"),
+        from,
+        matches!(params.get("reversed"), P::Bool(true)),
+        ease(&params.get("ease"))?,
+        grid,
+        axis,
+        num("total").map(|n| n as usize),
+        func("use"),
+        func("modifier"),
+    ))
+}
+
+/// The targets `targets` names now.
+pub(crate) fn targets(ctx: &Ctx, targets: &Targets) -> Result<Vec<Target>, String> {
+    match targets {
+        Targets::Lua(v) => v.resolve(ctx),
+        Targets::Selectors(s) => Ok(ctx
+            .engine
+            .elements
+            .select(s)
+            .into_iter()
+            .map(Target::Element)
+            .collect()),
+    }
 }
 
 struct Cursor {
@@ -847,15 +910,14 @@ struct Cursor {
 /// end), `<<` (previous start), either with `+=`/`-=`, or a label with them.
 fn position(
     ctx: &Ctx,
-    v: &mlua::Value,
+    v: &P,
     cursor: &Cursor,
     labels: &std::collections::HashMap<String, f64>,
 ) -> Result<f64, String> {
     let text = match v {
-        mlua::Value::Nil => return Ok(cursor.end),
-        mlua::Value::Integer(n) => return Ok(ctx.engine.ms(*n as f64)),
-        mlua::Value::Number(n) => return Ok(ctx.engine.ms(*n)),
-        mlua::Value::String(s) => s.to_string_lossy(),
+        P::Nil => return Ok(cursor.end),
+        P::Num(n) => return Ok(ctx.engine.ms(*n)),
+        P::Str(s) => s.clone(),
         other => {
             return Err(format!(
                 "a position is a time, label or relative string, not {}",
@@ -911,7 +973,7 @@ pub(crate) fn build_timeline(
     ctx: &Ctx,
     clip: &Rc<super::engine::Clip>,
     ops: &[TlOp],
-    defaults: Option<&Table>,
+    defaults: Option<&Tbl>,
 ) -> Result<(), String> {
     let mut tracks: Vec<Track> = Vec::new();
     let mut marks: Vec<(f64, Mark)> = Vec::new();
@@ -935,10 +997,16 @@ pub(crate) fn build_timeline(
             } => {
                 let at = position_of(ctx, position, &cursor, &labels)?;
                 let set = matches!(op, TlOp::Set { .. });
-                let targets = super::api::targets(ctx, targets.clone())?;
+                let targets = self::targets(ctx, targets)?;
+                // A `set` takes no time, eased by nothing.
+                let set_fixed = [
+                    ("duration", P::Num(0.)),
+                    ("ease", P::Str(Rc::from("linear"))),
+                ];
                 let params_ref = Params {
                     own: params,
                     defaults: if set { None } else { defaults },
+                    fixed: if set { &set_fixed[..] } else { &[] },
                 };
                 let current = |target: &Target, key: &Key, local: f64| -> Option<V> {
                     let time = at + local;
@@ -947,28 +1015,9 @@ pub(crate) fn build_timeline(
                             && t.key == *key
                             && t.segs.first().is_some_and(|s| s.start <= time)
                     })?;
-                    track.at(time, Some(&ctx.vm))
+                    track.at(time, ctx.vm())
                 };
-                let compiled = if set {
-                    let zero = ctx.lua.create_table().map_err(err)?;
-                    for pair in params.pairs::<mlua::Value, mlua::Value>() {
-                        let (k, v) = pair.map_err(err)?;
-                        zero.raw_set(k, v).map_err(err)?;
-                    }
-                    zero.raw_set("duration", 0).map_err(err)?;
-                    zero.raw_set("ease", "linear").map_err(err)?;
-                    compile(
-                        ctx,
-                        &targets,
-                        &Params {
-                            own: &zero,
-                            defaults: None,
-                        },
-                        &current,
-                    )?
-                } else {
-                    compile(ctx, &targets, &params_ref, &current)?
-                };
+                let compiled = compile(ctx, &targets, &params_ref, &current)?;
                 let mut timing = timing(ctx, &params_ref)?;
                 timing.iteration = compiled.iteration;
                 let (child, length) = unroll(compiled.tracks, &timing);
@@ -997,10 +1046,7 @@ pub(crate) fn build_timeline(
             }
             TlOp::Timer { params, position } => {
                 let at = position_of(ctx, position, &cursor, &labels)?;
-                let params_ref = Params {
-                    own: params,
-                    defaults,
-                };
+                let params_ref = Params::new(params, defaults);
                 let mut timing = timing(ctx, &params_ref)?;
                 timing.iteration = match number(&params_ref.get(&["duration"])) {
                     Some(d) => ctx.ms("duration", d)?.max(0.),
@@ -1072,7 +1118,7 @@ pub(crate) fn build_timeline(
 }
 fn position_of(
     ctx: &Ctx,
-    v: &mlua::Value,
+    v: &P,
     cursor: &Cursor,
     labels: &std::collections::HashMap<String, f64>,
 ) -> Result<f64, String> {

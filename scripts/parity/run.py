@@ -3,7 +3,8 @@
 
 Renders every scene of `crates/zgx-gpu/examples/chrome_parity.rs` with zgx
 (offscreen, on the real GPU) and with Chrome's headless shell, twice: GPU
-raster (the reference, as Chrome draws on screen) and software raster. Prints
+raster (the reference, as Chrome draws on screen with a GPU; on Linux on
+SwiftShader, so a machine without one draws it too) and software raster. Prints
 two tables per scale, by scene and by category: zgx against Chrome, and
 Chrome's software raster against its GPU raster (the noise floor: a
 difference below it is Chrome's own). Then a third, of geometry: how far
@@ -14,6 +15,10 @@ goes to report.txt and report.json too.
 
     cargo build -p zgx-gpu --example chrome_parity
     python3 scripts/parity/run.py --chrome <chrome-headless-shell> [--out DIR]
+        [--only flex_chips,shadows,text_*]
+
+`--only` runs the scenes named, those of the categories named, and those
+whose names start with a name ending in `*`.
 
 Compare each OS's zgx with Chrome on the same OS. On Linux, Chrome hints
 fonts as fontconfig says (`fc-match -v sans-serif`), as a desktop Chrome
@@ -33,14 +38,32 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# GPU raster as Chrome draws on screen there: ANGLE on Metal on macOS, on GL
-# on Linux, on Direct3D 11 on Windows (Chrome's defaults there; headless
-# falls back to software raster without them).
+# GPU raster, as Chrome draws on screen with a usable GPU: ANGLE on Metal on
+# macOS, on Direct3D 11 on Windows; on Linux ANGLE on SwiftShader, the same
+# Ganesh raster on the CPU, so every machine (CI has no GPU) draws the same
+# pictures: on a real GPU (ANGLE on GL or Vulkan) Chrome's edges are within
+# 4 levels of it. Asked for ANGLE on GL without a GPU, the headless shell
+# drew in software raster without a word (`check_gpu_raster`).
 GPU_FLAGS = {
     "Darwin": ["--use-angle=metal", "--enable-gpu-rasterization"],
-    "Linux": ["--use-angle=gl", "--enable-gpu-rasterization", "--ignore-gpu-blocklist"],
+    "Linux": [
+        "--use-angle=swiftshader",
+        "--enable-unsafe-swiftshader",
+        "--enable-gpu-rasterization",
+        "--ignore-gpu-blocklist",
+    ],
     "Windows": ["--use-angle=d3d11", "--enable-gpu-rasterization", "--ignore-gpu-blocklist"],
 }
+SOFTWARE_FLAGS = ["--disable-gpu"]
+# A circle and a bordered rounded box: GPU raster covers their edges by
+# distance, software raster by Skia's polygons, so the two pictures differ.
+PROBE = (
+    '<body style="margin:0;background:#fff">'
+    '<div style="position:absolute;left:10px;top:10px;width:48px;height:48px;'
+    'border-radius:24px;background:#000"></div>'
+    '<div style="position:absolute;left:70px;top:10px;width:60px;height:40px;'
+    'border-radius:12px;border:3px solid #036;background:#9cf"></div>'
+)
 # Ubuntu's AppArmor leaves an unpacked Chrome no sandbox; it loads only the
 # pages this writes.
 # Greyscale text: Chrome antialiases text in LCD subpixels where fontconfig
@@ -71,6 +94,44 @@ def linux_hinting():
     style = re.search(r"^\s*hintstyle: (\d)", pattern, re.M)
     return HINT_STYLES.get(style.group(1)) if style else None
 FAR = 0.5
+
+
+def screenshot(chrome, flags, page, shot, width, height, scale, profile):
+    subprocess.run(
+        [
+            chrome,
+            f"--screenshot={shot}",
+            f"--window-size={int(float(width))},{int(float(height))}",
+            f"--force-device-scale-factor={scale}",
+            "--hide-scrollbars",
+            "--virtual-time-budget=2000",
+            f"--user-data-dir={profile}",
+            *COMMON_FLAGS.get(platform.system(), []),
+            *flags,
+            pathlib.Path(page).as_uri(),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def check_gpu_raster(chrome, out, profile):
+    """Fail unless GPU_FLAGS draw in GPU raster here: a headless shell that
+    can't have the GPU it was asked for falls back to software raster without
+    a word, and every table would compare against the wrong Chrome."""
+    page = os.path.join(out, "gpu-raster-probe.html")
+    with open(page, "w") as f:
+        f.write(PROBE)
+    shots = []
+    for tag, flags in (("gpu", GPU_FLAGS.get(platform.system(), [])), ("software", SOFTWARE_FLAGS)):
+        shot = os.path.join(out, f"gpu-raster-probe.{tag}.png")
+        screenshot(chrome, flags, page, shot, 140, 70, 1, profile)
+        with open(shot, "rb") as f:
+            shots.append(f.read())
+    if shots[0] == shots[1]:
+        raise SystemExit("Chrome drew GPU_FLAGS' picture in software raster: no GPU raster here")
+    return f"{sum(a != b for a, b in zip(*shots)) + abs(len(shots[0]) - len(shots[1]))} bytes"
 
 
 def chrome_geometry(chrome, flags, page, width, height, scale):
@@ -180,44 +241,55 @@ def main():
     )
     parser.add_argument("--out", default=None, help="where the pictures go")
     parser.add_argument("--scales", default="1,2")
+    parser.add_argument(
+        "--only",
+        default="",
+        help="scenes to run, by name or category, comma separated; a name ending in * is a prefix",
+    )
+    parser.add_argument(
+        "--raster",
+        choices=("gpu", "cpu"),
+        default="gpu",
+        help="Chrome's raster to compare with: GPU (as on screen, checked) or software",
+    )
+    parser.add_argument(
+        "--skip-noise",
+        action="store_true",
+        help="no software raster pass (the noise floor): guard.py's check, whose baseline has it",
+    )
     args = parser.parse_args()
     out = os.path.abspath(args.out or tempfile.mkdtemp(prefix="chrome-parity-"))
-    gpu = GPU_FLAGS.get(platform.system(), [])
+    gpu = GPU_FLAGS.get(platform.system(), []) if args.raster == "gpu" else SOFTWARE_FLAGS
     profile = tempfile.mkdtemp(prefix="chrome-parity-profile-")
     report = []
     if platform.system() == "Linux" and (hinting := linux_hinting()):
         COMMON_FLAGS["Linux"].append(f"--font-render-hinting={hinting}")
         report.append(f"Chrome hints as fontconfig does here: {hinting}")
+    os.makedirs(out, exist_ok=True)
+    if args.raster == "gpu":
+        report.append(f"Chrome raster: gpu (its probe differs from software raster's by {check_gpu_raster(args.chrome, out, profile)})")
+    else:
+        report.append("Chrome raster: cpu (software)")
     results = {}
     for scale in args.scales.split(","):
         results[scale] = {}
         drawn = subprocess.run(
-            [args.bin, "render", out, scale], check=True, capture_output=True, text=True
+            [args.bin, "render", out, scale],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "ZGX_PARITY_ONLY": args.only},
         )
-        if not report:
+        if len(results) == 1:
             report += [line for line in drawn.stderr.splitlines() if line.startswith("zgx on")] + [""]
         with open(os.path.join(out, "scenes.tsv")) as f:
             scenes = [line.rstrip("\n").split("\t") for line in f if line.strip()]
         for name, _category, width, height in scenes:
-            for tag, flags in (("chrome", gpu), ("chrome-sw", ["--disable-gpu"])):
+            rasters = (("chrome", gpu),) + (() if args.skip_noise else (("chrome-sw", SOFTWARE_FLAGS),))
+            for tag, flags in rasters:
                 shot = os.path.join(out, f"{name}@{scale}x.{tag}.png")
-                subprocess.run(
-                    [
-                        args.chrome,
-                        f"--screenshot={shot}",
-                        f"--window-size={int(float(width))},{int(float(height))}",
-                        f"--force-device-scale-factor={scale}",
-                        "--hide-scrollbars",
-                        "--virtual-time-budget=2000",
-                        f"--user-data-dir={profile}",
-                        *COMMON_FLAGS.get(platform.system(), []),
-                        *flags,
-                        pathlib.Path(out, f"{name}.html").as_uri(),
-                    ],
-                    check=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                page = os.path.join(out, f"{name}.html")
+                screenshot(args.chrome, flags, page, shot, width, height, scale, profile)
         laid_out = []
         for name, category, width, height in scenes:
             with open(os.path.join(out, f"{name}@{scale}x.zgx.json")) as f:
@@ -233,7 +305,10 @@ def main():
             with open(os.path.join(out, f"{name}@{scale}x.chrome.json"), "w") as f:
                 json.dump(chrome, f)
             laid_out.append((name, category, offsets(zgx, chrome)))
-        for title, a in (("zgx against Chrome", "zgx"), ("noise floor: Chrome software against GPU raster", "chrome-sw")):
+        tables = (("zgx against Chrome", "zgx"),)
+        if not args.skip_noise:
+            tables += (("noise floor: Chrome software against GPU raster", "chrome-sw"),)
+        for title, a in tables:
             table = subprocess.run(
                 [args.bin, "diff", out, scale, a, "chrome"],
                 check=True,
