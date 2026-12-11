@@ -627,6 +627,8 @@ impl Scene {
     /// place of an image mask; `None`, or a mask of no image: no more mask.
     /// Its image is made at the next flush, and again whenever the box's
     /// size or the display's scale changes.
+    /// With a clip path too (`set_clip_path`), both apply, as Chrome's do:
+    /// what shows is the clip's shape times the mask's alpha.
     pub fn set_css_mask(&mut self, id: NodeId, mask: Option<&crate::decoration::CssMask>) {
         let mask = mask.filter(|mask| mask.masks());
         // Most styled nodes: none, and none held anywhere.
@@ -634,34 +636,53 @@ impl Scene {
         {
             return;
         }
-        let held = (self.cold.as_ref())
-            .and_then(|cold| cold.mask_gradients.get(&id))
-            .and_then(|(of, _)| match of {
-                MadeMask::Css(mask) => Some(mask),
-                MadeMask::Gradient(_) | MadeMask::Clip(_) => None,
-            });
-        // A clip path holds its mask (`set_clip_path`, applied first): it
-        // wins, as the two aren't drawn together yet, and a mount that sets
-        // both leaves it as it was.
-        let clipped = (self.cold.as_ref())
-            .and_then(|cold| cold.mask_gradients.get(&id))
-            .is_some_and(|(of, _)| matches!(of, MadeMask::Clip(_)));
-        if mask.is_some() && clipped {
-            return;
-        }
+        let (clip, held) = self.clip_and_css_mask(id);
         if !self.contains(id) || held == mask {
             return;
         }
-        let had = held.is_some();
+        let clip = clip.cloned();
+        self.hold_clip_and_mask(id, clip, mask.cloned());
+    }
+    /// Node `id`'s clip path (`set_clip_path`) and CSS mask
+    /// (`set_css_mask`), as held.
+    fn clip_and_css_mask(
+        &self,
+        id: NodeId,
+    ) -> (
+        Option<&crate::decoration::CssClipPath>,
+        Option<&crate::decoration::CssMask>,
+    ) {
+        let held = (self.cold.as_ref()).and_then(|cold| cold.mask_gradients.get(&id));
+        match held.map(|(of, _)| of) {
+            Some(MadeMask::Clip(clip)) => (Some(clip), None),
+            Some(MadeMask::Css(mask)) => (None, Some(mask)),
+            Some(MadeMask::ClipMasked(both)) => (Some(&both.0), Some(&both.1)),
+            Some(MadeMask::Gradient(_)) | None => (None, None),
+        }
+    }
+    /// Node `id`'s mask made from `clip` and `mask` from the next flush, in
+    /// place of what it held; neither: no more mask.
+    fn hold_clip_and_mask(
+        &mut self,
+        id: NodeId,
+        clip: Option<crate::decoration::CssClipPath>,
+        mask: Option<crate::decoration::CssMask>,
+    ) {
+        let had = self.clip_and_css_mask(id) != (None, None);
+        let made = match (clip, mask) {
+            (Some(clip), Some(mask)) => Some(MadeMask::ClipMasked(Box::new((clip, mask)))),
+            (Some(clip), None) => Some(MadeMask::Clip(clip)),
+            (None, Some(mask)) => Some(MadeMask::Css(mask)),
+            (None, None) => None,
+        };
         let maps = self.cold.get_or_insert_default();
-        match mask {
-            Some(mask) => {
-                let made = MadeMask::Css(mask.clone());
+        match made {
+            Some(made) => {
                 maps.mask_gradients.insert(id, (made, (-1., -1., -1.)));
             }
             None => {
-                maps.mask_gradients.remove(&id);
                 if had {
+                    maps.mask_gradients.remove(&id);
                     self.set_mask(id, None);
                 }
             }
@@ -699,38 +720,19 @@ impl Scene {
     /// Clip node `id`'s subtree to `clip` (CSS's `clip-path`), in place of
     /// an image mask; `None`: no more clip. Its mask is made at the next
     /// flush, and again whenever the box's size or the display's scale
-    /// changes.
+    /// changes. With a CSS mask too (`set_css_mask`), both apply.
     pub fn set_clip_path(&mut self, id: NodeId, clip: Option<&crate::decoration::CssClipPath>) {
         // Most styled nodes: none, and none held anywhere.
         if clip.is_none() && (self.cold.as_ref()).is_none_or(|cold| cold.mask_gradients.is_empty())
         {
             return;
         }
-        let held = (self.cold.as_ref())
-            .and_then(|cold| cold.mask_gradients.get(&id))
-            .and_then(|(of, _)| match of {
-                MadeMask::Clip(clip) => Some(clip),
-                MadeMask::Gradient(_) | MadeMask::Css(_) => None,
-            });
+        let (held, mask) = self.clip_and_css_mask(id);
         if !self.contains(id) || held == clip {
             return;
         }
-        let had = held.is_some();
-        let maps = self.cold.get_or_insert_default();
-        match clip {
-            Some(clip) => {
-                let made = MadeMask::Clip(clip.clone());
-                maps.mask_gradients.insert(id, (made, (-1., -1., -1.)));
-            }
-            None => {
-                if had {
-                    maps.mask_gradients.remove(&id);
-                    self.set_mask(id, None);
-                }
-            }
-        }
-        self.sync_cold(id);
-        self.invalidate(id, PAINTED);
+        let mask = mask.cloned();
+        self.hold_clip_and_mask(id, clip.cloned(), mask);
     }
     /// Node `id`'s gradient mask (`set_mask_gradient`), if it has one.
     pub fn mask_gradient(&self, id: NodeId) -> Option<&crate::decoration::Gradient> {
@@ -739,7 +741,7 @@ impl Scene {
             .and_then(|cold| cold.mask_gradients.get(&id))
             .and_then(|(of, _)| match of {
                 MadeMask::Gradient(gradient) => Some(gradient),
-                MadeMask::Clip(_) | MadeMask::Css(_) => None,
+                MadeMask::Clip(_) | MadeMask::Css(_) | MadeMask::ClipMasked(_) => None,
             })
     }
     /// Fill text node `id`'s glyphs with `gradient` over its box rather than

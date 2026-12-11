@@ -1,9 +1,9 @@
 //! CSS's `mask-image`, `mask-size`, `mask-position` and `mask-repeat`
-//! (`css_mask`), against Chrome's.
+//! (`css_mask`), against Chrome's, and with `clip-path` on the same box.
 use super::{PAPER, Scene, css, placed, scene};
 use std::sync::{Arc, OnceLock};
 use zgx::compose::prelude::*;
-use zgx::decoration::CssMask;
+use zgx::decoration::{CssClipPath, CssMask};
 use zgx::image::ImageData;
 use zgx::scene::Color;
 
@@ -120,6 +120,31 @@ fn grid(name: &'static str, cells: &[Lists]) -> Scene {
     )
 }
 
+/// `cells` as `grid`'s, each clipped too by its `clip-path`: both apply.
+fn clipped(name: &'static str, cells: &[(&str, Lists)]) -> Scene {
+    let rows = cells.len().div_ceil(4) as f32;
+    scene(
+        name,
+        "masks",
+        (380., 10. + rows * 74.),
+        PAPER,
+        (cells.iter().enumerate())
+            .map(|(i, (clip, lists))| {
+                let (col, row) = ((i % 4) as f32, (i / 4) as f32);
+                let at = (10. + col * 92., 10. + row * 74., 80., 64.);
+                let (view, html) = striped(at, *lists);
+                let path = CssClipPath::parse(clip).unwrap_or_else(|| panic!("{clip} reads"));
+                let html = html.replacen(
+                    "display:flex;",
+                    &format!("display:flex;clip-path:{clip};"),
+                    1,
+                );
+                (view.css_clip_path(path), html)
+            })
+            .collect(),
+    )
+}
+
 pub(super) fn scenes() -> Vec<Scene> {
     let dot = "radial-gradient(circle, #000 0 5px, transparent 6px)";
     vec![
@@ -225,6 +250,65 @@ pub(super) fn scenes() -> Vec<Scene> {
                     Some("auto 100%"),
                     Some("right"),
                     Some("repeat-y"),
+                ),
+            ],
+        ),
+        clipped(
+            "mask_with_clip_path",
+            &[
+                (
+                    "circle(45%)",
+                    ("linear-gradient(#000, transparent)", None, None, None),
+                ),
+                (
+                    "inset(8px round 12px)",
+                    (dot, Some("16px 16px"), None, None),
+                ),
+                (
+                    "polygon(50% 0, 100% 100%, 0 100%)",
+                    (
+                        "linear-gradient(to right, #000, transparent)",
+                        None,
+                        None,
+                        None,
+                    ),
+                ),
+                (
+                    "ellipse(40% 30%)",
+                    (
+                        "repeating-linear-gradient(45deg, #000 0 6px, transparent 6px 12px)",
+                        None,
+                        None,
+                        None,
+                    ),
+                ),
+                ("circle(30% at 30% 40%)", ("url(picture)", None, None, None)),
+                (
+                    "inset(10% 20% round 6px)",
+                    (
+                        "conic-gradient(#000 0 25%, transparent 0 50%, #000 0 75%, transparent 0)",
+                        None,
+                        None,
+                        None,
+                    ),
+                ),
+                (
+                    "circle(70%)",
+                    (
+                        "radial-gradient(circle, #000 40%, transparent 70%)",
+                        None,
+                        None,
+                        None,
+                    ),
+                ),
+                (
+                    "polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 20% 20%, 80% 20%, 80% 80%, 20% 80%)",
+                    (
+                        "linear-gradient(rgba(0,0,0,0.5), rgba(0,0,0,0.5))",
+                        None,
+                        None,
+                        None,
+                    ),
                 ),
             ],
         ),

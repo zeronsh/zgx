@@ -986,6 +986,60 @@ impl ImageMask {
         self
     }
 }
+/// A clip path's mask times a CSS mask's (`MadeMask::ClipMasked`): `clip`'s
+/// texels where `mask` lies, each its alpha times `mask`'s texel under its
+/// middle. Both are on the device's pixels, so texels meet one to one.
+fn clipped_mask(clip: &ImageMask, mask: &ImageMask) -> ImageMask {
+    let (cw, ch) = (clip.image.width() as usize, clip.image.height() as usize);
+    let (mw, mh) = (mask.image.width() as usize, mask.image.height() as usize);
+    let none = || {
+        let image = crate::image::ImageData::new(1, 1, vec![0; 4]).expect("a texel");
+        ImageMask {
+            image: Arc::new(image),
+            offset: (0., 0.),
+            size: (1., 1.),
+        }
+    };
+    if cw == 0 || ch == 0 || mw == 0 || mh == 0 {
+        return none();
+    }
+    // Points a clip texel spans; mask texels a point spans.
+    let (sx, sy) = (clip.size.0 / cw as f32, clip.size.1 / ch as f32);
+    let (mx, my) = (mw as f32 / mask.size.0, mh as f32 / mask.size.1);
+    // The mask's texel under clip texel `i`'s middle, along one axis.
+    let under = |i: usize, s: f32, from: f32, to: f32, m: f32, n: usize| {
+        let at = ((from + (i as f32 + 0.5) * s - to) * m).floor();
+        (at >= 0. && at < n as f32).then_some(at as usize)
+    };
+    let cols: Vec<_> = (0..cw)
+        .filter_map(|x| Some((x, under(x, sx, clip.offset.0, mask.offset.0, mx, mw)?)))
+        .collect();
+    let rows: Vec<_> = (0..ch)
+        .filter_map(|y| Some((y, under(y, sy, clip.offset.1, mask.offset.1, my, mh)?)))
+        .collect();
+    let (Some(&(x0, _)), Some(&(y0, _))) = (cols.first(), rows.first()) else {
+        return none();
+    };
+    let (from, of) = (clip.image.pixels(), mask.image.pixels());
+    let mut rgba = Vec::with_capacity(cols.len() * rows.len() * 4);
+    for &(y, my) in &rows {
+        for &(x, mx) in &cols {
+            let a = u16::from(from[(y * cw + x) * 4 + 3]);
+            let b = u16::from(of[(my * mw + mx) * 4 + 3]);
+            rgba.extend_from_slice(&[255, 255, 255, ((a * b + 127) / 255) as u8]);
+        }
+    }
+    let image = crate::image::ImageData::new(cols.len() as u32, rows.len() as u32, rgba);
+    let Ok(image) = image else { return none() };
+    ImageMask {
+        image: Arc::new(image),
+        offset: (
+            clip.offset.0 + x0 as f32 * sx,
+            clip.offset.1 + y0 as f32 * sy,
+        ),
+        size: (cols.len() as f32 * sx, rows.len() as f32 * sy),
+    }
+}
 /// How a node's subtree mixes with what lies beneath it as it composites,
 /// as CSS `mix-blend-mode` (`Scene::set_blend`): the subtree paints into a
 /// cached layer, and each of its pixels combines with the backdrop under it
@@ -2342,6 +2396,8 @@ pub(crate) enum MadeMask {
     Clip(crate::decoration::CssClipPath),
     /// `set_css_mask`'s.
     Css(crate::decoration::CssMask),
+    /// Both, on one node: the clip's shape times the mask's alpha.
+    ClipMasked(Box<(crate::decoration::CssClipPath, crate::decoration::CssMask)>),
 }
 /// What few scenes have, by node; each entry goes with its node.
 #[derive(Default)]
@@ -10353,8 +10409,9 @@ impl Scene {
             let size = (bounds.width, bounds.height);
             let key = match of {
                 MadeMask::Gradient(_) => (size.0, size.1, 0.),
-                MadeMask::Clip(_) => (size.0, size.1, scale),
-                MadeMask::Css(_) => (size.0, size.1, scale),
+                MadeMask::Clip(_) | MadeMask::Css(_) | MadeMask::ClipMasked(_) => {
+                    (size.0, size.1, scale)
+                }
             };
             if *made == key {
                 continue;
@@ -10370,6 +10427,13 @@ impl Scene {
                 }
                 MadeMask::Clip(clip) => self.clip_mask(*id, clip, size, scale),
                 MadeMask::Css(mask) => mask.mask(size, scale),
+                MadeMask::ClipMasked(both) => {
+                    let clip = self.clip_mask(*id, &both.0, size, scale);
+                    match (clip, both.1.mask(size, scale)) {
+                        (Some(clip), Some(mask)) => Some(clipped_mask(&clip, &mask)),
+                        (clip, _) => clip,
+                    }
+                }
             };
             self.set_mask(*id, mask);
         }
