@@ -54,6 +54,9 @@ pub(crate) struct Ime {
     // The actual meat of this struct is boxed away, since it needs to have a fixed location in
     // memory so we can pass a pointer to it around.
     inner: Box<ImeInner>,
+    // zgx patch: the window whose context has the input focus, for a context
+    // made anew while it has it (`set_ime_allowed`).
+    focused: Option<ffi::Window>,
 }
 
 impl Ime {
@@ -95,7 +98,7 @@ impl Ime {
                 result?;
             }
             inner.im = Some(input_method);
-            Ok(Ime { xconn, inner })
+            Ok(Ime { xconn, inner, focused: None })
         } else {
             Err(ImeCreationError::OpenFailure(Box::new(inner.potential_input_methods)))
         }
@@ -202,6 +205,7 @@ impl Ime {
     }
 
     pub fn focus(&mut self, window: ffi::Window) -> Result<bool, XError> {
+        self.focused = Some(window);
         if self.server_gone() {
             return Ok(false);
         }
@@ -213,6 +217,9 @@ impl Ime {
     }
 
     pub fn unfocus(&mut self, window: ffi::Window) -> Result<bool, XError> {
+        if self.focused == Some(window) {
+            self.focused = None;
+        }
         if self.server_gone() {
             return Ok(false);
         }
@@ -248,6 +255,15 @@ impl Ime {
 
         // Create new context supporting IME input.
         let _ = self.create_context(window, allowed);
+
+        // zgx patch: a context made while its window has the focus has it
+        // too, as it would have had from the window's `FocusIn`. Without
+        // it, Fcitx 5's XIM server takes the keys as for no context it
+        // knows focused: its input method off, `fcitx5-remote` acting on
+        // the context destroyed.
+        if self.focused == Some(window) {
+            let _ = self.focus(window);
+        }
     }
 
     pub fn is_ime_allowed(&self, window: ffi::Window) -> bool {
