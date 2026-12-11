@@ -606,8 +606,7 @@ impl<K: Eq + Hash + Clone> Kept<K> {
                         bounds.width * scale * stretch,
                         bounds.height * scale * stretch,
                     );
-                    let size =
-                        crate::image::fitted_size(image.width(), image.height(), Some(drawn));
+                    let size = crate::image::level_size(image.width(), image.height(), Some(drawn));
                     if let Some(ahead) = image.decode_ahead(size) {
                         asked.push(ahead);
                     }

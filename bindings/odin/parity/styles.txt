@@ -13,6 +13,7 @@ style.align             align
 style.area              area
 style.areas             areas
 style.aspect            aspect
+style.backface_visibility backface_visibility
 style.backdrop_blur     backdrop_blur
 style.basis             basis
 style.bg                bg
@@ -43,6 +44,7 @@ style.characters        characters
 style.clip_feather      clip_feather
 style.clip_path         clip_path
 style.clip_inset        clip_inset
+style.child_perspective child_perspective
 style.clip_inset_percent clip_inset_percent
 style.col_span          col_span
 style.col_span_full     col_span_full
@@ -102,7 +104,11 @@ style.line_height       line_height
 style.lines             lines
 style.m                 m
 style.mask_gradient     mask_gradient
+style.mask_image        mask_image
+style.mask_position     mask_position
 style.mask_radial       mask_radial
+style.mask_repeat       mask_repeat
+style.mask_size         mask_size
 style.max_h             max_h
 style.max_w             max_w
 style.mb                mb
@@ -132,6 +138,7 @@ style.p                 p
 style.pb                pb
 style.pe                pe
 style.perspective       perspective
+style.perspective_origin perspective_origin
 style.pl                pl
 style.pr                pr
 style.ps                ps
@@ -175,6 +182,10 @@ style.text_shadow       text_shadow
 style.text_size         text_size
 style.tint              tint
 style.top               top
+style.transform_style transform_style
+style.transform transform
+style.transform_origin transform_origin
+style.translate translate
 style.truncate          truncate
 style.underline         underline
 style.underline_offset  underline_offset

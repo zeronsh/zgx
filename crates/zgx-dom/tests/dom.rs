@@ -110,6 +110,216 @@ fn styles_become_shared_classes_and_css() {
     assert_eq!(row_style.get_property_value("padding-top").unwrap(), "4px");
 }
 
+/// An image's picture fits its box as Chrome fits an `<img>`: its
+/// `object-fit`, `object-position` and `image-rendering` reach the browser.
+#[wasm_bindgen_test]
+fn an_image_fits_and_samples_as_its_styles_say() {
+    let runtime = Runtime::new();
+    let host = host();
+    let pixels = zgx::image::ImageData::new(4, 2, [255u8, 0, 0, 255].repeat(8)).unwrap();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        zgx::compose::image("picture", std::sync::Arc::new(pixels))
+            .size(80., 60.)
+            .object_fit(zgx::style::ObjectFit::Contain)
+            .object_position(1., 0.)
+            .image_rendering(zgx::image::ImageRendering::Pixelated),
+    );
+    let picture = first(&host);
+    let style = web_sys::window()
+        .unwrap()
+        .get_computed_style(&picture)
+        .unwrap()
+        .unwrap();
+    assert_eq!(style.get_property_value("object-fit").unwrap(), "contain");
+    assert_eq!(
+        style.get_property_value("object-position").unwrap(),
+        "100% 0%"
+    );
+    assert_eq!(
+        style.get_property_value("image-rendering").unwrap(),
+        "pixelated"
+    );
+}
+
+/// A tilt in perspective, a skew and a scale map as zgx maps them: the
+/// computed transform is that of CSS written in zgx's order (perspective,
+/// the tilt, rotate, skew, scale). A back hidden is CSS's
+/// `backface-visibility: hidden`, so a face turned away takes no pointer.
+#[wasm_bindgen_test]
+fn tilts_and_hidden_backs_map_to_css() {
+    let runtime = Runtime::new();
+    // Alone at the top of the page, for `elementFromPoint`.
+    let host = super::new_host(true);
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .child(
+                column()
+                    .w(100.)
+                    .h(100.)
+                    .perspective(400.)
+                    .rotate_x(0.3)
+                    .rotate_y(0.5)
+                    .rotate(0.2)
+                    .skew(0.3, 0.)
+                    .scale_xy(2., 1.),
+            )
+            .child(
+                column()
+                    .w(100.)
+                    .h(100.)
+                    .bg(Color(255, 0, 0, 255))
+                    .rotate_y(std::f32::consts::PI)
+                    .backface_hidden(true),
+            ),
+    );
+    let view = first(&host);
+    let (tilted, turned) = (
+        view.children().item(0).unwrap(),
+        view.children().item(1).unwrap(),
+    );
+    let document = web_sys::window().unwrap().document().unwrap();
+    let written = document.create_element("div").unwrap();
+    written
+        .set_attribute(
+            "style",
+            "transform: perspective(400px) rotateX(0.3rad) rotateY(0.5rad) rotate(0.2rad) \
+             skew(0.3rad, 0rad) scale(2, 1)",
+        )
+        .unwrap();
+    host.append_child(&written).unwrap();
+    let computed = |element: &web_sys::Element, property: &str| {
+        let style = web_sys::window()
+            .unwrap()
+            .get_computed_style(element)
+            .unwrap()
+            .unwrap();
+        style.get_property_value(property).unwrap()
+    };
+    assert!(computed(&tilted, "transform").starts_with("matrix3d("));
+    assert_eq!(
+        computed(&tilted, "transform"),
+        computed(&written, "transform")
+    );
+    assert_eq!(computed(&turned, "backface-visibility"), "hidden");
+    let centre = |element: &web_sys::Element| {
+        let rect = element.get_bounding_client_rect();
+        document.element_from_point(
+            (rect.x() + rect.width() / 2.) as f32,
+            (rect.y() + rect.height() / 2.) as f32,
+        )
+    };
+    // Turned away, its back hidden: the pointer goes past it, to what is
+    // under it (shown, the same turn would take it: the tilted box does).
+    assert!(centre(&tilted).is_some_and(|hit| hit == tilted));
+    let hit = centre(&turned);
+    assert!(hit.is_some() && hit != Some(turned.clone()), "{hit:?}");
+    written.remove();
+}
+
+/// CSS's `transform`, `transform-origin` and the individual `translate`,
+/// `rotate` and `scale` reach the browser as written: their computed values
+/// are those of the same CSS on an element beside them, one flat and one
+/// made at the box's size alike.
+#[wasm_bindgen_test]
+fn css_transforms_map_to_css() {
+    use zgx::compose::prelude::*;
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        div()
+            .child(
+                div()
+                    .size(100., 50.)
+                    .css_transform("translate(10px, 5px) rotate(30deg) skewX(10deg)"),
+            )
+            .child(
+                div()
+                    .size(100., 50.)
+                    .css_transform("translate(50%, 0) perspective(200px) rotateY(40deg)")
+                    .css_transform_origin("left 20px")
+                    .css_translate("5px 10%")
+                    .css_rotate("x 15deg")
+                    .css_scale("1.5 0.5"),
+            ),
+    );
+    let view = first(&host);
+    let document = web_sys::window().unwrap().document().unwrap();
+    let computed = |element: &web_sys::Element, property: &str| {
+        let style = web_sys::window()
+            .unwrap()
+            .get_computed_style(element)
+            .unwrap()
+            .unwrap();
+        style.get_property_value(property).unwrap()
+    };
+    let written = [
+        "width: 100px; height: 50px; transform: translate(10px, 5px) rotate(30deg) skewX(10deg)",
+        "width: 100px; height: 50px; transform: translate(50%, 0) perspective(200px) \
+         rotateY(40deg); transform-origin: left 20px; translate: 5px 10%; rotate: x 15deg; \
+         scale: 1.5 0.5",
+    ];
+    for (i, css) in written.iter().enumerate() {
+        let element = document.create_element("div").unwrap();
+        element.set_attribute("style", css).unwrap();
+        host.append_child(&element).unwrap();
+        let ours = view.children().item(i as u32).unwrap();
+        for property in [
+            "transform",
+            "transform-origin",
+            "translate",
+            "rotate",
+            "scale",
+        ] {
+            assert_eq!(
+                computed(&ours, property),
+                computed(&element, property),
+                "{i}: {property}"
+            );
+        }
+        element.remove();
+    }
+}
+
+/// A parent's perspective and its 3D reach the browser as Chrome reads
+/// them: `perspective`, `perspective-origin` (the origin in pixels of the
+/// box, as computed) and `transform-style`.
+#[wasm_bindgen_test]
+fn a_parents_perspective_maps_to_css() {
+    use zgx::compose::prelude::*;
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        div()
+            .size(200., 100.)
+            .child_perspective(300.)
+            .perspective_origin(1., 0.25)
+            .preserve_3d(true)
+            .child(div().size(40., 40.).rotate_y(0.5)),
+    );
+    let style = web_sys::window()
+        .unwrap()
+        .get_computed_style(&first(&host))
+        .unwrap()
+        .unwrap();
+    assert_eq!(style.get_property_value("perspective").unwrap(), "300px");
+    assert_eq!(
+        style.get_property_value("transform-style").unwrap(),
+        "preserve-3d"
+    );
+    assert_eq!(
+        style.get_property_value("perspective-origin").unwrap(),
+        "200px 25px"
+    );
+}
+
 #[wasm_bindgen_test]
 fn clicks_reach_handlers_through_the_root() {
     let runtime = Runtime::new();

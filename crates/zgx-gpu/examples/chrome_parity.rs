@@ -36,10 +36,20 @@ mod backgrounds;
 mod borders;
 #[path = "chrome_parity/clips.rs"]
 mod clips;
+#[path = "chrome_parity/css_transforms.rs"]
+mod css_transforms;
 #[path = "chrome_parity/filters.rs"]
 mod filters;
+#[path = "chrome_parity/gradients.rs"]
+mod gradients;
+#[path = "chrome_parity/images.rs"]
+mod images;
+#[path = "chrome_parity/masks.rs"]
+mod masks;
 #[path = "chrome_parity/text_breadth.rs"]
 mod text_breadth;
+#[path = "chrome_parity/three_d.rs"]
+mod three_d;
 
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
 /// Geist's regular alone, renamed (`Geist Single`, its ASCII): a family of one
@@ -1261,6 +1271,12 @@ fn scenes() -> Vec<Scene> {
     .chain(clips::scenes())
     .chain(text_breadth::scenes())
     .chain(backgrounds::scenes())
+    .chain(gradients::scenes())
+    .chain(masks::scenes())
+    .chain(images::scenes())
+    .chain(three_d::scenes())
+    .chain(three_d::preserve_scenes())
+    .chain(css_transforms::scenes())
     .collect()
 }
 
