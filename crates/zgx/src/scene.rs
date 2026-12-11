@@ -14039,7 +14039,11 @@ impl Scene {
                 }
                 let size = match cached {
                     Some(size) => size,
-                    None if self.paints_no_text(id, bounds) => return bounds,
+                    None if (bounds.width <= 0. || bounds.height <= 0.)
+                        && self.paints_no_text(id) =>
+                    {
+                        return bounds;
+                    }
                     None => remember(match &self.font_measurer {
                         Some(measure) => measure(text, *font_size, limit, &node.font),
                         None => self.measure_text_with_font(text, *font_size, limit, &node.font),
@@ -14057,7 +14061,11 @@ impl Scene {
                 }
                 let size = match cached {
                     Some(size) => size,
-                    None if self.paints_no_text(id, bounds) => return bounds,
+                    None if (bounds.width <= 0. || bounds.height <= 0.)
+                        && self.paints_no_text(id) =>
+                    {
+                        return bounds;
+                    }
                     None => remember(self.rich_measurer.measure_mounted(text, limit)),
                 };
                 let font_size = text
@@ -14096,18 +14104,18 @@ impl Scene {
         let pad = (font_size * 0.3).max(2.);
         Rect::new(x - pad, bounds.y - pad, width + 2. * pad, height + 2. * pad)
     }
-    /// Whether text box `id` at `bounds` paints no text: a renderer cuts a
-    /// text to its box (outside a layer, and where no shadow reaches past
-    /// it), and a box of no area cuts all of it. Its ink is not measured
-    /// then: a new row's texts, measured but not yet placed (their boxes the
-    /// default), were each broken at a width of 0 as its old place was
-    /// damaged. Asked only where its ink would be measured: out of line, it
-    /// costs a text whose size is kept nothing.
+    /// Whether text box `id`, its box of no area, paints no text: a
+    /// renderer cuts a text to its box (outside a layer, and where no shadow
+    /// reaches past it), and a box of no area cuts all of it. Its ink is not
+    /// measured then: a new row's texts, measured but not yet placed (their
+    /// boxes the default), were each broken at a width of 0 as its old place
+    /// was damaged. Asked only where its ink would be measured and its box
+    /// has no area (tested inline): out of line, it costs a text whose size
+    /// is kept, or whose box has area, nothing.
     #[inline(never)]
-    fn paints_no_text(&self, id: NodeId, bounds: Rect) -> bool {
+    fn paints_no_text(&self, id: NodeId) -> bool {
         let node = self.node(id);
-        (bounds.width <= 0. || bounds.height <= 0.)
-            && !(node.isolated || node.transformed() || node.effect_layer())
+        !(node.isolated || node.transformed() || node.effect_layer())
             && !(self.has_text_shadows() && !self.text_shadows(id).is_empty())
     }
     /// Whether anything `id` holds is displayed: a child neither
