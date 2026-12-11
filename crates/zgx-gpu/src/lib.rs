@@ -12809,7 +12809,7 @@ impl GpuRenderer {
                                         &mut stats,
                                     ),
                                 };
-                                let quad = Quad {
+                                let mut quad = Quad {
                                     rect: [outer.x, outer.y, outer.width, outer.height],
                                     // Where its box is, to paint only outside it
                                     // (draw.wgsl's shadow): its offset here, its
@@ -12825,6 +12825,13 @@ impl GpuRenderer {
                                     border: corners,
                                     mask: [0., spread, 0., 0.],
                                 };
+                                chrome_shadow(
+                                    &mut quad,
+                                    style,
+                                    shadow,
+                                    item.effects.opacity,
+                                    curved,
+                                );
                                 let hole = own.iter().copied().fold(0., f32::max);
                                 // (Continuous corners' shadows paint under their
                                 // box too: drawn whole.)
@@ -24286,6 +24293,80 @@ fn push_shadow(
         return;
     }
     push_shadow_bands(quads, quad, (hole, radius), scale);
+}
+/// A box shadow's `quad` as Chrome paints it (`PaintNormalBoxShadow`). Over
+/// a box whose background colour is opaque, its hole (the box) is a logical
+/// pixel smaller, so the shadow runs under the box's antialiased edge rather
+/// than showing through it as a seam. And an unblurred one, square or not
+/// moved, is what CSS paints of it outside the hole: a ring round its box
+/// (draw.wgsl's), each side as wide as the hole leaves it uncovered there
+/// (all of it, where the hole misses it), its edges antialiased as a
+/// border's are. Drawn as a blur of nothing, its edges were cut at each
+/// pixel's centre, so one between device pixels (a 2 pt offset at 1.25x)
+/// came out wholly covered or bare, and a rounded one's curve stepped.
+/// (A rounded one moved keeps the blur.)
+#[inline(never)]
+fn chrome_shadow(
+    quad: &mut Quad,
+    style: &zgx::scene::QuadStyle,
+    shadow: &zgx::scene::BoxShadow,
+    opacity: f32,
+    curved: bool,
+) {
+    let background = match style
+        .decoration
+        .as_deref()
+        .and_then(|d| d.background.as_ref())
+    {
+        Some(zgx::decoration::Background::Brush(zgx::canvas::Brush::Solid(color))) => *color,
+        _ => style.fill,
+    };
+    // (Not under a box faded by its opacity, which shows what's under it.)
+    let inset = match background.3 == 255 && opacity >= 1. && !curved {
+        true => 1.,
+        false => 0.,
+    };
+    let spread = quad.mask[1];
+    // (A blur of NaN is none, as the shadow's sigma takes it.)
+    let still = shadow.offset.x == 0. && shadow.offset.y == 0.;
+    let square = quad.border.iter().all(|r| *r <= 0.) && quad.shape[0] <= 0.;
+    if shadow.blur_radius.max(0.) == 0. && !curved && (still || square) {
+        let [x, y, width, height] = quad.fade;
+        // The hole: its box (the shadow's, moved back and shrunk by the
+        // spread), less the inset.
+        let reach = spread + inset;
+        let hole = (x - quad.uv[0] + reach, y - quad.uv[1] + reach);
+        let hole = (hole.0, hole.1, width - 2. * reach, height - 2. * reach);
+        let sides = [
+            hole.1 - y,
+            x + width - (hole.0 + hole.2),
+            y + height - (hole.1 + hole.3),
+            hole.0 - x,
+        ];
+        let misses =
+            sides[0] >= height || sides[1] >= width || sides[2] >= height || sides[3] >= width;
+        let sides = match misses {
+            true => [height, 0., 0., 0.],
+            false => sides.map(|side| side.max(0.)),
+        };
+        let packed = sides.map(|side| (side * 16.).round());
+        // (Past the packing's reach, or a box of nothing: as a blur.)
+        if width > 0. && height > 0. && packed.iter().all(|side| *side <= 4095.) {
+            quad.rect = quad.fade;
+            quad.uv = [0.; 4];
+            quad.options = [0., 0., 0., 1.];
+            quad.shape = [
+                packed[0] + 4096. * packed[1],
+                -1.,
+                packed[2] + 4096. * packed[3],
+                1.,
+            ];
+            quad.mask = NO_MASK;
+            return;
+        }
+    }
+    quad.mask[1] = spread + inset;
+    quad.shape[0] = (quad.shape[0] - inset).max(0.);
 }
 /// `push_shadow` for a box large enough to have an interior to leave out.
 #[inline(never)]

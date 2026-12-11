@@ -81,6 +81,8 @@ mod transforms;
 mod truncated_sizes;
 #[path = "../turned_layers.rs"]
 mod turned_layers;
+#[path = "../unblurred_shadow.rs"]
+mod unblurred_shadow;
 #[allow(clippy::module_inception)]
 #[path = "../view_painters.rs"]
 mod view_painters;
