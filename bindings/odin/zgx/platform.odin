@@ -290,6 +290,56 @@ call_written :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
 	(cast(proc(_: string))data)(string(at[:len]))
 }
 
+// What a folder holds (`list_folder`): an entry's path within the folder
+// listed, whether it's a folder, and a file's size in bytes.
+Folder_Entry :: struct {
+	path:   string,
+	folder: bool,
+	size:   u64,
+}
+@(private)
+Raw_Folder_Entry :: struct {
+	path:   Raw_Str,
+	folder: bool,
+	size:   u64,
+}
+// Lists what the folder at `path` holds: `done` hears each entry, its
+// path within it (depth first in name order with `recursive`, each
+// folder before what it holds), or why not, once, lent for the call. On a
+// desktop from disk (as core:os lists it); in a page, the page's own
+// folder (`open_folder` there), from its origin's private file system.
+list_folder :: proc(path: string, done: proc(entries: []Folder_Entry, err: string), recursive := false) {
+	zgx_list_folder(raw_str(path), recursive, call_entries, rawptr(done), nil)
+}
+@(private)
+call_entries :: proc "c" (data, _: rawptr, entries: [^]Raw_Folder_Entry, count: uint, error: [^]u8, error_len: uint) {
+	context = handler_context
+	listed := make([]Folder_Entry, count, context.temp_allocator)
+	for i in 0 ..< int(count) {
+		e := entries[i]
+		listed[i] = {string(e.path.at[:e.path.len]), e.folder, e.size}
+	}
+	(cast(proc(_: []Folder_Entry, _: string))data)(listed, string(error[:error_len]))
+}
+
+@(private)
+Resolved_Into :: struct {
+	path:      string,
+	renewed:   []u8,
+	stale:     bool,
+	allocator: runtime.Allocator,
+}
+@(private)
+resolved_into :: proc "c" (data, _: rawptr, path, renewed: Raw_Str, has_renewed: bool) {
+	context = handler_context
+	into := cast(^Resolved_Into)data
+	into.path = strings.clone(string(path.at[:path.len]), into.allocator)
+	if has_renewed {
+		into.renewed = transmute([]u8)strings.clone(string(renewed.at[:renewed.len]), context.temp_allocator)
+		into.stale = true
+	}
+}
+
 // How serious a prompt is: its icon.
 Prompt_Level :: enum u32 {
 	Info,

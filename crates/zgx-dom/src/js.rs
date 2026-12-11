@@ -47,6 +47,10 @@ extern "C" {
     pub(crate) fn zgx_files_size(path: &str) -> f64;
     pub(crate) fn zgx_files_read(path: &str, done: JsValue);
     pub(crate) fn zgx_files_write(path: &str, bytes: Vec<u8>, append: bool, done: JsValue);
+    pub(crate) fn zgx_files_folder(name: &str) -> String;
+    pub(crate) fn zgx_files_list(path: &str, recursive: bool, limit: f64, done: JsValue);
+    pub(crate) fn zgx_keep(key: &str, value: Option<String>) -> bool;
+    pub(crate) fn zgx_kept(key: &str) -> Option<String>;
     pub(crate) fn zgx_scroll_into_view(id: u32, block: &str, inline: &str, animate: i32) -> bool;
     pub(crate) fn zgx_measure(font: &str, text: &str) -> Box<[f64]>;
     pub(crate) fn zgx_measure_text(

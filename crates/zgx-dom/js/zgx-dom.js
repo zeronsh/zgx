@@ -2312,6 +2312,100 @@ function filePicker() {
   return fileInput;
 }
 
+// Folders a page keeps (`Browser::open_folder`): directories of its
+// origin's private file system (OPFS), the browser's to keep across
+// visits, by paths under `/opfs/`. Their files read and write as a picked
+// one's do; sizes are those last read, written or listed.
+const OPFS = "/opfs/";
+const opfsSizes = new Map();
+const opfsWrites = new Map();
+
+function isOpfs(path) {
+  return path.startsWith(OPFS);
+}
+
+// The parts of a path under `/opfs/`: a name, then names within it.
+function opfsParts(path) {
+  const parts = path.slice(OPFS.length).split("/").filter((part) => part !== "");
+  if (parts.some((part) => part === "." || part === "..")) throw new TypeError("not a path within the folder");
+  return parts;
+}
+
+// The directory `parts` name, made on the way if `create`.
+async function opfsDir(parts, create) {
+  let dir = await navigator.storage.getDirectory();
+  for (const part of parts) dir = await dir.getDirectoryHandle(part, { create });
+  return dir;
+}
+
+// The file at `path`, made with its folders if `create`.
+async function opfsFile(path, create) {
+  const parts = opfsParts(path);
+  const name = parts.pop();
+  if (!name) throw new TypeError("a file's path is needed");
+  const dir = await opfsDir(parts, create);
+  return dir.getFileHandle(name, { create });
+}
+
+function opfsError(error) {
+  return error && error.name === "NotFoundError" ? "no such file or folder" : String(error);
+}
+
+// A folder of the page's own named `name`: its path, made as it's first
+// listed or written.
+export function zgx_files_folder(name) {
+  return OPFS + name;
+}
+
+// What a folder at `path` holds, in name order, `limit` entries at most,
+// as a desktop's folder lists (each level, then its folders' contents in
+// turn): `done` hears each one's path within it, whether it's a folder
+// and its size, flat, or why not.
+export function zgx_files_list(path, recursive, limit, done) {
+  const out = [];
+  const walk = async (dir, prefix) => {
+    const entries = [];
+    for await (const [name, handle] of dir.entries()) entries.push([name, handle]);
+    entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const inner = [];
+    for (const [name, handle] of entries) {
+      if (out.length >= limit * 3) return;
+      const relative = prefix ? `${prefix}/${name}` : name;
+      const folder = handle.kind === "directory";
+      const size = folder ? 0 : (await handle.getFile()).size;
+      if (!folder) opfsSizes.set(`${path.replace(/\/$/, "")}/${relative}`, size);
+      out.push(relative, folder, size);
+      if (folder && recursive) inner.push([handle, relative]);
+    }
+    for (const [handle, relative] of inner) await walk(handle, relative);
+  };
+  // The folder itself is made as it's first listed: a new one is empty.
+  const parts = opfsParts(path);
+  opfsDir(parts, parts.length === 1)
+    .then((dir) => walk(dir, ""))
+    .then(() => done(out, null), (error) => done(null, `${path}: ${opfsError(error)}`));
+}
+
+// A small value kept past this visit in the page's storage, or none to
+// forget it: whether it was kept.
+export function zgx_keep(key, value) {
+  try {
+    if (value === undefined || value === null) localStorage.removeItem("zgx:" + key);
+    else localStorage.setItem("zgx:" + key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function zgx_kept(key) {
+  try {
+    return localStorage.getItem("zgx:" + key) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // The browser's file picker (`<input type=file>`): `done` hears the paths
 // of the files picked, none if the person cancels (or a newer pick
 // replaced this one).
@@ -2365,6 +2459,7 @@ export function zgx_files_save(name, filters, done) {
 
 // A kept file's size in bytes; -1 for a path the page doesn't keep.
 export function zgx_files_size(path) {
+  if (isOpfs(path)) return opfsSizes.get(path) ?? 0;
   const kept = pageFiles.get(path);
   if (!kept) return -1;
   return kept.file ? kept.file.size : kept.size;
@@ -2372,8 +2467,18 @@ export function zgx_files_size(path) {
 
 // A kept file's bytes: `done` hears them, or why not.
 export function zgx_files_read(path, done) {
-  const kept = pageFiles.get(path);
   const failed = (error) => done(null, `${path}: ${error}`);
+  if (isOpfs(path)) {
+    opfsFile(path, false)
+      .then((handle) => handle.getFile())
+      .then((file) => file.arrayBuffer())
+      .then((bytes) => {
+        opfsSizes.set(path, bytes.byteLength);
+        done(new Uint8Array(bytes), null);
+      }, (error) => failed(opfsError(error)));
+    return;
+  }
+  const kept = pageFiles.get(path);
   if (!kept) return failed("not a file this page was given");
   const file = kept.file ? Promise.resolve(kept.file)
     : kept.handle ? kept.handle.getFile()
@@ -2387,8 +2492,22 @@ export function zgx_files_read(path, done) {
 // `done` hears none, or why not. Writes go in the order made. A file
 // downloaded is written whole each time: appending needs the save picker.
 export function zgx_files_write(path, bytes, append, done) {
-  const kept = pageFiles.get(path);
   const failed = (error) => done(`${path}: ${error}`);
+  if (isOpfs(path)) {
+    const writes = (opfsWrites.get(path) ?? Promise.resolve()).then(async () => {
+      const handle = await opfsFile(path, true);
+      const writer = await handle.createWritable({ keepExistingData: append });
+      const before = append ? (await handle.getFile()).size : 0;
+      if (append) await writer.seek(before);
+      await writer.write(bytes);
+      await writer.close();
+      opfsSizes.set(path, before + bytes.length);
+    });
+    opfsWrites.set(path, writes.catch(() => {}));
+    writes.then(() => done(null), (error) => failed(opfsError(error)));
+    return;
+  }
+  const kept = pageFiles.get(path);
   if (!kept) return failed("not a file this page was given");
   if (kept.file) return failed("a file opened in a page is read-only; ui.save_file picks one to write");
   if (kept.handle) {

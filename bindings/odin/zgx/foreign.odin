@@ -409,6 +409,9 @@ foreign lib {
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_read_file :: proc(path: Raw_Str, done: proc "c" (data, user: rawptr, at: [^]u8, len: uint, error: [^]u8, error_len: uint), data, user: rawptr) ---
 	zgx_write_file :: proc(path: Raw_Str, bytes: [^]u8, len: uint, append: bool, done: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_list_folder :: proc(path: Raw_Str, recursive: bool, done: proc "c" (data, user: rawptr, entries: [^]Raw_Folder_Entry, count: uint, error: [^]u8, error_len: uint), data, user: rawptr) ---
+	zgx_keep :: proc(key, value: Raw_Str, forget: bool) -> bool ---
+	zgx_kept :: proc(key: Raw_Str, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_prompt :: proc(window: u64, title, description: Raw_Str, level, buttons: u32, done: proc "c" (data, user: rawptr, answer: u32, at: [^]u8, len: uint), data, user: rawptr) ---
 	zgx_fetch :: proc(runtime: Raw_Runtime, request: ^Raw_Request, calls: ^Raw_Fetch_Calls) -> u64 ---
 	zgx_fetch_cancel :: proc(id: u64) ---

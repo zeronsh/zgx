@@ -67,6 +67,22 @@ void zgx_open_folder(const zgx_picker *picker, zgx_paths_fn done, void *data, vo
 typedef void (*zgx_bytes_fn)(void *data, void *user, const uint8_t *at, size_t len, const uint8_t *error, size_t error_len);
 void zgx_read_file(zgx_str path, zgx_bytes_fn done, void *data, void *user);
 void zgx_write_file(zgx_str path, const uint8_t *bytes, size_t len, bool append, zgx_text_fn done, void *data, void *user);
+/* What a folder holds: each entry's path within it, depth first in name
+ * order with `recursive`, or why not, told once on the interface's thread.
+ * A desktop's from disk; a page's own (zgx_open_folder there) from its
+ * origin's private file system. */
+typedef struct zgx_folder_entry {
+	zgx_str path;
+	bool folder;
+	uint64_t size;
+} zgx_folder_entry;
+typedef void (*zgx_entries_fn)(void *data, void *user, const zgx_folder_entry *entries, size_t count, const uint8_t *error, size_t error_len);
+void zgx_list_folder(zgx_str path, bool recursive, zgx_entries_fn done, void *data, void *user);
+/* A small value kept past this run where the app has no disk (a page's
+ * storage), or forgotten with `forget`: whether it was. A desktop keeps
+ * none this way. What is kept is lent to `f`; false when nothing is. */
+bool zgx_keep(zgx_str key, zgx_str value, bool forget);
+bool zgx_kept(zgx_str key, zgx_text_fn f, void *data, void *user);
 
 /* HTTP requests (feature `fetch`, on by default): each on a thread of its
  * own, told on the interface's thread. A request's method is empty for GET;
