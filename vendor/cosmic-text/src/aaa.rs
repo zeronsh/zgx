@@ -1532,8 +1532,11 @@ fn chop_cubic_at_y_extrema(src: &[P], dst: &mut [P; 10]) -> usize {
 // ---------------------------------------------------------------------------
 // The edge list (SkAnalyticEdgeBuilder), sorted (SkTQSort) and linked.
 
-struct Edges {
+/// The edges as built: `e[..n]`, the head and tail first, and `list` the
+/// indices of those kept.
+struct Builder {
     e: Vec<Edge>,
+    n: usize,
     list: Vec<u32>,
     can_cull_to_the_right: bool,
 }
@@ -1541,20 +1544,24 @@ struct Edges {
 const HEAD: u32 = 0;
 const TAIL: u32 = 1;
 
-impl Edges {
-    /// `raw`'s edges, in `e` and `list` (a scratch's, cleared).
+impl Builder {
+    /// `raw`'s edges, in `e` and `list` (a scratch's, overwritten: `e` is
+    /// kept at least `SMALL` long, so that a glyph's edges fill an array).
     fn build(raw: &Raw, mut e: Vec<Edge>, mut list: Vec<u32>) -> Self {
-        e.clear();
+        if e.len() < SMALL {
+            e.resize(SMALL, Edge::ZERO);
+        }
+        e.reserve((raw.pts.len() + 2).saturating_sub(e.len()));
         list.clear();
-        e.reserve(raw.pts.len() + 2);
         list.reserve(raw.pts.len());
-        let mut edges = Edges {
+        e[HEAD as usize] = Edge::ZERO;
+        e[TAIL as usize] = Edge::ZERO;
+        let mut edges = Builder {
             e,
+            n: 2,
             list,
             can_cull_to_the_right: !raw.convex,
         };
-        edges.e.push(Edge::ZERO);
-        edges.e.push(Edge::ZERO);
         // SkPathEdgeIter: every contour closed by a line.
         let pts = raw.pts;
         let mut at = 0usize;
@@ -1608,8 +1615,12 @@ impl Edges {
     }
 
     fn push(&mut self, edge: Edge) {
-        self.list.push(self.e.len() as u32);
-        self.e.push(edge);
+        self.list.push(self.n as u32);
+        match self.e.get_mut(self.n) {
+            Some(slot) => *slot = edge,
+            None => self.e.push(edge),
+        }
+        self.n += 1;
     }
 
     fn add_line(&mut self, p0: P, p1: P) {
@@ -1695,14 +1706,67 @@ impl Edges {
         }
         Combine::No
     }
+}
 
+/// The most edges kept in an array (`Small`), more than a glyph's nearly
+/// always.
+const SMALL: usize = 256;
+
+/// The edges, sorted and linked, as the walk takes them.
+struct Edges<S> {
+    e: S,
+    list: Vec<u32>,
+}
+
+/// A glyph's edges, `SMALL` at most: indexed by a byte, with no bounds check.
+struct Small<'a>(&'a mut [Edge; SMALL]);
+
+/// More edges.
+struct Big<'a>(&'a mut [Edge]);
+
+impl core::ops::Index<u32> for Small<'_> {
+    type Output = Edge;
+    #[inline(always)]
+    fn index(&self, i: u32) -> &Edge {
+        &self.0[i as u8 as usize]
+    }
+}
+
+impl core::ops::IndexMut<u32> for Small<'_> {
+    #[inline(always)]
+    fn index_mut(&mut self, i: u32) -> &mut Edge {
+        &mut self.0[i as u8 as usize]
+    }
+}
+
+impl core::ops::Index<u32> for Big<'_> {
+    type Output = Edge;
+    #[inline(always)]
+    fn index(&self, i: u32) -> &Edge {
+        &self.0[i as usize]
+    }
+}
+
+impl core::ops::IndexMut<u32> for Big<'_> {
+    #[inline(always)]
+    fn index_mut(&mut self, i: u32) -> &mut Edge {
+        &mut self.0[i as usize]
+    }
+}
+
+/// `Small` or `Big`.
+trait Store: core::ops::IndexMut<u32, Output = Edge> {}
+
+impl<T: core::ops::IndexMut<u32, Output = Edge>> Store for T {}
+
+impl<S: Store> Edges<S> {
     /// Sorted (`sort_edges`) and linked between the head and tail.
     fn link(&mut self) {
         let mut list = core::mem::take(&mut self.list);
         {
             let e = &self.e;
             let less = |a: &u32, b: &u32| {
-                let (a, b) = (&e[*a as usize], &e[*b as usize]);
+                let (a, b) = (&e[*a], &e[*b]);
                 if a.upper_y != b.upper_y {
                     return a.upper_y < b.upper_y;
                 }
@@ -1714,11 +1778,11 @@ impl Edges {
             tq_sort(&mut list, &less);
         }
         for i in 1..list.len() {
-            self.e[list[i - 1] as usize].next = list[i];
-            self.e[list[i] as usize].prev = list[i - 1];
+            self.e[list[i - 1]].next = list[i];
+            self.e[list[i]].prev = list[i - 1];
         }
         let (first, last) = (list[0], list[list.len() - 1]);
-        let head = &mut self.e[HEAD as usize];
+        let head = &mut self.e[HEAD];
         head.prev = NONE;
         head.next = first;
         head.upper_y = MIN_S32;
@@ -1727,9 +1791,9 @@ impl Edges {
         head.dx = 0;
         head.dy = MAX_S32;
         head.upper_x = MIN_S32;
-        self.e[first as usize].prev = HEAD;
+        self.e[first].prev = HEAD;
         self.list = list;
-        let tail = &mut self.e[TAIL as usize];
+        let tail = &mut self.e[TAIL];
         tail.prev = last;
         tail.next = NONE;
         tail.upper_y = MAX_S32;
@@ -1738,40 +1802,40 @@ impl Edges {
         tail.dx = 0;
         tail.dy = MAX_S32;
         tail.upper_x = MAX_S32;
-        self.e[last as usize].next = TAIL;
+        self.e[last].next = TAIL;
     }
 
     #[inline]
     fn remove(&mut self, i: u32) {
-        let (p, n) = (self.e[i as usize].prev, self.e[i as usize].next);
-        self.e[p as usize].next = n;
-        self.e[n as usize].prev = p;
+        let (p, n) = (self.e[i].prev, self.e[i].next);
+        self.e[p].next = n;
+        self.e[n].prev = p;
     }
 
     #[inline]
     fn insert_after(&mut self, i: u32, after: u32) {
-        let n = self.e[after as usize].next;
-        self.e[i as usize].prev = after;
-        self.e[i as usize].next = n;
-        self.e[n as usize].prev = i;
-        self.e[after as usize].next = i;
+        let n = self.e[after].next;
+        self.e[i].prev = after;
+        self.e[i].next = n;
+        self.e[n].prev = i;
+        self.e[after].next = i;
     }
 
     fn backward_insert_based_on_x(&mut self, i: u32) {
-        let x = self.e[i as usize].x;
-        let mut prev = self.e[i as usize].prev;
-        while self.e[prev as usize].prev != NONE && self.e[prev as usize].x > x {
-            prev = self.e[prev as usize].prev;
+        let x = self.e[i].x;
+        let mut prev = self.e[i].prev;
+        while self.e[prev].prev != NONE && self.e[prev].x > x {
+            prev = self.e[prev].prev;
         }
-        if self.e[prev as usize].next != i {
+        if self.e[prev].next != i {
             self.remove(i);
             self.insert_after(i, prev);
         }
     }
 
     fn backward_insert_start(&self, mut prev: u32, x: Fixed) -> u32 {
-        while self.e[prev as usize].prev != NONE && self.e[prev as usize].x > x {
-            prev = self.e[prev as usize].prev;
+        while self.e[prev].prev != NONE && self.e[prev].x > x {
+            prev = self.e[prev].prev;
         }
         prev
     }
@@ -2400,12 +2464,24 @@ fn try_blit_fat_anti_rect(dev: &mut Device, raw: &Raw, clip: &IRect) -> bool {
 fn aaa_fill_path(raw: &Raw, scratch: &mut Scratch, clip: &IRect, blitter: &mut Blitter, start_y: i32, stop_y: i32) {
     let e = core::mem::take(&mut scratch.edges);
     let list = core::mem::take(&mut scratch.list);
-    let mut edges = Edges::build(raw, e, list);
-    fill_edges(raw, &mut edges, clip, blitter, start_y, stop_y);
-    (scratch.edges, scratch.list) = (edges.e, edges.list);
+    let mut built = Builder::build(raw, e, list);
+    let (n, list) = (built.n, core::mem::take(&mut built.list));
+    let list = match built.e.first_chunk_mut::<SMALL>() {
+        Some(small) if n <= SMALL => {
+            let mut edges = Edges { e: Small(small), list };
+            fill_edges(raw, &mut edges, clip, blitter, start_y, stop_y);
+            edges.list
+        }
+        _ => {
+            let mut edges = Edges { e: Big(&mut built.e[..n]), list };
+            fill_edges(raw, &mut edges, clip, blitter, start_y, stop_y);
+            edges.list
+        }
+    };
+    (scratch.edges, scratch.list) = (built.e, list);
 }
 
-fn fill_edges(raw: &Raw, edges: &mut Edges, clip: &IRect, blitter: &mut Blitter, start_y: i32, stop_y: i32) {
+fn fill_edges<S: Store>(raw: &Raw, edges: &mut Edges<S>, clip: &IRect, blitter: &mut Blitter, start_y: i32, stop_y: i32) {
     let count = edges.list.len();
     if count == 0 {
         return;
@@ -2722,8 +2798,8 @@ fn blit_trapezoid_row(
     }
 }
 
-fn is_smooth_enough2(e: &Edges, this: u32, next: u32) -> bool {
-    let t = &e.e[this as usize];
+fn is_smooth_enough2<S: Store>(e: &Edges<S>, this: u32, next: u32) -> bool {
+    let t = &e.e[this];
     if t.curve_count < 0 {
         let dd = t.curve_shift as i32;
         return (t.cdx.wrapping_abs() >> 1) >= (t.cddx.wrapping_abs() >> dd)
@@ -2734,40 +2810,40 @@ fn is_smooth_enough2(e: &Edges, this: u32, next: u32) -> bool {
             && (t.cdy.wrapping_abs() >> 1) >= t.cddy.wrapping_abs()
             && (t.cdy.wrapping_sub(t.cddy) >> t.curve_shift) >= FIXED1;
     }
-    let n = &e.e[next as usize];
+    let n = &e.e[next];
     sat_sub(n.dx, t.dx).wrapping_abs() <= FIXED1 && n.lower_y.wrapping_sub(n.upper_y) >= FIXED1
 }
 
-fn is_smooth_enough(e: &Edges, left: u32, rite: u32, mut curr: u32, stop_y: i32) -> bool {
+fn is_smooth_enough<S: Store>(e: &Edges<S>, left: u32, rite: u32, mut curr: u32, stop_y: i32) -> bool {
     let stop = shl(stop_y, 16);
-    if e.e[curr as usize].upper_y >= stop {
+    if e.e[curr].upper_y >= stop {
         return false;
     }
-    let (le, re) = (&e.e[left as usize], &e.e[rite as usize]);
+    let (le, re) = (&e.e[left], &e.e[rite]);
     if le.lower_y.wrapping_add(FIXED1) < re.lower_y {
         return is_smooth_enough2(e, left, curr);
     } else if le.lower_y > re.lower_y.wrapping_add(FIXED1) {
         return is_smooth_enough2(e, rite, curr);
     }
-    let mut next_curr = e.e[curr as usize].next;
-    if e.e[next_curr as usize].upper_y >= stop_y << 16 {
+    let mut next_curr = e.e[curr].next;
+    if e.e[next_curr].upper_y >= stop_y << 16 {
         return false;
     }
-    if e.e[next_curr as usize].upper_x < e.e[curr as usize].upper_x {
+    if e.e[next_curr].upper_x < e.e[curr].upper_x {
         core::mem::swap(&mut curr, &mut next_curr);
     }
     is_smooth_enough2(e, left, curr) && is_smooth_enough2(e, rite, next_curr)
 }
 
-fn walk_convex_edges(e: &mut Edges, b: &mut Blitter, stop_y: i32, left_bound: Fixed, rite_bound: Fixed) {
+fn walk_convex_edges<S: Store>(e: &mut Edges<S>, b: &mut Blitter, stop_y: i32, left_bound: Fixed, rite_bound: Fixed) {
     let mask = b.uses_mask();
-    let mut left_e = e.e[HEAD as usize].next;
-    let mut rite_e = e.e[left_e as usize].next;
-    let mut curr_e = e.e[rite_e as usize].next;
-    let mut y = e.e[left_e as usize].upper_y.max(e.e[rite_e as usize].upper_y);
+    let mut left_e = e.e[HEAD].next;
+    let mut rite_e = e.e[left_e].next;
+    let mut curr_e = e.e[rite_e].next;
+    let mut y = e.e[left_e].upper_y.max(e.e[rite_e].upper_y);
     macro_rules! ed {
         ($i:expr) => {
-            e.e[$i as usize]
+            e.e[$i]
         };
     }
     'walk: loop {
@@ -2974,48 +3050,48 @@ fn update_next_next_y(y: Fixed, next_y: Fixed, next_next_y: &mut Fixed) {
     }
 }
 
-fn check_intersection(e: &Edges, i: u32, next_y: Fixed, next_next_y: &mut Fixed) {
-    let edge = &e.e[i as usize];
-    let prev = &e.e[edge.prev as usize];
+fn check_intersection<S: Store>(e: &Edges<S>, i: u32, next_y: Fixed, next_next_y: &mut Fixed) {
+    let edge = &e.e[i];
+    let prev = &e.e[edge.prev];
     if prev.prev != NONE && prev.x.wrapping_add(prev.dx) > edge.x.wrapping_add(edge.dx) {
         *next_next_y = next_y + (FIXED1 >> ACCURACY);
     }
 }
 
-fn check_intersection_fwd(e: &Edges, i: u32, next_y: Fixed, next_next_y: &mut Fixed) {
-    let edge = &e.e[i as usize];
-    let next = &e.e[edge.next as usize];
+fn check_intersection_fwd<S: Store>(e: &Edges<S>, i: u32, next_y: Fixed, next_next_y: &mut Fixed) {
+    let edge = &e.e[i];
+    let next = &e.e[edge.next];
     if next.next != NONE && edge.x.wrapping_add(edge.dx) > next.x.wrapping_add(next.dx) {
         *next_next_y = next_y + (FIXED1 >> ACCURACY);
     }
 }
 
-fn insert_new_edges(e: &mut Edges, mut new_edge: u32, y: Fixed, next_next_y: &mut Fixed) {
-    if e.e[new_edge as usize].upper_y > y {
-        update_next_next_y(e.e[new_edge as usize].upper_y, y, next_next_y);
+fn insert_new_edges<S: Store>(e: &mut Edges<S>, mut new_edge: u32, y: Fixed, next_next_y: &mut Fixed) {
+    if e.e[new_edge].upper_y > y {
+        update_next_next_y(e.e[new_edge].upper_y, y, next_next_y);
         return;
     }
-    let prev = e.e[new_edge as usize].prev;
-    if e.e[prev as usize].x <= e.e[new_edge as usize].x {
-        while e.e[new_edge as usize].upper_y <= y {
+    let prev = e.e[new_edge].prev;
+    if e.e[prev].x <= e.e[new_edge].x {
+        while e.e[new_edge].upper_y <= y {
             check_intersection(e, new_edge, y, next_next_y);
-            update_next_next_y(e.e[new_edge as usize].lower_y, y, next_next_y);
-            new_edge = e.e[new_edge as usize].next;
+            update_next_next_y(e.e[new_edge].lower_y, y, next_next_y);
+            new_edge = e.e[new_edge].next;
         }
-        update_next_next_y(e.e[new_edge as usize].upper_y, y, next_next_y);
+        update_next_next_y(e.e[new_edge].upper_y, y, next_next_y);
         return;
     }
-    let mut start = e.backward_insert_start(prev, e.e[new_edge as usize].x);
+    let mut start = e.backward_insert_start(prev, e.e[new_edge].x);
     loop {
-        let next = e.e[new_edge as usize].next;
+        let next = e.e[new_edge].next;
         let mut found = false;
         loop {
-            if e.e[start as usize].next == new_edge {
+            if e.e[start].next == new_edge {
                 found = true;
                 break;
             }
-            let after = e.e[start as usize].next;
-            if e.e[after as usize].x >= e.e[new_edge as usize].x {
+            let after = e.e[start].next;
+            if e.e[after].x >= e.e[new_edge].x {
                 break;
             }
             start = after;
@@ -3026,21 +3102,21 @@ fn insert_new_edges(e: &mut Edges, mut new_edge: u32, y: Fixed, next_next_y: &mu
         }
         check_intersection(e, new_edge, y, next_next_y);
         check_intersection_fwd(e, new_edge, y, next_next_y);
-        update_next_next_y(e.e[new_edge as usize].lower_y, y, next_next_y);
+        update_next_next_y(e.e[new_edge].lower_y, y, next_next_y);
         start = new_edge;
         new_edge = next;
-        if e.e[new_edge as usize].upper_y > y {
+        if e.e[new_edge].upper_y > y {
             break;
         }
     }
-    update_next_next_y(e.e[new_edge as usize].upper_y, y, next_next_y);
+    update_next_next_y(e.e[new_edge].upper_y, y, next_next_y);
 }
 
-fn edges_too_close(e: &Edges, prev: u32, next: u32, lower_y: Fixed) -> bool {
+fn edges_too_close<S: Store>(e: &Edges<S>, prev: u32, next: u32, lower_y: Fixed) -> bool {
     if prev == NONE || next == NONE {
         return false;
     }
-    let (p, n) = (&e.e[prev as usize], &e.e[next as usize]);
+    let (p, n) = (&e.e[prev], &e.e[next]);
     n.upper_y < lower_y && p.x.wrapping_add(FIXED1) >= n.x.wrapping_sub(n.dx.wrapping_abs())
 }
 
@@ -3049,8 +3125,8 @@ fn edges_too_close_rite(prev_rite: i32, ul: Fixed, ll: Fixed) -> bool {
     prev_rite > floor_to_int(ul) || prev_rite > floor_to_int(ll)
 }
 
-fn walk_edges(
-    e: &mut Edges,
+fn walk_edges<S: Store>(
+    e: &mut Edges<S>,
     b: &mut Blitter,
     start_y: i32,
     stop_y: i32,
@@ -3061,7 +3137,7 @@ fn walk_edges(
     let mask = b.uses_mask();
     macro_rules! ed {
         ($i:expr) => {
-            e.e[$i as usize]
+            e.e[$i]
         };
     }
     ed!(HEAD).x = left_clip;
