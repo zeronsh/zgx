@@ -54,6 +54,10 @@ pub(super) const AREA: Area = Area {
         ("COMMANDS", extra::COMMANDS),
         ("ON_RUN", extra::ON_RUN),
         ("COMPONENT_ON_CHANGE", extra::ON_CHANGE),
+        ("GRID_SORTS", extra::SORTS),
+        ("GRID_COMPARE", extra::COMPARE),
+        ("GRID_KEY", extra::KEY),
+        ("GRID_COLUMNS_OF", extra::COLUMNS_OF),
     ],
 };
 
@@ -65,11 +69,12 @@ pub mod kind {
     /// both ways; `ON_ACTIVATE` on Enter or a double click, `ON_OPEN` as an
     /// item first opens.
     pub const TREE: u16 = AT;
-    /// `ROWS` rows (a whole-number state) under `COLUMNS`, each cell's text
-    /// `CELL`'s; sorted as `SORT` and `SORT_DESCENDING` say (a header sets
-    /// them; the app gives its rows in that order), the current cell `VALUE`
-    /// (its row, from 0, -1 none) and `COLUMN`, the selected rows
-    /// `SELECTION`.
+    /// `ROWS` rows (a whole-number state) under `COLUMNS` (or
+    /// `COLUMNS_OF`'s), each cell's text `CELL`'s; sorted as `SORT` and
+    /// `SORT_DESCENDING` say (a header sets them; the app gives its rows in
+    /// that order, or with `SORTS` the grid sorts them), the current cell
+    /// `VALUE` (its row, from 0, -1 none) and `COLUMN`, the selected rows
+    /// `SELECTION` (or their `KEY`s).
     pub const DATA_GRID: u16 = AT + 1;
     /// A month of days to choose `VALUE` from.
     pub const CALENDAR: u16 = AT + 2;
@@ -111,6 +116,7 @@ pub mod extra {
     /// The current cell's column: a text state.
     pub const COLUMN: u16 = AT + 10;
     /// The selected rows (from 0), one a line: a text state, both ways.
+    /// With `KEY`, their keys.
     pub const SELECTION: u16 = AT + 11;
     /// A cell edited: an [`super::EditFn`]. Without one nothing edits.
     pub const ON_EDIT: u16 = AT + 12;
@@ -137,6 +143,22 @@ pub mod extra {
     /// A date's or time's value changed (by the person or the app):
     /// `SubmitFn`, the new one.
     pub const ON_CHANGE: u16 = AT + 23;
+    /// A grid sorts its rows itself (a flag), as `SORT` says: by `COMPARE`,
+    /// else by their cells' text (numbers by value, text without case, the
+    /// empty last). Every row it gives and takes (`CELL`, `ON_EDIT`,
+    /// `ON_ACTIVATE`, `VALUE`, `SELECTION`) is then the app's, whatever the
+    /// sort, as a script's grid's records are.
+    pub const SORTS: u16 = AT + 24;
+    /// How two rows order by a column: a [`super::CompareFn`], followed.
+    pub const COMPARE: u16 = AT + 25;
+    /// A row's key, unique among them: a [`super::KeyFn`], followed. With
+    /// one, `SELECTION` holds the selected rows' keys, which keep them
+    /// selected as rows move, come and go.
+    pub const KEY: u16 = AT + 26;
+    /// A grid's columns as they are now: a [`super::ColumnsOfFn`], followed
+    /// (the grid's columns change as what it reads does), in place of
+    /// `COLUMNS`.
+    pub const COLUMNS_OF: u16 = AT + 27;
 }
 
 /// Text by place and length; for the app's, live as its function returns.
@@ -223,6 +245,25 @@ pub type ColumnsFn = unsafe extern "C" fn(
     columns: *const RawGridColumn,
     len: usize,
 );
+/// How row `a` orders before row `b` by column `column` (the app's rows,
+/// from 0): below 0 before, 0 the same, above 0 after.
+pub type CompareFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    a: u64,
+    b: u64,
+    column: *const u8,
+    column_len: usize,
+) -> i32;
+/// A row's key (the app's row, from 0).
+pub type KeyFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, row: u64) -> u64;
+/// A grid's columns, `len` of them at what it returns: live (their texts
+/// too) as it returns, until the app's next call.
+pub type ColumnsOfFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    len: *mut usize,
+) -> *const RawGridColumn;
 /// Whether a day (text, "2026-10-23", and its weekday, 0 Sunday) holds.
 pub type DayFn = unsafe extern "C" fn(
     data: *mut c_void,
@@ -313,6 +354,10 @@ struct Read {
     cell: Option<Called<CellFn>>,
     on_edit: Option<Called<EditFn>>,
     on_columns: Option<Called<ColumnsFn>>,
+    sorts: bool,
+    compare: Option<Called<CompareFn>>,
+    key: Option<Called<KeyFn>>,
+    columns_of: Option<Called<ColumnsOfFn>>,
     unavailable: Option<Called<DayFn>>,
     format: Option<Called<TextFn>>,
     columns: Vec<(String, String, f32, f32, u32)>,
@@ -364,6 +409,10 @@ unsafe fn read(own: &[RawProp]) -> Read {
                 extra::CELL => r.cell = f(p),
                 extra::ON_EDIT => r.on_edit = f(p),
                 extra::ON_COLUMNS => r.on_columns = f(p),
+                extra::SORTS => r.sorts = p.tag == tag::BOOL && p.word != 0,
+                extra::COMPARE => r.compare = f(p),
+                extra::KEY => r.key = f(p),
+                extra::COLUMNS_OF => r.columns_of = f(p),
                 extra::UNAVAILABLE => r.unavailable = f(p),
                 extra::FORMAT => r.format = f(p),
                 extra::COLUMNS if p.tag == tag::INDEX && p.a != 0 => {
@@ -693,18 +742,11 @@ mod library {
         }))
     }
 
-    /// # Safety
-    /// As [`made`]'s.
-    unsafe fn grid_of(r: Read) -> Option<View> {
-        // SAFETY (each): the caller's.
-        let rows = unsafe { state::<i64>(r.rows, tag::STATE_INT) }?;
-        let current_row = unsafe { state::<i64>(r.value, tag::STATE_INT) };
-        let current_column = unsafe { state::<String>(r.column, tag::STATE_STR) };
-        let sort_column = unsafe { state::<String>(r.sort, tag::STATE_STR) };
-        let sort_descending = unsafe { state::<bool>(r.descending, tag::STATE_BOOL) };
-        let selection = unsafe { state::<String>(r.selection, tag::STATE_STR) };
-        let columns: Vec<GridColumn> = r
-            .columns
+    /// Columns as the app gives them.
+    fn grid_columns(
+        given: impl IntoIterator<Item = (String, String, f32, f32, u32)>,
+    ) -> Vec<GridColumn> {
+        given
             .into_iter()
             .map(|(id, title, width, min, flags)| {
                 let title = if title.is_empty() { id.clone() } else { title };
@@ -717,7 +759,54 @@ mod library {
                 c.align_end = flags & 4 != 0;
                 c
             })
-            .collect();
+            .collect()
+    }
+
+    /// Cells' texts in order: numbers by value, before other text, which
+    /// goes without case; the empty last.
+    fn compare_texts(a: &str, b: &str) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (a.is_empty(), b.is_empty()) {
+            (true, true) => return Ordering::Equal,
+            (true, false) => return Ordering::Greater,
+            (false, true) => return Ordering::Less,
+            _ => {}
+        }
+        match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+            (Ok(x), Ok(y)) => x.total_cmp(&y),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            _ => a
+                .chars()
+                .flat_map(char::to_lowercase)
+                .cmp(b.chars().flat_map(char::to_lowercase))
+                .then_with(|| a.cmp(b)),
+        }
+    }
+
+    /// The app's row shown at `r` (none: as they are).
+    fn at(order: &Option<Rc<Vec<usize>>>, r: usize) -> usize {
+        order.as_ref().map_or(r, |o| o.get(r).copied().unwrap_or(r))
+    }
+    /// Where the app's row `i` shows.
+    fn shown_at(order: &Option<Rc<Vec<usize>>>, i: usize) -> Option<usize> {
+        match order {
+            Some(o) => o.iter().position(|&j| j == i),
+            None => Some(i),
+        }
+    }
+
+    /// # Safety
+    /// As [`made`]'s.
+    unsafe fn grid_of(r: Read) -> Option<View> {
+        // SAFETY (each): the caller's.
+        let rows = unsafe { state::<i64>(r.rows, tag::STATE_INT) }?;
+        let current_row = unsafe { state::<i64>(r.value, tag::STATE_INT) };
+        let current_column = unsafe { state::<String>(r.column, tag::STATE_STR) };
+        let sort_column = unsafe { state::<String>(r.sort, tag::STATE_STR) };
+        let sort_descending = unsafe { state::<bool>(r.descending, tag::STATE_BOOL) };
+        let selection = unsafe { state::<String>(r.selection, tag::STATE_STR) };
+        let columns = grid_columns(r.columns);
         let (cell, on_edit) = (r.cell, r.on_edit);
         let on_activate = r.on_activate.map(|(a, data, user)| {
             // SAFETY: a `RowFn` given for a grid.
@@ -725,10 +814,54 @@ mod library {
             (f, data, user)
         });
         let on_columns = r.on_columns;
+        let (sorts, compare, key, columns_of) = (r.sorts, r.compare, r.key, r.columns_of);
         let label = r.label;
+        // A cell's text, as the app gives it.
+        let text = move |row: usize, column: &str| match cell {
+            // SAFETY: the caller's: live as long as the view; the text live
+            // as it returns.
+            Some((f, data, user)) => unsafe {
+                owned(f(data, user, row as u64, column.as_ptr(), column.len()))
+            },
+            None => String::new(),
+        };
+        // A row's key.
+        let key_of = move |row: usize| {
+            // SAFETY: the caller's: live as long as the view.
+            key.map(|(f, data, user)| unsafe { f(data, user, row as u64) })
+        };
         Some(component(move |cx| {
             let runtime = cx.runtime();
-            let columns_signal = runtime.signal(columns);
+            // The columns: as given, or as `COLUMNS_OF` makes them now.
+            let read_columns = move || {
+                let (f, data, user) = columns_of?;
+                let mut len = 0;
+                // SAFETY: the caller's: `len` columns at what it returns,
+                // live (their texts too) until its next call.
+                let given = unsafe {
+                    let at = f(data, user, &mut len);
+                    let raw = if at.is_null() {
+                        &[][..]
+                    } else {
+                        std::slice::from_raw_parts(at, len)
+                    };
+                    raw.iter()
+                        .map(|c| (c.id.text(), c.title.text(), c.width, c.min_width, c.flags))
+                        .collect::<Vec<_>>()
+                };
+                Some(grid_columns(given))
+            };
+            let columns_signal = runtime.signal(runtime.untracked(read_columns).unwrap_or(columns));
+            if columns_of.is_some() {
+                let into = columns_signal.clone();
+                cx.retain(runtime.effect(move || {
+                    if let Some(now) = read_columns()
+                        && into.with_untracked(|c| *c != now)
+                    {
+                        into.set(now);
+                    }
+                }));
+            }
             if let Some((f, data, user)) = on_columns {
                 let shown = columns_signal.clone();
                 let mut first = true;
@@ -790,14 +923,58 @@ mod library {
                     }
                 }));
             }
-            // The current cell: its row and column, two states both ways.
+            // The rows as they show, by the app's rows (none: as they are):
+            // sorted here with `SORTS`, else the app's order.
+            let order: Signal<Option<Rc<Vec<usize>>>> = runtime.signal(None);
+            if sorts {
+                let (sort, rows, order) = (sort.clone(), rows.clone(), order.clone());
+                cx.retain(runtime.effect(move || {
+                    let next = sort.get().map(|by| {
+                        let n = rows.get().max(0) as usize;
+                        let mut index: Vec<usize> = (0..n).collect();
+                        let column = by.column.as_str();
+                        match compare {
+                            Some((f, data, user)) => index.sort_by(|&a, &b| {
+                                // SAFETY: the caller's: live as long as the
+                                // view.
+                                let c = unsafe {
+                                    f(
+                                        data,
+                                        user,
+                                        a as u64,
+                                        b as u64,
+                                        column.as_ptr(),
+                                        column.len(),
+                                    )
+                                };
+                                let c = c.cmp(&0);
+                                if by.descending { c.reverse() } else { c }
+                            }),
+                            None => {
+                                let texts: Vec<String> = (0..n).map(|i| text(i, column)).collect();
+                                index.sort_by(|&a, &b| {
+                                    let c = compare_texts(&texts[a], &texts[b]);
+                                    if by.descending { c.reverse() } else { c }
+                                });
+                            }
+                        }
+                        Rc::new(index)
+                    });
+                    if order.with_untracked(|o| *o != next) {
+                        order.set(next);
+                    }
+                }));
+            }
+            // The current cell: its row (the app's) and column, two states
+            // both ways; the row follows its record as the order changes.
             let current = runtime.signal(None::<GridCell>);
             if let (Some(row), Some(column)) = (current_row, current_column) {
                 let read = {
-                    let (row, column) = (row.clone(), column.clone());
+                    let (row, column, order) = (row.clone(), column.clone(), order.clone());
                     move || {
                         let r = row.get();
-                        (r >= 0).then(|| GridCell::new(r as usize, column.get()))
+                        let shown = order.with(|o| shown_at(o, usize::try_from(r).ok()?));
+                        shown.map(|r| GridCell::new(r, column.get()))
                     }
                 };
                 current.set(runtime.untracked(&read));
@@ -808,10 +985,12 @@ mod library {
                         into.set(now);
                     }
                 }));
-                let from = current.clone();
+                let (from, order) = (current.clone(), order.clone());
                 cx.retain(runtime.effect(move || {
                     let now = from.get();
-                    let r = now.as_ref().map_or(-1, |c| c.row as i64);
+                    let r = now
+                        .as_ref()
+                        .map_or(-1, |c| order.with_untracked(|o| at(o, c.row)) as i64);
                     if row.with_untracked(|v| *v != r) {
                         row.set(r);
                     }
@@ -822,20 +1001,15 @@ mod library {
                     }
                 }));
             }
-            let count = rows.clone();
+            let (count, cell_order) = (rows.clone(), order.clone());
             let mut source = GridSource::new(
                 move || count.get().max(0) as usize,
-                move |row, column| match cell {
-                    // SAFETY: the caller's: live as long as the view; the
-                    // text live as it returns.
-                    Some((f, data, user)) => unsafe {
-                        owned(f(data, user, row as u64, column.as_ptr(), column.len()))
-                    },
-                    None => String::new(),
-                },
+                move |r, column| text(cell_order.with(|o| at(o, r)), column),
             );
             if let Some((f, data, user)) = on_edit {
-                source = source.on_edit(move |row, column, text| {
+                let order = order.clone();
+                source = source.on_edit(move |r, column, text| {
+                    let row = order.with_untracked(|o| at(o, r));
                     // SAFETY: the caller's: live as long as the view.
                     unsafe {
                         f(
@@ -851,23 +1025,93 @@ mod library {
                 });
             }
             if let Some((f, data, user)) = on_activate {
-                // SAFETY: the caller's: live as long as the view.
-                source = source.on_activate(move |row| unsafe { f(data, user, row as u64) });
+                let order = order.clone();
+                source = source.on_activate(move |r| {
+                    let row = order.with_untracked(|o| at(o, r));
+                    // SAFETY: the caller's: live as long as the view.
+                    unsafe { f(data, user, row as u64) }
+                });
             }
+            // The selected rows: the state is the truth, one a line, each
+            // the app's row (or its key), which the rows shown follow as the
+            // order changes and rows come and go.
             if let Some(selection) = selection {
-                let chosen = super::super::controls::bridged(
-                    cx,
-                    selection,
-                    |s: &String| {
-                        GridSelection::from_rows(lines(s).filter_map(|l| l.trim().parse().ok()))
-                    },
-                    |c: &GridSelection| {
-                        c.rows()
-                            .map(|r| r.to_string())
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    },
-                );
+                let chosen = runtime.signal(GridSelection::default());
+                // What the state last said, as shown: a change to that is
+                // the grid's, not the person's (rows gone, read again here).
+                let read: Rc<std::cell::RefCell<Vec<usize>>> = Rc::default();
+                {
+                    let (selection, order, rows, chosen, read) = (
+                        selection.clone(),
+                        order.clone(),
+                        rows.clone(),
+                        chosen.clone(),
+                        read.clone(),
+                    );
+                    cx.retain(runtime.effect(move || {
+                        let o = order.get();
+                        let n = rows.get().max(0) as usize;
+                        let next = selection.with(|s| match key {
+                            Some(_) => {
+                                let wanted: std::collections::HashSet<u64> =
+                                    lines(s).filter_map(|l| l.trim().parse().ok()).collect();
+                                GridSelection::from_rows((0..n).filter(|&r| {
+                                    key_of(at(&o, r)).is_some_and(|k| wanted.contains(&k))
+                                }))
+                            }
+                            None => {
+                                // Each of the app's rows' place as shown.
+                                let place: Option<Vec<usize>> = o.as_ref().map(|o| {
+                                    let mut place = vec![usize::MAX; o.len()];
+                                    for (shown, &i) in o.iter().enumerate() {
+                                        place[i] = shown;
+                                    }
+                                    place
+                                });
+                                GridSelection::from_rows(
+                                    lines(s)
+                                        .filter_map(|l| l.trim().parse::<usize>().ok())
+                                        .filter_map(|i| match &place {
+                                            Some(place) => {
+                                                place.get(i).copied().filter(|p| *p != usize::MAX)
+                                            }
+                                            None => Some(i),
+                                        }),
+                                )
+                            }
+                        });
+                        *read.borrow_mut() = next.rows().collect();
+                        // The same rows keep what Shift extends from.
+                        if !chosen.with_untracked(|c| c.rows().eq(next.rows())) {
+                            chosen.set(next);
+                        }
+                    }));
+                }
+                {
+                    let (order, chosen, quiet) = (order.clone(), chosen.clone(), runtime.clone());
+                    cx.retain(runtime.effect(move || {
+                        let shown: Vec<usize> = chosen.with(|c| c.rows().collect());
+                        if *read.borrow() == shown {
+                            return;
+                        }
+                        let text = quiet.untracked(|| {
+                            order.with(|o| {
+                                shown
+                                    .iter()
+                                    .map(|&r| {
+                                        let i = at(o, r);
+                                        key_of(i).map_or(i.to_string(), |k| k.to_string())
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            })
+                        });
+                        *read.borrow_mut() = shown;
+                        if selection.with_untracked(|s| *s != text) {
+                            selection.set(text);
+                        }
+                    }));
+                }
                 source = source.selection(chosen);
             }
             data_grid(label, columns_signal, sort, current, source)

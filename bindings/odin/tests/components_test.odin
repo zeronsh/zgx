@@ -84,6 +84,126 @@ a_data_grid_shows_its_cells_and_its_current_one :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.get(row), 0)
 }
 
+// The app's records, in its own order: the grid sorts them.
+crew_names := [4]string{"delta", "alpha", "charlie", "bravo"}
+crew_sizes := [4]string{"4", "30", "200", "1000"}
+crew_cell :: proc(row: int, column: string) -> string {
+	return crew_names[row] if column == "name" else crew_sizes[row]
+}
+crew_activated := -1
+crew_edited := -1
+@(test)
+a_grid_that_sorts_keeps_its_rows_the_apps :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	rows, row, column, selection := ui.state(4), ui.state(-1), ui.state(""), ui.state("")
+	sort, descending := ui.state(""), ui.state(false)
+	ui.mount(h, ui.data_grid({
+		columns = {{id = "name", title = "Name", sortable = true}, {id = "size", title = "Size", sortable = true, align_end = true}},
+		rows = rows,
+		cell = crew_cell,
+		sort = sort,
+		sort_descending = descending,
+		row = row,
+		column = column,
+		selection = selection,
+		sorts = true,
+		on_activate = proc(row: int) {crew_activated = row},
+		on_edit = proc(row: int, column, text: string) {crew_edited = row},
+	}, {ui.label("Crew"), ui.w(400), ui.h(300)}))
+	y :: proc(h: ui.Headless, s: string) -> f32 {r, _ := ui.headless_bounds(h, s);return r[1]}
+	testing.expect(t, ui.click(h, "charlie"))
+	testing.expect_value(t, ui.get(row), 2)
+	testing.expect_value(t, ui.get(selection), "2")
+	// Sorted by name: shown alpha, bravo, charlie, delta.
+	testing.expect(t, ui.click(h, "Name"))
+	testing.expect_value(t, ui.get(sort), "name")
+	testing.expect(t, y(h, "alpha") < y(h, "bravo") && y(h, "bravo") < y(h, "charlie") && y(h, "charlie") < y(h, "delta"))
+	// The current cell and the selection stay on charlie, the app's row 2,
+	// now shown third.
+	testing.expect_value(t, ui.get(row), 2)
+	testing.expect_value(t, ui.get(selection), "2")
+	// What a click, an edit and Enter hear is the app's row, not the place.
+	testing.expect(t, ui.click(h, "delta"))
+	testing.expect_value(t, ui.get(row), 0)
+	testing.expect_value(t, ui.get(selection), "0")
+	testing.expect(t, ui.press_key(h, "Enter"))
+	testing.expect_value(t, crew_activated, 0)
+	// Sizes by value, not as text ("1000" before "200").
+	ui.set(sort, "size")
+	testing.expect(t, y(h, "4") < y(h, "30") && y(h, "30") < y(h, "200") && y(h, "200") < y(h, "1000"))
+	ui.set(descending, true)
+	testing.expect(t, y(h, "1000") < y(h, "200") && y(h, "30") < y(h, "4"))
+	// The app's order again.
+	ui.set(sort, "")
+	testing.expect(t, y(h, "delta") < y(h, "alpha") && y(h, "charlie") < y(h, "bravo"))
+}
+
+// Records the app keeps in its own order, keyed by id.
+keyed_ids := [3]u64{10, 20, 30}
+keyed_names := [3]string{"alpha", "beta", "gamma"}
+// The first record the app still has.
+keyed_from: ui.Int
+@(test)
+a_grids_selection_by_key_stays_on_rows_that_move :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	rows, selection := ui.state(3), ui.state("")
+	keyed_from = ui.state(0)
+	ui.mount(h, ui.data_grid({
+		columns = {{id = "name", title = "Name"}},
+		rows = rows,
+		cell = proc(row: int, column: string) -> string {return keyed_names[ui.get(keyed_from) + row]},
+		selection = selection,
+		key = proc(row: int) -> u64 {return keyed_ids[ui.get(keyed_from) + row]},
+	}, {ui.label("Keyed"), ui.w(400), ui.h(300)}))
+	testing.expect(t, ui.click(h, "beta"))
+	testing.expect_value(t, ui.get(selection), "20")
+	testing.expect(t, ui.press_key(h, "ArrowDown", {.Shift}))
+	testing.expect_value(t, ui.get(selection), "20\n30")
+	// Alpha goes: beta and gamma, now the first two rows, stay selected.
+	ui.set(rows, 2)
+	ui.set(keyed_from, 1)
+	testing.expect_value(t, ui.get(selection), "20\n30")
+	testing.expect(t, ui.press_key(h, "c", {.Cmd}))
+	copied, ok := ui.clipboard_read()
+	defer delete(copied)
+	testing.expect(t, ok && strings.contains(copied, "beta") && strings.contains(copied, "gamma"))
+	testing.expect(t, !strings.contains(copied, "alpha"))
+	// Set by the app, by key: the rows they name show selected.
+	testing.expect(t, ui.click(h, "gamma"))
+	testing.expect_value(t, ui.get(selection), "30")
+	ui.set(selection, "30\n20")
+	testing.expect(t, ui.press_key(h, "c", {.Cmd}))
+	again, _ := ui.clipboard_read()
+	defer delete(again)
+	testing.expect(t, strings.contains(again, "beta") && strings.contains(again, "gamma"))
+}
+
+// Columns the app changes after the grid is built.
+shown_columns: ui.Int
+all_columns := [3]ui.Grid_Column{{id = "name", title = "Name"}, {id = "size", title = "Size"}, {id = "kind", title = "Kind"}}
+columns_now :: proc() -> []ui.Grid_Column {return all_columns[:ui.get(shown_columns)]}
+@(test)
+a_grids_columns_follow_the_state_they_read :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	shown_columns = ui.state(1)
+	ui.mount(h, ui.data_grid({
+		columns_of = columns_now,
+		rows = ui.state(2),
+		cell = proc(row: int, column: string) -> string {return column == "name" ? "file" : column},
+	}, {ui.label("Files"), ui.w(400), ui.h(300)}))
+	testing.expect(t, ui.has_text(h, "Name"))
+	testing.expect(t, !ui.has_text(h, "Size"))
+	ui.set(shown_columns, 3)
+	testing.expect(t, ui.has_text(h, "Size"))
+	testing.expect(t, ui.has_text(h, "Kind"))
+	testing.expect(t, ui.has_text(h, "kind"))
+	ui.set(shown_columns, 2)
+	testing.expect(t, !ui.has_text(h, "Kind"))
+}
+
 weekends :: proc(day: string, weekday: int) -> bool {return weekday == 0 || weekday == 6}
 spoken :: proc(day: string) -> string {return "on the day"}
 heard_day: string
@@ -193,4 +313,49 @@ the_apps_commands_run_and_show_in_a_palette :: proc(t: ^testing.T) {
 	testing.expect(t, saved)
 	testing.expect(t, ui.remove_command("save"))
 	testing.expect(t, !ui.run_command("save"))
+}
+
+// One set of procs for two trees and two grids, each told which by its
+// `data` (`context.user_ptr`).
+Folder :: struct {
+	name:   string,
+	opened: string,
+}
+folder_items :: proc(parent: string) -> Maybe([]ui.Tree_Item) {
+	f := (^Folder)(context.user_ptr)
+	if parent != "" {return []ui.Tree_Item{}}
+	items := make([]ui.Tree_Item, 1, context.temp_allocator)
+	items[0] = {id = f.name, label = strings.concatenate({f.name, " root"}, context.temp_allocator), parent = true}
+	return items
+}
+folder_opened :: proc(id: string) {(^Folder)(context.user_ptr).opened = strings.clone(id, context.temp_allocator)}
+folder_cell :: proc(row: int, column: string) -> string {
+	return strings.concatenate({(^Folder)(context.user_ptr).name, " cell"}, context.temp_allocator)
+}
+folder_branch :: proc() -> ui.Node {
+	return ui.text({strings.concatenate({(^Folder)(context.user_ptr).name, " shown"}, context.temp_allocator)})
+}
+
+@(test)
+components_sharing_procs_are_told_apart_by_their_data :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	left, right := Folder{name = "left"}, Folder{name = "right"}
+	open_left, open_right := ui.state(""), ui.state("")
+	rows := ui.state(1)
+	shown := ui.state(true)
+	ui.mount(h, ui.column({
+		ui.tree({children = folder_items, open = open_left, value = ui.state(""), on_open = folder_opened, data = &left}),
+		ui.tree({children = folder_items, open = open_right, value = ui.state(""), on_open = folder_opened, data = &right}),
+		ui.data_grid({columns = {{id = "a"}}, rows = rows, cell = folder_cell, data = &left}, {ui.w(200), ui.h(80)}),
+		ui.data_grid({columns = {{id = "a"}}, rows = rows, cell = folder_cell, data = &right}, {ui.w(200), ui.h(80)}),
+		ui.show(shown, folder_branch, nil, &left),
+		ui.disclosure(shown, ui.text({"more"}), folder_branch, nil, &right),
+	}))
+	for want in ([]string{"left root", "right root", "left cell", "right cell", "left shown", "right shown"}) {
+		testing.expectf(t, ui.has_text(h, want), "%q shown", want)
+	}
+	ui.set_lines(open_right, {"right"})
+	testing.expect_value(t, right.opened, "right")
+	testing.expect_value(t, left.opened, "")
 }
