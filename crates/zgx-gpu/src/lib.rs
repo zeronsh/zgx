@@ -8912,6 +8912,21 @@ impl GpuRenderer {
                 let (px, py) = grid.point(bounds.x, bounds.y);
                 (bounds.x - back(px, grid.a), bounds.y - back(py, grid.d))
             }
+            // At its target's scale and not turned: its texels on the
+            // target's pixels, from the pixel corner at or before its own,
+            // so it composites texel for pixel and its content snaps as it
+            // would outside it. Left where it falls, a box at x.5 device
+            // pixels (10 points at 1.25x) showed resampled half a pixel off,
+            // its edges soft and a pixel wide (Chrome parity's
+            // group_opacity, filter_blur).
+            (false, None) if factor == 1. && scale == placing.scale && local.is_identity() => {
+                let on_target =
+                    |edge: f32, from: f32| from + ((edge - from) * scale + 1e-3).floor() / scale;
+                (
+                    on_target(bounds.x, placing.origin.0),
+                    on_target(bounds.y, placing.origin.1),
+                )
+            }
             (false, None) => (bounds.x, bounds.y),
         };
         let (width, height) = match (x, y) == (bounds.x, bounds.y) {
