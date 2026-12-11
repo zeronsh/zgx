@@ -9,6 +9,8 @@
 #
 # Needs `odin`, and `wasm-bindgen` as Cargo.lock's (or `WASM_BINDGEN`
 # naming it). Odin links with `wasm-ld`: Rust's own when none is on PATH.
+# binaryen's `wasm-opt` (or `WASM_OPT` naming it; `WASM_OPT=` for none)
+# makes the module smaller.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 [ $# -ge 2 ] || { sed -n '2,12p' "$0" >&2; exit 2; }
@@ -35,6 +37,19 @@ mkdir -p "$out"
 	-extra-linker-flags:"--no-demangle @$static/exports"
 "$bindgen" "$out/app.wasm" --target web --out-dir "$out" --out-name app --no-typescript
 rm "$out/app.wasm"
+# Optimized for size, its function names (only stack traces read them)
+# dropped: a 7 MB page (gzipped) 0.47 MB smaller, and quicker to compile.
+# The features are those Rust's wasm32 target builds with, which browsers
+# have had since 2021.
+opt=${WASM_OPT-wasm-opt}
+if [ -n "$opt" ] && command -v "$opt" >/dev/null 2>&1; then
+	"$opt" -Oz --strip-debug --strip-producers \
+		--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
+		--enable-mutable-globals --enable-reference-types --enable-multivalue \
+		"$out/app_bg.wasm" -o "$out/app_bg.wasm"
+elif [ -n "$opt" ]; then
+	echo "web/build.sh: no $opt (binaryen's): the page is left as linked, about 7% bigger" >&2
+fi
 # The app's folder, its Odin source aside (its locale files, say), as the
 # page's files: what reads a folder (`ui.i18n`) reads them, by the path the
 # app was built at (`#directory`) or one relative to it.
