@@ -1,13 +1,13 @@
 //! zgx-aaa's masks against Chrome's raster of the same SVG paths (made by
 //! corpus/make.py: inline SVG, Chrome's GPU raster as the parity harness
 //! draws it), with tiny-skia's (zgx-resvg's fills and strokes today) beside
-//! them. A stroke is made a path by tiny-skia's stroker, as zgx-resvg would
-//! hand it over, and filled nonzero.
+//! them. zgx-aaa's analytic fill takes a stroke as tiny-skia's stroker
+//! outlines it, filled nonzero; its multisampled one strokes the path itself.
 use tiny_skia::{
     FillRule as TsRule, LineCap, LineJoin, Paint, Path, PathBuilder, PathSegment, Pixmap, Stroke,
     Transform,
 };
-use zgx_aaa::{FillRule, Mask, Msaa4, Verb, fill, fill_msaa4, stroke_msaa4};
+use zgx_aaa::{Cap, FillRule, Join, Mask, Msaa4, Verb, fill, fill_msaa4, stroke_msaa4};
 
 // Kept in step with corpus/make.py.
 const CELL: f32 = 80.;
@@ -174,7 +174,25 @@ fn compare(gpu_name: &str, gpu: Msaa4, scale_name: &str) -> Vec<Row> {
             let (points, verbs) = points_and_verbs(&device);
             onto(&mut aaa, width, height, &fill(&points, &verbs, rule));
             let gpu = match &shape.stroke {
-                Some(_) => stroke_msaa4(&points, &verbs, gpu),
+                Some(stroke) => {
+                    let (points, verbs) = points_and_verbs(&user);
+                    let stroke = zgx_aaa::Stroke {
+                        width: stroke.width,
+                        cap: match stroke.line_cap {
+                            LineCap::Butt => Cap::Butt,
+                            LineCap::Round => Cap::Round,
+                            LineCap::Square => Cap::Square,
+                        },
+                        join: match stroke.line_join {
+                            LineJoin::Round => Join::Round,
+                            LineJoin::Bevel => Join::Bevel,
+                            _ => Join::Miter,
+                        },
+                        miter_limit: stroke.miter_limit,
+                    };
+                    let [sx, ky, kx, sy, tx, ty] = [to.sx, to.ky, to.kx, to.sy, to.tx, to.ty];
+                    stroke_msaa4(&points, &verbs, &stroke, [sx, ky, kx, sy, tx, ty], gpu)
+                }
                 None => fill_msaa4(&points, &verbs, rule, gpu),
             };
             onto(&mut msaa, width, height, &gpu);

@@ -11,6 +11,7 @@ extern crate std;
 
 mod msaa;
 mod raster;
+mod stroke;
 
 use alloc::vec::Vec;
 
@@ -100,15 +101,47 @@ pub fn fill_msaa4(points: &[[f32; 2]], verbs: &[Verb], rule: FillRule, gpu: Msaa
     msaa::fill(points, verbs, rule, samples, gpu.subpixel_bits)
 }
 
-/// A stroke's outline (`points` and `verbs`, as a stroker makes it) filled
-/// as Chrome's GPU raster `gpu` draws the stroke: nonzero, on the target's
-/// own samples (Ganesh tessellates a stroke on the target, never the atlas).
-pub fn stroke_msaa4(points: &[[f32; 2]], verbs: &[Verb], gpu: Msaa4) -> Mask {
-    msaa::fill(
-        points,
-        verbs,
-        FillRule::NonZero,
-        &msaa::STANDARD_SAMPLES,
-        gpu.subpixel_bits,
-    )
+/// How a stroke ends an open contour.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Cap {
+    #[default]
+    Butt,
+    Round,
+    Square,
+}
+
+/// How a stroke turns a corner.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Join {
+    #[default]
+    Miter,
+    Round,
+    Bevel,
+}
+
+/// A stroke's look, in the path's own units.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Stroke {
+    pub width: f32,
+    pub cap: Cap,
+    pub join: Join,
+    /// How far a miter may reach, in widths, before it is beveled.
+    pub miter_limit: f32,
+}
+
+/// `points` and `verbs` (the path's own units) stroked by `stroke` as
+/// Chrome's GPU raster `gpu` strokes an SVG path: tessellated as Skia
+/// tessellates a stroke (its curve's parameter and its tangent's angle
+/// stepped to a quarter pixel, round caps as whole circles), in the path's
+/// units, then mapped by `transform` (sx, ky, kx, sy, tx, ty: x' = sx·x +
+/// kx·y + tx, y' = ky·x + sy·y + ty) into device pixels, 4× multisampled on
+/// the target's own samples. Dashes are the caller's: a dashed path in.
+pub fn stroke_msaa4(
+    points: &[[f32; 2]],
+    verbs: &[Verb],
+    stroke: &Stroke,
+    transform: [f32; 6],
+    gpu: Msaa4,
+) -> Mask {
+    stroke::stroke(points, verbs, stroke, transform, gpu)
 }

@@ -72,13 +72,23 @@ pub(crate) fn fill(
     samples: &[(f32, f32); 4],
     subpixel_bits: u8,
 ) -> Mask {
-    let mut lines = flatten(points, verbs);
+    fill_lines(flatten(points, verbs), rule, samples, subpixel_bits)
+}
+
+/// `lines` (each x0, y0, x1, y1, in closed contours) filled by `rule`, as
+/// `fill` fills a path's.
+pub(crate) fn fill_lines(
+    mut lines: Vec<[f32; 4]>,
+    rule: FillRule,
+    samples: &[(f32, f32); 4],
+    subpixel_bits: u8,
+) -> Mask {
     if subpixel_bits > 0 {
         // The rasterizer's fixed point: each vertex to the nearest step.
         let steps = (1u32 << subpixel_bits) as f32;
         for line in &mut lines {
             for v in line {
-                *v = (*v * steps).round() / steps;
+                *v = round_even(*v * steps) / steps;
             }
         }
     }
@@ -381,7 +391,7 @@ fn conic(lines: &mut Vec<[f32; 4]>, c: [[f32; 2]; 3], w: f32) {
 /// handles reach the same share k of the way to the corner, k = 2/3·(1 −
 /// tan²(θ/4)), and the conic's weight is cos(θ/2) = 1.5k / (2 − 1.5k);
 /// what an affine map does to the arc it does to both alike.
-fn arc(c: &[[f32; 2]; 4]) -> Option<([f32; 2], f32)> {
+pub(crate) fn arc(c: &[[f32; 2]; 4]) -> Option<([f32; 2], f32)> {
     let (d0, d3) = (
         [c[1][0] - c[0][0], c[1][1] - c[0][1]],
         [c[2][0] - c[3][0], c[2][1] - c[3][1]],
@@ -429,4 +439,16 @@ fn sub_cubic(c: &[[f32; 2]; 4], t0: f32, t1: f32) -> [[f32; 2]; 4] {
         blossom(t0, t1, t1),
         blossom(t1, t1, t1),
     ]
+}
+
+/// `x` to the nearest whole number, ties to the even one, as a GPU's float
+/// to fixed point conversion rounds (Rust's `round` takes ties away from 0).
+fn round_even(x: f32) -> f32 {
+    // Past 2^23 every f32 is whole; adding and taking away 1.5·2^23 leaves
+    // the sum rounded to a whole number by the hardware's own rounding.
+    const MAGIC: f32 = 12_582_912.;
+    match x.abs() < 4_194_304. {
+        true => (x + MAGIC) - MAGIC,
+        false => x,
+    }
 }
