@@ -992,3 +992,69 @@ fn css_dashes_follow_the_width_on_screen() {
         assert_eq!(got_left, left, "its left at {scale}x");
     }
 }
+
+/// A box's CSS gradient (`Background::Css`) is drawn as Chrome draws it,
+/// each pixel its colour at its middle: a repeating one's hard stripes
+/// whole pixels where they fall on them, over the box's fill and cut to
+/// its rounded corners.
+#[test]
+fn css_gradients_fill_their_boxes() {
+    let draw = |text: &str, radius: f32| {
+        let (w, h) = (100., 40.);
+        let mut scene = Scene::new(w + 20., h + 20.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        let gradient = CssGradient::parse(text).unwrap();
+        let node = scene.append(
+            scene.root(),
+            NodeKind::Quad(QuadStyle {
+                fill: Color(0, 255, 0, 255),
+                radius,
+                decoration: Some(Arc::new(Decoration {
+                    background: Some(Background::Css(Arc::new(gradient))),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }),
+            Style {
+                width: Some(w),
+                height: Some(h),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(node, Transform { x: 10., y: 10. });
+        let mut gpu = GpuRenderer::new((w + 20.) as u32, (h + 20.) as u32).unwrap();
+        let report = scene.flush();
+        gpu.render(&scene, &report.damage).unwrap();
+        gpu.readback().unwrap()
+    };
+    let rgb = |pixels: &[u8], x: usize, y: usize| {
+        let i = ((10 + y) * 120 + 10 + x) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    let stripes = draw(
+        "repeating-linear-gradient(to right, #f00 0 10px, #00f 10px 20px)",
+        0.,
+    );
+    for (x, want) in [
+        (0, [255, 0, 0]),
+        (9, [255, 0, 0]),
+        (10, [0, 0, 255]),
+        (19, [0, 0, 255]),
+    ] {
+        assert_eq!(rgb(&stripes, x, 20), want, "at {x}");
+    }
+    assert_eq!(rgb(&stripes, 95, 5), [0, 0, 255]);
+    // Over the fill where it is transparent; nothing past its rounded
+    // corner.
+    let quarters = draw(
+        "repeating-conic-gradient(#f00 0 25%, rgba(0, 0, 255, 0) 25% 50%)",
+        12.,
+    );
+    assert_eq!(rgb(&quarters, 70, 10), [255, 0, 0], "top right");
+    assert_eq!(
+        rgb(&quarters, 70, 30),
+        [0, 255, 0],
+        "bottom right, the fill"
+    );
+    assert_eq!(rgb(&quarters, 0, 0)[1], 0, "outside the corner");
+}
