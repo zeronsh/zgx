@@ -652,8 +652,10 @@ keeps its own value; the text size scales the font tokens of every theme.
 ## Web views
 
 `zgx::web_view` pages are WebView2, with the `webview2` feature of
-`zgx-desktop` (off by default; without it nothing below is compiled and web
-views render placeholders):
+`zgx-desktop`. zgx-run (Luau apps) and zgx-c (Odin apps) turn it on; a Rust
+app turns it on itself (without it nothing below is compiled and web views
+render placeholders). It adds about 0.5 MB to an app (zgx_c.dll: 50.6 to
+51.0 MB) and no DLL to load:
 
 ```powershell
 cargo run -p zgx-desktop --features webview2 --example web_view

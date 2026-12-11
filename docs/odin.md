@@ -97,9 +97,7 @@ bindings/odin/build.sh
 scripts/odin_ci.sh odin bindings/odin/zgx/foreign
 ```
 
-On Windows run them from Git Bash (`odin.exe` on its `PATH`). A Windows
-build of zgx-c has no web view (that needs zgx-c's `webview2`), so the app
-test checks a page's events on macOS and Linux only.
+On Windows run them from Git Bash (`odin.exe` on its `PATH`).
 
 ## The library
 

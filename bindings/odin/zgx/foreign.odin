@@ -74,6 +74,8 @@ when ZGX_SHARED {
 		"system:ole32.lib",
 		"system:oleaut32.lib",
 		"system:shell32.lib",
+		// WebView2's (`SHCreateMemStream`).
+		"system:shlwapi.lib",
 		"system:advapi32.lib",
 		"system:bcrypt.lib",
 		"system:ntdll.lib",

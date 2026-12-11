@@ -45,9 +45,6 @@ Test :: struct {
 }
 t: Test
 
-// zgx-c's default build has web views on macOS (WKWebView) and Linux
-// (WebKitGTK), not Windows (its `webview2` feature).
-WEB_ENGINE :: ODIN_OS != .Windows
 // Sets its title, then exits with 3: through /bin/sh, or cmd on Windows
 // (whose title ConPTY sends as the same OSC sequence).
 SESSION :: `cmd.exe /d /c title odin title& exit /b 3` when ODIN_OS == .Windows else `printf '\033]0;odin title\007'; exit 3`
@@ -185,17 +182,13 @@ tick :: proc() -> bool {
 	case 8:
 		// The page's events and the session's, as they come.
 		t.waited += 1
-		web_done := !WEB_ENGINE || (t.web_finished && t.message != "" && t.web_title != "") || t.web_failed != ""
+		web_done := (t.web_finished && t.message != "" && t.web_title != "") || t.web_failed != ""
 		term_done := t.term_exited && t.term_title != ""
 		if !(web_done && term_done) && t.waited < 200 {return true}
-		if !WEB_ENGINE {
-			fmt.eprintln("app_test: no web engine in this build; the page's events are not checked")
-		} else {
-			check(t.web_failed == "", fmt.tprintf("the page loads (%v)", t.web_failed))
-			check(t.web_finished, "a page says it finished loading")
-			check(t.web_title == "odin page", fmt.tprintf("a page's title reaches its handler (%q)", t.web_title))
-			check(t.message == `{"hello":"odin"}`, fmt.tprintf("a page's message reaches its handler (%q)", t.message))
-		}
+		check(t.web_failed == "", fmt.tprintf("the page loads (%v)", t.web_failed))
+		check(t.web_finished, "a page says it finished loading")
+		check(t.web_title == "odin page", fmt.tprintf("a page's title reaches its handler (%q)", t.web_title))
+		check(t.message == `{"hello":"odin"}`, fmt.tprintf("a page's message reaches its handler (%q)", t.message))
 		check(t.term_title == "odin title", fmt.tprintf("a session's title reaches its handler (%q)", t.term_title))
 		check(t.term_exited && t.term_exit == 3, fmt.tprintf("a session's exit reaches its handler (%v, %v)", t.term_exited, t.term_exit))
 		fmt.printfln("app_test: page %q %q, session %q exit %v", t.web_title, t.message, t.term_title, t.term_exit)
