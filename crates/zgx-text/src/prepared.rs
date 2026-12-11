@@ -461,9 +461,10 @@ impl Compact {
             spans: smallvec::SmallVec::with_capacity(spans),
             lines: smallvec::SmallVec::with_capacity(lines.len()),
         };
-        let (mut word_at, mut glyph_at) = (0, 0);
         // Written in turn (not indexed): a pointer steps a word, wherever
-        // this is inlined, with no register held for a word's stride.
+        // this is inlined, with no register held for a word's stride. How
+        // many words and glyphs are written is what the pointers have left
+        // (no counters held either: inlined, one spilled to the stack).
         let (mut packed, mut advances) = (packed.iter_mut(), advances.iter_mut());
         // What does not qualify leaves the chunk as it was.
         let filled = (|| {
@@ -474,31 +475,34 @@ impl Compact {
                     if span.level.is_rtl() {
                         return None;
                     }
-                    let first = word_at as u32;
+                    let first = (words - packed.len()) as u32;
                     for word in &span.words {
-                        let glyphs = glyph_at as u32;
+                        let first_glyph = (glyphs - advances.len()) as u32;
                         let line_height = word
                             .glyphs
                             .first()
                             .and_then(|glyph| glyph.metrics_opt)
                             .map(|metrics| metrics.line_height);
+                        // `ShapeWord::width`'s sum, in its order, from the
+                        // advances written (not its own pass over them).
+                        let mut width = 0.0;
                         for glyph in &word.glyphs {
                             if glyph.metrics_opt.map(|metrics| metrics.line_height) != line_height {
                                 return None;
                             }
-                            *advances.next()? = glyph.width(font_size).to_bits();
-                            glyph_at += 1;
+                            let advance = glyph.width(font_size);
+                            *advances.next()? = advance.to_bits();
+                            width += advance;
                         }
                         *packed.next()? = Word {
-                            width: word.width(font_size),
+                            width,
                             blank: word.blank,
-                            glyphs,
+                            glyphs: first_glyph,
                             line_height,
                         }
                         .pack();
-                        word_at += 1;
                     }
-                    compact.spans.push(first..word_at as u32);
+                    compact.spans.push(first..(words - packed.len()) as u32);
                 }
                 compact.lines.push((
                     first_span..compact.spans.len() as u32,
