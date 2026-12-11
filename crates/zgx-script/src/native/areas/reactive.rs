@@ -457,7 +457,7 @@ pub unsafe fn frames_begin(
     });
     let window = (window_ms.is_finite() && window_ms > 0.).then_some(window_ms);
     let start_ms = zgx::clock::system_now()
-        .duration_since(std::time::UNIX_EPOCH)
+        .duration_since(crate::time::SystemTime::UNIX_EPOCH)
         .map_or(0., |d| d.as_secs_f64() * 1000.);
     let tell = move |times: &[f64], capped: bool| {
         let covered = match window {

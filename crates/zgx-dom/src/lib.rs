@@ -53,7 +53,7 @@ pub use audio::{
 /// The page's `fetch` as a Luau app's transport (`ui.fetch`): relative
 /// URLs read against the app's base (`luau`).
 #[cfg(feature = "luau")]
-pub use fetch::{__fetches_pending, install_fetcher, install_fetcher_at};
+pub use fetch::{__fetch, __fetches_pending, install_fetcher, install_fetcher_at};
 
 /// Whether a frame is asked for a drag held near a scroll view's edge (for
 /// tests: none outside the band). Not API.
