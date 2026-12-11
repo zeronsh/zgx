@@ -2380,12 +2380,15 @@ props! {
     "geometry" => Geometry: Str,
     "corner_curve" => CornerCurve: Str,
     // Transforms: after layout, about `origin` (fractions of the node).
-    // Last, so that `is_transform` is a single comparison.
+    // Together, so that `is_transform` is one range.
     "x" => X: Num, "y" => Y: Num,
     "scale" => Scale: Num, "scale_x" => ScaleX: Num, "scale_y" => ScaleY: Num,
     "rotate" => Rotate: Num, "skew" => Skew: Num, "skew_x" => SkewX: Num, "skew_y" => SkewY: Num,
     "rotate_x" => RotateX: Num, "rotate_y" => RotateY: Num, "perspective" => Perspective: Num,
     "origin" => Origin: Pair,
+    // After the transforms, so that the props before keep their numbers
+    // (the C interface's, Odin's `Style`).
+    "filter" => Filter: Str,
 }
 
 /// Per-script data the `ui` library reads.

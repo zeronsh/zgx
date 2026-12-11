@@ -614,3 +614,5 @@ pub struct Decoration {
     /// mask. 0 cuts.
     pub clip_feather: f32,
 }
+#[doc(hidden)]
+pub use crate::css_filter::{CssFilter, FilterFunction};

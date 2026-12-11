@@ -357,6 +357,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "decode",
             "dir",
             "display",
+            "filter",
             "fit",
             "flow",
             "font_features",
@@ -415,7 +416,7 @@ const TAKES: &[(&str, &[&str])] = &[
 /// canvas's brush. The other's file groups them under the name: the style's proc
 /// `{name}_style`, or its procs `{name}_style_{kind}` (a group holds no
 /// group).
-const ELEMENTS_TOO: &[&str] = &["grid", "blur", "size", "radial"];
+const ELEMENTS_TOO: &[&str] = &["grid", "blur", "size", "radial", "filter"];
 
 fn styles() -> String {
     let mut out = String::new();

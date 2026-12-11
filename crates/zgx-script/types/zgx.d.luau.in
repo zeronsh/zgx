@@ -2298,6 +2298,9 @@ export type Styles = {
 	hue_rotate: number?,
 	sepia: number?,
 	invert: number?,
+	-- CSS's `filter`, its functions in order: "sepia(1) hue-rotate(90deg)",
+	-- "drop-shadow(0 4px 8px #0006) brightness(1.1)".
+	filter: string?,
 	-- Mixes the node with what lies beneath it (CSS `mix-blend-mode`).
 	blend: BlendMode?,
 	blur: number?,
@@ -2512,6 +2515,7 @@ export type StyleProps = {
 	hue_rotate: Reactive<number>?,
 	sepia: Reactive<number>?,
 	invert: Reactive<number>?,
+	filter: Reactive<string>?,
 	blend: Reactive<BlendMode>?,
 	blur: Reactive<number>?,
 	backdrop_blur: Reactive<Num>?,
