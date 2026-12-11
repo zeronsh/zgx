@@ -468,14 +468,15 @@ fn a_feathered_clip_reaches_descendants_and_rounds_its_inset_box() {
     );
     ui.prepare_frame();
     // The inset box (80 by 40 in the middle) is the clip, a capsule: its
-    // corners held to half its height, not the box's, and the feather kept.
+    // corners held to half its height, not the box's, and the feather kept,
+    // a path's (where it lies, not snapped as a box's rounded border is).
     assert_eq!(
         items_rounded(&ui, "scene", &view),
         [
             Some(RoundRect {
                 rect: zgx::scene::Rect::new(60., 30., 80., 40.),
                 radii: [20.; 4],
-                feather: zgx::scene::Feather::new(24.),
+                feather: zgx::scene::Feather::new(24.).of_path(),
             }),
             None
         ]
