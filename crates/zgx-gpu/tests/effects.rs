@@ -561,6 +561,59 @@ fn drop_shadows_follow_the_alpha_of_what_casts_them() {
         assert_eq!(p, before, "direct={direct}");
     }
 }
+/// A blurred layer's drop shadow lies where an unblurred one's would, moved
+/// from the layer's box, not from its blurred content's (which reaches past
+/// it): CSS's `blur(4px) drop-shadow(0 60px 0 …)` is as wide as the image's
+/// opaque half, softened by the blur alone.
+#[test]
+fn a_blurred_layers_drop_shadow_lies_under_its_box() {
+    let _gpu_fixture = gpu_fixture();
+    let half = Arc::new(
+        zgx::image::ImageData::new(
+            4,
+            1,
+            vec![
+                255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        )
+        .unwrap(),
+    );
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        let image = scene.append(
+            scene.root(),
+            NodeKind::Image(half.clone()),
+            Style {
+                width: Some(80.),
+                height: Some(40.),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(image, Transform { x: 40., y: 20. });
+        scene.set_filter_blur(image, 4.);
+        scene.set_drop_shadow(
+            image,
+            Some(DropShadow {
+                offset: Transform { x: 0., y: 60. },
+                blur: 0.,
+                color: Color(0, 255, 0, 255),
+            }),
+        );
+        let (_, p) = render(&mut gpu, &mut scene);
+        // Its middle green; its left edge (x 40) soft, half there; three
+        // deviations past it, all but nothing. (Moved from the blurred
+        // content's bounds, it reached 12 points further left and up.)
+        assert!(pixel(&p, 60, 100)[1] > 240, "direct={direct}");
+        let edge = pixel(&p, 40, 100)[3];
+        assert!((90..170).contains(&edge), "direct={direct}: edge {edge}");
+        assert!(pixel(&p, 28, 100)[3] < 8, "direct={direct}: past its edge");
+        // Its top (y 80) half there, and above it (past the image's own
+        // blur, all but gone by y 72), nothing.
+        let top = pixel(&p, 60, 80)[3];
+        assert!((90..170).contains(&top), "direct={direct}: top {top}");
+        assert!(pixel(&p, 60, 70)[3] < 8, "direct={direct}: above its top");
+    }
+}
 
 /// A drop-shadowed caster half out of its clip, then, in one frame, its
 /// child resized (its ink worked out again) and the caster moved wholly out

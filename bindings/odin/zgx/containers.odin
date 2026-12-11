@@ -113,6 +113,16 @@ contents :: proc(on := true) -> Prop {return area_flag(in_containers(EXTRA_CONTE
 // too (a preview pane's app).
 confined :: proc(child: Node) -> Node {return node(in_containers(KIND_CONFINED), {child})}
 
+// `child`, moved with its nodes and state rather than made again when a
+// build takes it out and mounts `key` elsewhere before the next frame (a
+// wrapper coming or going around it, a panel moving to another column); a
+// key not mounted again by then goes as any removal does. One mount per key
+// at a time.
+portable :: proc(key: string, child: Node) -> Node {
+	own := [1]Raw_Prop{string_prop(in_containers(EXTRA_PORTABLE_KEY), key)}
+	return node(in_containers(KIND_PORTABLE), {child}, own[:])
+}
+
 // A virtual list's rows built ahead of each edge of its view in spare time,
 // in viewports (1 unless set; 0: what shows and its overscan alone).
 list_ahead :: proc(viewports: f32) -> Prop {return area_num(in_containers(EXTRA_LIST_AHEAD), viewports)}
