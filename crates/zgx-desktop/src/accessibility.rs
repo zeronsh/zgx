@@ -947,6 +947,17 @@ impl AccessibilityTree {
             // A label in a selectable region is one of its blocks, which
             // break its text as a browser's paragraphs do.
             let block = text && scene.is_selectable(id);
+            // How its text looks, a field's or a label's: a change (a theme)
+            // projects it again.
+            // A field's text: a text input's, and a spin button's that is an
+            // editor (a stepper's), which tells its selection, as GTK's
+            // spin button has its entry's.
+            let field = matches!(semantic.role, Role::TextInput | Role::MultilineTextInput)
+                || (semantic.role == Role::SpinButton && semantic.text_selection.is_some());
+            let look = (text || field)
+                .then(|| semantics.text_node(id).or(text.then_some(id)))
+                .flatten()
+                .and_then(|node| TextLook::of(scene, node));
             // Reuse the existing cached node's geometry/children instead of
             // retaining another copy in the revision cache. Text runs must still
             // have live cached nodes/positions before omitting this projection.
@@ -980,6 +991,7 @@ impl AccessibilityTree {
                         && cached.position_in_set()
                             == semantic.position_in_set.or(counted.map(|c| c.0))
                         && cached.size_of_set() == semantic.size_of_set.or(counted.map(|c| c.1))
+                        && look.as_ref().is_none_or(|look| look.is_on(cached))
                         && if cuts.is_empty() {
                             cached.children().iter().eq(kids.iter().chain(runs))
                         } else {
@@ -995,6 +1007,9 @@ impl AccessibilityTree {
             }
             let mut native_children = kids.to_vec();
             let mut n = Node::new(semantic_role(semantic));
+            if let Some(look) = &look {
+                look.set_on(&mut n);
+            }
             // A page drawn as an image embeds its own accessible tree
             // (another process's) as its last child: a frame holding a
             // document, as a browser's iframe is.
@@ -1278,6 +1293,14 @@ impl AccessibilityTree {
                     ScrollAxis::Vertical => accesskit::Orientation::Vertical,
                 });
             }
+            // A slider, a progress bar and a spin button go across, as
+            // GTK's say (AT-SPI's `horizontal`).
+            if matches!(
+                semantic.role,
+                Role::Slider | Role::Progress | Role::SpinButton
+            ) {
+                n.set_orientation(accesskit::Orientation::Horizontal);
+            }
             // In a scroll view: a reader moving to it scrolls it in
             // (`AXScrollToVisible`, UIA's and AT-SPI's scroll-into-view).
             if scene.ancestors(id).any(|a| scene.is_scroll_content(a)) {
@@ -1287,7 +1310,7 @@ impl AccessibilityTree {
             if let Some(transform) = transform {
                 n.set_transform(transform);
             }
-            if text || matches!(semantic.role, Role::TextInput | Role::MultilineTextInput) {
+            if text || field {
                 // The node its text shows in, while it shows that text (a
                 // field composing shows other): its lines' geometry.
                 // A text shown a line at a time: where its first shown line
@@ -1470,6 +1493,12 @@ impl AccessibilityTree {
             }
             if let Some(selection) = semantic.document_selection {
                 documents.push((nodes.len(), selection));
+            }
+            // A drop-down opens as a button does, as GTK's and a browser's
+            // `<select>` do; an editable combo box (an editor, which always
+            // tells its selection) doesn't.
+            if semantic.role == Role::ComboBox && semantic.text_selection.is_none() {
+                n.add_action(Action::Click);
             }
             n.set_children(native_children);
             nodes.push((native, n));
@@ -2318,6 +2347,11 @@ fn semantic_role(semantic: &zgx::semantics::SemanticNode) -> accesskit::Role {
     } else if semantic.pressed.is_some() && semantic.checked.is_none() {
         // A toggle button: a button with its state (`toggled`).
         accesskit::Role::Button
+    } else if semantic.secure && semantic.role == Role::TextInput {
+        // A password field: a secure text field on macOS, UIA's IsPassword
+        // on Windows, AT-SPI's password text on Linux. Screen readers echo
+        // a bullet, not the key typed.
+        accesskit::Role::PasswordInput
     } else {
         role(semantic.role)
     }
@@ -2369,6 +2403,104 @@ fn role(r: Role) -> accesskit::Role {
 }
 
 /// Translate native page-scroll actions through the same routing as wheel input.
+/// How a plain text looks, as AccessKit tells it (AT-SPI's text attributes,
+/// macOS's and UIA's): set on the field or label that holds it, which its
+/// runs inherit. GTK tells the same of its entries and labels.
+#[derive(Debug, PartialEq)]
+struct TextLook<'a> {
+    family: &'a str,
+    size: f32,
+    weight: f32,
+    italic: bool,
+    color: accesskit::Color,
+    underline: bool,
+    align: accesskit::TextAlign,
+}
+
+impl<'a> TextLook<'a> {
+    /// Of `node`, the scene's text a field or label shows; none for rich
+    /// text, whose spans differ.
+    fn of(scene: &'a zgx::scene::Scene, node: NodeId) -> Option<Self> {
+        if !scene.contains(node) {
+            return None;
+        }
+        let zgx::scene::NodeKind::Text {
+            color, font_size, ..
+        } = scene.kind(node)
+        else {
+            return None;
+        };
+        let font = scene.font(node);
+        use zgx::text_layout::{FontFamily, TextAlign};
+        Some(Self {
+            // Fontconfig's names for the platform's own, as GTK's are.
+            family: match &font.family {
+                FontFamily::SansSerif => "Sans",
+                FontFamily::Serif => "Serif",
+                FontFamily::Monospace => "Monospace",
+                FontFamily::Named(name) => name,
+            },
+            size: *font_size,
+            weight: f32::from(font.weight),
+            italic: font.italic,
+            color: accesskit::Color {
+                red: color.0,
+                green: color.1,
+                blue: color.2,
+                alpha: color.3,
+            },
+            underline: font.underline.is_some(),
+            align: match font.align {
+                TextAlign::Start | TextAlign::Left => accesskit::TextAlign::Left,
+                TextAlign::Center => accesskit::TextAlign::Center,
+                TextAlign::Right | TextAlign::End => accesskit::TextAlign::Right,
+                TextAlign::Justify => accesskit::TextAlign::Justify,
+            },
+        })
+    }
+
+    fn set_on(&self, n: &mut Node) {
+        n.set_font_family(self.family);
+        n.set_font_size(self.size);
+        n.set_font_weight(self.weight);
+        if self.italic {
+            n.set_italic();
+        }
+        n.set_foreground_color(self.color);
+        if self.underline {
+            n.set_underline(accesskit::TextDecoration {
+                style: accesskit::TextDecorationStyle::Solid,
+                color: self.color,
+            });
+        }
+        n.set_text_align(self.align);
+    }
+
+    /// Whether `n` was told it.
+    fn is_on(&self, n: &Node) -> bool {
+        n.font_family() == Some(self.family)
+            && n.font_size() == Some(self.size)
+            && n.font_weight() == Some(self.weight)
+            && n.is_italic() == self.italic
+            && n.foreground_color() == Some(self.color)
+            && n.underline().is_some() == self.underline
+            && n.text_align() == Some(self.align)
+    }
+}
+
+/// The custom actions the vendored AT-SPI adapter asks of an editor for
+/// `EditableText`'s copy, cut and paste (`accesskit_atspi_common`'s
+/// `COPY_TEXT`, `CUT_TEXT`, `PASTE_TEXT`), on the range it selected first:
+/// the clipboard command for each, as its key (`c`, `x`, `v`).
+pub(crate) fn clipboard_action(action: i32) -> Option<&'static str> {
+    match action {
+        -0x7a67_0001 => Some("c"),
+        -0x7a67_0002 => Some("x"),
+        -0x7a67_0003 => Some("v"),
+        _ => None,
+    }
+}
+
 pub(crate) fn scroll_action(ui: &zgx::widgets::Ui, node: NodeId, action: Action) -> bool {
     let (axis, direction) = match action {
         Action::ScrollUp => (ScrollAxis::Vertical, -1.),
@@ -2533,6 +2665,118 @@ mod editor_text_tests {
             assert!(node.supports_action(Action::SetTextSelection));
             assert!(node.supports_action(Action::Focus));
             assert!(!node.is_disabled());
+        }
+    }
+
+    /// A password field is AccessKit's `PasswordInput`, which each adapter
+    /// makes its platform's secure field: AT-SPI's password text (Orca
+    /// echoes a bullet, not the key), macOS's secure text field subrole and
+    /// UIA's IsPassword. Its text is bullets, and it is a text field again
+    /// once it isn't secure.
+    /// A field's and a label's text tell how they look (AT-SPI's text
+    /// attributes, macOS's and UIA's), which their runs inherit, as GTK's
+    /// do; a font changed alone goes out again.
+    #[test]
+    fn text_tells_its_font_size_weight_style_and_colour() {
+        let mut ui = Ui::new(400., 200.);
+        let value = ui.signal(String::from("Hello"));
+        let view = ui.mount(text_input("Notes", value).size(300., 40.));
+        ui.input.focus(&ui.scene, Some(view.node()));
+        ui.prepare_frame();
+        let mut adapter = AccessibilityTree::new();
+        let update = adapter.update(
+            &ui.scene.borrow(),
+            &ui.semantics.borrow(),
+            Some(view.node()),
+            "Test",
+            1.,
+        );
+        let field = &update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == update.focus)
+            .unwrap()
+            .1;
+        assert_eq!(field.font_family(), Some("Sans"));
+        assert!(field.font_size().is_some_and(|size| size > 8.));
+        assert_eq!(field.font_weight(), Some(400.));
+        assert!(!field.is_italic());
+        assert!(field.foreground_color().is_some());
+        assert_eq!(field.text_align(), Some(accesskit::TextAlign::Left));
+
+        let mut ui = Ui::new(400., 200.);
+        let label = ui.mount(text("Note").text_color(zgx::scene::Color(10, 20, 30, 255)));
+        ui.prepare_frame();
+        let mut adapter = AccessibilityTree::new();
+        let label_of = |update: &TreeUpdate| {
+            update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == accesskit::Role::Label)
+                .map(|(_, n)| n.clone())
+        };
+        let update = adapter.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.);
+        let first = label_of(&update).unwrap();
+        assert_eq!(
+            first.foreground_color(),
+            Some(accesskit::Color {
+                red: 10,
+                green: 20,
+                blue: 30,
+                alpha: 255
+            })
+        );
+        assert_eq!(first.font_weight(), Some(400.));
+        let mut bold = ui.scene.borrow().font(label.node()).clone();
+        bold.weight = 700;
+        bold.italic = true;
+        ui.scene.borrow_mut().set_font(label.node(), bold);
+        ui.prepare_frame();
+        let update = adapter.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.);
+        let again = label_of(&update).expect("the label sent again, its font changed");
+        assert_eq!(again.font_weight(), Some(700.));
+        assert!(again.is_italic());
+    }
+
+    #[test]
+    fn a_password_field_is_a_secure_text_field_to_every_platform() {
+        let mut ui = Ui::new(400., 200.);
+        let value = ui.signal(String::from("hunter2"));
+        let view = ui.mount(text_input("Password", value).size(300., 40.));
+        ui.input.focus(&ui.scene, Some(view.node()));
+        let editor = ui.focused_editor().unwrap();
+        let mut adapter = AccessibilityTree::new();
+        for (secure, role) in [
+            (true, accesskit::Role::PasswordInput),
+            (false, accesskit::Role::TextInput),
+            (true, accesskit::Role::PasswordInput),
+        ] {
+            editor.set_secure(secure);
+            ui.prepare_frame();
+            let update = adapter.update(
+                &ui.scene.borrow(),
+                &ui.semantics.borrow(),
+                Some(view.node()),
+                "Test",
+                1.,
+            );
+            let field = &update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .unwrap()
+                .1;
+            assert_eq!(field.role(), role);
+            let runs: String = (update.nodes.iter())
+                .filter(|(_, node)| node.role() == accesskit::Role::TextRun)
+                .filter_map(|(_, node)| node.value())
+                .collect();
+            let shown = if secure {
+                "•••••••"
+            } else {
+                "hunter2"
+            };
+            assert_eq!(runs, shown, "secure: {secure}");
         }
     }
 
@@ -5184,6 +5428,142 @@ mod atspi_tests {
         assert!(state("Alpha").contains(State::Expandable | State::Expanded));
         assert!(state("Beta").contains(State::Expandable | State::Collapsed));
         assert!(!state("Apple").contains(State::Expandable));
+        // Each one's level, as a browser tells a tree item's.
+        let level = |name| {
+            named(AtspiRole::TreeItem, name)
+                .attributes()
+                .unwrap()
+                .get("level")
+                .cloned()
+        };
+        assert_eq!(level("Alpha").as_deref(), Some("1"));
+        assert_eq!(level("Apple").as_deref(), Some("2"));
+    }
+
+    /// Controls' states and relations as GTK's: a slider, a progress bar
+    /// and a stepper go across; a stepper is a field (its text, editable)
+    /// that moves by its step; a radio button is a member of its group.
+    #[test]
+    fn controls_tell_their_orientation_step_text_and_group() {
+        use accesskit_atspi_common::{Interface, RelationType};
+        use zgx_components::{StepperOptions, stepper};
+        let mut ui = Ui::new(500., 400.);
+        let (scale, spin) = (ui.signal(40_f32), ui.signal(3_f64));
+        let (choice, done) = (ui.signal(1_u8), ui.signal(0.5_f32));
+        let options = StepperOptions {
+            min: 0.,
+            max: 10.,
+            step: 2.,
+            decimals: 0,
+        };
+        ui.mount(
+            column()
+                .w(400.)
+                .child(slider("Scale", scale, 0. ..=100.).w(300.))
+                .child(stepper("Spin", spin, options))
+                .child(
+                    radio_group("Choice")
+                        .child(radio("One", choice.clone(), 1))
+                        .child(radio("Two", choice, 2)),
+                )
+                .child(progress("Done", done).w(300.)),
+        );
+        ui.prepare_frame();
+        let update = AccessibilityTree::new().update(
+            &ui.scene.borrow(),
+            &ui.semantics.borrow(),
+            None,
+            "Test",
+            1.,
+        );
+        let adapter = Adapter::new(
+            &AppContext::new(None),
+            Quiet,
+            update,
+            true,
+            WindowBounds::default(),
+            Ignore,
+        );
+        let mut nodes = Vec::new();
+        walk(
+            &adapter,
+            adapter.platform_node(adapter.root_id()),
+            &mut nodes,
+        );
+        let named = |role: AtspiRole, name: &str| {
+            nodes
+                .iter()
+                .find(|n| n.role().unwrap() == role && n.name().unwrap() == name)
+                .unwrap_or_else(|| panic!("no {role:?} {name}"))
+        };
+        for (role, name) in [
+            (AtspiRole::Slider, "Scale"),
+            (AtspiRole::ProgressBar, "Done"),
+            (AtspiRole::SpinButton, "Spin"),
+        ] {
+            assert!(
+                named(role, name).state().contains(State::Horizontal),
+                "{name}"
+            );
+        }
+        let spin = named(AtspiRole::SpinButton, "Spin");
+        let interfaces = spin.interfaces().unwrap();
+        assert!(interfaces.contains(Interface::Text));
+        assert!(interfaces.contains(Interface::EditableText));
+        assert_eq!(spin.text(0, -1).unwrap(), "3");
+        assert_eq!(spin.minimum_increment().unwrap(), 2.);
+        let one = named(AtspiRole::RadioButton, "One");
+        let group = one.relation_set(|id| id).unwrap()[&RelationType::MemberOf].clone();
+        let names: Vec<_> = group
+            .iter()
+            .map(|id| adapter.platform_node(*id).name().unwrap())
+            .collect();
+        assert_eq!(names, ["One", "Two"]);
+    }
+
+    /// A heading tells its level (`level`), which Orca says ("heading level
+    /// 2"), as a browser's does.
+    #[test]
+    fn a_heading_tells_its_level() {
+        let mut ui = Ui::new(400., 300.);
+        ui.mount(
+            column()
+                .child(text("Title").heading(1))
+                .child(text("Section").heading(2))
+                .child(text("Body")),
+        );
+        ui.prepare_frame();
+        let update = AccessibilityTree::new().update(
+            &ui.scene.borrow(),
+            &ui.semantics.borrow(),
+            None,
+            "Test",
+            1.,
+        );
+        let adapter = Adapter::new(
+            &AppContext::new(None),
+            Quiet,
+            update,
+            true,
+            WindowBounds::default(),
+            Ignore,
+        );
+        let mut nodes = Vec::new();
+        walk(
+            &adapter,
+            adapter.platform_node(adapter.root_id()),
+            &mut nodes,
+        );
+        let level = |name: &str| {
+            let node = nodes
+                .iter()
+                .find(|n| n.name().unwrap() == name || n.text(0, -1).is_ok_and(|t| t == name))
+                .unwrap_or_else(|| panic!("no {name}"));
+            node.attributes().unwrap().get("level").cloned()
+        };
+        assert_eq!(level("Title").as_deref(), Some("1"));
+        assert_eq!(level("Section").as_deref(), Some("2"));
+        assert_eq!(level("Body"), None);
     }
 
     #[test]
@@ -5247,6 +5627,196 @@ mod atspi_tests {
         assert!(name.state().contains(State::InvalidEntry));
         assert!(name.relation_set(|id| id).unwrap().is_empty());
         assert_eq!(name.description().unwrap(), "Too long");
+    }
+
+    /// A drop-down tells its choice as GTK 4's does (`valuetext`, which
+    /// Orca reads as a combo box's value) and opens as a button does (its
+    /// one action); an editable combo box is a field, with no such action.
+    #[test]
+    fn a_drop_down_tells_its_choice_and_opens_as_a_button_does() {
+        use accesskit_atspi_common::Interface;
+        use zgx_components::{ComboItem, ComboboxOptions, SelectOption, combobox, select};
+        let mut ui = Ui::new(400., 300.);
+        let fruit = ui.signal("pear".to_owned());
+        let (typed, chosen) = (ui.signal(String::new()), ui.signal(None));
+        let cities = ui.signal(vec![ComboItem::new("oslo", "Oslo")]);
+        let options = vec![
+            SelectOption::new("apple", "Apple"),
+            SelectOption::new("pear", "Pear"),
+        ];
+        ui.mount(
+            column()
+                .w(300.)
+                .child(select("Fruit", fruit, options, "Pick one"))
+                .child(combobox(
+                    "City",
+                    typed,
+                    chosen,
+                    cities,
+                    ComboboxOptions::default(),
+                )),
+        );
+        ui.prepare_frame();
+        let update = AccessibilityTree::new().update(
+            &ui.scene.borrow(),
+            &ui.semantics.borrow(),
+            None,
+            "Test",
+            1.,
+        );
+        let adapter = Adapter::new(
+            &AppContext::new(None),
+            Quiet,
+            update,
+            true,
+            WindowBounds::default(),
+            Ignore,
+        );
+        let mut nodes = Vec::new();
+        walk(
+            &adapter,
+            adapter.platform_node(adapter.root_id()),
+            &mut nodes,
+        );
+        let named = |name: &str| {
+            nodes
+                .iter()
+                .find(|n| n.name().unwrap() == name && n.role().unwrap() != AtspiRole::Label)
+                .unwrap_or_else(|| panic!("no {name}"))
+        };
+        let drop_down = named("Fruit");
+        assert_eq!(drop_down.role().unwrap(), AtspiRole::ComboBox);
+        let attributes = drop_down.attributes().unwrap();
+        assert_eq!(
+            attributes.get("valuetext").map(String::as_str),
+            Some("Pear")
+        );
+        assert!(drop_down.interfaces().unwrap().contains(Interface::Action));
+        assert_eq!(drop_down.n_actions().unwrap(), 1);
+        let city = named("City");
+        assert!(!city.attributes().unwrap().contains_key("valuetext"));
+        assert!(!city.interfaces().unwrap().contains(Interface::Action));
+    }
+
+    /// AT-SPI's `EditableText` on an editable field, not a read-only one:
+    /// each call the app's actions on the range it selects first, copy,
+    /// cut and paste the custom actions zgx takes as its clipboard's.
+    #[test]
+    fn an_editable_field_takes_editable_text_as_selections_and_edits() {
+        use accesskit::{ActionData, ActionRequest};
+        use accesskit_atspi_common::{COPY_TEXT, CUT_TEXT, Interface, PASTE_TEXT};
+        use std::sync::{Arc, Mutex};
+        struct Record(Arc<Mutex<Vec<ActionRequest>>>);
+        impl accesskit::ActionHandler for Record {
+            fn do_action(&mut self, request: ActionRequest) {
+                self.0.lock().unwrap().push(request);
+            }
+        }
+        for (action, key) in [(COPY_TEXT, "c"), (CUT_TEXT, "x"), (PASTE_TEXT, "v")] {
+            assert_eq!(clipboard_action(action), Some(key));
+        }
+        let mut ui = Ui::new(400., 300.);
+        let (notes, fixed) = (
+            ui.signal("Hello world".to_owned()),
+            ui.signal("Fixed".to_owned()),
+        );
+        ui.mount(
+            column()
+                .child(text_input("Notes", notes).size(300., 40.))
+                .child(text_input("Fixed", fixed).size(300., 40.).read_only(true)),
+        );
+        ui.prepare_frame();
+        let update = AccessibilityTree::new().update(
+            &ui.scene.borrow(),
+            &ui.semantics.borrow(),
+            None,
+            "Test",
+            1.,
+        );
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let adapter = Adapter::new(
+            &AppContext::new(None),
+            Quiet,
+            update,
+            true,
+            WindowBounds::default(),
+            Record(requests.clone()),
+        );
+        let mut nodes = Vec::new();
+        walk(
+            &adapter,
+            adapter.platform_node(adapter.root_id()),
+            &mut nodes,
+        );
+        let named = |name: &str| {
+            nodes
+                .iter()
+                .find(|n| n.role().unwrap() == AtspiRole::Entry && n.name().unwrap() == name)
+                .unwrap_or_else(|| panic!("no {name}"))
+        };
+        let (field, fixed) = (named("Notes"), named("Fixed"));
+        assert!(
+            field
+                .interfaces()
+                .unwrap()
+                .contains(Interface::EditableText)
+        );
+        assert!(
+            !fixed
+                .interfaces()
+                .unwrap()
+                .contains(Interface::EditableText)
+        );
+        assert!(fixed.insert_text(0, "x", -1).is_err());
+        // What each call asked of the app: actions, and their data.
+        let asked = |call: &dyn Fn() -> bool| {
+            assert!(call());
+            let taken = std::mem::take(&mut *requests.lock().unwrap());
+            taken
+                .into_iter()
+                .map(|request| match request.data {
+                    Some(ActionData::SetTextSelection(selection)) => format!(
+                        "select {}..{}",
+                        selection.anchor.character_index, selection.focus.character_index
+                    ),
+                    Some(ActionData::Value(value)) => format!("{:?} {value:?}", request.action),
+                    Some(ActionData::CustomAction(action)) => match clipboard_action(action) {
+                        Some(key) => format!("clipboard {key}"),
+                        None => format!("custom {action}"),
+                    },
+                    data => format!("{:?} {data:?}", request.action),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            asked(&|| field.insert_text(5, ", big", -1).unwrap()),
+            ["select 5..5", "ReplaceSelectedText \", big\""]
+        );
+        assert_eq!(
+            asked(&|| field.insert_text(5, "\u{e9}t\u{e9}", 3).unwrap()),
+            ["select 5..5", "ReplaceSelectedText \"\u{e9}t\""],
+            "a length in bytes, cut at a character"
+        );
+        assert_eq!(
+            asked(&|| field.delete_text(0, 6).unwrap()),
+            ["select 0..6", "ReplaceSelectedText \"\""]
+        );
+        assert_eq!(
+            asked(&|| field.set_text_contents("New").unwrap()),
+            ["SetValue \"New\""]
+        );
+        assert_eq!(
+            asked(&|| field.cut_text(0, 5).unwrap()),
+            ["select 0..5", "clipboard x"]
+        );
+        assert_eq!(
+            asked(&|| field.paste_text(11).unwrap()),
+            ["select 11..11", "clipboard v"]
+        );
+        assert_eq!(
+            asked(&|| field.copy_text(0, 5).unwrap())[..2],
+            ["select 0..5", "clipboard c"]
+        );
     }
 }
 

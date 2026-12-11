@@ -1720,7 +1720,11 @@ impl EditorHandle {
     /// that character's place, so carets and selections work), and copying
     /// or cutting it gives nothing.
     pub fn set_secure(&self, secure: bool) {
-        self.hint.secure.set(secure);
+        // Shown again and told again: masked or not, and to assistive
+        // technology as a password field or not.
+        if self.hint.secure.replace(secure) != secure {
+            self.refresh();
+        }
     }
     /// What kind of text it takes, as HTML's `inputmode` says it: a hint
     /// to the platform's input (Windows' touch keyboard and input scope, a
@@ -9389,6 +9393,13 @@ impl Ui {
                     draw_read_only.get(),
                 );
             } else {
+                // No longer a password's.
+                if draw_semantic_revision
+                    .get()
+                    .is_some_and(|(_, secure)| secure)
+                {
+                    semantics.set_secure(root, false);
+                }
                 match e.long_text() {
                     // A long text shared, not copied.
                     Some(text) => semantics.update_long_text_input(
@@ -12350,6 +12361,7 @@ fn secure_semantics(
 ) {
     let bullets = |at: usize| e.slice(0..at.min(e.len())).chars().count() * '\u{2022}'.len_utf8();
     let told = (bullets(anchor), bullets(focus));
+    semantics.set_secure(root, true);
     if revision.get() == Some((e.revision(), true)) {
         semantics.update_text_selection(root, told, read_only);
     } else {

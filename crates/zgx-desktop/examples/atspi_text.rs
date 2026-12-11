@@ -1,0 +1,102 @@
+//! Text fields and controls as a GTK window has them, for the Linux
+//! accessibility probe that reads both through AT-SPI and Orca
+//! (`scripts/atspi_text_smoke.py`). Each field's text prints as it changes
+//! (`FIELD …`).
+//! Run: cargo run -p zgx-desktop --example atspi_text
+use std::time::Duration;
+use zgx::compose::prelude::*;
+use zgx_components::{SelectOption, StepperOptions, prelude::*};
+use zgx_desktop::{Application, WindowOptions};
+
+const ENTRY: &str = "Hello world. Second sentence here.";
+const TEXT_VIEW: &str =
+    "First line of text.\nSecond line, which is a little longer than the first.\nThird.";
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let smoke = std::env::args().any(|arg| arg == "--smoke-test");
+    Application::new()
+        .window(WindowOptions {
+            title: "zgx text survey".into(),
+            width: 640.,
+            height: 620.,
+            ..Default::default()
+        })
+        .run(move |cx| {
+            let entry = cx.ui.signal(ENTRY.to_owned());
+            let view = cx.ui.signal(TEXT_VIEW.to_owned());
+            let password = cx.ui.signal("secret".to_owned());
+            let checked = cx.ui.signal(false);
+            let scale = cx.ui.signal(40_f32);
+            let spin = cx.ui.signal(3_f64);
+            let choice = cx.ui.signal(1_u8);
+            let fruit = cx.ui.signal("apple".to_owned());
+            let progress_value = cx.ui.signal(0.5_f32);
+            let printed = (entry.clone(), view.clone(), password.clone());
+            let root = cx.render(
+                column()
+                    .w_full()
+                    .h_full()
+                    .p(16.)
+                    .gap(8.)
+                    .text_size(16.)
+                    .child(text("Survey").heading(1))
+                    .child(text_input("Survey entry", entry).w(420.).h(36.).p(6.))
+                    .child(text_area("Survey text view", view).w(420.).h(96.).p(6.))
+                    .child(
+                        text_input("Survey password", password)
+                            .secure(true)
+                            .w(420.)
+                            .h(36.)
+                            .p(6.),
+                    )
+                    .child(
+                        button()
+                            .h(32.)
+                            .child("Survey button")
+                            .on_click(|| println!("FIELD button clicked")),
+                    )
+                    .child(checkbox("Survey check", checked))
+                    .child(slider("Survey scale", scale, 0. ..=100.).w(300.))
+                    .child(stepper(
+                        "Survey spin",
+                        spin,
+                        StepperOptions {
+                            min: 0.,
+                            max: 10.,
+                            step: 1.,
+                            decimals: 0,
+                        },
+                    ))
+                    .child(
+                        radio_group("Survey choice")
+                            .child(radio("One", choice.clone(), 1))
+                            .child(radio("Two", choice, 2)),
+                    )
+                    .child(select(
+                        "Survey drop down",
+                        fruit,
+                        vec![
+                            SelectOption::new("apple", "Apple"),
+                            SelectOption::new("pear", "Pear"),
+                        ],
+                        "Fruit",
+                    ))
+                    .child(progress("Survey progress", progress_value).w(300.)),
+            );
+            cx.ui.bind(root.node(), move || {
+                println!(
+                    "FIELD entry={:?} view={:?} password={:?}",
+                    printed.0.get(),
+                    printed.1.get(),
+                    printed.2.get()
+                );
+            });
+            if smoke {
+                let window = cx.window.clone();
+                cx.tasks.spawn(async move {
+                    zgx::timer::sleep(Duration::from_secs(240)).await;
+                    window.close();
+                });
+            }
+        })
+}
