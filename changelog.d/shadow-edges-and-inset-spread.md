@@ -1,0 +1,4 @@
+---
+section: fixed
+---
+- **Sharp shadows' far edges and inset shadows' spreads draw as Chrome's** (zgx-gpu): a shadow without blur whose right or bottom edge fell on a pixel's centre (a half-point spread at 1x) left that pixel out, where Chrome covers half of it; its quad now has a device pixel of room. An inset shadow's band on each side is its spread less the offset's pull, none where the offset pulls past it (CSS's hole is the box shrunk by the spread and moved by the offset): a sharp one offset 1.5 with a spread of 0.5 drew a half-point band on the far sides, where Chrome draws none. A negative inset spread grows the hole, as CSS's does; it was taken as none. Against Chrome 157 (`chrome_parity` `shadows_inset`, `shadows_spread`): inset 0.91 → 0.41 (1x) and 0.87 → 0.39 (2x), spread 0.85 → 0.58 and 0.31 → 0.20; the other shadow scenes are unchanged.

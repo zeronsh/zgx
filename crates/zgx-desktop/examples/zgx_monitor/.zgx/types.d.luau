@@ -2375,17 +2375,17 @@ export type Styles = {
 	border_color: Color?,
 	border_over: boolean?,
 	border_dash: Pair?,
-	-- "dotted": round dots as wide as the border, evenly round the box
-	-- (CSS's `border-style`); dashes are `border_dash`.
-	border_style: ("solid" | "dotted")?,
+	-- "dotted" and "dashed": CSS's `border-style`, its dots and dashes
+	-- laid out as Chrome lays them; dashes of a length are `border_dash`.
+	border_style: ("solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset")?,
 	-- An outline around the box (CSS's): its width, colour, and how far
 	-- outside it starts (negative: over the box's edge, an inset ring).
 	outline: Num?,
 	outline_color: Color?,
 	outline_offset: Num?,
-	-- How the outline is drawn (CSS's `outline-style`): dotted, or dashed
-	-- `{ length, gap }` (`outline_dash`).
-	outline_style: ("solid" | "dotted")?,
+	-- How the outline is drawn (CSS's `outline-style`): dotted or dashed,
+	-- or dashes `{ length, gap }` (`outline_dash`).
+	outline_style: ("solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset")?,
 	outline_dash: Pair?,
 	shadow: Shadow?,
 	-- Under a text's glyphs, as CSS `text-shadow`: `{ x, y, blur, color }`, or
@@ -2600,11 +2600,11 @@ export type StyleProps = {
 	border_over: Reactive<boolean>?,
 	-- A function may return nil: a solid border.
 	border_dash: Reactive<Pair?>?,
-	border_style: ("solid" | "dotted")?,
+	border_style: ("solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset")?,
 	outline: Reactive<Num>?,
 	outline_color: Reactive<Color>?,
 	outline_offset: Reactive<Num>?,
-	outline_style: ("solid" | "dotted")?,
+	outline_style: ("solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset")?,
 	outline_dash: Reactive<Pair?>?,
 	shadow: Reactive<Shadow>?,
 	text_shadow: Reactive<Shadow>?,
@@ -3542,11 +3542,11 @@ export type Props_border_sides = Reactive<Sides>?
 export type Props_border_color = Reactive<Color>?
 export type Props_border_over = Reactive<boolean>?
 export type Props_border_dash = Reactive<Pair?>?
-export type Props_border_style = ("solid" | "dotted")?
+export type Props_border_style = ("solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset")?
 export type Props_outline = Reactive<Num>?
 export type Props_outline_color = Reactive<Color>?
 export type Props_outline_offset = Reactive<Num>?
-export type Props_outline_style = ("solid" | "dotted")?
+export type Props_outline_style = ("solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset")?
 export type Props_outline_dash = Reactive<Pair?>?
 export type Props_shadow = Reactive<Shadow>?
 export type Props_text_shadow = Reactive<Shadow>?
