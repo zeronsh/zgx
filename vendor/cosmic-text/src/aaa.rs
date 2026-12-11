@@ -148,30 +148,31 @@ fn glyph_mask(
 }
 
 /// `verbs` into `path` if every contour opens with a move (no implicit
-/// one): how many points they take.
+/// one) and closes at most once: how many points they take.
 fn simple_verbs(path: &mut Path, verbs: &[Verb]) -> Option<usize> {
     let (mut n, mut open) = (0, false);
     for verb in verbs {
-        let (more, v) = match verb {
+        match verb {
             Verb::MoveTo => {
                 open = true;
-                (1, PVerb::Move)
+                n += 1;
             }
-            Verb::Close => {
-                if open {
-                    path.verbs.push(PVerb::Close);
-                    open = false;
-                }
-                continue;
-            }
+            // `any_path` drops a close with nothing open.
+            Verb::Close if !open => return None,
+            Verb::Close => open = false,
             _ if !open => return None,
-            Verb::LineTo => (1, PVerb::Line),
-            Verb::QuadTo => (2, PVerb::Quad),
-            _ => (3, PVerb::Cubic),
-        };
-        path.verbs.push(v);
-        n += more;
+            Verb::LineTo => n += 1,
+            Verb::QuadTo => n += 2,
+            Verb::CurveTo => n += 3,
+        }
     }
+    path.verbs.extend(verbs.iter().map(|verb| match verb {
+        Verb::MoveTo => PVerb::Move,
+        Verb::LineTo => PVerb::Line,
+        Verb::QuadTo => PVerb::Quad,
+        Verb::CurveTo => PVerb::Cubic,
+        Verb::Close => PVerb::Close,
+    }));
     Some(n)
 }
 
