@@ -3,10 +3,6 @@ package zgx_test
 
 import "core:fmt"
 import "core:slice"
-
-import "core:slice"
-import "core:strings"
-
 import "core:strings"
 import "core:os"
 import "core:testing"

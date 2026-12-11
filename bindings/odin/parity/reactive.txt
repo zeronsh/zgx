@@ -63,11 +63,6 @@ Ref.height                        ref_bounds
 Ref.mounted                       mounted
 Ref.peek                          luau-only: Odin acts on a ref's first mounted element through the ref itself (focus(r), bounds(r)): no element handle to get
 Ref.width                         ref_bounds
-Resource.data                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-Resource.error                    odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-Resource.loading                  odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-Resource.reload                   odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-Resource.status                   odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 SortedSpec.by                     sorted_items.less
 SortedSpec.descending             sorted_items.descending
 SortedSpec.filter                 sorted_items.keep
@@ -229,7 +224,6 @@ ui.on_cleanup                     on_cleanup
 ui.on_mount                       on_mount
 ui.optimistic                     optimistic
 ui.paged                          paged
-ui.persist                        luau-only: zgx's Rust API has no persisted state either; it keeps a script's values in its host's storage, where an Odin app reads and writes its own files (core:os, core:encoding/json)
 
 ui.persist                        persist
 ui.ref                            ref

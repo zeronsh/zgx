@@ -117,17 +117,7 @@ const STYLE_TABLES: &[&str] = &["StyleProps", "Styles", "ElementParams", "Elemen
 /// lacks: their fields are not checked until it can. Each goes as the
 /// change giving Odin what it lacks lists its fields; a new table is
 /// checked from the start.
-const ODIN_LACKS: &[(&str, &str)] = &[
-    (
-        "EachOptions",
-        "rows' enter, exit and initial motion, reorder and item_label",
-    ),
-    ("HookFilter", "a filter of an element's items"),
-    ("ThemeApi", "reading, registering and following themes"),
-    ("ThemeTable", "a registered theme's name and kind"),
-    ("ShaderPass", "a layer shader's passes"),
-    ("LayerShaderOptions", "passes, images and geometry"),
-];
+const ODIN_LACKS: &[(&str, &str)] = &[];
 
 /// Names a Rust item list declares at its top level, not hidden:
 /// `pub fn|struct|enum|trait|type|const|mod name` and what `pub use` brings.

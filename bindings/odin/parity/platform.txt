@@ -124,6 +124,14 @@ ui.clipboard.write_image             clipboard_write_image
 ui.controls                          luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
 ui.fetch                             fetch
 ui.find_in_page                      find_open
+ui.find_in_page.close                find_close
+ui.find_in_page.find                 find_query
+ui.find_in_page.next                 find_next
+ui.find_in_page.open                 find_open
+ui.find_in_page.previous             find_previous
+ui.find_in_page.set_enabled          find_enabled
+ui.find_in_page.status               find_status
+ui.find_in_page.use_selection        find_use_selection
 ui.modifiers                         modifiers
 ui.modifiers.alt                     modifiers
 ui.modifiers.control                 modifiers
@@ -144,6 +152,12 @@ ui.save_file                         save_file
 ui.socket                            socket
 ui.text_of                           luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
 ui.text_selection                    selected_text
+ui.text_selection.clear              clear_text_selection
+ui.text_selection.has                selected_text
+ui.text_selection.html               selected_html
+ui.text_selection.look_up            look_up_selection
+ui.text_selection.select_all         select_all_text
+ui.text_selection.text               selected_text
 ui.write_file                        odin-core: Odin writes where a save dialog said with core:os (no script sandbox to pass)
 ui.zip                               luau-only: zgx's Rust API has no zip writer either; it streams a script's entries to a picked file on a thread as its memory is capped, where an Odin app writes files itself (core:os) with the archive code it links
 

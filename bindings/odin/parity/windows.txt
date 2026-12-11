@@ -236,6 +236,7 @@ rust:zgx::widgets::Ui::find_text                          find_query
 rust:zgx::widgets::Ui::finish_find_count                  not-for-apps: the host counts a long page's matches across idle turns
 rust:zgx::widgets::Ui::focused_editor                     on_focus
 rust:zgx::widgets::Ui::has_text_selection                 selected_text
+rust:zgx::widgets::Ui::has_scroll_animation              not-for-apps: the host asks it to keep stepping frames while a bounce, page spring or scroll into view runs
 rust:zgx::widgets::Ui::image                              image
 rust:zgx::widgets::Ui::is_editor                          Ref
 rust:zgx::widgets::Ui::is_presented                       not-for-apps: whether the host has presented the window's first frame

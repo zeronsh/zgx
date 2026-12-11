@@ -135,7 +135,7 @@ a_folder_kept_is_found_on_a_later_run :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
 	ui.mount(h, ui.text({"x"}))
-	grant_file := "target/odin-test-folder-grant"
+	grant_file := "odin-test-folder-grant" // beside the tests, which run from the root: target/ may be elsewhere
 	defer os.remove(grant_file)
 	// The stand-in's grant is the folder's path, as off macOS.
 	testing.expect(t, ui.remember_folder("bindings/odin/tests", grant_file))
