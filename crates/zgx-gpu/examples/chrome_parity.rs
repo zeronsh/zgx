@@ -33,6 +33,8 @@ mod borders;
 mod clips;
 #[path = "chrome_parity/filters.rs"]
 mod filters;
+#[path = "chrome_parity/scaled.rs"]
+mod scaled;
 #[path = "chrome_parity/text_breadth.rs"]
 mod text_breadth;
 
@@ -823,6 +825,7 @@ fn scenes() -> Vec<Scene> {
     .chain(filters::scenes())
     .chain(clips::scenes())
     .chain(text_breadth::scenes())
+    .chain(scaled::scenes())
     .collect()
 }
 
