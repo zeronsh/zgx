@@ -67,6 +67,8 @@ struct Block {
     keep_words: bool,
     /// The case its letters are drawn in (`text-transform`).
     transform: Option<TextTransform>,
+    /// Words broken at their hyphenation points (`hyphens: auto`).
+    hyphens: bool,
     opacity: Option<f32>,
     /// Families tried, in order, for what the face lacks, before the
     /// platform's own fallback.
@@ -190,6 +192,10 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
     if let Some((x, y, blur, color)) = block.shadow {
         v = v.text_shadow(x, y, blur / 2., color);
         let _ = write!(style, ";text-shadow:{x}px {y}px {blur}px {}", css(color));
+    }
+    if block.hyphens {
+        v = v.font_features(FontFeatures::default().with_hyphens(true));
+        style.push_str(";hyphens:auto");
     }
     if let Some(opacity) = block.opacity {
         v = v.opacity(opacity);
@@ -632,6 +638,26 @@ pub(super) fn scenes() -> Vec<Scene> {
                 items.push(set(220., y, 200., GREEK, system(13., 400), block));
             }
             scene("text_transform", "text", (430., 146.), PAPER, items)
+        },
+        // Hyphenation's points are hypher's, not Chrome's own (both Linux and
+        // macOS), so its breaks differ on some words: measured where built
+        // with them (`--features hyphens`), and in no baseline.
+        #[cfg(feature = "hyphens")]
+        {
+            const LONG: &str = "Characteristically, incomprehensible internationalization \
+                makes extraordinarily uncharacteristic responsibilities unrecognizable.";
+            let block = Block {
+                hyphens: true,
+                lang: Some("en"),
+                ..Block::default()
+            };
+            let mut items = Vec::new();
+            for (k, w) in [120., 160.].into_iter().enumerate() {
+                let x = 10. + 210. * k as f32;
+                items.push(set(x, 8., w, LONG, geist(14., 400), block));
+                items.push(set(x, 180., w, LONG, system(14., 400), block));
+            }
+            scene("text_hyphens", "text", (430., 350.), PAPER, items)
         },
         scene(
             "text_justify",
