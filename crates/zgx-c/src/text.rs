@@ -132,6 +132,7 @@ pub unsafe extern "C" fn zgx_load_font(
 ///
 /// # Safety
 /// As [`zgx_load_font`]'s.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_replace_font(
     bytes: *const u8,
@@ -149,6 +150,7 @@ pub unsafe extern "C" fn zgx_replace_font(
 ///
 /// # Safety
 /// As [`zgx_load_font`]'s.
+#[cfg(not(target_arch = "wasm32"))]
 unsafe fn load_font(
     bytes: *const u8,
     len: usize,
@@ -217,9 +219,46 @@ pub unsafe extern "C" fn zgx_load_font(
     data: *mut std::ffi::c_void,
     user: *mut std::ffi::c_void,
 ) -> bool {
+    // SAFETY: the caller's.
+    unsafe { web_font("load_font", bytes, len, family, why, data, user) }
+}
+
+/// In a browser, as `zgx_load_font` there: nothing it replaces is shaped
+/// yet.
+///
+/// # Safety
+/// As the desktop's.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_replace_font(
+    bytes: *const u8,
+    len: usize,
+    family: Option<crate::platform::TextFn>,
+    why: Option<crate::platform::TextFn>,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    unsafe { web_font("replace_font", bytes, len, family, why, data, user) }
+}
+
+/// A font the page's platform adds, as `ui.<call>` asks.
+///
+/// # Safety
+/// As [`zgx_load_font`]'s.
+#[cfg(target_arch = "wasm32")]
+unsafe fn web_font(
+    call: &str,
+    bytes: *const u8,
+    len: usize,
+    family: Option<crate::platform::TextFn>,
+    why: Option<crate::platform::TextFn>,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
     // SAFETY: the caller's (each).
     let fail = |e: &str| unsafe {
-        crate::media::told(why, data, user, &format!("ui.load_font: {e}"));
+        crate::media::told(why, data, user, &format!("ui.{call}: {e}"));
         false
     };
     if bytes.is_null() || len == 0 {

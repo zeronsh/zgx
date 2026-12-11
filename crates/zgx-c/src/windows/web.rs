@@ -139,7 +139,12 @@ pub extern "C" fn zgx_window_do(_: WindowId, _: u32) {}
 /// # Safety
 /// As the desktop's.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn zgx_window_context_menu(_: WindowId, _: *const RawMenu, _: f64, _: f64) -> bool {
+pub unsafe extern "C" fn zgx_window_context_menu(
+    _: WindowId,
+    _: *const RawMenu,
+    _: f64,
+    _: f64,
+) -> bool {
     false
 }
 
@@ -155,7 +160,12 @@ pub unsafe extern "C" fn zgx_window_on_close_request(
     user: *mut c_void,
     free: Option<Callback>,
 ) -> bool {
-    drop(Pack { f, data, user, free });
+    drop(Pack {
+        f,
+        data,
+        user,
+        free,
+    });
     false
 }
 
@@ -170,7 +180,12 @@ pub unsafe extern "C" fn zgx_window_on_closed(
     user: *mut c_void,
     free: Option<Callback>,
 ) -> bool {
-    drop(Pack { f, data, user, free });
+    drop(Pack {
+        f,
+        data,
+        user,
+        free,
+    });
     false
 }
 

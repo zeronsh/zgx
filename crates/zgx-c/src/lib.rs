@@ -1012,7 +1012,15 @@ impl zgx::platform::Platform for StandIn {
         types: &[(String, String)],
         png: std::sync::Arc<[u8]>,
     ) -> zgx::platform::Pending<bool> {
-        let Ok(image) = zgx_gpu::assets::decode_image(&png) else {
+        // No images are decoded in a browser yet (`zgx_decode_image`).
+        #[cfg(target_arch = "wasm32")]
+        let decoded: Result<std::sync::Arc<zgx::image::ImageData>, ()> = {
+            let _ = png;
+            Err(())
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let decoded = zgx_gpu::assets::decode_image(&png);
+        let Ok(image) = decoded else {
             return Box::pin(async { false });
         };
         *self.clipboard.borrow_mut() = Copied {
