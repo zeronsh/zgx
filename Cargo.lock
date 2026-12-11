@@ -5710,6 +5710,7 @@ dependencies = [
  "pollster",
  "rustc-hash 2.1.3",
  "tiny-skia 0.12.0",
+ "unicode-linebreak",
  "unicode-script",
  "unicode-segmentation",
  "wayland-backend",

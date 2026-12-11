@@ -78,3 +78,99 @@ fn a_path_moves_to_the_next_line_whole() {
     assert!(y(3) > y(0), "\"path/to\" below \"xx\"");
     assert_eq!(y(8), y(3), "\"to\" with \"path/\", unbroken");
 }
+
+/// Every printable ASCII pair in a few contexts: the breaks UAX #14 finds
+/// there, less those between two printable ASCII characters Blink's table
+/// doesn't break (`ascii_breaks`), each as the byte it breaks before. The
+/// engines ask the table only after punctuation, where the two differ.
+fn reference_breaks() -> Vec<(String, Vec<usize>)> {
+    let mut cases = Vec::new();
+    for pre in ["", "a", "1", "a ", "x/", "-"] {
+        for post in ["", "a", "1", " a", "."] {
+            for a in b'!'..0x7F {
+                for b in b'!'..0x7F {
+                    let text = format!("{pre}{}{}{post}", a as char, b as char);
+                    let bytes = text.as_bytes();
+                    let printable = |c: u8| (b'!'..0x7F).contains(&c);
+                    let breaks = unicode_linebreak::linebreaks(&text)
+                        .map(|(end, _)| end)
+                        .filter(|&end| {
+                            end == 0
+                                || end == bytes.len()
+                                || !(printable(bytes[end - 1]) && printable(bytes[end]))
+                                || zgx::text_layout::ascii_breaks(bytes[end - 1], bytes[end])
+                        })
+                        .collect();
+                    cases.push((text, breaks));
+                }
+            }
+        }
+    }
+    cases
+}
+
+#[test]
+fn every_break_between_ascii_is_blinks() {
+    for (text, breaks) in reference_breaks() {
+        let found: Vec<usize> = zgx::text_layout::break_opportunities(&text).collect();
+        assert_eq!(found, breaks, "zgx, {text:?}");
+        // cosmic-text's plain words: a word (not blank) starts at each break
+        // but the end; a line it leaves to shaping (two punctuation marks a
+        // break apart), none.
+        let mut starts = Vec::new();
+        let plain = cosmic_text::line_words(&text, |range, blank| {
+            if !blank {
+                starts.push(range.start);
+            }
+        });
+        if plain {
+            let ends: Vec<usize> = breaks
+                .iter()
+                .copied()
+                .filter(|&at| at < text.len())
+                .collect();
+            let starts: Vec<usize> = starts.into_iter().filter(|&at| at > 0).collect();
+            assert_eq!(starts, ends, "cosmic-text's plain words, {text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_shaped_line_breaks_between_ascii_as_blink() {
+    let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
+    let fonts = gpu.text_system();
+    let mut fonts = fonts.borrow_mut();
+    let attrs = cosmic_text::Attrs::new().family(cosmic_text::Family::Name("Geist"));
+    for (text, breaks) in reference_breaks() {
+        // Between letters: the contexts whose shaping (font fallback) is
+        // cheap, every pair still met.
+        if !(text.starts_with('a') && text.ends_with('a') && !text.ends_with(" a")) {
+            continue;
+        }
+        let line = cosmic_text::ShapeLine::new(
+            &mut fonts,
+            &text,
+            &cosmic_text::AttrsList::new(&attrs),
+            cosmic_text::Shaping::Advanced,
+            8,
+        );
+        let starts: Vec<usize> = (line.spans.iter())
+            .flat_map(|span| &span.words)
+            .filter(|word| !word.blank)
+            .filter_map(|word| word.glyphs.iter().map(|glyph| glyph.start).min())
+            .filter(|&at| at > 0)
+            .collect();
+        // (A break between two punctuation marks the font draws as one
+        // glyph, "->" an arrow, cosmic-text's own ligature probe keeps.)
+        let bytes = text.as_bytes();
+        let ligature =
+            |at: usize| bytes[at - 1].is_ascii_punctuation() && bytes[at].is_ascii_punctuation();
+        let ends: Vec<usize> = (breaks.into_iter())
+            .filter(|&at| at < text.len() && (starts.contains(&at) || !ligature(at)))
+            .collect();
+        assert_eq!(starts, ends, "{text:?}");
+    }
+}
