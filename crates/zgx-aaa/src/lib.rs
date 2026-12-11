@@ -93,12 +93,19 @@ impl Msaa4 {
 /// an SVG path: 4× multisampled, each pixel's coverage the share of its four
 /// samples inside (in quarters), its curves flattened as Ganesh flattens
 /// them, its samples where the path renderer Chrome picks for it puts them.
-pub fn fill_msaa4(points: &[[f32; 2]], verbs: &[Verb], rule: FillRule, gpu: Msaa4) -> Mask {
+/// Only pixels within `clip` (left, top, right, bottom) are worked out.
+pub fn fill_msaa4(
+    points: &[[f32; 2]],
+    verbs: &[Verb],
+    rule: FillRule,
+    gpu: Msaa4,
+    clip: Option<[i32; 4]>,
+) -> Mask {
     let samples = match gpu.atlas {
         true => msaa::fill_samples(points, verbs),
         false => &msaa::STANDARD_SAMPLES,
     };
-    msaa::fill(points, verbs, rule, samples, gpu.subpixel_bits)
+    msaa::fill(points, verbs, rule, samples, gpu.subpixel_bits, clip)
 }
 
 /// How a stroke ends an open contour.
@@ -135,13 +142,15 @@ pub struct Stroke {
 /// stepped to a quarter pixel, round caps as whole circles), in the path's
 /// units, then mapped by `transform` (sx, ky, kx, sy, tx, ty: x' = sx·x +
 /// kx·y + tx, y' = ky·x + sy·y + ty) into device pixels, 4× multisampled on
-/// the target's own samples. Dashes are the caller's: a dashed path in.
+/// the target's own samples, within `clip` as `fill_msaa4`. Dashes are the
+/// caller's: a dashed path in.
 pub fn stroke_msaa4(
     points: &[[f32; 2]],
     verbs: &[Verb],
     stroke: &Stroke,
     transform: [f32; 6],
     gpu: Msaa4,
+    clip: Option<[i32; 4]>,
 ) -> Mask {
-    stroke::stroke(points, verbs, stroke, transform, gpu)
+    stroke::stroke(points, verbs, stroke, transform, gpu, clip)
 }

@@ -234,7 +234,7 @@ fn compare(gpu_name: &str, gpu: Msaa4, scale_name: &str) -> Vec<Row> {
 fn ours(shape: &Shape, user: &Path, to: Transform, gpu: Msaa4) -> Mask {
     let Some(stroke) = &shape.stroke else {
         let (points, verbs) = points_and_verbs(&user.clone().transform(to).unwrap());
-        return fill_msaa4(&points, &verbs, shape.rule, gpu);
+        return fill_msaa4(&points, &verbs, shape.rule, gpu, None);
     };
     let (points, verbs) = points_and_verbs(user);
     let stroke = zgx_aaa::Stroke {
@@ -252,7 +252,7 @@ fn ours(shape: &Shape, user: &Path, to: Transform, gpu: Msaa4) -> Mask {
         miter_limit: stroke.miter_limit,
     };
     let transform = [to.sx, to.ky, to.kx, to.sy, to.tx, to.ty];
-    stroke_msaa4(&points, &verbs, &stroke, transform, gpu)
+    stroke_msaa4(&points, &verbs, &stroke, transform, gpu, None)
 }
 
 /// zgx-aaa's masks against `gpu`'s references, each scale's means printed;

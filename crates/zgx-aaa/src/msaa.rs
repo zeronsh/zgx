@@ -64,24 +64,26 @@ pub(crate) fn fill_samples(points: &[[f32; 2]], verbs: &[Verb]) -> &'static [(f3
 }
 
 /// `points` and `verbs` filled by `rule`, sampled at `samples`, vertices
-/// snapped to 1/2^`subpixel_bits` of a pixel (none at 0).
+/// snapped to 1/2^`subpixel_bits` of a pixel (none at 0), within `clip`.
 pub(crate) fn fill(
     points: &[[f32; 2]],
     verbs: &[Verb],
     rule: FillRule,
     samples: &[(f32, f32); 4],
     subpixel_bits: u8,
+    clip: Option<[i32; 4]>,
 ) -> Mask {
-    fill_lines(flatten(points, verbs), rule, samples, subpixel_bits)
+    fill_lines(flatten(points, verbs), rule, samples, subpixel_bits, clip)
 }
 
 /// `lines` (each x0, y0, x1, y1, in closed contours) filled by `rule`, as
-/// `fill` fills a path's.
+/// `fill` fills a path's, within `clip` (left, top, right, bottom).
 pub(crate) fn fill_lines(
     mut lines: Vec<[f32; 4]>,
     rule: FillRule,
     samples: &[(f32, f32); 4],
     subpixel_bits: u8,
+    clip: Option<[i32; 4]>,
 ) -> Mask {
     if subpixel_bits > 0 {
         // The rasterizer's fixed point: each vertex to the nearest step.
@@ -102,8 +104,16 @@ pub(crate) fn fill_lines(
     if lines.is_empty() || !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite()) {
         return Mask::default();
     }
-    let (left, top) = (l.floor() as i32, t.floor() as i32);
-    let (width, height) = (r.ceil() as i32 - left, b.ceil() as i32 - top);
+    // Bounds rounded out, kept within the clip (in f32: a path may reach
+    // past i32).
+    let [cl, ct, cr, cb] = clip.unwrap_or([i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
+    let (l, t) = (l.floor().max(cl as f32), t.floor().max(ct as f32));
+    let (r, b) = (r.ceil().min(cr as f32), b.ceil().min(cb as f32));
+    if !(l < r && t < b) {
+        return Mask::default();
+    }
+    let (left, top) = (l as i32, t as i32);
+    let (width, height) = (r as i32 - left, b as i32 - top);
     if width <= 0 || height <= 0 || width > u16::MAX as i32 || height > u16::MAX as i32 {
         return Mask::default();
     }

@@ -26,13 +26,14 @@ const EPSILON: f32 = 1. / 2048.;
 
 /// `points` and `verbs` (user units) stroked by `stroke` and mapped by
 /// `transform` (sx, ky, kx, sy, tx, ty: x' = sx·x + kx·y + tx, y' = ky·x +
-/// sy·y + ty) into device pixels.
+/// sy·y + ty) into device pixels, within `clip`.
 pub(crate) fn stroke(
     points: &[[f32; 2]],
     verbs: &[Verb],
     stroke: &Stroke,
     transform: [f32; 6],
     gpu: Msaa4,
+    clip: Option<[i32; 4]>,
 ) -> Mask {
     if stroke.width.is_nan() || stroke.width <= 0. {
         return Mask::default();
@@ -136,6 +137,7 @@ pub(crate) fn stroke(
         FillRule::NonZero,
         &msaa::STANDARD_SAMPLES,
         gpu.subpixel_bits,
+        clip,
     )
 }
 
