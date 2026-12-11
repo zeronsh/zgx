@@ -869,6 +869,8 @@ pub(crate) struct ColdStyles {
 pub(crate) struct LayerStyles {
     /// `Styled::mask_gradient`.
     pub(crate) mask: Option<crate::decoration::Gradient>,
+    /// `Styled::css_mask`.
+    pub(crate) css_mask: Option<crate::decoration::CssMask>,
     /// `Styled::text_gradient`.
     pub(crate) text: Option<crate::decoration::Gradient>,
     /// `Styled::drop_shadow`.
@@ -886,6 +888,10 @@ impl ColdStyles {
     /// `Styled::mask_gradient`.
     pub(crate) fn mask_gradient(&self) -> Option<&crate::decoration::Gradient> {
         self.layers.as_ref()?.mask.as_ref()
+    }
+    /// `Styled::css_mask`.
+    pub(crate) fn css_mask(&self) -> Option<&crate::decoration::CssMask> {
+        self.layers.as_ref()?.css_mask.as_ref()
     }
     /// `Styled::text_gradient`.
     pub(crate) fn text_gradient(&self) -> Option<&crate::decoration::Gradient> {
@@ -2377,6 +2383,18 @@ pub trait Styled: Sized {
         }));
         self
     }
+    /// Fill the background with one of CSS's gradients (`linear-`,
+    /// `radial-` or `conic-gradient`, repeating or not), laid over the box
+    /// at whatever size it is.
+    #[doc(hidden)]
+    fn bg_css_gradient(mut self, gradient: crate::decoration::CssGradient) -> Self {
+        self.styles_mut()
+            .fields_mut(bit::PAINT_BACKGROUND)
+            .paint_background = Some(Some(crate::decoration::Background::Css(
+            std::sync::Arc::new(gradient),
+        )));
+        self
+    }
     /// A background image filling the view as `fit` places it (centred),
     /// over its `bg` colour, cut to its rounded corners, under its border
     /// and children. Set after `bg`, which clears it.
@@ -2956,6 +2974,22 @@ pub trait Styled: Sized {
             .get_or_insert_default()
             .layers_mut()
             .mask = Some(gradient);
+        self
+    }
+    /// Show the view and what it holds through CSS's mask layers
+    /// (`CssMask::parse`, with `set_size`, `set_position` and
+    /// `set_repeat`): gradients and pictures, each sized, placed and
+    /// repeated over the box as a background is, their alpha added. Its
+    /// mask is made at the box's size and the display's scale, again as
+    /// either changes. In place of a `mask` or `mask_gradient`.
+    #[doc(hidden)]
+    fn css_mask(mut self, mask: crate::decoration::CssMask) -> Self {
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .layers_mut()
+            .css_mask = Some(mask);
         self
     }
     /// Fill a text's glyphs with `gradient` over its box rather than its

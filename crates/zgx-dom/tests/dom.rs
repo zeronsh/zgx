@@ -110,6 +110,39 @@ fn styles_become_shared_classes_and_css() {
     assert_eq!(row_style.get_property_value("padding-top").unwrap(), "4px");
 }
 
+/// An image's picture fits its box as Chrome fits an `<img>`: its
+/// `object-fit`, `object-position` and `image-rendering` reach the browser.
+#[wasm_bindgen_test]
+fn an_image_fits_and_samples_as_its_styles_say() {
+    let runtime = Runtime::new();
+    let host = host();
+    let pixels = zgx::image::ImageData::new(4, 2, [255u8, 0, 0, 255].repeat(8)).unwrap();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        zgx::compose::image("picture", std::sync::Arc::new(pixels))
+            .size(80., 60.)
+            .object_fit(zgx::style::ObjectFit::Contain)
+            .object_position(1., 0.)
+            .image_rendering(zgx::image::ImageRendering::Pixelated),
+    );
+    let picture = first(&host);
+    let style = web_sys::window()
+        .unwrap()
+        .get_computed_style(&picture)
+        .unwrap()
+        .unwrap();
+    assert_eq!(style.get_property_value("object-fit").unwrap(), "contain");
+    assert_eq!(
+        style.get_property_value("object-position").unwrap(),
+        "100% 0%"
+    );
+    assert_eq!(
+        style.get_property_value("image-rendering").unwrap(),
+        "pixelated"
+    );
+}
+
 #[wasm_bindgen_test]
 fn clicks_reach_handlers_through_the_root() {
     let runtime = Runtime::new();
