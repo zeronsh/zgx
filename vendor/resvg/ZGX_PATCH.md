@@ -36,7 +36,8 @@ and moves no sample by a hundredth of a pixel. `svg_patterns`: 1.04, 1.85 and
 
 `coverage.rs`: a host's own path coverage. `set_rasterizer` takes a
 function that gives a path's coverage as a fill (by its rule) or a stroke
-(dashes and all) under the transform it is drawn with, told the shape its
+(its dash intervals and offset given beside it, which tiny-skia's
+`StrokeDash` keeps to itself) under the transform it is drawn with, told the shape its
 element draws (`usvg::Outline`; a non-scaling stroke's is a path, as Blink
 strokes it through one); `fill_path`,
 `stroke_path` and `non_scaling_stroke` ask it first, and paint through the

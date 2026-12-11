@@ -12,6 +12,7 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+mod dash;
 mod msaa;
 mod raster;
 mod stroke;
@@ -154,16 +155,18 @@ pub struct Stroke {
 /// stepped to a quarter pixel, round caps as whole circles), in the path's
 /// units, then mapped by `transform` (sx, ky, kx, sy, tx, ty: x' = sx·x +
 /// kx·y + tx, y' = ky·x + sy·y + ty) into device pixels, 4× multisampled on
-/// the target's own samples, within `clip` as `fill_msaa4`. Dashes are the
-/// caller's: a dashed path in.
+/// the target's own samples, within `clip` as `fill_msaa4`. `dash` (its
+/// intervals, on then off, and its offset) dashes the path first, as Skia's
+/// dash path effect does.
 #[doc(hidden)]
 pub fn stroke_msaa4(
     points: &[[f32; 2]],
     verbs: &[Verb],
     stroke: &Stroke,
+    dash: Option<(&[f32], f32)>,
     transform: [f32; 6],
     gpu: Msaa4,
     clip: Option<[i32; 4]>,
 ) -> Mask {
-    stroke::stroke(points, verbs, stroke, transform, gpu, clip)
+    stroke::stroke(points, verbs, stroke, dash, transform, gpu, clip)
 }

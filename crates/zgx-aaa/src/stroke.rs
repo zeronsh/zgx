@@ -13,7 +13,7 @@ use core_maths::CoreFloat;
 
 use crate::{Cap, FillRule, Join, Mask, Msaa4, Stroke, Verb, msaa};
 
-type P = [f32; 2];
+pub(crate) type P = [f32; 2];
 
 /// Ganesh's precision: a quarter pixel (`skgpu::tess::kPrecision`).
 const PRECISION: f32 = 4.;
@@ -31,6 +31,7 @@ pub(crate) fn stroke(
     points: &[[f32; 2]],
     verbs: &[Verb],
     stroke: &Stroke,
+    dash: Option<(&[f32], f32)>,
     transform: [f32; 6],
     gpu: Msaa4,
     clip: Option<[i32; 4]>,
@@ -44,8 +45,20 @@ pub(crate) fn stroke(
         patches: Vec::new(),
         join: [0.; 2],
     };
-    for contour in contours(points, verbs) {
-        writer.contour(&contour, stroke);
+    let mut contours = contours(points, verbs);
+    if let Some((intervals, phase)) = dash {
+        // Dashed in the path's space, measured to the device's half pixel
+        // (`ComputeResScaleForStroking`), then stroked.
+        let res_scale = match (sx * sx + ky * ky).sqrt().max((kx * kx + sy * sy).sqrt()) {
+            s if s.is_finite() && s > 0. => s,
+            _ => 1.,
+        };
+        if let Some(dashed) = crate::dash::dash(&contours, intervals, phase, res_scale) {
+            contours = dashed;
+        }
+    }
+    for contour in &contours {
+        writer.contour(contour, stroke);
     }
     // `SkMatrix::getMaxScale`: the larger singular value.
     let (a, b) = (sx * sx + ky * ky, kx * kx + sy * sy);
@@ -143,7 +156,7 @@ pub(crate) fn stroke(
 
 /// A piece of a contour, as Skia keeps it (an arc as its conic).
 #[derive(Clone, Copy)]
-enum Seg {
+pub(crate) enum Seg {
     Line(P, P),
     Quad([P; 3]),
     Conic([P; 3], f32),
@@ -151,7 +164,16 @@ enum Seg {
 }
 
 impl Seg {
-    fn start(&self) -> P {
+    /// Whether all its points are one.
+    pub(crate) fn is_point(&self) -> bool {
+        match self {
+            Seg::Line(a, b) => a == b,
+            Seg::Quad(q) | Seg::Conic(q, _) => q.iter().all(|p| *p == q[0]),
+            Seg::Cubic(c) => c.iter().all(|p| *p == c[0]),
+        }
+    }
+
+    pub(crate) fn start(&self) -> P {
         match self {
             Seg::Line(a, _) => *a,
             Seg::Quad(q) | Seg::Conic(q, _) => q[0],
@@ -159,7 +181,7 @@ impl Seg {
         }
     }
 
-    fn end(&self) -> P {
+    pub(crate) fn end(&self) -> P {
         match self {
             Seg::Line(_, b) => *b,
             Seg::Quad(q) | Seg::Conic(q, _) => q[2],
@@ -199,10 +221,10 @@ impl Seg {
 
 /// A contour's pieces (degenerate ones left out), whether it closes, and the
 /// point of a degenerate piece, for a contour that is nothing else.
-struct Contour {
-    segs: Vec<Seg>,
-    closed: bool,
-    dot: Option<P>,
+pub(crate) struct Contour {
+    pub(crate) segs: Vec<Seg>,
+    pub(crate) closed: bool,
+    pub(crate) dot: Option<P>,
 }
 
 fn contours(points: &[[f32; 2]], verbs: &[Verb]) -> Vec<Contour> {

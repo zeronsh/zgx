@@ -131,9 +131,10 @@ fn stroke_path(
         return non_scaling_stroke(path, stroke, paint, transform, pixmap);
     }
 
+    let dash = stroke.dasharray().map(|d| (d, stroke.dashoffset()));
     let stroke = stroke.to_tiny_skia();
     // zgx: the host's coverage, where it has a raster of its own.
-    let shape = crate::coverage::Shape::Stroke(&stroke);
+    let shape = crate::coverage::Shape::Stroke(&stroke, dash.filter(|_| stroke.dash.is_some()));
     if crate::coverage::draw(
         path.data(),
         shape,
@@ -165,17 +166,18 @@ fn non_scaling_stroke(
         .sqrt();
     let mut device = stroke.to_tiny_skia();
     device.width *= scale;
-    if let Some(dashes) = stroke.dasharray() {
-        device.dash = tiny_skia::StrokeDash::new(
-            dashes.iter().map(|d| d * scale).collect(),
-            stroke.dashoffset() * scale,
-        );
+    let dashes: Option<Vec<f32>> = stroke
+        .dasharray()
+        .map(|d| d.iter().map(|d| d * scale).collect());
+    if let Some(dashes) = &dashes {
+        device.dash = tiny_skia::StrokeDash::new(dashes.clone(), stroke.dashoffset() * scale);
     }
     let data = path.data().clone().transform(transform)?;
     // Its paint was placed in the path's space.
     paint.shader.transform(transform);
     // zgx: the host's coverage, where it has a raster of its own.
-    let shape = crate::coverage::Shape::Stroke(&device);
+    let dash = dashes.as_deref().map(|d| (d, stroke.dashoffset() * scale));
+    let shape = crate::coverage::Shape::Stroke(&device, dash.filter(|_| device.dash.is_some()));
     // Blink strokes it through a path moved to the viewport: an oval or a
     // rounded rect no longer.
     let outline = usvg::Outline::Path;

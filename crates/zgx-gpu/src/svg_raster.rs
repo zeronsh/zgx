@@ -74,21 +74,11 @@ fn rasterize(
             };
             zgx_aaa::fill_msaa4(&points, &verbs, rule, gpu, clip)
         }
-        resvg::Shape::Stroke(stroke) => {
+        resvg::Shape::Stroke(stroke, dash) => {
             // A hairline is tiny-skia's (Chrome's is a pixel wide).
             if stroke.width.is_nan() || stroke.width <= 0. {
                 return None;
             }
-            // Dashed first, as Skia dashes a path before stroking it.
-            let dashed;
-            let path = match &stroke.dash {
-                Some(dash) => {
-                    let scale = tiny_skia::PathStroker::compute_resolution_scale(&transform);
-                    dashed = path.dash(dash, scale)?;
-                    &dashed
-                }
-                None => path,
-            };
             let (points, verbs) = points_and_verbs(path);
             let style = zgx_aaa::Stroke {
                 width: stroke.width,
@@ -108,7 +98,7 @@ fn rasterize(
             };
             let t = transform;
             let matrix = [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty];
-            zgx_aaa::stroke_msaa4(&points, &verbs, &style, matrix, gpu, clip)
+            zgx_aaa::stroke_msaa4(&points, &verbs, &style, dash, matrix, gpu, clip)
         }
     };
     Some(resvg::Coverage {
@@ -143,7 +133,7 @@ fn analytic(
     );
     match shape {
         resvg::Shape::Fill(_) => shaped || is_rect(path, false),
-        resvg::Shape::Stroke(stroke) if stroke.dash.is_none() => {
+        resvg::Shape::Stroke(stroke, None) if stroke.dash.is_none() => {
             let mut segments = path.segments();
             let line = matches!(
                 (segments.next(), segments.next(), segments.next()),
@@ -155,7 +145,7 @@ fn analytic(
                     && stroke.line_cap != tiny_skia::LineCap::Round
                     && (metal || stroke.width * max_scale(transform) >= 1.)
         }
-        resvg::Shape::Stroke(_) => false,
+        resvg::Shape::Stroke(..) => false,
     }
 }
 
