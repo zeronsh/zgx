@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""zgx's text fields and controls as Orca gets them, against what GTK gives
+it: the `atspi_text` example over a private AT-SPI bus with Orca running (its
+speech read from its debug log), driven by real keys (xdotool on Xvfb), and
+each check reading AT-SPI's answers and events and what Orca said.
+
+Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
+  password  The password field is AT-SPI's password text. Typed into, it
+            tells bullets (text-changed carries "•") and Orca speaks
+            bullets, never the keys typed.
+"""
+import argparse
+import json
+import os
+import pathlib
+import re
+import select
+import subprocess
+import sys
+import time
+from platform_smoke import private_runtime, stop, wait_for_wm
+
+CHECKS = ("password",)
+
+
+class Session:
+    """A private X display and AT-SPI bus, Orca on it, and the app."""
+
+    def __init__(self, args):
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi, Gio, GLib
+        self.Atspi, self.GLib = Atspi, GLib
+        self.out = args.output
+        self.owned = []
+        self.events = []
+        env = os.environ
+        with (self.out / "xvfb.log").open("w") as log:
+            xvfb = subprocess.Popen(["Xvfb", "-r", "-noreset", "-displayfd", "1", "-screen", "0", "900x700x24", "-ac"],
+                                    stdout=subprocess.PIPE, stderr=log, text=True)
+        self.owned.append(xvfb)
+        if not select.select([xvfb.stdout], [], [], 30)[0]:
+            raise RuntimeError("Xvfb never started")
+        runtime = args.runtime
+        env.update(DISPLAY=":" + xvfb.stdout.readline().strip(), XDG_RUNTIME_DIR=runtime, WINIT_X11_SCALE_FACTOR="1",
+                   XDG_CONFIG_HOME=runtime + "/config", XDG_CACHE_HOME=runtime + "/cache", XDG_DATA_HOME=runtime + "/data",
+                   GSETTINGS_BACKEND="memory", LANG="C.UTF-8")
+        for name in ("WAYLAND_DISPLAY", "AT_SPI_BUS_ADDRESS", "NO_AT_BRIDGE", "GTK_A11Y", "ZGX_IME"):
+            env.pop(name, None)
+        with (self.out / "openbox.log").open("w") as log:
+            self.owned.append(subprocess.Popen(["openbox"], stdout=log, stderr=log))
+        wait_for_wm(env)
+        with (self.out / "a11y-bus.log").open("w") as log:
+            self.owned.append(subprocess.Popen(["/usr/libexec/at-spi-bus-launcher", "--launch-immediately", "--a11y=1", "--screen-reader=1"],
+                                               stdout=log, stderr=log, start_new_session=True))
+        session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+        def call(interface, method, parameters):
+            return session.call_sync("org.a11y.Bus", "/org/a11y/bus", interface, method, parameters, None,
+                                     Gio.DBusCallFlags.NO_AUTO_START, 2000, None)
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                for name in ("IsEnabled", "ScreenReaderEnabled"):
+                    call("org.freedesktop.DBus.Properties", "Set", GLib.Variant("(ssv)", ("org.a11y.Status", name, GLib.Variant("b", True))))
+                address = call("org.a11y.Bus", "GetAddress", None).unpack()[0]
+                break
+            except GLib.Error:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(.05)
+        # What the session bus starts (a portal asked for settings) stays off
+        # the accessibility bus, as in web_view_smoke.start_orca: one that
+        # never answered held Orca for its 15 s reply timeout.
+        subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus",
+                        "--method", "org.freedesktop.DBus.UpdateActivationEnvironment", "{'NO_AT_BRIDGE': '1', 'GTK_A11Y': 'none'}"],
+                       check=True, capture_output=True)
+        env["AT_SPI_BUS_ADDRESS"] = address
+        self.debug = self.out / "orca-debug.log"
+        with (self.out / "orca.log").open("w") as log:
+            orca = subprocess.Popen([sys.executable, str(pathlib.Path(__file__).with_name("orca_line_buffered.py")), "--replace",
+                                     "--debug-file=" + str(self.debug)], stdout=log, stderr=log)
+        self.owned.append(orca)
+        deadline = time.monotonic() + 30
+        while "Screen reader on." not in self.spoken():
+            if time.monotonic() > deadline or orca.poll() is not None:
+                raise RuntimeError("Orca never started; see orca.log")
+            time.sleep(.2)
+        Atspi.init()
+        self.context = GLib.MainContext.default()
+        self.listener = Atspi.EventListener.new(self.record)
+        for kind in ("object:state-changed", "object:text-changed", "object:text-caret-moved", "object:text-selection-changed"):
+            assert self.listener.register(kind), kind
+        self.app_log = self.out / "application.log"
+        with self.app_log.open("w") as log:
+            self.app = subprocess.Popen([str(args.binary), "--smoke-test"], stdout=log, stderr=log)
+        self.owned.append(self.app)
+        self.wait_for(lambda: self.find("Survey password"), "the app's fields on the AT-SPI desktop", 40)
+        title = "zgx text survey"
+        deadline = time.monotonic() + 60
+        while f"Active window is [frame: '{title}'" not in self.debug.read_text(errors="replace"):
+            if time.monotonic() > deadline:
+                raise AssertionError("Orca never made the app's window its active one; see orca-debug.log")
+            time.sleep(.2)
+
+    def close(self):
+        for process in reversed(self.owned):
+            stop(process)
+
+    def spoken(self):
+        text = self.debug.read_text(errors="replace") if self.debug.exists() else ""
+        return [m.group(1) for m in re.finditer(r"SPEECH OUTPUT: '([^']*)'", text)]
+
+    def record(self, event, *_):
+        data = event.any_data if isinstance(getattr(event, "any_data", None), str) else None
+        try:
+            source = f"{event.source.get_role_name()}:{event.source.get_name()}"
+        except Exception:
+            source = "?"
+        self.events.append(dict(type=event.type, source=source, detail1=event.detail1, detail2=event.detail2, data=data))
+
+    def pump(self):
+        while self.context.pending():
+            self.context.iteration(False)
+
+    def wait_for(self, function, what, timeout=10):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.pump()
+            try:
+                value = function()
+                if value:
+                    return value
+            except self.GLib.Error:
+                pass
+            time.sleep(.05)
+        raise AssertionError("timed out: " + what)
+
+    def nodes(self):
+        result = []
+
+        def visit(node, depth):
+            if node is None or depth > 40:
+                return
+            node.clear_cache()
+            result.append(node)
+            for index in range(node.get_child_count()):
+                visit(node.get_child_at_index(index), depth + 1)
+        desktop = self.Atspi.get_desktop(0)
+        for index in range(desktop.get_child_count()):
+            child = desktop.get_child_at_index(index)
+            if child is not None and child.get_process_id() == self.app.pid:
+                visit(child, 0)
+        return result
+
+    def find(self, name):
+        return next((node for node in self.nodes() if node.get_name() == name), None)
+
+    def settle(self, quiet=.6, limit=5.):
+        """Until no event arrives and Orca says nothing for `quiet` s."""
+        deadline = time.monotonic() + limit
+        seen, last = (len(self.events), len(self.spoken())), time.monotonic()
+        while time.monotonic() < deadline:
+            self.pump()
+            now = (len(self.events), len(self.spoken()))
+            if now != seen:
+                seen, last = now, time.monotonic()
+            elif time.monotonic() - last > quiet:
+                return
+            time.sleep(.05)
+
+    def step(self, action):
+        """Run `action`; what it made happen: the events and Orca's speech."""
+        mark, said = len(self.events), len(self.spoken())
+        action()
+        self.settle()
+        return self.events[mark:], self.spoken()[said:]
+
+    def click(self, node):
+        box = self.Atspi.Component.get_extents(node, self.Atspi.CoordType.SCREEN)
+        x, y = box.x + min(box.width // 2, 40), box.y + min(box.height // 2, 14)
+        return self.step(lambda: subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True))
+
+    def keys(self, *keys):
+        return self.step(lambda: subprocess.run(["xdotool", "key", "--delay", "80", *keys], check=True))
+
+    def type(self, text):
+        return self.step(lambda: subprocess.run(["xdotool", "type", "--delay", "120", text], check=True))
+
+    def field_log(self):
+        lines = [line for line in self.app_log.read_text(errors="replace").splitlines() if line.startswith("FIELD ")]
+        return lines[-1] if lines else ""
+
+
+def check_password(s, report):
+    """GTK3 and GTK4: role password text; typing "!" Orca says "●" (the
+    character inserted), never "!"."""
+    field = s.find("Survey password")
+    s.click(field)
+    s.wait_for(lambda: field.get_state_set().contains(s.Atspi.StateType.FOCUSED), "the password field focused")
+    s.keys("End")
+    events, speech = s.type("ab!")
+    s.wait_for(lambda: 'password="secretab!"' in s.field_log(), "the typing reaching the field")
+    s.keys("BackSpace", "BackSpace", "BackSpace")
+    role = field.get_role_name()
+    inserted = [e["data"] for e in events if e["type"].startswith("object:text-changed:insert") and e["source"].endswith(":Survey password")]
+    leaked = [said for said in speech if said.strip() in ("a", "b", "!", "exclamation", "exclaim")]
+    report.update(password_role=role, password_inserted=inserted, password_speech=speech)
+    failures = []
+    if role != "password text":
+        failures.append(f"the password field is {role!r} to AT-SPI, not 'password text'")
+    if not inserted or any(set(text) != {"\u2022"} for text in inserted):
+        failures.append(f"the password field told AT-SPI {inserted!r}, not bullets")
+    if leaked:
+        failures.append(f"Orca said what was typed into the password field: {speech!r}")
+    elif not any("\u2022" in said or "bullet" in said for said in speech):
+        failures.append(f"Orca said no bullet for the typed keys: {speech!r}")
+    assert not failures, "; ".join(failures)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("binary", type=pathlib.Path)
+    parser.add_argument("--output", type=pathlib.Path, required=True)
+    parser.add_argument("--only", action="append", choices=CHECKS)
+    parser.add_argument("--session", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    args.binary, args.output = args.binary.resolve(), args.output.resolve()
+    if not args.binary.is_file():
+        parser.error("build the atspi_text example first")
+    args.output.mkdir(parents=True, exist_ok=True)
+    if not args.session:
+        env = dict(os.environ)
+        for name in ("AT_SPI_BUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY"):
+            env.pop(name, None)
+        command = ["dbus-run-session", "--", "/usr/bin/python3", str(pathlib.Path(__file__).resolve()), *sys.argv[1:], "--session"]
+        raise SystemExit(subprocess.run(command, env=env).returncode)
+    report = {}
+    with private_runtime("zgx-atspi-text-") as runtime:
+        args.runtime = runtime
+        session = Session(args)
+        try:
+            for name in args.only or CHECKS:
+                globals()["check_" + name](session, report)
+                report.setdefault("passed", []).append(name)
+                print("ok", name, flush=True)
+        finally:
+            session.close()
+            (args.output / "result.json").write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n")
+
+
+if __name__ == "__main__":
+    main()

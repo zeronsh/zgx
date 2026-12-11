@@ -2318,6 +2318,11 @@ fn semantic_role(semantic: &zgx::semantics::SemanticNode) -> accesskit::Role {
     } else if semantic.pressed.is_some() && semantic.checked.is_none() {
         // A toggle button: a button with its state (`toggled`).
         accesskit::Role::Button
+    } else if semantic.secure && semantic.role == Role::TextInput {
+        // A password field: a secure text field on macOS, UIA's IsPassword
+        // on Windows, AT-SPI's password text on Linux. Screen readers echo
+        // a bullet, not the key typed.
+        accesskit::Role::PasswordInput
     } else {
         role(semantic.role)
     }
@@ -2533,6 +2538,53 @@ mod editor_text_tests {
             assert!(node.supports_action(Action::SetTextSelection));
             assert!(node.supports_action(Action::Focus));
             assert!(!node.is_disabled());
+        }
+    }
+
+    /// A password field is AccessKit's `PasswordInput`, which each adapter
+    /// makes its platform's secure field: AT-SPI's password text (Orca
+    /// echoes a bullet, not the key), macOS's secure text field subrole and
+    /// UIA's IsPassword. Its text is bullets, and it is a text field again
+    /// once it isn't secure.
+    #[test]
+    fn a_password_field_is_a_secure_text_field_to_every_platform() {
+        let mut ui = Ui::new(400., 200.);
+        let value = ui.signal(String::from("hunter2"));
+        let view = ui.mount(text_input("Password", value).size(300., 40.));
+        ui.input.focus(&ui.scene, Some(view.node()));
+        let editor = ui.focused_editor().unwrap();
+        let mut adapter = AccessibilityTree::new();
+        for (secure, role) in [
+            (true, accesskit::Role::PasswordInput),
+            (false, accesskit::Role::TextInput),
+            (true, accesskit::Role::PasswordInput),
+        ] {
+            editor.set_secure(secure);
+            ui.prepare_frame();
+            let update = adapter.update(
+                &ui.scene.borrow(),
+                &ui.semantics.borrow(),
+                Some(view.node()),
+                "Test",
+                1.,
+            );
+            let field = &update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .unwrap()
+                .1;
+            assert_eq!(field.role(), role);
+            let runs: String = (update.nodes.iter())
+                .filter(|(_, node)| node.role() == accesskit::Role::TextRun)
+                .filter_map(|(_, node)| node.value())
+                .collect();
+            let shown = if secure {
+                "•••••••"
+            } else {
+                "hunter2"
+            };
+            assert_eq!(runs, shown, "secure: {secure}");
         }
     }
 
