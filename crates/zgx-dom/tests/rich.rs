@@ -253,6 +253,46 @@ fn hover_styles_icons_and_fades_are_css() {
     host.remove();
 }
 
+/// An icon on a span with no text (an image at a paragraph's end) is
+/// drawn and takes its room, as on the desktop.
+#[wasm_bindgen_test]
+fn an_icon_alone_at_a_paragraphs_end_is_drawn() {
+    let runtime = Runtime::new();
+    let svg = SvgData::new(
+        Arc::<[u8]>::from(
+            &br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"#[..],
+        ),
+    )
+    .unwrap();
+    let host = host();
+    let mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column().child(
+            rich_text()
+                .child(text_span("Done"))
+                .child(text_span("").icon(SpanIcon {
+                    svg: Arc::new(svg),
+                    size: 12.,
+                    gap: 0.,
+                    tint: None,
+                    bg: None,
+                    radius: 0.,
+                    pad: 0.,
+                })),
+        ),
+    );
+    let p = paragraph(&host);
+    let nodes = p.child_nodes();
+    assert_eq!(nodes.length(), 2, "the text and the icon's span");
+    let chip = element(nodes.item(1).unwrap());
+    let icon = element(chip.first_child().unwrap());
+    assert_eq!(style(&icon, "width"), "12px");
+    assert_eq!(chip.text_content().unwrap(), "");
+    mounted.unmount();
+    host.remove();
+}
+
 #[wasm_bindgen_test]
 fn rich_paragraphs_in_keyed_rows_each_keep_their_own() {
     let runtime = Runtime::new();
