@@ -2426,7 +2426,7 @@ struct ColdMaps {
     /// Masks made at the flush for their boxes (`set_mask_gradient`,
     /// `set_clip_path`), each with the size (and a clip's scale) its image
     /// was last made at.
-    mask_gradients: NodeMap<(MadeMask, (f32, f32, f32))>,
+    mask_gradients: NodeMap<(MadeMask, [f32; 5])>,
     /// The languages nodes say their text is in (`set_language`), for what
     /// they hold.
     languages: NodeMap<Arc<str>>,
@@ -10306,6 +10306,7 @@ impl Scene {
         clip: &crate::decoration::CssClipPath,
         size: (f32, f32),
         scale: f32,
+        shift: (f32, f32),
     ) -> Option<ImageMask> {
         let (borders, corners) = match &self.node(id).kind {
             NodeKind::Quad(q) | NodeKind::Panel { quad: q, .. } => (
@@ -10318,7 +10319,7 @@ impl Scene {
             _ => (Insets::default(), crate::decoration::Corners::all(0.)),
         };
         let padding = self.padding(id);
-        let mask = clip.mask(size, borders, padding, corners, scale);
+        let mask = clip.mask(size, borders, padding, corners, scale, shift);
         mask.or_else(|| {
             let image = crate::image::ImageData::new(1, 1, vec![0; 4]).ok()?;
             Some(ImageMask {
@@ -10327,6 +10328,17 @@ impl Scene {
                 size: (1., 1.),
             })
         })
+    }
+    /// How far node `id`'s box as laid out lies from where the walk draws
+    /// it on whole device pixels (`snapped_bounds`), in points: none where
+    /// it isn't snapped.
+    fn snap_shift(&self, id: NodeId) -> (f32, f32) {
+        if !self.kept_snaps(id) {
+            return (0., 0.);
+        }
+        let node = self.node(id);
+        let snapped = self.snapped_bounds(node, node.bounds);
+        (node.bounds.x - snapped.x, node.bounds.y - snapped.y)
     }
     /// Gradient masks' images (`set_mask_gradient`) and clip paths'
     /// (`set_clip_path`), and gradient text's (`set_text_gradient`), made
@@ -10349,8 +10361,11 @@ impl Scene {
             let bounds = self.world_bounds(*id);
             let size = (bounds.width, bounds.height);
             let key = match of {
-                MadeMask::Gradient(_) => (size.0, size.1, 0.),
-                MadeMask::Clip(_) => (size.0, size.1, scale),
+                MadeMask::Gradient(_) => [size.0, size.1, 0., 0., 0.],
+                MadeMask::Clip(_) => {
+                    let shift = self.snap_shift(*id);
+                    [size.0, size.1, scale, shift.0, shift.1]
+                }
             };
             if *made == key {
                 continue;
@@ -10364,7 +10379,7 @@ impl Scene {
                         size,
                     })
                 }
-                MadeMask::Clip(clip) => self.clip_mask(*id, clip, size, scale),
+                MadeMask::Clip(clip) => self.clip_mask(*id, clip, size, scale, (key[3], key[4])),
             };
             self.set_mask(*id, mask);
         }
