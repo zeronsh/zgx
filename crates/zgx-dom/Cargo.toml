@@ -92,6 +92,11 @@ required-features = ["audio"]
 name = "bench"
 crate-type = ["cdylib"]
 
+# Chrome parity's scenes as DOM (`scripts/parity/dom.py`).
+[[example]]
+name = "dom_parity"
+crate-type = ["cdylib"]
+
 # A Luau app (`bench/build.sh luau`).
 [[example]]
 name = "luau"

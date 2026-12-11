@@ -282,6 +282,15 @@ python3 scripts/parity/guard.py bless scripts/parity/baseline-linux.json /tmp/p1
 python3 scripts/parity/guard.py check scripts/parity/baseline-linux.json /tmp/p1
 ```
 
+### The same scenes on the web
+
+zgx-dom builds the same views as DOM, so on the web the reference is the scene's own HTML in the same Chrome. `scripts/parity/dom.py` mounts each scene with zgx-dom (`crates/zgx-dom/examples/dom_parity.rs`, built for wasm32), in a page with the scene's head (font, body), and puts its screenshot and geometry beside the scene's HTML. Both pages are drawn by one browser, so any difference is a prop zgx-dom wrote wrong or left out. On macOS (Chrome for Testing's headless shell 157), every scene matches at 1x and 2x: 0 pixels apart, no box or baseline off, glyphs within 0.02 px.
+
+```sh
+cargo build -p zgx-gpu --example chrome_parity
+python3 scripts/parity/dom.py --chrome <chrome-headless-shell> --wasm-bindgen <wasm-bindgen 0.2.127> [--out DIR]
+```
+
 ## Text in every script
 
 Real text, shaped in each system's own fonts, as an editor shows, walks, selects and deletes it. [`text_scripts.rs`](../crates/zgx-gpu/tests/text_scripts.rs) runs in every platform's CI job, beside `editor_selection.rs`. The [probe](platform-validation/text-scripts/app.luau) is the same text in a real window (`zgx-run --inspect`), its marks row selected with `zgx inspect drag`. The captures are below.
