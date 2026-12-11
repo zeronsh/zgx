@@ -3242,7 +3242,6 @@ fn walk_edges<S: Store, B: Additive>(
 
     loop {
         let mut w = 0i32;
-        let mut in_interval = false;
         let mut prev_x = ed!(HEAD).x;
         let mut next_y = next_next_y.min(ceil_to_fixed(y.wrapping_add(1)));
         let mut curr_e = ed!(HEAD).next;
@@ -3263,9 +3262,9 @@ fn walk_edges<S: Store, B: Additive>(
         let no_real = false;
 
         while ed!(curr_e).upper_y <= y {
+            let prev_in = w != 0;
             w += ed!(curr_e).winding as i32;
-            let prev_in = in_interval;
-            in_interval = w != 0;
+            let in_interval = w != 0;
             let is_left = in_interval && !prev_in;
             let is_rite = !in_interval && prev_in;
             if is_rite {
@@ -3338,7 +3337,7 @@ fn walk_edges<S: Store, B: Additive>(
             curr_e = next;
         }
 
-        if in_interval {
+        if w != 0 {
             let too_close = full == 0xFF && edges_too_close(e, ed!(left_e).prev, left_e, next_y);
             blit_trapezoid_row(
                 b,
