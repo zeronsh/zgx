@@ -101,6 +101,10 @@ pub(crate) struct NodeRare {
     /// `tooltip = "text" | node`, `tooltip_placement`: shown over it while
     /// the pointer rests on it. Boxed: few nodes have one.
     pub tooltip: Option<Box<Tooltip>>,
+    /// `bg_layers = { … }`: CSS's list of background layers, the first on
+    /// top. Here, not in `props` (`RARE_FIELDS`): a node's props are read
+    /// one by one, and a test for these cost every node.
+    pub bg_layers: Option<Source>,
 }
 impl NodeRare {
     pub(crate) const NONE: NodeRare = NodeRare {
@@ -115,6 +119,7 @@ impl NodeRare {
         variant_interaction: None,
         selection_colors: None,
         tooltip: None,
+        bg_layers: None,
     };
 }
 /// What `theme = …` gives a subtree: fixed, or a state or function that
@@ -2147,6 +2152,25 @@ pub(crate) struct RadialLit {
 pub(crate) enum GradientLit {
     Linear(f32, Arc<[GradientStop]>),
     Radial(RadialLit),
+    /// Background layers (`bg_layers`, `Ty::Layers`): here, not in a `Lit`
+    /// of their own, for the same reason.
+    Layers(Arc<[LayerLit]>),
+}
+/// One of `bg_layers`' layers, its image a path still to load (or a
+/// bitmap).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LayerLit {
+    pub(crate) paint: LayerSource,
+    pub(crate) css: zgx::decoration::CssBackground,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum LayerSource {
+    /// A linear gradient: its angle (zgx's) and stops.
+    Linear(f32, Arc<[GradientStop]>),
+    /// An image file, as `bg_image` names one.
+    Path(Arc<str>),
+    /// A bitmap (`ui.bitmap`, `ui.decode_image`).
+    Image(Arc<zgx::image::ImageData>),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Lit {
@@ -2318,6 +2342,9 @@ pub(crate) enum Ty {
     Corners,
     /// Wrapping: a boolean, or `"balance"`.
     Wrap,
+    /// Background layers (`bg_layers`): a list of tables, each a
+    /// `gradient` or a `bg_image` with its `bg_clip`, `bg_size`...
+    Layers,
 }
 
 macro_rules! props {
@@ -2417,6 +2444,8 @@ props! {
     "clip_path" => ClipPath: Str,
     "bg_clip" => BgClip: Str, "bg_origin" => BgOrigin: Str,
     "bg_size" => BgSize: Str, "bg_position" => BgPosition: Str, "bg_repeat" => BgRepeat: Str,
+    // A script's `bg_layers` is read by name, into `NodeRare` (`RARE_FIELDS`).
+    "bg_layers" => BgLayers: Layers,
 }
 
 /// Per-script data the `ui` library reads.
@@ -3534,6 +3563,43 @@ fn grid_lit(value: &Value, ty: Ty) -> Option<Lit> {
 }
 
 /// Converts a value to a property's type, or `None` if it does not fit.
+/// One of `bg_layers`' tables, the box's background properties for one
+/// layer: a `gradient` (as the style takes one) or a `bg_image` (a path or
+/// a bitmap), and `bg_clip`, `bg_origin`, `bg_size`, `bg_position` and
+/// `bg_repeat` (a value CSS wouldn't take left unset).
+#[cold]
+#[inline(never)]
+fn layer_lit(table: &Value) -> Option<LayerLit> {
+    use zgx::decoration::{
+        BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize, CssBackground,
+    };
+    let text = |key: &str| match table.field(key) {
+        Some(Value::Str(v)) => Some(v.clone()),
+        _ => None,
+    };
+    let paint = match (table.field("gradient"), table.field("bg_image")) {
+        (Some(gradient), None) => match lit(gradient, Ty::Gradient)? {
+            Lit::Gradient(g) => match &*g {
+                GradientLit::Linear(angle, stops) => LayerSource::Linear(*angle, stops.clone()),
+                _ => return None,
+            },
+            _ => return None,
+        },
+        (None, Some(Value::Str(path))) => LayerSource::Path(Arc::from(&**path)),
+        (None, Some(Value::Image(image))) => LayerSource::Image(image.clone()),
+        _ => return None,
+    };
+    Some(LayerLit {
+        paint,
+        css: CssBackground {
+            clip: text("bg_clip").and_then(|v| BackgroundBox::parse(&v)),
+            origin: text("bg_origin").and_then(|v| BackgroundBox::parse(&v)),
+            size: text("bg_size").and_then(|v| BackgroundSize::parse(&v)),
+            position: text("bg_position").and_then(|v| BackgroundPosition::parse(&v)),
+            repeat: text("bg_repeat").and_then(|v| BackgroundRepeat::parse(&v)),
+        },
+    })
+}
 pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
     if let Value::Str(s) = value
         && let Some(name) = s.strip_prefix('$')
@@ -3655,6 +3721,13 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
                 stops.into(),
             )))
         }
+        (Ty::Layers, Value::List(items)) => Lit::Gradient(Arc::new(GradientLit::Layers(
+            items
+                .iter()
+                .map(layer_lit)
+                .collect::<Option<Vec<_>>>()?
+                .into(),
+        ))),
         (Ty::Corners, Value::List(r)) if r.len() == 4 => Lit::Corners(Corners {
             top_left: r[0].as_f64()? as f32,
             top_right: r[1].as_f64()? as f32,
@@ -4886,8 +4959,11 @@ fn set_handler(
 /// layout made it cost: an atom costs the same whatever the layout.
 fn style_key(name: &str) -> Option<Prop> {
     // As `fill_from`'s walk would: widget fields are read by their widgets.
-    Prop::parse(name).filter(|_| !WIDGET_FIELDS.contains(&name))
+    Prop::parse(name).filter(|_| !WIDGET_FIELDS.contains(&name) && !RARE_FIELDS.contains(&name))
 }
+/// Style properties a node keeps in `NodeRare`, read by name (an atom of
+/// their own would put them in `props`).
+const RARE_FIELDS: &[&str] = &["bg_layers"];
 impl Prop {
     /// The property `style_key` gave a string as its atom.
     fn of_atom(atom: i32) -> Option<Prop> {
@@ -5522,8 +5598,18 @@ fn fill_from(
                 let Some(prop) = Prop::parse(name) else {
                     return late_field(lua, node, name, value);
                 };
-                node.props
-                    .push((prop, source_linted(lua, prop.ty(), name, value, lint)?));
+                let source = source_linted(lua, prop.ty(), name, value, lint)?;
+                match prop {
+                    // Kept apart, and read here as it has no atom
+                    // (`RARE_FIELDS`), with a `bg_image` of `false` beside
+                    // so that the one scan `lower::styled` makes for a
+                    // background image finds it.
+                    Prop::BgLayers => {
+                        node.rare_mut().bg_layers = Some(source);
+                        node.props.push((Prop::BgImage, Source::Lit(Lit::Bool(false))));
+                    }
+                    _ => node.props.push((prop, source)),
+                }
             }
         }
         Ok(())

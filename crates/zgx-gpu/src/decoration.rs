@@ -217,25 +217,35 @@ fn tile_size(layer: &BackgroundLayer, own: Option<(f32, f32)>, area: Rect) -> Op
 fn tile_placed(size: f32, (start, room): (f32, f32), offset: LayerOffset) -> f32 {
     start + offset.fraction * (room - size) + offset.points
 }
+/// `at` on a whole device pixel at `scale`, if known: where a tile laid once
+/// lies, as Chrome snaps it.
+fn on_pixel(at: f32, scale: Option<f32>) -> f32 {
+    match scale {
+        Some(scale) if scale > 0. => (at * scale).round() / scale,
+        _ => at,
+    }
+}
 /// Where a background layer's tiles `size` long start along one side, over
 /// the origin box's side `(start, room)`, its first at `offset` (CSS's
 /// `background-position`), repeated as `repeat` says: those reaching into
-/// `from..to`. `None` if there are more than `MOST_TILES`.
+/// `from..to`, one laid once on a whole pixel at `scale`. `None` if there are
+/// more than `MOST_TILES`.
 fn tile_starts(
     repeat: Repeat,
     size: f32,
     (start, room): (f32, f32),
     offset: LayerOffset,
     (from, to): (f32, f32),
+    scale: Option<f32>,
 ) -> Option<Vec<f32>> {
     let placed = tile_placed(size, (start, room), offset);
     let (first, step) = match repeat {
-        Repeat::NoRepeat => return Some(vec![placed]),
+        Repeat::NoRepeat => return Some(vec![on_pixel(placed, scale)]),
         Repeat::Repeat | Repeat::Round => (placed, size),
         Repeat::Space => {
             let fit = (room / size).floor();
             if fit < 2. {
-                return Some(vec![placed]);
+                return Some(vec![on_pixel(placed, scale)]);
             }
             (start, size + (room - fit * size) / (fit - 1.))
         }
@@ -256,12 +266,14 @@ fn tile_starts(
 /// corners `radius`, shaped by `shape`: its `fill` colour cut to the colour's
 /// box, then each layer from the last up (the first lies on top), each laid
 /// over its origin box in tiles repeated out to its clip box, cut to that
-/// box with the outer corners less the inset (as a border's inner edge).
+/// box with the outer corners less the inset (as a border's inner edge); a
+/// tile laid once on a whole device pixel at `scale`, if known.
 fn laid(
     canvas: &mut Canvas,
     layers: &BackgroundLayers,
     style: &QuadStyle,
     (width, height): (f32, f32),
+    scale: Option<f32>,
     radius: [(f32, f32); 4],
     shape: &dyn Fn(Rect, [(f32, f32); 4]) -> Path,
 ) -> Result<(), GpuError> {
@@ -315,8 +327,13 @@ fn laid(
         // A tile's paint: a gradient, or an image filling it.
         let paint = |canvas: &mut Canvas, tile: Rect, under: (f32, f32)| match &layer.paint {
             LayerPaint::Linear { angle, stops } => {
-                // Reaching `under` on into the next tile, which covers it:
-                // no seam where they meet inside a pixel.
+                // Reaching `under` on into the next tile, which covers it if
+                // opaque: no seam where they meet inside a pixel. (A
+                // translucent one would show through.)
+                let under = match stops.iter().all(|stop| stop.color.3 == 255) {
+                    true => under,
+                    false => (0., 0.),
+                };
                 let reach = Rect::new(tile.x, tile.y, tile.width + under.0, tile.height + under.1);
                 canvas.fill(Path::rectangle(reach), gradient(tile, *angle, stops)?);
                 Ok::<(), GpuError>(())
@@ -332,13 +349,30 @@ fn laid(
             && layer.repeat.x != Repeat::Space
             && layer.repeat.y != Repeat::Space
         {
+            let repeats = |repeat: Repeat| repeat != Repeat::NoRepeat;
+            let placed = |size: f32, side: (f32, f32), offset: LayerOffset, repeat: Repeat| {
+                let at = tile_placed(size, side, offset);
+                match repeats(repeat) {
+                    true => at,
+                    false => on_pixel(at, scale),
+                }
+            };
             let tile = Rect::new(
-                tile_placed(width, (area.x, area.width), layer.position.x),
-                tile_placed(height, (area.y, area.height), layer.position.y),
+                placed(
+                    width,
+                    (area.x, area.width),
+                    layer.position.x,
+                    layer.repeat.x,
+                ),
+                placed(
+                    height,
+                    (area.y, area.height),
+                    layer.position.y,
+                    layer.repeat.y,
+                ),
                 width,
                 height,
             );
-            let repeats = |repeat: Repeat| repeat != Repeat::NoRepeat;
             canvas.clip(clip, FillRule::Winding);
             canvas.image_pattern(
                 image.clone(),
@@ -356,6 +390,7 @@ fn laid(
             (area.x, area.width),
             layer.position.x,
             (clip_box.x, clip_box.x + clip_box.width),
+            scale,
         );
         let rows = tile_starts(
             layer.repeat.y,
@@ -363,6 +398,7 @@ fn laid(
             (area.y, area.height),
             layer.position.y,
             (clip_box.y, clip_box.y + clip_box.height),
+            scale,
         );
         let tiles = columns.zip(rows);
         // One gradient tile over the whole clip: the clip filled with it.
@@ -472,7 +508,15 @@ pub(crate) fn canvas_on(
         // Drawn over the fill by the renderer, not rasterized.
         Some(Background::Image { .. } | Background::Shader(_)) => Brush::Solid(style.fill),
         Some(Background::Layers(layers)) => {
-            laid(&mut canvas, layers, style, (width, height), radius, &shape)?;
+            laid(
+                &mut canvas,
+                layers,
+                style,
+                (width, height),
+                Some(scale),
+                radius,
+                &shape,
+            )?;
             Brush::Solid(Color(0, 0, 0, 0))
         }
     };

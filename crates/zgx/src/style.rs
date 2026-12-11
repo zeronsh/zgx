@@ -827,6 +827,8 @@ pub(crate) struct ColdStyles {
     /// `Styled::bg_clip`, `bg_origin`, `bg_size`, `bg_position` and
     /// `bg_repeat`.
     pub(crate) background: crate::decoration::CssBackground,
+    /// `Styled::bg_layers`.
+    pub(crate) background_layers: Option<std::sync::Arc<[crate::decoration::LayerStyle]>>,
     /// `Styled::display_contents`.
     pub(crate) display_contents: bool,
     /// `Styled::sticky_top`.
@@ -1136,6 +1138,9 @@ impl RareStyles {
             bg.size = theirs_bg.size.or(bg.size);
             bg.position = theirs_bg.position.or(bg.position);
             bg.repeat = theirs_bg.repeat.or(bg.repeat);
+            if theirs.background_layers.is_some() {
+                mine.background_layers = theirs.background_layers.clone();
+            }
             mine.display_contents |= theirs.display_contents;
             if let Some(template) = &theirs.grid_template {
                 match &mut mine.grid_template {
@@ -2617,6 +2622,21 @@ pub trait Styled: Sized {
     fn bg_position(mut self, at: crate::decoration::BackgroundPosition) -> Self {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
         cold.background.position = Some(at);
+        self
+    }
+    /// Its background as CSS's list of layers, the first on top, over its
+    /// `bg` colour (cut to the last one's clip): each a gradient or an
+    /// image, with its own clip, origin, size, position and repeat (where
+    /// unset, its `bg_clip`, `bg_size`... or else CSS's defaults: the border
+    /// box, the padding box, its own size, top left, repeated). It replaces
+    /// its `bg_gradient` and `bg_image`.
+    #[doc(hidden)]
+    fn bg_layers(
+        mut self,
+        layers: impl Into<std::sync::Arc<[crate::decoration::LayerStyle]>>,
+    ) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background_layers = Some(layers.into());
         self
     }
     /// How its gradient or image repeats out to the clip (CSS's

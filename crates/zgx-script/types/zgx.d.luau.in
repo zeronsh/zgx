@@ -662,6 +662,18 @@ export type Shadow = string | ShadowSpec | { ShadowSpec } | false
 -- `center` (fractions of the box) and `radius` (1 reaches the farthest corner).
 export type RadialGradient = { any } | { center: { number }?, radius: number?, stops: { any } }
 export type Gradient = { read [number]: Color | { Color } } | { angle: number?, stops: { read [number]: Color | { Color } } }
+-- One of `bg_layers`' layers: the box's background properties for one
+-- layer, a `gradient` or a `bg_image` (a path or a bitmap), each of the
+-- rest unset for the box's own or CSS's default.
+export type BackgroundLayer = {
+	gradient: Gradient?,
+	bg_image: (string | Bitmap)?,
+	bg_clip: ("border-box" | "padding-box" | "content-box")?,
+	bg_origin: ("border-box" | "padding-box" | "content-box")?,
+	bg_size: string?,
+	bg_position: string?,
+	bg_repeat: string?,
+}
 
 export type Direction = "row" | "row_reverse" | "column" | "column_reverse"
 -- `items` and `self`.
@@ -2341,6 +2353,9 @@ export type Styles = {
 	bg_size: string?,
 	bg_position: string?,
 	bg_repeat: string?,
+	-- Its background as CSS's list of layers, the first on top, over `bg`
+	-- (cut to the last one's clip); it replaces `gradient` and `bg_image`.
+	bg_layers: { BackgroundLayer }?,
 	layer: boolean?,
 	-- Where an image lies in its box, as fractions of the room to spare:
 	-- { 0.5, 0 } keeps a portrait's top under fit = "cover".
@@ -2552,6 +2567,7 @@ export type StyleProps = {
 	bg_size: Reactive<string>?,
 	bg_position: Reactive<string>?,
 	bg_repeat: Reactive<string>?,
+	bg_layers: Reactive<{ BackgroundLayer }>?,
 	layer: Reactive<boolean>?,
 	object_position: Reactive<{ number }>?,
 	fit: Reactive<Fit>?,

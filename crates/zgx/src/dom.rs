@@ -2791,7 +2791,64 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if let Some(repeat) = background.repeat {
             let _ = write!(css, "background-repeat:{};", repeat.css());
         }
+        if let Some(layers) = &cold.background_layers {
+            layers_css(css, layers, background);
+        }
     }
+}
+
+/// `bg_layers` as CSS's lists, a value a layer (after what the box's own
+/// properties wrote, which they replace). An image layer is `none`: the
+/// DOM draws no `bg_image` yet.
+fn layers_css(
+    css: &mut String,
+    layers: &[crate::decoration::LayerStyle],
+    box_wide: &crate::decoration::CssBackground,
+) {
+    use crate::decoration::{BackgroundBox, LayerPaint};
+    let list = |css: &mut String,
+                name: &str,
+                value: &dyn Fn(&crate::decoration::CssBackground) -> String| {
+        let values: Vec<String> = layers
+            .iter()
+            .map(|layer| value(&layer.css.or(*box_wide)))
+            .collect();
+        let _ = write!(css, "{name}:{};", values.join(","));
+    };
+    let images: Vec<String> = layers
+        .iter()
+        .map(|layer| match &layer.paint {
+            // zgx's angle is clockwise from +x; CSS's from up.
+            LayerPaint::Linear { angle, stops } => {
+                let stops: Vec<String> = stops
+                    .iter()
+                    .map(|stop| format!("{} {}%", color_value(stop.color), num(stop.offset * 100.)))
+                    .collect();
+                format!(
+                    "linear-gradient({}deg,{})",
+                    num(angle.to_degrees() + 90.),
+                    stops.join(",")
+                )
+            }
+            LayerPaint::Image(_) => "none".into(),
+        })
+        .collect();
+    let _ = write!(css, "background-image:{};", images.join(","));
+    list(css, "background-clip", &|own| {
+        own.clip.unwrap_or(BackgroundBox::Border).css().into()
+    });
+    list(css, "background-origin", &|own| {
+        own.origin.unwrap_or(BackgroundBox::Padding).css().into()
+    });
+    list(css, "background-size", &|own| {
+        own.size.unwrap_or_default().css()
+    });
+    list(css, "background-position", &|own| {
+        own.position.unwrap_or_default().css()
+    });
+    list(css, "background-repeat", &|own| {
+        own.repeat.unwrap_or_default().css()
+    });
 }
 
 fn blend_css(blend: crate::scene::BlendMode) -> String {

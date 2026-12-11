@@ -224,3 +224,84 @@ fn background_tiles_read_css_syntax_and_are_laid_as_layers() {
         repeat(Repeat::Repeat, Repeat::NoRepeat).unwrap()
     );
 }
+/// `bg_layers` lays CSS's list of layers, the first on top: each takes its
+/// own properties, else the box's single-layer ones, else CSS's defaults,
+/// and the colour lies cut to the last one's clip.
+#[test]
+fn background_layers_are_laid_first_on_top() {
+    use zgx::decoration::{
+        Background, BackgroundBox, BackgroundRepeat, BackgroundSize, CssBackground, LayerPaint,
+        LayerStyle, Repeat,
+    };
+    let stops = |color| std::sync::Arc::from([0., 1.].map(|offset| GradientStop { offset, color }));
+    let image = std::sync::Arc::new(zgx::image::ImageData::new(2, 2, vec![255; 16]).unwrap());
+    let layers = [
+        LayerStyle {
+            paint: LayerPaint::Linear {
+                angle: 0.,
+                stops: stops(rgb(0xff0000)),
+            },
+            css: CssBackground {
+                size: BackgroundSize::parse("20px 10px"),
+                ..Default::default()
+            },
+        },
+        LayerStyle {
+            paint: LayerPaint::Image(image.clone()),
+            css: CssBackground {
+                clip: Some(BackgroundBox::Padding),
+                repeat: BackgroundRepeat::parse("space"),
+                ..Default::default()
+            },
+        },
+    ];
+    let mut ui = Ui::new(180., 140.);
+    let view = ui.mount(
+        div().child(
+            div()
+                .id("layered")
+                .size(100., 40.)
+                .border(2.)
+                .bg(rgb(0x00ff00))
+                .bg_repeat(BackgroundRepeat::parse("no-repeat").unwrap())
+                .bg_layers(layers),
+        ),
+    );
+    ui.prepare_frame();
+    ui.scene.borrow_mut().flush();
+    let node = view.find("layered").unwrap();
+    let (NodeKind::Panel { quad, .. } | NodeKind::Quad(quad)) =
+        ui.scene.borrow().kind(node).clone()
+    else {
+        panic!("a quad")
+    };
+    let Some(Background::Layers(laid)) = quad.decoration.unwrap().background.clone() else {
+        panic!("layers")
+    };
+    assert_eq!(laid.layers.len(), 2);
+    let (top, under) = (&laid.layers[0], &laid.layers[1]);
+    assert!(
+        matches!(top.paint, LayerPaint::Linear { .. }),
+        "the first on top"
+    );
+    assert_eq!(top.size, BackgroundSize::parse("20px 10px").unwrap());
+    let once = BackgroundRepeat {
+        x: Repeat::NoRepeat,
+        y: Repeat::NoRepeat,
+    };
+    assert_eq!(top.repeat, once, "the box's own, where the layer sets none");
+    assert_eq!(top.clip, BackgroundBox::Border, "CSS's default");
+    assert!(matches!(&under.paint, LayerPaint::Image(i) if std::sync::Arc::ptr_eq(i, &image)));
+    assert_eq!(
+        under.repeat,
+        BackgroundRepeat::parse("space").unwrap(),
+        "its own"
+    );
+    assert_eq!(under.size, BackgroundSize::default(), "an image's own size");
+    assert_eq!(
+        laid.clip,
+        BackgroundBox::Padding,
+        "the colour: the last one's clip"
+    );
+    assert_eq!(quad.fill, rgb(0x00ff00));
+}

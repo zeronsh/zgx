@@ -172,6 +172,9 @@ pub mod tag {
     /// document an editor holds once with its binding, an edit costing the
     /// chunks it touched (`compose::text_area_value`).
     pub const STATE_TEXT: u8 = 20;
+    /// Background layers (`bg_layers`): `a` points at `b`
+    /// [`RawBackgroundLayer`](super::RawBackgroundLayer)s, the first on top.
+    pub const LAYERS: u8 = 21;
 }
 
 /// A gradient's stop: where (0 to 1) and its colour, 0xRRGGBBAA.
@@ -195,6 +198,25 @@ pub struct RawShadow {
     pub rgba: u32,
 }
 
+/// A background layer (`tag::LAYERS`): a linear gradient (`stop_count`
+/// [`RawStop`]s at `stops`, two at least, at CSS's `angle`), or else an
+/// image by path (`bg_image`); and its `bg_size`, `bg_position`,
+/// `bg_repeat`, `bg_clip` and `bg_origin` in CSS's syntax, each empty for
+/// the box's own or CSS's default.
+#[doc(hidden)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawBackgroundLayer {
+    pub angle: f32,
+    pub stops: *const RawStop,
+    pub stop_count: usize,
+    pub bg_image: RawStr,
+    pub bg_size: RawStr,
+    pub bg_position: RawStr,
+    pub bg_repeat: RawStr,
+    pub bg_clip: RawStr,
+    pub bg_origin: RawStr,
+}
 /// The words styles take (`items`, `justify`, `direction`, `overflow`…),
 /// in the order of their indices: a word crosses as its index, and its
 /// text is made once.
@@ -1596,7 +1618,7 @@ pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
             }
             return MADE.with(|made| made.get(p.word as usize).cloned());
         }
-        tag::STR | tag::PAIR..=tag::SHADOWS => return rare_lit(p),
+        tag::STR | tag::PAIR..=tag::SHADOWS | tag::LAYERS => return rare_lit(p),
         _ => return None,
     })
 }
@@ -1619,6 +1641,8 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
         }),
         // SAFETY: the caller's: the tree's arrays, live while it builds.
         tag::GRADIENT | tag::RADIAL => return unsafe { gradient_lit(p) },
+        // SAFETY: as the gradients'.
+        tag::LAYERS => return unsafe { layers_lit(p) },
         tag::SHADOWS if p.a != 0 => {
             // SAFETY: as the gradients'.
             let raw = unsafe {
@@ -1644,6 +1668,66 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
 fn rgba(word: u32) -> Color {
     let [r, g, b, a] = word.to_be_bytes();
     Color(r, g, b, a)
+}
+/// Background layers as a script's (`bg_layers`): a layer neither a
+/// gradient nor an image left out, a property CSS wouldn't take unset.
+///
+/// # Safety
+/// `p`'s layers, and their stops and texts, are live.
+unsafe fn layers_lit(p: &RawProp) -> Option<Lit> {
+    use crate::node::{LayerLit, LayerSource};
+    use zgx::decoration::{
+        BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize, CssBackground,
+    };
+    if p.a == 0 {
+        return None;
+    }
+    // SAFETY: the caller's.
+    let raw = unsafe {
+        std::slice::from_raw_parts(p.a as usize as *const RawBackgroundLayer, p.b as usize)
+    };
+    // SAFETY: the caller's.
+    let text = |s: RawStr| Some(unsafe { s.text() }).filter(|t| !t.is_empty());
+    let layers: Vec<LayerLit> = raw
+        .iter()
+        .filter_map(|layer| {
+            let paint = match (layer.stop_count, text(layer.bg_image)) {
+                (2.., _) if !layer.stops.is_null() => {
+                    // SAFETY: the caller's.
+                    let stops =
+                        unsafe { std::slice::from_raw_parts(layer.stops, layer.stop_count) };
+                    LayerSource::Linear(
+                        // CSS angles (0 points up, clockwise); zgx's are
+                        // clockwise from +x.
+                        (layer.angle - 90.).to_radians(),
+                        stops
+                            .iter()
+                            .map(|s| zgx::canvas::GradientStop {
+                                offset: s.offset,
+                                color: rgba(s.rgba),
+                            })
+                            .collect::<Vec<_>>()
+                            .into(),
+                    )
+                }
+                (_, Some(path)) => LayerSource::Path(path.into()),
+                _ => return None,
+            };
+            Some(LayerLit {
+                paint,
+                css: CssBackground {
+                    clip: text(layer.bg_clip).and_then(BackgroundBox::parse),
+                    origin: text(layer.bg_origin).and_then(BackgroundBox::parse),
+                    size: text(layer.bg_size).and_then(BackgroundSize::parse),
+                    position: text(layer.bg_position).and_then(BackgroundPosition::parse),
+                    repeat: text(layer.bg_repeat).and_then(BackgroundRepeat::parse),
+                },
+            })
+        })
+        .collect();
+    Some(Lit::Gradient(std::sync::Arc::new(
+        crate::node::GradientLit::Layers(layers.into()),
+    )))
 }
 /// A linear or radial gradient as a script's (`node::lit`): two stops at
 /// least, a radial's two or three.

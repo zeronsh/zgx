@@ -12,6 +12,7 @@ style.bg                bg
 style.bg_clip           bg_clip
 style.bg_fit            bg_fit
 style.bg_image          bg_image
+style.bg_layers         bg_layers
 style.bg_origin         bg_origin
 style.bg_position       bg_position
 style.bg_repeat         bg_repeat

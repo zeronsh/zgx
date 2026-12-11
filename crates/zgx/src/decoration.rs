@@ -171,6 +171,29 @@ impl CssBackground {
     fn tiled(&self) -> bool {
         self.size.is_some() || self.position.is_some() || self.repeat.is_some()
     }
+    /// What it sets, and where it doesn't, what `box_wide` does: a layer's
+    /// properties over the box's single-layer ones.
+    #[must_use]
+    pub fn or(self, box_wide: Self) -> Self {
+        Self {
+            clip: self.clip.or(box_wide.clip),
+            origin: self.origin.or(box_wide.origin),
+            size: self.size.or(box_wide.size),
+            position: self.position.or(box_wide.position),
+            repeat: self.repeat.or(box_wide.repeat),
+        }
+    }
+}
+/// One background layer as styles give it (`Styled::bg_layers`): what it
+/// paints, and CSS's properties for it, each `None` for the box's own
+/// (`bg_clip`, `bg_size`...) or else CSS's default.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerStyle {
+    /// What it paints.
+    pub paint: LayerPaint,
+    /// Its clip, origin, size, position and repeat.
+    pub css: CssBackground,
 }
 /// `quad`'s decoration with its background laid as CSS lays it, where a
 /// plain fill, `Background::Linear` or `Background::Image` would not: a
@@ -182,14 +205,46 @@ impl CssBackground {
 /// gives it (sized as its `fit` says, centred, once). `None`: it is laid as
 /// CSS's already, or is a shader. Out of line: styles ask it of decorated
 /// boxes alone.
+///
+/// `list` (CSS's lists of layers, `Styled::bg_layers`) replaces its
+/// gradient or image: each layer takes CSS's defaults for what neither it
+/// nor `css` sets, and the colour the last one's clip.
 #[doc(hidden)]
 #[inline(never)]
 pub fn css_layers(
     quad: &crate::scene::QuadStyle,
     css: &CssBackground,
+    list: Option<&[LayerStyle]>,
     padding: Insets,
 ) -> Option<Arc<Decoration>> {
     let detail = quad.decoration.as_deref()?;
+    if let Some(list) = list {
+        let layers: Vec<BackgroundLayer> = list
+            .iter()
+            .map(|layer| {
+                let own = layer.css.or(*css);
+                BackgroundLayer {
+                    paint: layer.paint.clone(),
+                    clip: own.clip.unwrap_or(BackgroundBox::Border),
+                    origin: own.origin.unwrap_or(BackgroundBox::Padding),
+                    size: own.size.unwrap_or_default(),
+                    position: own.position.unwrap_or_default(),
+                    repeat: own.repeat.unwrap_or_default(),
+                }
+            })
+            .collect();
+        let clip = layers
+            .last()
+            .map_or(css.clip.unwrap_or(BackgroundBox::Border), |last| last.clip);
+        return Some(Arc::new(Decoration {
+            background: Some(Background::Layers(Arc::new(BackgroundLayers {
+                layers,
+                clip,
+                padding,
+            }))),
+            ..detail.clone()
+        }));
+    }
     let (clip, origin) = (
         css.clip.unwrap_or(BackgroundBox::Border),
         css.origin.unwrap_or(BackgroundBox::Padding),

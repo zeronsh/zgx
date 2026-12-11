@@ -215,7 +215,7 @@ fn a_gradient_spans_the_padding_box() {
         };
         // As styles lay it (`bg_gradient` on a bordered box).
         quad.decoration =
-            zgx::decoration::css_layers(&quad, &Default::default(), Insets::default());
+            zgx::decoration::css_layers(&quad, &Default::default(), None, Insets::default());
         assert!(quad.decoration.is_some(), "laid as CSS's");
         scene.append(
             scene.root(),
@@ -279,7 +279,7 @@ fn a_background_takes_its_clip_and_origin() {
                 origin,
                 ..Default::default()
             };
-            quad.decoration = zgx::decoration::css_layers(&quad, &css, Insets::all(padding));
+            quad.decoration = zgx::decoration::css_layers(&quad, &css, None, Insets::all(padding));
             assert!(quad.decoration.is_some(), "laid as CSS's");
             scene.append(
                 scene.root(),
@@ -368,7 +368,7 @@ fn a_background_lies_in_sized_placed_repeated_tiles() {
             repeat: BackgroundRepeat::parse(repeat),
             ..Default::default()
         };
-        quad.decoration = zgx::decoration::css_layers(&quad, &css, Insets::default());
+        quad.decoration = zgx::decoration::css_layers(&quad, &css, None, Insets::default());
         scene.append(
             scene.root(),
             NodeKind::Quad(quad),
@@ -446,6 +446,143 @@ fn a_background_lies_in_sized_placed_repeated_tiles() {
     }
 }
 
+/// Two background layers, the first on top: a red tile in the middle over
+/// a blue gradient filling the box, over the box's colour.
+#[test]
+fn background_layers_lie_first_on_top() {
+    use zgx::decoration::{BackgroundPosition, BackgroundRepeat, BackgroundSize, CssBackground};
+    use zgx::decoration::{LayerPaint, LayerStyle};
+    let _gpu_fixture = gpu_fixture();
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let solid = |c| LayerPaint::Linear {
+        angle: 0.,
+        stops: Arc::from([0., 1.].map(|offset| zgx::canvas::GradientStop {
+            offset,
+            color: color(c),
+        })),
+    };
+    let layers = [
+        LayerStyle {
+            paint: solid(RED),
+            css: CssBackground {
+                size: BackgroundSize::parse("20px 20px"),
+                position: BackgroundPosition::parse("center"),
+                repeat: BackgroundRepeat::parse("no-repeat"),
+                ..Default::default()
+            },
+        },
+        LayerStyle {
+            paint: solid(BLUE),
+            css: CssBackground {
+                size: BackgroundSize::parse("100% 50%"),
+                repeat: BackgroundRepeat::parse("no-repeat"),
+                ..Default::default()
+            },
+        },
+    ];
+    let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+    let mut quad = QuadStyle {
+        fill: color(DARK),
+        decoration: Some(Arc::new(Decoration::default())),
+        ..Default::default()
+    };
+    quad.decoration =
+        zgx::decoration::css_layers(&quad, &Default::default(), Some(&layers), Insets::default());
+    scene.append(
+        scene.root(),
+        NodeKind::Quad(quad),
+        Style {
+            margin: Insets {
+                left: 50.,
+                top: 50.,
+                ..Default::default()
+            },
+            ..fixed(100., 100.)
+        },
+    );
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let p = render(&mut gpu, &mut scene);
+    // The box is (50, 50) to (150, 150): blue over its top half, the red
+    // tile (90, 90) to (110, 110) over both, its colour below.
+    assert_eq!(pixel(&p, 100, 95), RED, "the top layer, over the blue");
+    assert_eq!(pixel(&p, 100, 105), RED, "and over the colour");
+    assert_eq!(pixel(&p, 60, 60), BLUE, "the second layer");
+    assert_eq!(pixel(&p, 60, 140), DARK, "the box's colour under both");
+}
+/// A box 100 by 101 with background layers `layers`, at (50, 50), rendered.
+fn layered(layers: &[zgx::decoration::LayerStyle]) -> Vec<u8> {
+    let _gpu_fixture = gpu_fixture();
+    let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+    let mut quad = QuadStyle {
+        fill: color(DARK),
+        decoration: Some(Arc::new(Decoration::default())),
+        ..Default::default()
+    };
+    quad.decoration =
+        zgx::decoration::css_layers(&quad, &Default::default(), Some(layers), Insets::default());
+    scene.append(
+        scene.root(),
+        NodeKind::Quad(quad),
+        Style {
+            margin: Insets {
+                left: 50.,
+                top: 50.,
+                ..Default::default()
+            },
+            ..fixed(100., 101.)
+        },
+    );
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    render(&mut gpu, &mut scene)
+}
+/// One colour, `c`, as a layer's gradient.
+fn solid_layer(c: [u8; 4]) -> zgx::decoration::LayerPaint {
+    zgx::decoration::LayerPaint::Linear {
+        angle: 0.,
+        stops: Arc::from([0., 1.].map(|offset| zgx::canvas::GradientStop {
+            offset,
+            color: color(c),
+        })),
+    }
+}
+/// A tile laid once lies on whole pixels, as Chrome snaps it: centred in a
+/// box 101 high, at 41 not 40.5.
+#[test]
+fn a_background_tile_laid_once_lies_on_whole_pixels() {
+    use zgx::decoration::{BackgroundPosition, BackgroundRepeat, BackgroundSize, CssBackground};
+    let p = layered(&[zgx::decoration::LayerStyle {
+        paint: solid_layer(RED),
+        css: CssBackground {
+            size: BackgroundSize::parse("20px 20px"),
+            position: BackgroundPosition::parse("center"),
+            repeat: BackgroundRepeat::parse("no-repeat"),
+            ..Default::default()
+        },
+    }]);
+    // (50, 50) + (40, 41): the tile (90, 91) to (110, 111).
+    assert_eq!(pixel(&p, 100, 90), DARK, "the row above it, untouched");
+    assert_eq!(pixel(&p, 100, 91), RED, "its first row, whole");
+    assert_eq!(pixel(&p, 100, 110), RED, "its last row, whole");
+    assert_eq!(pixel(&p, 100, 111), DARK, "the row below it");
+}
+/// Translucent gradient tiles meet without overlapping: the row where one
+/// starts is as light as the rest, not painted twice.
+#[test]
+fn translucent_gradient_tiles_meet_without_overlapping() {
+    use zgx::decoration::{BackgroundSize, CssBackground};
+    let p = layered(&[zgx::decoration::LayerStyle {
+        paint: solid_layer([255, 255, 255, 128]),
+        css: CssBackground {
+            size: BackgroundSize::parse("20px 20px"),
+            ..Default::default()
+        },
+    }]);
+    // Tiles start every 20 points from (50, 50).
+    let inside = pixel(&p, 75, 75);
+    assert_ne!(inside, DARK, "the tiles are drawn");
+    assert_eq!(pixel(&p, 75, 70), inside, "a row where tiles meet");
+    assert_eq!(pixel(&p, 70, 75), inside, "a column where tiles meet");
+}
 /// A blurred inset shadow: darkest at the box's edge, half its colour on the
 /// hole's, gone well inside, even all round and cut to the corners; an offset
 /// moves it, and a sharp one is as it was.
