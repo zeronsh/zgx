@@ -7058,6 +7058,9 @@ impl GpuRenderer {
         // it is still one (`zgx inspect memory` names the node).
         let live: usize = self.layers.values().map(LayerCache::live_bytes).sum();
         report.add("gpu", "layers live", Some(self.layers.len()), Some(live));
+        if let Some((slots, bytes)) = self.effect_atlas_held() {
+            report.add("gpu", "effect atlas (slots)", Some(slots), Some(bytes));
+        }
         let mut layers: Vec<_> = self.layers.iter().collect();
         layers.sort_by_key(|(_, layer)| std::cmp::Reverse(layer.bytes));
         for (id, layer) in layers {
@@ -23358,7 +23361,7 @@ pub(crate) fn image_effect_source() -> String {
 /// shader (draw.wgsl), whose vertex stage, clip regions and shading it
 /// shares, and shadow_under.wgsl.
 pub(crate) fn shadow_under_source() -> String {
-    format!("{}\n{}", wgsl!("draw.wgsl"), wgsl!("shadow_under.wgsl"))
+    format!("{}\n{}", DRAW_SHARED, wgsl!("shadow_under.wgsl"))
 }
 /// draw.wgsl's lines working out a box's corner, and what they become for
 /// continuous corners: a second `shade` that way, not a copy to keep in step.

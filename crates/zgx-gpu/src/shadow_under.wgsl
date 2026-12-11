@@ -29,5 +29,5 @@ fn unpacked(packed:f32)->vec2<f32> {
  let share=(1.-a)/max(1.-opacity*a,1e-4);
  v.color=vec4(1.,1.,1.,v.color.a);
  v.mask=vec4(v.mask.x,0.,0.,0.);
- return shade_texel(v,shadow*share,true);
+ return shade_texel(v,shadow*share,true,true);
 }
