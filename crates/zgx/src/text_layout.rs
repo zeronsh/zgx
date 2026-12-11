@@ -219,6 +219,19 @@ pub struct TextOptions {
 }
 /// `FallbackTextLayout::place_words`, as `place_text` calls it.
 type PlaceWords = fn(&str, f32, f32, f32, &mut dyn FnMut(Range<usize>, Rect)) -> (Rect, (f32, f32));
+/// The case a text's letters are drawn in, CSS's `text-transform`
+/// (`FontFeatures::with_text_transform`): each letter's own (`None`), every
+/// letter's capital (`Uppercase`) or small letter (`Lowercase`), or the
+/// first letter of each word's capital (`Capitalize`), as Chrome draws them.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextTransform {
+    #[default]
+    None = 0,
+    Uppercase = 1,
+    Lowercase = 2,
+    Capitalize = 3,
+}
 /// Canonical OpenType feature settings. Tags use four ASCII bytes such as
 /// `*b"liga"`; the last occurrence of a tag wins. Sorted storage gives equivalent
 /// declarations identical font-cache keys. Unsupported tags are ignored by fonts.
@@ -384,6 +397,37 @@ impl FontFeatures {
         let others = self.settings().iter().copied();
         let others = others.filter(|(tag, _)| *tag != Self::KEEP_WORDS);
         Self::settled(others.chain(keep.then_some((Self::KEEP_WORDS, 1))))
+    }
+    /// zgx's own tag (`_ttf`, never given to a font, as `HYPHENS`): its
+    /// letters drawn in another case (CSS's `text-transform`, `TextTransform`
+    /// by its value), inherited as the features are. The text keeps its own
+    /// characters: carets, selections and what is copied are the text's, as
+    /// in a browser. Luau's `font_features = "uppercase"` (`"lowercase"`,
+    /// `"capitalize"`) sets it.
+    #[doc(hidden)]
+    pub const TEXT_TRANSFORM: [u8; 4] = *b"_ttf";
+    /// The case its letters are drawn in (`TEXT_TRANSFORM`).
+    #[doc(hidden)]
+    pub fn text_transform(&self) -> TextTransform {
+        match self.own(Self::TEXT_TRANSFORM).unwrap_or(0) {
+            1 => TextTransform::Uppercase,
+            2 => TextTransform::Lowercase,
+            3 => TextTransform::Capitalize,
+            _ => TextTransform::None,
+        }
+    }
+    /// These features, their letters drawn in `transform`'s case.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn with_text_transform(&self, transform: TextTransform) -> Self {
+        if self.text_transform() == transform {
+            return self.clone();
+        }
+        let others = self.settings().iter().copied();
+        let others = others.filter(|(tag, _)| *tag != Self::TEXT_TRANSFORM);
+        let value = transform as u32;
+        Self::settled(others.chain((value != 0).then_some((Self::TEXT_TRANSFORM, value))))
     }
     /// zgx's own tag (`_rtl`, never given to a font, as `HYPHENS`): a text's
     /// paragraphs run right to left (CSS's `direction: rtl`), the bidi
