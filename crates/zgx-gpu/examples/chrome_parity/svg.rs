@@ -18,7 +18,7 @@ fn unique_ids(body: &str) -> String {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut out = body.to_owned();
-    for id in ["c", "g", "p"] {
+    for id in ["c", "f", "g", "p"] {
         out = out
             .replace(&format!("id=\"{id}\""), &format!("id=\"{id}{n}\""))
             .replace(&format!("url(#{id})"), &format!("url(#{id}{n})"));
@@ -364,6 +364,13 @@ pub(crate) fn scenes() -> Vec<Scene> {
              <path d=\"M12 2v2M12 20v2\"/><circle cx=\"18.5\" cy=\"5.5\" r=\"1.5\"/>",
         )
     };
+    let filtered = |primitives: &str| {
+        format!(
+            "<filter id=\"f\">{primitives}</filter><g filter=\"url(#f)\">\
+             <rect x=\"14\" y=\"14\" width=\"30\" height=\"30\" fill=\"#2563eb\"/>\
+             <circle cx=\"46\" cy=\"46\" r=\"14\" fill=\"#dc2626\"/></g>"
+        )
+    };
     let thin = |w: &str, offset: f32| {
         format!(
             "<g stroke=\"#18181b\" stroke-width=\"{w}\" fill=\"none\">\
@@ -470,6 +477,25 @@ pub(crate) fn scenes() -> Vec<Scene> {
                 lucide(32., 196., 8.),
                 lucide(40., 236., 8.),
                 lucide(48., 280., 8.),
+            ],
+        ),
+        grid(
+            "svg_filters",
+            &[
+                &filtered("<feGaussianBlur stdDeviation=\"2\"/>"),
+                &filtered("<feGaussianBlur stdDeviation=\"5\"/>"),
+                &filtered("<feGaussianBlur stdDeviation=\"3 0.5\"/>"),
+                &filtered(
+                    "<feDropShadow dx=\"2\" dy=\"3\" stdDeviation=\"2\" flood-color=\"#18181b\" flood-opacity=\"0.5\"/>",
+                ),
+                &filtered(
+                    "<feOffset dx=\"4\" dy=\"4\" result=\"o\"/><feMerge><feMergeNode in=\"o\"/><feMergeNode in=\"SourceGraphic\"/></feMerge>",
+                ),
+                &filtered("<feColorMatrix type=\"saturate\" values=\"0.2\"/>"),
+                &filtered("<feColorMatrix type=\"hueRotate\" values=\"90\"/>"),
+                &filtered(
+                    "<feFlood flood-color=\"#16a34a\"/><feComposite in2=\"SourceAlpha\" operator=\"in\"/>",
+                ),
             ],
         ),
         grid(
