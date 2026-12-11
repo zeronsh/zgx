@@ -20173,6 +20173,48 @@ impl GpuRenderer {
         }
         Ok(PresentationStatus::Presented)
     }
+    /// At rest, give back the textures of pictures no node shows within
+    /// `margin` of being seen (a screen past the window, each way): a list
+    /// scrolled through keeps its pictures' textures while it scrolls (up
+    /// to their budget), and only those a scroll would come back to first
+    /// stay once it stops. One shown again uploads again (decoded again
+    /// first, once its pixels went too). The bytes given back.
+    #[doc(hidden)]
+    pub fn trim_images(&mut self, scene: &Scene, margin: f32) -> usize {
+        // Walked here, once a rest: what nodes show now, wherever they are.
+        let mut near = FxHashSet::default();
+        let mut shown = FxHashSet::default();
+        for item in scene.paint_items() {
+            let Some(id) = shown_image(item.kind) else {
+                continue;
+            };
+            shown.insert(id);
+            if !near.contains(&id)
+                && scene.layout_visible(item.id)
+                && scene.shows_within(item.id, margin)
+            {
+                near.insert(id);
+            }
+        }
+        let far: Vec<u64> = (self.images.keys())
+            .filter(|id| shown.contains(*id) && !near.contains(*id))
+            .filter(|id| !self.images_outgoing.contains_key(*id))
+            .copied()
+            .collect();
+        let mut freed = 0;
+        for id in far {
+            self.image_drawn.remove(&id);
+            if let Some(entry) = self.images.remove(&id) {
+                freed += entry.1;
+            }
+        }
+        if freed > 0 {
+            let images = &self.images;
+            self.images_softer.retain(|id, _| images.contains_key(id));
+            self.images_share();
+        }
+        freed
+    }
     /// Release memory that only animation needs: filter scratch textures,
     /// idle vertex buffers and, on macOS, Core Animation's pool of window-sized
     /// drawables (two of three, ~13 MB each at 5K). The window keeps showing

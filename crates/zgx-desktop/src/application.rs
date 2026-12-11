@@ -7541,6 +7541,13 @@ impl Host {
             } else {
                 self.release_images_at = None;
                 zgx::image::release_decoded();
+                // And their textures, but for those within a screen of
+                // the window: what a scroll resumed comes to first.
+                if let Some(renderer) = &mut self.renderer {
+                    let scene = self.context.ui.scene.borrow();
+                    let screen = scene.bounds(scene.root());
+                    renderer.trim_images(&scene, screen.width.max(screen.height));
+                }
             }
         }
         if self.release_rows_at.is_some_and(|at| idle_now >= at) {

@@ -686,3 +686,57 @@ fn textures_follow_the_nodes_showing_them() {
     scene.set_kind(late, NodeKind::Image(small(9)));
     assert_eq!(textures(&mut scene), 2, "then replaced");
 }
+
+/// A window at rest keeps the textures of pictures within a screen of it,
+/// and gives back the rest (`GpuRenderer::trim_images`): a page of photos
+/// scrolled through held a budget of them after it stopped. Those it keeps
+/// draw with no upload; one scrolled back to uploads again and draws.
+#[test]
+fn at_rest_only_pictures_within_a_screen_keep_their_textures() {
+    let _decoded = decoded_kept();
+    fn small(i: u32) -> NodeKind {
+        let pixels: Vec<u8> = (0..200 * 150)
+            .flat_map(|p| [(p % 251) as u8, (i * 2) as u8, 90, 255])
+            .collect();
+        NodeKind::Image(Arc::new(ImageData::new(200, 150, pixels).unwrap()))
+    }
+    let mut scene = Scene::new(800., 600.);
+    let column = scene.append(
+        scene.root(),
+        NodeKind::Container(Layout::Column),
+        Style::default(),
+    );
+    for i in 0..60 {
+        let style = Style {
+            width: Some(200.),
+            height: Some(150.),
+            ..Default::default()
+        };
+        scene.append(column, small(i), style);
+    }
+    let mut gpu = GpuRenderer::new(800, 600).unwrap();
+    let damage = scene.flush().damage;
+    gpu.render(&scene, &damage).unwrap();
+    // Down the page, a photo a frame: the 54 shown held, within the budget.
+    for step in 1..=50 {
+        let damage = scroll(&mut scene, column, step as f32 * 150.);
+        gpu.render(&scene, &damage).unwrap();
+    }
+    assert_eq!(gpu.debug_cache_stats().image_textures, 54);
+    // At rest, at photos 50 to 53: those within a screen (600 points) of
+    // the window stay, 46 to 53 of those uploaded.
+    let freed = gpu.trim_images(&scene, 600.);
+    assert_eq!(gpu.debug_cache_stats().image_textures, 8);
+    assert_eq!(freed, 46 * 200 * 150 * 4);
+    // Those shown draw as they were.
+    let whole = [Rect::new(0., 0., 800., 600.)];
+    assert_eq!(gpu.render(&scene, &whole).unwrap().image_uploads, 0);
+    // Within the margin: no upload either.
+    let damage = scroll(&mut scene, column, 46. * 150.);
+    assert_eq!(gpu.render(&scene, &damage).unwrap().image_uploads, 0);
+    // Far back up: uploaded again, and drawn.
+    let damage = scroll(&mut scene, column, 0.);
+    assert!(gpu.render(&scene, &damage).unwrap().image_uploads >= 4);
+    assert!(gpu.readback().unwrap()[(10 * 800 + 10) * 4 + 2] > 80);
+    assert_eq!(gpu.take_issues(), Vec::<String>::new());
+}
