@@ -61,7 +61,8 @@ pub fn fill_path(
             paint.shader = tiny_skia::Pattern::new(
                 pattern_pixmap.as_ref(),
                 tiny_skia::SpreadMode::Repeat,
-                tiny_skia::FilterQuality::Bicubic,
+                // zgx: bilinear, as Chrome samples a pattern's tile (upstream: bicubic).
+                tiny_skia::FilterQuality::Bilinear,
                 fill.opacity().get(),
                 patt_ts,
             );
@@ -101,7 +102,8 @@ fn stroke_path(
             paint.shader = tiny_skia::Pattern::new(
                 pattern_pixmap.as_ref(),
                 tiny_skia::SpreadMode::Repeat,
-                tiny_skia::FilterQuality::Bicubic,
+                // zgx: bilinear, as for a fill.
+                tiny_skia::FilterQuality::Bilinear,
                 stroke.opacity().get(),
                 patt_ts,
             );
@@ -328,6 +330,16 @@ fn render_pattern_pixmap(
     ts = ts.pre_concat(pattern.transform());
     ts = ts.pre_translate(rect.x(), rect.y());
     ts = ts.pre_scale(1.0 / sx, 1.0 / sy);
+
+    // zgx: a tile drawn whole pixels to a pixel but at a fractional phase
+    // (`x="3"` at 1.5x) is sampled where it falls, as Skia samples it.
+    // tiny-skia takes every translate for nearest-neighbour, which snaps the
+    // phase to a whole pixel; a scale off one by a part in a million keeps
+    // its filtering, and moves no sample by a hundredth of a pixel.
+    let to_device = transform.pre_concat(ts);
+    if to_device.is_translate() && (to_device.tx.fract() != 0.0 || to_device.ty.fract() != 0.0) {
+        ts = ts.pre_scale(1.0 + 1e-6, 1.0 + 1e-6);
+    }
 
     Some((pixmap, ts))
 }

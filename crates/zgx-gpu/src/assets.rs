@@ -856,6 +856,23 @@ mod tests {
             [true, false, true, true, false, true]
         );
     }
+    /// A pattern placed half a pixel over is drawn half a pixel over, as
+    /// Chrome samples it, not snapped to the pixel before.
+    #[cfg(feature = "svg")]
+    #[test]
+    fn a_pattern_keeps_its_fractional_phase() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="2"><pattern id="p" patternUnits="userSpaceOnUse" x="0.5" width="10" height="2"><rect width="5" height="2"/></pattern><rect width="20" height="2" fill="url(#p)"/></svg>"#;
+        let image = super::decode_svg(svg, 20, 2).unwrap();
+        // Ink from 0.5 to 5.5 (and 10.5 to 15.5): its end pixels half covered.
+        let alpha = |x: usize| image.pixels()[(20 + x) * 4 + 3];
+        let half = |a: u8| (100..156).contains(&a);
+        assert!(
+            half(alpha(0)) && alpha(3) == 255 && half(alpha(5)) && alpha(8) == 0,
+            "{:?}",
+            [0, 3, 5, 8].map(alpha)
+        );
+        assert!(half(alpha(10)) && half(alpha(15)));
+    }
     /// A non-scaling stroke keeps its width under its group's scale, as in
     /// Chrome: one pixel wide under `scale(4)`, not four.
     #[cfg(feature = "svg")]
