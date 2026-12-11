@@ -989,3 +989,5 @@ pub struct Decoration {
 pub use crate::css_clip::{ClipShape, CssClipPath, ShapeBox, ShapeRadius};
 #[doc(hidden)]
 pub use crate::css_filter::{CssFilter, FilterFunction};
+#[doc(hidden)]
+pub use crate::css_mask::{CssMask, MaskImage, MaskLength, MaskOffset, MaskRepeat, MaskSize};
