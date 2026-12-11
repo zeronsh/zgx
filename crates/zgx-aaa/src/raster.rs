@@ -106,6 +106,16 @@ fn path_mask(path: &mut Path, scratch: &mut Scratch, even_odd: bool) -> Mask {
     }
 }
 
+/// Whether Skia finds `points` and `verbs` convex (`SkPath::isConvex`).
+pub(crate) fn is_convex_path(points: &[[f32; 2]], verbs: &[Verb]) -> bool {
+    let mut path = Path {
+        pts: Vec::with_capacity(points.len() + 1),
+        verbs: Vec::with_capacity(verbs.len() + 1),
+    };
+    any_path(&mut path, points, verbs);
+    is_convex(&path.pts, &path.verbs)
+}
+
 /// `points` and `verbs` into `path` as `SkPathBuilder` takes them, as far as
 /// there are points: a close with nothing open dropped, a verb after a close
 /// opening again where that contour began.

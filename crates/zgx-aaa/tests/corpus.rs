@@ -7,7 +7,7 @@ use tiny_skia::{
     FillRule as TsRule, LineCap, LineJoin, Paint, Path, PathBuilder, PathSegment, Pixmap, Stroke,
     Transform,
 };
-use zgx_aaa::{FillRule, Mask, Verb, fill, fill_msaa4};
+use zgx_aaa::{FillRule, Mask, Msaa4, Verb, fill, fill_msaa4, stroke_msaa4};
 
 // Kept in step with corpus/make.py.
 const CELL: f32 = 80.;
@@ -127,9 +127,9 @@ fn onto(sheet: &mut [u8], width: u32, height: u32, mask: &Mask) {
     }
 }
 
-fn chrome(scale: &str) -> (Vec<u8>, u32, u32) {
+fn chrome(gpu: &str, scale: &str) -> (Vec<u8>, u32, u32) {
     let file = std::fs::File::open(format!(
-        "{}/tests/corpus/chrome@{scale}x.png",
+        "{}/tests/corpus/{gpu}/chrome@{scale}x.png",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap();
@@ -147,9 +147,9 @@ fn chrome(scale: &str) -> (Vec<u8>, u32, u32) {
 /// fill, tiny-skia, and zgx-aaa's 4× multisampled fill.
 type Row = (String, (f64, u8), (f64, u8), (f64, u8));
 
-fn compare(scale_name: &str) -> Vec<Row> {
+fn compare(gpu_name: &str, gpu: Msaa4, scale_name: &str) -> Vec<Row> {
     let scale: f32 = scale_name.parse().unwrap();
-    let (want, width, height) = chrome(scale_name);
+    let (want, width, height) = chrome(gpu_name, scale_name);
     let mut aaa = vec![0u8; want.len()];
     let mut msaa = vec![0u8; want.len()];
     let mut tiny = Pixmap::new(width, height).unwrap();
@@ -173,7 +173,11 @@ fn compare(scale_name: &str) -> Vec<Row> {
             };
             let (points, verbs) = points_and_verbs(&device);
             onto(&mut aaa, width, height, &fill(&points, &verbs, rule));
-            onto(&mut msaa, width, height, &fill_msaa4(&points, &verbs, rule));
+            let gpu = match &shape.stroke {
+                Some(_) => stroke_msaa4(&points, &verbs, gpu),
+                None => fill_msaa4(&points, &verbs, rule, gpu),
+            };
+            onto(&mut msaa, width, height, &gpu);
             // tiny-skia, as zgx-resvg draws them.
             match &shape.stroke {
                 Some(stroke) => tiny.stroke_path(&user, &paint, stroke, to, None),
@@ -191,7 +195,8 @@ fn compare(scale_name: &str) -> Vec<Row> {
     // `ZGX_AAA_DUMP=dir`: both sheets there, as grey PNGs, beside Chrome's.
     if let Ok(dir) = std::env::var("ZGX_AAA_DUMP") {
         for (name, sheet) in [("aaa", &aaa), ("tiny", &tiny), ("msaa", &msaa)] {
-            let file = std::fs::File::create(format!("{dir}/{name}@{scale_name}x.png")).unwrap();
+            let file = format!("{dir}/{gpu_name}-{name}@{scale_name}x.png");
+            let file = std::fs::File::create(file).unwrap();
             let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
             encoder.set_color(png::ColorType::Grayscale);
             encoder
@@ -228,12 +233,12 @@ fn compare(scale_name: &str) -> Vec<Row> {
         .collect()
 }
 
-#[test]
-fn masks_fall_as_chromes_gpu_raster() {
-    let mut totals = Vec::new();
+/// zgx-aaa's masks against `gpu`'s references, each scale's means printed;
+/// `fill_msaa4` must come nearer Chrome than tiny-skia, and within `floor`.
+fn masks_fall_as(gpu_name: &str, gpu: Msaa4, floor: f64) {
     for scale in SCALES {
-        let rows = compare(scale);
-        println!("\n{scale}x: shape, analytic, tiny-skia, msaa4: mean/max levels against Chrome");
+        let rows = compare(gpu_name, gpu, scale);
+        println!("\n{gpu_name} {scale}x: shape, analytic, tiny-skia, msaa4: mean/max levels");
         for (name, (am, ax), (tm, tx), (mm, mx)) in &rows {
             println!("{name:18} {am:6.3} {ax:4}   {tm:6.3} {tx:4}   {mm:6.3} {mx:4}");
         }
@@ -244,12 +249,22 @@ fn masks_fall_as_chromes_gpu_raster() {
             "{:18} {aaa:6.3}        {tiny:6.3}        {msaa:6.3}",
             "mean"
         );
-        totals.push((scale, tiny, msaa));
-    }
-    for (scale, tiny, msaa) in totals {
         assert!(
-            msaa < tiny,
-            "{scale}x: msaa4 {msaa:.3} against tiny-skia {tiny:.3}"
+            msaa < tiny && msaa < floor,
+            "{gpu_name} {scale}x: msaa4 {msaa:.3}, tiny-skia {tiny:.3}, floor {floor}"
         );
     }
+}
+
+// The floors: Chrome on Metal against Chrome on SwiftShader differs by 0.11
+// to 0.17 levels a pixel on this corpus.
+
+#[test]
+fn masks_fall_as_chrome_on_metal() {
+    masks_fall_as("metal", Msaa4::METAL, 0.09);
+}
+
+#[test]
+fn masks_fall_as_chrome_on_swiftshader() {
+    masks_fall_as("swiftshader", Msaa4::SWIFTSHADER, 0.09);
 }

@@ -2,7 +2,8 @@
 compares zgx-aaa's masks against: each shape in black on white, inline SVG,
 at three subpixel offsets, on one sheet per scale, drawn by Chrome's GPU
 raster as the parity harness draws it (scripts/chrome-parity/run.py's flags:
-on Linux, ANGLE on SwiftShader, Ganesh on the CPU). Each sheet is kept as its
+on Linux, ANGLE on SwiftShader, Ganesh on the CPU, into swiftshader/; on
+macOS, the Mac's GPU through Metal, into metal/). Each sheet is kept as its
 coverage, 255 less its red, in an 8-bit grey PNG.
 
     python3 crates/zgx-aaa/tests/corpus/make.py CHROME RUN_PY
@@ -61,6 +62,7 @@ def main():
     run = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(run)
     flags = run.GPU_FLAGS[platform.system()]
+    into = os.path.join(HERE, "metal" if platform.system() == "Darwin" else "swiftshader")
     shapes = json.load(open(os.path.join(HERE, "shapes.json")))
     html, width, height = page(shapes)
     with tempfile.TemporaryDirectory() as out:
@@ -73,7 +75,7 @@ def main():
             run.screenshot(chrome, flags, sheet, shot, width, height, scale, profile)
             red = Image.open(shot).convert("RGB").getchannel("R")
             coverage = red.point(lambda v: 255 - v)
-            coverage.save(os.path.join(HERE, f"chrome@{scale}x.png"), optimize=True)
+            coverage.save(os.path.join(into, f"chrome@{scale}x.png"), optimize=True)
             print(scale, coverage.size)
 
 

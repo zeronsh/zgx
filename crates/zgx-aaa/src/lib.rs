@@ -55,10 +55,60 @@ pub fn fill(points: &[[f32; 2]], verbs: &[Verb], rule: FillRule) -> Mask {
     raster::fill(points, verbs, rule)
 }
 
-/// `points` and `verbs` filled by `rule` as a GPU draws them with 4×
-/// multisampling, as Chrome's GPU raster draws an SVG path: each pixel's
-/// coverage is the share of its four samples (at the standard positions)
-/// inside, in quarters.
-pub fn fill_msaa4(points: &[[f32; 2]], verbs: &[Verb], rule: FillRule) -> Mask {
-    msaa::fill(points, verbs, rule)
+/// Which GPU raster `fill_msaa4` and `stroke_msaa4` follow: Chrome's on
+/// each, as its 4× multisampled draws of SVG paths were measured
+/// (tests/corpus).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Msaa4 {
+    /// Whether a small fill that isn't convex is drawn through Ganesh's path
+    /// atlas, transposed there when that packs it better, so its samples
+    /// fall with x and y swapped (Chrome's Ganesh). Chrome on macOS draws
+    /// every path on the target.
+    pub atlas: bool,
+    /// The rasterizer's sub-pixel precision: vertices snap to 1/2^bits of a
+    /// pixel, 0 for none. SwiftShader has 4 bits; a GPU's 8 move no sample.
+    pub subpixel_bits: u8,
+}
+
+impl Msaa4 {
+    /// Chrome on macOS (Metal), as on-screen Chrome on an M5 draws.
+    pub const METAL: Self = Self {
+        atlas: false,
+        subpixel_bits: 0,
+    };
+    /// Chrome's Ganesh on a GPU (Windows, Linux): the atlas, no snapping.
+    pub const GANESH: Self = Self {
+        atlas: true,
+        subpixel_bits: 0,
+    };
+    /// Chrome's Ganesh on SwiftShader, as Linux CI's parity baselines draw.
+    pub const SWIFTSHADER: Self = Self {
+        atlas: true,
+        subpixel_bits: 4,
+    };
+}
+
+/// `points` and `verbs` filled by `rule` as Chrome's GPU raster `gpu` fills
+/// an SVG path: 4× multisampled, each pixel's coverage the share of its four
+/// samples inside (in quarters), its curves flattened as Ganesh flattens
+/// them, its samples where the path renderer Chrome picks for it puts them.
+pub fn fill_msaa4(points: &[[f32; 2]], verbs: &[Verb], rule: FillRule, gpu: Msaa4) -> Mask {
+    let samples = match gpu.atlas {
+        true => msaa::fill_samples(points, verbs),
+        false => &msaa::STANDARD_SAMPLES,
+    };
+    msaa::fill(points, verbs, rule, samples, gpu.subpixel_bits)
+}
+
+/// A stroke's outline (`points` and `verbs`, as a stroker makes it) filled
+/// as Chrome's GPU raster `gpu` draws the stroke: nonzero, on the target's
+/// own samples (Ganesh tessellates a stroke on the target, never the atlas).
+pub fn stroke_msaa4(points: &[[f32; 2]], verbs: &[Verb], gpu: Msaa4) -> Mask {
+    msaa::fill(
+        points,
+        verbs,
+        FillRule::NonZero,
+        &msaa::STANDARD_SAMPLES,
+        gpu.subpixel_bits,
+    )
 }
