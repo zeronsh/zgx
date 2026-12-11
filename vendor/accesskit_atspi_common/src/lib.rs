@@ -5,6 +5,7 @@
 
 mod action;
 mod adapter;
+mod boundaries; // zgx patch: GTK's text boundaries (ZGX_PATCH.md).
 mod callback;
 mod context;
 mod error;

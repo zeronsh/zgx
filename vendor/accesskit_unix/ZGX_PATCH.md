@@ -89,6 +89,15 @@ Chromium give it:
    (keypad Enter's "where am I") reached the app as typing: a newline
    in a text area. GTK says it on each activation.
 
+9. AT-SPI's older text calls, `GetTextAtOffset`, `GetTextBeforeOffset`
+   and `GetTextAfterOffset` (`accesskit_unix/src/atspi/interfaces/text.rs`),
+   and sentences in `GetStringAtOffset`, answered as GTK 3 answers them
+   (`accesskit_atspi_common/src/boundaries.rs`, a port of `gtkpango.c`
+   over Unicode's word and sentence boundaries). Orca still makes these
+   calls for words and sentences; AccessKit had none of them, and refused
+   sentences. Its tests hold GTK's own answers for an entry and a text
+   view, recorded by `scripts/atspi_text_survey.py`.
+
 zgx-desktop's `atspi_tests` (`src/accessibility.rs`, Linux) read a zgx
 data grid and tree, and an invalid field, through the patched adapter.
 Run the vendored tests with

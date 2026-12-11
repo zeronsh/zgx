@@ -8,6 +8,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE.chromium file.
 
+use crate::boundaries::{Boundary, Side, lines_of, text_around};
 use accesskit::{
     Action, ActionData, ActionRequest, Affine, Live, NodeId as LocalNodeId, Orientation, Point,
     Rect, Role, Toggled, TreeId,
@@ -1528,6 +1529,10 @@ impl PlatformNode {
         offset: i32,
         granularity: Granularity,
     ) -> Result<(String, i32, i32)> {
+        if granularity == Granularity::Sentence {
+            // zgx patch: sentences as GTK cuts them (`boundaries.rs`).
+            return self.text_around_offset(offset, 3, Side::At);
+        }
         self.resolve_for_text(|node| {
             let range = text_range_from_offset(&node, offset, granularity)?;
             let text = range.text();
@@ -1543,6 +1548,59 @@ impl PlatformNode {
                 .map_err(|_| Error::TooManyCharacters)?;
 
             Ok((text, start, end))
+        })
+    }
+
+    /// zgx patch: AT-SPI's `GetTextAtOffset`, with its `TextBoundaryType`.
+    pub fn text_at_offset(&self, offset: i32, boundary: u32) -> Result<(String, i32, i32)> {
+        self.text_around_offset(offset, boundary, Side::At)
+    }
+
+    /// zgx patch: AT-SPI's `GetTextBeforeOffset`.
+    pub fn text_before_offset(&self, offset: i32, boundary: u32) -> Result<(String, i32, i32)> {
+        self.text_around_offset(offset, boundary, Side::Before)
+    }
+
+    /// zgx patch: AT-SPI's `GetTextAfterOffset`.
+    pub fn text_after_offset(&self, offset: i32, boundary: u32) -> Result<(String, i32, i32)> {
+        self.text_around_offset(offset, boundary, Side::After)
+    }
+
+    fn text_around_offset(
+        &self,
+        offset: i32,
+        boundary: u32,
+        side: Side,
+    ) -> Result<(String, i32, i32)> {
+        let boundary = Boundary::from_atspi(boundary).ok_or(Error::UnsupportedTextGranularity)?;
+        self.resolve_for_text(|node| {
+            let range = node.document_range();
+            let text = range.text();
+            let count = text.chars().count();
+            let offset = usize::try_from(offset)
+                .ok()
+                .filter(|&offset| offset <= count)
+                .ok_or(Error::IndexOutOfRange)?;
+            // AccessKit's line starts, and the document's end when the text
+            // ends with a line break (Pango's empty last line).
+            let mut starts = vec![0];
+            let mut position = range.start();
+            while !position.is_document_end() {
+                position = position.forward_to_line_start();
+                let index = position.to_global_usv_index();
+                if index <= *starts.last().unwrap()
+                    || (position.is_document_end() && !text.ends_with('\n'))
+                {
+                    break;
+                }
+                starts.push(index);
+            }
+            let lines = lines_of(&text, &starts);
+            let (start, end) = text_around(&text, &lines, offset, boundary, side);
+            let said = text.chars().skip(start).take(end - start).collect();
+            let start = start.try_into().map_err(|_| Error::TooManyCharacters)?;
+            let end = end.try_into().map_err(|_| Error::TooManyCharacters)?;
+            Ok((said, start, end))
         })
     }
 

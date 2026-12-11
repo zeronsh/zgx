@@ -8,6 +8,11 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
   password  The password field is AT-SPI's password text. Typed into, it
             tells bullets (text-changed carries "•") and Orca speaks
             bullets, never the keys typed.
+  text      Words, sentences and lines around an offset, by AT-SPI's older
+            calls (GetTextAtOffset, GetTextBeforeOffset, GetTextAfterOffset)
+            and by GetStringAtOffset's sentence, are what GTK3 answers for
+            the same entry and text view, where zgx had none of the older
+            calls and refused sentences.
   orca-keys The window says it is active (window:activate), and Orca's
             commands stay Orca's: keypad Enter ("where am I") in the text
             view is spoken and types nothing, as in GTK, where before it
@@ -25,7 +30,7 @@ import sys
 import time
 from platform_smoke import private_runtime, stop, wait_for_wm
 
-CHECKS = ("password", "orca-keys")
+CHECKS = ("password", "text", "orca-keys")
 
 
 class Session:
@@ -222,6 +227,69 @@ def check_password(s, report):
     elif not any("\u2022" in said or "bullet" in said for said in speech):
         failures.append(f"Orca said no bullet for the typed keys: {speech!r}")
     assert not failures, "; ".join(failures)
+
+
+# GTK3's answers (atspi_text_survey.py): field, call, boundary, offset, answer.
+GTK_TEXT = (
+    ("Survey entry", "at", "WORD_START", 13, ("Second ", 13, 20)),
+    ("Survey entry", "at", "SENTENCE_START", 13, ("Second sentence here.", 13, 34)),
+    ("Survey entry", "at", "SENTENCE_END", 13, (" Second sentence here.", 12, 34)),
+    ("Survey entry", "at", "LINE_START", 13, ("Hello world. Second sentence here.", 0, 34)),
+    ("Survey entry", "before", "WORD_START", 13, ("world. ", 6, 13)),
+    ("Survey entry", "before", "SENTENCE_START", 13, ("Hello world. ", 0, 13)),
+    ("Survey entry", "before", "SENTENCE_END", 13, ("Hello world.", 0, 12)),
+    ("Survey entry", "before", "LINE_START", 13, ("", 0, 0)),
+    ("Survey entry", "after", "WORD_START", 13, ("sentence ", 20, 29)),
+    ("Survey entry", "after", "SENTENCE_START", 13, ("", 34, 34)),
+    ("Survey entry", "after", "SENTENCE_END", 13, ("", 34, 34)),
+    ("Survey entry", "after", "LINE_START", 13, ("", 34, 34)),
+    ("Survey entry", "string", "SENTENCE", 13, ("Second sentence here.", 13, 34)),
+    ("Survey text view", "at", "WORD_START", 0, ("First ", 0, 6)),
+    ("Survey text view", "at", "WORD_START", 25, ("Second ", 20, 27)),
+    ("Survey text view", "at", "SENTENCE_START", 0, ("First line of text.\n", 0, 20)),
+    ("Survey text view", "at", "SENTENCE_START", 25, ("Second line, which is a little longer than the first.\n", 20, 74)),
+    ("Survey text view", "at", "SENTENCE_END", 0, ("First line of text.", 0, 19)),
+    ("Survey text view", "at", "SENTENCE_END", 25, ("\nSecond line, which is a little longer than the first.", 19, 73)),
+    ("Survey text view", "at", "LINE_START", 0, ("First line of text.\n", 0, 20)),
+    ("Survey text view", "at", "LINE_START", 25, ("Second line, which is a little longer than the first.\n", 20, 74)),
+    ("Survey text view", "before", "WORD_START", 0, ("", 0, 0)),
+    ("Survey text view", "before", "WORD_START", 25, ("text.\n", 14, 20)),
+    ("Survey text view", "before", "SENTENCE_START", 0, ("", 0, 0)),
+    ("Survey text view", "before", "SENTENCE_START", 25, ("First line of text.\n", 0, 20)),
+    ("Survey text view", "before", "SENTENCE_END", 0, ("", 0, 0)),
+    ("Survey text view", "before", "SENTENCE_END", 25, ("First line of text.", 0, 19)),
+    ("Survey text view", "before", "LINE_START", 0, ("", 0, 0)),
+    ("Survey text view", "before", "LINE_START", 25, ("First line of text.\n", 0, 20)),
+    ("Survey text view", "after", "WORD_START", 0, ("line ", 6, 11)),
+    ("Survey text view", "after", "WORD_START", 25, ("line, ", 27, 33)),
+    ("Survey text view", "after", "SENTENCE_START", 0, ("Second line, which is a little longer than the first.\n", 20, 74)),
+    ("Survey text view", "after", "SENTENCE_START", 25, ("Third.", 74, 80)),
+    ("Survey text view", "after", "SENTENCE_END", 0, ("\nSecond line, which is a little longer than the first.", 19, 73)),
+    ("Survey text view", "after", "SENTENCE_END", 25, ("\nThird.", 73, 80)),
+    ("Survey text view", "after", "LINE_START", 0, ("Second line, which is a little longer than the first.\n", 20, 74)),
+    ("Survey text view", "after", "LINE_START", 25, ("Third.", 74, 80)),
+    ("Survey text view", "string", "SENTENCE", 0, ("First line of text.\n", 0, 20)),
+    ("Survey text view", "string", "SENTENCE", 25, ("Second line, which is a little longer than the first.\n", 20, 74)),
+)
+
+
+def check_text(s, report):
+    """GTK3 and GTK4 answer every one of these calls; GTK3's answers."""
+    Text, wrong = s.Atspi.Text, []
+    for name, call, boundary, offset, want in GTK_TEXT:
+        node = s.find(name)
+        try:
+            if call == "string":
+                got = Text.get_string_at_offset(node, offset, s.Atspi.TextGranularity.SENTENCE)
+            else:
+                got = getattr(Text, f"get_text_{call}_offset")(node, offset, getattr(s.Atspi.TextBoundaryType, boundary))
+            got = (got.content, got.start_offset, got.end_offset)
+        except s.GLib.Error as error:
+            got = error.message
+        if got != want:
+            wrong.append(f"{name} {call} {boundary} {offset}: {got!r}, GTK {want!r}")
+    report.update(text_wrong=wrong)
+    assert not wrong, f"{len(wrong)} of {len(GTK_TEXT)} answers differ from GTK's:\n" + "\n".join(wrong)
 
 
 def check_orca_keys(s, report):
