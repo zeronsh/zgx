@@ -1,0 +1,46 @@
+name: sgbr Windows survey
+# Scratch only (sgbr-win-* branches, never merged): every Chrome parity
+# scene at 1x and 1.25x against the pinned headless shell on a hosted
+# Windows runner, offscreen. No secrets.
+on:
+  push:
+    branches: [sgbr-win-sysui, sgbr-win-phase]
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+jobs:
+  survey:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: "false"
+      - name: Survey
+        shell: bash
+        run: |
+          set -x
+          version=$(cat scripts/parity/chrome-version)
+          chrome="$RUNNER_TEMP/cft"
+          mkdir -p "$chrome" "$RUNNER_TEMP/survey"
+          curl -fsSLo "$RUNNER_TEMP/shell.zip" --retry 3 \
+            "https://storage.googleapis.com/chrome-for-testing-public/$version/win64/chrome-headless-shell-win64.zip"
+          unzip -q "$RUNNER_TEMP/shell.zip" -d "$chrome"
+          shell="$chrome/chrome-headless-shell-win64/chrome-headless-shell.exe"
+          cargo build -p zgx-gpu --example chrome_parity --locked
+          python scripts/parity/run.py --skip-noise --scales 1,1.25,1.5 \
+            --out "$RUNNER_TEMP/survey/all" --chrome "$shell" > "$RUNNER_TEMP/survey/all.txt" 2>&1 || true
+          tail -150 "$RUNNER_TEMP/survey/all.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: survey
+          retention-days: 5
+          path: ${{ runner.temp }}/survey
