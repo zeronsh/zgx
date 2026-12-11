@@ -77,10 +77,48 @@ fn justify_stretch_gives_a_grids_free_width_to_its_auto_track() {
     near(value.x + value.width, 600.);
 }
 
+/// Unset, a grid's `justify` is CSS's `normal`, which stretches its `auto`
+/// tracks over its free width, as Chrome lays these out: the `auto` track
+/// ends at the grid's 600, and an implicit column fills a grid with none,
+/// or shares it with the next (two 150s in 300).
 #[test]
-fn by_default_a_grids_auto_track_stays_the_size_of_its_content() {
+fn by_default_a_grids_auto_tracks_share_its_free_width() {
     let mut ui = Ui::new(800., 400.);
-    let view = ui.mount(stretchable(div().grid()));
+    let view = ui.mount(
+        column()
+            .items_start()
+            .child(stretchable(div().grid()))
+            .child(
+                div()
+                    .grid()
+                    .w(300.)
+                    .grid_template_rows(tracks("40px 40px"))
+                    .child(div().id("alone"))
+                    .child(div()),
+            )
+            .child(
+                div()
+                    .grid()
+                    .w(300.)
+                    .grid_template_rows(tracks("20px 20px"))
+                    .grid_flow("column".parse().unwrap())
+                    .children(["p", "q", "r"].map(|id| div().id(id))),
+            ),
+    );
+    ui.prepare_frame();
+    let value = bounds(&ui, &view, "value");
+    near(value.x, 87.);
+    near(value.x + value.width, 600.);
+    near(bounds(&ui, &view, "alone").width, 300.);
+    near(bounds(&ui, &view, "p").width, 150.);
+    near(bounds(&ui, &view, "r").x, 150.);
+    near(bounds(&ui, &view, "r").width, 150.);
+}
+
+#[test]
+fn justify_start_keeps_a_grids_auto_track_the_size_of_its_content() {
+    let mut ui = Ui::new(800., 400.);
+    let view = ui.mount(stretchable(div().grid().justify_start()));
     ui.prepare_frame();
     let value = bounds(&ui, &view, "value");
     near(value.x, 87.);
