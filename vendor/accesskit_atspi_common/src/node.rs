@@ -335,8 +335,12 @@ impl NodeWrapper<'_> {
         if state.is_text_input() && !state.is_read_only() {
             atspi_state.insert(State::Editable);
         }
+        // zgx patch: a window is active, not focused (ZGX_PATCH.md), as
+        // GTK's and Chromium's frames are; AccessKit's focus rests on it
+        // while nothing in it has focus.
+        let window = state.parent_id().is_none() && state.role() == Role::Window;
         // TODO: Focus and selection.
-        if state.is_focusable(&filter) {
+        if state.is_focusable(&filter) && !window {
             atspi_state.insert(State::Focusable);
         }
         let filter_result = filter(self.0);
@@ -415,7 +419,7 @@ impl NodeWrapper<'_> {
 
         // zgx patch: not a node embedding another process's tree, which
         // says what is focused itself (`crate::EMBED`).
-        if self.is_focused() {
+        if self.is_focused() && !window {
             atspi_state.insert(State::Focused);
         }
 
@@ -1028,6 +1032,19 @@ impl PlatformNode {
                 .collect();
             if !controls.is_empty() {
                 relations.insert(RelationType::ControllerFor, controls);
+            }
+            // zgx patch: a radio button is a member of its group, the radio
+            // buttons beside it, itself among them, as GTK 3's are
+            // (ZGX_PATCH.md).
+            if node.role() == Role::RadioButton
+                && let Some(parent) = node.filtered_parent(&filter)
+            {
+                let group: Vec<_> = parent
+                    .filtered_children(filter)
+                    .filter(|sibling| sibling.role() == Role::RadioButton)
+                    .map(|sibling| f(sibling.id()))
+                    .collect();
+                relations.insert(RelationType::MemberOf, group);
             }
             // zgx patch: an invalid field's error message
             // (`aria-errormessage`) and what describes a node

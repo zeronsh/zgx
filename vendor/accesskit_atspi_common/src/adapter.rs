@@ -345,14 +345,16 @@ impl TreeChangeHandler for AdapterChangeHandler<'_> {
         // may say nothing (a web page clicked on its background), and a
         // reader would then know of no focus in the window at all. What the
         // embedded tree says it focuses next, a reader moves to as usual.
+        // zgx patch: the old node's focus lost before the new one's gained,
+        // as GTK and Chromium say them (ZGX_PATCH.md).
+        if let Some(node) = old_node {
+            self.adapter
+                .emit_object_event(node.id(), ObjectEvent::StateChanged(State::Focused, false));
+        }
         if let Some(node) = new_node {
             self.adapter
                 .emit_object_event(node.id(), ObjectEvent::StateChanged(State::Focused, true));
             self.emit_text_selection_change(None, node);
-        }
-        if let Some(node) = old_node {
-            self.adapter
-                .emit_object_event(node.id(), ObjectEvent::StateChanged(State::Focused, false));
         }
     }
 
@@ -752,6 +754,52 @@ mod tests {
                 assert!(activated.is_none() && focus.is_none(), "{events:#?}");
             }
         }
+    }
+
+    /// zgx patch: focus moving says the old node lost it before the new
+    /// one gained it, as GTK does; the window, where focus rests while
+    /// nothing has it, is active, never focusable or focused.
+    #[test]
+    fn focus_moves_old_first_and_a_window_is_never_focused() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut button = Node::new(Role::Button);
+        button.add_action(accesskit::Action::Focus);
+        let tree = |focus| TreeUpdate {
+            nodes: vec![
+                (
+                    LocalNodeId(0),
+                    with_children(Role::Window, &[LocalNodeId(1), LocalNodeId(2)]),
+                ),
+                (LocalNodeId(1), button.clone()),
+                (LocalNodeId(2), button.clone()),
+            ],
+            tree: Some(Tree::new(LocalNodeId(0))),
+            tree_id: TreeId::ROOT,
+            focus: LocalNodeId(focus),
+        };
+        let mut adapter = Adapter::new(
+            &AppContext::new(None),
+            EventLog(events.clone()),
+            tree(0),
+            true,
+            WindowBounds::default(),
+            NoOpActionHandler,
+        );
+        let window = adapter.platform_node(adapter.root_id()).state();
+        assert!(window.contains(atspi_common::State::Active));
+        assert!(!window.contains(atspi_common::State::Focusable));
+        assert!(!window.contains(atspi_common::State::Focused));
+        adapter.update(tree(1));
+        events.lock().unwrap().clear();
+        adapter.update(tree(2));
+        let events = events.lock().unwrap();
+        let lost = events
+            .iter()
+            .position(|e| e.contains("StateChanged(Focused, false)"));
+        let gained = events
+            .iter()
+            .position(|e| e.contains("StateChanged(Focused, true)"));
+        assert!(lost.is_some() && lost < gained, "{events:#?}");
     }
 
     #[test]

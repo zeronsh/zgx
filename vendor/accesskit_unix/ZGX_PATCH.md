@@ -126,6 +126,14 @@ Chromium give it:
    it, which Orca reads for "heading level 2". AccessKit had it on the node
    but never told AT-SPI.
 
+14. States and relations as GTK's and Chromium's are
+   (`accesskit_atspi_common`): the old node's focus lost before the new
+   one's gained (`adapter.rs`, `focus_moved`), where AccessKit said the
+   new first; a window active but neither focusable nor focused
+   (`node.rs`, `state`), where AccessKit's focus rests on it while nothing
+   in it has focus; and a radio button a member of the radio buttons
+   beside it (`relation_set`, `member-of`).
+
 zgx-desktop's `atspi_tests` (`src/accessibility.rs`, Linux) read a zgx
 data grid and tree, and an invalid field, through the patched adapter.
 Run the vendored tests with

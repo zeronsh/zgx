@@ -949,11 +949,15 @@ impl AccessibilityTree {
             let block = text && scene.is_selectable(id);
             // How its text looks, a field's or a label's: a change (a theme)
             // projects it again.
-            let look = (text
-                || matches!(semantic.role, Role::TextInput | Role::MultilineTextInput))
-            .then(|| semantics.text_node(id).or(text.then_some(id)))
-            .flatten()
-            .and_then(|node| TextLook::of(scene, node));
+            // A field's text: a text input's, and a spin button's that is an
+            // editor (a stepper's), which tells its selection, as GTK's
+            // spin button has its entry's.
+            let field = matches!(semantic.role, Role::TextInput | Role::MultilineTextInput)
+                || (semantic.role == Role::SpinButton && semantic.text_selection.is_some());
+            let look = (text || field)
+                .then(|| semantics.text_node(id).or(text.then_some(id)))
+                .flatten()
+                .and_then(|node| TextLook::of(scene, node));
             // Reuse the existing cached node's geometry/children instead of
             // retaining another copy in the revision cache. Text runs must still
             // have live cached nodes/positions before omitting this projection.
@@ -1289,6 +1293,14 @@ impl AccessibilityTree {
                     ScrollAxis::Vertical => accesskit::Orientation::Vertical,
                 });
             }
+            // A slider, a progress bar and a spin button go across, as
+            // GTK's say (AT-SPI's `horizontal`).
+            if matches!(
+                semantic.role,
+                Role::Slider | Role::Progress | Role::SpinButton
+            ) {
+                n.set_orientation(accesskit::Orientation::Horizontal);
+            }
             // In a scroll view: a reader moving to it scrolls it in
             // (`AXScrollToVisible`, UIA's and AT-SPI's scroll-into-view).
             if scene.ancestors(id).any(|a| scene.is_scroll_content(a)) {
@@ -1298,7 +1310,7 @@ impl AccessibilityTree {
             if let Some(transform) = transform {
                 n.set_transform(transform);
             }
-            if text || matches!(semantic.role, Role::TextInput | Role::MultilineTextInput) {
+            if text || field {
                 // The node its text shows in, while it shows that text (a
                 // field composing shows other): its lines' geometry.
                 // A text shown a line at a time: where its first shown line
@@ -5426,6 +5438,87 @@ mod atspi_tests {
         };
         assert_eq!(level("Alpha").as_deref(), Some("1"));
         assert_eq!(level("Apple").as_deref(), Some("2"));
+    }
+
+    /// Controls' states and relations as GTK's: a slider, a progress bar
+    /// and a stepper go across; a stepper is a field (its text, editable)
+    /// that moves by its step; a radio button is a member of its group.
+    #[test]
+    fn controls_tell_their_orientation_step_text_and_group() {
+        use accesskit_atspi_common::{Interface, RelationType};
+        use zgx_components::{StepperOptions, stepper};
+        let mut ui = Ui::new(500., 400.);
+        let (scale, spin) = (ui.signal(40_f32), ui.signal(3_f64));
+        let (choice, done) = (ui.signal(1_u8), ui.signal(0.5_f32));
+        let options = StepperOptions {
+            min: 0.,
+            max: 10.,
+            step: 2.,
+            decimals: 0,
+        };
+        ui.mount(
+            column()
+                .w(400.)
+                .child(slider("Scale", scale, 0. ..=100.).w(300.))
+                .child(stepper("Spin", spin, options))
+                .child(
+                    radio_group("Choice")
+                        .child(radio("One", choice.clone(), 1))
+                        .child(radio("Two", choice, 2)),
+                )
+                .child(progress("Done", done).w(300.)),
+        );
+        ui.prepare_frame();
+        let update = AccessibilityTree::new().update(
+            &ui.scene.borrow(),
+            &ui.semantics.borrow(),
+            None,
+            "Test",
+            1.,
+        );
+        let adapter = Adapter::new(
+            &AppContext::new(None),
+            Quiet,
+            update,
+            true,
+            WindowBounds::default(),
+            Ignore,
+        );
+        let mut nodes = Vec::new();
+        walk(
+            &adapter,
+            adapter.platform_node(adapter.root_id()),
+            &mut nodes,
+        );
+        let named = |role: AtspiRole, name: &str| {
+            nodes
+                .iter()
+                .find(|n| n.role().unwrap() == role && n.name().unwrap() == name)
+                .unwrap_or_else(|| panic!("no {role:?} {name}"))
+        };
+        for (role, name) in [
+            (AtspiRole::Slider, "Scale"),
+            (AtspiRole::ProgressBar, "Done"),
+            (AtspiRole::SpinButton, "Spin"),
+        ] {
+            assert!(
+                named(role, name).state().contains(State::Horizontal),
+                "{name}"
+            );
+        }
+        let spin = named(AtspiRole::SpinButton, "Spin");
+        let interfaces = spin.interfaces().unwrap();
+        assert!(interfaces.contains(Interface::Text));
+        assert!(interfaces.contains(Interface::EditableText));
+        assert_eq!(spin.text(0, -1).unwrap(), "3");
+        assert_eq!(spin.minimum_increment().unwrap(), 2.);
+        let one = named(AtspiRole::RadioButton, "One");
+        let group = one.relation_set(|id| id).unwrap()[&RelationType::MemberOf].clone();
+        let names: Vec<_> = group
+            .iter()
+            .map(|id| adapter.platform_node(*id).name().unwrap())
+            .collect();
+        assert_eq!(names, ["One", "Two"]);
     }
 
     /// A heading tells its level (`level`), which Orca says ("heading level

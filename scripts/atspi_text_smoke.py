@@ -26,6 +26,12 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
             were empty and Orca said none).
   heading   The heading tells its level (`level` 1), as a browser's does,
             which Orca says as "heading level 1" (before, no level).
+  states    Controls' states and relations as GTK's: the slider, progress
+            bar and stepper horizontal; the stepper a field (Text and
+            EditableText) moving by its step (1); a radio button a member
+            of its group; the window active, not focusable or focused; and
+            a focus moving says the old node lost it before the new one
+            gained it (before, each of these differed).
   orca-keys The window says it is active (window:activate), and Orca's
             commands stay Orca's: keypad Enter ("where am I") in the text
             view is spoken and types nothing, as in GTK, where before it
@@ -43,7 +49,7 @@ import sys
 import time
 from platform_smoke import private_runtime, stop, wait_for_wm
 
-CHECKS = ("password", "text", "editable", "drop-down", "attributes", "heading", "orca-keys")
+CHECKS = ("password", "text", "editable", "drop-down", "attributes", "heading", "states", "orca-keys")
 
 
 class Session:
@@ -396,6 +402,40 @@ def check_heading(s, report):
     attributes = s.Atspi.Accessible.get_attributes(heading) or {}
     report.update(heading_attributes=dict(attributes))
     assert attributes.get("level") == "1", f"the heading's level is {attributes.get('level')!r}, not '1': {dict(attributes)}"
+
+
+def check_states(s, report):
+    """GTK3: slider, progress bar and spin button horizontal; the spin
+    button Text and EditableText, minimum increment 1; radio buttons
+    member-of their group; the frame active only; focus lost, then gained."""
+    Atspi, failures = s.Atspi, []
+    state = lambda node, name: node.get_state_set().contains(getattr(Atspi.StateType, name))
+    for name in ("Survey scale", "Survey progress", "Survey spin"):
+        if not state(s.find(name), "HORIZONTAL"):
+            failures.append(f"{name} is not horizontal")
+    spin = s.find("Survey spin")
+    missing = {"Text", "EditableText"} - set(spin.get_interfaces())
+    if missing:
+        failures.append(f"the stepper lacks {sorted(missing)}: {spin.get_interfaces()}")
+    if Atspi.Value.get_minimum_increment(spin) != 1:
+        failures.append(f"the stepper's minimum increment is {Atspi.Value.get_minimum_increment(spin)}, not 1")
+    one = s.find("One")
+    members = [target.get_name() for relation in one.get_relation_set()
+               if relation.get_relation_type() == Atspi.RelationType.MEMBER_OF
+               for target in (relation.get_target(i) for i in range(relation.get_n_targets()))]
+    if sorted(members) != ["One", "Two"]:
+        failures.append(f"radio button One is a member of {members}, not One and Two")
+    frame = next(node for node in s.nodes() if node.get_role_name() == "frame")
+    if state(frame, "FOCUSABLE") or state(frame, "FOCUSED") or not state(frame, "ACTIVE"):
+        failures.append(f"the frame's states are {[str(st) for st in frame.get_state_set().get_states()]}")
+    s.click(s.find("Survey entry"))
+    s.wait_for(lambda: state(s.find("Survey entry"), "FOCUSED"), "the entry focused")
+    events, _ = s.keys("Tab")
+    focus = [(e["detail1"], e["source"]) for e in events if e["type"] == "object:state-changed:focused"]
+    if [gained for gained, _ in focus[:2]] != [0, 1]:
+        failures.append(f"Tab said focus moved as {focus}, not the old node's loss before the new one's gain")
+    report.update(states_focus_events=focus)
+    assert not failures, "; ".join(failures)
 
 
 def check_orca_keys(s, report):
