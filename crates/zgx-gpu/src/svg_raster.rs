@@ -93,7 +93,7 @@ fn rasterize(
     {
         return Some(coverage(mask));
     }
-    if let Some(analytic) = analytic(path, shape, outline, transform, metal) {
+    if let Some(analytic) = analytic(path, shape, outline, transform, metal, gpu.coverage_target) {
         let drawn = match style {
             None => zgx_aaa::Style::Fill,
             Some(s) => zgx_aaa::Style::Stroke {
@@ -116,6 +116,27 @@ fn rasterize(
         return Some(coverage(zgx_aaa::hairline(
             &points, &verbs, matrix, c, clip,
         )));
+    }
+    // There too, a convex path is covered analytically: filled, or stroked
+    // closed (a similarity, a pixel to 20 wide, its corners not round).
+    if gpu.coverage_target {
+        let device = path.clone().transform(transform)?;
+        let (points, verbs) = points_and_verbs(&device);
+        let width = style.map_or(0., |s| s.width * max_scale(transform));
+        let convex = match (shape, style) {
+            (resvg::Shape::Fill(_), _) => zgx_aaa::convex_coverage(&points, &verbs, None, 4., clip),
+            (resvg::Shape::Stroke(_, None), Some(s))
+                if s.join != zgx_aaa::Join::Round
+                    && is_similarity(matrix)
+                    && (1. ..=20.).contains(&width) =>
+            {
+                zgx_aaa::convex_coverage(&points, &verbs, Some(0.5 * width), s.miter_limit, clip)
+            }
+            _ => None,
+        };
+        if let Some(mask) = convex {
+            return Some(coverage(mask));
+        }
     }
     let mask = match (shape, style) {
         (resvg::Shape::Fill(rule), _) => {
@@ -159,6 +180,7 @@ fn analytic(
     outline: resvg::usvg::Outline,
     transform: tiny_skia::Transform,
     metal: bool,
+    coverage_target: bool,
 ) -> Option<zgx_aaa::Shape> {
     use resvg::usvg::Outline;
     use tiny_skia::PathSegment as S;
@@ -194,7 +216,15 @@ fn analytic(
                 }
                 _ => None,
             };
-            shaped.or(is_rect(path, true).then_some(rect)).or(line)
+            // Ganesh's rect ops stroke a rect only where it stays one; on a
+            // target that isn't multisampled it is a path otherwise.
+            let t = transform;
+            let boxed =
+                !coverage_target || (t.kx == 0. && t.ky == 0.) || (t.sx == 0. && t.sy == 0.);
+            let shaped = shaped.filter(|_| boxed || outline == Outline::Ellipse);
+            shaped
+                .or((boxed && is_rect(path, true)).then_some(rect))
+                .or(line)
         }
         resvg::Shape::Stroke(..) => None,
     }
@@ -276,6 +306,13 @@ fn is_rect(path: &tiny_skia::Path, closed: bool) -> bool {
         && a != c
 }
 
+/// Whether `matrix` (sx, ky, kx, sy, tx, ty) only turns, flips, scales
+/// alike and moves (Skia's `isSimilarity`).
+fn is_similarity([sx, ky, kx, sy, ..]: [f32; 6]) -> bool {
+    let (a, b) = (sx.hypot(ky), kx.hypot(sy));
+    a > 0. && (a - b).abs() <= a * 1e-5 && (sx * kx + ky * sy).abs() <= a * b * 1e-5
+}
+
 /// The most `transform` stretches a length (Skia's `getMaxScale`).
 fn max_scale(t: tiny_skia::Transform) -> f32 {
     let (a, b) = (t.sx * t.sx + t.ky * t.ky, t.kx * t.kx + t.sy * t.sy);
@@ -329,19 +366,23 @@ mod tests {
         &[0, 64, 128, 191, 255]
     };
 
+    /// A circle as a path, convex: multisampled on macOS and Linux, covered
+    /// analytically on Windows (Ganesh's convex path renderer).
+    const CIRCLE_PATH: &str = r#"<path d="M2.7 12a9.3 9.3 0 1 0 18.6 0a9.3 9.3 0 1 0 -18.6 0"/>"#;
+
     /// A path in opaque black drawn multisampled covers each pixel by as
     /// many of its samples as fall inside (tiny-skia's supersampling gave
     /// sixteen levels): a fill, a stroke, a dashed one, and a clip's.
     #[test]
     fn paths_cover_pixels_by_their_samples() {
-        let svgs = [
-            r#"<path d="M2.7 12a9.3 9.3 0 1 0 18.6 0a9.3 9.3 0 1 0 -18.6 0"/>"#,
+        let circle = (!cfg!(windows)).then_some(CIRCLE_PATH);
+        let svgs = circle.into_iter().chain([
             r#"<path d="M2 3h5l2 2h5v8H2zM4 6h3v4H4z" fill-rule="evenodd"/>"#,
             r#"<path d="M3 21C3 9 9 3 21 3" fill="none" stroke="black" stroke-width="2.5" stroke-linecap="round"/>"#,
             r#"<path d="M3 12.3h17.6" fill="none" stroke="black" stroke-width="2" stroke-dasharray="3 2"/>"#,
             r#"<clipPath id="c"><path d="M12 2L15 22L2 8H22L9 22Z"/></clipPath><rect width="24" height="24" clip-path="url(#c)"/>"#,
-        ];
-        for (svg, size) in svgs.iter().flat_map(|svg| [(svg, 24), (svg, 37)]) {
+        ]);
+        for (svg, size) in svgs.flat_map(|svg| [(svg, 24), (svg, 37)]) {
             let svg = format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{svg}</svg>"#
             );
@@ -364,7 +405,8 @@ mod tests {
     }
 
     /// What Chrome draws as a shape of its own (an oval, a rounded rect, a
-    /// rect, a lone line; on Windows, a circle dashed one on, one off) keeps
+    /// rect, a lone line; on Windows, a circle dashed one on, one off and a
+    /// convex path) keeps
     /// analytic coverage, levels between its samples': the same outline as
     /// a `path` takes the samples'.
     #[test]
@@ -385,8 +427,8 @@ mod tests {
         let sampled = |alphas: &[u8]| alphas.iter().all(|a| LEVELS.contains(a));
         let dashed_circle = r#"<circle cx="12" cy="12" r="8" fill="none" stroke="black" stroke-width="2" stroke-dasharray="4 2"/>"#;
         let (shapes, paths) = match cfg!(windows) {
-            true => (Some(dashed_circle), None),
-            false => (None, Some(dashed_circle)),
+            true => (vec![dashed_circle, CIRCLE_PATH], vec![]),
+            false => (vec![], vec![dashed_circle, CIRCLE_PATH]),
         };
         for shape in shapes.into_iter().chain([
             r#"<circle cx="12" cy="12" r="9.3"/>"#,
@@ -399,7 +441,6 @@ mod tests {
             assert!(!sampled(&alphas(shape)), "{shape}");
         }
         for path in paths.into_iter().chain([
-            r#"<path d="M2.7 12a9.3 9.3 0 1 0 18.6 0a9.3 9.3 0 1 0 -18.6 0"/>"#,
             r#"<path d="M2.3 3.3H20.3V18.3H2.3Z" fill="none" stroke="black" stroke-dasharray="4 1"/>"#,
             r#"<line x1="2" y1="3" x2="21" y2="17" stroke="black" stroke-width="2" stroke-linecap="round"/>"#,
             r#"<path d="M2 3L21 17L2 17" fill="none" stroke="black" stroke-width="2"/>"#,

@@ -274,7 +274,7 @@ struct Edge {
 }
 
 /// The path as lines (x0, y0, x1, y1), each contour closed.
-fn flatten(points: &[[f32; 2]], verbs: &[Verb]) -> Vec<[f32; 4]> {
+pub(crate) fn flatten(points: &[[f32; 2]], verbs: &[Verb]) -> Vec<[f32; 4]> {
     let mut lines = Vec::new();
     let (mut at, mut start, mut last) = (0usize, [0f32; 2], [0f32; 2]);
     let mut open = false;

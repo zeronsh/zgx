@@ -15,6 +15,7 @@ extern crate alloc;
 extern crate std;
 
 mod circle;
+mod convex;
 mod dash;
 mod hairline;
 mod msaa;
@@ -260,4 +261,22 @@ pub fn hairline(
     clip: Option<[i32; 4]>,
 ) -> Mask {
     hairline::hairline(points, verbs, transform, coverage, clip)
+}
+
+/// `points` and `verbs` (device pixels), convex, filled (`half` None) or
+/// stroked `half` a width either side with mitred corners, covered as
+/// Chrome's Ganesh covers a convex path on a target that isn't multisampled
+/// (`AAConvexPathRenderer`, `AALinearizingConvexPathRenderer`): by each
+/// pixel's distance to the outline, within `clip`. None where it would draw
+/// it otherwise (not convex; a stroke of more than one closed contour, or
+/// with a corner past `miter_limit`).
+#[doc(hidden)]
+pub fn convex_coverage(
+    points: &[[f32; 2]],
+    verbs: &[Verb],
+    half: Option<f32>,
+    miter_limit: f32,
+    clip: Option<[i32; 4]>,
+) -> Option<Mask> {
+    convex::convex(points, verbs, half, miter_limit, clip)
 }
