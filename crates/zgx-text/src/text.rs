@@ -420,10 +420,11 @@ pub(crate) fn alignment(font: &zgx::text_layout::FontStyle) -> Option<cosmic_tex
         zgx::text_layout::TextAlign::Start => return None,
         zgx::text_layout::TextAlign::Left => cosmic_text::Align::Left,
         zgx::text_layout::TextAlign::Center => cosmic_text::Align::Center,
-        // The scene makes `End` its side for the line's direction.
-        zgx::text_layout::TextAlign::Right | zgx::text_layout::TextAlign::End => {
-            cosmic_text::Align::Right
-        }
+        zgx::text_layout::TextAlign::Right => cosmic_text::Align::Right,
+        // The scene makes a plain text's `End` its side for its direction;
+        // a paragraph's runs keep it, their line's end (its left, right to
+        // left), as cosmic-text's `End` is.
+        zgx::text_layout::TextAlign::End => cosmic_text::Align::End,
         zgx::text_layout::TextAlign::Justify => cosmic_text::Align::Justified,
     })
 }
@@ -535,6 +536,20 @@ pub fn set_buffer_text(
     } else {
         let spans = fallback_spans(fonts, text, font, base.clone());
         buffer.set_rich_text(spans, &base, Shaping::Advanced, alignment(font));
+    }
+    // A buffer wraps as cosmic-text's default (`wrap`'s for text breaking
+    // its words) until any text keeps its words whole.
+    if zgx::text_layout::FontFeatures::words_kept_anywhere() {
+        buffer.set_wrap(wrap(font));
+    }
+}
+/// How `font`'s lines wrap: between words, and a word too wide for any
+/// line between its graphemes, unless it keeps its words whole (CSS's
+/// `overflow-wrap: normal`, `FontFeatures::keep_words`).
+pub(crate) fn wrap(font: &zgx::text_layout::FontStyle) -> cosmic_text::Wrap {
+    match font.features.keep_words() {
+        true => cosmic_text::Wrap::Word,
+        false => cosmic_text::Wrap::WordOrGlyph,
     }
 }
 /// A caret position in shaped text.
@@ -2843,6 +2858,7 @@ fn rich_buffer_built<const BOX_SPANS: bool>(
         Shaping::Advanced,
         alignment(base.map_or(&default_font, |run| &run.font)),
     );
+    buffer.set_wrap(wrap(base.map_or(&default_font, |run| &run.font)));
     if boxes.is_some() {
         buffer.find_inline_boxes();
     }
