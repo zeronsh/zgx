@@ -747,6 +747,14 @@ const _: () = {
     assert!(size_of::<RawDisplay>() == 64);
     assert!(size_of::<RawWindowInfo>() == 32);
 };
+// And on wasm32 (a page's), pointers and `usize`s half as wide.
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(size_of::<RawWindowOptions>() == 144);
+    assert!(size_of::<RawMenuEntry>() == 52);
+    assert!(size_of::<RawDisplay>() == 56);
+    assert!(size_of::<RawWindowInfo>() == 32);
+};
 
 /// A command as the app declares it (`ui.command`): its id (unique), title
 /// (empty: its id), menu (empty: "File") and shortcut ("cmd+shift+n"), and

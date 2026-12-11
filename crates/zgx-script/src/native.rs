@@ -413,6 +413,25 @@ pub struct RawRecipe {
     pub options: [u16; 4],
 }
 
+// The sizes `bindings/odin/zgx/foreign.odin` asserts of its copies, on
+// 64-bit targets and on wasm32 (a page's).
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<RawLayer>() == 28);
+    assert!(size_of::<RawRecipe>() == 40);
+    assert!(size_of::<RawNode>() == 20);
+    assert!(size_of::<RawProp>() == 32);
+    assert!(size_of::<RawTree>() == 48);
+};
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(size_of::<RawLayer>() == 28);
+    assert!(size_of::<RawRecipe>() == 24);
+    assert!(size_of::<RawNode>() == 20);
+    assert!(size_of::<RawProp>() == 32);
+    assert!(size_of::<RawTree>() == 24);
+};
+
 /// The recipe `raw` describes, as `ui.variants` makes one from a script's
 /// tables: a handle the caller holds until [`recipe_release`], and every
 /// element using it holds too.

@@ -191,7 +191,6 @@ same API, as it does for Luau there:
 | A folder of the person's | `ui.open_folder`'s dialog | the page's own folder (OPFS), no dialog |
 | 3D scenes and video | `scene3d`, `video` | not in the page's build |
 | Sound (`ui.audio_*`) | the app's engine on the system's output | plays nothing, as a desktop build without `audio` (zgx-dom's engine on the page's AudioContext is given to Luau hosts only) |
-| Struct sizes | asserted against zgx-c's (64-bit) | laid out by the same C rules, unasserted |
 
 ## The library
 
