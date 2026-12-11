@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """An Odin app in a page, in headless Chrome: bindings/odin/tests/web built
 for a page (bindings/odin/web/build.sh) shows its text and an f16 round
-trip's result, and a press of its button counts.
+trip's result, a press of its button counts, and its messages come from the
+locale files build.sh put in the page, in English and then in French.
 
     python3 scripts/odin_web_smoke.py <site>
 
@@ -60,6 +61,10 @@ class Driver:
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.loads(r.read() or b"{}").get("value")
 
+    def click(self, label: str):
+        found = self.call("POST", "/element", {"using": "xpath", "value": f"//button[contains(., '{label}')]"})
+        self.call("POST", f"/element/{next(iter(found.values()))}/click", {})
+
     def text(self) -> str:
         return self.call("POST", "/execute/sync",
                          {"script": "return document.body ? document.body.innerText : ''", "args": []}) or ""
@@ -104,10 +109,14 @@ def main() -> int:
         ok = until("f16 converts both ways through Odin's helpers", lambda: "half ok" in driver.text(), end) and ok
         ok = until("the count starts at 0", lambda: "Clicked 0 times" in driver.text(), end) and ok
         if ok:
-            button = driver.call("POST", "/element", {"using": "css selector", "value": "button"})
-            element = next(iter(button.values()))
-            driver.call("POST", f"/element/{element}/click", {})
+            driver.click("Add one")
             ok = until("a press of its button counts", lambda: "Clicked 1 times" in driver.text(), end)
+        ok = until("its locales folder loads in the page", lambda: "i18n ok" in driver.text(), end) and ok
+        ok = until("a message formats from en.json", lambda: "Messages from 2 files" in driver.text(), end) and ok
+        if ok:
+            driver.click("Français")
+            ok = until("asked for French, it formats from fr.json",
+                       lambda: "Messages de 2 fichiers" in driver.text(), end)
         errors = [e["message"] for e in driver.call("POST", "/se/log", {"type": "browser"}) or []
                   if e.get("level") == "SEVERE"]
         for e in errors:

@@ -94,6 +94,8 @@ wasm-bindgen = "=0.2.127"
 # The page's clock (std has none in a browser).
 web-time = "1.1"
 web-sys = { version = "0.3.104", features = ["Document", "EventTarget", "Window"] }
+# The app's files `zgx.js` hands the page (`ui.i18n`'s folder).
+js-sys = "0.3.104"
 
 # An app on the main thread, offscreen (`ZGX_OFFSCREEN`, read once).
 [[test]]
