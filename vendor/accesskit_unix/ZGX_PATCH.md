@@ -78,6 +78,17 @@ Chromium give it:
    built from crates.io, on upstream accesskit_unix, leaves only the text
    out.
 
+8. A window already focused when its tree is first asked for
+   (`accesskit_atspi_common/src/adapter.rs`,
+   `with_wrapped_action_handler`) sends `window:activate` before its
+   focused node's `focused`, as a focus moving into it does. A window
+   manager focuses a window as it maps, before a reader asks for the
+   tree, so AccessKit never said the window was active. libatspi's X11
+   device (Orca's) moves its key grabs onto the focused X window only
+   on `window:activate` and `window:deactivate`, so Orca's commands
+   (keypad Enter's "where am I") reached the app as typing: a newline
+   in a text area. GTK says it on each activation.
+
 zgx-desktop's `atspi_tests` (`src/accessibility.rs`, Linux) read a zgx
 data grid and tree, and an invalid field, through the patched adapter.
 Run the vendored tests with

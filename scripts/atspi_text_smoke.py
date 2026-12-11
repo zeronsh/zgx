@@ -8,6 +8,11 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
   password  The password field is AT-SPI's password text. Typed into, it
             tells bullets (text-changed carries "•") and Orca speaks
             bullets, never the keys typed.
+  orca-keys The window says it is active (window:activate), and Orca's
+            commands stay Orca's: keypad Enter ("where am I") in the text
+            view is spoken and types nothing, as in GTK, where before it
+            typed a newline (libatspi grabs Orca's keys on the focused X
+            window only once told of a window:activate).
 """
 import argparse
 import json
@@ -20,7 +25,7 @@ import sys
 import time
 from platform_smoke import private_runtime, stop, wait_for_wm
 
-CHECKS = ("password",)
+CHECKS = ("password", "orca-keys")
 
 
 class Session:
@@ -89,7 +94,8 @@ class Session:
         Atspi.init()
         self.context = GLib.MainContext.default()
         self.listener = Atspi.EventListener.new(self.record)
-        for kind in ("object:state-changed", "object:text-changed", "object:text-caret-moved", "object:text-selection-changed"):
+        for kind in ("object:state-changed", "object:text-changed", "object:text-caret-moved", "object:text-selection-changed",
+                     "window:activate", "window:deactivate"):
             assert self.listener.register(kind), kind
         self.app_log = self.out / "application.log"
         with self.app_log.open("w") as log:
@@ -218,6 +224,29 @@ def check_password(s, report):
     assert not failures, "; ".join(failures)
 
 
+def check_orca_keys(s, report):
+    """GTK3 and GTK4: KP_Enter in a text view is Orca's where-am-I, spoken,
+    and the view's text unchanged."""
+    activated = [e for e in s.events if e["type"] == "window:activate" and e["source"] == "frame:zgx text survey"]
+    report["window_activate"] = len(activated)
+    view = s.find("Survey text view")
+    s.click(view)
+    s.wait_for(lambda: view.get_state_set().contains(s.Atspi.StateType.FOCUSED), "the text view focused")
+    s.keys("ctrl+End")
+    before = s.Atspi.Text.get_text(view, 0, -1)
+    events, speech = s.keys("KP_Enter")
+    after = s.Atspi.Text.get_text(view, 0, -1)
+    report.update(kp_enter_speech=speech, kp_enter_typed=after != before)
+    failures = []
+    if not activated:
+        failures.append("the app's window never said it was active (no window:activate)")
+    if after != before:
+        failures.append(f"Orca's keypad Enter reached the text view as typing: {after[len(before) - 6:]!r}")
+    if not any("Survey text view" in said for said in speech):
+        failures.append(f"Orca's where-am-I said nothing of the text view: {speech!r}")
+    assert not failures, "; ".join(failures)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("binary", type=pathlib.Path)
@@ -241,7 +270,7 @@ def main():
         session = Session(args)
         try:
             for name in args.only or CHECKS:
-                globals()["check_" + name](session, report)
+                globals()["check_" + name.replace("-", "_")](session, report)
                 report.setdefault("passed", []).append(name)
                 print("ok", name, flush=True)
         finally:

@@ -450,6 +450,16 @@ impl Adapter {
         };
         adapter.register_tree();
         if let Some(id) = focus_id {
+            // zgx patch: a window focused before its tree was first asked
+            // for (a window manager focuses a window as it maps, before an
+            // assistive technology reads it) says it is active, as a focus
+            // moving into it would. A reader learns the active window from
+            // `window:activate`, and libatspi moves a screen reader's key
+            // grabs onto the focused X window only on it: without it,
+            // Orca's commands (its keypad's) went to the app as typing.
+            if let Some(window) = root_window(adapter.context.read_tree().state()) {
+                adapter.window_activated(&NodeWrapper(&window));
+            }
             adapter.emit_object_event(id, ObjectEvent::StateChanged(State::Focused, true));
         }
         adapter
@@ -705,6 +715,42 @@ mod tests {
             tree: None,
             tree_id: TreeId::ROOT,
             focus: LocalNodeId(0),
+        }
+    }
+
+    struct EventLog(Arc<Mutex<Vec<String>>>);
+
+    impl AdapterCallback for EventLog {
+        fn register_interfaces(&self, _: &Adapter, _: NodeId, _: InterfaceSet) {}
+        fn unregister_interfaces(&self, _: &Adapter, _: NodeId, _: InterfaceSet) {}
+        fn emit_event(&self, _: &Adapter, event: Event) {
+            self.0.lock().unwrap().push(format!("{event:?}"));
+        }
+    }
+
+    /// zgx patch: a window focused before its tree was asked for says it
+    /// is active, then where its focus is, as a focus moving into it does;
+    /// one not focused says neither.
+    #[test]
+    fn a_window_focused_when_first_read_says_it_is_active() {
+        for focused in [true, false] {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let _adapter = Adapter::new(
+                &AppContext::new(None),
+                EventLog(events.clone()),
+                initial_tree(),
+                focused,
+                WindowBounds::default(),
+                NoOpActionHandler,
+            );
+            let events = events.lock().unwrap();
+            let activated = events.iter().position(|e| e.contains("Activated"));
+            let focus = (events.iter()).position(|e| e.contains("StateChanged(Focused, true)"));
+            if focused {
+                assert!(activated.is_some() && activated < focus, "{events:#?}");
+            } else {
+                assert!(activated.is_none() && focus.is_none(), "{events:#?}");
+            }
         }
     }
 
