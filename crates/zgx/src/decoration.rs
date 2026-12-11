@@ -116,6 +116,7 @@ impl BorderStyle {
 }
 /// What fills a box, in place of or over its `fill` colour.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Background {
     /// A brush: one colour, a gradient or stripes.
     Brush(Brush),
@@ -141,6 +142,10 @@ pub enum Background {
     /// corners, under its border and children. Its uniforms are the node's
     /// (`Scene::set_shader_uniforms`).
     Shader(Arc<FillShader>),
+    /// One of CSS's gradients, repeating or not, laid over the box at
+    /// whatever size it is (`CssGradient`).
+    #[doc(hidden)]
+    Css(Arc<CssGradient>),
 }
 /// A fill written as a WGSL function the GPU runs for every pixel of a box:
 ///
@@ -550,6 +555,373 @@ impl Gradient {
 }
 /// The most texels a gradient mask's image has a side (`Gradient::image`).
 const MASK_TEXELS: u32 = 512;
+/// One of CSS's gradients over a box, at whatever size it is laid out:
+/// `linear-gradient`, `radial-gradient` or `conic-gradient`, or their
+/// `repeating-` forms, its stops placed as CSS places them (`resolve`) and
+/// its colours mixed as Chrome mixes them (`ResolvedGradient::color`).
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct CssGradient {
+    /// Its shape.
+    pub kind: CssGradientKind,
+    /// Its colours, in order: two at least.
+    pub stops: Arc<[CssStop]>,
+    /// Whether its stops repeat, from the first's position to the last's,
+    /// all along it (`repeating-linear-gradient` and the rest).
+    pub repeating: bool,
+}
+/// A `CssGradient`'s shape.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CssGradientKind {
+    /// Along `angle` (radians clockwise from left to right, as
+    /// `Background::Linear`'s), its line through the box's middle as long as
+    /// the box is across that way, as CSS's is.
+    Linear {
+        /// The direction, in radians clockwise from left to right.
+        angle: f32,
+    },
+    /// Toward a corner (CSS's `to top right` and the rest): across the box
+    /// at whatever angle puts its middle through the other two corners.
+    LinearToCorner {
+        /// Toward the right corners, not the left.
+        right: bool,
+        /// Toward the bottom ones, not the top.
+        bottom: bool,
+    },
+    /// Out from `center` to an ellipse, or a circle, of `size`.
+    Radial {
+        /// Its middle, across and down.
+        center: (CssLength, CssLength),
+        /// A circle, not an ellipse.
+        circle: bool,
+        /// How far it reaches.
+        size: RadialSize,
+    },
+    /// Round `center`, clockwise from `from` radians clockwise from up.
+    Conic {
+        /// Its middle, across and down.
+        center: (CssLength, CssLength),
+        /// Where it starts, in radians clockwise from up.
+        from: f32,
+    },
+}
+/// How far a radial `CssGradient` reaches (CSS's `<radial-extent>`, or its
+/// radii).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RadialSize {
+    /// To the box's side nearest its middle (each way, for an ellipse).
+    ClosestSide,
+    /// To the side farthest from it.
+    FarthestSide,
+    /// Through the corner nearest it.
+    ClosestCorner,
+    /// Through the corner farthest from it (CSS's default).
+    FarthestCorner,
+    /// These radii, in points, across and down (a circle's, the first).
+    Radii(f32, f32),
+}
+/// A `CssGradient`'s colour and where it lies, if it says.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CssStop {
+    /// Its colour.
+    pub color: crate::scene::Color,
+    /// Where it lies; `None`, evenly between its neighbours (the first at
+    /// the start, the last at the end).
+    pub at: Option<CssLength>,
+}
+/// A length in a `CssGradient`: where a stop lies along it, or where its
+/// middle lies across or down the box.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CssLength {
+    /// A fraction: of the gradient's line (its ray, out to a radial's size
+    /// across; a conic's turn), or of the box.
+    Fraction(f32),
+    /// Points (not along a conic).
+    Points(f32),
+}
+impl CssLength {
+    /// It in points, of `whole` for a fraction.
+    fn of(self, whole: f32) -> f32 {
+        match self {
+            Self::Fraction(f) => f * whole,
+            Self::Points(p) => p,
+        }
+    }
+}
+/// A `CssGradient` laid over a `width` by `height` box (`CssGradient::resolve`).
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedGradient {
+    shape: ResolvedShape,
+    /// Its stops' offsets along it, in order, and their colours
+    /// premultiplied (0 to 1).
+    stops: Vec<(f32, [f32; 4])>,
+    repeating: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ResolvedShape {
+    /// From `start` along `step` (a point's offset, its distance along over
+    /// the line's length squared).
+    Linear { start: (f32, f32), step: (f32, f32) },
+    /// Out from `center` to `radii`.
+    Radial {
+        center: (f32, f32),
+        radii: (f32, f32),
+    },
+    /// Round `center`, from `from` radians clockwise from up.
+    Conic { center: (f32, f32), from: f32 },
+}
+impl CssGradient {
+    /// It laid over a `width` by `height` box: where its line, ray or turn
+    /// lies, and its stops placed along it as CSS places them (one without a
+    /// position evenly between its neighbours, the first at 0 and the last
+    /// at 1; none before one ahead of it). `None` for a box of nothing, or
+    /// what can't be drawn: fewer than two stops, a position or geometry
+    /// not finite.
+    pub fn resolve(&self, width: f32, height: f32) -> Option<ResolvedGradient> {
+        if !(width.is_finite() && height.is_finite() && width > 0. && height > 0.)
+            || self.stops.len() < 2
+        {
+            return None;
+        }
+        let corners = [(0., 0.), (width, 0.), (0., height), (width, height)];
+        let kind = match self.kind {
+            // Square to the line through the other two corners.
+            CssGradientKind::LinearToCorner { right, bottom } => {
+                let (x, y) = (
+                    if right { height } else { -height },
+                    if bottom { width } else { -width },
+                );
+                CssGradientKind::Linear { angle: y.atan2(x) }
+            }
+            kind => kind,
+        };
+        let (shape, length) = match kind {
+            CssGradientKind::LinearToCorner { .. } => return None,
+            CssGradientKind::Linear { angle } => {
+                if !angle.is_finite() {
+                    return None;
+                }
+                let (sin, cos) = angle.sin_cos();
+                let length = width * cos.abs() + height * sin.abs();
+                let start = (
+                    width * 0.5 - cos * length * 0.5,
+                    height * 0.5 - sin * length * 0.5,
+                );
+                let step = (cos / length, sin / length);
+                (ResolvedShape::Linear { start, step }, length)
+            }
+            CssGradientKind::Radial {
+                center,
+                circle,
+                size,
+            } => {
+                let c = (center.0.of(width), center.1.of(height));
+                let sides = (c.0.min(width - c.0).abs(), c.1.min(height - c.1).abs());
+                let far_sides = (c.0.max(width - c.0).abs(), c.1.max(height - c.1).abs());
+                let to = |(x, y): (f32, f32)| (x - c.0, y - c.1);
+                let corner = |far: bool| {
+                    corners
+                        .map(to)
+                        .into_iter()
+                        .reduce(|a, b| {
+                            let (da, db) = (a.0.hypot(a.1), b.0.hypot(b.1));
+                            if (db > da) == far && db != da { b } else { a }
+                        })
+                        .unwrap_or((0., 0.))
+                };
+                // An ellipse through a corner keeps the shape its sides
+                // would give it (CSS's, and Blink's `EllipseRadius`).
+                let through = |(x, y): (f32, f32), (a, b): (f32, f32)| {
+                    if a > 0. && b > 0. {
+                        let ratio = a / b;
+                        let ry = (x * x / (ratio * ratio) + y * y).sqrt();
+                        (ry * ratio, ry)
+                    } else {
+                        (0., 0.)
+                    }
+                };
+                let radii = match (size, circle) {
+                    (RadialSize::Radii(x, y), false) => (x, y),
+                    (RadialSize::Radii(r, _), true) => (r, r),
+                    (RadialSize::ClosestSide, false) => sides,
+                    (RadialSize::ClosestSide, true) => {
+                        let r = sides.0.min(sides.1);
+                        (r, r)
+                    }
+                    (RadialSize::FarthestSide, false) => far_sides,
+                    (RadialSize::FarthestSide, true) => {
+                        let r = far_sides.0.max(far_sides.1);
+                        (r, r)
+                    }
+                    (RadialSize::ClosestCorner | RadialSize::FarthestCorner, circle) => {
+                        let far = size == RadialSize::FarthestCorner;
+                        let (x, y) = corner(far);
+                        match circle {
+                            true => {
+                                let r = x.hypot(y);
+                                (r, r)
+                            }
+                            false => {
+                                through((x.abs(), y.abs()), if far { far_sides } else { sides })
+                            }
+                        }
+                    }
+                };
+                if !(c.0.is_finite() && c.1.is_finite() && radii.0 >= 0. && radii.1 >= 0.)
+                    || !radii.0.is_finite()
+                    || !radii.1.is_finite()
+                {
+                    return None;
+                }
+                (ResolvedShape::Radial { center: c, radii }, radii.0)
+            }
+            CssGradientKind::Conic { center, from } => {
+                let c = (center.0.of(width), center.1.of(height));
+                if !(c.0.is_finite() && c.1.is_finite() && from.is_finite()) {
+                    return None;
+                }
+                (ResolvedShape::Conic { center: c, from }, 0.)
+            }
+        };
+        // Positions as fractions, CSS's fix-up: none before the largest ahead.
+        let mut at: Vec<Option<f32>> = self
+            .stops
+            .iter()
+            .map(|stop| match stop.at? {
+                CssLength::Fraction(f) => Some(f),
+                CssLength::Points(p) if length > 0. => Some(p / length),
+                // A length of nothing: every point is the start.
+                CssLength::Points(_) => Some(0.),
+            })
+            .collect();
+        if at.iter().flatten().any(|f| !f.is_finite()) {
+            return None;
+        }
+        let last = at.len() - 1;
+        at[0].get_or_insert(0.);
+        at[last].get_or_insert(1.);
+        let mut most = f32::MIN;
+        for f in at.iter_mut().flatten() {
+            most = most.max(*f);
+            *f = most;
+        }
+        // Each run without a position evenly between its neighbours.
+        let mut i = 0;
+        while i < at.len() {
+            if at[i].is_some() {
+                i += 1;
+                continue;
+            }
+            let before = at[i - 1].unwrap_or(0.);
+            let end = (i..at.len()).find(|&k| at[k].is_some()).unwrap_or(last);
+            let after = at[end].unwrap_or(before);
+            let n = (end - i + 1) as f32;
+            for (k, slot) in at[i..end].iter_mut().enumerate() {
+                *slot = Some(before + (after - before) * (k + 1) as f32 / n);
+            }
+            i = end;
+        }
+        let premultiplied = |c: crate::scene::Color| {
+            let a = f32::from(c.3) / 255.;
+            [
+                f32::from(c.0) / 255. * a,
+                f32::from(c.1) / 255. * a,
+                f32::from(c.2) / 255. * a,
+                a,
+            ]
+        };
+        let stops = self
+            .stops
+            .iter()
+            .zip(at)
+            .map(|(stop, at)| (at.unwrap_or(0.), premultiplied(stop.color)))
+            .collect();
+        Some(ResolvedGradient {
+            shape,
+            stops,
+            repeating: self.repeating,
+        })
+    }
+}
+impl ResolvedGradient {
+    /// Its colour, premultiplied (0 to 1), at (`x`, `y`) in its box: the
+    /// stops either side of where it lies along it mixed premultiplied (as
+    /// CSS mixes them), two at one place a hard edge, the first and last
+    /// colours past them; repeated from the first to the last, for a
+    /// repeating one, or their average where they span nothing.
+    pub fn color(&self, x: f32, y: f32) -> [f32; 4] {
+        let t = match self.shape {
+            ResolvedShape::Linear { start, step } => {
+                (x - start.0) * step.0 + (y - start.1) * step.1
+            }
+            ResolvedShape::Radial { center, radii } => {
+                let (dx, dy) = (x - center.0, y - center.1);
+                match (radii.0 > 0., radii.1 > 0.) {
+                    (true, true) => (dx / radii.0).hypot(dy / radii.1),
+                    // A ray of nothing: all of it past the end (CSS's
+                    // degenerate radial).
+                    _ => f32::MAX,
+                }
+            }
+            ResolvedShape::Conic { center, from } => {
+                // Clockwise from up, as screen coordinates turn; a point on
+                // its start line at the end of the turn, as Chrome's is.
+                let turn = (x - center.0).atan2(-(y - center.1)) - from;
+                let t = (turn / std::f32::consts::TAU).rem_euclid(1.);
+                if t <= 0. { 1. } else { t }
+            }
+        };
+        self.at(t)
+    }
+    /// Its colour at offset `t` along it.
+    fn at(&self, t: f32) -> [f32; 4] {
+        let stops = &self.stops;
+        let (first, last) = (stops[0].0, stops[stops.len() - 1].0);
+        let t = match self.repeating {
+            true => {
+                let period = last - first;
+                if period <= 0. || t == f32::MAX {
+                    return self.average();
+                }
+                first + (t - first).rem_euclid(period)
+            }
+            false => t,
+        };
+        // The first stop after `t` (at it, a hard edge takes the later).
+        let after = stops.partition_point(|s| s.0 <= t);
+        match after {
+            0 => stops[0].1,
+            n if n == stops.len() => stops[n - 1].1,
+            n => {
+                let ((a, ca), (b, cb)) = (stops[n - 1], stops[n]);
+                let f = if b > a { (t - a) / (b - a) } else { 1. };
+                std::array::from_fn(|k| ca[k] + (cb[k] - ca[k]) * f)
+            }
+        }
+    }
+    /// The colour its stops average to over their span (premultiplied):
+    /// what CSS draws for a repeating gradient of no length, its stops then
+    /// spaced evenly over some length.
+    fn average(&self) -> [f32; 4] {
+        let stops = &self.stops;
+        let span = stops[stops.len() - 1].0 - stops[0].0;
+        let n = (stops.len() - 1) as f32;
+        let mut sum = [0.; 4];
+        for pair in stops.windows(2) {
+            let ((a, ca), (b, cb)) = (pair[0], pair[1]);
+            let share = if span > 0. { (b - a) / span } else { 1. / n };
+            for k in 0..4 {
+                sum[k] += (ca[k] + cb[k]) * 0.5 * share;
+            }
+        }
+        sum
+    }
+}
 /// `Styled::bg_radial`'s uniforms: `center` in fractions of the box, `radius`
 /// 1 for CSS's default.
 pub fn radial_uniforms(center: (f32, f32), radius: f32, stops: RadialStops) -> ShaderUniforms {

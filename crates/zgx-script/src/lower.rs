@@ -4959,12 +4959,20 @@ fn styled(
             };
             let image = bg_image.as_ref().and_then(|(src, fit, low)| {
                 match resolve(src, Ty::Str, None, &vm) {
-                    Some(Lit::Str(path)) => load_image(&vm, low, &path).map(|image| (image, *fit)),
+                    // CSS's gradients, as `background-image` takes them.
+                    Some(Lit::Str(text)) if text.contains("gradient(") => {
+                        zgx::decoration::CssGradient::parse_with(&text, &crate::node::parse_color)
+                            .map(Err)
+                    }
+                    Some(Lit::Str(path)) => {
+                        load_image(&vm, low, &path).map(|image| Ok((image, *fit)))
+                    }
                     _ => None,
                 }
             });
             let styles = match image {
-                Some((image, fit)) => styles.bg_image(image, fit),
+                Some(Ok((image, fit))) => styles.bg_image(image, fit),
+                Some(Err(gradient)) => styles.bg_css_gradient(gradient),
                 None => styles,
             };
             // A shader fill, with its literal parameters unless animated.

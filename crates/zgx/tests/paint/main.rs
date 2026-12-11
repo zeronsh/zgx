@@ -18,6 +18,8 @@ mod composition_layer_effects;
 mod composition_local_transform;
 #[path = "../composition_transform_normalization.rs"]
 mod composition_transform_normalization;
+#[path = "../css_gradients.rs"]
+mod css_gradients;
 #[path = "../damage_grid_limits.rs"]
 mod damage_grid_limits;
 #[path = "../decorations.rs"]
