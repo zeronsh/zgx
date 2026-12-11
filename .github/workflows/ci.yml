@@ -632,14 +632,15 @@ jobs:
           # Each C function Odin declares is in it, or a listed gap.
           NM="$HOME/.local/wasi-sdk-34.0/bin/llvm-nm" \
             python3 scripts/odin_web_exports.py target/odin-web-foreign/zgx/js-wasm32/static/libzgx_c.o
-          for app in examples/counter examples/tasks tests/web; do
+          for app in examples/counter examples/tasks examples/notes tests/web; do
             ODIN="$dir/odin" WASM_BINDGEN="$HOME/.local/wasm-bindgen-$WASM_BINDGEN/bin/wasm-bindgen" \
               bindings/odin/web/build.sh "bindings/odin/$app" "target/odin-web-${app#*/}" \
               -collection:lib=bindings/odin -collection:foreign=target/odin-web-foreign
           done
           # The hello app in headless Chrome: its text, an f16 round trip
-          # through Odin's helpers, a press of its button, and its messages
-          # from the locale files build.sh put in the page.
+          # through Odin's helpers, a press of its button, its messages from
+          # the locale files build.sh put in the page, and background work
+          # posting back.
           CHROMEDRIVER="$(command -v chromedriver || echo "$CHROMEWEBDRIVER/chromedriver")" \
             python3 scripts/odin_web_smoke.py target/odin-web-web
           echo "### Odin in a page: $((SECONDS - start)) s" >> "$GITHUB_STEP_SUMMARY"

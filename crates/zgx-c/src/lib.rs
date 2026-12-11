@@ -862,7 +862,7 @@ pub use page::{zgx_app_run, zgx_app_run_with};
 
 // Posting: a function to run on the app's UI thread, from any thread.
 mod post;
-pub use post::zgx_post;
+pub use post::{zgx_background, zgx_post};
 
 /// The app's runtime, for its states and theme.
 ///

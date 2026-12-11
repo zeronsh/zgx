@@ -264,6 +264,7 @@ foreign lib {
 	zgx_retract :: proc(runtime: Raw_Runtime, owner: u64) -> i32 ---
 
 	zgx_post :: proc(f: Raw_Callback, data, user: rawptr, free: Raw_Free) ---
+	zgx_background :: proc(f: Raw_Callback, data, user: rawptr, free: Raw_Free) -> bool ---
 
 	zgx_headless_new :: proc(width: f32, height: f32) -> Raw_Headless ---
 	zgx_headless_runtime :: proc(headless: Raw_Headless) -> Raw_Runtime ---

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """An Odin app in a page, in headless Chrome: bindings/odin/tests/web built
 for a page (bindings/odin/web/build.sh) shows its text and an f16 round
-trip's result, a press of its button counts, and its messages come from the
-locale files build.sh put in the page, in English and then in French.
+trip's result, a press of its button counts, its messages come from the
+locale files build.sh put in the page, in English and then in French, and
+work it gave `ui.background` ran after its `main` returned and posted back.
 
     python3 scripts/odin_web_smoke.py <site>
 
@@ -108,6 +109,8 @@ def main() -> int:
         ok = until("the app's text is shown", lambda: "Hello from Odin" in driver.text(), end)
         ok = until("f16 converts both ways through Odin's helpers", lambda: "half ok" in driver.text(), end) and ok
         ok = until("the count starts at 0", lambda: "Clicked 0 times" in driver.text(), end) and ok
+        ok = until("background work ran at the page's next turn and posted back",
+                   lambda: "background ok" in driver.text(), end) and ok
         if ok:
             driver.click("Add one")
             ok = until("a press of its button counts", lambda: "Clicked 1 times" in driver.text(), end)
