@@ -2340,6 +2340,8 @@ pub(crate) enum MadeMask {
     Gradient(crate::decoration::Gradient),
     /// `set_clip_path`'s.
     Clip(crate::decoration::CssClipPath),
+    /// `set_css_mask`'s.
+    Css(crate::decoration::CssMask),
 }
 /// What few scenes have, by node; each entry goes with its node.
 #[derive(Default)]
@@ -2424,8 +2426,8 @@ struct ColdMaps {
     /// Text filled with a gradient (`set_text_gradient`).
     text_gradients: NodeMap<TextGradient>,
     /// Masks made at the flush for their boxes (`set_mask_gradient`,
-    /// `set_clip_path`), each with the size (and a clip's scale) its image
-    /// was last made at.
+    /// `set_clip_path`, `set_css_mask`), each with the size (and a clip's or
+    /// a CSS mask's scale) its image was last made at.
     mask_gradients: NodeMap<(MadeMask, (f32, f32, f32))>,
     /// The languages nodes say their text is in (`set_language`), for what
     /// they hold.
@@ -10328,10 +10330,11 @@ impl Scene {
             })
         })
     }
-    /// Gradient masks' images (`set_mask_gradient`) and clip paths'
-    /// (`set_clip_path`), and gradient text's (`set_text_gradient`), made
-    /// again for nodes laid out at another size since (a clip's, at another
-    /// scale too): the gradient is the box's.
+    /// Gradient masks' images (`set_mask_gradient`), clip paths'
+    /// (`set_clip_path`) and CSS's masks (`set_css_mask`), and gradient
+    /// text's (`set_text_gradient`), made again for nodes laid out at another
+    /// size since (a clip's or a CSS mask's, at another scale too): the
+    /// gradient is the box's.
     #[cold]
     #[inline(never)]
     fn place_mask_gradients(&mut self) {
@@ -10351,6 +10354,7 @@ impl Scene {
             let key = match of {
                 MadeMask::Gradient(_) => (size.0, size.1, 0.),
                 MadeMask::Clip(_) => (size.0, size.1, scale),
+                MadeMask::Css(_) => (size.0, size.1, scale),
             };
             if *made == key {
                 continue;
@@ -10365,6 +10369,7 @@ impl Scene {
                     })
                 }
                 MadeMask::Clip(clip) => self.clip_mask(*id, clip, size, scale),
+                MadeMask::Css(mask) => mask.mask(size, scale),
             };
             self.set_mask(*id, mask);
         }

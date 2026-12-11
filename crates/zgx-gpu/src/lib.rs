@@ -476,8 +476,8 @@ fn scaled_size(size: (u32, u32), image: &zgx::image::ImageData, scale: f32) -> (
     (side(size.0, image.width()), side(size.1, image.height()))
 }
 use zgx::image::{
-    fitted_size, premultiply,
-    resample::{halve, shrink},
+    fitted_size, level_size, premultiply,
+    resample::{halve, nearest, shrink, towards as resample_towards, towards_next},
 };
 /// Why an image can have no texture: a frame goes on without it.
 const IMAGE_MISSES: [&str; 2] = [
@@ -5964,6 +5964,9 @@ pub struct GpuRenderer {
     /// Image textures: each bound for the quads, its size in bytes, and,
     /// where the CPU wrote its texels, the texture (see `render_direct`).
     images: FxHashMap<u64, ImageTexture>,
+    /// The images held below their own size made of their nearest texels
+    /// (drawn pixelated, `ensure_shown_image`), not averaged down.
+    images_nearest: rustc_hash::FxHashSet<u64>,
     /// Canvas tiles' textures, made at the first (`atlas_tile`).
     tile_atlas: Option<TileAtlas>,
     /// The tiles of the canvas being drawn: each's image, and where its
@@ -6900,6 +6903,7 @@ impl GpuRenderer {
             blurred: None,
             background: Color(0, 0, 0, 0),
             images: FxHashMap::default(),
+            images_nearest: Default::default(),
             tile_atlas: None,
             tile_runs: Vec::new(),
             images_awaited: false,
@@ -16869,9 +16873,10 @@ impl GpuRenderer {
     /// `ensure_image` for `image` drawn as what `node` shows, counted while
     /// it shows it (`drew_image`). Out of line: the frame's draw loop calls
     /// it where it called `ensure_image`, and runs as it did.
-    /// Drawn pixelated (`image_source`), it is held whole: each point takes
-    /// the nearest of its own pixels, as Chrome's do, where drawn smaller
-    /// too, not of pixels averaged down to the size drawn.
+    /// Held at Chrome's mip level for the size drawn (`level_size`). Drawn
+    /// pixelated (`image_source`), that level is made of the nearest of its
+    /// own pixels, each block's top left, as Chrome scales it, not of pixels
+    /// averaged down, and takes no more levels (`mip_image`).
     #[inline(never)]
     fn ensure_shown_image(
         &mut self,
@@ -16884,9 +16889,29 @@ impl GpuRenderer {
         self.drew_image(node, image.id());
         let pixelated = scene.has_image_rendering()
             && scene.image_rendering(node) == zgx::image::ImageRendering::Pixelated;
-        let drawn = drawn.filter(|_| !pixelated);
-        let shown = self.ensure_image(image, drawn, stats)?;
+        // At Chrome's mip level for the size drawn, leaning towards the next
+        // as its GPU samples it; pixelated, that level's texels picked
+        // nearest, as Chrome scales it.
+        let size = level_size(image.width(), image.height(), drawn);
+        let towards = match pixelated {
+            true => NEAREST,
+            false => drawn.map_or(0., |drawn| towards_next(size, drawn)),
+        };
+        // Held below its own size for the other kind of draw this frame or
+        // before (averaged down, or of its nearest texels: a thumbnail
+        // drawn smooth beside it pixelated): held whole instead, its own
+        // pixels, which a pixelated draw takes the nearest of and a smooth
+        // one the mip levels of (`mip_image`).
+        let (size, towards) = match (pixelated || !self.images_nearest.is_empty())
+            && self.images.get(&image.id()).is_some_and(|entry| {
+                entry.3 != (0, 0) && self.images_nearest.contains(&image.id()) != pixelated
+            }) {
+            true => ((image.width().max(1), image.height().max(1)), 0.),
+            false => (size, towards),
+        };
+        let shown = self.ensure_image_at(image, size, towards, stats)?;
         if shown
+            && !pixelated
             && let Some(drawn) = drawn
             && self.image_wants_mips(image, drawn)
         {
@@ -16952,7 +16977,7 @@ impl GpuRenderer {
         if bytes / 3 * 4 + others + self.images_decoding > self.image_budget() {
             return Ok(true);
         }
-        match self.upload_image_levels(image, held, true) {
+        match self.upload_image_levels(image, held, true, 0.) {
             Ok(()) => stats.image_uploads += 1,
             // Its pixels decoding again: drawn as it is until they are.
             Err(error) if error.0 == IMAGE_PENDING => {}
@@ -16988,7 +17013,9 @@ impl GpuRenderer {
     /// `drawn`: its size where it is drawn now, in device pixels (`None`:
     /// all of it). A texture holds it at that size (`fitted_size`): a photo
     /// in a card takes the card's pixels, not the photo's, and is uploaded
-    /// again only as it is drawn larger.
+    /// again only as it is drawn larger. (Out of line, as it was before it
+    /// called `ensure_image_at`: the draw loop runs as it did.)
+    #[inline(never)]
     fn ensure_image(
         &mut self,
         image: &zgx::image::ImageData,
@@ -16996,6 +17023,17 @@ impl GpuRenderer {
         stats: &mut GpuStats,
     ) -> Result<bool, GpuError> {
         let size = fitted_size(image.width(), image.height(), drawn);
+        self.ensure_image_at(image, size, 0., stats)
+    }
+    /// `ensure_image` held at `size`, blended `towards` its next level
+    /// (`resample::towards`) as it uploads.
+    fn ensure_image_at(
+        &mut self,
+        image: &zgx::image::ImageData,
+        size: (u32, u32),
+        towards: f32,
+        stats: &mut GpuStats,
+    ) -> Result<bool, GpuError> {
         if let Some(entry) = self.images.get(&image.id())
             && (entry.3 == (0, 0) || (entry.3.0 >= size.0 && entry.3.1 >= size.1))
         {
@@ -17029,7 +17067,7 @@ impl GpuRenderer {
                 return Ok(true);
             }
         }
-        match self.upload_image_at(image, size) {
+        match self.upload_image_at(image, size, towards) {
             Ok(()) => {}
             // Its pixels decoding: drawn once they are, or as it was till then.
             Err(error) if error.0 == IMAGE_PENDING => {
@@ -17048,7 +17086,7 @@ impl GpuRenderer {
         Ok(true)
     }
     fn upload_image(&mut self, image: &zgx::image::ImageData) -> Result<(), GpuError> {
-        self.upload_image_at(image, (image.width().max(1), image.height().max(1)))
+        self.upload_image_at(image, (image.width().max(1), image.height().max(1)), 0.)
     }
     /// The bytes image textures may hold: four of this window's frames, and
     /// at least `IMAGE_TEXTURES`. With images held at the size they are
@@ -17237,8 +17275,9 @@ impl GpuRenderer {
         &mut self,
         image: &zgx::image::ImageData,
         wanted: (u32, u32),
+        towards: f32,
     ) -> Result<(), GpuError> {
-        self.upload_image_levels(image, wanted, false)
+        self.upload_image_levels(image, wanted, false, towards)
     }
     /// `upload_image_at`, with mip levels where `mips` or its texture had
     /// them (`mip_image`).
@@ -17247,6 +17286,7 @@ impl GpuRenderer {
         image: &zgx::image::ImageData,
         wanted: (u32, u32),
         mips: bool,
+        towards: f32,
     ) -> Result<(), GpuError> {
         if let Some(frame) = image.gpu_frame() {
             return self.render_view(image, frame);
@@ -17369,12 +17409,19 @@ impl GpuRenderer {
             }
         };
         drop(source);
-        // Halved while still at least its size, averaging premultiplied
-        // texels four to one (mip levels), then to its size exactly by area:
-        // as sharp as it is drawn, without shimmer. With mip levels, its own
-        // level at least that size and those below it, as Chrome's levels
-        // are: a level of the image, not of its size drawn (a third more of
-        // up to four times the bytes, for images drawn smaller too).
+        // Halved while still at least its size (its level, `level_size`),
+        // averaging premultiplied texels four to one, then to a size between
+        // levels (a budget's) by area. Drawn pixelated, its level made of the
+        // nearest texels (`towards` `NEAREST`); at its level, leaning towards
+        // the next as Chrome's GPU samples it (`towards`): drawn, it is
+        // sampled once, bilinearly. With mip levels, its own level at least
+        // that size and those below it, as Chrome's levels are: a level of
+        // the image, not of its size drawn (a third more of up to four times
+        // the bytes, for images drawn smaller too).
+        if towards == NEAREST && (w, h) != (width, height) {
+            pixels = nearest(&pixels, w, h, (width, height));
+            (w, h) = (width, height);
+        }
         while w.div_ceil(2) >= width && h.div_ceil(2) >= height && (w, h) != (1, 1) {
             (pixels, w, h) = halve(&pixels, w, h);
         }
@@ -17382,6 +17429,8 @@ impl GpuRenderer {
             false => {
                 if (w, h) != (width, height) {
                     pixels = shrink(&pixels, w, h, (width, height));
+                } else if towards > 0. {
+                    pixels = resample_towards(&pixels, w, h, towards);
                 }
                 let texture = image_texture(&self.device, self.unified, width, height, 1);
                 self.write_texels(&texture, (0, 0, width, height), &mut pixels);
@@ -17433,6 +17482,11 @@ impl GpuRenderer {
             true => (0, 0),
             false => (width, height),
         };
+        if towards == NEAREST && held_size != (0, 0) {
+            self.images_nearest.insert(image.id());
+        } else if !self.images_nearest.is_empty() {
+            self.images_nearest.remove(&image.id());
+        }
         self.images_outgoing.remove(&image.id());
         self.images
             .insert(image.id(), (bind, bytes, Some(texture), held_size));
@@ -22571,7 +22625,8 @@ fn area_quad(
                 Some(stops),
             )
         }
-        Brush::Radial { .. } | Brush::Conic { .. } | Brush::Slash { .. } => return None,
+        // Radial, conic, CSS's and slashed brushes, and any later one, rasterize.
+        _ => return None,
     };
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for [x, y] in top.iter().chain(&bottom) {
@@ -23766,6 +23821,9 @@ fn blit_group(
         }],
     })
 }
+/// `towards` for an image drawn pixelated: its level made of the nearest
+/// texels (`resample::nearest`), not their mean.
+const NEAREST: f32 = -1.;
 /// `r` grown to whole physical pixels, as `scissor` rounds it.
 /// `rect` (x, y, width, height) moved so its origin lies on a whole device
 /// pixel, its size kept: as a text node's origin is where its glyphs are
@@ -23774,7 +23832,9 @@ fn blit_group(
 /// `ToPixelSnappedRect` takes it (an icon on a line whose top is a quarter
 /// point off at 2x is drawn whole, not straddling two rows).
 fn snap_origin(rect: [f32; 4], scale: f32) -> [f32; 4] {
-    let snap = |value: f32| (value * scale).round() / scale;
+    // Half a pixel up, as Blink's `LayoutUnit::Round` (-19.5 to -19: a
+    // picture half a pixel left of its layer's origin, inside it).
+    let snap = |value: f32| (value * scale + 0.5).floor() / scale;
     [snap(rect[0]), snap(rect[1]), rect[2], rect[3]]
 }
 fn snap_out(r: Rect, scale: f32) -> Rect {
@@ -25253,6 +25313,25 @@ mod shadow_blur_tests {
 }
 #[cfg(test)]
 mod image_level_tests {
+    /// An image's origin goes to its nearest device pixel, a half one up
+    /// as Blink's `LayoutUnit::Round` takes it, on either side of 0: a
+    /// cover picture's half pixel left of its box inside a turned layer
+    /// lands where Chrome's does.
+    #[test]
+    fn snap_origin_rounds_half_a_pixel_up() {
+        assert_eq!(
+            super::snap_origin([-19.5, 3.5, 135., 90.], 1.),
+            [-19., 4., 135., 90.]
+        );
+        assert_eq!(
+            super::snap_origin([-19.75, 0.25, 9., 9.], 2.),
+            [-19.5, 0.5, 9., 9.]
+        );
+        assert_eq!(
+            super::snap_origin([-0.5, -1.4, 9., 9.], 1.),
+            [0., -1., 9., 9.]
+        );
+    }
     /// The level an image needs is its coarsest halving still at least as
     /// large as it is drawn, and a halving averages texels four to one.
     #[test]
@@ -25265,6 +25344,19 @@ mod image_level_tests {
             super::fitted_size(4000, 3000, Some((600., 840.))),
             (1120, 840)
         );
+        // A picture at Chrome's level (cc's `GetLevelForSize`): halvings,
+        // rounding up, while both axes stay at least as large as drawn.
+        assert_eq!(
+            super::level_size(4000, 3000, Some((1120., 840.))),
+            (2000, 1500)
+        );
+        assert_eq!(
+            super::level_size(4000, 3000, Some((1000., 750.))),
+            (1000, 750)
+        );
+        assert_eq!(super::level_size(192, 128, Some((86.4, 57.6))), (96, 64));
+        assert_eq!(super::level_size(192, 128, Some((144., 96.))), (192, 128));
+        assert_eq!(super::level_size(5, 3, Some((0., 0.))), (1, 1));
         assert_eq!(
             super::fitted_size(4000, 3000, Some((9000., 1.))),
             (4000, 3000)
@@ -25278,7 +25370,8 @@ mod image_level_tests {
         let (out, w, h) = super::halve(&[0, 0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 255], 3, 1);
         assert_eq!((w, h), (2, 1));
         assert_eq!(out, [128, 128, 128, 128, 255, 0, 0, 255]);
-        // Three to two by area: the middle texel shared half and half.
+        // Three to two by area (a budget's size, between levels): the
+        // middle texel shared half and half.
         let row = [0, 0, 0, 255, 120, 120, 120, 255, 240, 240, 240, 255];
         assert_eq!(
             super::shrink(&row, 3, 1, (2, 1)),
