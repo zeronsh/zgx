@@ -508,3 +508,17 @@ took its keys with its input method off, and `fcitx5-remote` acted on the
 context gone. `Ime` keeps the window whose context has the focus
 (`focus`/`unfocus` in `platform_impl/linux/x11/ime/mod.rs`) and focuses the
 new context of that window. `scripts/x11_xim_fcitx_smoke.py`.
+
+## X11: a preedit's XIM feedback
+
+An XIM server marks each character of its preedit (`XIMText.feedback`:
+`XIMReverse`, `XIMUnderline`, `XIMHighlight`), the clause being converted
+apart from the rest, which winit's draw callback dropped. The callback keeps
+the marks beside the text (`ImeContextClientData::feedback` in
+`platform_impl/linux/x11/ime/context.rs`, a draw with no string changing
+only the marks), and each preedit update carries them as byte ranges
+(`ImeEvent::Update`). The event processor sets them while the
+`Ime::Preedit` callback runs (`platform_impl/linux/x11/ime/mod.rs`,
+`event_processor.rs`): `winit::platform::x11::ime_preedit_feedback`
+(`src/platform/x11.rs`). zgx-desktop draws the reversed or highlighted run
+as the clause converted. `scripts/x11_xim_fcitx_smoke.py --styles`.

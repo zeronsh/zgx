@@ -3,6 +3,7 @@ use winit::event::Ime;
 use zgx::{
     input::InputEvent,
     scene::NodeId,
+    text_edit::ClauseStyle,
     widgets::{LayoutFeedbackError, Ui},
 };
 
@@ -224,6 +225,13 @@ pub(crate) fn dispatch(
     {
         return Ok(None);
     }
+    // How an X input method marks the composition (XIM feedback), as clauses.
+    let styled = match &event {
+        Ime::Preedit(text, cursor) => {
+            xim_clauses(text).map(|clauses| (text.clone(), preedit_cursor(text, *cursor), clauses))
+        }
+        _ => None,
+    };
     let event = match event {
         Ime::Enabled => return Ok(None),
         Ime::Disabled => InputEvent::ImePreedit {
@@ -237,11 +245,62 @@ pub(crate) fn dispatch(
         Ime::Commit(text) => InputEvent::ImeCommit(text),
     };
     let result = ui.try_dispatch(event)?;
+    // The composition the editor took, marked as the input method marks it.
+    if let Some((text, cursor, clauses)) = styled
+        && let Some(editor) = editable_editor(ui, true)
+        && editor
+            .editor
+            .borrow()
+            .preedit()
+            .is_some_and(|preedit| preedit.text == text)
+    {
+        editor.set_composition(&text, cursor, &clauses);
+    }
     // Custom handlers may reject or replace preedit. Keyboard suppression must
     // follow the editor's actual state, not the text of the incoming event.
     Ok(Some(
         !result.focus_changed && composition_target(ui) == session_target,
     ))
+}
+
+/// The clauses an X input method (XIM) marks `text` with, the preedit being
+/// handled: its reversed or highlighted run (`XIMReverse`, `XIMHighlight`:
+/// fcitx5's highlight, IBus's background) is the clause being converted,
+/// drawn with the thick underline, and an underlined run (`XIMUnderline`) a
+/// thin one, as GTK's XIM context underlines it; a run with neither, none.
+/// `None` where nothing is reversed or highlighted: the composition's own
+/// underline, as before.
+#[cfg(all(target_os = "linux", zgx_winit_patched))]
+fn xim_clauses(text: &str) -> Option<Vec<(std::ops::Range<usize>, ClauseStyle)>> {
+    clauses_of_feedback(text, winit::platform::x11::ime_preedit_feedback())
+}
+#[cfg(not(all(target_os = "linux", zgx_winit_patched)))]
+fn xim_clauses(_: &str) -> Option<Vec<(std::ops::Range<usize>, ClauseStyle)>> {
+    None
+}
+
+/// `xim_clauses` of `runs`, each `XIMFeedback` over a byte range of `text`.
+#[cfg_attr(not(all(target_os = "linux", zgx_winit_patched)), allow(dead_code))]
+fn clauses_of_feedback(
+    text: &str,
+    runs: Vec<(std::ops::Range<usize>, u32)>,
+) -> Option<Vec<(std::ops::Range<usize>, ClauseStyle)>> {
+    const REVERSE: u32 = 1;
+    const UNDERLINE: u32 = 2;
+    const HIGHLIGHT: u32 = 4;
+    let marked = runs
+        .iter()
+        .any(|(_, bits)| bits & (REVERSE | HIGHLIGHT) != 0);
+    let whole = runs.last().map(|(range, _)| range.end) == Some(text.len());
+    (marked && whole).then(|| {
+        runs.into_iter()
+            .filter_map(|(range, bits)| match bits {
+                bits if bits & (REVERSE | HIGHLIGHT) != 0 => Some((range, ClauseStyle::Target)),
+                bits if bits & UNDERLINE != 0 => Some((range, ClauseStyle::Input)),
+                _ => None,
+            })
+            .collect()
+    })
 }
 
 /// Where the caret sits in a composition. Windows' Korean IME reports the
@@ -267,6 +326,33 @@ fn preedit_cursor(text: &str, cursor: Option<(usize, usize)>) -> Option<(usize, 
 mod tests {
     use super::*;
     use crate::focus_memory::FocusMemory;
+
+    /// An X input method's feedback marks clauses: reversed or highlighted,
+    /// the one converted; underlined, a typed one; neither, none. Without a
+    /// reversed run, or not over the whole text, the composition is drawn as
+    /// it was.
+    #[test]
+    fn xim_feedback_marks_clauses() {
+        // fcitx5's pinyin, its cursor at the start: "ni" highlighted.
+        let text = "ni hao";
+        assert_eq!(
+            clauses_of_feedback(text, vec![(0..2, 3), (2..6, 2)]),
+            Some(vec![
+                (0..2, ClauseStyle::Target),
+                (2..6, ClauseStyle::Input)
+            ])
+        );
+        assert_eq!(
+            clauses_of_feedback("你好", vec![(0..3, 4), (3..6, 0)]),
+            Some(vec![(0..3, ClauseStyle::Target)])
+        );
+        // IBus's libpinyin underlines it all; none marks nothing.
+        assert_eq!(clauses_of_feedback(text, vec![(0..6, 2)]), None);
+        assert_eq!(clauses_of_feedback(text, vec![(0..6, 0)]), None);
+        assert_eq!(clauses_of_feedback(text, Vec::new()), None);
+        // Feedback for another text.
+        assert_eq!(clauses_of_feedback(text, vec![(0..2, 1)]), None);
+    }
 
     /// An editor's input mode is what its input method hears it takes:
     /// Wayland's content purposes, the rest normal.

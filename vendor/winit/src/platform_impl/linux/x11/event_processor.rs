@@ -103,13 +103,16 @@ impl EventProcessor {
         // Drain IME events.
         while let Ok((window, event)) = self.ime_event_receiver.try_recv() {
             let window_id = mkwid(window as xproto::Window);
+            // zgx patch: a preedit's feedback, read while it is handled.
+            let mut feedback = Vec::new();
             let event = match event {
                 ImeEvent::Enabled => WindowEvent::Ime(Ime::Enabled),
                 ImeEvent::Start => {
                     self.is_composing = true;
                     WindowEvent::Ime(Ime::Preedit("".to_owned(), None))
                 },
-                ImeEvent::Update(text, position) if self.is_composing => {
+                ImeEvent::Update(text, position, runs) if self.is_composing => {
+                    feedback = runs;
                     WindowEvent::Ime(Ime::Preedit(text, Some((position, position))))
                 },
                 ImeEvent::End => {
@@ -124,7 +127,9 @@ impl EventProcessor {
                 _ => continue,
             };
 
-            callback(&self.target, Event::WindowEvent { window_id, event });
+            super::ime::with_preedit_feedback(feedback, || {
+                callback(&self.target, Event::WindowEvent { window_id, event })
+            });
         }
     }
 

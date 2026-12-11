@@ -8,6 +8,14 @@ has, so `fcitx5-remote` switches its input method on and "nihao", then
 Space, commits 你好. Before, the new context never had the focus: Fcitx took
 the keys as for no context it knew focused, its input method off, and they
 typed "nihao".
+
+`--styles`: an X input method's marks on a composition reach the editor (XIM
+feedback). Pinyin with the cursor at the preedit's start, as its option has
+it, sends what is before its cursor highlighted (`XIMReverse`) and the rest
+underlined (`XIMUnderline`): typing "nihao", then Left, the highlighted part
+is drawn with the thick underline of the clause being converted and the rest
+with the thin one, as GTK's XIM context and Chrome mark them; before, all of
+it was one thin line.
 """
 import argparse
 import json
@@ -43,6 +51,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=pathlib.Path)
     parser.add_argument('--output', type=pathlib.Path, required=True)
+    parser.add_argument('--styles', action='store_true', help="the composition's marks (XIM feedback)")
     args = parser.parse_args()
     for name in ('Xvfb', 'openbox', 'dbus-daemon', 'fcitx5', 'fcitx5-remote', 'xdotool', 'xprop'):
         if not shutil.which(name):
@@ -62,7 +71,11 @@ def main():
             '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=pinyin\n\n'
             '[Groups/0/Items/0]\nName=keyboard-us\nLayout=\n\n[Groups/0/Items/1]\nName=pinyin\nLayout=\n\n'
             '[GroupOrder]\n0=Default\n')
-        (config / 'conf/pinyin.conf').write_text('PreeditInApplication=True\n')
+        # `--styles`: its cursor at the preedit's start, what is before the
+        # pinyin's own cursor highlighted (fcitx5-chinese-addons,
+        # `PreeditMode::ComposingPinyin`).
+        (config / 'conf/pinyin.conf').write_text(
+            'PreeditInApplication=True\n' + ('PreeditCursorPositionAtBeginning=True\n' if args.styles else ''))
         (config / 'conf/xim.conf').write_text('UseOnTheSpot=True\n')
 
         def launch(name, command, **kwargs):
@@ -149,18 +162,35 @@ def main():
                                              f'(fcitx5-remote state {state!r})')
                     time.sleep(.05)
             xdo('type', '--clearmodifiers', '--delay', 90, 'nihao')
-            # Composing: underlined, nothing yet in the field.
-            wait_for('composing', lambda tick: underlines(tick) and first_text(tick) == '')
-            xdo('key', '--clearmodifiers', 'space')
-            wait_for('committed', lambda tick: first_text(tick) == '你好' and not underlines(tick))
+            if args.styles:
+                # All of it before the pinyin's cursor: highlighted, one
+                # thick line.
+                wait_for('typed', lambda tick: underlines(tick) and all(h == 2 for _, _, h in underlines(tick)))
+                xdo('key', '--clearmodifiers', 'Left')
+                # Its cursor back a letter: the highlighted part thick, the
+                # letter after it thin, beside it.
+                lines = underlines(wait_for('left', lambda tick: {h for _, _, h in underlines(tick)} == {1, 2}))
+                thick = [x for x, _, h in lines if h == 2]
+                thin = [x for x, _, h in lines if h == 1]
+                if not max(thick) < min(thin):
+                    raise AssertionError(f'the thin underline is not after the thick one: {lines}')
+                # Its cursor mid-pinyin, Space would convert only what is
+                # before it: Escape ends the composition, nothing committed.
+                xdo('key', '--clearmodifiers', 'Escape')
+                wait_for('cancelled', lambda tick: first_text(tick) == '' and not underlines(tick))
+                checks = ['highlighted preedit: the thick underline', 'highlighted then underlined: thick, then thin']
+            else:
+                # Composing: underlined, nothing yet in the field.
+                wait_for('composing', lambda tick: underlines(tick) and first_text(tick) == '')
+                xdo('key', '--clearmodifiers', 'space')
+                wait_for('committed', lambda tick: first_text(tick) == '你好' and not underlines(tick))
+                checks = ['input method on in the context made at the click', 'nihao composed, 你好 committed']
             subprocess.run(['xdotool', 'windowclose', window], env=env, capture_output=True)
             try:
                 app.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 pass
-            result = dict(result='pass', backend='X11 XIM (on the spot) / Fcitx5 Pinyin',
-                          checks=['input method on in the context made at the click', 'nihao composed, 你好 committed'],
-                          stages=stages)
+            result = dict(result='pass', backend='X11 XIM (on the spot) / Fcitx5 Pinyin', checks=checks, stages=stages)
             (args.output / 'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n')
             print('PASS: ' + ', '.join(result['checks']))
         finally:

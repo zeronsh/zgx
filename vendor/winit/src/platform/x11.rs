@@ -84,6 +84,16 @@ pub fn register_xlib_error_hook(hook: XlibErrorHook) {
     crate::platform_impl::XLIB_ERROR_HOOKS.lock().unwrap().push(hook);
 }
 
+/// zgx patch: how the X input method (XIM) marks the preedit being handled
+/// ([`Ime::Preedit`]): its runs of feedback over byte ranges of its text, each
+/// `XIMFeedback` bits (`XIMReverse` 1, `XIMUnderline` 2, `XIMHighlight` 4,
+/// ...; 0 none). Empty while no preedit is handled, and off X11.
+///
+/// [`Ime::Preedit`]: crate::event::Ime::Preedit
+pub fn ime_preedit_feedback() -> Vec<(std::ops::Range<usize>, u32)> {
+    crate::platform_impl::x11::ime::preedit_feedback()
+}
+
 /// Additional methods on [`ActiveEventLoop`] that are specific to X11.
 pub trait ActiveEventLoopExtX11 {
     /// True if the [`ActiveEventLoop`] uses X11.
