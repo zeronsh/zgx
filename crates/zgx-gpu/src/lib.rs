@@ -11805,10 +11805,8 @@ impl GpuRenderer {
                             } else {
                                 32
                             };
-                            // CSS's order: the first on top, so it draws last
-                            // (a slice backwards, as cheap as forwards).
-                            let shadows = style.shadows();
-                            for shadow in shadows[..shadows.len().min(shown)].iter().rev() {
+                            // CSS's order: the first on top, so it draws last.
+                            for shadow in style.shadows().iter().take(shown).rev() {
                                 // A negative spread shrinks the box, as CSS's does.
                                 let spread =
                                     shadow.spread.max(-bounds.width.min(bounds.height) * 0.5);
