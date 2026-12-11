@@ -202,6 +202,19 @@ pub(crate) fn canvas_on(
         }
         // Drawn over the fill by the renderer, not rasterized.
         Some(Background::Image { .. } | Background::Shader(_)) => Brush::Solid(style.fill),
+        // Over the fill colour, as CSS's background-image lies over its
+        // background-color.
+        Some(Background::Css(gradient)) => {
+            if style.fill.3 > 0 {
+                canvas.fill(outer.clone(), style.fill);
+            }
+            Brush::Css {
+                gradient: gradient.clone(),
+                rect: Rect::new(0., 0., width, height),
+            }
+        }
+        // A background this renderer predates: the fill alone.
+        Some(_) => Brush::Solid(style.fill),
     };
     canvas.fill(outer.clone(), background);
     let borders = detail
