@@ -199,22 +199,23 @@ const RANGES_KEPT: usize = 2048;
 
 /// Whether text in `font` can be laid out from its words: its attributes
 /// are one span (no fallback families), nothing changes its glyphs after
-/// shaping (masking, letter spacing, hyphenation), its lines aren't
-/// justified, and its paragraphs run left to right.
+/// shaping (masking, letter spacing, hyphenation, another case), its lines
+/// aren't justified, and its paragraphs run left to right.
 pub(super) fn qualifies(font: &FontStyle) -> bool {
     font.fallbacks.is_empty()
         && !font.masked
         && font.letter_spacing == zgx::text_layout::LetterSpacing::ZERO
         // Justified lines widen at their blanks: laid out by the buffer.
         && font.align != zgx::text_layout::TextAlign::Justify
-        // A paragraph right to left (`RTL`) is laid out by the buffer.
-        && !font
-            .features
-            .settings()
-            .iter()
-            .any(|(tag, _)| {
-                [FontFeatures::HYPHENS, FontFeatures::KEEP_WORDS, FontFeatures::RTL].contains(tag)
-            })
+        // A paragraph right to left (`RTL`), or drawn in another case
+        // (`TEXT_TRANSFORM`, its words' glyphs not their text's), is laid out
+        // by the buffer.
+        && !font.features.settings().iter().any(|(tag, _)| {
+            *tag == FontFeatures::HYPHENS
+                || *tag == FontFeatures::KEEP_WORDS
+                || *tag == FontFeatures::RTL
+                || *tag == FontFeatures::TEXT_TRANSFORM
+        })
 }
 
 impl WordCache {
