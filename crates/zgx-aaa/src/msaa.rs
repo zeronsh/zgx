@@ -107,47 +107,86 @@ pub(crate) fn fill_lines(
     if width <= 0 || height <= 0 || width > u16::MAX as i32 || height > u16::MAX as i32 {
         return Mask::default();
     }
-    let mut counts = alloc::vec![0u8; (width * height) as usize];
-    let mut crossings: Vec<(f32, i32)> = Vec::new();
+    // The edges that cross a sample row, by where they start: each sample
+    // row, in order down the mask, takes on those starting at or above it
+    // and lets go of those ending at or above it.
+    let mut edges: Vec<Edge> = lines
+        .iter()
+        .filter(|l| l[1] != l[3])
+        .map(|&[x0, y0, x1, y1]| Edge {
+            x0,
+            y0,
+            dx: x1 - x0,
+            dy: y1 - y0,
+            lo: y0.min(y1),
+            hi: y0.max(y1),
+            winding: if y1 > y0 { 1 } else { -1 },
+        })
+        .collect();
+    edges.sort_unstable_by(|a, b| a.lo.total_cmp(&b.lo));
+    let mut order = *samples;
+    order.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+    let mut data = alloc::vec![0u8; (width * height) as usize];
+    // Each row's sample counts as differences: +1 where a span starts, −1
+    // past where it ends.
+    let mut deltas = alloc::vec![0i16; width as usize + 1];
+    let (mut active, mut crossings): (Vec<usize>, Vec<(f32, i32)>) = (Vec::new(), Vec::new());
+    let mut next = 0;
     for row in 0..height {
-        for &(sx, sy) in samples {
+        let mut any = false;
+        for &(sx, sy) in &order {
             let y = (top + row) as f32 + sy;
+            while next < edges.len() && edges[next].lo <= y {
+                active.push(next);
+                next += 1;
+            }
+            // Half-open in y, so a vertex on the sample row counts once.
+            active.retain(|&e| edges[e].hi > y);
             crossings.clear();
-            for &[x0, y0, x1, y1] in &lines {
-                // Half-open in y, so a vertex on the sample row counts once.
-                let (winding, lo, hi) = match y1 > y0 {
-                    true => (1, y0, y1),
-                    false => (-1, y1, y0),
-                };
-                if y0 == y1 || y < lo || y >= hi {
-                    continue;
+            for &e in &active {
+                let e = &edges[e];
+                if y >= e.lo {
+                    crossings.push((e.x0 + (y - e.y0) * e.dx / e.dy, e.winding));
                 }
-                crossings.push((x0 + (y - y0) * (x1 - x0) / (y1 - y0), winding));
+            }
+            if crossings.len() < 2 {
+                continue;
             }
             crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
             let mut w = 0;
-            for pair in 0..crossings.len() {
+            for pair in 0..crossings.len() - 1 {
                 let (x, dw) = crossings[pair];
                 w += dw;
                 let inside = match rule {
                     FillRule::NonZero => w != 0,
                     FillRule::EvenOdd => w & 1 != 0,
                 };
-                if !inside || pair + 1 == crossings.len() {
+                if !inside {
                     continue;
                 }
                 // Pixels whose sample lies in [x, next).
                 let next = crossings[pair + 1].0;
-                let first = ((x - sx).ceil() as i32 - left).max(0);
-                let end = ((next - sx).ceil() as i32 - left).min(width);
-                for px in first..end {
-                    counts[(row * width + px) as usize] += 1;
+                let first = ((x - sx).ceil() as i32 - left).clamp(0, width);
+                let end = ((next - sx).ceil() as i32 - left).clamp(0, width);
+                if first < end {
+                    deltas[first as usize] += 1;
+                    deltas[end as usize] -= 1;
+                    any = true;
                 }
             }
         }
+        if any {
+            const LEVEL: [u8; 5] = [0, 64, 128, 191, 255];
+            let out = &mut data[(row * width) as usize..][..width as usize];
+            let mut count = 0i16;
+            for (px, delta) in out.iter_mut().zip(&mut deltas) {
+                count += *delta;
+                *delta = 0;
+                *px = LEVEL[count as usize];
+            }
+            deltas[width as usize] = 0;
+        }
     }
-    const LEVEL: [u8; 5] = [0, 64, 128, 191, 255];
-    let data = counts.iter().map(|&n| LEVEL[n as usize]).collect();
     Mask {
         left,
         top,
@@ -155,6 +194,18 @@ pub(crate) fn fill_lines(
         height: height as u32,
         data,
     }
+}
+
+/// A line that crosses sample rows, from (x0, y0) by (dx, dy), over y in
+/// [lo, hi), adding `winding` where it crosses.
+struct Edge {
+    x0: f32,
+    y0: f32,
+    dx: f32,
+    dy: f32,
+    lo: f32,
+    hi: f32,
+    winding: i32,
 }
 
 /// The path as lines (x0, y0, x1, y1), each contour closed.

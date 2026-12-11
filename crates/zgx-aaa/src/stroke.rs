@@ -69,13 +69,57 @@ pub(crate) fn stroke(
     for patch in &writer.patches {
         strip.clear();
         shader.strip(patch, &mut strip);
-        let device = |p: P| [sx * p[0] + kx * p[1] + tx, ky * p[0] + sy * p[1] + ty];
+        for v in &mut strip {
+            *v = [sx * v[0] + kx * v[1] + tx, ky * v[0] + sy * v[1] + ty];
+        }
+        let area = |a: P, b: P, c: P| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        // A strip's triangles alternate in winding; when none folds back
+        // against the rest, they cover what the strip's outline does.
+        let mut sign = 0f32;
+        let folded = strip.windows(3).enumerate().any(|(i, v)| {
+            let a = area(v[0], v[1], v[2]) * if i % 2 == 0 { 1. } else { -1. };
+            match (a == 0., sign == 0.) {
+                (true, _) => false,
+                (false, true) => {
+                    sign = a.signum();
+                    false
+                }
+                (false, false) => a.signum() != sign,
+            }
+        });
+        if sign == 0. {
+            continue;
+        }
+        if !folded {
+            // One side up the strip, the other back down, wound as the
+            // others are (positive).
+            let ring = strip
+                .iter()
+                .step_by(2)
+                .chain(strip.iter().skip(1).step_by(2).rev());
+            let ring: Vec<P> = ring.copied().collect();
+            let twice: f32 = (0..ring.len())
+                .map(|i| {
+                    let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                    a[0] * b[1] - a[1] * b[0]
+                })
+                .sum();
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                if a != b {
+                    lines.push(match twice > 0. {
+                        true => [a[0], a[1], b[0], b[1]],
+                        false => [b[0], b[1], a[0], a[1]],
+                    });
+                }
+            }
+            continue;
+        }
         for v in strip.windows(3) {
-            let (a, b, c) = (device(v[0]), device(v[1]), device(v[2]));
-            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            let (a, b, c) = (v[0], v[1], v[2]);
             // Each triangle wound the same way: where any covers, the
             // stroke does.
-            let (b, c) = match area {
+            let (b, c) = match area(a, b, c) {
                 area if area > 0. => (b, c),
                 area if area < 0. => (c, b),
                 _ => continue,

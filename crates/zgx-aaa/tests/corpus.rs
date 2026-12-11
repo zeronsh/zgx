@@ -173,28 +173,7 @@ fn compare(gpu_name: &str, gpu: Msaa4, scale_name: &str) -> Vec<Row> {
             };
             let (points, verbs) = points_and_verbs(&device);
             onto(&mut aaa, width, height, &fill(&points, &verbs, rule));
-            let gpu = match &shape.stroke {
-                Some(stroke) => {
-                    let (points, verbs) = points_and_verbs(&user);
-                    let stroke = zgx_aaa::Stroke {
-                        width: stroke.width,
-                        cap: match stroke.line_cap {
-                            LineCap::Butt => Cap::Butt,
-                            LineCap::Round => Cap::Round,
-                            LineCap::Square => Cap::Square,
-                        },
-                        join: match stroke.line_join {
-                            LineJoin::Round => Join::Round,
-                            LineJoin::Bevel => Join::Bevel,
-                            _ => Join::Miter,
-                        },
-                        miter_limit: stroke.miter_limit,
-                    };
-                    let [sx, ky, kx, sy, tx, ty] = [to.sx, to.ky, to.kx, to.sy, to.tx, to.ty];
-                    stroke_msaa4(&points, &verbs, &stroke, [sx, ky, kx, sy, tx, ty], gpu)
-                }
-                None => fill_msaa4(&points, &verbs, rule, gpu),
-            };
+            let gpu = ours(shape, &user, to, gpu);
             onto(&mut msaa, width, height, &gpu);
             // tiny-skia, as zgx-resvg draws them.
             match &shape.stroke {
@@ -251,6 +230,31 @@ fn compare(gpu_name: &str, gpu: Msaa4, scale_name: &str) -> Vec<Row> {
         .collect()
 }
 
+/// zgx-aaa's multisampled draw of `shape` (`user`, mapped by `to`).
+fn ours(shape: &Shape, user: &Path, to: Transform, gpu: Msaa4) -> Mask {
+    let Some(stroke) = &shape.stroke else {
+        let (points, verbs) = points_and_verbs(&user.clone().transform(to).unwrap());
+        return fill_msaa4(&points, &verbs, shape.rule, gpu);
+    };
+    let (points, verbs) = points_and_verbs(user);
+    let stroke = zgx_aaa::Stroke {
+        width: stroke.width,
+        cap: match stroke.line_cap {
+            LineCap::Butt => Cap::Butt,
+            LineCap::Round => Cap::Round,
+            LineCap::Square => Cap::Square,
+        },
+        join: match stroke.line_join {
+            LineJoin::Round => Join::Round,
+            LineJoin::Bevel => Join::Bevel,
+            _ => Join::Miter,
+        },
+        miter_limit: stroke.miter_limit,
+    };
+    let transform = [to.sx, to.ky, to.kx, to.sy, to.tx, to.ty];
+    stroke_msaa4(&points, &verbs, &stroke, transform, gpu)
+}
+
 /// zgx-aaa's masks against `gpu`'s references, each scale's means printed;
 /// `fill_msaa4` must come nearer Chrome than tiny-skia, and within `floor`.
 fn masks_fall_as(gpu_name: &str, gpu: Msaa4, floor: f64) {
@@ -274,15 +278,78 @@ fn masks_fall_as(gpu_name: &str, gpu: Msaa4, floor: f64) {
     }
 }
 
-// The floors: Chrome on Metal against Chrome on SwiftShader differs by 0.11
-// to 0.17 levels a pixel on this corpus.
+// Chrome on Metal against Chrome on SwiftShader differs by 0.11 to 0.17
+// levels a pixel on this corpus; zgx-aaa comes within 0.013 of each, and
+// the floor keeps it there.
 
 #[test]
 fn masks_fall_as_chrome_on_metal() {
-    masks_fall_as("metal", Msaa4::METAL, 0.09);
+    masks_fall_as("metal", Msaa4::METAL, 0.03);
 }
 
 #[test]
 fn masks_fall_as_chrome_on_swiftshader() {
-    masks_fall_as("swiftshader", Msaa4::SWIFTSHADER, 0.09);
+    masks_fall_as("swiftshader", Msaa4::SWIFTSHADER, 0.03);
+}
+
+/// `cargo test -p zgx-aaa --release --test corpus -- --ignored --nocapture`:
+/// each shape's draw timed, zgx-aaa's against tiny-skia's (as resvg draws:
+/// into a pixmap, and into an A8 mask), at 1.25x.
+#[test]
+#[ignore]
+fn time_against_tiny_skia() {
+    use std::time::Instant;
+    let scale = 1.25;
+    let side = (CELL * scale) as u32;
+    let paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    let mut pixmap = Pixmap::new(side, side).unwrap();
+    let mut mask = tiny_skia::Mask::new(side, side).unwrap();
+    let to = Transform::from_row(scale, 0., 0., scale, 8. * scale + 0.3, 8. * scale + 0.6);
+    let rounds = 2000;
+    let time = |f: &mut dyn FnMut()| {
+        let mut best = f64::MAX;
+        for _ in 0..5 {
+            let start = Instant::now();
+            for _ in 0..rounds {
+                f();
+            }
+            best = best.min(start.elapsed().as_secs_f64() * 1e6 / rounds as f64);
+        }
+        best
+    };
+    let mut totals = [0f64; 3];
+    println!(
+        "{:18} {:>8} {:>8} {:>8}  (µs a draw)",
+        "shape", "msaa4", "pixmap", "mask"
+    );
+    for shape in shapes() {
+        let user = path(&shape.d);
+        let ours = time(&mut || {
+            std::hint::black_box(ours(&shape, &user, to, Msaa4::METAL));
+        });
+        let rule = match shape.rule {
+            FillRule::EvenOdd => TsRule::EvenOdd,
+            FillRule::NonZero => TsRule::Winding,
+        };
+        let tiny = time(&mut || match &shape.stroke {
+            Some(stroke) => pixmap.stroke_path(&user, &paint, stroke, to, None),
+            None => pixmap.fill_path(&user, &paint, rule, to, None),
+        });
+        let tiny_mask = time(&mut || match &shape.stroke {
+            Some(stroke) => {
+                let outline = user.stroke(stroke, scale).unwrap();
+                mask.fill_path(&outline, TsRule::Winding, true, to)
+            }
+            None => mask.fill_path(&user, rule, true, to),
+        });
+        println!("{:18} {ours:8.2} {tiny:8.2} {tiny_mask:8.2}", shape.name);
+        for (total, t) in totals.iter_mut().zip([ours, tiny, tiny_mask]) {
+            *total += t;
+        }
+    }
+    let [ours, tiny, tiny_mask] = totals;
+    println!("{:18} {ours:8.2} {tiny:8.2} {tiny_mask:8.2}", "total");
 }
