@@ -54,14 +54,33 @@ caches as they were.
    cell probed at `MinContent` (width 0, one word per line) whose min-content
    width or `min_w` then became its column or flex width returned that
    one-word-per-line height as its row height.
+7. In `src/compute/grid/explicit_grid.rs`, the gutter before `auto-fit`
+   tracks that collapse at the end of a grid collapses too, as CSS has a
+   collapsed track's gutters collapse into one. Upstream collapsed only the
+   gutter after each, so two items in `repeat(auto-fit, minmax(100px, 1fr))`
+   across three tracks left a gap at the end: 155 wide each in a 330 grid
+   where Chrome gives 160.
+
+8. In `src/tree/taffy_tree.rs`, a leaf with a measure function lays out
+   through `MeasuredBox`, its style without padding or border, because
+   zgx's measure sizes the whole box. Its style keeps them for the layout
+   around it, so a flex line floors a flex base at them and weighs a
+   shrinking leaf by its content alone, as CSS does. Before, zgx gave its
+   leaves no padding: `basis = 0` with 50 of padding grew from 0, not 50.
+   In `src/compute/grid/types/grid_item.rs`, a grid item's known size is
+   no smaller than its padding and border, so a 2-high item with 10 of
+   padding gives its row 20, as in CSS.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
-layout, measures an automatic minimum only, and does not reuse
+layout, measures an automatic minimum only, collapses the gutter before an
+auto-fit grid's trailing collapsed tracks, lets a measure function size
+a leaf's whole box, and does not reuse
 constrained-axis cache entries for pinned dimensions (the zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
 `viewports_within.rs`, `grid_tracks.rs`'s
-`a_min_content_grid_track_sizes_its_row_to_the_wrapped_height`,
+`a_min_content_grid_track_sizes_its_row_to_the_wrapped_height` and
+`auto_fit_tracks_that_end_the_grid_take_their_gutter_with_them`,
 `layout_automatic_minimum.rs`'s
 `taffy_laid_out_rows_size_a_squeezed_wrapping_text_to_its_wrapped_height`,
 and `scene.rs`'s

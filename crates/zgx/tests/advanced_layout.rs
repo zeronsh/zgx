@@ -532,3 +532,210 @@ fn an_accepted_grid_span_does_not_panic_in_layout() {
         );
     }
 }
+/// A set basis is an item's size along its parent's axis before growing
+/// or shrinking, over its width (or height in a column), as CSS's
+/// `flex-basis` is; its size across stays its own.
+#[test]
+fn a_set_basis_wins_over_the_size_along_the_axis() {
+    let mut ui = Ui::new(500., 400.);
+    let view = ui.mount(
+        column()
+            .w(400.)
+            .items_start()
+            .child(
+                row()
+                    .items_start()
+                    .child(
+                        div()
+                            .id("row")
+                            .w(200.)
+                            .h(30.)
+                            .flex_basis(80.)
+                            .child(div().w(50.).h(10.)),
+                    )
+                    .child(div().id("next").w(20.).h(10.)),
+            )
+            .child(
+                column().h(300.).child(
+                    div()
+                        .id("column")
+                        .w(60.)
+                        .h(200.)
+                        .flex_basis(40.)
+                        .child(div().w(10.).h(5.)),
+                ),
+            ),
+    );
+    ui.prepare_frame();
+    let row = bounds(&ui, &view, "row");
+    near(row.width, 80.);
+    near(row.height, 30.);
+    near(bounds(&ui, &view, "next").x, 80.);
+    let column = bounds(&ui, &view, "column");
+    near(column.height, 40.);
+    near(column.width, 60.);
+}
+
+#[test]
+fn a_flex_basis_holds_its_padding_and_border_and_shrinking_weighs_content() {
+    // A line with a basis set is taffy's. CSS floors a flex base size at
+    // the padding and border (box-sizing: border-box) and weighs a shrink
+    // factor by the content's part. Chrome's numbers.
+    let mut ui = Ui::new(400., 600.);
+    let zero = || div().flex_basis(Length::Px(0.)).flex_grow(1.);
+    let view = ui.mount(
+        column()
+            .items_start()
+            .child(
+                row()
+                    .w(300.)
+                    .child(zero().id("b1").border(10.))
+                    .child(zero().id("b2").h(10.)),
+            )
+            .child(
+                row()
+                    .w(300.)
+                    .child(zero().id("p1").pl(50.).h(10.))
+                    .child(zero().id("p2").h(10.)),
+            )
+            .child(
+                row()
+                    .w(100.)
+                    .child(div().id("s1").flex_basis(Length::Px(100.)).p(40.))
+                    .child(div().id("s2").flex_basis(Length::Px(100.)).h(10.)),
+            ),
+    );
+    ui.prepare_frame();
+    for (id, chrome) in [
+        ("b1", 160.),
+        ("b2", 140.),
+        ("p1", 175.),
+        ("p2", 125.),
+        ("s1", 83.33),
+        ("s2", 16.67),
+    ] {
+        let width = bounds(&ui, &view, id).width;
+        assert!(
+            (width - chrome).abs() < 0.01,
+            "{id}: {width} != Chrome's {chrome}"
+        );
+    }
+    // A grid item set smaller than its padding gives its row its padding.
+    let mut ui = Ui::new(400., 300.);
+    let view = ui.mount(
+        div()
+            .grid()
+            .id("g")
+            .w(300.)
+            .grid_template_columns("100 1fr".parse().unwrap())
+            .items_start()
+            .child(div().id("a").w(2.).h(2.).p(10.))
+            .child(div().id("b").h(10.)),
+    );
+    ui.prepare_frame();
+    let a = bounds(&ui, &view, "a");
+    assert_eq!((a.width, a.height), (20., 20.));
+    assert_eq!(bounds(&ui, &view, "g").height, 20.);
+}
+
+#[test]
+fn an_absolute_box_without_insets_lies_where_it_would_alone() {
+    // CSS's static position: as the sole item of its parent, placed by the
+    // parent's `justify` and its own or the parent's alignment across.
+    let mut ui = Ui::new(400., 400.);
+    let size = ui.signal(10_f32);
+    let grown = size.clone();
+    let view = ui.mount(
+        column()
+            .w(400.)
+            .items_start()
+            .child(
+                row()
+                    .w(200.)
+                    .h(100.)
+                    .justify_center()
+                    .items_center()
+                    .child(div().id("centred").absolute().size(10., 10.))
+                    .child(div().size(10., 10.)),
+            )
+            .child(
+                column().w(200.).h(100.).justify_end().child(
+                    div()
+                        .id("end")
+                        .absolute()
+                        .size(10., 10.)
+                        .align_self(Align::End),
+                ),
+            )
+            .child(
+                overlay()
+                    .w(200.)
+                    .h(100.)
+                    .items_center()
+                    .justify_end()
+                    .child(div().id("overlaid").absolute().size(10., 10.)),
+            )
+            .child(
+                row().w(200.).h(100.).items_center().child(
+                    column().id("growing").absolute().w(10.).child(
+                        div()
+                            .w(10.)
+                            .reactive_style(move || zgx::style::Styles::new().h(grown.get())),
+                    ),
+                ),
+            ),
+    );
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "centred"), Rect::new(95., 45., 10., 10.));
+    assert_eq!(bounds(&ui, &view, "end"), Rect::new(190., 190., 10., 10.));
+    assert_eq!(
+        bounds(&ui, &view, "overlaid"),
+        Rect::new(95., 290., 10., 10.)
+    );
+    assert_eq!(bounds(&ui, &view, "growing").y, 345.);
+    // What it holds grows it, and so moves it: placed again, still centred.
+    size.set(50.);
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "growing").y, 325.);
+}
+
+#[test]
+fn an_absolute_box_moves_to_its_static_place_as_alignments_come() {
+    // The line's alignment, and the box's own, given after the box came.
+    let mut ui = Ui::new(400., 400.);
+    let centred = ui.signal(false);
+    let ends = ui.signal(false);
+    let (line, own) = (centred.clone(), ends.clone());
+    let view =
+        ui.mount(
+            column()
+                .w(400.)
+                .items_start()
+                .child(
+                    row()
+                        .w(200.)
+                        .h(100.)
+                        .reactive_style(move || match line.get() {
+                            true => zgx::style::Styles::new().justify_center().items_center(),
+                            false => zgx::style::Styles::new(),
+                        })
+                        .child(div().id("line").absolute().size(10., 10.)),
+                )
+                .child(column().w(200.).h(100.).child(
+                    div().id("own").absolute().size(10., 10.).reactive_style(
+                        move || match own.get() {
+                            true => zgx::style::Styles::new().align_self(Align::End),
+                            false => zgx::style::Styles::new(),
+                        },
+                    ),
+                )),
+        );
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "line"), Rect::new(0., 0., 10., 10.));
+    assert_eq!(bounds(&ui, &view, "own"), Rect::new(0., 100., 10., 10.));
+    centred.set(true);
+    ends.set(true);
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "line"), Rect::new(95., 45., 10., 10.));
+    assert_eq!(bounds(&ui, &view, "own"), Rect::new(190., 100., 10., 10.));
+}

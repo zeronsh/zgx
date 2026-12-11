@@ -1639,7 +1639,10 @@ fn inlines(
         let now = crate::compose_rich::fade_now();
         spans
             .into_iter()
-            .filter(|span| !span.text.is_empty())
+            // An empty span is nothing, but for its icon (as the desktop's).
+            .filter(|span| {
+                !span.text.is_empty() || span.extras.as_ref().is_some_and(|e| e.icon.is_some())
+            })
             .map(|span| inline(span, &theme, now))
             .collect()
     })
