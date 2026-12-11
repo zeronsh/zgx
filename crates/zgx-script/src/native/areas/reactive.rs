@@ -215,11 +215,19 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     view
 }
 
-/// Calls its function as it drops: with its node.
+/// Calls its function as it drops: with its node (unless a build of its
+/// tree taking its place calls it instead, `native::carried`).
 struct Cleanup((Callback, *mut c_void, *mut c_void));
 impl Drop for Cleanup {
     fn drop(&mut self) {
         let (f, data, user) = self.0;
+        if crate::native::carried((
+            f as usize as u64,
+            data as usize as u64,
+            user as usize as u64,
+        )) {
+            return;
+        }
         // SAFETY: the caller's, live while the node is.
         unsafe { f(data, user) }
     }

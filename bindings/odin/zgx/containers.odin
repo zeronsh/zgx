@@ -392,9 +392,35 @@ Each :: struct {
 	data:  rawptr,
 	// A row per word, keyed by it (`Row.key`), in place of `count` and
 	// `key`.
-	items: Items,
+	items:       Items,
+	// Motion (keyed rows: `key` or `items`; each_motion.odin): rows that
+	// stay slide to where a change puts them (`animate`, over `move_ms`
+	// with `move_ease`, a spring by default); new rows play `enter`, rows
+	// whose items went leave the flow where they stood and play `exit`
+	// (anime's properties, timed by `opts`) before they unmount;
+	// `initial` has the first rows enter too.
+	animate:     bool,
+	move_ms:     f32,
+	move_ease:   string,
+	enter, exit: []Anime_Prop,
+	opts:        Animate,
+	initial:     bool,
+	// Rows the person drags into a new order, or moves with Alt+Up and
+	// Alt+Down: `reorder(from, to, data)` moves the items (places from 0,
+	// `to` where the row ends up). A keyboard move is heard as "Moved
+	// Inbox to position 2 of 5", the row named by `item_label` (its key
+	// without).
+	reorder:     proc(from, to: int, data: rawptr),
+	item_label:  proc(r: Row) -> string,
 }
-each :: proc(e: Each) -> Node {
+// `args` style the box the rows lay out in and name it (`id`, a class:
+// what `filter_items` targets).
+each :: proc(e: Each, args: []Arg = nil) -> Node {
+	if moves(e) {return each_motion(e, args)}
+	return each_with(e, args)
+}
+@(private)
+each_with :: proc(e: Each, args: []Arg) -> Node {
 	own: [3]Raw_Prop
 	switch c in e.count {
 	case int:
@@ -406,15 +432,15 @@ each :: proc(e: Each) -> Node {
 	if e.items != nil {
 		own[0] = {prop = in_containers(EXTRA_EACH_LIST), a = u64(uintptr(e.items))}
 		own[1] = {prop = in_containers(EXTRA_EACH_KEYED_ROW), tag = TAG_FN, a = u64(uintptr(rawptr(call_keyed_row))), b = row, c = data}
-		return node(in_containers(KIND_EACH), nil, own[:2])
+		return node(in_containers(KIND_EACH), args, own[:2])
 	}
 	if e.key != nil {
 		own[1] = {prop = in_containers(EXTRA_EACH_KEYS), tag = TAG_FN, a = u64(uintptr(rawptr(call_keys))), b = u64(uintptr(rawptr(e.key))), c = data}
 		own[2] = {prop = in_containers(EXTRA_EACH_KEYED_ROW), tag = TAG_FN, a = u64(uintptr(rawptr(call_keyed_row))), b = row, c = data}
-		return node(in_containers(KIND_EACH), nil, own[:])
+		return node(in_containers(KIND_EACH), args, own[:])
 	}
 	own[1] = {prop = in_containers(EXTRA_EACH_ROW), tag = TAG_FN, a = u64(uintptr(rawptr(call_row))), b = row, c = data}
-	return node(in_containers(KIND_EACH), nil, own[:2])
+	return node(in_containers(KIND_EACH), args, own[:2])
 }
 
 @(private)

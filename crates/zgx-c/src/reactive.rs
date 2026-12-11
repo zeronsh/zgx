@@ -184,6 +184,67 @@ pub(crate) unsafe fn first(r: *const c_void) -> Option<zgx::compose::NodeHandle>
     unsafe { node_ref(r) }.peek()
 }
 
+/// Takes the ref's first node out of the flow where layout put it, to play
+/// its exit while what follows closes up: absolute in its parent (made a
+/// containing block) at its offset and size, without margins, and leaving
+/// (`NodeHandle::leave`: no input, no focus, not offered to assistive
+/// technology) until it unmounts. False if it holds none, or one never
+/// laid out (never shown: it just goes).
+///
+/// # Safety
+/// `r` is a live ref.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_hold_out(r: *const c_void) -> bool {
+    // SAFETY: the caller's.
+    let Some(handle) = (unsafe { first(r) }) else {
+        return false;
+    };
+    let Some(scene) = handle.scene() else {
+        return false;
+    };
+    let node = handle.node();
+    {
+        let mut scene = scene.borrow_mut();
+        if !scene.contains(node) {
+            return false;
+        }
+        let Some(parent) = scene.parent(node) else {
+            return false;
+        };
+        let b = scene.layout_bounds(node);
+        if b == zgx::scene::Rect::default() {
+            return false;
+        }
+        let origin = scene.layout_bounds(parent);
+        let mut outer = scene.style(parent);
+        if !outer.relative {
+            outer.relative = true;
+            scene.set_style(parent, outer);
+        }
+        let mut style = scene.style(node);
+        let px = zgx::layout::Length::Px;
+        let mut options = style.layout_options.as_deref().copied().unwrap_or_default();
+        options.inset = zgx::layout::EdgeLengths {
+            top: Some(px(b.y - origin.y)),
+            left: Some(px(b.x - origin.x)),
+            ..Default::default()
+        };
+        options.inset_inline = Default::default();
+        options.margin = Default::default();
+        options.margin_inline = Default::default();
+        style.layout_options = Some(std::sync::Arc::new(options));
+        style.absolute = true;
+        style.margin = zgx::scene::Insets::all(0.);
+        style.width = Some(b.width);
+        style.height = Some(b.height);
+        style.width_percent = None;
+        style.height_percent = None;
+        scene.set_style(node, style);
+    }
+    handle.leave();
+    true
+}
+
 /// Focuses its first node (scrolled into view); whether it took focus.
 ///
 /// # Safety

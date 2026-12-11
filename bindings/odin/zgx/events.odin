@@ -521,6 +521,12 @@ call_payload :: proc "c" (data, _: rawptr, payload: u64, _: ^Raw_Drag) -> bool {
 	return true
 }
 @(private)
+call_payload_data :: proc "c" (data, user: rawptr, payload: u64, _: ^Raw_Drag) -> bool {
+	context = handler_context
+	(cast(proc(_: u64, _: rawptr))data)(payload, user)
+	return true
+}
+@(private)
 call_payload_bool :: proc "c" (data, _: rawptr, payload: u64, _: ^Raw_Drag) -> bool {
 	context = handler_context
 	return (cast(proc(_: u64) -> bool)data)(payload)
@@ -598,7 +604,11 @@ on_drag_over_data :: proc(f: proc(payload: u64, at: Drag, data: rawptr), data: r
 	return drag_prop(in_events(EXTRA_ON_DRAG_OVER), rawptr(call_payload_at_data), rawptr(f), data)
 }
 // The drag left it.
-on_drag_leave :: proc(f: proc(payload: u64)) -> Prop {return drag_prop(in_events(EXTRA_ON_DRAG_LEAVE), rawptr(call_payload), rawptr(f))}
+on_drag_leave :: proc {on_drag_leave_plain, on_drag_leave_data}
+on_drag_leave_plain :: proc(f: proc(payload: u64)) -> Prop {return drag_prop(in_events(EXTRA_ON_DRAG_LEAVE), rawptr(call_payload), rawptr(f))}
+on_drag_leave_data :: proc(f: proc(payload: u64, data: rawptr), data: rawptr) -> Prop {
+	return drag_prop(in_events(EXTRA_ON_DRAG_LEAVE), rawptr(call_payload_data), rawptr(f), data)
+}
 // A drag it takes is released over it.
 on_drop :: proc {on_drop_plain, on_drop_data}
 on_drop_plain :: proc(f: proc(payload: u64, at: Drag)) -> Prop {return drag_prop(in_events(EXTRA_ON_DROP), rawptr(call_payload_at), rawptr(f))}

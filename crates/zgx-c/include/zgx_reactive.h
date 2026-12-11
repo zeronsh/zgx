@@ -26,6 +26,7 @@ const void *zgx_ref_new(const zgx_runtime *runtime);
 void zgx_ref_release(const void *ref);
 uint32_t zgx_ref_count(const void *ref);
 bool zgx_ref_bounds(const void *ref, float *out);
+bool zgx_ref_hold_out(const void *ref);
 bool zgx_ref_focus(const void *ref);
 void zgx_ref_blur(const void *ref);
 bool zgx_ref_select_all(const void *ref);

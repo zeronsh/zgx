@@ -1287,11 +1287,27 @@ filter_handler :: proc(o: Owner, target, prop: string, f: proc() -> bool, priori
 		),
 	)
 }
+// What a list (`each`, named by `id` or a class) shows of its items, as
+// `f` gives it: its words (`items`' words, `key`'s keys, or places from 0;
+// a script's list's numbers, or else its items' places from 0), returned
+// in the order they show, after the filters before it by `priority`.
+filter_items :: proc(o: Owner, target: string, f: proc(words: []u64) -> []u64, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_filter_items(current_runtime, u64(o), raw_data(target), uint(len(target)), i32(priority), call_filter_items, rawptr(f), nil, nil),
+	)
+}
+@(private)
+call_filter_items :: proc "c" (data, _: rawptr, words: [^]u64, n: uint, out: Raw_Items_Out) {
+	context = handler_context
+	got := (cast(proc(_: []u64) -> []u64)data)(words[:n])
+	zgx_items_out_set(out, raw_data(got), uint(len(got)))
+}
 filter :: proc {
 	filter_text,
 	filter_bool,
 	filter_number,
 	filter_handler,
+	filter_items,
 }
 
 // Takes back all `o` added, at once wherever it shows; `o` is stale after.

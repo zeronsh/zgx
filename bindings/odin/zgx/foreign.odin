@@ -175,10 +175,12 @@ Raw_Window :: struct {
 Raw_Callback :: #type proc "c" (data: rawptr, user: rawptr)
 Raw_Setup :: #type proc "c" (data: rawptr, app: Raw_App)
 Raw_Text_Out :: distinct rawptr
+Raw_Items_Out :: distinct rawptr
 Raw_Build :: #type proc "c" (data: rawptr, user: rawptr) -> Raw_View
 Raw_Free :: #type proc "c" (data: rawptr, user: rawptr)
 Raw_Filter_Text :: #type proc "c" (data: rawptr, user: rawptr, text: [^]u8, len: uint, out: Raw_Text_Out)
 Raw_Filter_Bool :: #type proc "c" (data: rawptr, user: rawptr, value: bool) -> bool
+Raw_Filter_Items :: #type proc "c" (data: rawptr, user: rawptr, words: [^]u64, n: uint, out: Raw_Items_Out)
 Raw_Filter_Number :: #type proc "c" (data: rawptr, user: rawptr, value: f64) -> f64
 Raw_Filter_Handler :: #type proc "c" (data: rawptr, user: rawptr) -> bool
 Raw_Submit :: #type proc "c" (data: rawptr, user: rawptr, text: [^]u8, len: uint)
@@ -237,6 +239,8 @@ foreign lib {
 	zgx_filter_number :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, prop: [^]u8, prop_len: uint, priority: i32, f: Raw_Filter_Number, data, user: rawptr, free: Raw_Free) -> i32 ---
 	zgx_filter_handler :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, prop: [^]u8, prop_len: uint, priority: i32, f: Raw_Filter_Handler, data, user: rawptr, free: Raw_Free) -> i32 ---
 	zgx_text_out_set :: proc(out: Raw_Text_Out, text: [^]u8, len: uint) ---
+	zgx_filter_items :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, priority: i32, f: Raw_Filter_Items, data, user: rawptr, free: Raw_Free) -> i32 ---
+	zgx_items_out_set :: proc(out: Raw_Items_Out, words: [^]u64, n: uint) ---
 	zgx_retract :: proc(runtime: Raw_Runtime, owner: u64) -> i32 ---
 
 	zgx_post :: proc(f: Raw_Callback, data, user: rawptr, free: Raw_Free) ---
@@ -290,6 +294,7 @@ foreign lib {
 	zgx_ref_release :: proc(ref: rawptr) ---
 	zgx_ref_count :: proc(ref: rawptr) -> u32 ---
 	zgx_ref_bounds :: proc(ref: rawptr, out: ^[4]f32) -> bool ---
+	zgx_ref_hold_out :: proc(ref: rawptr) -> bool ---
 	zgx_ref_focus :: proc(ref: rawptr) -> bool ---
 	zgx_ref_blur :: proc(ref: rawptr) ---
 	zgx_ref_select_all :: proc(ref: rawptr) -> bool ---
@@ -557,6 +562,7 @@ foreign lib {
 	zgx_anime_table_new :: proc() -> rawptr ---
 	zgx_anime_table_free :: proc(table: rawptr) ---
 	zgx_anime_put :: proc(table: rawptr, key: [^]u8, key_len: uint, value: ^Raw_Anime_Value) ---
+	zgx_anime_ready :: proc() -> bool ---
 	zgx_animate :: proc(targets: [^]u8, len: uint, params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_anime_set :: proc(targets: [^]u8, len: uint, props: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_animation_do :: proc(animation: rawptr, op: u32, arg: f64) -> f64 ---
