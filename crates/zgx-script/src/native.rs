@@ -525,6 +525,19 @@ unsafe fn slice<'a, T>(at: *const T, len: usize) -> &'a [T] {
 /// property is live for this call, and every state's and function's for as
 /// long as the view.
 pub unsafe fn build(raw: &RawTree) -> View {
+    if plain() {
+        // SAFETY: the caller's.
+        let tree = unsafe { Plain::of(raw) };
+        // SAFETY: the caller's.
+        let view = unsafe { tree.view() };
+        // Named elements: built again once, if an owner or the app's
+        // first animation comes (`keep`).
+        if tree.named.get() == Some(true) {
+            // SAFETY: the caller's.
+            return keep(view, unsafe { Copied::of(raw) }, (false, false));
+        }
+        return view;
+    }
     let composed = composed();
     if composed.is_none() || !animates() {
         // SAFETY: the caller's.
@@ -559,9 +572,55 @@ pub fn around(element: View, wrapper: View) -> View {
 ///
 /// # Safety
 /// As [`build`]'s.
+#[inline(always)]
 unsafe fn build_row(raw: &RawTree) -> View {
+    if plain() {
+        // SAFETY: the caller's.
+        return unsafe { Plain::of(raw).view() };
+    }
     // SAFETY: the caller's.
     unsafe { tree_view(raw, composed()) }
+}
+
+/// A list's row, its tree written by `write`: built plain (`Plain`), as
+/// before anything could be given or hooked, while nothing has switched
+/// either on (`HOOKED`, one read a row); else given what the nodes above
+/// provided, and built as [`build_row`] builds.
+///
+/// # Safety
+/// As [`build`]'s, for the tree `write` writes.
+#[inline(always)]
+unsafe fn row_view(cx: &Context, write: impl FnOnce(&mut RawTree)) -> View {
+    if !HOOKED.with(std::cell::Cell::get) {
+        let mut out = RawTree::EMPTY;
+        write(&mut out);
+        // SAFETY: the caller's.
+        return unsafe { Plain::of(&out).view() };
+    }
+    // SAFETY: the caller's.
+    unsafe { hooked_row(cx, write) }
+}
+/// [`row_view`]'s row once something is given or hooked.
+///
+/// # Safety
+/// As [`row_view`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn hooked_row(cx: &Context, write: impl FnOnce(&mut RawTree)) -> View {
+    areas::reactive::given(cx, || {
+        let mut out = RawTree::EMPTY;
+        write(&mut out);
+        // SAFETY: the caller's.
+        unsafe { build_row(&out) }
+    })
+}
+
+/// Whether no hook makes the elements of a tree built now (`Plain`): none
+/// has been switched on (`HOOKED`, one read), or none of those switched on
+/// is (a registry since dropped).
+#[inline(always)]
+fn plain() -> bool {
+    !HOOKED.with(std::cell::Cell::get) || (composed().is_none() && animating().is_none() && !ids())
 }
 
 /// `raw`'s view, its elements selectors can name mount points if
@@ -727,6 +786,150 @@ impl Copied {
     }
 }
 
+/// A tree no hook makes elements of (the thread has no registry, no
+/// animation and no ids on): most trees, and every tree of an app that
+/// composes nothing. Its nodes of the core's first kinds, without an
+/// area's properties, are made as they were before any of those existed
+/// (`Plain::made`), each a node's test from `made::<false>`'s path, named
+/// or not (a name makes nothing without a hook); any other, with what it
+/// holds, goes through `made::<false>` (`Plain::rare`). A C app's build and
+/// its lists' rows take only this.
+struct Plain<'a> {
+    nodes: &'a [RawNode],
+    props: &'a [RawProp],
+    kids: &'a [u32],
+    /// Whether it names an element (`flag::NAMED`), once a named node was
+    /// made or a rare node asked (`build` keeps a tree that does): a tree
+    /// whose nodes are all plain and unnamed names none.
+    named: std::cell::Cell<Option<bool>>,
+}
+impl Plain<'_> {
+    /// # Safety
+    /// As [`build`]'s.
+    unsafe fn of(raw: &RawTree) -> Self {
+        // SAFETY: the caller's.
+        unsafe {
+            Plain {
+                nodes: slice(raw.nodes, raw.nodes_len),
+                props: slice(raw.props, raw.props_len),
+                kids: slice(raw.kids, raw.kids_len),
+                named: std::cell::Cell::new(None),
+            }
+        }
+    }
+    /// # Safety
+    /// As [`build`]'s.
+    unsafe fn view(&self) -> View {
+        match self.nodes.len() {
+            0 => div(),
+            // SAFETY: the caller's.
+            len => unsafe { self.made(len - 1) },
+        }
+    }
+    /// Node `at`'s view, with its children's, as [`made`] makes it.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    unsafe fn made(&self, at: usize) -> View {
+        let (raw, props, kids) = (&self.nodes[at], self.props, self.kids);
+        if raw.flags & (flag::AREA | flag::NAMED) != 0 {
+            if raw.flags & flag::AREA != 0 {
+                // SAFETY: the caller's.
+                return unsafe { self.rare(at) };
+            }
+            // A name, with no hook to give it to, makes nothing more
+            // (`made::<false>`'s), but its tree is kept (`build`).
+            self.named.set(Some(true));
+        }
+        let own = props
+            .get(raw.props as usize..(raw.props as usize).saturating_add(raw.props_len as usize))
+            .unwrap_or(&[]);
+        let mut view = match raw.kind {
+            kind::ROW => row(),
+            kind::DIV => div(),
+            // SAFETY: the caller's.
+            kind::TEXT => unsafe { text_of(own) },
+            kind::BUTTON => button(),
+            // SAFETY: the caller's.
+            kind::LIST => unsafe { list_of(own) },
+            kind::COLUMN => column(),
+            // SAFETY: the caller's.
+            _ => return unsafe { self.rare(at) },
+        };
+        if raw.flags & flag::STYLED != 0 {
+            // SAFETY: the caller's.
+            view = unsafe { styled(view, own) };
+        } else {
+            // A transform's parts and single corners combine (`apply_in`);
+            // every other style applies alone, as it is read.
+            let combined = own.iter().any(|p| {
+                Prop::ALL
+                    .get(p.prop as usize)
+                    .is_some_and(|prop| is_transform(*prop) || is_corner(*prop))
+            });
+            let mut lits: smallvec::SmallVec<[(Prop, Lit); 8]> = smallvec::SmallVec::new();
+            for p in own {
+                match p.prop {
+                    extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
+                        // SAFETY: a function of this type, the caller's.
+                        let f: Callback =
+                            unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
+                        let (data, user) =
+                            (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                        // SAFETY: the caller's: live as long as the view.
+                        view = view.on_click(move || unsafe { f(data, user) });
+                    }
+                    // Texts, lists' settings and what selectors match: read apart.
+                    0xF000.. => {}
+                    prop => {
+                        if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
+                            if combined {
+                                lits.push((*prop, lit));
+                            } else {
+                                apply(view.styles_mut(), *prop, &lit);
+                            }
+                        }
+                    }
+                }
+            }
+            if !lits.is_empty() {
+                apply_in(view.styles_mut(), &lits);
+            }
+        }
+        let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
+        for &kid in kids.get(range).unwrap_or(&[]) {
+            if (kid as usize) < at {
+                // SAFETY: the caller's.
+                view = view.child(unsafe { self.made(kid as usize) });
+            }
+        }
+        view
+    }
+    /// Node `at`, of a later kind or with an area's properties, made whole
+    /// by `made::<false>`.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    #[cold]
+    #[inline(never)]
+    unsafe fn rare(&self, at: usize) -> View {
+        if self.named.get().is_none() {
+            let named = self.nodes.iter().any(|n| n.flags & flag::NAMED != 0);
+            self.named.set(Some(named));
+        }
+        let tree = Tree {
+            nodes: self.nodes,
+            props: self.props,
+            kids: self.kids,
+            composed: None,
+            animating: None,
+            ids: false,
+        };
+        // SAFETY: the caller's.
+        unsafe { made::<false>(&tree, at) }
+    }
+}
+
 struct Tree<'a> {
     nodes: &'a [RawNode],
     props: &'a [RawProp],
@@ -754,6 +957,11 @@ impl Tree<'_> {
 
 thread_local! {
     static IDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether [`ids_on`], [`compose_on`] or [`animate_on`] has been called
+    /// on this thread, or a node has provided a value: until then, a tree
+    /// builds without asking each (`plain`), and a row without asking what
+    /// it was given (`row_view`).
+    static HOOKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// From now on, on this thread, an element's `ID` becomes its `View::id`,
@@ -763,6 +971,12 @@ thread_local! {
 #[doc(hidden)]
 pub fn ids_on() {
     IDS.with(|ids| ids.set(true));
+    hooked_on();
+}
+/// Trees and rows built on this thread from now on ask how they are
+/// built (`HOOKED`).
+pub(crate) fn hooked_on() {
+    HOOKED.with(|hooked| hooked.set(true));
 }
 /// Whether [`ids_on`] has been called on this thread.
 pub(crate) fn ids() -> bool {
@@ -965,6 +1179,7 @@ thread_local! {
 /// app that never animates links none of it.
 pub(crate) fn animate_on(animating: &'static crate::native::areas::anim::anime::Animating) {
     ANIMATING.with(|on| on.set(Some(animating)));
+    hooked_on();
 }
 pub(crate) fn animating() -> Option<&'static crate::native::areas::anim::anime::Animating> {
     ANIMATING.with(std::cell::Cell::get)
@@ -979,6 +1194,7 @@ fn animates() -> bool {
 /// make named elements mount points.
 pub(crate) fn compose_on() {
     COMPOSING.with(|on| on.set(Some(&COMPOSED)));
+    hooked_on();
 }
 /// How named elements are made, while the thread has a registry.
 fn composed() -> Option<&'static Composed> {
@@ -1533,13 +1749,20 @@ unsafe fn text_of(own: &[RawProp]) -> View {
                         Part::Num(n) => {
                             let _ = write!(out, "{}", crate::Value::Num(n.get()));
                         }
-                        Part::Text(t) => t.with(|t| out.push_str(t)),
+                        Part::Text(t) => pushed(&mut out, t),
                     }
                 }
                 out
             })
         }
     }
+}
+
+/// `t`'s text pushed onto `out`: a text's string state, out of the
+/// closure joining its parts, which costs a text of numbers what it did.
+#[inline(never)]
+fn pushed(out: &mut String, t: &Signal<String>) {
+    t.with(|t| out.push_str(t));
 }
 
 unsafe fn str_of<'a>(p: &RawProp) -> &'a str {
@@ -1709,14 +1932,8 @@ unsafe fn list_of(own: &[RawProp]) -> View {
         count,
         |index| index,
         move |_, index, cx| {
-            areas::reactive::given(cx, || {
-                let mut out = RawTree::EMPTY;
-                // SAFETY: the caller's: a whole tree written, or none.
-                unsafe {
-                    f(data, user, index as u64, &mut out);
-                    build_row(&out)
-                }
-            })
+            // SAFETY: the caller's: a whole tree written, or none.
+            unsafe { row_view(cx, |out| f(data, user, index as u64, out)) }
         },
     )
 }
@@ -1796,26 +2013,18 @@ impl Rows {
             // later allocation with it (+0.09% in micro-vscroll-variable-c).
             if row_user.is_null() {
                 let plain = move |_, index: usize, cx: &mut Context| {
-                    areas::reactive::given(cx, || {
-                        let mut out = RawTree::EMPTY;
-                        // SAFETY: the caller's: a whole tree written, or none.
-                        unsafe {
-                            f(row_data, std::ptr::null_mut(), index as u64, &mut out);
-                            build_row(&out)
-                        }
-                    })
+                    // SAFETY: the caller's: a whole tree written, or none.
+                    unsafe {
+                        row_view(cx, |out| {
+                            f(row_data, std::ptr::null_mut(), index as u64, out)
+                        })
+                    }
                 };
                 return by_place(heights, count, offset, overscan, plain);
             }
             let plain = move |_, index: usize, cx: &mut Context| {
-                areas::reactive::given(cx, || {
-                    let mut out = RawTree::EMPTY;
-                    // SAFETY: the caller's: a whole tree written, or none.
-                    unsafe {
-                        f(row_data, row_user, index as u64, &mut out);
-                        build_row(&out)
-                    }
-                })
+                // SAFETY: the caller's: a whole tree written, or none.
+                unsafe { row_view(cx, |out| f(row_data, row_user, index as u64, out)) }
             };
             return by_place(heights, count, offset, overscan, plain);
         };
@@ -1845,13 +2054,13 @@ impl Rows {
                 set.set(index.get() as i64);
             }));
             let raw = shown.into_raw();
-            let mut out = RawTree::EMPTY;
             // SAFETY: the caller's: a whole tree written, or none; the
             // handle taken back once (the effect's keeps the state).
-            let view = areas::reactive::given(cx, || unsafe {
-                f(row_data, row_user, key, now as u64, raw.cast(), &mut out);
-                build_row(&out)
-            });
+            let view = unsafe {
+                row_view(cx, |out| {
+                    f(row_data, row_user, key, now as u64, raw.cast(), out)
+                })
+            };
             // SAFETY: the handle taken back once.
             drop(unsafe { Signal::<i64>::from_raw(raw) });
             view

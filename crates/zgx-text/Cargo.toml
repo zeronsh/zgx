@@ -20,9 +20,14 @@ hyphens = ["zgx/hyphens", "dep:hypher"]
 hypher = { version = "0.1.8", optional = true }
 smallvec = "1.16"
 zgx = { path = "../zgx", version = "0.2.1", default-features = false }
-cosmic-text = { package = "zgx-cosmic-text", version = "0.19.17", path = "../../vendor/cosmic-text", features = ["shape-run-cache"] }
+cosmic-text = { package = "zgx-cosmic-text", version = "0.19.19", path = "../../vendor/cosmic-text", features = ["shape-run-cache"] }
 unicode-segmentation = "1.12"
 rustc-hash = "2.1"
+
+# Where autohinted faces' glyph styles are kept between launches
+# (autohint_styles.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+swash = { package = "zgx-swash", version = "0.2.12", path = "../../vendor/swash", default-features = false }
 
 # fontconfig's configuration, read as fontdb reads it, for what the system
 # font cache watches (font_cache.rs); fontdb's own, already in the tree.

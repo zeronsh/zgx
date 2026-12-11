@@ -1173,6 +1173,7 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
                     parent,
                     scope,
                     resources,
+                    [None; 3],
                 );
             }
             kind => {
@@ -1272,7 +1273,7 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
                         unreachable!()
                     }
                 };
-                return primitive(view, kind, parent, scope, resources);
+                return primitive(view, kind, parent, scope, resources, [None; 3]);
             }
         }
     }
@@ -1296,7 +1297,7 @@ fn menu_item(
 ) -> Element {
     use super::OVERLAY;
     use crate::theme::tok;
-    super::dim_when_disabled(&mut view);
+    super::dim_when_disabled(&mut view.variants.disabled);
     let mut defaults = super::widget_style(|w| &w.menu_item);
     if OVERLAY.menu_item_min_height.is_some()
         && (view.styles.height.is_some() || view.styles.height_percent.is_some())
@@ -1305,11 +1306,12 @@ fn menu_item(
     }
     defaults.merge(&view.styles);
     view.styles = defaults;
+    let mut looks: Defaults = [None; 3];
     if view.variants.hover.is_none() {
-        view.variants.defaults[0] = Some(|| super::widget_style(|w| &w.menu_hover));
+        looks[0] = Some(|| super::widget_style(|w| &w.menu_hover));
     }
     if view.variants.focus.is_none() {
-        view.variants.defaults[2] = Some(super::menu_focus(&view.styles));
+        looks[2] = Some(super::menu_focus(&view.styles));
     }
     let menu = scope.as_ref().unwrap_or(parent).environment.menu();
     let (trigger, check, shortcut) = match view.rare.as_deref_mut() {
@@ -1362,8 +1364,8 @@ fn menu_item(
         }
     }
     // In a menu the arrows move among its items (one Tab stop: the menu).
-    if menu.is_some() && view.focusable.is_none() {
-        view.focusable = Some(false);
+    if menu.is_some() && view.rare.as_ref().is_none_or(|r| r.focusable.is_none()) {
+        view.rare_mut().focusable = Some(false);
     }
     let mut own = view.click.take();
     view.click = Some(match trigger.clone() {
@@ -1382,7 +1384,7 @@ fn menu_item(
             }
         }),
     });
-    let mut el = primitive(view, ElementKind::Button, parent, scope, resources);
+    let mut el = primitive(view, ElementKind::Button, parent, scope, resources, looks);
     let role = match &check {
         Some((_, true)) => "menuitemradio",
         Some(_) => "menuitemcheckbox",
@@ -1416,7 +1418,7 @@ fn submenu(
     scope: Option<Scope>,
     resources: Resources,
 ) -> Element {
-    super::dim_when_disabled(&mut view);
+    super::dim_when_disabled(&mut view.variants.disabled);
     let trigger = (view.rare.as_mut())
         .and_then(|r| r.portal.as_mut())
         .and_then(|p| p.trigger.take());
@@ -1434,8 +1436,8 @@ fn submenu(
         anchor.id = Some(id);
     }
     // Disabled, its trigger is (it never opens).
-    if let Some(disabled) = view.disabled.take() {
-        anchor.disabled = Some(disabled);
+    if let Some(disabled) = view.rare.as_mut().and_then(|r| r.disabled.take()) {
+        anchor.rare_mut().disabled = Some(disabled);
     }
     let kind = OverlayKind::Submenu;
     overlay(
@@ -1528,8 +1530,10 @@ fn overlay(
         view.styles = defaults;
     }
     // Focus lands on the panel only with nothing in it to take it.
-    if view.focusable.is_none() && !matches!(kind, OverlayKind::Tooltip | OverlayKind::Layer) {
-        view.focusable = Some(false);
+    if view.rare.as_ref().is_none_or(|r| r.focusable.is_none())
+        && !matches!(kind, OverlayKind::Tooltip | OverlayKind::Layer)
+    {
+        view.rare_mut().focusable = Some(false);
     }
     // A bare button opening a menu is a menu button: a press opens it.
     if kind == OverlayKind::Menu
@@ -1603,6 +1607,7 @@ fn overlay(
         parent,
         Some(inner),
         resources,
+        [None; 3],
     );
     let role = match kind {
         OverlayKind::Popover => Some("dialog"),
@@ -1852,16 +1857,25 @@ fn svg_url(bytes: &[u8]) -> String {
     url
 }
 
+/// A widget's own hover, active and focus looks (`Variants::defaults`).
+type Defaults = [Option<fn() -> super::Styles>; 3];
 fn primitive(
     mut view: View,
     kind: ElementKind,
     parent: &Scope,
     own_scope: Option<Scope>,
     resources: Resources,
+    defaults: Defaults,
 ) -> Element {
     let scope = own_scope.as_ref().unwrap_or(parent);
     let mut dropped = Vec::new();
-    let listeners = (!view.events.is_empty()).then(|| Listeners(std::mem::take(&mut view.events)));
+    let listeners = view
+        .rare
+        .as_mut()
+        .map(|r| std::mem::take(&mut r.events))
+        .filter(|events| !events.is_empty())
+        .map(Listeners);
+    let disabled = view.rare.as_mut().and_then(|r| r.disabled.take());
     let mut keymap = None;
     let mut focus_group = None;
     let mut context_menu = None;
@@ -1873,7 +1887,7 @@ fn primitive(
         // The DOM's own `id`, as the app wrote it: `[id=…]` finds it.
         attrs.push(("id", id));
     }
-    match view.focusable {
+    match view.rare.as_ref().and_then(|r| r.focusable) {
         Some(true) => attrs.push(("tabindex", "0".into())),
         Some(false) => attrs.push(("tabindex", "-1".into())),
         None => {}
@@ -2035,7 +2049,8 @@ fn primitive(
         }
         Some(styles)
     };
-    let variants = std::mem::take(&mut view.variants);
+    let mut variants = view.variants.take(view.rare.as_deref_mut());
+    variants.defaults = defaults;
     if variants.reactive.is_some() {
         dropped.push("reactive_interaction");
     }
@@ -2057,10 +2072,10 @@ fn primitive(
         attrs,
         bound_attrs,
         click: view.click.take(),
-        disabled: view.disabled.take(),
+        disabled,
         children: std::mem::take(&mut view.children),
         conditional,
-        on_mount: std::mem::take(&mut view.mounted),
+        on_mount: view.mounted.take().into_iter().collect(),
         scope: own_scope,
         resources,
         contents: view.bits.contents() != super::Contents::Own,
@@ -2350,6 +2365,7 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
             TextAlign::Center => "text-align:center;",
             TextAlign::Right => "text-align:right;",
             TextAlign::End => "text-align:end;",
+            TextAlign::Justify => "text-align:justify;",
             #[allow(unreachable_patterns)]
             _ => "",
         });
@@ -2383,10 +2399,16 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         .and_then(|rare| rare.border_style)
         .map(|style| match style {
             crate::decoration::BorderStyle::Solid => "solid",
+            style if style.is_css_dashed() => "dashed",
             crate::decoration::BorderStyle::Dashed { length, gap } if length <= gap * 0.5 => {
                 "dotted"
             }
-            _ => "dashed",
+            crate::decoration::BorderStyle::Dashed { .. } => "dashed",
+            crate::decoration::BorderStyle::Double => "double",
+            crate::decoration::BorderStyle::Groove => "groove",
+            crate::decoration::BorderStyle::Ridge => "ridge",
+            crate::decoration::BorderStyle::Inset => "inset",
+            crate::decoration::BorderStyle::Outset => "outset",
         })
         .unwrap_or("solid");
     match s.border_edges {
@@ -2468,7 +2490,10 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     if let Some(v) = o.saturate.get() {
         let _ = write!(filter, "saturate({}) ", num(v));
     }
-    if !filter.is_empty() {
+    // CSS's own `filter`, as given: what the styles above were made from.
+    if let Some(given) = (s.rare.as_ref()).and_then(|r| r.cold.as_ref()?.css_filter()) {
+        let _ = write!(css, "filter:{};", given.css());
+    } else if !filter.is_empty() {
         let _ = write!(css, "filter:{};", filter.trim_end());
     }
     if let Some(blur) = o.blur.get() {
@@ -2725,6 +2750,9 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         );
     }
     if let Some(cold) = &r.cold {
+        if let Some(clip) = cold.clip_path() {
+            let _ = write!(css, "clip-path:{};", clip.css());
+        }
         if let Some(z) = cold.z {
             let _ = write!(css, "z-index:{z};");
         }

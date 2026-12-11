@@ -198,12 +198,15 @@ type Ranges = smallvec::SmallVec<[(usize, usize, bool); 16]>;
 const RANGES_KEPT: usize = 2048;
 
 /// Whether text in `font` can be laid out from its words: its attributes
-/// are one span (no fallback families), and nothing changes its glyphs
-/// after shaping (masking, letter spacing, hyphenation).
+/// are one span (no fallback families), nothing changes its glyphs after
+/// shaping (masking, letter spacing, hyphenation), and its lines aren't
+/// justified.
 pub(super) fn qualifies(font: &FontStyle) -> bool {
     font.fallbacks.is_empty()
         && !font.masked
         && font.letter_spacing == zgx::text_layout::LetterSpacing::ZERO
+        // Justified lines widen at their blanks: laid out by the buffer.
+        && font.align != zgx::text_layout::TextAlign::Justify
         && !font
             .features
             .settings()

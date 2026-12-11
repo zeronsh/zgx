@@ -23,17 +23,34 @@ use std::fmt::Write as _;
 use zgx::canvas::GradientStop;
 use zgx::compose::prelude::*;
 use zgx::decoration::Corners;
-use zgx::scene::{BoxShadow, Color, Insets, Transform};
+use zgx::scene::{BlendMode, BoxShadow, Color, Insets, Transform};
 use zgx::widgets::Ui;
 use zgx_gpu::GpuRenderer;
 
+#[path = "chrome_parity/borders.rs"]
+mod borders;
+#[path = "chrome_parity/clips.rs"]
+mod clips;
+#[path = "chrome_parity/filters.rs"]
+mod filters;
+#[path = "chrome_parity/text_breadth.rs"]
+mod text_breadth;
+
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+/// Geist's regular alone, renamed (`Geist Single`, its ASCII): a family of one
+/// face, installed nowhere else, whose bold and italic both draw synthetic.
+const GEIST_SINGLE: &[u8] = include_bytes!("../tests/fonts/GeistSingle-subset.ttf");
 const INK: Color = Color(24, 24, 27, 255);
 const BLUE: Color = Color(37, 99, 235, 255);
 const PAPER: Color = Color(255, 255, 255, 255);
 const NIGHT: Color = Color(17, 24, 39, 255);
 const PANGRAM: &str = "Sphinx of black quartz, judge my vow 4,096";
 const PARAGRAPH: &str = "Retained views lay out once and repaint only what changed, so an idle window does no work at all while it waits.";
+
+#[path = "chrome_parity/outlines.rs"]
+mod outlines;
+#[path = "chrome_parity/shadows.rs"]
+mod shadows;
 
 struct Scene {
     name: &'static str,
@@ -174,6 +191,229 @@ fn gradient(
         el(&format!(
             "{s}background:linear-gradient({degrees}deg,{})",
             css_stops.join(",")
+        )),
+    )
+}
+/// `stops` as zgx's and as a CSS stop list.
+fn stop_list(stops: &[(f32, Color)]) -> (Vec<GradientStop>, String) {
+    (
+        stops
+            .iter()
+            .map(|&(offset, color)| GradientStop { offset, color })
+            .collect(),
+        stops
+            .iter()
+            .map(|&(o, c)| format!("{} {}%", css(c), o * 100.))
+            .collect::<Vec<_>>()
+            .join(","),
+    )
+}
+/// A box rounded `radius` with a radial gradient (`bg_radial`: two or three
+/// stops, the first at 0 and the last at 1), an ellipse about `center`
+/// (fractions of the box) reaching its farthest corner: CSS's default.
+fn radial(
+    (x, y, w, h): (f32, f32, f32, f32),
+    radius: f32,
+    center: (f32, f32),
+    stops: &[(f32, Color)],
+) -> (View, String) {
+    let (v, s) = placed(x, y, w, h);
+    let (list, css_stops) = stop_list(stops);
+    let v = match *list.as_slice() {
+        [a, b] => v.bg_radial(center, 1., [a, b]),
+        [a, b, c] => v.bg_radial(center, 1., [a, b, c]),
+        _ => unreachable!("bg_radial takes two or three stops"),
+    };
+    (
+        v.rounded(radius),
+        el(&format!(
+            "{s}border-radius:{radius}px;background:radial-gradient(ellipse farthest-corner at {}% {}%,{css_stops})",
+            center.0 * 100.,
+            center.1 * 100.
+        )),
+    )
+}
+/// A box with any number of radial stops, through a brush (`bg_fill`):
+/// the same farthest-corner ellipse about `center`.
+fn radial_brush(
+    (x, y, w, h): (f32, f32, f32, f32),
+    center: (f32, f32),
+    stops: &[(f32, Color)],
+) -> (View, String) {
+    let (v, s) = placed(x, y, w, h);
+    let (list, css_stops) = stop_list(stops);
+    let (cx, cy) = (center.0 * w, center.1 * h);
+    // CSS's farthest-corner ellipse keeps farthest-side's ratio: each
+    // radius the farthest side's times √2.
+    let (rx, ry) = (
+        cx.max(w - cx) * std::f32::consts::SQRT_2,
+        cy.max(h - cy) * std::f32::consts::SQRT_2,
+    );
+    let brush = Brush::radial(
+        Affine::scale(rx, ry).then(Affine::translation(cx, cy)),
+        list,
+    )
+    .unwrap();
+    (
+        v.bg_fill(brush),
+        el(&format!(
+            "{s}background:radial-gradient(ellipse farthest-corner at {}% {}%,{css_stops})",
+            center.0 * 100.,
+            center.1 * 100.
+        )),
+    )
+}
+/// A box rounded `radius` with a conic gradient about `center` (fractions
+/// of the box) starting `from` degrees (CSS's: 0 points up, clockwise),
+/// through a brush (`bg_fill`).
+fn conic(
+    (x, y, w, h): (f32, f32, f32, f32),
+    radius: f32,
+    center: (f32, f32),
+    from: f32,
+    stops: &[(f32, Color)],
+) -> (View, String) {
+    let (v, s) = placed(x, y, w, h);
+    let (list, css_stops) = stop_list(stops);
+    // The brush's offset 0 lies along +x; CSS's 0deg points up.
+    let brush = Brush::conic(
+        Affine::rotation((from - 90.).to_radians())
+            .then(Affine::translation(center.0 * w, center.1 * h)),
+        list,
+    )
+    .unwrap();
+    (
+        v.bg_fill(brush).rounded(radius),
+        el(&format!(
+            "{s}border-radius:{radius}px;background:conic-gradient(from {from}deg at {}% {}%,{css_stops})",
+            center.0 * 100.,
+            center.1 * 100.
+        )),
+    )
+}
+/// A shadow as (dx, dy, CSS's blur, spread, colour).
+type Shadow = (f32, f32, f32, f32, Color);
+/// CSS's `box-shadow` list for `shadows`, `inset` or not; zgx's sigma is
+/// half CSS's blur.
+fn shadow_list(shadows: &[Shadow], inset: bool) -> (Vec<BoxShadow>, String) {
+    (
+        shadows
+            .iter()
+            .map(|&(dx, dy, blur, spread, color)| BoxShadow {
+                color,
+                offset: Transform { x: dx, y: dy },
+                blur_radius: blur / 2.,
+                spread,
+            })
+            .collect(),
+        shadows
+            .iter()
+            .map(|&(dx, dy, blur, spread, color)| {
+                format!(
+                    "{}{dx}px {dy}px {blur}px {spread}px {}",
+                    if inset { "inset " } else { "" },
+                    css(color)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+    )
+}
+/// A box of `fill` rounded `radius` casting `outer` shadows and `inner`
+/// (inset) ones, each list in CSS's order: the first on top.
+fn shadows_on(
+    fill: Color,
+    (x, y, w, h): (f32, f32, f32, f32),
+    radius: f32,
+    outer: &[Shadow],
+    inner: &[Shadow],
+) -> (View, String) {
+    let (mut v, s) = placed(x, y, w, h);
+    let (outer, outer_css) = shadow_list(outer, false);
+    let (inner, inner_css) = shadow_list(inner, true);
+    let list: Vec<&str> = [outer_css.as_str(), inner_css.as_str()]
+        .into_iter()
+        .filter(|l| !l.is_empty())
+        .collect();
+    v = v.bg(fill).rounded(radius);
+    if !outer.is_empty() {
+        v = v.shadows(outer);
+    }
+    if !inner.is_empty() {
+        v = v.inset_shadows(inner);
+    }
+    (
+        v,
+        el(&format!(
+            "{s}background:{};border-radius:{radius}px;box-shadow:{}",
+            css(fill),
+            list.join(",")
+        )),
+    )
+}
+/// A box of `fill` rounded `radius` mixed with what lies under it by `mode`
+/// (CSS's `mix-blend-mode`, named `name` there).
+fn blended(
+    (x, y, w, h): (f32, f32, f32, f32),
+    fill: Color,
+    radius: f32,
+    mode: BlendMode,
+    name: &str,
+) -> (View, String) {
+    let (v, s) = placed(x, y, w, h);
+    (
+        v.bg(fill).rounded(radius).blend(mode),
+        el(&format!(
+            "{s}background:{};border-radius:{radius}px;mix-blend-mode:{name}",
+            css(fill)
+        )),
+    )
+}
+/// Text whose glyphs show a linear gradient at `degrees` over its box
+/// (CSS's `background-clip: text`), laid out as `words` does.
+fn gradient_words(
+    (x, y, w): (f32, f32, f32),
+    value: &str,
+    (size, weight, line): (f32, u16, f32),
+    degrees: f32,
+    stops: &[(f32, Color)],
+) -> (View, String) {
+    let (v, html) = words(x, y, w, value, size, weight, line, INK);
+    let (list, css_stops) = stop_list(stops);
+    (
+        v.text_gradient(zgx::decoration::Gradient::Linear {
+            angle: (degrees - 90.).to_radians(),
+            stops: list.into(),
+        }),
+        html.replacen(
+            "\">",
+            &format!(
+                ";background:linear-gradient({degrees}deg,{css_stops});-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent\">"
+            ),
+            1,
+        ),
+    )
+}
+/// A box with a linear gradient at `degrees` inside a `border` wide border
+/// of `color`: CSS lays the gradient over the padding box (its origin) and
+/// paints it under the border too (its clip, the border box).
+fn gradient_bordered(
+    (x, y, w, h): (f32, f32, f32, f32),
+    (border, color): (f32, Color),
+    radius: f32,
+    degrees: f32,
+    stops: &[(f32, Color)],
+) -> (View, String) {
+    let (v, s) = placed(x, y, w, h);
+    let (list, css_stops) = stop_list(stops);
+    (
+        v.bg_gradient((degrees - 90.).to_radians(), list)
+            .rounded(radius)
+            .border_color(color)
+            .border_edges(Insets::all(border)),
+        el(&format!(
+            "{s}border-radius:{radius}px;border:{border}px solid {};background:linear-gradient({degrees}deg,{css_stops})",
+            css(color)
         )),
     )
 }
@@ -444,6 +684,215 @@ fn scenes() -> Vec<Scene> {
                     35.,
                     90.,
                     &[(0., BLUE), (1., Color(0, 0, 0, 0))],
+                ),
+            ],
+        ),
+        // Paint past solid fills and linear gradients: radial and conic
+        // gradients, lists of shadows and inset ones, blend modes, text
+        // showing a gradient, and a gradient under a border.
+        scene(
+            "paint_radial",
+            "paint",
+            (360., 130.),
+            PAPER,
+            vec![
+                radial((10., 10., 100., 110.), 0., (0.5, 0.5), &[(0., BLUE), (1., PAPER)]),
+                radial(
+                    (125., 10., 110., 110.),
+                    55.,
+                    (0.3, 0.35),
+                    &[(0., PAPER), (0.35, BLUE), (1., NIGHT)],
+                ),
+                radial(
+                    (250., 10., 100., 50.),
+                    12.,
+                    (0.5, 0.5),
+                    &[(0., red), (1., clear_red)],
+                ),
+                radial_brush(
+                    (250., 70., 100., 50.),
+                    (0.5, 0.5),
+                    &[(0., red), (0.25, PAPER), (0.5, BLUE), (0.75, PAPER), (1., green)],
+                ),
+            ],
+        ),
+        scene(
+            "paint_conic",
+            "paint",
+            (360., 130.),
+            PAPER,
+            vec![
+                conic(
+                    (10., 10., 110., 110.),
+                    55.,
+                    (0.5, 0.5),
+                    0.,
+                    &[(0., red), (0.33, green), (0.67, BLUE), (1., red)],
+                ),
+                conic(
+                    (135., 10., 110., 110.),
+                    0.,
+                    (0.3, 0.6),
+                    45.,
+                    &[(0., NIGHT), (1., PAPER)],
+                ),
+                conic(
+                    (260., 10., 90., 110.),
+                    8.,
+                    (0.5, 0.5),
+                    0.,
+                    &[(0., BLUE), (0.25, BLUE), (0.25, PAPER), (0.5, PAPER), (0.5, BLUE), (0.75, BLUE), (0.75, PAPER), (1., PAPER)],
+                ),
+            ],
+        ),
+        scene(
+            "paint_shadows_multi",
+            "paint",
+            (360., 140.),
+            Color(244, 244, 245, 255),
+            vec![
+                shadows_on(
+                    PAPER,
+                    (25., 25., 90., 80.),
+                    10.,
+                    &[(0., 1., 2., 0., Color(0, 0, 0, 30)), (0., 8., 24., -4., Color(0, 0, 0, 60))],
+                    &[],
+                ),
+                shadows_on(
+                    PAPER,
+                    (140., 25., 90., 80.),
+                    0.,
+                    &[(-6., -6., 0., 0., red), (6., 6., 0., 0., BLUE)],
+                    &[],
+                ),
+                shadows_on(
+                    BLUE,
+                    (255., 30., 80., 70.),
+                    35.,
+                    &[(0., 0., 0., 4., PAPER), (0., 0., 0., 8., BLUE), (0., 0., 16., 8., Color(37, 99, 235, 120))],
+                    &[],
+                ),
+            ],
+        ),
+        scene(
+            "paint_shadows_inset",
+            "paint",
+            (360., 130.),
+            PAPER,
+            vec![
+                shadows_on(
+                    Color(244, 244, 245, 255),
+                    (10., 10., 100., 110.),
+                    10.,
+                    &[],
+                    &[(0., 2., 6., 0., Color(0, 0, 0, 70))],
+                ),
+                shadows_on(
+                    PAPER,
+                    (125., 10., 110., 110.),
+                    0.,
+                    &[],
+                    &[(8., 8., 0., 0., BLUE), (-4., -4., 12., 2., Color(220, 38, 38, 150))],
+                ),
+                shadows_on(
+                    PAPER,
+                    (250., 10., 100., 110.),
+                    50.,
+                    &[(0., 4., 12., 0., Color(0, 0, 0, 50))],
+                    &[(0., 0., 20., 6., Color(37, 99, 235, 160))],
+                ),
+            ],
+        ),
+        scene(
+            "paint_blend",
+            "paint",
+            (360., 130.),
+            PAPER,
+            {
+                let mut items = vec![gradient(
+                    10.,
+                    10.,
+                    340.,
+                    110.,
+                    90.,
+                    &[(0., Color(250, 204, 21, 255)), (0.5, Color(236, 72, 153, 255)), (1., BLUE)],
+                )];
+                let modes = [
+                    (BlendMode::Multiply, "multiply"),
+                    (BlendMode::Screen, "screen"),
+                    (BlendMode::Overlay, "overlay"),
+                    (BlendMode::Difference, "difference"),
+                    (BlendMode::ColorBurn, "color-burn"),
+                    (BlendMode::Luminosity, "luminosity"),
+                ];
+                for (k, (mode, name)) in modes.into_iter().enumerate() {
+                    let (col, row) = ((k % 3) as f32, (k / 3) as f32);
+                    items.push(blended(
+                        (25. + col * 110., 20. + row * 50., 90., 40.),
+                        Color(20, 184, 166, 255),
+                        8.,
+                        mode,
+                        name,
+                    ));
+                }
+                items
+            },
+        ),
+        scene(
+            "paint_text_clip",
+            "paint",
+            (360., 110.),
+            PAPER,
+            vec![
+                gradient_words(
+                    (10., 10., 340.),
+                    "Gradient 48,213",
+                    (36., 700, 44.),
+                    90.,
+                    &[(0., red), (0.5, Color(236, 72, 153, 255)), (1., BLUE)],
+                ),
+                gradient_words(
+                    (10., 62., 340.),
+                    "Requests per second",
+                    (24., 500, 32.),
+                    180.,
+                    &[(0., NIGHT), (1., BLUE)],
+                ),
+            ],
+        ),
+        scene(
+            "paint_bg_border",
+            "paint",
+            (360., 120.),
+            PAPER,
+            vec![
+                gradient_bordered(
+                    (10., 10., 160., 45.),
+                    (8., INK),
+                    0.,
+                    90.,
+                    &[(0., red), (1., BLUE)],
+                ),
+                gradient_bordered(
+                    (190., 10., 160., 45.),
+                    (8., Color(24, 24, 27, 90)),
+                    12.,
+                    90.,
+                    &[(0., red), (1., BLUE)],
+                ),
+                gradient_bordered(
+                    (10., 65., 160., 45.),
+                    (12., Color(255, 255, 255, 120)),
+                    22.,
+                    180.,
+                    &[(0., green), (1., NIGHT)],
+                ),
+                gradient_bordered(
+                    (190., 65., 160., 45.),
+                    (3., BLUE),
+                    6.,
+                    135.,
+                    &[(0., PAPER), (1., Color(250, 204, 21, 255))],
                 ),
             ],
         ),
@@ -799,6 +1248,14 @@ fn scenes() -> Vec<Scene> {
             chips_scene
         },
     ]
+    .into_iter()
+    .chain(borders::scenes())
+    .chain(shadows::scenes())
+    .chain(outlines::scenes())
+    .chain(filters::scenes())
+    .chain(clips::scenes())
+    .chain(text_breadth::scenes())
+    .collect()
 }
 
 /// Opened at `#geometry`, a page writes where Chrome laid out each element
@@ -813,6 +1270,7 @@ if (location.hash == "#geometry") addEventListener("load", () => document.fonts.
     const t = e.childNodes.length == 1 && e.firstChild.nodeType == 3 ? e.firstChild : null;
     if (t) {
       const s = t.data, tops = [];
+      let bottom = -Infinity;
       g.glyphs = {};
       for (let i = 0; i < s.length; i++) {
         const range = document.createRange();
@@ -823,7 +1281,10 @@ if (location.hash == "#geometry") addEventListener("load", () => document.fonts.
         g.glyphs[i] = q.left * px;
         // A space where a line breaks may report the next line's top.
         if (/\s/.test(s[i])) continue;
-        if (!tops.length || Math.abs(q.top - tops[tops.length - 1]) > 1) tops.push(q.top);
+        // A character below the last one starts a line; on one line, a
+        // fallback font's taller box (an emoji's, CJK's) overlaps it.
+        if (q.top >= bottom - 1) tops.push(q.top);
+        bottom = q.bottom;
       }
       // A character's box is its font's ascent above the baseline, which an
       // empty inline-block at the start sits on.
@@ -843,11 +1304,11 @@ if (location.hash == "#geometry") addEventListener("load", () => document.fonts.
 }));
 </script>"##;
 
-fn page(scene: &Scene, font: &str) -> String {
+fn page(scene: &Scene, faces: &str) -> String {
     let mut out = String::new();
     let _ = write!(
         out,
-        "<!doctype html><html><head><meta charset=\"utf-8\"><style>@font-face{{font-family:Geist;src:url(data:font/ttf;base64,{font}) format('truetype');font-weight:100 900}}html,body{{margin:0;padding:0;overflow:hidden}}body{{position:relative;width:{}px;height:{}px;background:{};-webkit-font-smoothing:antialiased}}</style>{GEOMETRY}</head><body>{}</body></html>",
+        "<!doctype html><html><head><meta charset=\"utf-8\"><style>{faces}html,body{{margin:0;padding:0;overflow:hidden}}body{{position:relative;width:{}px;height:{}px;background:{};-webkit-font-smoothing:antialiased}}</style>{GEOMETRY}</head><body>{}</body></html>",
         scene.width,
         scene.height,
         css(scene.ground),
@@ -906,10 +1367,18 @@ fn geometry(
                 .collect();
             let mut glyphs = Vec::new();
             for line in &lines {
-                // The scenes' text is ASCII: a byte is a character is a
-                // grapheme, each of whose left edges `carets` holds.
-                for (k, at) in line.range.clone().enumerate() {
-                    glyphs.push(format!("\"{at}\":{}", line.carets[k] * scale));
+                // Each grapheme's left edge, by where it starts in the text
+                // as the page counts (UTF-16 code units). `carets` holds its
+                // edges in logical order: right to left, its start is its
+                // right.
+                use unicode_segmentation::UnicodeSegmentation;
+                let start = line.range.start;
+                for (k, (at, _)) in text[line.range.clone()].grapheme_indices(true).enumerate() {
+                    let (Some(&a), Some(&b)) = (line.carets.get(k), line.carets.get(k + 1)) else {
+                        break;
+                    };
+                    let index = text[..start + at].encode_utf16().count();
+                    glyphs.push(format!("\"{index}\":{}", a.min(b) * scale));
                 }
             }
             if !g.is_empty() {
@@ -950,7 +1419,12 @@ fn base64(bytes: &[u8]) -> String {
 
 fn render(dir: &std::path::Path, scale: f32) {
     std::fs::create_dir_all(dir).unwrap();
-    let font = base64(GEIST);
+    let faces = format!(
+        "@font-face{{font-family:Geist;src:url(data:font/ttf;base64,{}) format('truetype');font-weight:100 900}}\
+         @font-face{{font-family:'Geist Single';src:url(data:font/ttf;base64,{}) format('truetype')}}",
+        base64(GEIST),
+        base64(GEIST_SINGLE),
+    );
     let mut index = String::new();
     // `run.py --only`: the scenes named, or of the categories named, or
     // whose names start with one ending in `*` (`text_*`); none, every one.
@@ -974,9 +1448,11 @@ fn render(dir: &std::path::Path, scale: f32) {
             eprintln!("zgx on {} ({:?})", info.name, info.backend);
         }
         gpu.set_scale_factor(scale);
-        zgx_gpu::text::FontData::new(GEIST)
-            .unwrap()
-            .install(&mut gpu.text_system().borrow_mut());
+        for font in [GEIST, GEIST_SINGLE] {
+            zgx_gpu::text::FontData::new(font)
+                .unwrap()
+                .install(&mut gpu.text_system().borrow_mut());
+        }
         let mut ui = Ui::new(scene.width, scene.height);
         // As a window's host does: boxes on whole device pixels.
         ui.scene.borrow_mut().set_pixel_scale(scale);
@@ -1010,7 +1486,7 @@ fn render(dir: &std::path::Path, scale: f32) {
                     view: div(),
                     ..scene
                 },
-                &font,
+                &faces,
             ),
         )
         .unwrap();

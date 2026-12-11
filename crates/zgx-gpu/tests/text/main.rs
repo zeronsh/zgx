@@ -1,6 +1,8 @@
 //! Text shaping, glyph atlases, editors and font fallback. One test binary for
 //! the area (see AGENTS.md): a test file goes in the group for its area,
 //! listed here.
+#[path = "../aat_caches_lazy.rs"]
+mod aat_caches_lazy;
 #[cfg(target_os = "macos")]
 #[path = "../cjk_cascade.rs"]
 mod cjk_cascade;
@@ -9,12 +11,18 @@ mod color_glyphs;
 #[cfg(target_os = "macos")]
 #[path = "../core_text_glyphs.rs"]
 mod core_text_glyphs;
+#[path = "../decoration_lines.rs"]
+mod decoration_lines;
 #[path = "../editor_mark_turn.rs"]
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
 mod editor_selection;
+#[path = "../fallback_baseline.rs"]
+mod fallback_baseline;
 #[path = "../fallback_per_character.rs"]
 mod fallback_per_character;
+#[path = "../fallback_span_strut.rs"]
+mod fallback_span_strut;
 #[path = "../first_font.rs"]
 mod first_font;
 #[cfg(target_os = "macos")]
@@ -22,6 +30,8 @@ mod first_font;
 mod flex_wrap_text;
 #[path = "../font_replace.rs"]
 mod font_replace;
+#[path = "../generic_first_family.rs"]
+mod generic_first_family;
 #[path = "../gradient_text.rs"]
 mod gradient_text;
 #[cfg(target_os = "macos")]
@@ -29,6 +39,8 @@ mod gradient_text;
 mod hinting_scale;
 #[path = "../inline_box_glyph.rs"]
 mod inline_box_glyph;
+#[path = "../justify.rs"]
+mod justify;
 #[path = "../letter_spacing_fallback.rs"]
 mod letter_spacing_fallback;
 #[path = "../line_mark_selection.rs"]

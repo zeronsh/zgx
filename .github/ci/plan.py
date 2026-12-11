@@ -222,8 +222,12 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # unless the plan can read which jobs it changed (workflow_jobs,
     # action_jobs: main's `overrides`).
     (ALL, [WORKFLOW, ".github/actions/**"]),
-    # perf's base binaries (which commit's stand in for the base): perf.
-    (("perf",), [".github/ci/gate_base.py"]),
+    # perf's base binaries (which commit's stand in for the base), and the
+    # comment its report posts: perf.
+    (("perf",), [".github/ci/gate_base.py", ".github/ci/pr_comment.py"]),
+    # The Linux image (its Mesa, fonts and Chrome): what Chrome parity's
+    # guard draws on, in linux-gpu (`parity`).
+    (("linux-gpu",), [".github/ci/linux-image/**"]),
     # The planner, admission and the cache prune decide what runs, not what
     # passes: their unit tests run in the plan job on every run (and in
     # linux-lint, against the workspace), and every run exercises plan, admit
@@ -234,6 +238,7 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
         "site/**", "website/**", "changelog.d/**", "CHANGELOG.md", "LICENSE", ".gitignore", ".zed/**",
         ".github/workflows/site.yml", ".github/workflows/changelog.yml", ".github/workflows/release.yml",
         ".github/workflows/d3d12-debug-layer.yml", ".github/workflows/ci-caches.yml",
+        ".github/workflows/d3d11-dxbc.yml",
         ".github/workflows/perf-base.yml",
         ".github/workflows/perf-image.yml",
         ".github/workflows/xeon.yml",
@@ -264,8 +269,19 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # The Odin bindings: tested in linux-odin.
     (("linux-odin",), ["bindings/**"]),
 ]
+# What Chrome parity's scenes draw and lay out with, and its guard: a change
+# to one runs the guard, a step of linux-gpu (the `parity` output), when
+# linux-gpu runs. The image pins Chrome's version; vendor/ holds wgpu and the
+# text stack. A ci.yml change runs it where it runs linux-gpu (`parity`).
+PARITY = [
+    "crates/zgx/**", "crates/zgx-gpu/**", "crates/zgx-text/**", "vendor/**", "Cargo.lock",
+    "scripts/parity/**", ".github/ci/linux-image/**",
+]
+
 # Scripts, after the packages (scripts/perf/fingerprint is one).
 SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
+    # Chrome parity's harness and guard: linux-gpu runs the guard (`parity`).
+    (("linux-gpu",), ["scripts/parity/**"]),
     # The gate and the inlining check, and their tests (linux-lint).
     (("linux-lint", "perf"), ["scripts/perf/**"]),
     # The checks linux-lint runs, and the scripts' own tests.
@@ -397,6 +413,7 @@ def _glob(pattern: str) -> re.Pattern:
 
 
 _COMPILED = [(jobs, [_glob(p) for p in patterns]) for jobs, patterns in RULES]
+_PARITY = [_glob(p) for p in PARITY]
 _SCRIPTS = [(jobs, [_glob(p) for p in patterns]) for jobs, patterns in SCRIPT_RULES]
 _LINUX_ONLY = [_glob(p) for p in LINUX_ONLY]
 # Deepest first: crates/zgx-module/fixture before crates/zgx-module.
@@ -510,6 +527,22 @@ def select(paths: list[str] | None, event: str, labels: set[str] = frozenset(),
     return jobs, why
 
 
+def parity(paths: list[str] | None, event: str, ref: str, jobs: dict[str, bool]) -> tuple[bool, str]:
+    """Whether linux-gpu runs Chrome parity's guard, and why: on every main
+    push it runs on, else when what the scenes draw with changed (PARITY), the
+    workflow changed where it selects linux-gpu, or the files are unknown."""
+    if not jobs["linux-gpu"]:
+        return False, "linux-gpu doesn't run"
+    if paths is None:
+        return True, "changed files unknown"
+    if event == "push" and ref == "refs/heads/main":
+        return True, "main: with every linux-gpu run"
+    for path in paths:
+        if path == WORKFLOW or any(p.match(path) for p in _PARITY):
+            return True, f"`{path}`"
+    return False, "nothing its scenes draw with changed"
+
+
 # xeon --------------------------------------------------------------------------------------------
 #
 # xeon is a self-hosted runner (zeronsh/zgx's alone; jobs in a fresh rootless
@@ -573,14 +606,23 @@ def use_xeon(jobs: dict[str, bool], why: dict[str, str], reason: str) -> None:
 # they wait for nothing in GitHub's queue, at a share of xeon that yields to
 # perf and to Wing (systemd weights): slower a job, but never queued an hour.
 XEON_LINUX_LABEL = "xeon-linux"
+# Batch branches (~/sol-tools/zgx-batch): their Linux jobs wait for xeon-linux.
+BATCH_PREFIX = "batch/"
 XEON_LINUX_BEHIND = 6  # Linux jobs already waiting for xeon-linux: past this, hosted
 
 
-def linux_runner(enabled: bool, own: bool, image: bool | None, jobs: list[dict], now: float) -> tuple[bool, str]:
+def linux_runner(enabled: bool, own: bool, image: bool | None, jobs: list[dict], now: float,
+                 waits: str = "") -> tuple[bool, str]:
     """Whether the Linux jobs run on xeon-linux, and why (or why not).
 
     `image`: whether ghcr has the CI image of this tree's tag (None: couldn't
-    tell). `jobs`: recent jobs that asked for xeon-linux, as perf_runner's."""
+    tell). `jobs`: recent jobs that asked for xeon-linux, as perf_runner's.
+    `waits`: why this run waits its turn there rather than go hosted, behind
+    or not (as long as xeon-linux is up): a push to main, whose jobs there
+    write xeon's warm caches (its job-end hook, zgx-xeon-cache; Dec 10: gpu,
+    wasm and probes never written in a day while main's pushes went hosted),
+    or a batch (~/sol-tools/zgx-batch: one run landing many pull requests,
+    whose Linux jobs waited two hours in the hosted queue with xeon idle)."""
     if not enabled:
         return False, "hosted: the ZGX_LINUX_XEON variable isn't 1"
     if not own:
@@ -590,9 +632,11 @@ def linux_runner(enabled: bool, own: bool, image: bool | None, jobs: list[dict],
     if not image:
         return False, "hosted: the CI image of this tree isn't built (main builds it: linux-image.yml)"
     late = [j for j in jobs if j["status"] == "queued" and now - j["created"] > XEON_LATE]
+    started = [j["started"] for j in jobs if j["started"]]
+    if waits and started and now - max(started) <= XEON_ALIVE:
+        return True, f"xeon-linux: {waits}"
     if late:
         return False, f"hosted: xeon-linux left `{late[0]['name']}` queued {int((now - late[0]['created']) // 60)} min"
-    started = [j["started"] for j in jobs if j["started"]]
     if not started or now - max(started) > XEON_ALIVE:
         return False, f"hosted: no job started on xeon-linux in the last {XEON_ALIVE // 60} min (heartbeat)"
     waiting = sum(1 for j in jobs if j["status"] == "queued")
@@ -872,6 +916,10 @@ def main() -> int:
             why["perf"] = f"{why['perf']}; {reason}"
     image_ref = ""
     linux_xeon = False
+    head_ref = (payload.get("pull_request") or {}).get("head", {}).get("ref", "")
+    waits = ("main's push writes its warm caches" if event == "push" and payload.get("ref") == "refs/heads/main"
+             else "a batch lands many pull requests" if event == "pull_request" and own
+             and head_ref.startswith(BATCH_PREFIX) else "")
     if linux:
         image = None
         if linux_on and own and read_error is None:
@@ -883,8 +931,8 @@ def main() -> int:
         if read_error is not None and linux_on and own:
             linux_xeon, reason = False, f"hosted: couldn't read xeon's jobs ({read_error})"
         else:
-            linux_xeon, reason = linux_runner(linux_on, own, image, seen[XEON_LINUX_LABEL], time.time())
-        if linux_xeon:
+            linux_xeon, reason = linux_runner(linux_on, own, image, seen[XEON_LINUX_LABEL], time.time(), waits=waits)
+        if linux_xeon and not waits:
             try:
                 queued = queued_runs(repo)
             except (OSError, KeyError, ValueError):
@@ -893,6 +941,7 @@ def main() -> int:
         for job in LINUX:
             if jobs[job]:
                 why[job] = f"{why[job]}; {reason}"
+    guard, guard_why = parity(paths, event, payload.get("ref", ""), jobs)
     running = jobs_to_run(*suites_of(jobs))
     if linux_xeon:
         running = on_xeon_linux(running)
@@ -908,6 +957,8 @@ def main() -> int:
         "linux_cache": "xeon-" if linux_xeon else "",
         "pr": str(payload["pull_request"]["number"]) if event == "pull_request" else "",
         "admit": "true" if admitting(jobs, os.environ.get("CI_ADMISSION")) else "false",
+        # linux-gpu's Chrome parity guard (scripts/parity/guard.py): a step, not a job.
+        "parity": "true" if guard else "false",
     }
     with open(os.environ["GITHUB_OUTPUT"], "a") as f:
         for key, value in out.items():
@@ -917,6 +968,7 @@ def main() -> int:
              "| job | runs | because of |", "|---|---|---|"]
     for job, on in jobs.items():
         lines.append(f"| {job} | {'yes' if on else '–'} | {why.get(job, 'not affected')} |")
+    lines += ["", f"Chrome parity guard (in linux-gpu): {'yes' if guard else 'no'}, {guard_why}"]
     lines += ["", f"Reserved runners: `{out['reservation']}`"]
     if event == "pull_request" and not jobs["perf"]:
         lines += ["", f"perf runs on pull requests that change what it measures. Add the `{PERF_LABEL}` "

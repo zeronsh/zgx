@@ -1,7 +1,9 @@
-//! Text below 2x goes on whole device pixels: a glyph repeated along a
-//! line lands on the same pixel phase each time, so it is one image in the
-//! atlas. At 2x it keeps its quarter-pixel places, one image per place, and
-//! on macOS at 1x too, as AppKit's and Chrome's text there.
+//! Text below 2x goes on whole device pixels on Windows, as Windows' own
+//! text does: a glyph repeated along a line lands on the same pixel phase
+//! each time, so it is one image in the atlas. At 2x it keeps its
+//! quarter-pixel places, one image per place, and on macOS and Linux at 1x
+//! too, as Chrome's text there (on Linux, hinting slightly as fontconfig
+//! says by default).
 use zgx::scene::*;
 use zgx_gpu::{GpuRenderer, text::FontData};
 
@@ -41,7 +43,7 @@ fn uploads(text: &str, scale: f32) -> usize {
     gpu.render(&scene, &damage).unwrap().glyph_uploads
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 #[test]
 fn a_glyph_repeated_along_a_line_is_one_image_below_2x() {
     let line = "l".repeat(24);
@@ -56,7 +58,7 @@ fn a_glyph_repeated_along_a_line_is_one_image_below_2x() {
 /// A centred line whose box grows, so only its start moves, keeps its spacing
 /// below 2x: each column of its ink the same, frame after frame, not a letter
 /// a pixel nearer its neighbour as the line's start passes each half pixel.
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 #[test]
 fn a_line_that_only_moves_keeps_its_spacing_below_2x() {
     use zgx::text_layout::{FontStyle, TextAlign};
@@ -104,13 +106,14 @@ fn a_line_that_only_moves_keeps_its_spacing_below_2x() {
     assert!(lines.iter().all(|line| *line == lines[0]));
 }
 
-/// On macOS a glyph keeps its quarter-pixel place at 1x, as Chrome's does
-/// there (AppKit's, by thirds): a centred `o` whose box grows half a pixel
-/// at a time moves its ink a quarter pixel at a time, drawn from its own
-/// image at each place. On whole pixels, two places in four drew alike.
-#[cfg(target_os = "macos")]
+/// On macOS and Linux a glyph keeps its quarter-pixel place at 1x, as
+/// Chrome's does there (AppKit's, by thirds; on Linux, under fontconfig's
+/// default slight hinting): a centred `o` whose box grows half a pixel at a
+/// time moves its ink a quarter pixel at a time, drawn from its own image
+/// at each place. On whole pixels, two places in four drew alike.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn a_glyph_keeps_its_quarter_pixel_place_at_1x_on_macos() {
+fn a_glyph_keeps_its_quarter_pixel_place_at_1x() {
     use zgx::text_layout::{FontStyle, TextAlign};
     let line = "l".repeat(24);
     assert!(
@@ -271,4 +274,47 @@ fn text_keeps_its_own_coverage_on_linux() {
             "{light} and {dark} at {scale}x"
         );
     }
+}
+
+/// On Linux, a glyph's flat top lands on a whole row at 1x: a cap height or
+/// x-height that falls within a pixel is moved to its edge, so the bar
+/// atop an `E` or a `z` is one firm row, not a faint one over a firm one.
+/// So Chrome hints there under fontconfig's default slight hinting
+/// (FreeType's light autohinter). Unhinted, Geist's capitals at 13 px
+/// topped out at a quarter of a pixel's ink. (Stems stay where they fall
+/// across: a bar, not a stem's top, is whole pixels wide.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_flat_top_lands_on_a_whole_row_on_linux() {
+    use std::sync::Arc;
+    let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
+    let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
+    let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
+    FontData::new(GEIST.to_vec()).unwrap().install(&mut fonts);
+    let font = zgx::text_layout::FontStyle {
+        family: "Geist".into(),
+        ..Default::default()
+    };
+    let mut swash = cosmic_text::SwashCache::new();
+    let mut faint = Vec::new();
+    for size in [12f32, 13., 14., 15., 16.] {
+        let text: Arc<str> = "ETZz".into();
+        let (places, ..) = zgx_gpu::plain_glyph_places(
+            &mut fonts, &mut cache, &text, size, &font, 10_000., 100., 1.,
+        )
+        .expect("plain text");
+        assert_eq!(places.len(), 4);
+        for ((key, ..), letter) in places.into_iter().zip(text.chars()) {
+            let image = zgx_gpu::glyph_image(&mut swash, &mut fonts, key).expect("an image");
+            let width = image.placement.width as usize;
+            let top = image.data[..width].iter().max().copied().unwrap_or(0);
+            if top < 230 {
+                faint.push((size, letter, top));
+            }
+        }
+    }
+    assert!(
+        faint.is_empty(),
+        "faint tops (size, letter, ink): {faint:?}"
+    );
 }
