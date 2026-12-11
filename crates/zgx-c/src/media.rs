@@ -114,15 +114,7 @@ pub unsafe extern "C" fn zgx_decode_image(
 ) -> *const c_void {
     // SAFETY: the caller's.
     let bytes = unsafe { crate::bytes(bytes, len) };
-    // Not in a browser yet, as Luau's there.
-    #[cfg(target_arch = "wasm32")]
-    let decoded: Result<Arc<zgx::image::ImageData>, String> = {
-        let _ = bytes;
-        Err("images aren't decoded in the browser yet".into())
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    let decoded = zgx_gpu::assets::decode_image(bytes).map_err(|e| e.0);
-    match decoded {
+    match zgx_decode::decode_image(bytes).map_err(|e| e.0) {
         Ok(image) => Arc::into_raw(image).cast(),
         Err(e) => {
             // SAFETY: the caller's.

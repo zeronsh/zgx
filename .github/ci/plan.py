@@ -191,6 +191,7 @@ CRATE_JOBS = {
     "crates/zgx-c": WORKSPACE + ("linux-wasm", "linux-odin", "perf"),
     "crates/zgx-components": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-desktop": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-decode": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
     "crates/zgx-dom": WORKSPACE + ("linux-wasm",),
     "crates/zgx-fx": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
     "crates/zgx-ghostty-sys": WORKSPACE,
@@ -277,7 +278,7 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
 # linux-gpu runs. The image pins Chrome's version; vendor/ holds wgpu and the
 # text stack. A ci.yml change runs it where it runs linux-gpu (`parity`).
 PARITY = [
-    "crates/zgx/**", "crates/zgx-gpu/**", "crates/zgx-text/**", "vendor/**", "Cargo.lock",
+    "crates/zgx/**", "crates/zgx-gpu/**", "crates/zgx-decode/**", "crates/zgx-text/**", "vendor/**", "Cargo.lock",
     "scripts/parity/**", ".github/ci/linux-image/**",
 ]
 

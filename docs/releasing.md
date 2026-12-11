@@ -12,7 +12,7 @@ zgx 0.2.1 is on crates.io (published 2026-12-05, tag `v0.2.1`; 0.2.0 on 2026-11-
 
 ## What is published
 
-zgx's crates: `zgx`, `zgx-components`, `zgx-text`, `zgx-gpu`, `zgx-3d`, `zgx-audio`, `zgx-module`, `zgx-module-macros`, `zgx-desktop`, `zgx-script`, `zgx-run`, `zgx-terminal` and `zgx-ghostty-sys` (its declarations only; its `link` feature builds Ghostty from a pinned source with Zig). Not published (`publish = false`): `zgx-fx` and `zgx-video` (held: a held crate can be published later, a published name can't be taken back), `zgx-dom`, `zgx-demo` and `zgx-workload` (the benchmarks in `comparisons/`), `zgx-fingerprint` (the perf gate's) and `zgx-module`'s two test fixtures. `zgx-text`, `zgx-audio`, `zgx-module` and `zgx-module-macros` were first published with 0.2.0.
+zgx's crates: `zgx`, `zgx-components`, `zgx-text`, `zgx-decode`, `zgx-gpu`, `zgx-3d`, `zgx-audio`, `zgx-module`, `zgx-module-macros`, `zgx-desktop`, `zgx-script`, `zgx-run`, `zgx-terminal` and `zgx-ghostty-sys` (its declarations only; its `link` feature builds Ghostty from a pinned source with Zig). Not published (`publish = false`): `zgx-fx` and `zgx-video` (held: a held crate can be published later, a published name can't be taken back), `zgx-dom`, `zgx-demo` and `zgx-workload` (the benchmarks in `comparisons/`), `zgx-fingerprint` (the perf gate's) and `zgx-module`'s two test fixtures. `zgx-text`, `zgx-audio`, `zgx-module` and `zgx-module-macros` were first published with 0.2.0. `zgx-decode` (zgx-gpu's image decoding, apart so a page decodes with it) is new after 0.3.0: its first release publishes it, before `zgx-gpu`.
 
 And thirteen forks, as zgx's own crates, published first (`zgx-vte`, `zgx-swash` and `zgx-arboard` from 0.2.0):
 

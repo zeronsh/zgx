@@ -5539,6 +5539,7 @@ dependencies = [
  "zgx-3d",
  "zgx-audio",
  "zgx-components",
+ "zgx-decode",
  "zgx-desktop",
  "zgx-dom",
  "zgx-fingerprint",
@@ -5579,6 +5580,19 @@ dependencies = [
  "zgx-harfrust",
  "zgx-skrifa",
  "zgx-swash",
+]
+
+[[package]]
+name = "zgx-decode"
+version = "0.3.0"
+dependencies = [
+ "gif",
+ "image",
+ "png 0.18.1",
+ "tiny-skia 0.12.0",
+ "zgx",
+ "zgx-resvg",
+ "zgx-zune-jpeg",
 ]
 
 [[package]]
@@ -5730,6 +5744,7 @@ dependencies = [
  "x11rb",
  "zgx",
  "zgx-cosmic-text",
+ "zgx-decode",
  "zgx-fx",
  "zgx-harfrust",
  "zgx-resvg",
@@ -5863,6 +5878,7 @@ dependencies = [
  "zgx-3d",
  "zgx-audio",
  "zgx-components",
+ "zgx-decode",
  "zgx-desktop",
  "zgx-fingerprint",
  "zgx-gpu",

@@ -57,6 +57,9 @@ zgx-script = { path = "../zgx-script", default-features = false, features = ["na
 zgx-fx = { path = "../zgx-fx" }
 # Dates and fuzzy matching outside a tree (`src/components.rs`).
 zgx-components = { path = "../zgx-components" }
+# Pictures from their files' bytes (`zgx_decode_image`), on the desktop and
+# in a page alike: zgx-gpu's decoder.
+zgx-decode = { path = "../zgx-decode", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Sound: sounds, voices, buses and effects (`src/embed/audio.rs`); the
 # system's output only with `audio`. Binaural sound (`hrtf`) has no
 # dependencies of its own.

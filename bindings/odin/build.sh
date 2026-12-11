@@ -35,8 +35,8 @@ profile=${ZGX_C_PROFILE:-release}
 features=${ZGX_C_FEATURES-audio,audio-vorbis,audio-mp3,audio-opus,scene3d,video}
 
 # For a page (wasm32): zgx-dom draws the app in it. The script engine's C++
-# is built with wasi-sdk (zgx-dom's luau-env.sh), and the C++ library it
-# calls is added to the archive, so an app's link needs nothing else. The
+# is built with wasi-sdk (zgx-dom's luau-env.sh), and the C and C++ libraries it
+# calls are added to the archive, so an app's link needs nothing else. The
 # archive is named as an object (foreign.odin says why), and `exports` names
 # what wasm-bindgen's glue calls, for the app's link to keep.
 if [ -n "$web" ]; then
@@ -52,8 +52,11 @@ if [ -n "$web" ]; then
 	rm -rf "$dir"
 	mkdir -p "$dir/static"
 	cp "$target/wasm32-unknown-unknown/$profile/libzgx_c.a" "$dir/static/libzgx_c.o"
+	# The C and C++ libraries the script engine's C++ needs, once each:
+	# luau-env.sh leaves them out of each crate (`-bundle`).
+	sysroot="$WASI_SDK/share/wasi-sysroot/lib/wasm32-wasip1"
 	"$WASI_SDK/bin/llvm-ar" qL "$dir/static/libzgx_c.o" \
-		"$WASI_SDK/share/wasi-sysroot/lib/wasm32-wasip1/eh/libc++.a"
+		"$sysroot/eh/libc++.a" "$sysroot/eh/libc++abi.a" "$sysroot/eh/libunwind.a" "$sysroot/libc.a"
 	"$WASI_SDK/bin/llvm-nm" --defined-only -j "$dir/static/libzgx_c.o" 2>/dev/null |
 		grep -E '^(__wbindgen_|__externref_)' | sort -u | sed 's/^/--export-if-defined=/' >"$dir/static/exports"
 	echo "$dir"
