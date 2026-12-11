@@ -20,6 +20,10 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
             does), which Orca says on focus ("combo box, Apple", as for
             GTK3's), and opens by its one action, as GTK's press does
             (before, Orca said no choice and it had no action).
+  attributes The entry's text tells its font, size (in points), weight and
+            colour as default attributes and as its run's, as GTK's does,
+            and Orca's read-formatting (Orca+F) says them (before, both
+            were empty and Orca said none).
   orca-keys The window says it is active (window:activate), and Orca's
             commands stay Orca's: keypad Enter ("where am I") in the text
             view is spoken and types nothing, as in GTK, where before it
@@ -37,7 +41,7 @@ import sys
 import time
 from platform_smoke import private_runtime, stop, wait_for_wm
 
-CHECKS = ("password", "text", "editable", "drop-down", "orca-keys")
+CHECKS = ("password", "text", "editable", "drop-down", "attributes", "orca-keys")
 
 
 class Session:
@@ -354,6 +358,32 @@ def check_drop_down(s, report):
             s.wait_for(lambda: not expanded(), "the drop-down closed again", 5)
         except AssertionError as error:
             failures.append(str(error))
+    assert not failures, "; ".join(failures)
+
+
+def check_attributes(s, report):
+    """GTK3: family-name Sans, size 10, weight 400, fg-color 0,0,0 (and more)
+    by default and on the run at 0; Orca+F says them."""
+    Text, entry = s.Atspi.Text, s.find("Survey entry")
+    defaults = dict(Text.get_default_attributes(entry) or {})
+    run, start, end = Text.get_attribute_run(entry, 0, True)
+    run = dict(run or {})
+    s.click(entry)
+    s.wait_for(lambda: entry.get_state_set().contains(s.Atspi.StateType.FOCUSED), "the entry focused")
+    s.keys("Home")
+    _, speech = s.keys("Insert+f")
+    report.update(attribute_defaults=defaults, attribute_run=[run, start, end], attribute_speech=speech)
+    failures = []
+    for name, attributes in (("default attributes", defaults), ("run at 0", run)):
+        missing = [key for key in ("family-name", "size", "weight", "fg-color") if not attributes.get(key)]
+        if missing:
+            failures.append(f"the entry's {name} lack {missing}: {attributes}")
+        elif not re.fullmatch(r"\d+(\.\d+)?", attributes["size"]) or float(attributes["size"]) > 20:
+            failures.append(f"the entry's {name} size {attributes['size']!r} is not in points")
+    if (start, end) != (0, 34):
+        failures.append(f"the entry's run at 0 is {start}..{end}, not its whole text, 0..34")
+    if not any("Sans" in said or "size" in said.lower() for said in speech):
+        failures.append(f"Orca's read-formatting said none of the entry's attributes: {speech!r}")
     assert not failures, "; ".join(failures)
 
 

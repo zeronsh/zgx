@@ -947,6 +947,13 @@ impl AccessibilityTree {
             // A label in a selectable region is one of its blocks, which
             // break its text as a browser's paragraphs do.
             let block = text && scene.is_selectable(id);
+            // How its text looks, a field's or a label's: a change (a theme)
+            // projects it again.
+            let look = (text
+                || matches!(semantic.role, Role::TextInput | Role::MultilineTextInput))
+            .then(|| semantics.text_node(id).or(text.then_some(id)))
+            .flatten()
+            .and_then(|node| TextLook::of(scene, node));
             // Reuse the existing cached node's geometry/children instead of
             // retaining another copy in the revision cache. Text runs must still
             // have live cached nodes/positions before omitting this projection.
@@ -980,6 +987,7 @@ impl AccessibilityTree {
                         && cached.position_in_set()
                             == semantic.position_in_set.or(counted.map(|c| c.0))
                         && cached.size_of_set() == semantic.size_of_set.or(counted.map(|c| c.1))
+                        && look.as_ref().is_none_or(|look| look.is_on(cached))
                         && if cuts.is_empty() {
                             cached.children().iter().eq(kids.iter().chain(runs))
                         } else {
@@ -995,6 +1003,9 @@ impl AccessibilityTree {
             }
             let mut native_children = kids.to_vec();
             let mut n = Node::new(semantic_role(semantic));
+            if let Some(look) = &look {
+                look.set_on(&mut n);
+            }
             // A page drawn as an image embeds its own accessible tree
             // (another process's) as its last child: a frame holding a
             // document, as a browser's iframe is.
@@ -2380,6 +2391,91 @@ fn role(r: Role) -> accesskit::Role {
 }
 
 /// Translate native page-scroll actions through the same routing as wheel input.
+/// How a plain text looks, as AccessKit tells it (AT-SPI's text attributes,
+/// macOS's and UIA's): set on the field or label that holds it, which its
+/// runs inherit. GTK tells the same of its entries and labels.
+#[derive(Debug, PartialEq)]
+struct TextLook<'a> {
+    family: &'a str,
+    size: f32,
+    weight: f32,
+    italic: bool,
+    color: accesskit::Color,
+    underline: bool,
+    align: accesskit::TextAlign,
+}
+
+impl<'a> TextLook<'a> {
+    /// Of `node`, the scene's text a field or label shows; none for rich
+    /// text, whose spans differ.
+    fn of(scene: &'a zgx::scene::Scene, node: NodeId) -> Option<Self> {
+        if !scene.contains(node) {
+            return None;
+        }
+        let zgx::scene::NodeKind::Text {
+            color, font_size, ..
+        } = scene.kind(node)
+        else {
+            return None;
+        };
+        let font = scene.font(node);
+        use zgx::text_layout::{FontFamily, TextAlign};
+        Some(Self {
+            // Fontconfig's names for the platform's own, as GTK's are.
+            family: match &font.family {
+                FontFamily::SansSerif => "Sans",
+                FontFamily::Serif => "Serif",
+                FontFamily::Monospace => "Monospace",
+                FontFamily::Named(name) => name,
+            },
+            size: *font_size,
+            weight: f32::from(font.weight),
+            italic: font.italic,
+            color: accesskit::Color {
+                red: color.0,
+                green: color.1,
+                blue: color.2,
+                alpha: color.3,
+            },
+            underline: font.underline.is_some(),
+            align: match font.align {
+                TextAlign::Start | TextAlign::Left => accesskit::TextAlign::Left,
+                TextAlign::Center => accesskit::TextAlign::Center,
+                TextAlign::Right | TextAlign::End => accesskit::TextAlign::Right,
+                TextAlign::Justify => accesskit::TextAlign::Justify,
+            },
+        })
+    }
+
+    fn set_on(&self, n: &mut Node) {
+        n.set_font_family(self.family);
+        n.set_font_size(self.size);
+        n.set_font_weight(self.weight);
+        if self.italic {
+            n.set_italic();
+        }
+        n.set_foreground_color(self.color);
+        if self.underline {
+            n.set_underline(accesskit::TextDecoration {
+                style: accesskit::TextDecorationStyle::Solid,
+                color: self.color,
+            });
+        }
+        n.set_text_align(self.align);
+    }
+
+    /// Whether `n` was told it.
+    fn is_on(&self, n: &Node) -> bool {
+        n.font_family() == Some(self.family)
+            && n.font_size() == Some(self.size)
+            && n.font_weight() == Some(self.weight)
+            && n.is_italic() == self.italic
+            && n.foreground_color() == Some(self.color)
+            && n.underline().is_some() == self.underline
+            && n.text_align() == Some(self.align)
+    }
+}
+
 /// The custom actions the vendored AT-SPI adapter asks of an editor for
 /// `EditableText`'s copy, cut and paste (`accesskit_atspi_common`'s
 /// `COPY_TEXT`, `CUT_TEXT`, `PASTE_TEXT`), on the range it selected first:
@@ -2565,6 +2661,71 @@ mod editor_text_tests {
     /// echoes a bullet, not the key), macOS's secure text field subrole and
     /// UIA's IsPassword. Its text is bullets, and it is a text field again
     /// once it isn't secure.
+    /// A field's and a label's text tell how they look (AT-SPI's text
+    /// attributes, macOS's and UIA's), which their runs inherit, as GTK's
+    /// do; a font changed alone goes out again.
+    #[test]
+    fn text_tells_its_font_size_weight_style_and_colour() {
+        let mut ui = Ui::new(400., 200.);
+        let value = ui.signal(String::from("Hello"));
+        let view = ui.mount(text_input("Notes", value).size(300., 40.));
+        ui.input.focus(&ui.scene, Some(view.node()));
+        ui.prepare_frame();
+        let mut adapter = AccessibilityTree::new();
+        let update = adapter.update(
+            &ui.scene.borrow(),
+            &ui.semantics.borrow(),
+            Some(view.node()),
+            "Test",
+            1.,
+        );
+        let field = &update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == update.focus)
+            .unwrap()
+            .1;
+        assert_eq!(field.font_family(), Some("Sans"));
+        assert!(field.font_size().is_some_and(|size| size > 8.));
+        assert_eq!(field.font_weight(), Some(400.));
+        assert!(!field.is_italic());
+        assert!(field.foreground_color().is_some());
+        assert_eq!(field.text_align(), Some(accesskit::TextAlign::Left));
+
+        let mut ui = Ui::new(400., 200.);
+        let label = ui.mount(text("Note").text_color(zgx::scene::Color(10, 20, 30, 255)));
+        ui.prepare_frame();
+        let mut adapter = AccessibilityTree::new();
+        let label_of = |update: &TreeUpdate| {
+            update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == accesskit::Role::Label)
+                .map(|(_, n)| n.clone())
+        };
+        let update = adapter.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.);
+        let first = label_of(&update).unwrap();
+        assert_eq!(
+            first.foreground_color(),
+            Some(accesskit::Color {
+                red: 10,
+                green: 20,
+                blue: 30,
+                alpha: 255
+            })
+        );
+        assert_eq!(first.font_weight(), Some(400.));
+        let mut bold = ui.scene.borrow().font(label.node()).clone();
+        bold.weight = 700;
+        bold.italic = true;
+        ui.scene.borrow_mut().set_font(label.node(), bold);
+        ui.prepare_frame();
+        let update = adapter.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.);
+        let again = label_of(&update).expect("the label sent again, its font changed");
+        assert_eq!(again.font_weight(), Some(700.));
+        assert!(again.is_italic());
+    }
+
     #[test]
     fn a_password_field_is_a_secure_text_field_to_every_platform() {
         let mut ui = Ui::new(400., 200.);

@@ -116,6 +116,11 @@ Chromium give it:
    then its selected child, then its name. AccessKit's combo box has none
    of these, so Orca said its name and role but never the choice.
 
+12. A text's size in points (`accesskit_atspi_common/src/text_attributes.rs`,
+   `size`), as ATK's `size` attribute is: AccessKit's font size is in
+   pixels, which went out unchanged, so a 14 px text said "14" where GTK
+   says "10.5".
+
 zgx-desktop's `atspi_tests` (`src/accessibility.rs`, Linux) read a zgx
 data grid and tree, and an invalid field, through the patched adapter.
 Run the vendored tests with
