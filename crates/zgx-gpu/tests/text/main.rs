@@ -13,6 +13,8 @@ mod core_text_glyphs;
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
 mod editor_selection;
+#[path = "../fallback_baseline.rs"]
+mod fallback_baseline;
 #[path = "../fallback_per_character.rs"]
 mod fallback_per_character;
 #[path = "../fallback_span_strut.rs"]
