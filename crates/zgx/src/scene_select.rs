@@ -423,6 +423,12 @@ impl Scene {
     }
     /// Draw node `id`'s outline (`QuadStyle::outline`) dashed or dotted
     /// (CSS's `outline-style`), or solid (`BorderStyle::Solid`, the default).
+    /// Laid out as Chrome lays a box's out, in device pixels: a square one
+    /// side by side, each from corner to corner with a dash or dot at both
+    /// and its gap evened out; a rounded one round its middle, its gap
+    /// evened out round it. Its dots (`BorderStyle::DOTTED`) are square up
+    /// to 3 device pixels wide, round past that; CSS's dashes
+    /// (`BorderStyle::CSS_DASHED`) in its ratio for the width on screen.
     pub fn set_outline_style(&mut self, id: NodeId, style: crate::decoration::BorderStyle) {
         let held = self
             .cold

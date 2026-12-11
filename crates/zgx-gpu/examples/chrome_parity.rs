@@ -27,6 +27,9 @@ use zgx::scene::{BoxShadow, Color, Insets, Transform};
 use zgx::widgets::Ui;
 use zgx_gpu::GpuRenderer;
 
+#[path = "chrome_parity/borders.rs"]
+mod borders;
+
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
 const INK: Color = Color(24, 24, 27, 255);
 const BLUE: Color = Color(37, 99, 235, 255);
@@ -34,6 +37,11 @@ const PAPER: Color = Color(255, 255, 255, 255);
 const NIGHT: Color = Color(17, 24, 39, 255);
 const PANGRAM: &str = "Sphinx of black quartz, judge my vow 4,096";
 const PARAGRAPH: &str = "Retained views lay out once and repaint only what changed, so an idle window does no work at all while it waits.";
+
+#[path = "chrome_parity/outlines.rs"]
+mod outlines;
+#[path = "chrome_parity/shadows.rs"]
+mod shadows;
 
 struct Scene {
     name: &'static str,
@@ -799,6 +807,11 @@ fn scenes() -> Vec<Scene> {
             chips_scene
         },
     ]
+    .into_iter()
+    .chain(borders::scenes())
+    .chain(shadows::scenes())
+    .chain(outlines::scenes())
+    .collect()
 }
 
 /// Opened at `#geometry`, a page writes where Chrome laid out each element

@@ -2383,10 +2383,16 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         .and_then(|rare| rare.border_style)
         .map(|style| match style {
             crate::decoration::BorderStyle::Solid => "solid",
+            style if style.is_css_dashed() => "dashed",
             crate::decoration::BorderStyle::Dashed { length, gap } if length <= gap * 0.5 => {
                 "dotted"
             }
-            _ => "dashed",
+            crate::decoration::BorderStyle::Dashed { .. } => "dashed",
+            crate::decoration::BorderStyle::Double => "double",
+            crate::decoration::BorderStyle::Groove => "groove",
+            crate::decoration::BorderStyle::Ridge => "ridge",
+            crate::decoration::BorderStyle::Inset => "inset",
+            crate::decoration::BorderStyle::Outset => "outset",
         })
         .unwrap_or("solid");
     match s.border_edges {

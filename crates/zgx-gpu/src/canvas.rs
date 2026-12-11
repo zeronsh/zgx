@@ -1007,7 +1007,7 @@ impl CanvasCache {
             entry.used = self.clock;
             return Ok(entry.raster());
         }
-        let canvas = Arc::new(crate::decoration::canvas(style, width, height)?);
+        let canvas = Arc::new(crate::decoration::canvas_at(style, width, height, scale)?);
         let image = self.get(node, &canvas, width, height, scale)?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
@@ -1037,7 +1037,9 @@ impl CanvasCache {
             entry.used = self.clock;
             return Ok(entry.raster());
         }
-        let canvas = Arc::new(crate::decoration::canvas_on(style, curve, width, height)?);
+        let canvas = Arc::new(crate::decoration::canvas_on(
+            style, curve, width, height, scale,
+        )?);
         let image = self.get(node, &canvas, width, height, scale)?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
