@@ -194,3 +194,48 @@ the_apps_commands_run_and_show_in_a_palette :: proc(t: ^testing.T) {
 	testing.expect(t, ui.remove_command("save"))
 	testing.expect(t, !ui.run_command("save"))
 }
+
+// One set of procs for two trees and two grids, each told which by its
+// `data` (`context.user_ptr`).
+Folder :: struct {
+	name:   string,
+	opened: string,
+}
+folder_items :: proc(parent: string) -> Maybe([]ui.Tree_Item) {
+	f := (^Folder)(context.user_ptr)
+	if parent != "" {return []ui.Tree_Item{}}
+	items := make([]ui.Tree_Item, 1, context.temp_allocator)
+	items[0] = {id = f.name, label = strings.concatenate({f.name, " root"}, context.temp_allocator), parent = true}
+	return items
+}
+folder_opened :: proc(id: string) {(^Folder)(context.user_ptr).opened = strings.clone(id, context.temp_allocator)}
+folder_cell :: proc(row: int, column: string) -> string {
+	return strings.concatenate({(^Folder)(context.user_ptr).name, " cell"}, context.temp_allocator)
+}
+folder_branch :: proc() -> ui.Node {
+	return ui.text({strings.concatenate({(^Folder)(context.user_ptr).name, " shown"}, context.temp_allocator)})
+}
+
+@(test)
+components_sharing_procs_are_told_apart_by_their_data :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	left, right := Folder{name = "left"}, Folder{name = "right"}
+	open_left, open_right := ui.state(""), ui.state("")
+	rows := ui.state(1)
+	shown := ui.state(true)
+	ui.mount(h, ui.column({
+		ui.tree({children = folder_items, open = open_left, value = ui.state(""), on_open = folder_opened, data = &left}),
+		ui.tree({children = folder_items, open = open_right, value = ui.state(""), on_open = folder_opened, data = &right}),
+		ui.data_grid({columns = {{id = "a"}}, rows = rows, cell = folder_cell, data = &left}, {ui.w(200), ui.h(80)}),
+		ui.data_grid({columns = {{id = "a"}}, rows = rows, cell = folder_cell, data = &right}, {ui.w(200), ui.h(80)}),
+		ui.show(shown, folder_branch, nil, &left),
+		ui.disclosure(shown, ui.text({"more"}), folder_branch, nil, &right),
+	}))
+	for want in ([]string{"left root", "right root", "left cell", "right cell", "left shown", "right shown"}) {
+		testing.expectf(t, ui.has_text(h, want), "%q shown", want)
+	}
+	ui.set_lines(open_right, {"right"})
+	testing.expect_value(t, right.opened, "right")
+	testing.expect_value(t, left.opened, "")
+}
