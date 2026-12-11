@@ -2133,6 +2133,8 @@ struct MaskRows {
     top: i32,
     width: i32,
     height: i32,
+    /// The index of (0, 0)'s byte: `1 - top * width - left`.
+    origin: isize,
 }
 
 impl MaskRows {
@@ -2144,12 +2146,22 @@ impl MaskRows {
         width <= Self::MAX_WIDTH && ((width + 3) & !3) as i64 * r.height() as i64 <= Self::MAX_STORAGE
     }
 
+    fn new(storage: Vec<u8>, r: &IRect) -> Self {
+        MaskRows {
+            storage,
+            left: r.l,
+            top: r.t,
+            width: r.width(),
+            height: r.height(),
+            origin: 1 - r.t as isize * r.width() as isize - r.l as isize,
+        }
+    }
+
+    /// The byte of pixel (`x`, `y`), if there's one (a negative index, as a
+    /// `usize`, is past the end).
     #[inline]
     fn at(&mut self, x: i32, y: i32) -> Option<&mut u8> {
-        let i = 1 + (y - self.top) as isize * self.width as isize + (x - self.left) as isize;
-        if i < 0 {
-            return None;
-        }
+        let i = self.origin + y as isize * self.width as isize + x as isize;
         self.storage.get_mut(i as usize)
     }
 
@@ -2157,7 +2169,7 @@ impl MaskRows {
     /// run's first it gives none for.
     #[inline]
     fn span(&mut self, x: i32, y: i32, len: usize) -> (&mut [u8], usize) {
-        let i = 1 + (y - self.top) as isize * self.width as isize + (x - self.left) as isize;
+        let i = self.origin + y as isize * self.width as isize + x as isize;
         let (start, end) = (i.max(0), (i + len as isize).min(self.storage.len() as isize));
         if start >= end {
             return (&mut [], 0);
@@ -2431,16 +2443,11 @@ fn anti_fill_path(raw: &Raw, scratch: &mut Scratch, w: i32, h: i32) -> Vec<u8> {
             return data;
         }
         let whole = ir == clip;
-        let mut rows = MaskRows {
-            storage: match whole {
-                true => data,
-                false => vec![0; (ir.width() * ir.height() + 2) as usize],
-            },
-            left: ir.l,
-            top: ir.t,
-            width: ir.width(),
-            height: ir.height(),
+        let storage = match whole {
+            true => data,
+            false => vec![0; (ir.width() * ir.height() + 2) as usize],
         };
+        let mut rows = MaskRows::new(storage, &ir);
         aaa_fill_path(raw, scratch, &clip, &mut rows, ir.t, ir.b);
         if whole {
             let mut data = rows.storage;
