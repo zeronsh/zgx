@@ -111,9 +111,11 @@ page's import map), and `zgx.js` runs the app's `main`; zgx keeps it
 running with the page. `ui.run`'s window is the page: its title is the
 page's, and it opens no other.
 
-CI builds counter for a page (linux-wasm); counter, messages and composed
-run in one as they do on the desktop, tasks and notes as the gaps below
-say.
+CI builds counter for a page (linux-wasm), and runs `bindings/odin/tests/web`
+in headless Chrome (`scripts/odin_web_smoke.py`): its text, an f16 round
+trip through Odin's helpers, and a press of its button. Counter, messages
+and composed run in a page as they do on the desktop; tasks and notes as
+the gaps below say.
 
 #### What a page doesn't do yet
 
