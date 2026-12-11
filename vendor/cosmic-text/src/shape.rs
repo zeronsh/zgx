@@ -610,35 +610,13 @@ fn emoji_presentation_missing(
     }
 }
 
-/// zgx: whether `font` is the system's sans-serif face, which a family
-/// falls back to first, as Chrome's family list ends in `system-ui,
-/// sans-serif`: like the run's own face, it keeps the emoji it has
-/// (`shape_run`). With sans-serif's family not installed (cosmic-text's
-/// Open Sans, on most Linux systems), the face text in it falls back to:
-/// the first common fallback installed (DejaVu Sans, which fontconfig's
-/// sans-serif, and so Chrome's, is there too).
+/// zgx: whether `font` is the system's sans-serif face
+/// (`FontSystem::is_system_family`): like the run's own face, it keeps the
+/// emoji it has (`shape_run`).
 #[cold]
 #[inline(never)]
-fn is_system_face(font_system: &FontSystem, font: &Font) -> bool {
-    let db = font_system.db();
-    let Some(face) = db.face(font.id()) else {
-        return false;
-    };
-    let named = |name: &str| face.families.iter().any(|(family, _)| family == name);
-    let installed = |name: &str| {
-        db.faces()
-            .any(|face| face.families.iter().any(|(family, _)| family == name))
-    };
-    let sans = db.family_name(&fontdb::Family::SansSerif);
-    if installed(sans) {
-        return named(sans);
-    }
-    font_system
-        .fallbacks
-        .common_fallback()
-        .iter()
-        .find(|name| installed(name))
-        .is_some_and(|name| named(name))
+fn is_system_face(font_system: &mut FontSystem, font: &Font) -> bool {
+    font_system.is_system_family(font.id())
 }
 
 /// zgx: whether `c` is presented as emoji with nothing after it saying so
@@ -805,6 +783,74 @@ fn insert_found(
     }
 }
 
+/// zgx: the run's glyphs from the faces past its first (`font`) where
+/// they are `missing` from it (out of `shape_run`).
+#[inline(never)]
+fn fall_back(
+    font_iter: &mut FontFallbackIter<'_>,
+    glyphs: &mut Vec<ShapeGlyph>,
+    glyph_start: usize,
+    mut missing: Vec<usize>,
+    mut searched: bool,
+    emoji: bool,
+    font: &Font,
+    line: &str,
+    attrs_list: &AttrsList,
+    start_run: usize,
+    end_run: usize,
+    span_rtl: bool,
+) {
+    let mut plain: Option<(Vec<ShapeGlyph>, Vec<usize>)> = None;
+    //TODO: improve performance!
+    while !missing.is_empty() {
+        if !searched {
+            searched = true;
+            // The kept face again, the search now where it would be.
+            let _ = font_iter.next();
+        }
+        let Some(fb_font) = font_iter.next() else {
+            break;
+        };
+
+        log::trace!(
+            "Evaluating fallback with font '{}'",
+            font_iter.face_name(fb_font.id())
+        );
+        let mut fb_glyphs = Vec::new();
+        let scratch = font_iter.shape_caches();
+        let mut fb_missing = shape_fallback(
+            scratch,
+            &mut fb_glyphs,
+            &fb_font,
+            line,
+            attrs_list,
+            start_run,
+            end_run,
+            span_rtl,
+        );
+        // zgx: a fallback face's glyphs keep the run's own face's ascent
+        // and descent, which place the line's baseline (`own_strut`).
+        own_strut(font, &mut fb_glyphs);
+        if emoji && !fb_font.is_color() {
+            let found = fb_missing.len();
+            let kept = fb_missing.clone();
+            let by_default = !is_system_face(font_iter.font_system(), &fb_font);
+            emoji_presentation_missing(line, &fb_glyphs, &mut fb_missing, by_default);
+            // The first face without color glyphs that has an emoji's,
+            // kept for it should no face with color glyphs have it.
+            if fb_missing.len() > found && plain.is_none() {
+                plain = Some((fb_glyphs.clone(), kept));
+            }
+        }
+        insert_found(glyphs, glyph_start, &mut missing, fb_glyphs, &fb_missing);
+    }
+    // zgx: emoji no face with color glyphs has, in the first face with
+    // glyphs for them, as before they asked for one.
+    if let Some((fb_glyphs, fb_missing)) = plain.filter(|_| !missing.is_empty()) {
+        insert_found(glyphs, glyph_start, &mut missing, fb_glyphs, &fb_missing);
+    }
+}
+
 /// zgx patch: out of line, so the word cache's path through `Shaping::run`
 /// keeps its code whatever shaping a new run adds.
 #[inline(never)]
@@ -935,54 +981,13 @@ fn shape_run(
         emoji_presentation_missing(line, &glyphs[glyph_start..], &mut missing, by_default);
     }
 
-    let mut plain: Option<(Vec<ShapeGlyph>, Vec<usize>)> = None;
-    //TODO: improve performance!
-    while !missing.is_empty() {
-        if !searched {
-            searched = true;
-            // The kept face again, the search now where it would be.
-            let _ = font_iter.next();
-        }
-        let Some(fb_font) = font_iter.next() else {
-            break;
-        };
-
-        log::trace!(
-            "Evaluating fallback with font '{}'",
-            font_iter.face_name(fb_font.id())
+    // zgx: faces past the first for what it is missing, out of line: most
+    // runs miss nothing.
+    if !missing.is_empty() {
+        fall_back(
+            &mut font_iter, glyphs, glyph_start, missing, searched, emoji, &font, line, attrs_list,
+            start_run, end_run, span_rtl,
         );
-        let mut fb_glyphs = Vec::new();
-        let scratch = font_iter.shape_caches();
-        let mut fb_missing = shape_fallback(
-            scratch,
-            &mut fb_glyphs,
-            &fb_font,
-            line,
-            attrs_list,
-            start_run,
-            end_run,
-            span_rtl,
-        );
-        // zgx: a fallback face's glyphs keep the run's own face's ascent
-        // and descent, which place the line's baseline (`own_strut`).
-        own_strut(&font, &mut fb_glyphs);
-        if emoji && !fb_font.is_color() {
-            let found = fb_missing.len();
-            let kept = fb_missing.clone();
-            let by_default = !is_system_face(font_iter.font_system(), &fb_font);
-            emoji_presentation_missing(line, &fb_glyphs, &mut fb_missing, by_default);
-            // The first face without color glyphs that has an emoji's,
-            // kept for it should no face with color glyphs have it.
-            if fb_missing.len() > found && plain.is_none() {
-                plain = Some((fb_glyphs.clone(), kept));
-            }
-        }
-        insert_found(glyphs, glyph_start, &mut missing, fb_glyphs, &fb_missing);
-    }
-    // zgx: emoji no face with color glyphs has, in the first face with
-    // glyphs for them, as before they asked for one.
-    if let Some((fb_glyphs, fb_missing)) = plain.filter(|_| !missing.is_empty()) {
-        insert_found(glyphs, glyph_start, &mut missing, fb_glyphs, &fb_missing);
     }
 
     // Debug missing font fallbacks
