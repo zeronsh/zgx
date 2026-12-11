@@ -12,7 +12,11 @@ typedef uint64_t zgx_window_id;
 zgx_window_id zgx_window_main(void);
 bool zgx_window_open_now(zgx_window_id window);
 
-/* Its states, lent while it is open (null if it isn't). Booleans: 0 active,
+/* Its states, made as first asked and lent until the app ends: as it closes
+ * they settle (not active, shown, visible, maximized or in full screen) and
+ * follow nothing more; a window that has closed, or never was, gives states
+ * of no window (false; zoom 1, size 0). Null only for a `which` that is
+ * none, or before the app runs. Booleans: 0 active,
  * 1 shown, 2 in full screen, 3 maximized (followed, read-only), 4 visible,
  * 5 zoomable (set: shows or hides it, turns its zoom keys on or off).
  * Numbers: 0 its zoom (set: zooms it), 1 its width, 2 its height (points). */

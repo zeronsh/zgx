@@ -134,8 +134,15 @@ mod mac {
     struct Test {
         open: *const c_void,
         count: *const c_void,
+        runtime: Option<zgx::reactive::Runtime>,
+        /// A computed reading whether the declared window is active.
+        tracked: Cell<*const c_void>,
         step: Cell<u32>,
         ticks: Cell<u32>,
+    }
+    unsafe extern "C" fn read_bool(data: *mut c_void, _: *mut c_void) -> bool {
+        // SAFETY: a state lent to the test.
+        unsafe { zgx_state_bool_get(data) }
     }
     fn open(id: &AtomicU64) -> bool {
         let id = id.load(Ordering::SeqCst);
@@ -160,6 +167,16 @@ mod mac {
                     zgx_state_bool_set(t.open, true);
                 }
                 1 if open(&DECLARED) => {
+                    // A computed value follows the declared window's state.
+                    let active = zgx_window_bool(DECLARED.load(Ordering::SeqCst), 0);
+                    assert!(!active.is_null(), "active");
+                    let runtime = t.runtime.as_ref().unwrap();
+                    t.tracked.set(zgx_computed_bool_new(
+                        runtime,
+                        read_bool,
+                        active.cast_mut(),
+                        std::ptr::null_mut(),
+                    ));
                     zgx_state_bool_set(t.open, false);
                     // The second item goes: its window closes.
                     zgx_state_int_set(t.count, 1);
@@ -172,8 +189,24 @@ mod mac {
                     assert_eq!(zgx_state_num_get(width), 300.);
                     let zoom = zgx_window_num(main, 0);
                     assert_eq!(zgx_state_num_get(zoom), 1.);
-                    // A window that has closed: nothing.
-                    assert!(zgx_window_bool(DECLARED.load(Ordering::SeqCst), 0).is_null());
+                    // A window that has closed: its states stay lent, settled
+                    // and following nothing, so what read them goes on.
+                    let declared = DECLARED.load(Ordering::SeqCst);
+                    let active = zgx_window_bool(declared, 0);
+                    assert!(!active.is_null(), "a closed window's state stays lent");
+                    assert!(!zgx_state_bool_get(active), "not active once closed");
+                    assert!(!zgx_state_bool_get(t.tracked.get()), "what read it goes on");
+                    // One never asked of it, and one of a window that never
+                    // was: no window's.
+                    let shown = zgx_window_bool(declared, 1);
+                    assert!(!shown.is_null() && !zgx_state_bool_get(shown));
+                    let width = zgx_window_num(9999, 1);
+                    assert!(!width.is_null());
+                    assert_eq!(zgx_state_num_get(width), 0.);
+                    assert_eq!(zgx_state_num_get(zgx_window_num(9999, 0)), 1.);
+                    // A `which` that is none: null.
+                    assert!(zgx_window_bool(declared, 63).is_null());
+                    assert!(zgx_window_num(declared, 9).is_null());
                     zgx_window_do(SECOND.load(Ordering::SeqCst), 3);
                 }
                 3 if !open(&SECOND) => {
@@ -196,6 +229,7 @@ mod mac {
             let runtime = zgx_app_runtime(app);
             zgx_app_render(app, view("first"));
             let t = &mut *(data as *mut Test);
+            t.runtime = Some((*runtime).clone());
             t.open = zgx_state_bool_new(runtime, false);
             t.count = zgx_state_int_new(runtime, 2);
             assert_ne!(
@@ -265,6 +299,8 @@ mod mac {
         let mut test = Test {
             open: std::ptr::null(),
             count: std::ptr::null(),
+            runtime: None,
+            tracked: Cell::new(std::ptr::null()),
             step: Cell::new(0),
             ticks: Cell::new(0),
         };

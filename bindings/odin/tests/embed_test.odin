@@ -131,3 +131,27 @@ a_session_runs_its_command_and_shows_what_it_wrote :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.session_size(s).columns, 20)
 	ui.session_set_palette(s, {foreground = 0xffffff})
 }
+
+// A web view given no page makes its own (as Luau's does): at `src`,
+// showing `html`, or as it is, closed as it goes.
+@(test)
+a_web_view_without_a_page_makes_its_own :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	shown := ui.state(true)
+	url := ui.state("https://example.com/")
+	ui.mount(h, ui.column({
+		ui.show(shown, proc() -> ui.Node {
+			return ui.column({
+				ui.webview({}, {ui.h(40)}),
+				ui.webview({html = "<p>hi</p>", base_url = "https://example.com/"}, {ui.h(40)}),
+			})
+		}),
+		ui.webview({src = url}, {ui.h(40)}),
+		ui.text({"below"}),
+	}))
+	testing.expect(t, ui.has_text(h, "below"))
+	ui.set(url, "https://example.org/")
+	ui.set(shown, false)
+	testing.expect(t, ui.has_text(h, "below"))
+}

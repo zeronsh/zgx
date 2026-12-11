@@ -29,6 +29,8 @@ pub(super) const AREA: Area = Area {
         ("SCENE_TARGET", extra::SCENE_TARGET),
         ("SCENE_ON_CLICK", extra::SCENE_ON_CLICK),
         ("SCENE_ON_HOVER", extra::SCENE_ON_HOVER),
+        ("WEB_HTML", extra::WEB_HTML),
+        ("WEB_BASE_URL", extra::WEB_BASE_URL),
     ],
 };
 
@@ -41,7 +43,9 @@ pub mod kind {
     /// None: empty.
     pub const TERMINAL: u16 = AT;
     /// A page shown, its `WEB`: the platform's web view (WKWebView,
-    /// WebView2, WebKitGTK) drawing it, at `WEB_SRC` if given. None: empty.
+    /// WebView2, WebKitGTK) drawing it, at `WEB_SRC` if given. None: a page
+    /// of its own, made as it builds and closed as it goes, at `WEB_SRC` or
+    /// showing `WEB_HTML`.
     pub const WEB_VIEW: u16 = AT + 1;
     /// A 3D world shown, its `SCENE` (zgx-3d's, through a GPU view): its
     /// camera the world's own, or its orbit's (`SCENE_ORBIT`). Without
@@ -90,6 +94,11 @@ pub mod extra {
     /// all): `tag::FN`, `a` a [`SceneHoverFn`] told `b`, `c` and it. Unsaid,
     /// nothing is picked as the pointer moves.
     pub const SCENE_ON_HOVER: u16 = AT + 10;
+    /// What a web view without a `WEB` of its own shows: `tag::STR`, HTML,
+    /// its relative URLs against `WEB_BASE_URL` (`tag::STR`).
+    pub const WEB_HTML: u16 = AT + 11;
+    /// `WEB_HTML`'s base URL: `tag::STR`.
+    pub const WEB_BASE_URL: u16 = AT + 12;
 
     /// `SCENE_TARGET`'s: writes x, y, z to `out`.
     pub type SceneVecFn = unsafe extern "C" fn(
@@ -134,24 +143,50 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
         }
         kind::WEB_VIEW => {
             use zgx::web_view::{WebView, web_view, web_view_src};
-            let web = own
+            let src: Option<Box<dyn FnMut() -> String>> =
+                match own.iter().find(|p| p.prop == extra::WEB_SRC) {
+                    Some(p) if p.tag == tag::STATE_STR => {
+                        // SAFETY: the caller's: a live state of a text.
+                        let src = unsafe { crate::native::held::<String>(p.a) };
+                        Some(Box::new(move || src.get()))
+                    }
+                    Some(p) if p.tag == tag::STR => {
+                        // SAFETY: the caller's: text as long as it says.
+                        let src = unsafe { str_of(p) }.to_string();
+                        Some(Box::new(move || src.clone()))
+                    }
+                    _ => None,
+                };
+            let shown = move |web: &WebView| match src {
+                Some(src) => web_view_src(web, src),
+                None => web_view(web),
+            };
+            let given = own
                 .iter()
-                .find(|p| p.prop == extra::WEB && p.tag == tag::INDEX && p.a != 0)?;
-            // SAFETY: the caller's: a live web view.
-            let web = unsafe { &*(web.a as usize as *const WebView) };
-            let src = own.iter().find(|p| p.prop == extra::WEB_SRC);
-            let view = match src {
-                Some(p) if p.tag == tag::STATE_STR => {
-                    // SAFETY: the caller's: a live state of a text.
-                    let src = unsafe { crate::native::held::<String>(p.a) };
-                    web_view_src(web, move || src.get())
+                .find(|p| p.prop == extra::WEB && p.tag == tag::INDEX && p.a != 0);
+            let view = match given {
+                Some(web) => {
+                    // SAFETY: the caller's: a live web view.
+                    shown(unsafe { &*(web.a as usize as *const WebView) })
                 }
-                Some(p) if p.tag == tag::STR => {
-                    // SAFETY: the caller's: text as long as it says.
-                    let src = unsafe { str_of(p) }.to_string();
-                    web_view_src(web, move || src.clone())
+                // A page of its own, as Luau's `ui.webview` makes without
+                // `web`: its view holds it, so it closes as the view goes.
+                None => {
+                    let text = |prop| {
+                        own.iter()
+                            .find(|p| p.prop == prop && p.tag == tag::STR)
+                            // SAFETY: the caller's: text as long as it says.
+                            .map(|p| unsafe { str_of(p) }.to_string())
+                    };
+                    let (html, base_url) = (text(extra::WEB_HTML), text(extra::WEB_BASE_URL));
+                    zgx::compose::component(move |cx| {
+                        let web = WebView::new(&cx.runtime(), Default::default());
+                        if let Some(html) = html {
+                            web.load_html(html, base_url.as_deref());
+                        }
+                        shown(&web)
+                    })
                 }
-                _ => web_view(web),
             };
             Some(Made {
                 view,

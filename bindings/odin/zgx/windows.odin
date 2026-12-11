@@ -4,7 +4,10 @@
 //
 // A window is a number (`Window_Id`): the app's (`main_window()`, or 0 in
 // any proc taking one), each one opened, or a headless interface's stand-in.
-// Its states are lent while it is open, made as first asked:
+// Its states are made as first asked and lent until the app ends: as the
+// window closes they settle (not active, not shown) and follow nothing
+// more, so a computed value reading them goes on; a window that has closed
+// or never was gives states of no window (false, a zoom of 1, no size):
 //
 //	ui.show(ui.window_active(), {ui.text({"Keys come here"})})
 //	settings_open := ui.state(false)
