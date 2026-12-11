@@ -451,7 +451,7 @@ fn fallback_spans<'a>(
     let families: Vec<_> = std::iter::once(&font.family)
         .chain(font.fallbacks.iter())
         .collect();
-    let faces: Vec<_> = families
+    let mut faces: Vec<_> = families
         .iter()
         .map(|f| {
             let id = fonts.query_face(
@@ -466,6 +466,13 @@ fn fallback_spans<'a>(
             id.and_then(|id| fonts.get_font(id, cosmic_text::Weight(font.weight)))
         })
         .collect();
+    // A generic family always has a face, as CSS's do: where the database
+    // names none installed (macOS's sans-serif), the one shaping takes for
+    // it. Without it the next family drew all it could: a Hebrew face the
+    // digits and spaces of the system font's text.
+    if faces[0].is_none() && !matches!(font.family, zgx::text_layout::FontFamily::Named(_)) {
+        faces[0] = fonts.primary_font(&base);
+    }
     let mut ranges: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
     for (start, grapheme) in text.grapheme_indices(true) {
         let selected = faces
