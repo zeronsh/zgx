@@ -137,6 +137,30 @@ fn a_quick_lift_is_quick_however_unevenly_its_scrolls_arrive() {
 }
 
 #[test]
+fn a_flick_taken_late_is_as_quick_as_its_scrolls_times_say() {
+    // 6 points every 8 ms, 750 points a second, as the platform stamped them;
+    // the app took the first, stalled 200 ms (drawing, or descheduled), and
+    // took the rest with the lift. By when they arrived: 42 points in 200 ms.
+    let mut p = Pager::new();
+    let start = p.clock.now();
+    let stamped = |ms: u64| Some(start + Duration::from_millis(ms));
+    p.ui.set_scroll_time(stamped(0));
+    p.phase(ScrollGesture::Began);
+    p.scroll(6.);
+    p.ran += Duration::from_millis(200);
+    p.clock.advance(p.ran, || {});
+    for scroll in 1..8 {
+        p.ui.set_scroll_time(stamped(scroll * 8));
+        p.scroll(6.);
+    }
+    p.ui.set_scroll_time(stamped(64));
+    p.phase(ScrollGesture::Ended);
+    p.ui.set_scroll_time(None);
+    p.run(1500);
+    assert_eq!(p.at(), PAGE, "a flick, though the app took it late");
+}
+
+#[test]
 fn a_lift_after_turning_back_goes_by_the_turn_alone() {
     // On quickly, then back slowly: the last moves are what it lifts at.
     let mut p = Pager::new();

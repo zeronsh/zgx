@@ -421,11 +421,17 @@ impl<'a> FontFallbackIter<'a> {
     fn platform_face(&mut self, n: usize) -> Option<(fontdb::ID, u16)> {
         self.font_system.platform.as_ref()?;
         let (weight, size) = (self.ideal_weight.0, self.optical);
+        // The run's own face, which the platform's search starts from
+        // (`PlatformFallbackFn`): the one its family's query picked, first;
+        // none for a family not installed (whose first key is any face).
+        let base = (self.font_match_keys.first())
+            .filter(|key| key.query)
+            .map(|key| key.id);
         let mut seen: Vec<fontdb::ID> = Vec::new();
         // (ASCII the run's face holds: it is asked only for what the faces
         // before it lack, as Chrome asks it.)
         for c in self.word.chars().filter(|c| !c.is_whitespace() && !c.is_ascii()) {
-            let Some((id, wght)) = self.font_system.platform_face(c, weight, size) else {
+            let Some((id, wght)) = self.font_system.platform_face(c, weight, size, base) else {
                 continue;
             };
             if seen.contains(&id) {

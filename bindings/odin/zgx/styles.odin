@@ -942,6 +942,12 @@ blend_followed :: #force_inline proc(s: Str) -> Group {return followed(.Blend, T
 blend :: proc {blend_text, blend_followed}
 
 @(private = "file")
+clip_path_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Clip_Path, v)}
+@(private = "file")
+clip_path_followed :: #force_inline proc(s: Str) -> Group {return followed(.Clip_Path, TAG_STATE_STR, rawptr(s))}
+clip_path :: proc {clip_path_text, clip_path_followed}
+
+@(private = "file")
 border_style_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Border_Style, v)}
 @(private = "file")
 border_style_followed :: #force_inline proc(s: Str) -> Group {return followed(.Border_Style, TAG_STATE_STR, rawptr(s))}
@@ -976,6 +982,9 @@ display_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Display
 @(private = "file")
 display_followed :: #force_inline proc(s: Str) -> Group {return followed(.Display, TAG_STATE_STR, rawptr(s))}
 display :: proc {display_text, display_followed}
+
+@(private)
+filter_style :: #force_inline proc(v: string) -> Prop {return text_prop(.Filter, v)}
 
 @(private = "file")
 fit_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Fit, v)}

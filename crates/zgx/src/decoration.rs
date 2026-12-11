@@ -46,6 +46,7 @@ pub enum CornerCurve {
 }
 /// How a border is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub enum BorderStyle {
     /// One unbroken line.
     #[default]
@@ -61,6 +62,27 @@ pub enum BorderStyle {
         /// 0 or more).
         gap: f32,
     },
+    /// CSS's `double`: two lines, the outer a third of the width and the
+    /// inner a third, a third apart (in whole device pixels, as Chrome
+    /// splits it); solid under 3 device pixels wide.
+    #[doc(hidden)]
+    Double,
+    /// CSS's `groove`: carved in, its outer half the colour darkened on the
+    /// top and left sides and lightened on the bottom and right, its inner
+    /// half the other way round (Chrome's shades); solid at 1 device pixel.
+    #[doc(hidden)]
+    Groove,
+    /// CSS's `ridge`: `Groove` turned out, its outer half lit on the top and
+    /// left.
+    #[doc(hidden)]
+    Ridge,
+    /// CSS's `inset`: the box pressed in, its top and left sides darkened
+    /// and its bottom and right lightened (Chrome's shades).
+    #[doc(hidden)]
+    Inset,
+    /// CSS's `outset`: the box raised, `Inset`'s shades the other way round.
+    #[doc(hidden)]
+    Outset,
 }
 impl BorderStyle {
     /// Round dots as wide as the line, as far apart as they are wide, evenly
@@ -69,6 +91,28 @@ impl BorderStyle {
         length: 0.,
         gap: 0.,
     };
+    /// CSS's `dashed`: dashes and gaps in the ratio Chrome draws for the
+    /// line's thickness on screen, three thicknesses on and two off, two and
+    /// one from 3 device pixels thick (`dash_ratio`): `Dashed` of length
+    /// and gap -1, where the thickness isn't known yet.
+    #[doc(hidden)]
+    pub const CSS_DASHED: Self = Self::Dashed {
+        length: -1.,
+        gap: -1.,
+    };
+    /// Whether it is `CSS_DASHED`.
+    #[doc(hidden)]
+    pub fn is_css_dashed(self) -> bool {
+        self == Self::CSS_DASHED
+    }
+    /// CSS's dashes (`CSS_DASHED`) on a line `thick` device pixels thick,
+    /// as (dash, gap) in those pixels: Blink's `DashLengthRatio` and
+    /// `DashGapRatio`, 3 and 2 times its thickness, 2 and 1 from 3 pixels.
+    #[doc(hidden)]
+    pub fn dash_ratio(thick: f32) -> (f32, f32) {
+        let (on, off) = if thick >= 3. { (2., 1.) } else { (3., 2.) };
+        (on * thick, off * thick)
+    }
 }
 /// What fills a box, in place of or over its `fill` colour.
 #[derive(Clone, Debug, PartialEq)]
@@ -570,3 +614,6 @@ pub struct Decoration {
     /// mask. 0 cuts.
     pub clip_feather: f32,
 }
+pub use crate::css_clip::{ClipShape, CssClipPath, ShapeBox, ShapeRadius};
+#[doc(hidden)]
+pub use crate::css_filter::{CssFilter, FilterFunction};

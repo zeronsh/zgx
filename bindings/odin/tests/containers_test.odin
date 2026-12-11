@@ -191,6 +191,34 @@ confined_fills_its_parent_and_holds_its_child :: proc(t: ^testing.T) {
 	testing.expect(t, box[2] == 240 && box[3] == 120, "it fills its parent")
 }
 
+portable_builds: int
+
+@(test)
+a_portable_moves_between_branches_made_once :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	portable_builds = 0
+	wide := ui.state(true)
+	panel :: proc() -> ui.Node {
+		return ui.portable("panel", ui.component(proc(_: rawptr) -> ui.Node {
+			portable_builds += 1
+			return ui.text({"panel"})
+		}))
+	}
+	ui.mount(h, ui.show(
+		wide,
+		proc() -> ui.Node {return ui.row({ui.text({"wide"}), panel()})},
+		proc() -> ui.Node {return ui.column({ui.text({"narrow"}), panel()})},
+	))
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "wide") && ui.has_text(h, "panel"))
+	testing.expect_value(t, portable_builds, 1)
+	ui.set(wide, false)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "narrow") && ui.has_text(h, "panel"))
+	testing.expect_value(t, portable_builds, 1)
+}
+
 @(test)
 a_scrollbar_view_follows_its_scroll_view :: proc(t: ^testing.T) {
 	h := ui.headless()

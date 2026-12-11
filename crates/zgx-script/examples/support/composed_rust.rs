@@ -4,7 +4,7 @@
 //! adds goes as it drops. The example (`examples/composed_rust.rs`) and its test
 //! (`tests/composed_rust.rs`) build it here.
 use zgx::{compose::prelude::*, reactive::Signal};
-use zgx_script::{Composition, Owner, Placement, Value};
+use zgx_script::{Composition, Owner, Value, composition::Place};
 
 /// The regions: what the owners agree on, and all the app makes.
 pub fn shell() -> View {
@@ -19,13 +19,11 @@ pub fn shell() -> View {
 pub fn counter(composition: &Composition, count: Signal<i64>) -> Owner {
     let owner = composition.owner("counter");
     owner
-        .contribute("#toolbar", Placement::Prepend, 0, || {
-            text("Composed").id("title")
-        })
+        .contribute("#toolbar", Place::Prepend, || text("Composed").id("title"))
         .expect("a selector");
     let clicks = count.clone();
     owner
-        .contribute("#main", Placement::Append, 0, move || {
+        .contribute("#main", Place::Append, move || {
             let clicks = clicks.clone();
             button()
                 .id("more")
@@ -36,7 +34,7 @@ pub fn counter(composition: &Composition, count: Signal<i64>) -> Owner {
         })
         .expect("a selector");
     owner
-        .contribute("#main", Placement::Append, 0, move || {
+        .contribute("#main", Place::Append, move || {
             let count = count.clone();
             text_signal(move || format!("Clicked {} times", count.get()))
         })
@@ -49,7 +47,7 @@ pub fn counter(composition: &Composition, count: Signal<i64>) -> Owner {
 pub fn guard(composition: &Composition, counting: Signal<bool>) -> Owner {
     let owner = composition.owner("guard");
     owner
-        .contribute("#main", Placement::Wrap, 0, |el: View| {
+        .contribute("#main", Place::Wrap, |el: View| {
             column()
                 .p(8.)
                 .rounded(8.)
@@ -59,13 +57,13 @@ pub fn guard(composition: &Composition, counting: Signal<bool>) -> Owner {
         })
         .expect("a selector");
     owner
-        .filter("#title", "text", 0, |text| match text {
+        .filter("#title", "text", |text| match text {
             Value::Str(text) => Value::Str(format!("{text} app").into()),
             other => other,
         })
         .expect("text is filtered");
     owner
-        .filter("#more", "on_click", 0, move |args| match counting.get() {
+        .filter("#more", "on_click", move |args| match counting.get() {
             true => args,
             false => Value::Nil,
         })
