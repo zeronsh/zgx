@@ -74,6 +74,10 @@ pub(super) struct Words {
     // Shared by `Arc`: a `TextCache` is `Send` and `Sync`, as before words.
     pub words: Vec<(usize, Arc<Shape>)>,
     pub font_size: f32,
+    /// Whether its words set one line height: its runs set one (a word's
+    /// glyphs set its run's, `make`), found by run, not by word
+    /// (`Compact::of_words`).
+    pub one_height: bool,
     align: Option<Align>,
     /// Its words' glyphs, all told (`bytes`).
     glyphs: usize,
@@ -329,6 +333,7 @@ impl WordCache {
                 Box::new(Words {
                     words: Vec::new(),
                     font_size: size,
+                    one_height: true,
                     align: None,
                     glyphs: 0,
                     laid: None,
@@ -425,6 +430,10 @@ impl WordCache {
             self.ranges = ranges;
         }
         kept.font_size = size;
+        kept.one_height = runs.windows(2).all(|pair| {
+            pair[0].span.map(|(height, _)| height.to_bits())
+                == pair[1].span.map(|(height, _)| height.to_bits())
+        });
         kept.align = align;
         kept.laid = None;
         Some((kept, taken))

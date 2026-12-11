@@ -625,21 +625,6 @@ impl Compact {
         let (packed, advances) = chunk.data[end..].split_at_mut(3 * words);
         let (packed, _) = packed.as_chunks_mut::<3>();
         let mut glyph_at = first;
-        // Its words' packed heights (`heights`): those taken, as the
-        // compact they were taken from found them, from its first word's
-        // (they are its first), not looked at again.
-        let (mut any, mut all) = match taken {
-            Some(_) => {
-                let (grew, _) = grew.expect("taken from it");
-                let first = packed[0][2];
-                match grew.chunk & Self::ONE_HEIGHT != 0 {
-                    true => (first, first),
-                    // Differing: no word folded in makes them one.
-                    false => (u32::MAX, 0),
-                }
-            }
-            None => (0, if words == 0 { 0 } else { u32::MAX }),
-        };
         for (packed, (_, word)) in packed[skip..].iter_mut().zip(&plain.words[skip..]) {
             let first = glyph_at as u32;
             for glyph in &word.glyphs {
@@ -657,20 +642,22 @@ impl Compact {
                     .map(|metrics| metrics.line_height),
             }
             .pack();
-            any |= packed[2];
-            all &= packed[2];
         }
-        debug_assert_eq!(
-            Self::heights(any, all),
-            match packed.first() {
-                Some(first) if packed.iter().all(|word| word[2] == first[2]) => Self::ONE_HEIGHT,
-                Some(_) => 0,
-                None => Self::ONE_HEIGHT,
-            },
-            "heights folded as packed"
+        // Its words' one height, found by run as they were made
+        // (`Words::one_height`): its words not looked at again.
+        let heights = match plain.one_height {
+            true => Self::ONE_HEIGHT,
+            false => 0,
+        };
+        debug_assert!(
+            !plain.one_height
+                || packed
+                    .first()
+                    .is_none_or(|first| packed.iter().all(|word| word[2] == first[2])),
+            "one height by run"
         );
         Self {
-            chunk: index as u32 | Self::heights(any, all),
+            chunk: index as u32 | heights,
             start: start as u32,
             end: (start + length) as u32,
             words: words as u32,
