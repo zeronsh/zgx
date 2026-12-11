@@ -2499,6 +2499,13 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     if let Some(blur) = o.blur.get() {
         let _ = write!(css, "backdrop-filter:blur({}px);", num(blur));
     }
+    // An isolated subtree is CSS's isolated group: a blend inside mixes
+    // within it, as it does natively.
+    match o.isolated {
+        Some(true) => css.push_str("isolation:isolate;"),
+        Some(false) => css.push_str("isolation:auto;"),
+        None => {}
+    }
     if let Some(options) = &s.layout_options {
         layout_css(options, css);
     }

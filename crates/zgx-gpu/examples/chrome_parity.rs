@@ -40,6 +40,8 @@ mod clips;
 mod filters;
 #[path = "chrome_parity/text_breadth.rs"]
 mod text_breadth;
+#[path = "chrome_parity/groups.rs"]
+mod groups;
 
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
 /// Geist's regular alone, renamed (`Geist Single`, its ASCII): a family of one
@@ -1258,6 +1260,7 @@ fn scenes() -> Vec<Scene> {
     .chain(shadows::scenes())
     .chain(outlines::scenes())
     .chain(filters::scenes())
+    .chain(groups::scenes())
     .chain(clips::scenes())
     .chain(text_breadth::scenes())
     .chain(backgrounds::scenes())

@@ -1045,6 +1045,34 @@ fn clip_path_takes_css_clip_paths() {
     assert_eq!((inset.offset, inset.size), ((10., 10.), (20., 20.)));
 }
 
+/// `isolation` takes CSS's `isolation`: "isolate" isolates the box (as
+/// `layer = true`), "auto" doesn't, other text leaves it. Following a
+/// state, it changes with it.
+#[test]
+fn isolation_takes_css_isolation() {
+    let mut h = Harness::inline(
+        r##"local i = ui.state("i", "isolate")
+        return ui.column {
+            ui.div { id = "isolated", w = 40, h = 40, isolation = "isolate" },
+            ui.div { id = "auto", w = 40, h = 40, isolation = "auto" },
+            ui.div { id = "unread", w = 40, h = 40, isolation = "group" },
+            ui.div { id = "followed", w = 40, h = 40, isolation = i },
+            ui.button { id = "swap", on_click = function() i:set("auto") end } }"##,
+    );
+    h.ui.prepare_frame();
+    h.ui.scene.borrow_mut().flush();
+    let ids = ["isolated", "auto", "unread", "followed"].map(|id| h.find(id).unwrap());
+    {
+        let scene = h.ui.scene.borrow();
+        let isolated = ids.map(|id| scene.is_isolated(id));
+        assert_eq!(isolated, [true, false, false, true]);
+    }
+    h.click("swap");
+    h.ui.prepare_frame();
+    h.ui.scene.borrow_mut().flush();
+    assert!(!h.ui.scene.borrow().is_isolated(ids[3]));
+}
+
 /// `text_gradient` and `text_radial` fill text with a gradient; text
 /// without one is no layer.
 #[test]

@@ -686,6 +686,8 @@ export type TextAlign = "start" | "end" | "left" | "center" | "right"
 -- "mono" (or "monospace"), "sans" ("sans-serif"), "serif", or a family name.
 -- A family name, or a font token (`FontToken`).
 export type Font = string
+-- CSS's `isolation`: "isolate" makes the node a group of its own.
+export type Isolation = "auto" | "isolate"
 -- How a node mixes with what lies beneath it: CSS `mix-blend-mode`.
 export type BlendMode =
 	"normal"
@@ -2414,6 +2416,9 @@ export type Styles = {
 	clip_path: string?,
 	-- Mixes the node with what lies beneath it (CSS `mix-blend-mode`).
 	blend: BlendMode?,
+	-- CSS's `isolation`: "isolate" paints the subtree as one group, which
+	-- a blended node inside mixes within (as `layer = true`).
+	isolation: Isolation?,
 	blur: number?,
 	backdrop_blur: Num?,
 	fade: Pair?,
@@ -2664,6 +2669,7 @@ export type StyleProps = {
 	filter: Reactive<string>?,
 	clip_path: Reactive<string>?,
 	blend: Reactive<BlendMode>?,
+	isolation: Reactive<Isolation>?,
 	blur: Reactive<number>?,
 	backdrop_blur: Reactive<Num>?,
 	fade: Reactive<Pair>?,

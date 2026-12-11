@@ -2710,6 +2710,7 @@ props! {
     "bg_layers" => BgLayers: Layers,
     "border_image" => BorderImage: Source, "border_image_slice" => BorderImageSlice: Str,
     "border_image_width" => BorderImageWidth: Str, "border_image_repeat" => BorderImageRepeat: Str,
+    "isolation" => Isolation: Str,
 }
 
 /// Per-script data the `ui` library reads.
