@@ -63,9 +63,9 @@ Resource.error                    odin-core: Odin runs work off the interface's 
 Resource.loading                  odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 Resource.reload                   odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 Resource.status                   odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-SortedSpec.by                     luau-only: zgx's Rust API has no sorted state either; it moves a script's sorting into Rust for speed, where an Odin app sorts in compiled code (core:slice) and places items with insert_at
-SortedSpec.descending             luau-only: zgx's Rust API has no sorted state either; it moves a script's sorting into Rust for speed, where an Odin app sorts in compiled code (core:slice) and places items with insert_at
-SortedSpec.filter                 luau-only: zgx's Rust API has no sorted state either; it moves a script's sorting into Rust for speed, where an Odin app sorts in compiled code (core:slice) and places items with insert_at
+SortedSpec.by                     sorted_items.less
+SortedSpec.descending             sorted_items.descending
+SortedSpec.filter                 sorted_items.keep
 State.add                         add
 State.append                      append_items
 State.at                          item_at
@@ -120,7 +120,7 @@ ui.actions                        luau-only: a bridge between a script and its h
 ui.after                          after
 ui.async                          odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 ui.batch                          batch
-ui.debounced                      luau-only: zgx's Rust API has no debounced state either; it keeps a script's timer restarts out of the VM, where an Odin app restarts an after from an effect in compiled code
+ui.debounced                      debounced
 ui.effect                         effect
 ui.every                          every
 ui.frames                         measure_frames
@@ -135,7 +135,7 @@ ui.ref                            ref
 ui.resource                       odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 ui.shared                         luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts
 ui.sleep                          luau-only: suspends a script's coroutine (a task); Rust awaits zgx's timer in a task, Odin waits with after, a proc run once later
-ui.sorted                         luau-only: zgx's Rust API has no sorted state either; it moves a script's sorting into Rust for speed, where an Odin app sorts in compiled code (core:slice) and places items with insert_at
+ui.sorted                         sorted_items
 ui.task                           odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 ui.try                            luau-only: catches an error a script raised; Rust and Odin return failures as values beside the result, so there is nothing to catch
 ui.use_context                    use_context

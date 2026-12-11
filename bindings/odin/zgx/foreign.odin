@@ -213,6 +213,10 @@ foreign lib {
 	zgx_computed_num_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr) -> f64, data, user: rawptr) -> rawptr ---
 	zgx_computed_bool_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr) -> bool, data, user: rawptr) -> rawptr ---
 	zgx_computed_release :: proc(state: rawptr) ---
+	zgx_debounced_int :: proc(runtime: Raw_Runtime, source: rawptr, ms: f64, every: bool) -> rawptr ---
+	zgx_debounced_num :: proc(runtime: Raw_Runtime, source: rawptr, ms: f64, every: bool) -> rawptr ---
+	zgx_debounced_bool :: proc(runtime: Raw_Runtime, source: rawptr, ms: f64, every: bool) -> rawptr ---
+	zgx_debounced_str :: proc(runtime: Raw_Runtime, source: rawptr, ms: f64, every: bool) -> rawptr ---
 
 	zgx_recipe_new :: proc(recipe: ^Raw_Recipe) -> rawptr ---
 	zgx_recipe_release :: proc(recipe: rawptr) ---

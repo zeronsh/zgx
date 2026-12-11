@@ -139,6 +139,12 @@ const void *zgx_computed_int_new(const zgx_runtime *runtime, zgx_compute_int f, 
 const void *zgx_computed_num_new(const zgx_runtime *runtime, zgx_compute_num f, void *data, void *user);
 const void *zgx_computed_bool_new(const zgx_runtime *runtime, zgx_compute_bool f, void *data, void *user);
 void zgx_computed_release(const void *state);
+/* A state following source once it has stayed unchanged for ms (every: told
+ * at each rest, even at the value it held); released by zgx_computed_release. */
+const void *zgx_debounced_int(const zgx_runtime *runtime, const void *source, double ms, bool every);
+const void *zgx_debounced_num(const zgx_runtime *runtime, const void *source, double ms, bool every);
+const void *zgx_debounced_bool(const zgx_runtime *runtime, const void *source, double ms, bool every);
+const void *zgx_debounced_str(const zgx_runtime *runtime, const void *source, double ms, bool every);
 
 const void *zgx_recipe_new(const zgx_recipe *recipe);
 void zgx_recipe_release(const void *recipe);

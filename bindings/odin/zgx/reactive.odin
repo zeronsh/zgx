@@ -14,6 +14,8 @@
 // API is `bindings/odin/parity/reactive.txt`'s.
 package zgx
 
+import "core:slice"
+
 @(private)
 Raw_Tick :: #type proc "c" (data: rawptr, user: rawptr) -> bool
 
@@ -382,6 +384,58 @@ append_items :: proc(l: Items, words: ..u64) {
 	copy(all, now)
 	copy(all[len(now):], words)
 	replace_items(l, all)
+}
+
+// A list kept in order (Luau's `ui.sorted(list, { by, descending, filter
+// })`): `items` holds `source`'s words `keep` is true for (all, without
+// one), ordered by `less` (`descending`: last first), equal words in the
+// source's order. It follows the source and any state `less` or `keep`
+// reads, sorted again in compiled code; an `each` over it moves rows with
+// their words, keeping their views. `release_sorted` stops it.
+//
+//	by_price := ui.sorted_items(rows, proc(a, b: u64) -> bool {return prices[a] < prices[b]})
+//	ui.each({items = by_price.items, row = row})
+Sorted :: struct {
+	items:      Items,
+	source:     Items,
+	less:       proc(a, b: u64) -> bool,
+	keep:       proc(word: u64) -> bool,
+	descending: bool,
+	effect:     Effect,
+	shown:      [dynamic]u64,
+}
+sorted_items :: proc(source: Items, less: proc(a, b: u64) -> bool, keep: proc(word: u64) -> bool = nil, descending := false) -> ^Sorted {
+	s := new(Sorted)
+	s^ = {items = items_of(), source = source, less = less, keep = keep, descending = descending}
+	s.effect = effect(sort_again, s)
+	return s
+}
+@(private)
+sort_again :: proc(s: ^Sorted) {
+	words := read_items(s.source, context.temp_allocator)
+	n := 0
+	for w in words {
+		if s.keep == nil || s.keep(w) {
+			words[n] = w
+			n += 1
+		}
+	}
+	kept := words[:n]
+	// Last first, equal words still in the source's order: sorted
+	// reversed, and turned back.
+	if s.descending {slice.reverse(kept)}
+	slice.stable_sort_by(kept, s.less)
+	if s.descending {slice.reverse(kept)}
+	if slice.equal(kept, s.shown[:]) {return}
+	clear(&s.shown)
+	append(&s.shown, ..kept)
+	replace_items(s.items, kept)
+}
+release_sorted :: proc(s: ^Sorted) {
+	release_effect(s.effect)
+	release_items(s.items)
+	delete(s.shown)
+	free(s)
 }
 
 // A state's value, not followed: a computed value or an effect reading it
