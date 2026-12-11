@@ -1904,8 +1904,6 @@ fn styled_glyphs<'a>(
     phase: f32,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> usize,
 ) -> Vec<Glyph> {
-    #[cfg(windows)]
-    let _ = phase;
     let mut baselines = text::Baselines::default();
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
@@ -1925,7 +1923,6 @@ fn styled_glyphs<'a>(
             // Its place within the pixel kept, its quarter and pixel from
             // that (`quarter_of`), as `phase_glyphs` works them out again
             // (on Windows, `WHOLE_PIXEL_GLYPHS` instead).
-            #[cfg(not(windows))]
             let (key, x, local) = {
                 let at = (glyph.x + glyph.font_size * glyph.x_offset) * scale;
                 let whole = at.floor();
@@ -1935,14 +1932,11 @@ fn styled_glyphs<'a>(
                 key.x_bin = bin;
                 (key, whole + carry, local)
             };
-            #[cfg(windows)]
-            let x = p.x as f32;
             glyphs.push(Glyph {
                 key,
                 run: run_index,
                 x,
                 y: p.y as f32 + baseline,
-                #[cfg(not(windows))]
                 local,
             });
         }
@@ -2019,7 +2013,6 @@ struct Glyph {
     /// (`x_bin`) worked out again from this and its text's place within the
     /// pixel (`phase_glyphs`), not added to a quarter rounded already
     /// (not on Windows: `WHOLE_PIXEL_GLYPHS`).
-    #[cfg(not(windows))]
     local: f32,
 }
 /// A text's cached quad, in its own place: its box, atlas cell, colour and
@@ -2304,7 +2297,6 @@ struct Shaped {
     smoothed_for: Option<zgx::scene::Color>,
     /// How far past its origin's device pixel its glyphs are placed
     /// (`phase_glyphs`; not on Windows).
-    #[cfg(not(windows))]
     phase: f32,
     atlas_epoch: u64,
     last_used: u64,
@@ -2384,7 +2376,6 @@ fn smooth_glyphs(shaped: &mut Shaped, color: zgx::scene::Color) {
 /// Its place first to the nearest 64th of a pixel, as Blink's layout keeps
 /// places (`LayoutUnit`): a sum landing a hair short of a quarter's edge
 /// (12.624999 for 12.625) is the quarter Chrome's is, not the one before.
-#[cfg(not(windows))]
 fn glyph_phase(at: f32) -> (f32, f32) {
     let at = floor(at * 64. + 0.5) * (1. / 64.);
     let whole = floor(at);
@@ -2393,7 +2384,6 @@ fn glyph_phase(at: f32) -> (f32, f32) {
 /// `x.floor()` in two conversions and a compare, not a call into libm
 /// (x86-64's baseline has no rounding instruction): a text's place each
 /// frame (`glyph_phase`). Past 2^23 a float is whole already.
-#[cfg(not(windows))]
 #[inline]
 fn floor(x: f32) -> f32 {
     if x.abs() < 8_388_608. {
@@ -2404,7 +2394,7 @@ fn floor(x: f32) -> f32 {
         x
     }
 }
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 mod glyph_phase_tests {
     use super::*;
 
@@ -2428,7 +2418,6 @@ mod glyph_phase_tests {
 /// its origin's: the pixels it moves on by and its quarter within the
 /// pixel, the nearest (Skia rounds a glyph's position so for its subpixel
 /// bin, as cosmic-text bins it).
-#[cfg(not(windows))]
 #[inline]
 fn quarter_of(local: f32, phase: f32) -> (f32, cosmic_text::SubpixelBin) {
     use cosmic_text::SubpixelBin;
@@ -2450,15 +2439,11 @@ fn quarter_of(local: f32, phase: f32) -> (f32, cosmic_text::SubpixelBin) {
 #[doc(hidden)]
 #[inline]
 pub fn text_origin(at: f32) -> (f32, f32) {
-    #[cfg(not(windows))]
     return glyph_phase(at);
-    #[cfg(windows)]
-    (at.round(), 0.)
 }
 /// `glyphs`, laid out `from` past their origin's pixel, placed `phase`
 /// past it: each one's quarter and pixel worked out again from
 /// where it lies (`quarter_of`).
-#[cfg(not(windows))]
 fn shift_glyphs(glyphs: &mut [Glyph], from: f32, phase: f32) {
     for glyph in glyphs {
         let (was, _) = quarter_of(glyph.local, from);
@@ -2470,7 +2455,6 @@ fn shift_glyphs(glyphs: &mut [Glyph], from: f32, phase: f32) {
 /// Place `shaped`'s glyphs `phase` of a pixel past their origin's
 /// whole pixel (`glyph_phase`), unless they are already. Its quads then
 /// hold other glyphs, placed again from the new ones.
-#[cfg(not(windows))]
 fn phase_glyphs(shaped: &mut Shaped, phase: f32) {
     if shaped.phase == phase {
         return;
@@ -12198,10 +12182,7 @@ impl GpuRenderer {
                         // Its glyphs' origin: its whole device pixel, and how
                         // far past it the glyphs are laid out (`glyph_phase`;
                         // on Windows on a whole pixel, `WHOLE_PIXEL_GLYPHS`).
-                        #[cfg(not(windows))]
                         let (glyph_whole, phase) = glyph_phase((bounds.x + inset) * self.scale);
-                        #[cfg(windows)]
-                        let phase = 0.;
                         let stale = self.shapes.get_mut(&item.id).is_none_or(|shaped| {
                             if let Some(new) = &rich
                                 && let Some(old) = &shaped.rich
@@ -12271,7 +12252,6 @@ impl GpuRenderer {
                             let mut twin_colored = false;
                             #[cfg(any(target_os = "macos", target_os = "windows"))]
                             let mut twin_smoothing = (None, None);
-                            #[cfg(not(windows))]
                             let mut twin_phase = phase;
                             let twin = content
                                 .and_then(|content| self.shaped_like.get(&content))
@@ -12292,7 +12272,6 @@ impl GpuRenderer {
                                     {
                                         twin_smoothing = (twin.smoothing, twin.smoothed_for);
                                     }
-                                    #[cfg(not(windows))]
                                     {
                                         twin_phase = twin.phase;
                                     }
@@ -12425,7 +12404,6 @@ impl GpuRenderer {
                                 smoothing: twin_smoothing.0,
                                 #[cfg(any(target_os = "macos", target_os = "windows"))]
                                 smoothed_for: twin_smoothing.1,
-                                #[cfg(not(windows))]
                                 phase: twin_phase,
                                 atlas_epoch: epoch.unwrap_or(0),
                                 last_used: self.frame,
@@ -12459,14 +12437,11 @@ impl GpuRenderer {
                         // Its glyphs' origin: right of its box's, its lines
                         // balanced and centred or right-aligned.
                         // On Windows, on a whole pixel (`WHOLE_PIXEL_GLYPHS`).
-                        #[cfg(windows)]
-                        let glyph_x = snap(bounds.x + inset);
                         // Elsewhere within the pixel by quarters, as Chrome
                         // places it (`glyph_phase`).
                         // Shaped now, its glyphs are laid out at `phase`; a
                         // twin's or a kept shape's are placed so where it is
                         // taken (`phase_glyphs`), not looked up again here.
-                        #[cfg(not(windows))]
                         let glyph_x = {
                             if let Some(shaped) = fresh.as_mut() {
                                 phase_glyphs(shaped, phase);
@@ -12709,7 +12684,6 @@ impl GpuRenderer {
                             && {
                                 // Placed where it now lies first: a new phase
                                 // makes its quads again (`phase_glyphs`).
-                                #[cfg(not(windows))]
                                 phase_glyphs(shaped, phase);
                                 shaped.atlas_epoch == self.atlas_epoch
                             }
@@ -12726,7 +12700,6 @@ impl GpuRenderer {
                                     #[allow(unused_mut)]
                                     let mut shaped = self.shapes.remove(&item.id).unwrap();
                                     self.shaped_bytes -= shaped.bytes();
-                                    #[cfg(not(windows))]
                                     phase_glyphs(&mut shaped, phase);
                                     shaped
                                 }
@@ -25784,7 +25757,6 @@ mod atlas_glyph_errors_tests {
                     run: 0,
                     x: 0.,
                     y,
-                    #[cfg(not(windows))]
                     local: 0.,
                 })
                 .collect(),

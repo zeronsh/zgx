@@ -4,7 +4,7 @@ name: sgbr Windows survey
 # Windows runner, offscreen. No secrets.
 on:
   push:
-    branches: [sgbr-win-sysui, sgbr-win-phase]
+    branches: [sgbr-win-sysui, sgbr-win-phase, sgbr-win-phasewin]
 permissions:
   contents: read
 env:
