@@ -14,7 +14,7 @@ categories = ["gui", "rendering"]
 autotests = false
 
 [dependencies]
-zgx = { path = "../zgx", version = "0.2.1", default-features = false }
+zgx = { path = "../zgx", version = "0.3.0-rc.1", default-features = false }
 
 [dev-dependencies]
 zgx-gpu = { path = "../zgx-gpu" }
