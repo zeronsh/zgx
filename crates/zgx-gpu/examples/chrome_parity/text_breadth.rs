@@ -65,6 +65,8 @@ struct Block {
     /// Words kept whole (`overflow-wrap: normal`, CSS's default): zgx's
     /// own breaks a word too wide for any line.
     keep_words: bool,
+    /// Words broken at their hyphenation points (`hyphens: auto`).
+    hyphens: bool,
     opacity: Option<f32>,
     /// Families tried, in order, for what the face lacks, before the
     /// platform's own fallback.
@@ -136,6 +138,10 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
     if block.keep_words {
         v = v.font_features(FontFeatures::default().with_keep_words(true));
         style.push_str(";overflow-wrap:normal");
+    }
+    if block.hyphens {
+        v = v.font_features(FontFeatures::default().with_hyphens(true));
+        style.push_str(";hyphens:auto");
     }
     if let Some(opacity) = block.opacity {
         v = v.opacity(opacity);
@@ -550,6 +556,26 @@ pub(super) fn scenes() -> Vec<Scene> {
                     ),
                 ],
             )
+        },
+        // Hyphenation's points are hypher's, not Chrome's own (both Linux and
+        // macOS), so its breaks differ on some words: measured where built
+        // with them (`--features hyphens`), and in no baseline.
+        #[cfg(feature = "hyphens")]
+        {
+            const LONG: &str = "Characteristically, incomprehensible internationalization \
+                makes extraordinarily uncharacteristic responsibilities unrecognizable.";
+            let block = Block {
+                hyphens: true,
+                lang: Some("en"),
+                ..Block::default()
+            };
+            let mut items = Vec::new();
+            for (k, w) in [120., 160.].into_iter().enumerate() {
+                let x = 10. + 210. * k as f32;
+                items.push(set(x, 8., w, LONG, geist(14., 400), block));
+                items.push(set(x, 180., w, LONG, system(14., 400), block));
+            }
+            scene("text_hyphens", "text", (430., 350.), PAPER, items)
         },
         scene(
             "text_justify",
