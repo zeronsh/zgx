@@ -269,3 +269,90 @@ fn a_radial_gradient_lies_where_css_puts_it() {
         "stays red over white: {halfway:?}"
     );
 }
+
+/// A background picture between device pixels lies on the ones Blink
+/// snaps its rect to, placed from where its box is laid out: at 1.25x, a
+/// 20 by 10 picture centred in a 38 by 30 box 10 points in spans 23.75 to
+/// 48.75 pixels across and 25 to 37.5 down, painted on 24 to 49 and 25 to
+/// 38, as a box filled with it at exactly those pixels paints it. (Placed
+/// from the box's snapped corner, 13, it lay at 24.25 and 25.5,
+/// resampled.)
+#[test]
+fn a_background_picture_between_pixels_lies_where_blink_snaps_it() {
+    let _gpu_fixture = gpu_fixture();
+    let scale = 1.25;
+    let side = (SIZE as f32 * scale) as u32;
+    let texels: Vec<[u8; 4]> = (0..10)
+        .flat_map(|y| (0..20).map(move |x| [x * 12, y * 25, 128, 255]))
+        .collect();
+    let picture = image(20, 10, &texels);
+    // A box of `size` at (`x`, `y`) by its parent's padding, under
+    // `picture` placed by `fit`.
+    let draw = |at: (f32, f32), size: (f32, f32), fit: ObjectFit| {
+        let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+        scene.set_pixel_scale(scale);
+        let root = scene.root();
+        scene.set_kind(root, NodeKind::Container(Layout::Overlay));
+        let mut style = scene.style(root);
+        style.padding_edges = Some(Insets {
+            top: at.1,
+            right: 0.,
+            bottom: 0.,
+            left: at.0,
+        });
+        scene.set_style(root, style);
+        let quad = QuadStyle {
+            fill: GREY,
+            decoration: Some(Arc::new(Decoration {
+                background: Some(Background::Image {
+                    image: picture.clone(),
+                    fit,
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        scene.append(
+            root,
+            NodeKind::Panel {
+                layout: Layout::Overlay,
+                quad,
+            },
+            Style {
+                width: Some(size.0),
+                height: Some(size.1),
+                ..Default::default()
+            },
+        );
+        let mut gpu = GpuRenderer::new(side, side).unwrap();
+        gpu.set_scale_factor(scale);
+        scene.flush();
+        gpu.render(&scene, &[Rect::new(0., 0., SIZE as f32, SIZE as f32)])
+            .unwrap();
+        gpu.readback().unwrap()
+    };
+    let centred = draw((10., 10.), (38., 30.), ObjectFit::None);
+    let exact = draw((19.2, 20.), (20., 10.4), ObjectFit::Fill);
+    let at = |pixels: &[u8], x: u32, y: u32| -> [u8; 4] {
+        pixels[((y * side + x) * 4) as usize..][..4]
+            .try_into()
+            .unwrap()
+    };
+    let differs: Vec<(u32, u32)> = (25..38)
+        .flat_map(|y| (24..49).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            at(&centred, x, y)
+                .iter()
+                .zip(at(&exact, x, y))
+                .any(|(a, b)| a.abs_diff(b) > 2)
+        })
+        .collect();
+    assert!(
+        differs.is_empty(),
+        "{} pixels differ, first {:?}: {:?} against {:?}",
+        differs.len(),
+        differs.first(),
+        differs.first().map(|&(x, y)| at(&centred, x, y)),
+        differs.first().map(|&(x, y)| at(&exact, x, y)),
+    );
+}
