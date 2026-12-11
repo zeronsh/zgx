@@ -1117,10 +1117,11 @@ pub type ItemBuildFn = unsafe extern "C" fn(
 /// The person closed an item's window: the app lets the item go.
 pub type ItemClosedFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, key: u64);
 
-/// Item windows (Luau's `ui.windows`): `count` items, keyed by `keys`.
+/// Item windows (Luau's `ui.windows`): `count` items, keyed by `keys`, or
+/// a window per word of `list`.
 #[repr(C)]
 pub struct RawItemWindows {
-    /// How many items: a whole-number state, followed.
+    /// How many items: a whole-number state, followed (unread with `list`).
     pub count: *const c_void,
     pub keys: zgx_script::native::KeysFn,
     pub options: ItemOptionsFn,
@@ -1130,6 +1131,11 @@ pub struct RawItemWindows {
     pub data: *mut c_void,
     pub user: *mut c_void,
     pub free: Option<Callback>,
+    /// A list state ([`zgx_list_new`](crate::reactive::zgx_list_new)): a
+    /// window per word, keyed by it, followed through every change (a word
+    /// set in another's place, too), in place of `count` and `keys`. Null:
+    /// `count`.
+    pub list: *const c_void,
 }
 
 struct Items {
@@ -1154,7 +1160,8 @@ thread_local! {
 ///
 /// # Safety
 /// `items`' functions may be called with its words until its `free` has
-/// been; `count` is a live whole-number state.
+/// been; `list` is a live list state, or null and `count` a live
+/// whole-number state.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_windows_follow(items: *const RawItemWindows) -> u64 {
     // SAFETY: the caller's.
@@ -1168,18 +1175,30 @@ pub unsafe extern "C" fn zgx_windows_follow(items: *const RawItemWindows) -> u64
     let Some((factory, runtime)) = factory() else {
         return 0;
     };
-    // SAFETY: the caller's.
-    let count = Signal::clone(&*unsafe { lent::<i64>(raw.count) });
+    // SAFETY: the caller's: a list, or a count.
+    let keyed = unsafe {
+        if raw.list.is_null() {
+            Err(Signal::clone(&*lent::<i64>(raw.count)))
+        } else {
+            Ok(Signal::clone(&*lent::<Vec<u64>>(raw.list)))
+        }
+    };
     let open: Rc<RefCell<HashMap<u64, WindowHandle>>> = Rc::default();
     // Closed by the person: not opened again while the key stays.
     let refused: Rc<RefCell<std::collections::HashSet<u64>>> = Rc::default();
     let held = open.clone();
     let follow = runtime.effect(move || {
-        let n = count.get().max(0) as usize;
-        let mut keys = vec![0u64; n];
         let (keys_fn, options_fn, build_fn, closed_fn) = pack.f;
-        // SAFETY: the caller's; `n` keys' room.
-        unsafe { keys_fn(pack.data, pack.user, n as u64, keys.as_mut_ptr()) };
+        let keys = match &keyed {
+            Ok(list) => list.get(),
+            Err(count) => {
+                let n = count.get().max(0) as usize;
+                let mut keys = vec![0u64; n];
+                // SAFETY: the caller's; `n` keys' room.
+                unsafe { keys_fn(pack.data, pack.user, n as u64, keys.as_mut_ptr()) };
+                keys
+            }
+        };
         let gone: Vec<u64> = (held.borrow().keys())
             .filter(|k| !keys.contains(k))
             .copied()

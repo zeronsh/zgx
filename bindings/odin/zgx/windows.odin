@@ -513,11 +513,18 @@ forget_window :: proc(d: Declared_Window) {zgx_window_forget(u64(d))}
 // key appears, closed as it goes. One the person closes calls `on_close`,
 // for the app to let its item go (it opens again only once its key has gone
 // and come back).
+//
+// Given `items`, a window per word, keyed by it, as `each` makes a row per
+// word: every change to the list is followed, a word set in another's place
+// too. `count` and `key` follow only the count (and what `key` reads of
+// state).
 Item_Windows :: struct {
 	// How many items.
 	count:    Int,
 	// Item `index`'s key, unique among them.
 	key:      proc(index: int, data: rawptr) -> u64,
+	// A window per word, in place of `count` and `key`.
+	items:    Items,
 	// The window of the item keyed `key`.
 	window:   proc(key: u64, data: rawptr) -> Window,
 	// Its content.
@@ -534,6 +541,7 @@ Raw_Item_Windows :: struct {
 	closed:           proc "c" (data, user: rawptr, key: u64),
 	data, user:       rawptr,
 	free:             Raw_Free,
+	list:             rawptr,
 }
 @(private)
 Item_Pack :: struct {
@@ -580,7 +588,7 @@ call_item_free :: proc "c" (data, _: rawptr) {
 windows :: proc(items: Item_Windows) -> Declared_Window {
 	pack := new(Item_Pack, runtime.heap_allocator())
 	pack.items = items
-	raw := Raw_Item_Windows{rawptr(items.count), call_item_keys, call_item_options, call_item_build, call_item_closed, pack, nil, call_item_free}
+	raw := Raw_Item_Windows{rawptr(items.count), call_item_keys, call_item_options, call_item_build, call_item_closed, pack, nil, call_item_free, rawptr(items.items)}
 	return Declared_Window(zgx_windows_follow(&raw))
 }
 
