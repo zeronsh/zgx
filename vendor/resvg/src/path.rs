@@ -147,7 +147,13 @@ fn non_scaling_stroke(
     let data = path.data().clone().transform(transform)?;
     // Its paint was placed in the path's space.
     paint.shader.transform(transform);
-    pixmap.stroke_path(&data, &paint, &device, tiny_skia::Transform::identity(), None);
+    pixmap.stroke_path(
+        &data,
+        &paint,
+        &device,
+        tiny_skia::Transform::identity(),
+        None,
+    );
     Some(())
 }
 
