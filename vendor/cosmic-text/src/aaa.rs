@@ -1046,6 +1046,7 @@ impl Edge {
         true
     }
 
+    #[inline(always)]
     fn update_line(&mut self, mut x0: Fixed, mut y0: Fixed, mut x1: Fixed, mut y1: Fixed, slope: Fixed) -> bool {
         if y0 > y1 {
             core::mem::swap(&mut x0, &mut x1);
