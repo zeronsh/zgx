@@ -13,6 +13,9 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
             and by GetStringAtOffset's sentence, are what GTK3 answers for
             the same entry and text view, where zgx had none of the older
             calls and refused sentences.
+  editable  The entry is AT-SPI's EditableText, as GTK's is, and inserts,
+            deletes, copies, cuts, pastes and sets its text through it, the
+            app's own text changing each time (before, no EditableText).
   orca-keys The window says it is active (window:activate), and Orca's
             commands stay Orca's: keypad Enter ("where am I") in the text
             view is spoken and types nothing, as in GTK, where before it
@@ -30,7 +33,7 @@ import sys
 import time
 from platform_smoke import private_runtime, stop, wait_for_wm
 
-CHECKS = ("password", "text", "orca-keys")
+CHECKS = ("password", "text", "editable", "orca-keys")
 
 
 class Session:
@@ -290,6 +293,36 @@ def check_text(s, report):
             wrong.append(f"{name} {call} {boundary} {offset}: {got!r}, GTK {want!r}")
     report.update(text_wrong=wrong)
     assert not wrong, f"{len(wrong)} of {len(GTK_TEXT)} answers differ from GTK's:\n" + "\n".join(wrong)
+
+
+def check_editable(s, report):
+    """GTK3 and GTK4: an entry's EditableText takes every call."""
+    E, entry = s.Atspi.EditableText, s.find("Survey entry")
+    start = "Hello world. Second sentence here."
+    steps = (
+        ("insert", lambda: E.insert_text(entry, 5, ",", 1), "Hello, world. Second sentence here."),
+        ("delete", lambda: E.delete_text(entry, 5, 6), start),
+        ("copy, paste", lambda: (E.copy_text(entry, 0, 6), E.paste_text(entry, 13)), "Hello world. Hello Second sentence here."),
+        ("cut", lambda: E.cut_text(entry, 13, 19), start),
+        ("paste the cut", lambda: E.paste_text(entry, 0), "Hello Hello world. Second sentence here."),
+        ("set", lambda: E.set_text_contents(entry, start), start),
+    )
+    failures = []
+    if "EditableText" not in entry.get_interfaces():
+        failures.append(f"the entry has no EditableText: {entry.get_interfaces()}")
+    for name, call, want in steps if not failures else ():
+        try:
+            call()
+        except s.GLib.Error as error:
+            failures.append(f"{name}: {error.message}")
+            break
+        try:
+            s.wait_for(lambda: f"entry={json.dumps(want)}" in s.field_log(), f"the entry to read {want!r}", 5)
+        except AssertionError:
+            failures.append(f"{name}: the entry reads {s.field_log()!r}, not {want!r}")
+            break
+    report.update(editable_failures=failures)
+    assert not failures, "; ".join(failures)
 
 
 def check_orca_keys(s, report):

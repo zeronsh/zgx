@@ -8,6 +8,28 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE.chromium file.
 
+/// zgx patch: the custom actions `EditableText`'s copy, cut and paste ask
+/// the app for (ZGX_PATCH.md), on the range the adapter selected first. No
+/// node declares them; zgx-desktop takes them on any editor.
+pub const COPY_TEXT: i32 = -0x7a67_0001;
+pub const CUT_TEXT: i32 = -0x7a67_0002;
+pub const PASTE_TEXT: i32 = -0x7a67_0003;
+
+/// The range from `start` to `end` selected, by `edit`.
+fn select(
+    node: &Node,
+    edit: &mut dyn FnMut(Action, Option<ActionData>),
+    start: i32,
+    end: i32,
+) -> Result<()> {
+    let range = text_range_from_offsets(node, start, end).ok_or(Error::IndexOutOfRange)?;
+    edit(
+        Action::SetTextSelection,
+        Some(ActionData::SetTextSelection(range.to_text_selection())),
+    );
+    Ok(())
+}
+
 use crate::boundaries::{Boundary, Side, lines_of, text_around};
 use accesskit::{
     Action, ActionData, ActionRequest, Affine, Live, NodeId as LocalNodeId, Orientation, Point,
@@ -477,6 +499,12 @@ impl NodeWrapper<'_> {
         self.current_value().is_some()
     }
 
+    /// zgx patch: an editor that can be edited (ZGX_PATCH.md), as GTK's
+    /// editable entries and text views are.
+    fn supports_editable_text(&self) -> bool {
+        self.0.is_text_input() && self.supports_text() && !self.0.is_read_only_or_disabled()
+    }
+
     pub(crate) fn interfaces(&self) -> InterfaceSet {
         let mut interfaces = InterfaceSet::new(Interface::Accessible);
         if self.supports_action() {
@@ -496,6 +524,9 @@ impl NodeWrapper<'_> {
         }
         if self.supports_value() {
             interfaces.insert(Interface::Value);
+        }
+        if self.supports_editable_text() {
+            interfaces.insert(Interface::EditableText);
         }
         // zgx patch: Table and TableCell (ZGX_PATCH.md).
         if crate::table::is_table(self.0) {
@@ -1626,6 +1657,107 @@ impl PlatformNode {
                 )),
             });
             Ok(true)
+        })
+    }
+
+    /// zgx patch: AT-SPI's `EditableText`, through AccessKit's actions: the
+    /// text set as a value; an insertion or deletion as the range selected,
+    /// then replaced; copy, cut and paste as the range selected, then the
+    /// app's own action ([`COPY_TEXT`], [`CUT_TEXT`], [`PASTE_TEXT`]). A copy
+    /// puts the selection back as it was.
+    pub fn set_text_contents(&self, text: &str) -> Result<bool> {
+        self.edit_text(|_, edit| {
+            edit(Action::SetValue, Some(ActionData::Value(text.into())));
+            Ok(true)
+        })
+    }
+
+    /// `length` in bytes of `text`, as ATK has it; negative, all of it.
+    pub fn insert_text(&self, position: i32, text: &str, length: i32) -> Result<bool> {
+        let mut end = usize::try_from(length).map_or(text.len(), |length| length.min(text.len()));
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.edit_text(|node, edit| {
+            select(node, edit, position, position)?;
+            edit(
+                Action::ReplaceSelectedText,
+                Some(ActionData::Value(text[..end].into())),
+            );
+            Ok(true)
+        })
+    }
+
+    pub fn delete_text(&self, start_offset: i32, end_offset: i32) -> Result<bool> {
+        self.edit_text(|node, edit| {
+            select(node, edit, start_offset, end_offset)?;
+            edit(
+                Action::ReplaceSelectedText,
+                Some(ActionData::Value("".into())),
+            );
+            Ok(true)
+        })
+    }
+
+    pub fn copy_text(&self, start_offset: i32, end_offset: i32) -> Result<bool> {
+        self.edit_text(|node, edit| {
+            let was = node.text_selection().map(|range| range.to_text_selection());
+            select(node, edit, start_offset, end_offset)?;
+            edit(
+                Action::CustomAction,
+                Some(ActionData::CustomAction(COPY_TEXT)),
+            );
+            if let Some(was) = was {
+                edit(
+                    Action::SetTextSelection,
+                    Some(ActionData::SetTextSelection(was)),
+                );
+            }
+            Ok(true)
+        })
+    }
+
+    pub fn cut_text(&self, start_offset: i32, end_offset: i32) -> Result<bool> {
+        self.edit_text(|node, edit| {
+            select(node, edit, start_offset, end_offset)?;
+            edit(
+                Action::CustomAction,
+                Some(ActionData::CustomAction(CUT_TEXT)),
+            );
+            Ok(true)
+        })
+    }
+
+    pub fn paste_text(&self, position: i32) -> Result<bool> {
+        self.edit_text(|node, edit| {
+            select(node, edit, position, position)?;
+            edit(
+                Action::CustomAction,
+                Some(ActionData::CustomAction(PASTE_TEXT)),
+            );
+            Ok(true)
+        })
+    }
+
+    /// `f` with the node and a way to ask the app for an action on it.
+    fn edit_text(
+        &self,
+        f: impl for<'a> FnOnce(&Node<'a>, &mut dyn FnMut(Action, Option<ActionData>)) -> Result<bool>,
+    ) -> Result<bool> {
+        self.resolve_with_context(|node, tree, context| {
+            if !NodeWrapper(&node).supports_editable_text() {
+                return Err(Error::UnsupportedInterface);
+            }
+            let (target_node, target_tree) =
+                tree.state().locate_node(node.id()).ok_or(Error::Defunct)?;
+            f(&node, &mut |action, data| {
+                context.do_action(ActionRequest {
+                    action,
+                    target_tree,
+                    target_node,
+                    data,
+                })
+            })
         })
     }
 

@@ -98,6 +98,17 @@ Chromium give it:
    sentences. Its tests hold GTK's own answers for an entry and a text
    view, recorded by `scripts/atspi_text_survey.py`.
 
+10. AT-SPI's `EditableText` (`accesskit_unix/src/atspi/interfaces/editable_text.rs`)
+   on an editor that can be edited, as GTK's editable entries and text
+   views have it (`accesskit_atspi_common/src/node.rs`, `edit_text`).
+   AccessKit has no such interface. Each call becomes the app's actions on
+   the node: the text set as its value (`SetValue`), an insertion or a
+   deletion as the range selected (`SetTextSelection`) then replaced
+   (`ReplaceSelectedText`), and copy, cut and paste as the range selected
+   then a custom action AccessKit has no name for (`COPY_TEXT`, `CUT_TEXT`,
+   `PASTE_TEXT`, which zgx-desktop takes as its clipboard's commands on
+   that editor). A copy puts the selection back.
+
 zgx-desktop's `atspi_tests` (`src/accessibility.rs`, Linux) read a zgx
 data grid and tree, and an invalid field, through the patched adapter.
 Run the vendored tests with

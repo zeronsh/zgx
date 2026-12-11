@@ -2374,6 +2374,19 @@ fn role(r: Role) -> accesskit::Role {
 }
 
 /// Translate native page-scroll actions through the same routing as wheel input.
+/// The custom actions the vendored AT-SPI adapter asks of an editor for
+/// `EditableText`'s copy, cut and paste (`accesskit_atspi_common`'s
+/// `COPY_TEXT`, `CUT_TEXT`, `PASTE_TEXT`), on the range it selected first:
+/// the clipboard command for each, as its key (`c`, `x`, `v`).
+pub(crate) fn clipboard_action(action: i32) -> Option<&'static str> {
+    match action {
+        -0x7a67_0001 => Some("c"),
+        -0x7a67_0002 => Some("x"),
+        -0x7a67_0003 => Some("v"),
+        _ => None,
+    }
+}
+
 pub(crate) fn scroll_action(ui: &zgx::widgets::Ui, node: NodeId, action: Action) -> bool {
     let (axis, direction) = match action {
         Action::ScrollUp => (ScrollAxis::Vertical, -1.),
@@ -5299,6 +5312,127 @@ mod atspi_tests {
         assert!(name.state().contains(State::InvalidEntry));
         assert!(name.relation_set(|id| id).unwrap().is_empty());
         assert_eq!(name.description().unwrap(), "Too long");
+    }
+
+    /// AT-SPI's `EditableText` on an editable field, not a read-only one:
+    /// each call the app's actions on the range it selects first, copy,
+    /// cut and paste the custom actions zgx takes as its clipboard's.
+    #[test]
+    fn an_editable_field_takes_editable_text_as_selections_and_edits() {
+        use accesskit::{ActionData, ActionRequest};
+        use accesskit_atspi_common::{COPY_TEXT, CUT_TEXT, Interface, PASTE_TEXT};
+        use std::sync::{Arc, Mutex};
+        struct Record(Arc<Mutex<Vec<ActionRequest>>>);
+        impl accesskit::ActionHandler for Record {
+            fn do_action(&mut self, request: ActionRequest) {
+                self.0.lock().unwrap().push(request);
+            }
+        }
+        for (action, key) in [(COPY_TEXT, "c"), (CUT_TEXT, "x"), (PASTE_TEXT, "v")] {
+            assert_eq!(clipboard_action(action), Some(key));
+        }
+        let mut ui = Ui::new(400., 300.);
+        let (notes, fixed) = (
+            ui.signal("Hello world".to_owned()),
+            ui.signal("Fixed".to_owned()),
+        );
+        ui.mount(
+            column()
+                .child(text_input("Notes", notes).size(300., 40.))
+                .child(text_input("Fixed", fixed).size(300., 40.).read_only(true)),
+        );
+        ui.prepare_frame();
+        let update = AccessibilityTree::new().update(
+            &ui.scene.borrow(),
+            &ui.semantics.borrow(),
+            None,
+            "Test",
+            1.,
+        );
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let adapter = Adapter::new(
+            &AppContext::new(None),
+            Quiet,
+            update,
+            true,
+            WindowBounds::default(),
+            Record(requests.clone()),
+        );
+        let mut nodes = Vec::new();
+        walk(
+            &adapter,
+            adapter.platform_node(adapter.root_id()),
+            &mut nodes,
+        );
+        let named = |name: &str| {
+            nodes
+                .iter()
+                .find(|n| n.role().unwrap() == AtspiRole::Entry && n.name().unwrap() == name)
+                .unwrap_or_else(|| panic!("no {name}"))
+        };
+        let (field, fixed) = (named("Notes"), named("Fixed"));
+        assert!(
+            field
+                .interfaces()
+                .unwrap()
+                .contains(Interface::EditableText)
+        );
+        assert!(
+            !fixed
+                .interfaces()
+                .unwrap()
+                .contains(Interface::EditableText)
+        );
+        assert!(fixed.insert_text(0, "x", -1).is_err());
+        // What each call asked of the app: actions, and their data.
+        let asked = |call: &dyn Fn() -> bool| {
+            assert!(call());
+            let taken = std::mem::take(&mut *requests.lock().unwrap());
+            taken
+                .into_iter()
+                .map(|request| match request.data {
+                    Some(ActionData::SetTextSelection(selection)) => format!(
+                        "select {}..{}",
+                        selection.anchor.character_index, selection.focus.character_index
+                    ),
+                    Some(ActionData::Value(value)) => format!("{:?} {value:?}", request.action),
+                    Some(ActionData::CustomAction(action)) => match clipboard_action(action) {
+                        Some(key) => format!("clipboard {key}"),
+                        None => format!("custom {action}"),
+                    },
+                    data => format!("{:?} {data:?}", request.action),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            asked(&|| field.insert_text(5, ", big", -1).unwrap()),
+            ["select 5..5", "ReplaceSelectedText \", big\""]
+        );
+        assert_eq!(
+            asked(&|| field.insert_text(5, "\u{e9}t\u{e9}", 3).unwrap()),
+            ["select 5..5", "ReplaceSelectedText \"\u{e9}t\""],
+            "a length in bytes, cut at a character"
+        );
+        assert_eq!(
+            asked(&|| field.delete_text(0, 6).unwrap()),
+            ["select 0..6", "ReplaceSelectedText \"\""]
+        );
+        assert_eq!(
+            asked(&|| field.set_text_contents("New").unwrap()),
+            ["SetValue \"New\""]
+        );
+        assert_eq!(
+            asked(&|| field.cut_text(0, 5).unwrap()),
+            ["select 0..5", "clipboard x"]
+        );
+        assert_eq!(
+            asked(&|| field.paste_text(11).unwrap()),
+            ["select 11..11", "clipboard v"]
+        );
+        assert_eq!(
+            asked(&|| field.copy_text(0, 5).unwrap())[..2],
+            ["select 0..5", "clipboard c"]
+        );
     }
 }
 
