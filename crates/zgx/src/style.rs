@@ -803,13 +803,16 @@ impl TransformPatch {
 /// Properties few views set, kept apart and shared so that every `Styles`
 /// (a view's, its node's style effect's and that effect's memo) stays small:
 /// a `Styles` is copied and compared on every re-run.
-/// A parent's perspective on its children (`ColdStyles::perspective`).
+/// A parent's perspective on its children, and whether it keeps them in 3D
+/// (`ColdStyles::perspective`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ChildPerspective {
     /// `Styled::child_perspective`.
     pub(crate) distance: Option<f32>,
     /// `Styled::perspective_origin`.
     pub(crate) origin: Option<(f32, f32)>,
+    /// `Styled::preserve_3d`.
+    pub(crate) preserve_3d: Option<bool>,
 }
 /// The largest of what `RareStyles` holds, and what few of the styles that
 /// have one set: apart, so a node with a `min_width` doesn't carry a
@@ -854,7 +857,7 @@ pub(crate) struct ColdStyles {
     pub(crate) image_rendering: Option<crate::image::ImageRendering>,
     /// `Styled::backface_hidden`.
     pub(crate) backface_hidden: Option<bool>,
-    /// `Styled::child_perspective` and `perspective_origin`. Behind a
+    /// `Styled::child_perspective`, `perspective_origin` and `preserve_3d`. Behind a
     /// pointer: inline, their 20 bytes would make every `ColdStyles` larger
     /// to copy and compare.
     pub(crate) perspective: Option<Box<ChildPerspective>>,
@@ -1140,6 +1143,9 @@ impl RareStyles {
                 }
                 if theirs.origin.is_some() {
                     mine.origin = theirs.origin;
+                }
+                if theirs.preserve_3d.is_some() {
+                    mine.preserve_3d = theirs.preserve_3d;
                 }
             }
             if theirs.image_slice.is_some() {
@@ -2648,6 +2654,19 @@ pub trait Styled: Sized {
     fn perspective_origin(mut self, x: f32, y: f32) -> Self {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
         cold.perspective.get_or_insert_default().origin = Some((x, y));
+        self
+    }
+    /// Keep its children in 3D, as CSS's `transform-style: preserve-3d`:
+    /// each child's tilt composes with this box's own (and its parent's
+    /// perspective) as one scene, rather than drawn flat on this box, and
+    /// they paint and hit from the farthest by their centres: the faces of
+    /// a card or a box turning together.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn preserve_3d(mut self, preserve: bool) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.perspective.get_or_insert_default().preserve_3d = Some(preserve);
         self
     }
     /// Draw the outline solid, dashed or dotted (CSS `outline-style`; see

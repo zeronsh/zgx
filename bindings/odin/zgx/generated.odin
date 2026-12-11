@@ -193,6 +193,7 @@ Style :: enum u16 {
 	Backface_Visibility = 184,
 	Child_Perspective = 185,
 	Perspective_Origin = 186,
+	Transform_Style = 187,
 }
 
 // A word a style takes (`ui.items(.Center)`), by its place.

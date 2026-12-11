@@ -448,6 +448,13 @@ impl Solid {
             [m[3][0], m[3][1], m[3][3]],
         ])
     }
+    /// How near the eye it takes the plane's point (`x`, `y`): its depth,
+    /// larger nearer (CSS's z, toward the viewer), before any perspective
+    /// divides.
+    pub(crate) fn depth_at(self, x: f32, y: f32) -> f64 {
+        let m = self.0;
+        m[2][0] * x as f64 + m[2][1] * y as f64 + m[2][3]
+    }
     /// Whether it turns the plane's back to the eye, as Chrome tells
     /// (`gfx::Transform::IsBackFaceVisible`): the inverse's depth-to-depth
     /// factor is negative. A mirror in the plane (a negative scale) is not.

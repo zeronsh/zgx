@@ -675,6 +675,29 @@ fn child_perspective_reaches_the_scene() {
     );
 }
 
+/// `transform_style = "preserve-3d"` keeps a box's children in 3D (CSS's
+/// `transform-style`); "flat", or none, draws them on it.
+#[test]
+fn transform_style_reaches_the_scene() {
+    let mut h = Harness::inline(
+        r##"local style = ui.state("style", "preserve-3d")
+        return ui.column {
+            ui.div { id = "kept", w = 40, h = 40, rotate_y = 0.5, transform_style = style,
+                ui.div { w = 20, h = 20, rotate_y = 0.5 } },
+            ui.div { id = "flat", w = 40, h = 40, transform_style = "flat" },
+            ui.button { id = "flatten", on_click = function() style:set("flat") end } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["kept", "flat"].map(|id| h.find(id).unwrap());
+    assert_eq!(
+        ids.map(|id| h.ui.scene.borrow().preserves_3d(id)),
+        [true, false]
+    );
+    h.click("flatten");
+    h.ui.prepare_frame();
+    assert!(!h.ui.scene.borrow().preserves_3d(ids[0]));
+}
+
 /// So on a `ui.image`: the node drawing its picture samples it nearest,
 /// whatever wraps it (a `fallback`'s switch).
 #[test]

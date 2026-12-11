@@ -1010,6 +1010,12 @@ backface_visibility_followed :: #force_inline proc(s: Str) -> Group {return foll
 backface_visibility :: proc {backface_visibility_text, backface_visibility_followed}
 
 @(private = "file")
+transform_style_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Transform_Style, v)}
+@(private = "file")
+transform_style_followed :: #force_inline proc(s: Str) -> Group {return followed(.Transform_Style, TAG_STATE_STR, rawptr(s))}
+transform_style :: proc {transform_style_text, transform_style_followed}
+
+@(private = "file")
 bg_clip_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Clip, v)}
 @(private = "file")
 bg_clip_followed :: #force_inline proc(s: Str) -> Group {return followed(.Bg_Clip, TAG_STATE_STR, rawptr(s))}

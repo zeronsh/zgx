@@ -220,9 +220,9 @@ fn tilts_and_hidden_backs_map_to_css() {
     written.remove();
 }
 
-/// A parent's perspective reaches the browser as Chrome reads it:
-/// `perspective` and `perspective-origin` (the origin in pixels of the
-/// box, as computed).
+/// A parent's perspective and its 3D reach the browser as Chrome reads
+/// them: `perspective`, `perspective-origin` (the origin in pixels of the
+/// box, as computed) and `transform-style`.
 #[wasm_bindgen_test]
 fn a_parents_perspective_maps_to_css() {
     use zgx::compose::prelude::*;
@@ -235,6 +235,7 @@ fn a_parents_perspective_maps_to_css() {
             .size(200., 100.)
             .child_perspective(300.)
             .perspective_origin(1., 0.25)
+            .preserve_3d(true)
             .child(div().size(40., 40.).rotate_y(0.5)),
     );
     let style = web_sys::window()
@@ -243,6 +244,10 @@ fn a_parents_perspective_maps_to_css() {
         .unwrap()
         .unwrap();
     assert_eq!(style.get_property_value("perspective").unwrap(), "300px");
+    assert_eq!(
+        style.get_property_value("transform-style").unwrap(),
+        "preserve-3d"
+    );
     assert_eq!(
         style.get_property_value("perspective-origin").unwrap(),
         "200px 25px"

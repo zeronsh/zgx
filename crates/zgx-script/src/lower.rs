@@ -11262,6 +11262,8 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         // CSS's `perspective` property and `perspective-origin`.
         (ChildPerspective, Lit::Num(v)) => s.child_perspective(*v),
         (PerspectiveOrigin, Lit::Pair(x, y)) => s.perspective_origin(*x, *y),
+        // CSS's `transform-style`: "preserve-3d" keeps the children in 3D.
+        (TransformStyle, Lit::Str(v)) => s.preserve_3d(&**v == "preserve-3d"),
         // `{ top, right, bottom, left }`; 0 keeps an edge sharp.
         (FadeSides, Lit::Corners(c)) => {
             s.fade_sides(c.top_left, c.top_right, c.bottom_right, c.bottom_left)

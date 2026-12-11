@@ -1273,6 +1273,7 @@ fn scenes() -> Vec<Scene> {
     .chain(masks::scenes())
     .chain(images::scenes())
     .chain(three_d::scenes())
+    .chain(three_d::preserve_scenes())
     .collect()
 }
 

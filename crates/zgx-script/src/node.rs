@@ -2715,6 +2715,7 @@ props! {
     "backface_visibility" => BackfaceVisibility: Str,
     "child_perspective" => ChildPerspective: Num,
     "perspective_origin" => PerspectiveOrigin: Pair,
+    "transform_style" => TransformStyle: Str,
 }
 
 /// Per-script data the `ui` library reads.

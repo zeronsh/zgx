@@ -1118,3 +1118,50 @@ fn a_child_turned_past_a_quarter_shows_where_its_parents_eye_sees_it() {
         assert!(column(&p, 125) > 40, "direct {direct}");
     }
 }
+
+/// Two faces back to back in a box keeping them in 3D (`set_preserve_3d`),
+/// each hiding its back: turned a little, the front shows; turned past a
+/// quarter, the back, as a card flips. Neither is drawn flat on the box,
+/// where both would face the eye.
+#[test]
+fn faces_kept_in_3d_show_one_at_a_time_as_their_box_turns() {
+    let _gpu_fixture = gpu_fixture();
+    for direct in [true, false] {
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.set_direct_metal(direct);
+        let mut scene = scene();
+        let root = scene.root();
+        scene.set_child_perspective(root, Some((300., (0.5, 0.5))));
+        let card = scene.append(root, NodeKind::Container(Layout::Overlay), fixed(100., 80.));
+        scene.set_transform(card, Transform { x: 50., y: 60. });
+        scene.set_preserve_3d(card, true);
+        let front = rect(&mut scene, card, 0., 0., (100., 80.), RED);
+        let back = rect(&mut scene, card, 0., 0., (100., 80.), BLUE);
+        scene.set_local_transform(
+            back,
+            LocalTransform {
+                rotate_y: std::f32::consts::PI,
+                ..LocalTransform::IDENTITY
+            },
+        );
+        scene.set_backface_hidden(front, true);
+        scene.set_backface_hidden(back, true);
+        for (degrees, shown, hit) in [(20f32, RED, front), (160., BLUE, back)] {
+            scene.set_local_transform(
+                card,
+                LocalTransform {
+                    rotate_y: degrees.to_radians(),
+                    ..LocalTransform::IDENTITY
+                },
+            );
+            let (_, p) = render(&mut gpu, &mut scene);
+            let Color(r, g, b, a) = shown;
+            assert_eq!(
+                pixel(&p, 100, 100),
+                [r, g, b, a],
+                "direct {direct}, {degrees}"
+            );
+            assert_eq!(scene.hit_test(100., 100.), Some(hit), "{degrees}");
+        }
+    }
+}

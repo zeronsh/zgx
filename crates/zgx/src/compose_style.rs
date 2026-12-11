@@ -2191,13 +2191,17 @@ fn apply_rare(
         );
         // Rare: nothing to do unless this style sets one or the scene holds
         // one to take away.
-        let perspective = cold.and_then(|cold| {
-            let perspective = cold.perspective.as_deref()?;
+        let three_d = cold.and_then(|cold| cold.perspective.as_deref());
+        let perspective = three_d.and_then(|perspective| {
             let origin = perspective.origin.unwrap_or((0.5, 0.5));
             perspective.distance.map(|distance| (distance, origin))
         });
         if perspective.is_some() || scene.has_child_perspectives() {
             scene.set_child_perspective(node, perspective);
+        }
+        let preserve = three_d.and_then(|three_d| three_d.preserve_3d);
+        if preserve.is_some() || scene.has_preserved_3d() {
+            scene.set_preserve_3d(node, preserve.unwrap_or(false));
         }
         scene.set_outline_style(
             node,

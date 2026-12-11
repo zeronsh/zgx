@@ -2852,6 +2852,12 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
             }
             .ok();
         }
+        if let Some(preserve) = perspective.and_then(|p| p.preserve_3d) {
+            css.push_str(match preserve {
+                true => "transform-style:preserve-3d;",
+                false => "transform-style:flat;",
+            });
+        }
         if let Some((x, y)) = perspective.and_then(|p| p.origin) {
             let _ = write!(
                 css,

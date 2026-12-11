@@ -133,3 +133,100 @@ pub(super) fn scenes() -> Vec<Scene> {
         ),
     ]
 }
+
+/// A face of `solid_box`: its colour, its turn about y in degrees, whether
+/// its back is hidden, and its box (x, y, width, height).
+type Face = (Color, f32, bool, (f32, f32, f32, f32));
+/// A `w` by `h` box turned `tilt` (degrees about x, then y), keeping its
+/// `faces` in 3D or not: each face a `color` box filling it, turned `turn`
+/// degrees about y, its back hidden or not.
+fn solid_box(
+    (w, h): (f32, f32),
+    tilt: (f32, f32),
+    preserve: bool,
+    faces: &[Face],
+) -> (View, String) {
+    let mut view = div().w(w).h(h).shrink_0();
+    let mut html = format!(
+        "<div style=\"position:relative;width:{w}px;height:{h}px;flex:none;transform:rotateX({}deg) rotateY({}deg)",
+        tilt.0, tilt.1
+    );
+    if tilt.0 != 0. {
+        view = view.rotate_x(tilt.0.to_radians());
+    }
+    if tilt.1 != 0. {
+        view = view.rotate_y(tilt.1.to_radians());
+    }
+    if preserve {
+        view = view.preserve_3d(true);
+        html.push_str(";transform-style:preserve-3d");
+    }
+    html.push_str("\">");
+    for &(color, turn, hidden, (x, y, fw, fh)) in faces {
+        let mut face = div().absolute().left(x).top(y).w(fw).h(fh).bg(color);
+        let mut style = format!(
+            "position:absolute;left:{x}px;top:{y}px;width:{fw}px;height:{fh}px;background:{};transform:rotateY({turn}deg)",
+            css(color)
+        );
+        if turn != 0. {
+            face = face.rotate_y(turn.to_radians());
+        }
+        if hidden {
+            face = face.backface_hidden(true);
+            style.push_str(";backface-visibility:hidden");
+        }
+        view = view.child(face);
+        html.push_str(&format!("<div style=\"{style}\"></div>"));
+    }
+    html.push_str("</div>");
+    (view, html)
+}
+
+pub(super) fn preserve_scenes() -> Vec<Scene> {
+    let centre = (0.5, 0.5);
+    let [blue, gold] = HALVES;
+    // Two faces back to back, each hiding its back: a card that flips.
+    let card = |turn: f32| {
+        solid_box(
+            (90., 70.),
+            (0., turn),
+            true,
+            &[
+                (blue, 0., true, (0., 0., 90., 70.)),
+                (gold, 180., true, (0., 0., 90., 70.)),
+            ],
+        )
+    };
+    // A card standing out of its tipped parent: drawn on it, or in 3D.
+    let standing = |preserve: bool| {
+        solid_box(
+            (120., 80.),
+            (50., 0.),
+            preserve,
+            &[
+                (GROUND_DARK, 0., false, (0., 0., 120., 80.)),
+                (blue, 60., false, (30., 15., 60., 50.)),
+            ],
+        )
+    };
+    vec![scene(
+        "preserve_3d",
+        "transforms",
+        (360., 250.),
+        PAPER,
+        vec![
+            row(
+                (10., 10., 340., 110.),
+                Some((400., centre)),
+                vec![card(30.), card(100.), card(160.)],
+            ),
+            row(
+                (10., 130., 340., 110.),
+                Some((300., centre)),
+                vec![standing(false), standing(true)],
+            ),
+        ],
+    )]
+}
+
+const GROUND_DARK: Color = Color(148, 163, 184, 255);

@@ -48,3 +48,5 @@ mod scroll_jump_damage;
 mod svg;
 #[path = "../transform_perspective.rs"]
 mod transform_perspective;
+#[path = "../transform_preserve_3d.rs"]
+mod transform_preserve_3d;
