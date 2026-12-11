@@ -604,15 +604,15 @@ fn border_imaged(
 /// over its origin box in tiles repeated out to its clip box, cut to that
 /// box with the outer corners less the inset (as a border's inner edge); a
 /// tile laid once on a whole device pixel at `scale`, if known. A layer laid
-/// over the window (`BackgroundAttachment::Fixed`) is laid over `fixed`,
-/// the window's box from the box's, if known (CSS's: its origin box is the
-/// viewport), and cut to its clip box as any.
+/// over the window or the box's scroll content (`BackgroundAttachment`'s
+/// `Fixed`, `Local`) is laid over `attached`'s, if known (CSS's: its origin
+/// box is the viewport, or what scrolls), and cut to its clip box as any.
 fn laid(
     canvas: &mut Canvas,
     layers: &BackgroundLayers,
     style: &QuadStyle,
     (width, height): (f32, f32),
-    (scale, fixed): (Option<f32>, Option<Rect>),
+    (scale, attached): (Option<f32>, Option<Attached>),
     radius: [(f32, f32); 4],
     shape: &dyn Fn(Rect, [(f32, f32); 4]) -> Path,
 ) -> Result<(), GpuError> {
@@ -636,21 +636,53 @@ fn laid(
             ],
         )
     };
-    canvas.fill(cut(boxed(layers.clip)), Brush::Solid(style.fill));
+    // A layer laid over what a box scrolls is painted with it, inside the
+    // box's padding (Chrome paints it in the scrolled contents): none under
+    // its border. So is the colour under it, if the last is.
+    let scrolls = attached.is_some_and(|attached| attached.content.is_some());
+    let cut_to = |which: BackgroundBox, attachment| match (which, attachment) {
+        (BackgroundBox::Border, BackgroundAttachment::Local) if scrolls => padding_box,
+        (which, _) => boxed(which),
+    };
+    let last = layers.layers.last().map(|layer| layer.attachment);
+    canvas.fill(
+        cut(cut_to(layers.clip, last.unwrap_or_default())),
+        Brush::Solid(style.fill),
+    );
     for layer in layers.layers.iter().rev() {
-        let area = match (layer.attachment, fixed, &layer.paint) {
+        let area = match (layer.attachment, attached, &layer.paint) {
             // An image's tiles on the window's device pixels, as Chrome
             // lays them (a gradient's run on from where the window is).
-            (BackgroundAttachment::Fixed, Some(window), LayerPaint::Image(_)) => Rect::new(
-                on_pixel(window.x, scale),
-                on_pixel(window.y, scale),
-                window.width,
-                window.height,
-            ),
-            (BackgroundAttachment::Fixed, Some(window), _) => window,
+            (BackgroundAttachment::Fixed, Some(Attached { window, .. }), LayerPaint::Image(_)) => {
+                Rect::new(
+                    on_pixel(window.x, scale),
+                    on_pixel(window.y, scale),
+                    window.width,
+                    window.height,
+                )
+            }
+            (BackgroundAttachment::Fixed, Some(Attached { window, .. }), _) => window,
+            // Its origin box round what scrolls, as far out from it as from
+            // the box's content.
+            (
+                BackgroundAttachment::Local,
+                Some(Attached {
+                    content: Some(content),
+                    ..
+                }),
+                _,
+            ) => {
+                let (origin, inner) = (boxed(layer.origin), boxed(BackgroundBox::Content));
+                Rect::new(
+                    content.x - (inner.x - origin.x),
+                    content.y - (inner.y - origin.y),
+                    content.width + origin.width - inner.width,
+                    content.height + origin.height - inner.height,
+                )
+            }
             _ => boxed(layer.origin),
         };
-        let clip_box = boxed(layer.clip);
+        let clip_box = cut_to(layer.clip, layer.attachment);
         let clip = cut(clip_box);
         let own = match &layer.paint {
             LayerPaint::Linear { angle, .. } if !angle.is_finite() => {
@@ -796,16 +828,25 @@ pub fn canvas_at(
 ) -> Result<Canvas, GpuError> {
     canvas_on(style, CornerCurve::Circular, width, height, scale, None)
 }
-/// `canvas_at`, its corners on `curve`, a layer laid over the window
-/// (`BackgroundAttachment::Fixed`) over `fixed`, the window's box from the
-/// box's (without it, over its origin box, as if it scrolled with it).
+/// Where a box's layers laid over something other than the box are laid,
+/// from the box (in its points: its top left corner the origin): the
+/// window's box (`BackgroundAttachment::Fixed`) and its scroll content's,
+/// if it scrolls (`Local`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Attached {
+    pub window: Rect,
+    pub content: Option<Rect>,
+}
+/// `canvas_at`, its corners on `curve`, a layer laid over the window or the
+/// box's scroll content over `attached`'s (without it, over its origin box,
+/// as if it scrolled with the box).
 pub(crate) fn canvas_on(
     style: &QuadStyle,
     curve: CornerCurve,
     width: f32,
     height: f32,
     scale: f32,
-    fixed: Option<Rect>,
+    attached: Option<Attached>,
 ) -> Result<Canvas, GpuError> {
     let Some(detail) = &style.decoration else {
         return Err(GpuError("missing detailed decoration".into()));
@@ -855,7 +896,7 @@ pub(crate) fn canvas_on(
                 layers,
                 style,
                 (width, height),
-                (Some(scale), fixed),
+                (Some(scale), attached),
                 radius,
                 &shape,
             )?;

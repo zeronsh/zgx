@@ -1,6 +1,7 @@
 //! Backgrounds as CSS lays them: cut to and laid over its boxes
 //! (`background-clip`, `background-origin`), its tiles sized, placed and
-//! repeated, and laid over the window (`background-attachment: fixed`),
+//! repeated, and laid over the window or what a box scrolls
+//! (`background-attachment: fixed`, `local`),
 //! and its list of layers, the first on top; and a border drawn from a
 //! picture cut in nine (`border-image`).
 
@@ -161,11 +162,19 @@ fn tiled_box(
 /// names (`fixed`: the window).
 fn attached_box(
     (x, y, w, h): (f32, f32, f32, f32),
+    look: (f32, Color, f32, Color),
+    background: Result<Gradient<'_>, &Picture>,
+    tiles: (&str, &str, &str, &str),
+) -> (View, String) {
+    attached_on(placed(x, y, w, h), look, background, tiles)
+}
+/// `attached_box` on `(v, s)`, a box placed in both.
+fn attached_on(
+    (v, s): (View, String),
     (border, color, radius, ground): (f32, Color, f32, Color),
     background: Result<Gradient<'_>, &Picture>,
     (size, position, repeat, attachment): (&str, &str, &str, &str),
 ) -> (View, String) {
-    let (v, s) = placed(x, y, w, h);
     let v = v
         .rounded(radius)
         .border_color(color)
@@ -203,6 +212,41 @@ fn attached_box(
             css(ground),
         )),
     )
+}
+/// `attached_box` scrolling (CSS's `overflow: auto`, no scrollbar) over
+/// content `content` tall, scrolled `offset` down (the page sets its
+/// `scrollTop`).
+fn scrolled_box(
+    at: (f32, f32, f32, f32),
+    look: (f32, Color, f32, Color),
+    background: Result<Gradient<'_>, &Picture>,
+    tiles: (&str, &str, &str, &str),
+    (content, offset): (f32, f32),
+) -> (View, String) {
+    let (x, y, w, h) = at;
+    let (_, s) = placed(x, y, w, h);
+    let v = scroll(scroll_offset(offset))
+        .absolute()
+        .left(x)
+        .top(y)
+        .w(w)
+        .h(h);
+    let (v, html) = attached_on((v, s), look, background, tiles);
+    let v = v.child(div().w(w - 2. * look.0).h(content));
+    let html = html.replacen(
+        "\"></div>",
+        &format!(
+            ";overflow:auto;scrollbar-width:none\"><div style=\"height:{content}px\"></div></div><script>document.currentScript.previousElementSibling.scrollTop={offset}</script>"
+        ),
+        1,
+    );
+    (v, html)
+}
+/// A scroll offset holding `value`, of a runtime of the scenes' own: no
+/// page scrolls it.
+fn scroll_offset(value: f32) -> zgx::reactive::Signal<f32> {
+    thread_local!(static RUNTIME: zgx::reactive::Runtime = zgx::reactive::Runtime::new());
+    RUNTIME.with(|runtime| runtime.signal(value))
 }
 /// One of `layered_box`'s layers: a gradient (CSS angle, stops) or an
 /// image, and its size, position, repeat, clip and origin in CSS's syntax.
@@ -390,6 +434,49 @@ pub(super) fn scenes() -> Vec<Scene> {
                         &[(0., green), (0.5, green), (0.5, NIGHT), (1., NIGHT)],
                     )),
                     ("40px 40px", "center", "repeat", "fixed"),
+                ),
+            ],
+        ),
+        // Scroll views scrolled down, their background laid over what they
+        // hold (`local`: it scrolls with it, sized to it) beside the same
+        // laid over their box: a gradient the content's height, a pattern
+        // and an image laid once at the content's foot.
+        scene(
+            "paint_bg_local",
+            "paint",
+            (360., 250.),
+            PAPER,
+            vec![
+                scrolled_box(
+                    (10., 10., 160., 110.),
+                    (4., Color(24, 24, 27, 90), 8., PAPER),
+                    Ok((180., &[(0., red), (0.5, BLUE), (1., green)])),
+                    ("100% 100%", "0 0", "no-repeat", "local"),
+                    (330., 60.),
+                ),
+                scrolled_box(
+                    (190., 10., 160., 110.),
+                    (4., Color(24, 24, 27, 90), 8., PAPER),
+                    Ok((180., &[(0., red), (0.5, BLUE), (1., green)])),
+                    ("100% 100%", "0 0", "no-repeat", "scroll"),
+                    (330., 60.),
+                ),
+                scrolled_box(
+                    (10., 130., 160., 110.),
+                    (2., INK, 0., Color(243, 244, 246, 255)),
+                    Ok((
+                        135.,
+                        &[(0., green), (0.5, green), (0.5, NIGHT), (1., NIGHT)],
+                    )),
+                    ("24px 24px", "0 0", "repeat", "local"),
+                    (400., 17.),
+                ),
+                scrolled_box(
+                    (190., 130., 160., 110.),
+                    (2., INK, 6., PAPER),
+                    Err(&quarters),
+                    ("auto", "right bottom", "no-repeat", "local"),
+                    (200., 100.),
                 ),
             ],
         ),

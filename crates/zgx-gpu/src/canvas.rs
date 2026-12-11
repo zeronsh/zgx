@@ -1,6 +1,7 @@
 //! Shared bounded vector raster cache. Rasterization only follows changed content,
 //! allocated size or device scale; GPU upload uses ordinary retained image identity.
 use crate::GpuError;
+use crate::decoration::Attached;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock, Weak},
@@ -37,10 +38,10 @@ struct Entry {
     /// How long it took to make on the frame: a change to a drawing slower
     /// than a frame waits is made off it (`get_panned`).
     took: std::time::Duration,
-    /// For a decoration with a layer laid over the window
-    /// (`BackgroundAttachment::Fixed`), the window's box from its own, as
-    /// drawn (`fixed_area`).
-    fixed: Option<zgx::scene::Rect>,
+    /// For a decoration with a layer laid over the window or its scroll
+    /// content (`BackgroundAttachment::Fixed`, `Local`), their boxes from
+    /// its own, as drawn (`attached_area`).
+    attached: Option<Attached>,
 }
 /// A raster drawn to be panned: a region of the drawing under one zoom, in
 /// the box's device pixels under the view it was first drawn under.
@@ -899,10 +900,10 @@ pub struct CanvasCache {
     issues: Vec<String>,
     /// What one that didn't draw is drawn with: a pixel, placed nowhere.
     nothing: Option<Arc<ImageData>>,
-    /// Decorations with a layer laid over the window, by node, and the
-    /// window's box from theirs as drawn, at the scale drawn at: what
-    /// `fixed_moved` checks.
-    fixed: HashMap<NodeId, zgx::scene::Rect>,
+    /// Decorations with a layer laid over the window or their scroll
+    /// content, by node, and those boxes from theirs as drawn: what
+    /// `attached_moved` checks.
+    attached: HashMap<NodeId, Attached>,
 }
 impl CanvasCache {
     /// Draw the text of canvases that draw it into their raster
@@ -1025,7 +1026,8 @@ impl CanvasCache {
     /// `get_decoration`, its corners on `curve` if given (for frames of
     /// scenes with continuous corners; `forget_curved` drops what it drew on
     /// another curve, for `get_decoration` once none are left), and a layer
-    /// laid over the window laid over `scene`'s (`fixed_area`).
+    /// laid over the window or its scroll content laid over `scene`'s
+    /// (`attached_area`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_decoration_on(
         &mut self,
@@ -1044,56 +1046,58 @@ impl CanvasCache {
             && entry.width == width
             && entry.height == height
             && entry.scale == scale
-            && (entry.fixed.is_none() || entry.fixed == fixed_area(scene, node, style))
+            && (entry.attached.is_none() || entry.attached == attached_area(scene, node, style))
         {
             entry.used = self.clock;
             return Ok(entry.raster());
         }
-        let fixed = fixed_area(scene, node, style);
+        let attached = attached_area(scene, node, style);
         let curve = curve.unwrap_or_default();
         let canvas = Arc::new(crate::decoration::canvas_on(
-            style, curve, width, height, scale, fixed,
+            style, curve, width, height, scale, attached,
         )?);
         let image = self.get(node, &canvas, width, height, scale)?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
             entry.curve = curve;
-            entry.fixed = fixed;
+            entry.attached = attached;
         }
-        match fixed {
-            Some(area) => self.fixed.insert(node, area),
-            None => self.fixed.remove(&node),
+        match attached {
+            Some(area) => self.attached.insert(node, area),
+            None => self.attached.remove(&node),
         };
         Ok(image)
     }
     /// `damage` and the boxes whose decoration lays a layer over the window
-    /// and that have moved in it since drawn (scrolled), each where it is
-    /// now: what a frame draws, as their layer stays put while they move.
-    /// Those gone from `scene` are forgotten.
+    /// or their scroll content and that have moved against it since drawn
+    /// (scrolled), each where it is now: what a frame draws, as their layer
+    /// stays put while they move, or moves with what they hold. Those gone
+    /// from `scene` are forgotten.
     #[cold]
     #[inline(never)]
-    pub(crate) fn fixed_moved(
+    pub(crate) fn attached_moved(
         &mut self,
         scene: &Scene,
         damage: &[zgx::scene::Rect],
     ) -> Vec<zgx::scene::Rect> {
         let mut moved = damage.to_vec();
-        self.fixed.retain(|&node, drawn| {
+        self.attached.retain(|&node, drawn| {
             if !scene.contains(node) {
                 return false;
             }
             let bounds = scene.bounds(node);
-            if window_from(scene, bounds) != *drawn {
+            if attached_from(scene, node, bounds) != *drawn {
                 moved.push(bounds);
             }
             true
         });
         moved
     }
-    /// Whether any decoration lays a layer over the window (`fixed_moved`).
+    /// Whether any decoration lays a layer over the window or its scroll
+    /// content (`attached_moved`).
     #[inline]
-    pub(crate) fn has_fixed(&self) -> bool {
-        !self.fixed.is_empty()
+    pub(crate) fn has_attached(&self) -> bool {
+        !self.attached.is_empty()
     }
     /// `canvas` rasterized for `node` at `width` by `height` logical points and
     /// `scale`, from the cache while unchanged.
@@ -1635,7 +1639,7 @@ impl CanvasCache {
                 used: self.clock,
                 panned,
                 took,
-                fixed: None,
+                attached: None,
             },
         );
         self.rasterizations += 1;
@@ -1645,36 +1649,60 @@ impl CanvasCache {
         }
     }
 }
-/// The window's box from `node`'s (in its own points: where its top left
-/// corner is the origin), if `style` lays a layer over the window
-/// (`BackgroundAttachment::Fixed`) and `scene` says where it is.
-fn fixed_area(
+/// The window's box and `node`'s scroll content's from `node`'s (in its own
+/// points: where its top left corner is the origin), if `style` lays a
+/// layer over either (`BackgroundAttachment::Fixed`, `Local`) and `scene`
+/// says where they are.
+fn attached_area(
     scene: Option<&Scene>,
     node: NodeId,
     style: &zgx::scene::QuadStyle,
-) -> Option<zgx::scene::Rect> {
+) -> Option<Attached> {
     let scene = scene?;
     let Some(zgx::decoration::Background::Layers(layers)) =
         style.decoration.as_deref()?.background.as_ref()
     else {
         return None;
     };
-    let fixed = zgx::decoration::BackgroundAttachment::Fixed;
-    if !layers.layers.iter().any(|layer| layer.attachment == fixed) || !scene.contains(node) {
+    let scrolls = zgx::decoration::BackgroundAttachment::Scroll;
+    if layers
+        .layers
+        .iter()
+        .all(|layer| layer.attachment == scrolls)
+        || !scene.contains(node)
+    {
         return None;
     }
-    Some(window_from(scene, scene.bounds(node)))
+    Some(attached_from(scene, node, scene.bounds(node)))
 }
-/// The window's box (its root's) from `bounds`' (in the window's points,
-/// as `Scene::bounds` gives them).
-fn window_from(scene: &Scene, bounds: zgx::scene::Rect) -> zgx::scene::Rect {
+/// The window's box (its root's) and `node`'s scroll content's, if it has
+/// one, from `bounds`' (`node`'s, in the window's points, as
+/// `Scene::bounds` gives them).
+fn attached_from(scene: &Scene, node: NodeId, bounds: zgx::scene::Rect) -> Attached {
     let window = scene.layout_bounds(scene.root());
-    zgx::scene::Rect::new(
-        window.x - bounds.x,
-        window.y - bounds.y,
-        window.width,
-        window.height,
-    )
+    let from = |rect: zgx::scene::Rect| {
+        zgx::scene::Rect::new(
+            rect.x - bounds.x,
+            rect.y - bounds.y,
+            rect.width,
+            rect.height,
+        )
+    };
+    Attached {
+        window: from(window),
+        content: scroll_content(scene, node).map(|content| from(scene.bounds(content))),
+    }
+}
+/// What `node` scrolls, if it's a scroll view: the scroll content
+/// (`Scene::is_scroll_content`) among its children or theirs (a view's
+/// viewport holds it).
+fn scroll_content(scene: &Scene, node: NodeId) -> Option<NodeId> {
+    let children = scene.children(node);
+    children
+        .iter()
+        .chain(children.iter().flat_map(|&child| scene.children(child)))
+        .copied()
+        .find(|&child| scene.is_scroll_content(child))
 }
 /// Whether `node` is in the scene, a canvas or a decorated box.
 fn draws_raster(scene: &Scene, node: NodeId) -> bool {
