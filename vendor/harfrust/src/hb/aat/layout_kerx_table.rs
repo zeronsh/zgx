@@ -29,7 +29,10 @@ pub(crate) fn apply(c: &mut AatApplyContext) -> Option<()> {
 
     c.setup_buffer_glyph_set();
 
-    let (kerx, subtable_caches) = c.face.aat_tables.kerx.as_ref()?;
+    let (table, caches) = c.face.aat_tables.kerx.as_ref()?;
+    let num_glyphs = c.face.aat_tables.num_glyphs;
+    let subtable_caches = caches.get(|| crate::hb::aat::kerx_caches(table, num_glyphs));
+    let kerx = table;
 
     let mut subtable_idx = 0;
 
