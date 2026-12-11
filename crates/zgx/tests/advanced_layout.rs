@@ -839,3 +839,56 @@ fn flexible_lengths_resolve_as_css_does() {
     near(bounds(&ui, &view, "c1").height, 200.);
     near(bounds(&ui, &view, "c2").height, 100.);
 }
+
+#[test]
+fn flexible_lengths_resolve_as_css_does_as_limits_and_factors_come() {
+    // `flexible_lengths_resolve_as_css_does`'s factors under one and base
+    // under its own minimum, given after the line was laid out.
+    let mut ui = Ui::new(400., 300.);
+    let given = ui.signal(false);
+    let styled = |id: &'static str, then: fn() -> zgx::style::Styles| {
+        let given = given.clone();
+        div()
+            .id(id)
+            .w(20.)
+            .flex_grow(1.)
+            .reactive_style(move || match given.get() {
+                true => then(),
+                false => zgx::style::Styles::new(),
+            })
+    };
+    let view = ui.mount(
+        column()
+            .items_start()
+            .child(
+                row()
+                    .w(300.)
+                    .h(40.)
+                    .child(styled("f1", || zgx::style::Styles::new().flex_grow(0.2)))
+                    .child(styled("f2", || zgx::style::Styles::new().flex_grow(0.3))),
+            )
+            .child(
+                row()
+                    .w(300.)
+                    .h(40.)
+                    .child(styled("w1", || {
+                        zgx::style::Styles::new().w(50.).min_w(100.)
+                    }))
+                    .child(styled("w2", || zgx::style::Styles::new().w(50.))),
+            ),
+    );
+    ui.prepare_frame();
+    let width = |id: &str| bounds(&ui, &view, id).width;
+    for id in ["f1", "f2", "w1", "w2"] {
+        near(width(id), 150.);
+    }
+    given.set(true);
+    ui.prepare_frame();
+    for (id, chrome) in [("f1", 72.), ("f2", 98.), ("w1", 150.), ("w2", 150.)] {
+        assert!(
+            (width(id) - chrome).abs() < 0.01,
+            "{id}: {} != Chrome's {chrome}",
+            width(id)
+        );
+    }
+}

@@ -155,6 +155,24 @@ fn column_sized_by_children(node: &Node) -> bool {
 /// of `justify`, lies at the parent's content box's top left
 /// (`static_place` there), in a row, a column or an overlay alike.
 #[inline]
+/// Whether a flex child of `style` may meet a limit or share out less than
+/// the room (`FLEX_CLAMPS`).
+#[inline(always)]
+fn clamps_flex(style: &Style) -> bool {
+    let fractional = |factor: f32| factor > 0.0 && factor < 1.0;
+    style.min_width.is_some()
+        || style.max_width.is_some()
+        || style.min_height.is_some()
+        || style.max_height.is_some()
+        || fractional(style.flex_grow)
+        || fractional(style.flex_shrink)
+        || style.layout_options.as_deref().is_some_and(|o| {
+            o.min_width.is_some()
+                || o.max_width.is_some()
+                || o.min_height.is_some()
+                || o.max_height.is_some()
+        })
+}
 /// Whether an absolute node of `style` is aligned across by itself
 /// (`align_self`), which `static_places` places by.
 fn self_aligned(style: &Style) -> bool {
@@ -2098,6 +2116,12 @@ const SCROLL_COPY: u8 = 1;
 /// or style comes, never cleared: a stale one costs a look at the line's
 /// absolute children.
 const STATIC_PLACED: u8 = 2;
+/// `Node::flags`: a row or column a child of which has a minimum or
+/// maximum, or a flex factor between 0 and 1, so its flexible lengths
+/// resolve out of line (`flex_rounds_clamped`). Set as such a child comes
+/// or such a style is given, never cleared: a stale one costs the line
+/// that resolution.
+const FLEX_CLAMPS: u8 = 8;
 /// Repaints a scene holds for a renderer before giving up on its patching
 /// (`Scene::repaints`): past them, it would draw the frame whole anyway.
 const REPAINTS_KEPT: usize = 1 << 14;
@@ -9138,6 +9162,9 @@ impl Scene {
         if style.absolute {
             self.note_static_place(parent, self_aligned(&style));
         }
+        if clamps_flex(&style) {
+            self.node_mut(parent).flags |= FLEX_CLAMPS;
+        }
         // It runs as its parent does until it says otherwise (and the
         // parent must be live).
         let rtl = self.node(parent).rtl;
@@ -9297,6 +9324,9 @@ impl Scene {
         self.node_mut(parent).children.get_mut().push(id);
         if self.node(id).style.absolute {
             self.note_static_place(parent, self_aligned(&self.node(id).style));
+        }
+        if clamps_flex(&self.node(id).style) {
+            self.node_mut(parent).flags |= FLEX_CLAMPS;
         }
         self.mark_subtree_moved(id);
         self.invalidate_layout(parent);
@@ -11094,6 +11124,11 @@ impl Scene {
             && let Some(parent) = self.node(id).parent
         {
             self.note_static_place(parent, self_aligned(&style));
+        }
+        if clamps_flex(&style)
+            && let Some(parent) = self.node(id).parent
+        {
+            self.node_mut(parent).flags |= FLEX_CLAMPS;
         }
         if !places_at_start(style.justify, style.align) {
             self.note_static_places(id);
@@ -15283,8 +15318,6 @@ impl Scene {
                             break 'round;
                         }
                         weights.clear();
-                        // The shrink factors' sum, unweighted.
-                        let mut factors = 0.0_f32;
                         weights.extend(ids.iter().enumerate().map(|(i, child)| {
                             let s = &self.node(*child).style;
                             if frozen[i] {
@@ -15292,7 +15325,6 @@ impl Scene {
                             } else if remaining > 0.0 {
                                 s.flex_grow.max(0.0)
                             } else {
-                                factors += s.flex_shrink.max(0.0);
                                 s.flex_shrink.max(0.0) * bases[i]
                             }
                         }));
@@ -15300,17 +15332,16 @@ impl Scene {
                         if weight <= 0.0 {
                             break 'round;
                         }
-                        let rounds = FlexRounds {
-                            id,
-                            horizontal,
-                            limit,
-                            gaps,
-                        };
-                        // Factors summing to less than one share out only
-                        // that much of the room, as CSS's: out of line.
-                        if (if remaining > 0.0 { weight } else { factors }) < 1.0 {
+                        // A child with a limit or a factor under one (set as
+                        // styles change): CSS's resolution, out of line.
+                        if self.tree_node(id).flags & FLEX_CLAMPS != 0 {
                             self.flex_rounds_clamped(
-                                rounds,
+                                FlexRounds {
+                                    id,
+                                    horizontal,
+                                    limit,
+                                    gaps,
+                                },
                                 &ids,
                                 &mut asked,
                                 &mut sizes,
@@ -15363,21 +15394,17 @@ impl Scene {
                             } else {
                                 dimension(wanted, min, s.max_height)
                             };
-                            // Stopped at a limit, or started at one (its
-                            // base before its limits is less, or more): the
-                            // shares are worked out again, out of line, and
-                            // each child measured once.
-                            let max = if horizontal {
-                                s.max_width
-                            } else {
-                                s.max_height
-                            };
-                            if (size - wanted).abs() > 0.001
-                                || own_min == Some(bases[i])
-                                || max == Some(bases[i])
-                            {
+                            // Held at its automatic minimum: the shares are
+                            // worked out again, out of line, and each child
+                            // measured once.
+                            if (size - wanted).abs() > 0.001 {
                                 self.flex_rounds_clamped(
-                                    rounds,
+                                    FlexRounds {
+                                        id,
+                                        horizontal,
+                                        limit,
+                                        gaps,
+                                    },
                                     &ids,
                                     &mut asked,
                                     &mut sizes,
