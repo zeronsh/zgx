@@ -904,18 +904,10 @@ struct Edge {
     curve_count: i8,
     curve_shift: u8,
     winding: i8,
-    // Quadratic.
-    qx: Fixed,
-    qy: Fixed,
-    qdx: Fixed,
-    qdy: Fixed,
-    qddx: Fixed,
-    qddy: Fixed,
-    qlast_x: Fixed,
-    qlast_y: Fixed,
-    snapped_x: Fixed,
     snapped_y: Fixed,
-    // Cubic (and `snapped_y`).
+    // A curve's, cubic or quad (an edge is one or the other, so they share):
+    // a quad's fQx..fQLastY in the fields of the same names, its fSnappedX
+    // in `cdddx`.
     cx: Fixed,
     cy: Fixed,
     cdx: Fixed,
@@ -944,15 +936,6 @@ impl Edge {
         curve_count: 0,
         curve_shift: 0,
         winding: 1,
-        qx: 0,
-        qy: 0,
-        qdx: 0,
-        qdy: 0,
-        qddx: 0,
-        qddy: 0,
-        qlast_x: 0,
-        qlast_y: 0,
-        snapped_x: 0,
         snapped_y: 0,
         cx: 0,
         cy: 0,
@@ -1096,41 +1079,42 @@ impl Edge {
 
         let a = shl(x0.wrapping_sub(x1).wrapping_sub(x1).wrapping_add(x2), 9);
         let b = fdot6_to_fixed(x1.wrapping_sub(x0));
-        self.qx = fdot6_to_fixed(x0);
-        self.qdx = b.wrapping_add(a >> shift);
-        self.qddx = a >> (shift - 1);
+        self.cx = fdot6_to_fixed(x0);
+        self.cdx = b.wrapping_add(a >> shift);
+        self.cddx = a >> (shift - 1);
 
         let a = shl(y0.wrapping_sub(y1).wrapping_sub(y1).wrapping_add(y2), 9);
         let b = fdot6_to_fixed(y1.wrapping_sub(y0));
-        self.qy = fdot6_to_fixed(y0);
-        self.qdy = b.wrapping_add(a >> shift);
-        self.qddy = a >> (shift - 1);
+        self.cy = fdot6_to_fixed(y0);
+        self.cdy = b.wrapping_add(a >> shift);
+        self.cddy = a >> (shift - 1);
 
-        self.qlast_x = fdot6_to_fixed(x2);
-        self.qlast_y = fdot6_to_fixed(y2);
+        self.clast_x = fdot6_to_fixed(x2);
+        self.clast_y = fdot6_to_fixed(y2);
 
-        self.qx >>= ACCURACY;
-        self.qy >>= ACCURACY;
-        self.qdx >>= ACCURACY;
-        self.qdy >>= ACCURACY;
-        self.qddx >>= ACCURACY;
-        self.qddy >>= ACCURACY;
-        self.qlast_x >>= ACCURACY;
-        self.qlast_y >>= ACCURACY;
-        self.qy = snap_y(self.qy);
-        self.qlast_y = snap_y(self.qlast_y);
-        self.snapped_x = self.qx;
-        self.snapped_y = self.qy;
+        self.cx >>= ACCURACY;
+        self.cy >>= ACCURACY;
+        self.cdx >>= ACCURACY;
+        self.cdy >>= ACCURACY;
+        self.cddx >>= ACCURACY;
+        self.cddy >>= ACCURACY;
+        self.clast_x >>= ACCURACY;
+        self.clast_y >>= ACCURACY;
+        self.cy = snap_y(self.cy);
+        self.clast_y = snap_y(self.clast_y);
+        // The snapped x (`cdddx`, a quad's).
+        self.cdddx = self.cx;
+        self.snapped_y = self.cy;
         self.update_quadratic()
     }
 
     fn update_quadratic(&mut self) -> bool {
         let mut success = false;
         let mut count = self.curve_count as i32;
-        let mut oldx = self.qx;
-        let mut oldy = self.qy;
-        let mut dx = self.qdx;
-        let mut dy = self.qdy;
+        let mut oldx = self.cx;
+        let mut oldy = self.cy;
+        let mut dx = self.cdx;
+        let mut dy = self.cdy;
         let (mut newx, mut newy, mut new_snapped_x, mut new_snapped_y);
         let shift = self.curve_shift as i32;
         loop {
@@ -1142,38 +1126,38 @@ impl Edge {
                 if (dy >> shift).wrapping_abs() >= FIXED1 * 2 && ((dy.wrapping_abs() as i64) << 6) > dx.wrapping_abs() as i64 {
                     let diff_y = fixed_to_fdot6(newy.wrapping_sub(self.snapped_y));
                     slope = if diff_y != 0 {
-                        quick_div(fixed_to_fdot6(newx.wrapping_sub(self.snapped_x)), diff_y)
+                        quick_div(fixed_to_fdot6(newx.wrapping_sub(self.cdddx)), diff_y)
                     } else {
                         MAX_S32
                     };
-                    new_snapped_y = self.qlast_y.min(round_to_fixed(newy));
+                    new_snapped_y = self.clast_y.min(round_to_fixed(newy));
                     new_snapped_x = newx.wrapping_sub(fixed_mul(slope, newy.wrapping_sub(new_snapped_y)));
                 } else {
-                    new_snapped_y = self.qlast_y.min(snap_y(newy));
+                    new_snapped_y = self.clast_y.min(snap_y(newy));
                     new_snapped_x = newx;
                     let diff_y = fixed_to_fdot6(new_snapped_y.wrapping_sub(self.snapped_y));
                     slope = if diff_y != 0 {
-                        quick_div(fixed_to_fdot6(newx.wrapping_sub(self.snapped_x)), diff_y)
+                        quick_div(fixed_to_fdot6(newx.wrapping_sub(self.cdddx)), diff_y)
                     } else {
                         MAX_S32
                     };
                 }
-                dx = dx.wrapping_add(self.qddx);
-                dy = dy.wrapping_add(self.qddy);
+                dx = dx.wrapping_add(self.cddx);
+                dy = dy.wrapping_add(self.cddy);
             } else {
-                newx = self.qlast_x;
-                newy = self.qlast_y;
+                newx = self.clast_x;
+                newy = self.clast_y;
                 new_snapped_y = newy;
                 new_snapped_x = newx;
                 let diff_y = fixed_to_fdot6(newy.wrapping_sub(self.snapped_y));
                 slope = if diff_y != 0 {
-                    quick_div(fixed_to_fdot6(newx.wrapping_sub(self.snapped_x)), diff_y)
+                    quick_div(fixed_to_fdot6(newx.wrapping_sub(self.cdddx)), diff_y)
                 } else {
                     MAX_S32
                 };
             }
             if slope < MAX_S32 {
-                success = self.update_line(self.snapped_x, self.snapped_y, new_snapped_x, new_snapped_y, slope);
+                success = self.update_line(self.cdddx, self.snapped_y, new_snapped_x, new_snapped_y, slope);
             }
             oldx = newx;
             oldy = newy;
@@ -1181,11 +1165,11 @@ impl Edge {
                 break;
             }
         }
-        self.qx = newx;
-        self.qy = newy;
-        self.qdx = dx;
-        self.qdy = dy;
-        self.snapped_x = new_snapped_x;
+        self.cx = newx;
+        self.cy = newy;
+        self.cdx = dx;
+        self.cdy = dy;
+        self.cdddx = new_snapped_x;
         self.snapped_y = new_snapped_y;
         self.curve_count = count as i8;
         success
@@ -2746,9 +2730,9 @@ fn is_smooth_enough2(e: &Edges, this: u32, next: u32) -> bool {
             && (t.cdy.wrapping_abs() >> 1) >= (t.cddy.wrapping_abs() >> dd)
             && (t.cdy.wrapping_sub(t.cddy >> dd) >> t.to_fixed_shift) >= FIXED1;
     } else if t.curve_count > 0 {
-        return (t.qdx.wrapping_abs() >> 1) >= t.qddx.wrapping_abs()
-            && (t.qdy.wrapping_abs() >> 1) >= t.qddy.wrapping_abs()
-            && (t.qdy.wrapping_sub(t.qddy) >> t.curve_shift) >= FIXED1;
+        return (t.cdx.wrapping_abs() >> 1) >= t.cddx.wrapping_abs()
+            && (t.cdy.wrapping_abs() >> 1) >= t.cddy.wrapping_abs()
+            && (t.cdy.wrapping_sub(t.cddy) >> t.curve_shift) >= FIXED1;
     }
     let n = &e.e[next as usize];
     sat_sub(n.dx, t.dx).wrapping_abs() <= FIXED1 && n.lower_y.wrapping_sub(n.upper_y) >= FIXED1
@@ -3167,7 +3151,8 @@ fn walk_edges(
                         break;
                     }
                 } else if c.curve_count > 0 {
-                    c.snapped_x = c.x;
+                    // The quad's snapped x.
+                    c.cdddx = c.x;
                     c.snapped_y = c.y;
                     if !c.update_quadratic() {
                         break;
