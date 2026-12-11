@@ -101,6 +101,13 @@ pub struct Options {
     /// The maximum nesting allowed while parsing. If this limit is exceeded,
     /// the parser will return an error.
     pub max_depth: u32,
+
+    /// zgx: the viewport the document is drawn into, as an image's box: the
+    /// tree takes its size, the root's `viewBox` fitting it by its
+    /// `preserveAspectRatio`, and a root with a size but no `viewBox` is
+    /// stretched to it, as Blink draws an SVG image. `None`: the document's
+    /// own size.
+    pub viewport: Option<Size>,
 }
 
 impl Default for Options {
@@ -118,6 +125,7 @@ impl Default for Options {
             default_size: Size::from_wh(100.0, 100.0).unwrap(),
             style_sheet: None,
             max_depth: DEFAULT_MAX_DEPTH,
+            viewport: None,
         }
     }
 }

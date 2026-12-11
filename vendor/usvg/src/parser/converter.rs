@@ -289,11 +289,37 @@ pub(crate) fn convert_doc(
     let svg = svg_doc.root_element();
     let (size, restore_viewbox) = resolve_svg_size(&svg, opt, resolvers);
     let size = size?;
-    let view_box = ViewBox {
+    let mut view_box = ViewBox {
         rect: svg
             .parse_viewbox()
             .unwrap_or_else(|| size.to_non_zero_rect(0.0, 0.0)),
         aspect: svg.attribute(AId::PreserveAspectRatio).unwrap_or_default(),
+    };
+    // zgx: drawn into the host's viewport (`Options::viewport`).
+    let (size, restore_viewbox) = match opt.viewport {
+        Some(viewport) => {
+            if svg.parse_viewbox().is_none() {
+                view_box = if restore_viewbox {
+                    // No size of its own: drawn unscaled from the corner.
+                    ViewBox {
+                        rect: viewport.to_non_zero_rect(0.0, 0.0),
+                        aspect: svgtypes::AspectRatio::default(),
+                    }
+                } else {
+                    // Its own size, stretched to the viewport.
+                    ViewBox {
+                        rect: size.to_non_zero_rect(0.0, 0.0),
+                        aspect: svgtypes::AspectRatio {
+                            defer: false,
+                            align: svgtypes::Align::None,
+                            slice: false,
+                        },
+                    }
+                };
+            }
+            (viewport, false)
+        }
+        None => (size, restore_viewbox),
     };
 
     let background_color = svg

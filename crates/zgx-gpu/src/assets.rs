@@ -480,14 +480,18 @@ fn widen(buffer: &mut [u8], channels: usize, pixels: usize) {
 /// Rasterize an SVG at the requested physical size. External resources are disabled.
 /// SVG text needs conversion to outlines; the lightweight SVG dependency disables fonts.
 pub fn decode_svg(bytes: &[u8], width: u32, height: u32) -> Result<Arc<ImageData>, GpuError> {
-    decode_svg_in(bytes, width, height, None)
+    decode_svg_in(bytes, width, height, None, None)
 }
-/// [`decode_svg`] with `currentColor` painting `color` (black when `None`).
+/// [`decode_svg`] with `currentColor` painting `color` (black when `None`),
+/// drawn into `viewport` (a view's box, in points: its document's viewport,
+/// as an image's box is a page's) scaled to `width` by `height`. Without a
+/// viewport, the document's own size is fitted whole (`contain`).
 pub(crate) fn decode_svg_in(
     bytes: &[u8],
     width: u32,
     height: u32,
     color: Option<zgx::scene::Color>,
+    viewport: Option<(f32, f32)>,
 ) -> Result<Arc<ImageData>, GpuError> {
     if bytes.len() > 4 * 1024 * 1024
         || width == 0
@@ -525,7 +529,7 @@ pub(crate) fn decode_svg_in(
             None,
         );
     } else {
-        render_svg(bytes, width, height, color, &mut pixmap)?;
+        render_svg(bytes, width, height, color, viewport, &mut pixmap)?;
     }
     let mut pixels = pixmap.take();
     for p in pixels.as_chunks_mut::<4>().0 {
@@ -559,14 +563,16 @@ fn contain(w: f32, h: f32, width: u32, height: u32) -> tiny_skia::Transform {
     )
 }
 
-/// An SVG document drawn into `pixmap`, fitted to it (`contain`), its
-/// `currentColor` painting `color`.
+/// An SVG document drawn into `pixmap`, its `currentColor` painting
+/// `color`: in `viewport` scaled to the pixmap, or fitted to it
+/// (`contain`) without one.
 #[cfg(feature = "svg")]
 fn render_svg(
     bytes: &[u8],
     width: u32,
     height: u32,
     color: Option<zgx::scene::Color>,
+    viewport: Option<(f32, f32)>,
     pixmap: &mut tiny_skia::Pixmap,
 ) -> Result<(), GpuError> {
     let mut options = resvg::usvg::Options::default();
@@ -583,9 +589,19 @@ fn render_svg(
             f32::from(c.3) / 255.
         )
     });
+    // As Blink draws an SVG image: the box is its viewport, which the
+    // root's `viewBox` fits by its `preserveAspectRatio` (and a root with a
+    // size but no `viewBox` stretches to).
+    options.viewport = viewport.and_then(|(w, h)| resvg::usvg::Size::from_wh(w, h));
     let tree = resvg::usvg::Tree::from_data(bytes, &options, &resolvers)
         .map_err(|e| GpuError(e.to_string()))?;
-    let transform = contain(tree.size().width(), tree.size().height(), width, height);
+    let transform = match options.viewport {
+        Some(_) => tiny_skia::Transform::from_scale(
+            width as f32 / tree.size().width(),
+            height as f32 / tree.size().height(),
+        ),
+        None => contain(tree.size().width(), tree.size().height(), width, height),
+    };
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     Ok(())
 }
@@ -595,6 +611,7 @@ fn render_svg(
     _: u32,
     _: u32,
     _: Option<zgx::scene::Color>,
+    _: Option<(f32, f32)>,
     _: &mut tiny_skia::Pixmap,
 ) -> Result<(), GpuError> {
     Err(GpuError("SVG images need zgx-gpu's `svg` feature".into()))

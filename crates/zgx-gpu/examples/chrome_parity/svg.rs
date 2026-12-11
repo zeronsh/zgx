@@ -25,6 +25,24 @@ fn unique_ids(body: &str) -> String {
     }
     out
 }
+/// An SVG document shown as an image, `w` by `h` at (`x`, `y`), in both:
+/// zgx's `svg` view and Chrome's `<img>` of the same source (whose own size,
+/// `viewBox` and `preserveAspectRatio` may differ from the box).
+fn image(x: f32, y: f32, (w, h): (f32, f32), source: &str) -> (View, String) {
+    let data = SvgData::new(source.as_bytes().to_vec()).expect("an SVG source");
+    (
+        svg("image", Arc::new(data))
+            .absolute()
+            .left(x)
+            .top(y)
+            .w(w)
+            .h(h),
+        format!(
+            "<div style=\"position:absolute;left:{x}px;top:{y}px;width:{w}px;height:{h}px\"><img style=\"display:block;width:{w}px;height:{h}px\" src=\"data:image/svg+xml;base64,{}\"></div>",
+            super::base64(source.as_bytes())
+        ),
+    )
+}
 /// An SVG document `w` by `h` at (`x`, `y`): `body` inside a root of that
 /// size, its `viewBox` `view` (`None`: the size itself) and the root's other
 /// attributes `attrs`.
@@ -444,6 +462,37 @@ pub(crate) fn scenes() -> Vec<Scene> {
                 tall("xMaxYMid slice", 152., 116.),
                 tall("none", 200., 116.),
             ],
+        ),
+        scene(
+            "svg_image_fit",
+            "svg",
+            (328., 136.),
+            PAPER,
+            [
+                Some("xMidYMid meet"),
+                Some("none"),
+                Some("xMinYMin meet"),
+                Some("xMaxYMax meet"),
+                Some("xMidYMid slice"),
+                None,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(k, aspect)| {
+                let attrs = aspect.map_or_else(String::new, |a| {
+                    format!(" viewBox=\"0 0 40 20\" preserveAspectRatio=\"{a}\"")
+                });
+                let source = format!(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"{attrs}>{content}</svg>"
+                );
+                image(
+                    8. + (k % 4) as f32 * 80.,
+                    8. + (k / 4) as f32 * 64.,
+                    (72., 56.),
+                    &source,
+                )
+            })
+            .collect(),
         ),
         scene(
             "svg_current_color",

@@ -42,7 +42,7 @@ With `characters`, its `shader_params` reveal it: `{ { front, band, ragged }, { 
 
 ## svg
 
-An SVG, from a file or from markup, drawn as vectors at every scale; `tint` recolors it. In a box of other proportions than its own it is drawn whole and centred, keeping them (SVG's default `preserveAspectRatio`), so a wide mark in a square box is not squeezed.
+An SVG, from a file or from markup, drawn as vectors at every scale; `tint` recolors it. Its box is its viewport, as an `<img>`'s is in a page: its `viewBox` fits the box by its `preserveAspectRatio`, by default whole and centred, keeping its proportions, so a wide mark in a square box is not squeezed (`none` stretches it, `slice` fills and crops, `xMinYMin` and the rest align it). One with a size but no `viewBox` is stretched to the box.
 
 | Option | Type | Default | |
 | --- | --- | --- | --- |
