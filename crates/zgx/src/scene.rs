@@ -155,6 +155,14 @@ fn column_sized_by_children(node: &Node) -> bool {
 /// of `justify`, lies at the parent's content box's top left
 /// (`static_place` there), in a row, a column or an overlay alike.
 #[inline]
+/// Whether an absolute node of `style` is aligned across by itself
+/// (`align_self`), which `static_places` places by.
+fn self_aligned(style: &Style) -> bool {
+    style
+        .layout_options
+        .as_deref()
+        .is_some_and(|options| options.align_self.is_some())
+}
 fn places_at_start(justify: Justify, across: Align) -> bool {
     let along = matches!(
         justify,
@@ -2053,6 +2061,15 @@ const PAINT_ONLY: u8 = 32;
 const PAINT_MIXED: u8 = 64;
 /// A setter changed the node itself, rather than layout moving it alone.
 const CHANGED: u8 = 128;
+/// `Node::flags`: scroll content (`set_scroll_copy`), whose translation is
+/// reported as a `ScrollMove` the renderer may apply by copying pixels.
+const SCROLL_COPY: u8 = 1;
+/// `Node::flags`: a row, column or overlay an absolute child of which may
+/// lie away from its content box's top left, by the line's `justify` or
+/// `align` or its own `align_self` (`static_places`). Set as such a child
+/// or style comes, never cleared: a stale one costs a look at the line's
+/// absolute children.
+const STATIC_PLACED: u8 = 2;
 /// Repaints a scene holds for a renderer before giving up on its patching
 /// (`Scene::repaints`): past them, it would draw the frame whole anyway.
 const REPAINTS_KEPT: usize = 1 << 14;
@@ -2282,9 +2299,10 @@ struct Node {
     /// (see `invalidate`).
     promoted: bool,
     layer_revision: u64,
-    /// Scroll content: a translation is reported as a `ScrollMove` the
-    /// renderer may apply by copying pixels (see `set_scroll_copy`).
-    scroll_copy: bool,
+    /// `SCROLL_COPY` and `STATIC_PLACED`: what scrolling and layout ask of
+    /// few nodes, kept as styles and children change and tested where
+    /// they're asked.
+    flags: u8,
     /// `CONTENTS`: lays out as its last child (`Scene::set_contents`):
     /// `style` is then derived, its own kept in `Scene::contents_styles`.
     /// `ZOOMED`: has a zoom (`Scene::set_zoom`). One byte, so the branches
@@ -3016,7 +3034,7 @@ fn relevant_to_in_place(node: &Node, bits: u8, constraints: &mut Constraints) {
     // Scroll content is as large as its content along an axis nothing
     // sizes it on: the viewport's room does not fit it (it scrolls),
     // so nothing in it shrinks or wraps to the viewport there.
-    if node.scroll_copy {
+    if node.flags & SCROLL_COPY != 0 {
         if node.style.width.is_none() && node.style.width_percent.is_none() {
             constraints.width = None;
         }
@@ -3742,10 +3760,6 @@ pub struct Scene {
     /// row no longer holding one, or its slot reused) costs one layout from
     /// that row, which clears it.
     shrank: Vec<u64>,
-    /// Whether an absolute node was given its own alignment across
-    /// (`align_self`), which `static_places` places by. Set, never
-    /// cleared: a stale one costs a look at a line's absolute children.
-    self_aligned: bool,
     /// Whether rows and columns shrank their children (`layout_shrinks`),
     /// by slot: the generation of the node, the pass of the layout found so
     /// (none: 0) and what was found. Asked again of their children as each
@@ -4154,7 +4168,6 @@ impl Scene {
         Self {
             pending_children: std::cell::Cell::new(u32::MAX),
             shrank: Default::default(),
-            self_aligned: false,
             shrinks_of: Vec::new(),
             identity: NEXT_SCENE_ID
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
@@ -4199,7 +4212,7 @@ impl Scene {
                     clip_inset: None,
                     shader_uniforms: None,
                     promoted: false,
-                    scroll_copy: false,
+                    flags: 0,
                     special: Special::None,
                     boxed: 0,
                     rtl: false,
@@ -4856,7 +4869,7 @@ impl Scene {
         let mut parent = node.parent;
         while let Some(at) = parent {
             let ancestor = self.tree_node(at);
-            if ancestor.scroll_copy {
+            if ancestor.flags & SCROLL_COPY != 0 {
                 break;
             }
             below.x += ancestor.transform.x;
@@ -5028,7 +5041,7 @@ impl Scene {
             nil |= own <= 0.;
             opacity *= own;
             clip = clip_in(clip, ancestor, below);
-            if ancestor.scroll_copy {
+            if ancestor.flags & SCROLL_COPY != 0 {
                 break at;
             }
             below.x += ancestor.transform.x;
@@ -6194,7 +6207,7 @@ impl Scene {
         };
         self.children_raw(self.tree_node(*viewport))
             .first()
-            .is_some_and(|content| self.tree_node(*content).scroll_copy)
+            .is_some_and(|content| self.tree_node(*content).flags & SCROLL_COPY != 0)
     }
     /// A flex child's automatic minimum along the main axis (CSS's
     /// `min-width: auto` / `min-height: auto`): the smaller of its own size
@@ -7716,7 +7729,7 @@ impl Scene {
     /// Whether `id` is scroll content (`set_scroll_copy`): its parent is a
     /// scroll viewport.
     pub fn is_scroll_content(&self, id: NodeId) -> bool {
-        self.node(id).scroll_copy
+        self.node(id).flags & SCROLL_COPY != 0
     }
     /// The axes (width, height) on which `id` has a percentage size that
     /// the last layout could not resolve, because its parent's size on that
@@ -9069,13 +9082,13 @@ impl Scene {
         mut style: Style,
     ) -> NodeId {
         self.content_revision = self.content_revision.wrapping_add(1);
-        if let Some(options) = &style.layout_options {
-            if style.absolute && options.align_self.is_some() {
-                self.self_aligned = true;
-            }
-            if !options.is_normalized() {
-                style.layout_options = Some(Arc::new((**options).normalized()));
-            }
+        if let Some(options) = &style.layout_options
+            && !options.is_normalized()
+        {
+            style.layout_options = Some(Arc::new((**options).normalized()));
+        }
+        if style.absolute {
+            self.note_static_place(parent, self_aligned(&style));
         }
         // It runs as its parent does until it says otherwise (and the
         // parent must be live).
@@ -9123,7 +9136,7 @@ impl Scene {
             clip_inset: None,
             shader_uniforms: None,
             promoted: false,
-            scroll_copy: false,
+            flags: 0,
             special: Special::None,
             boxed: 0,
             rtl,
@@ -9233,6 +9246,9 @@ impl Scene {
         debug_assert!(self.node(id).parent.is_none(), "attach of an attached node");
         self.node_mut(id).parent = Some(parent);
         self.node_mut(parent).children.get_mut().push(id);
+        if self.node(id).style.absolute {
+            self.note_static_place(parent, self_aligned(&self.node(id).style));
+        }
         self.mark_subtree_moved(id);
         self.invalidate_layout(parent);
         self.children_changed(parent);
@@ -9504,7 +9520,7 @@ impl Scene {
     /// What the scene keeps about `node`, gone, but in the lists `kill`
     /// filters.
     fn forget(&mut self, id: NodeId, node: &Node) {
-        if node.scroll_copy {
+        if node.flags & SCROLL_COPY != 0 {
             self.scroll_exact.retain(|(n, _)| *n != id);
         }
         if node.boxed & OFF_GRID != 0 {
@@ -10431,7 +10447,10 @@ impl Scene {
     /// How far below its place `id` holds to stay `top` below its scroll
     /// view's top, its box staying inside its parent's content box.
     fn sticky_offset(&self, id: NodeId, top: f32) -> f32 {
-        let Some(content) = self.ancestors(id).find(|node| self.node(*node).scroll_copy) else {
+        let Some(content) = self
+            .ancestors(id)
+            .find(|node| self.node(*node).flags & SCROLL_COPY != 0)
+        else {
             return 0.;
         };
         // A `contents` parent has no box: the block is the one it lays out in.
@@ -10977,12 +10996,12 @@ impl Scene {
         }
         self.move_context = None;
         if style.absolute
-            && style
-                .layout_options
-                .as_deref()
-                .is_some_and(|options| options.align_self.is_some())
+            && let Some(parent) = self.node(id).parent
         {
-            self.self_aligned = true;
+            self.note_static_place(parent, self_aligned(&style));
+        }
+        if !places_at_start(style.justify, style.align) {
+            self.note_static_places(id);
         }
         let node = self.node_mut(id);
         node.style = style;
@@ -11062,8 +11081,11 @@ impl Scene {
         // What it needs of the node, read once (a move is the hottest
         // setter: a reorder animation moves every row each frame).
         let node = self.node(id);
-        let (scroll_copy, from, transparent) =
-            (node.scroll_copy, node.transform, node.effects.opacity <= 0.);
+        let (scroll_copy, from, transparent) = (
+            node.flags & SCROLL_COPY != 0,
+            node.transform,
+            node.effects.opacity <= 0.,
+        );
         if scroll_copy {
             let exact = self.on_pixels_exact(transform);
             let from_exact = self.scroll_exact_or(id, from);
@@ -11388,7 +11410,7 @@ impl Scene {
     #[inline(always)]
     fn write_transform_and_effects(&mut self, id: NodeId, transform: Transform, effects: Effects) {
         let node = self.node(id);
-        if node.scroll_copy || node.transform == transform || node.effects == effects {
+        if node.flags & SCROLL_COPY != 0 || node.transform == transform || node.effects == effects {
             self.set_transform(id, transform);
             self.set_finite_effects(id, effects);
             return;
@@ -12689,6 +12711,32 @@ impl Scene {
             self.shrank.resize(i / 64 + 1, 0);
         }
         self.shrank[i / 64] |= 1 << (i % 64);
+    }
+    /// `parent`, given an absolute child (aligned across by itself:
+    /// `own`), marked (`STATIC_PLACED`) if the child may lie away from its
+    /// content box's top left.
+    #[cold]
+    #[inline(never)]
+    fn note_static_place(&mut self, parent: NodeId, own: bool) {
+        let line = &self.node(parent).style;
+        if own || !places_at_start(line.justify, line.align) {
+            self.node_mut(parent).flags |= STATIC_PLACED;
+        }
+    }
+    /// `id`, given an alignment that may place an absolute child away from
+    /// its top left, marked (`STATIC_PLACED`) if it has one.
+    #[cold]
+    #[inline(never)]
+    fn note_static_places(&mut self, id: NodeId) {
+        let node = self.node(id);
+        if node.flags & STATIC_PLACED == 0
+            && self
+                .children_of(node)
+                .iter()
+                .any(|child| self.node(*child).style.absolute)
+        {
+            self.node_mut(id).flags |= STATIC_PLACED;
+        }
     }
     /// `placed`, the absolute children of a row, column or overlay of
     /// `style` laid out at its content box's top left, each moved to its
@@ -14549,7 +14597,7 @@ impl Scene {
                 }
                 // A row fits its shrinkable children into the room it has.
                 if *layout == Layout::Row
-                    && self.children_raw(node).iter().any(|child| {
+                    && self.children_of(node).iter().any(|child| {
                         let s = &self.node(*child).style;
                         !s.absolute && s.flex_shrink > 0.
                     })
@@ -15447,9 +15495,7 @@ impl Scene {
                         placed,
                     ));
                 }
-                if !absolute.is_empty()
-                    && (self.self_aligned || !places_at_start(style.justify, style.align))
-                {
+                if !absolute.is_empty() && self.tree_node(id).flags & STATIC_PLACED != 0 {
                     let from = children.len() - absolute.len();
                     self.static_places(layout, &style, (inner_w, inner_h), &mut children[from..]);
                 }
@@ -17457,7 +17503,8 @@ impl Scene {
     /// instead of damaging everything it paints, and it moves by whole
     /// device pixels (`set_pixel_scale`).
     pub fn set_scroll_copy(&mut self, id: NodeId, enabled: bool) {
-        self.node_mut(id).scroll_copy = enabled;
+        let node = self.node_mut(id);
+        node.flags = (node.flags & !SCROLL_COPY) | if enabled { SCROLL_COPY } else { 0 };
         if !enabled {
             self.scroll_exact.retain(|(n, _)| *n != id);
         }
@@ -17495,7 +17542,7 @@ impl Scene {
         let mut stack = vec![self.root()];
         while let Some(id) = stack.pop() {
             let node = self.node(id);
-            if node.scroll_copy {
+            if node.flags & SCROLL_COPY != 0 {
                 contents.push(id);
             }
             if matches!(node.kind, NodeKind::Quad(_) | NodeKind::Panel { .. }) {
@@ -17622,7 +17669,7 @@ impl Scene {
     /// `f32` `transform`.
     #[inline]
     fn exact_transform(&self, id: NodeId, node: &Node) -> (f64, f64) {
-        if node.scroll_copy {
+        if node.flags & SCROLL_COPY != 0 {
             return self.scroll_exact_or(id, node.transform);
         }
         (f64::from(node.transform.x), f64::from(node.transform.y))
@@ -21097,7 +21144,7 @@ mod tests {
                             }
                         };
                         if next(2) == 0 && !inside(to) {
-                            let scroll = scene.node(at).scroll_copy;
+                            let scroll = scene.node(at).flags & SCROLL_COPY != 0;
                             let from = scene.transform(at);
                             let again = scene.append(
                                 to,
@@ -21257,7 +21304,7 @@ mod tests {
                             }
                         };
                         if next(2) == 0 && !inside(to) {
-                            let scroll = scene.node(at).scroll_copy;
+                            let scroll = scene.node(at).flags & SCROLL_COPY != 0;
                             let from = scene.transform(at);
                             let again = scene.append(
                                 to,
