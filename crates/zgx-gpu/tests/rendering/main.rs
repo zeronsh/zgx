@@ -75,6 +75,8 @@ mod theme_switch;
 mod transforms;
 #[path = "../truncated_sizes.rs"]
 mod truncated_sizes;
+#[path = "../unblurred_shadow.rs"]
+mod unblurred_shadow;
 #[allow(clippy::module_inception)]
 #[path = "../view_painters.rs"]
 mod view_painters;
