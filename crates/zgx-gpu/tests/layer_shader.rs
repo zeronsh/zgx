@@ -252,6 +252,43 @@ fn css_filters_clamp_each_step_as_css_does() {
     }
 }
 
+/// CSS's `clip-path` (`css_clip_path`) cuts a box to its shape: inside
+/// the circle, the box as it is; outside it, nothing; on its edge, the
+/// pixel's share. Laid out again larger, its mask is made again.
+#[test]
+fn css_clip_paths_cut_to_their_shapes() {
+    use zgx::compose::prelude::*;
+    use zgx::decoration::CssClipPath;
+    use zgx::widgets::Ui;
+    let _gpu = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+    let size = ui.signal(100f32);
+    let s = size.clone();
+    ui.mount(
+        div()
+            .bg(RED)
+            .reactive_style(move || Styles::new().size(s.get(), s.get()))
+            .css_clip_path(CssClipPath::parse("circle(50% at 50% 50%)").unwrap()),
+    );
+    let mut frame = |ui: &mut Ui| {
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        gpu.readback().unwrap()
+    };
+    let p = frame(&mut ui);
+    assert_eq!(pixel(&p, 50, 50), [255, 0, 0, 255]);
+    assert_eq!(pixel(&p, 5, 5)[3], 0, "outside the circle");
+    let edge = pixel(&p, 14, 14)[3];
+    assert!((20..235).contains(&edge), "on its edge: {edge}");
+    assert_eq!(pixel(&p, 150, 150)[3], 0);
+    size.set(200.);
+    let p = frame(&mut ui);
+    assert_eq!(pixel(&p, 150, 150), [255, 0, 0, 255], "grown with its box");
+    assert_eq!(pixel(&p, 10, 10)[3], 0);
+}
+
 /// Its pixels what lies behind it, moved along by `params[0].x` points (a
 /// shift of the backdrop), or as it is where that's 0.
 const SHIFTED_BACKDROP: &str = "

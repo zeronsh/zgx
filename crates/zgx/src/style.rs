@@ -865,6 +865,8 @@ pub(crate) struct LayerStyles {
     pub(crate) drop_shadow: Option<crate::scene::DropShadow>,
     /// `Styled::css_filter`, as given (the DOM writes it).
     pub(crate) css_filter: Option<crate::decoration::CssFilter>,
+    /// `Styled::css_clip_path`.
+    pub(crate) clip_path: Option<crate::decoration::CssClipPath>,
 }
 impl ColdStyles {
     /// What paints it as a layer, to set one.
@@ -887,6 +889,10 @@ impl ColdStyles {
     #[cfg(feature = "dom")]
     pub(crate) fn css_filter(&self) -> Option<&crate::decoration::CssFilter> {
         self.layers.as_ref()?.css_filter.as_ref()
+    }
+    /// `Styled::css_clip_path`.
+    pub(crate) fn clip_path(&self) -> Option<&crate::decoration::CssClipPath> {
+        self.layers.as_ref()?.clip_path.as_ref()
     }
 }
 /// How an image sits in its box: `Styled::object_fit` and `object_position`.
@@ -2822,6 +2828,23 @@ pub trait Styled: Sized {
             .get_or_insert_default()
             .layers_mut()
             .text = Some(gradient);
+        self
+    }
+    /// Clip the view and its subtree to CSS's `clip-path` (`CssClipPath::
+    /// parse`): an `inset()`, `circle()`, `ellipse()`, `polygon()` or
+    /// `path()` in its border, padding or content box, or that box alone
+    /// with its rounded corners. Its edges are antialiased as Chrome's are:
+    /// the subtree paints once into a cached layer, shown through a mask of
+    /// the shape's coverage made at the box's size and the display's scale
+    /// (again as either changes). In place of a `mask` or `mask_gradient`.
+    #[doc(hidden)]
+    fn css_clip_path(mut self, clip: crate::decoration::CssClipPath) -> Self {
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .layers_mut()
+            .clip_path = Some(clip);
         self
     }
     /// Mix the view with what lies beneath it by `mode`, as CSS

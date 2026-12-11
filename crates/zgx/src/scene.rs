@@ -2332,6 +2332,15 @@ struct PlainLook {
     /// past the one after it, a look finds the nodes among every node.
     read: u64,
 }
+/// What a node's mask is made from at the flush, for its box's size
+/// (`place_mask_gradients`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MadeMask {
+    /// `set_mask_gradient`'s.
+    Gradient(crate::decoration::Gradient),
+    /// `set_clip_path`'s.
+    Clip(crate::decoration::CssClipPath),
+}
 /// What few scenes have, by node; each entry goes with its node.
 #[derive(Default)]
 struct ColdMaps {
@@ -2414,9 +2423,10 @@ struct ColdMaps {
     contained: NodeMap<Contained>,
     /// Text filled with a gradient (`set_text_gradient`).
     text_gradients: NodeMap<TextGradient>,
-    /// Gradient masks (`set_mask_gradient`), each with the size its mask
-    /// image was last made at.
-    mask_gradients: NodeMap<(crate::decoration::Gradient, (f32, f32))>,
+    /// Masks made at the flush for their boxes (`set_mask_gradient`,
+    /// `set_clip_path`), each with the size (and a clip's scale) its image
+    /// was last made at.
+    mask_gradients: NodeMap<(MadeMask, (f32, f32, f32))>,
     /// The languages nodes say their text is in (`set_language`), for what
     /// they hold.
     languages: NodeMap<Arc<str>>,
@@ -10275,29 +10285,75 @@ impl Scene {
             .as_ref()
             .is_some_and(|cold| !cold.size_calcs.is_empty())
     }
-    /// Gradient masks' images (`set_mask_gradient`) and gradient text's
-    /// (`set_text_gradient`) made again for nodes laid out at another size
-    /// since: the gradient is the box's.
+    /// A clip path's mask (`set_clip_path`) for node `id`, `size` points at
+    /// `scale`: its shape against the box's borders, padding and corners.
+    /// Where none is kept, a mask of nothing, not none.
+    fn clip_mask(
+        &self,
+        id: NodeId,
+        clip: &crate::decoration::CssClipPath,
+        size: (f32, f32),
+        scale: f32,
+    ) -> Option<ImageMask> {
+        let (borders, corners) = match &self.node(id).kind {
+            NodeKind::Quad(q) | NodeKind::Panel { quad: q, .. } => (
+                q.border_sides(),
+                q.decoration
+                    .as_ref()
+                    .and_then(|d| d.corners)
+                    .unwrap_or(crate::decoration::Corners::all(q.radius)),
+            ),
+            _ => (Insets::default(), crate::decoration::Corners::all(0.)),
+        };
+        let padding = self.padding(id);
+        let mask = clip.mask(size, borders, padding, corners, scale);
+        mask.or_else(|| {
+            let image = crate::image::ImageData::new(1, 1, vec![0; 4]).ok()?;
+            Some(ImageMask {
+                image: Arc::new(image),
+                offset: (0., 0.),
+                size: (1., 1.),
+            })
+        })
+    }
+    /// Gradient masks' images (`set_mask_gradient`) and clip paths'
+    /// (`set_clip_path`), and gradient text's (`set_text_gradient`), made
+    /// again for nodes laid out at another size since (a clip's, at another
+    /// scale too): the gradient is the box's.
     #[cold]
     #[inline(never)]
     fn place_mask_gradients(&mut self) {
         let Some(maps) = &mut self.cold else { return };
         let mut masks = std::mem::take(&mut maps.mask_gradients);
-        for (id, (gradient, made)) in &mut masks {
+        let scale = if self.pixel_scale > 0. {
+            self.pixel_scale
+        } else {
+            1.
+        };
+        for (id, (of, made)) in &mut masks {
             if !self.contains(*id) {
                 continue;
             }
             let bounds = self.world_bounds(*id);
             let size = (bounds.width, bounds.height);
-            if *made == size {
+            let key = match of {
+                MadeMask::Gradient(_) => (size.0, size.1, 0.),
+                MadeMask::Clip(_) => (size.0, size.1, scale),
+            };
+            if *made == key {
                 continue;
             }
-            *made = size;
-            let mask = gradient.image(size.0, size.1).map(|image| ImageMask {
-                image: Arc::new(image),
-                offset: (0., 0.),
-                size,
-            });
+            *made = key;
+            let mask = match of {
+                MadeMask::Gradient(gradient) => {
+                    gradient.image(size.0, size.1).map(|image| ImageMask {
+                        image: Arc::new(image),
+                        offset: (0., 0.),
+                        size,
+                    })
+                }
+                MadeMask::Clip(clip) => self.clip_mask(*id, clip, size, scale),
+            };
             self.set_mask(*id, mask);
         }
         if let Some(maps) = &mut self.cold {

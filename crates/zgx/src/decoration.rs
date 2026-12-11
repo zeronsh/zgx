@@ -614,5 +614,6 @@ pub struct Decoration {
     /// mask. 0 cuts.
     pub clip_feather: f32,
 }
+pub use crate::css_clip::{ClipShape, CssClipPath, ShapeBox, ShapeRadius};
 #[doc(hidden)]
 pub use crate::css_filter::{CssFilter, FilterFunction};

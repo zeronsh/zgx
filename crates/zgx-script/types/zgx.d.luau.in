@@ -2301,6 +2301,10 @@ export type Styles = {
 	-- CSS's `filter`, its functions in order: "sepia(1) hue-rotate(90deg)",
 	-- "drop-shadow(0 4px 8px #0006) brightness(1.1)".
 	filter: string?,
+	-- CSS's `clip-path`: "circle(40% at 50% 50%)", "inset(8px round 12px)",
+	-- "polygon(50% 0, 100% 100%, 0 100%)", "path('M0 0 L40 0 L20 30 Z')",
+	-- each in "border-box" (its default), "padding-box" or "content-box".
+	clip_path: string?,
 	-- Mixes the node with what lies beneath it (CSS `mix-blend-mode`).
 	blend: BlendMode?,
 	blur: number?,
@@ -2516,6 +2520,7 @@ export type StyleProps = {
 	sepia: Reactive<number>?,
 	invert: Reactive<number>?,
 	filter: Reactive<string>?,
+	clip_path: Reactive<string>?,
 	blend: Reactive<BlendMode>?,
 	blur: Reactive<number>?,
 	backdrop_blur: Reactive<Num>?,
