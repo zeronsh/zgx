@@ -228,6 +228,50 @@ async fn luau_timers_and_promises_run_in_the_browser() {
 }
 
 #[wasm_bindgen_test]
+async fn luau_background_work_runs_at_the_next_turn() {
+    // One thread in a page: `ui.background` runs its module at the next
+    // turn, after what called it goes on, in a VM of its own.
+    let runtime = Runtime::new();
+    let files = zgx_script::MemoryFiles::new(
+        "page",
+        [
+            (
+                "work.luau",
+                "return function(job) return { sum = job[1] + job[2], had_ui = ui ~= nil } end",
+            ),
+            (
+                "app.luau",
+                r#"
+                local said = ui.state("said", "none")
+                local after = ui.state("after", "no")
+                ui.task(function()
+                    local p = ui.background("work.luau", { 40, 2 })
+                    after:set("yes")
+                    local out = p:await()
+                    said:set(`sum {out.sum} {out.had_ui}`)
+                end)
+                return ui.column { ui.text { "{said}" }, ui.text { "went on {after}" } }
+                "#,
+            ),
+        ]
+        .map(|(path, text)| (path.to_owned(), text.as_bytes().to_vec())),
+    );
+    let script = ScriptHost::from_files(
+        &runtime,
+        zgx_script::ScriptFiles::Memory(std::sync::Arc::new(files)),
+        "app.luau",
+        zgx_script::Code::Source,
+    );
+    script.reload().expect("the script loads");
+    let host = host();
+    let _mounted = zgx_dom::mount(&runtime, &host, script.view());
+    let text = || host.text_content().unwrap_or_default();
+    sleep(50).await;
+    assert!(text().contains("sum 42 false"), "{}", text());
+    assert!(text().contains("went on yes"), "{}", text());
+}
+
+#[wasm_bindgen_test]
 async fn luau_tweens_springs_and_anime_run_in_the_browser() {
     // `ui.tween`, `ui.spring_to` and `anime.animate` tick on the page's
     // frame clock: none of them moved in the browser without one.
