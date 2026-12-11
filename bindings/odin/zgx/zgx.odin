@@ -785,8 +785,15 @@ row_tree :: proc(row: proc(r: Row) -> Node, r: Row, out: ^Raw_Tree) {
 		clear(&b.kids)
 		clear(&b.staged)
 	}
+	// What `use_state` and the rest make in it, its root's to let go of.
+	mark := len(owned)
+	builds += 1
 	root := row(r)
+	builds -= 1
 	assert(int(root) == len(b.nodes) - 1, "zgx: a row returns the last element it wrote")
+	if len(owned) > mark {
+		hold_owned(mark)
+	}
 	out^ = {
 		nodes     = raw_data(b.nodes),
 		nodes_len = uint(len(b.nodes)),

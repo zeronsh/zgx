@@ -14,6 +14,8 @@
 // API is `bindings/odin/parity/reactive.txt`'s.
 package zgx
 
+import "base:runtime"
+
 @(private)
 Raw_Tick :: #type proc "c" (data: rawptr, user: rawptr) -> bool
 
@@ -193,6 +195,157 @@ on_cleanup_data :: proc(f: proc(data: rawptr), data: rawptr) -> Prop {
 on_cleanup :: proc {
 	on_cleanup_plain,
 	on_cleanup_data,
+}
+
+// What a build owns, as Luau's `ui.use_state` and the effects and computeds
+// a component makes: made in a component's build, a row's (`list`,
+// `each`), or what `show`, `switch_view`, `tabs` and the rest build, each
+// lives while what that build made is mounted, and is let go as it goes (an
+// effect stops, a computed keeps its last value where it shows). Made
+// anywhere else (the app's proc, a handler), it is the app's, as `state`,
+// `effect` and `computed` are.
+//
+//	row :: proc(r: ui.Row) -> ui.Node {
+//		open := ui.use_state(false)
+//		return ui.column({ui.button({ui.on_click(ui.toggle, open), "More"}), ui.show(open, more)})
+//	}
+use_state_int :: proc(value: int) -> Int {s := state_int(value); own(.State_Int, rawptr(s)); return s}
+use_state_num :: proc(value: f64) -> Num {s := state_num(value); own(.State_Num, rawptr(s)); return s}
+use_state_bool :: proc(value: bool) -> Bool {s := state_bool(value); own(.State_Bool, rawptr(s)); return s}
+use_state_str :: proc(value: string) -> Str {s := state_str(value); own(.State_Str, rawptr(s)); return s}
+use_state :: proc {
+	use_state_int,
+	use_state_num,
+	use_state_bool,
+	use_state_str,
+}
+use_effect_plain :: proc(f: proc()) -> Effect {e := effect_plain(f); own(.Effect, rawptr(e)); return e}
+use_effect_data :: proc(f: proc(data: ^$T), data: ^T) -> Effect {e := effect_data(f, data); own(.Effect, rawptr(e)); return e}
+use_effect :: proc {
+	use_effect_plain,
+	use_effect_data,
+}
+use_computed_int :: proc(f: proc() -> int) -> Int {c := computed_int(f); own(.Computed, rawptr(c)); return c}
+use_computed_int_with :: proc(f: proc(data: ^$T) -> int, data: ^T) -> Int {
+	c := computed_int_with(f, data)
+	own(.Computed, rawptr(c))
+	return c
+}
+use_computed_num :: proc(f: proc() -> f64) -> Num {c := computed_num(f); own(.Computed, rawptr(c)); return c}
+use_computed_num_with :: proc(f: proc(data: ^$T) -> f64, data: ^T) -> Num {
+	c := computed_num_with(f, data)
+	own(.Computed, rawptr(c))
+	return c
+}
+use_computed_bool :: proc(f: proc() -> bool) -> Bool {c := computed_bool(f); own(.Computed, rawptr(c)); return c}
+use_computed_bool_with :: proc(f: proc(data: ^$T) -> bool, data: ^T) -> Bool {
+	c := computed_bool_with(f, data)
+	own(.Computed, rawptr(c))
+	return c
+}
+use_computed :: proc {
+	use_computed_int,
+	use_computed_int_with,
+	use_computed_num,
+	use_computed_num_with,
+	use_computed_bool,
+	use_computed_bool_with,
+}
+// A `T`, zeroed, that the build owns: freed as what it built goes. What a
+// row's effects and handlers are given, in place of a closure's captures.
+use_new :: proc($T: typeid) -> ^T {
+	p := new(T, runtime.heap_allocator())
+	own(.Memory, p)
+	return p
+}
+
+// Lets go of a state's handle (one `state` made): what shows it keeps it
+// while it does.
+release_state_int :: proc(s: Int) {zgx_state_int_release(rawptr(s))}
+release_state_num :: proc(s: Num) {zgx_state_num_release(rawptr(s))}
+release_state_bool :: proc(s: Bool) {zgx_state_bool_release(rawptr(s))}
+release_state_str :: proc(s: Str) {zgx_state_str_release(rawptr(s))}
+release_state :: proc {
+	release_state_int,
+	release_state_num,
+	release_state_bool,
+	release_state_str,
+}
+
+@(private)
+Owned_Kind :: enum u8 {
+	State_Int,
+	State_Num,
+	State_Bool,
+	State_Str,
+	Computed,
+	Effect,
+	Memory,
+}
+@(private)
+Owned :: struct {
+	kind:   Owned_Kind,
+	handle: rawptr,
+}
+// What the builds running now made (`use_state`, …), the innermost's last;
+// `builds` deep (`row_tree`).
+@(private, thread_local)
+owned: [dynamic]Owned
+@(private, thread_local)
+builds: int
+
+@(private)
+own :: proc(kind: Owned_Kind, handle: rawptr) {
+	if builds == 0 {
+		return
+	}
+	if owned.allocator.procedure == nil {
+		owned = make([dynamic]Owned, runtime.heap_allocator())
+	}
+	append(&owned, Owned{kind, handle})
+}
+
+// What the build that wrote the last node made since `mark`, the node's to
+// let go of as it goes (`on_cleanup`, among its properties: the last
+// node's are the last written).
+@(private)
+hold_owned :: proc(mark: int) {
+	heap := runtime.heap_allocator()
+	held := new([]Owned, heap)
+	held^ = make([]Owned, len(owned) - mark, heap)
+	copy(held^, owned[mark:])
+	resize(&owned, mark)
+	b := builder()
+	append(&b.props, Raw_Prop(on_cleanup_data(release_owned, held)))
+	root := &b.nodes[len(b.nodes) - 1]
+	root.props_len += 1
+	root.flags |= NODE_AREA
+}
+@(private)
+release_owned :: proc(data: rawptr) {
+	heap := runtime.heap_allocator()
+	held := (^[]Owned)(data)
+	// The last made first: an effect stops before the states it reads go.
+	#reverse for o in held^ {
+		switch o.kind {
+		case .State_Int:
+			zgx_state_int_release(o.handle)
+		case .State_Num:
+			zgx_state_num_release(o.handle)
+		case .State_Bool:
+			zgx_state_bool_release(o.handle)
+		case .State_Str:
+			zgx_state_str_release(o.handle)
+		case .Computed:
+			zgx_computed_release(o.handle)
+		case .Effect:
+			zgx_effect_release(o.handle)
+		case .Memory:
+			free(o.handle, heap)
+		}
+	}
+	delete(held^, heap)
+	free(held, heap)
 }
 
 // Refs: the elements mounted with `ref(r)` among their properties, focused,
