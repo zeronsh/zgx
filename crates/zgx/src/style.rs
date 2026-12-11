@@ -964,8 +964,6 @@ pub(crate) struct RareStyles {
     pub(crate) clip_feather: Option<f32>,
     pub(crate) shadow: Option<Option<BoxShadow>>,
     pub(crate) letter_spacing: Option<crate::text_layout::LetterSpacing>,
-    /// `Styled::keep_words`.
-    pub(crate) keep_words: Option<bool>,
     /// `Styled::text_underline`, `underline_offset`.
     pub(crate) underline: Option<bool>,
     pub(crate) underline_offset: Option<f32>,
@@ -1017,7 +1015,6 @@ impl RareStyles {
         clip_feather: None,
         shadow: None,
         letter_spacing: None,
-        keep_words: None,
         underline: None,
         underline_offset: None,
         text_overflow: None,
@@ -1210,9 +1207,6 @@ impl RareStyles {
         if other.letter_spacing.is_some() {
             self.letter_spacing = other.letter_spacing;
         }
-        if other.keep_words.is_some() {
-            self.keep_words = other.keep_words;
-        }
         if other.underline.is_some() {
             self.underline = other.underline;
         }
@@ -1286,7 +1280,6 @@ impl Styles {
             || self.overflow().italic.is_some()
             || self.line_height.is_some()
             || self.rare().letter_spacing.is_some()
-            || self.rare().keep_words.is_some()
             || self.rare().underline.is_some()
             || self.rare().underline_offset.is_some()
     }
@@ -3196,14 +3189,6 @@ pub trait Styled: Sized {
     /// Inherited.
     fn text_wrap(mut self, value: bool) -> Self {
         self.styles_mut().fields_mut(bit::TEXT_WRAP).text_wrap = Some(value);
-        self
-    }
-    /// Break wrapped text only between words (true), as CSS's
-    /// `overflow-wrap: normal`: a word wider than its line runs out of it.
-    /// Unset, such a word breaks between its graphemes. Inherited.
-    #[doc(hidden)]
-    fn keep_words(mut self, value: bool) -> Self {
-        self.styles_mut().rare_mut().keep_words = Some(value);
         self
     }
     /// The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",

@@ -2158,7 +2158,7 @@ fn shadow_hole_radius(own: [f32; 4], corners: [f32; 4]) -> f32 {
         .filter(|(_, shadow)| *shadow <= 0.)
         .fold(0., |most, (own, _)| most.max(*own))
 }
-/// A text keeping its words whole's own clip (`FontStyle::keep_words`): a
+/// A text keeping its words whole's own clip (`FontFeatures::keep_words`): a
 /// word wider than its line runs out of its box's sides, as CSS's
 /// `overflow-wrap: normal` lets it, within `clip` (its ancestors'); its box
 /// still cuts above and below. (The scene's ink of it holds its lines as
@@ -11406,6 +11406,9 @@ impl GpuRenderer {
         ranges.clear();
         // The open range's text, if one: its spare room, if it changes.
         let mut text = None;
+        // Whether any text could keep its words whole, asked once, not per
+        // text (`FontFeatures::keep_words`).
+        let words_kept = zgx::text_layout::FontFeatures::words_kept_anywhere();
         // Each band phase's items (bands.rs) in its texture's points, then
         // the frame's: one loop, the draws told apart where each phase ends.
         let (frame_items, frame_viewport, origin) = (items, viewport, self.layer_origin);
@@ -11460,7 +11463,7 @@ impl GpuRenderer {
                 {
                     let clip = item.clip.unwrap_or(viewport);
                     let mut own = clip.intersection(item.bounds).unwrap_or_default();
-                    if item.font.keep_words {
+                    if words_kept && item.font.features.keep_words() {
                         own = overflowing_words(clip, item.bounds);
                     }
                     match scene.has_text_shadows() {
