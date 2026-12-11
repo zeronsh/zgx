@@ -331,10 +331,11 @@ fn direct_metal_frames_match_wgpu_frames() {
             .zip(wgpu_pixels.as_chunks::<4>().0)
             .filter(|(a, b)| a != b)
             .count();
-        // (At most 14 of its 76,800 differ, along one shadowed edge: more is
-        // a real divergence, over an area.)
+        // (At most 19 of its 76,800 differ, along one shadowed edge, its
+        // curves ramping over a device pixel: more is a real divergence,
+        // over an area.)
         assert!(
-            differing <= 16,
+            differing <= 24,
             "frame {step}: {differing} pixels differ by a level"
         );
         mutate(&mut scene, &tree, step);

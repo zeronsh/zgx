@@ -23447,7 +23447,7 @@ pub(crate) fn image_effect_source() -> String {
 }
 /// draw.wgsl's lines working out a box's corner, and what they become for
 /// continuous corners: a second `shade` that way, not a copy to keep in step.
-const CONTINUOUS_LINES: [(&str, &str); 5] = [
+const CONTINUOUS_LINES: [(&str, &str); 6] = [
     (
         wgsl_text!("   let distance=reach+min(max(q.x,q.y),0.)-radius;\n"),
         wgsl_text!(
@@ -23484,10 +23484,22 @@ const CONTINUOUS_LINES: [(&str, &str); 5] = [
             "     let inner_aa=select(aa,(inner.y+inner.z)/viewport.z,curved);\n     let hollow=select(0.,saturate(0.5-inside/inner_aa),box.z>0.&&box.w>0.);\n"
         ),
     ),
+    // A continuous corner ramps as `CALayer`'s: its curve is Core
+    // Animation's.
     (
-        wgsl_text!("let aa=max(select(dx+dy,max(dx,dy),radius<=0.),min(0.5,1./viewport.z));"),
+        wgsl_text!("     let aa=1./viewport.z;\n"),
+        wgsl_text!("     let aa=select(1./viewport.z,slope.x+slope.y,continuous);\n"),
+    ),
+    // A filled box whose corners reach past its middle ramps over the
+    // slopes' sum too, as Chrome's GPU raster draws one (not its rounded
+    // box's analytic edge): over a device pixel it was 0.15 levels off
+    // Chrome's, over the sum 0.02. Its ring ramps over a device pixel.
+    (
         wgsl_text!(
-            "let aa=select(max(select(dx+dy,max(dx,dy),radius<=0.),min(0.5,1./viewport.z)),dx+dy,continuous);"
+            "let aa=max(select(1./viewport.z,max(dx,dy),radius<=0.),min(0.5,1./viewport.z));"
+        ),
+        wgsl_text!(
+            "let aa=select(max(select(1./viewport.z,max(dx,dy),radius<=0.),min(0.5,1./viewport.z)),dx+dy,continuous||limit>0.75);"
         ),
     ),
 ];

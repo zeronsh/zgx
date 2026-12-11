@@ -27,10 +27,10 @@ mod clip_inset;
 mod color_filters;
 #[path = "../continuous_corners.rs"]
 mod continuous_corners;
-#[path = "../corner_matches_appkit.rs"]
-mod corner_matches_appkit;
 #[path = "../corners_past_middle.rs"]
 mod corners_past_middle;
+#[path = "../curve_ramp.rs"]
+mod curve_ramp;
 #[path = "../decorations.rs"]
 mod decorations;
 #[path = "../dither.rs"]
