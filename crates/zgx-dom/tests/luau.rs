@@ -428,6 +428,80 @@ async fn luau_keeps_a_folder_of_the_pages_own() {
 }
 
 #[wasm_bindgen_test]
+async fn luau_windows_open_as_panels_over_the_page() {
+    // A window the script declares opens as a panel over the page while
+    // its state is true, showing its content, which shares the app's
+    // state; its close button sets the state false, and the state set
+    // true opens it again.
+    let runtime = Runtime::new();
+    let script = ScriptHost::inline(
+        &runtime,
+        "windows.luau",
+        r#"
+        local open = ui.state("settings", false)
+        local n = ui.state("n", 0)
+        ui.window { id = "settings", title = "Settings", width = 240, height = 120, open = open,
+            ui.button { on_click = function() n:set(n:peek() + 1) end, "Bump {n}" } }
+        return ui.column {
+            ui.button { on_click = ui.set(open, true), "Open" },
+            ui.text { function() return `main {n:get()} {if open:get() then "open" else "shut"}` end } }
+        "#,
+    );
+    script.reload().expect("the script loads");
+    let host = host();
+    let mounted = zgx_dom::mount(&runtime, &host, script.view());
+    let _windows = zgx_dom::show_windows(&mounted, &script).expect("a view is mounted");
+    zgx_dom::flush();
+    let text = || host.text_content().unwrap_or_default();
+    let button = |label: &str| -> web_sys::HtmlElement {
+        let all = host.query_selector_all("button").unwrap();
+        (0..all.length())
+            .filter_map(|i| all.get(i))
+            .find(|b| b.text_content().is_some_and(|t| t.starts_with(label)))
+            .unwrap_or_else(|| panic!("no {label} button in {}", text()))
+            .dyn_into()
+            .unwrap()
+    };
+    assert!(host.query_selector(".zp[data-layer]").unwrap().is_none());
+    button("Open").click();
+    zgx_dom::flush();
+    let layer = host
+        .query_selector(".zp[data-layer]")
+        .unwrap()
+        .expect("a panel");
+    let shown = layer.text_content().unwrap();
+    assert!(
+        shown.contains("Settings") && shown.contains("Bump 0"),
+        "{shown}"
+    );
+    button("Bump").click();
+    zgx_dom::flush();
+    assert!(text().contains("main 1 open"), "{}", text());
+    assert!(layer.text_content().unwrap().contains("Bump 1"));
+    let close: web_sys::HtmlElement = layer
+        .query_selector("button[aria-label=Close]")
+        .unwrap()
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    close.click();
+    zgx_dom::flush();
+    assert!(text().contains("main 1 shut"), "{}", text());
+    button("Open").click();
+    zgx_dom::flush();
+    let open = host.query_selector_all(".zp[data-layer]").unwrap();
+    let showing = (0..open.length())
+        .filter_map(|i| open.get(i))
+        .filter_map(|n| n.dyn_into::<web_sys::Element>().ok())
+        .filter(|p| p.matches(":popover-open").unwrap())
+        .count();
+    assert_eq!(showing, 1);
+    assert!(text().contains("main 1 open"), "{}", text());
+    mounted.unmount();
+    host.remove();
+}
+
+#[wasm_bindgen_test]
 async fn luau_background_work_runs_at_the_next_turn() {
     // One thread in a page: `ui.background` runs its module at the next
     // turn, after what called it goes on, in a VM of its own.

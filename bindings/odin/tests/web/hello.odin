@@ -14,7 +14,10 @@
 // `ui.write_file`), a prompt answered in the page (`ui.prompt`), and a
 // folder of the page's own written, listed and read (`ui.open_folder`,
 // `ui.list_folder`), kept and found again after the page reloads
-// (`ui.remember_folder`, `ui.remembered_folder`).
+// (`ui.remember_folder`, `ui.remembered_folder`), and other windows as
+// panels over the page: one opened (`ui.open_window`), renamed, its close
+// asked about and heard (`ui.on_close_request`, `ui.on_window_closed`),
+// and one declared (`ui.window`), open while its state is true.
 //
 //	bindings/odin/web/build.sh bindings/odin/tests/web target/odin-web-hello \
 //	  -collection:lib=bindings/odin -collection:foreign=<folder>
@@ -39,6 +42,11 @@ folder_said: ui.Str
 folder_path: string
 folder_listed: string
 main_returned: bool
+window_said: ui.Str
+notes: ui.Window_Id
+may_close: bool
+settings_open: ui.Bool
+settings_said: ui.Str
 
 add_one :: proc(n: ui.Int) {ui.add(n, 1)}
 in_french :: proc() {ui.set_locale("fr")}
@@ -124,6 +132,35 @@ ask :: proc() {
 	})
 }
 
+// Another window, a panel over the page: renamed from inside, and closed
+// only once its close is allowed.
+open_notes :: proc() {
+	may_close = false
+	notes = ui.open_window({title = "Notes", width = 260, height = 120}, notes_window)
+	ui.set(window_said, "window open" if notes != 0 else "no window")
+}
+notes_window :: proc(w: ui.Window_Id) -> ui.Node {
+	ui.on_close_request(proc() -> bool {
+		if !may_close {ui.set(window_said, "close refused")}
+		return may_close
+	})
+	ui.on_window_closed(proc() {ui.set(window_said, "window closed")})
+	return ui.column({
+		ui.p(.Space_2), ui.gap(.Space_2),
+		ui.text({"Notes inside"}),
+		ui.button({ui.on_click(rename_notes), "Rename"}),
+		ui.button({ui.on_click(allow_close), "Allow close"}),
+	})
+}
+rename_notes :: proc() {ui.set_window_title("Renamed notes", notes)}
+allow_close :: proc() {may_close = true}
+open_settings :: proc() {ui.set(settings_open, true)}
+settings_window :: proc(w: ui.Window_Id) -> ui.Node {
+	return ui.text({"Settings inside"})
+}
+// What the declared window's state says, shown.
+say_settings :: proc() {ui.set(settings_said, "settings true" if ui.get(settings_open) else "settings false")}
+
 // Off the app's thread, its result posted back.
 work :: proc() {ui.post(show_work)}
 show_work :: proc() {ui.set(done, "background ok" if main_returned else "background ran in main")}
@@ -181,6 +218,11 @@ app :: proc() -> ui.Node {
 	saved_said = ui.state("save waits")
 	asked = ui.state("prompt waits")
 	folder_said = ui.state("folder waits")
+	window_said = ui.state("window waits")
+	settings_open = ui.state(false)
+	settings_said = ui.state("settings waits")
+	ui.window(settings_open, {title = "Settings", width = 200, height = 80}, settings_window)
+	ui.effect(say_settings)
 	ui.on_menu_action(heard_menu)
 	if !ui.background(work) {ui.set(done, "background didn't start")}
 	loaded := "i18n ok"
@@ -210,6 +252,10 @@ app :: proc() -> ui.Node {
 		ui.button({ui.on_click(use_folder), "Use folder"}),
 		ui.button({ui.on_click(find_folder), "Find folder"}),
 		ui.text({folder_said}),
+		ui.button({ui.on_click(open_notes), "Open window"}),
+		ui.text({window_said}),
+		ui.button({ui.on_click(open_settings), "Settings"}),
+		ui.text({settings_said}),
 	})
 }
 
