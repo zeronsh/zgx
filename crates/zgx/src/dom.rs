@@ -2402,7 +2402,12 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
             crate::decoration::BorderStyle::Dashed { length, gap } if length <= gap * 0.5 => {
                 "dotted"
             }
-            _ => "dashed",
+            crate::decoration::BorderStyle::Dashed { .. } => "dashed",
+            crate::decoration::BorderStyle::Double => "double",
+            crate::decoration::BorderStyle::Groove => "groove",
+            crate::decoration::BorderStyle::Ridge => "ridge",
+            crate::decoration::BorderStyle::Inset => "inset",
+            crate::decoration::BorderStyle::Outset => "outset",
         })
         .unwrap_or("solid");
     match s.border_edges {
@@ -2484,7 +2489,10 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     if let Some(v) = o.saturate.get() {
         let _ = write!(filter, "saturate({}) ", num(v));
     }
-    if !filter.is_empty() {
+    // CSS's own `filter`, as given: what the styles above were made from.
+    if let Some(given) = (s.rare.as_ref()).and_then(|r| r.cold.as_ref()?.css_filter()) {
+        let _ = write!(css, "filter:{};", given.css());
+    } else if !filter.is_empty() {
         let _ = write!(css, "filter:{};", filter.trim_end());
     }
     if let Some(blur) = o.blur.get() {
@@ -2741,6 +2749,9 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         );
     }
     if let Some(cold) = &r.cold {
+        if let Some(clip) = cold.clip_path() {
+            let _ = write!(css, "clip-path:{};", clip.css());
+        }
         if let Some(z) = cold.z {
             let _ = write!(css, "z-index:{z};");
         }

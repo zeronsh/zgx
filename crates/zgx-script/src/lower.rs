@@ -8267,13 +8267,20 @@ fn refused(value: &Value, ty: Ty, vm: &Vm, from: Option<&mlua::Function>) -> Opt
     None
 }
 /// A `border_style` or `outline_style`: CSS's `"dotted"` and `"dashed"`
-/// (`BorderStyle::DOTTED`, `BorderStyle::CSS_DASHED`); anything else solid
+/// (`BorderStyle::DOTTED`, `BorderStyle::CSS_DASHED`), `"double"`,
+/// `"groove"`, `"ridge"`, `"inset"` and `"outset"`; anything else solid
 /// (dashes of a length take it: `border_dash`, `outline_dash`).
 fn line_style(name: &str) -> zgx::decoration::BorderStyle {
+    use zgx::decoration::BorderStyle;
     match name {
-        "dotted" => zgx::decoration::BorderStyle::DOTTED,
-        "dashed" => zgx::decoration::BorderStyle::CSS_DASHED,
-        _ => zgx::decoration::BorderStyle::Solid,
+        "dotted" => BorderStyle::DOTTED,
+        "dashed" => BorderStyle::CSS_DASHED,
+        "double" => BorderStyle::Double,
+        "groove" => BorderStyle::Groove,
+        "ridge" => BorderStyle::Ridge,
+        "inset" => BorderStyle::Inset,
+        "outset" => BorderStyle::Outset,
+        _ => BorderStyle::Solid,
     }
 }
 /// A `gradient` or `radial` literal as a `Gradient` over a node's box.
@@ -10881,6 +10888,18 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (HueRotate, Lit::Num(v)) => s.hue_rotate(*v),
         (Sepia, Lit::Num(v)) => s.sepia(*v),
         (Invert, Lit::Num(v)) => s.invert(*v),
+        // CSS's `filter`, its functions in order; one zgx can't read, none.
+        (Filter, Lit::Str(v)) => {
+            match zgx::decoration::CssFilter::parse_with(v, &crate::node::parse_color) {
+                Some(filter) => s.css_filter(filter),
+                None => s,
+            }
+        }
+        // CSS's `clip-path`; one zgx can't read, none.
+        (ClipPath, Lit::Str(v)) => match zgx::decoration::CssClipPath::parse(v) {
+            Some(clip) => s.css_clip_path(clip),
+            None => s,
+        },
         // CSS `mix-blend-mode` names; another leaves it normal.
         (Blend, Lit::Str(v)) => s.blend(zgx::scene::BlendMode::parse(v).unwrap_or_default()),
         (Fade, Lit::Pair(top, bottom)) => s.fade_edges(*top, *bottom),

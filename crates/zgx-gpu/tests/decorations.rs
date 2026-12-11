@@ -357,13 +357,25 @@ fn dotted_borders_draw_dots_along_the_border() {
 /// A white border of `style`, `width` wide, round a black box `(w, h)` at
 /// (10, 10) rounded `radius`, read back at 1x.
 fn css_border(style: BorderStyle, width: f32, (w, h): (f32, f32), radius: f32) -> Vec<u8> {
+    let white = Color(255, 255, 255, 255);
+    css_border_in(style, width, (w, h), radius, white)
+}
+
+/// `css_border` in `color`.
+fn css_border_in(
+    style: BorderStyle,
+    width: f32,
+    (w, h): (f32, f32),
+    radius: f32,
+    color: Color,
+) -> Vec<u8> {
     let mut scene = Scene::new(w + 20., h + 20.);
     scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
     let node = scene.append(
         scene.root(),
         NodeKind::Quad(QuadStyle {
             fill: Color(0, 0, 0, 255),
-            border_color: Color(255, 255, 255, 255),
+            border_color: color,
             border_width: width,
             radius,
             decoration: Some(Arc::new(Decoration {
@@ -457,6 +469,72 @@ fn css_dashes_and_dots_fall_as_chromes() {
         .collect();
     let dashes = runs(&ring) - usize::from(ring[0] > 128 && ring[3999] > 128);
     assert_eq!(dashes, 30, "{ring:?}");
+}
+
+/// CSS's `double`, `groove`, `ridge`, `inset` and `outset` borders paint as
+/// Chrome's (Blink's `BoxBorderPainter`): a double's lines a third of the
+/// width each, a third apart; a groove's and a ridge's halves and an inset's
+/// and an outset's sides in Chrome's shades (white darkened to 171 and kept
+/// as it is lightened; black lightened to 84, and to 168 twice); the sides
+/// meeting on the diagonal from each outer corner to the inner one.
+#[test]
+fn css_relief_borders_paint_as_chromes() {
+    // A box 100 by 50 at (10, 10) on a 120 by 70 target: the red channel at
+    // (x, y) in from the box's top left.
+    let width = 120;
+    let at = |pixels: &[u8], x: usize, y: usize| pixels[((10 + y) * width + 10 + x) * 4];
+    let (size, white) = ((100., 50.), Color(255, 255, 255, 255));
+    // Double, 9 wide: lines 0..3 and 6..9 in from each side, the box's black
+    // fill between.
+    let pixels = css_border(BorderStyle::Double, 9., size, 0.);
+    let across: Vec<u8> = (0..10).map(|y| at(&pixels, 50, y)).collect();
+    assert_eq!(
+        across,
+        [255, 255, 255, 0, 0, 0, 255, 255, 255, 0],
+        "{across:?}"
+    );
+    let left: Vec<u8> = (0..10).map(|x| at(&pixels, x, 25)).collect();
+    assert_eq!(left, [255, 255, 255, 0, 0, 0, 255, 255, 255, 0], "{left:?}");
+    // Under 3 pixels wide, solid.
+    let pixels = css_border(BorderStyle::Double, 2., size, 0.);
+    assert_eq!([at(&pixels, 50, 0), at(&pixels, 50, 1)], [255, 255]);
+    // Inset, 6 wide, white: its top and left darkened, its bottom and right
+    // white; the bottom-left corner split on its diagonal.
+    let pixels = css_border(BorderStyle::Inset, 6., size, 0.);
+    assert_eq!(at(&pixels, 50, 2), 171);
+    assert_eq!(at(&pixels, 2, 25), 171);
+    assert_eq!(at(&pixels, 50, 47), 255);
+    assert_eq!(at(&pixels, 97, 25), 255);
+    assert_eq!(at(&pixels, 1, 46), 171, "the left side, nearer its edge");
+    assert_eq!(at(&pixels, 4, 48), 255, "the bottom, nearer its edge");
+    // Outset, black: lightened to 168 on its top and left, 84 on its bottom
+    // and right.
+    let black = Color(0, 0, 0, 255);
+    let pixels = css_border_in(BorderStyle::Outset, 6., size, 0., black);
+    assert_eq!([at(&pixels, 50, 2), at(&pixels, 2, 25)], [168, 168]);
+    assert_eq!([at(&pixels, 50, 47), at(&pixels, 97, 25)], [84, 84]);
+    // Groove, 6 wide: the top's outer half darkened and its inner half white,
+    // the bottom's the other way round; a ridge turned out.
+    let pixels = css_border_in(BorderStyle::Groove, 6., size, 0., white);
+    let top: Vec<u8> = (0..6).map(|y| at(&pixels, 50, y)).collect();
+    assert_eq!(top, [171, 171, 171, 255, 255, 255], "{top:?}");
+    let bottom: Vec<u8> = (44..50).map(|y| at(&pixels, 50, y)).collect();
+    assert_eq!(bottom, [171, 171, 171, 255, 255, 255], "{bottom:?}");
+    let pixels = css_border_in(BorderStyle::Ridge, 6., size, 0., white);
+    let top: Vec<u8> = (0..6).map(|y| at(&pixels, 50, y)).collect();
+    assert_eq!(top, [255, 255, 255, 171, 171, 171], "{top:?}");
+    // 1 pixel wide, solid.
+    let pixels = css_border_in(BorderStyle::Groove, 1., size, 0., white);
+    assert_eq!([at(&pixels, 50, 0), at(&pixels, 50, 49)], [255, 255]);
+    // Rounded: the double's lines follow the corners, the black between.
+    let pixels = css_border(BorderStyle::Double, 9., size, 20.);
+    let across: Vec<u8> = (0..10).map(|y| at(&pixels, 50, y)).collect();
+    assert_eq!(
+        across,
+        [255, 255, 255, 0, 0, 0, 255, 255, 255, 0],
+        "{across:?}"
+    );
+    assert_eq!(at(&pixels, 1, 1), 0, "outside the rounded corner");
 }
 
 /// An outline drawn dotted or dashed (`Scene::set_outline_style`) rings the

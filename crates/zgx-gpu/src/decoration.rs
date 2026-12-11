@@ -255,6 +255,13 @@ pub(crate) fn canvas_on(
                 let line = (maximum, dotted, style.border_color);
                 css_line(&mut canvas, ring, frame, curve, line, scale);
             }
+            _ if relief(border_style) => css_relief(
+                &mut canvas,
+                (shape, frame),
+                [top, right, bottom, left],
+                (border_style, style.border_color),
+                scale,
+            ),
             _ => styled_ring(
                 &mut canvas,
                 ring,
@@ -267,6 +274,284 @@ pub(crate) fn canvas_on(
         }
     }
     Ok(canvas)
+}
+/// Whether `style` is one of CSS's `double`, `groove`, `ridge`, `inset` and
+/// `outset` (`css_relief` draws them).
+fn relief(style: BorderStyle) -> bool {
+    matches!(
+        style,
+        BorderStyle::Double
+            | BorderStyle::Groove
+            | BorderStyle::Ridge
+            | BorderStyle::Inset
+            | BorderStyle::Outset
+    )
+}
+/// A box's outline at a rect with its corners' radii (`rounded`,
+/// `rounded_continuous`).
+type Shape = fn(Rect, [(f32, f32); 4]) -> Path;
+/// A border of CSS's `double`, `groove`, `ridge`, `inset` or `outset` style
+/// (`relief`) in shades of `color`, round `outer` (its corners `radius`,
+/// on the curve `shape` draws), `widths` (top, right, bottom, left) wide, as
+/// Blink paints one (`BoxBorderPainter`): a double's lines a third of each
+/// side, a groove's or ridge's halves, split in whole device pixels at
+/// `scale`; each side in its own shade (`relief_color`), cut from the next on
+/// the line from their outer corner through the inner one; a double under 3
+/// device pixels wide, or a groove or ridge of 1, solid.
+fn css_relief(
+    canvas: &mut Canvas,
+    (shape, (outer, radius)): (Shape, (Rect, [(f32, f32); 4])),
+    widths: [f32; 4],
+    (style, color): (BorderStyle, zgx::scene::Color),
+    scale: f32,
+) {
+    let scale = if scale.is_finite() && scale > 0. {
+        scale
+    } else {
+        1.
+    };
+    // The box `by` (top, right, bottom, left) in from `outer`, its corners
+    // as much less round, or none where nothing is left.
+    let inset = |by: [f32; 4]| {
+        let [t, r, b, l] = by;
+        let rect = Rect::new(
+            outer.x + l,
+            outer.y + t,
+            outer.width - l - r,
+            outer.height - t - b,
+        );
+        (rect.width > 0. && rect.height > 0.).then(|| {
+            shape(
+                rect,
+                [
+                    ((radius[0].0 - l).max(0.), (radius[0].1 - t).max(0.)),
+                    ((radius[1].0 - r).max(0.), (radius[1].1 - t).max(0.)),
+                    ((radius[2].0 - r).max(0.), (radius[2].1 - b).max(0.)),
+                    ((radius[3].0 - l).max(0.), (radius[3].1 - b).max(0.)),
+                ],
+            )
+        })
+    };
+    // The bands between each pair of boxes `in` from `outer`, filled even-odd.
+    let bands = |of: &[[f32; 4]]| {
+        let mut path = Path::builder();
+        for &by in of {
+            if let Some(edge) = inset(by) {
+                path.append(&edge);
+            }
+        }
+        path.build().ok()
+    };
+    // Blink splits its whole device pixel widths: a double's lines a third
+    // of each (rounded); a groove's halves, round a rounded box, at half
+    // (truncated: `CenterOutsets`), and along a square one's sides at the
+    // middle rounded down the page and right (`DrawRidgeOrGrooveBoxSide`),
+    // its top and left's outer half the larger.
+    let device = widths.map(|w| (w * scale).round());
+    let part = |f: fn(f32) -> f32| device.map(|w| f(w) / scale);
+    let none = [0.; 4];
+    let Some(ring) = bands(&[none, widths]) else {
+        return;
+    };
+    let lines = || {
+        bands(&[
+            none,
+            part(|w| (w / 3.).round()),
+            part(|w| (w * 2. / 3.).round()),
+            widths,
+        ])
+    };
+    let half = match radius.iter().all(|&(x, y)| x <= 0. && y <= 0.) {
+        true => {
+            let [t, r, b, l] = device.map(|w| w * 0.5);
+            [t.ceil(), r.floor(), b.floor(), l.ceil()].map(|w| w / scale)
+        }
+        false => part(|w| (w * 0.5).floor()),
+    };
+    let inner_half = || bands(&[half, widths]);
+    // Each side's own style (Blink's `BorderEdge::EffectiveStyle`).
+    let side_style = |w: f32| match style {
+        BorderStyle::Double if w < 3. => BorderStyle::Solid,
+        BorderStyle::Groove | BorderStyle::Ridge if w <= 1. => BorderStyle::Solid,
+        style => style,
+    };
+    let drawn = device.into_iter().filter(|&w| w > 0.);
+    // One colour all round: drawn whole, no seams on the diagonals.
+    if drawn.clone().all(|w| side_style(w) == BorderStyle::Solid) {
+        canvas.fill_rule(ring, color, FillRule::EvenOdd);
+        return;
+    }
+    if drawn.clone().all(|w| side_style(w) == BorderStyle::Double) {
+        if let Some(lines) = lines() {
+            canvas.fill_rule(lines, color, FillRule::EvenOdd);
+        }
+        return;
+    }
+    for (side, &w) in device.iter().enumerate() {
+        if w <= 0. {
+            continue;
+        }
+        let Some(clip) = side_area(outer, widths, side) else {
+            continue;
+        };
+        // Blink's `DarkenBoxSide`: an inset's top and left are darkened.
+        let darken = |style: BorderStyle| (side == 0 || side == 3) == (style == BorderStyle::Inset);
+        canvas.clip(clip, FillRule::Winding);
+        match side_style(w) {
+            BorderStyle::Double => {
+                if let Some(lines) = lines() {
+                    canvas.fill_rule(lines, color, FillRule::EvenOdd);
+                }
+            }
+            style @ (BorderStyle::Groove | BorderStyle::Ridge) => {
+                // Its outer half as an inset (groove) or outset (ridge)
+                // side, its inner half the other way round.
+                let outer_half = match style {
+                    BorderStyle::Groove => darken(BorderStyle::Inset),
+                    _ => darken(BorderStyle::Outset),
+                };
+                canvas.fill_rule(
+                    ring.clone(),
+                    relief_color(outer_half, color),
+                    FillRule::EvenOdd,
+                );
+                if let Some(inner) = inner_half() {
+                    canvas.fill_rule(inner, relief_color(!outer_half, color), FillRule::EvenOdd);
+                }
+            }
+            style @ (BorderStyle::Inset | BorderStyle::Outset) => {
+                let shade = relief_color(darken(style), color);
+                canvas.fill_rule(ring.clone(), shade, FillRule::EvenOdd);
+            }
+            _ => {
+                canvas.fill_rule(ring.clone(), color, FillRule::EvenOdd);
+            }
+        }
+        canvas.restore();
+    }
+}
+/// The part of the plane (round `outer`, a point past it) that side `side`
+/// (0 top, 1 right, 2 bottom, 3 left) of a border `widths` (top, right,
+/// bottom, left) wide paints: where it is nearer, for its width, than the
+/// others, so it meets the next on the line from their outer corner through
+/// their inner one (Blink's miter, `ClipBorderSidePolygon`). None if it has
+/// none.
+fn side_area(outer: Rect, widths: [f32; 4], side: usize) -> Option<Path> {
+    let (x0, y0) = (outer.x, outer.y);
+    let (x1, y1) = (outer.x + outer.width, outer.y + outer.height);
+    // Each side's distance in from its edge, a·x + b·y + c.
+    let distance = [(0., 1., -y0), (-1., 0., x1), (0., -1., y1), (1., 0., -x0)];
+    let mut area = vec![
+        (x0 - 1., y0 - 1.),
+        (x1 + 1., y0 - 1.),
+        (x1 + 1., y1 + 1.),
+        (x0 - 1., y1 + 1.),
+    ];
+    let (s, ws) = (distance[side], widths[side]);
+    for (other, &(a, b, c)) in distance.iter().enumerate() {
+        let wo = widths[other];
+        if other == side || wo <= 0. {
+            continue;
+        }
+        // Kept where its distance over its width is no more than the
+        // other's: wo·ds − ws·do ≤ 0.
+        let plane = (wo * s.0 - ws * a, wo * s.1 - ws * b, wo * s.2 - ws * c);
+        area = cut(&area, plane);
+    }
+    if area.len() < 3 {
+        return None;
+    }
+    let mut path = Path::builder();
+    for (i, &(x, y)) in area.iter().enumerate() {
+        match i {
+            0 => path.move_to(x, y),
+            _ => path.line_to(x, y),
+        };
+    }
+    path.close();
+    path.build().ok()
+}
+/// Convex polygon `area` cut to where a·x + b·y + c ≤ 0 (`plane`).
+fn cut(area: &[(f32, f32)], (a, b, c): (f32, f32, f32)) -> Vec<(f32, f32)> {
+    let at = |(x, y): (f32, f32)| a * x + b * y + c;
+    let mut kept = Vec::with_capacity(area.len() + 1);
+    for (i, &p) in area.iter().enumerate() {
+        let q = area[(i + 1) % area.len()];
+        let (fp, fq) = (at(p), at(q));
+        if fp <= 0. {
+            kept.push(p);
+        }
+        if (fp <= 0.) != (fq <= 0.) {
+            let t = fp / (fp - fq);
+            kept.push((p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t));
+        }
+    }
+    kept
+}
+/// The shade Blink paints an `inset` or `outset` side of `color` in,
+/// darkened (its top and left, inset) or lightened
+/// (`CalculateInsetOutsetColor`, WebKit's): a colour near black lightened
+/// once or twice, near white kept as it is lightened.
+fn relief_color(darken: bool, color: zgx::scene::Color) -> zgx::scene::Color {
+    let linear = |c: u8| {
+        let c = f32::from(c) / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = 0.2126 * linear(color.0) + 0.7152 * linear(color.1) + 0.0722 * linear(color.2);
+    // Luminance of rgb(32, 32, 32) and of rgb(235, 235, 235).
+    if luminance <= 0.014_443_844 {
+        return if darken {
+            lighter(color)
+        } else {
+            lighter(lighter(color))
+        };
+    }
+    match darken {
+        true => darker(color),
+        false if luminance > 0.830_77 => color,
+        false => lighter(color),
+    }
+}
+/// Blink's `Color::Dark`: its brightest channel 0.33 lower, the others in
+/// step, each to a whole 255th (truncated); white to rgb(171, 171, 171).
+fn darker(color: zgx::scene::Color) -> zgx::scene::Color {
+    if (color.0, color.1, color.2, color.3) == (255, 255, 255, 255) {
+        return zgx::scene::Color(171, 171, 171, 255);
+    }
+    let v = f32::from(color.0.max(color.1).max(color.2)) / 255.;
+    let by = if v == 0. {
+        0.
+    } else {
+        ((v - 0.33) / v).max(0.)
+    };
+    scaled(color, by)
+}
+/// Blink's `Color::Light`: its brightest channel 0.33 higher (to 1 at
+/// most), the others in step; black to rgb(84, 84, 84).
+fn lighter(color: zgx::scene::Color) -> zgx::scene::Color {
+    let v = f32::from(color.0.max(color.1).max(color.2)) / 255.;
+    if v == 0. {
+        return zgx::scene::Color(84, 84, 84, color.3);
+    }
+    scaled(color, (v + 0.33).min(1.) / v)
+}
+/// `color`'s red, green and blue times `by`, each to a whole 255th below
+/// (Blink's `QuantizeTo8Bit`).
+fn scaled(color: zgx::scene::Color, by: f32) -> zgx::scene::Color {
+    let channel = |c: u8| {
+        let v = f32::from(c) / 255. * by;
+        (v * 255.999_98).clamp(0., 255.) as u8
+    };
+    zgx::scene::Color(
+        channel(color.0),
+        channel(color.1),
+        channel(color.2),
+        color.3,
+    )
 }
 /// A ring inside `outer` (rounded by its radii, on `curve`), `width` wide at most, drawn
 /// solid, dashed (its ring stroked along `outer`, cut to the ring) or dotted
@@ -704,6 +989,13 @@ pub(crate) fn outline_canvas_at(
                 .stroke(line, outline.color, stroke)
                 .restore();
         }
+        return Ok(canvas);
+    }
+    if relief(outline_style) {
+        // Blink paints a box's outline as a border of its style.
+        let frame = (rounded as Shape, (outer, corners));
+        let line = (outline_style, outline.color);
+        css_relief(&mut canvas, frame, [w; 4], line, scale);
         return Ok(canvas);
     }
     styled_ring(
