@@ -5,7 +5,7 @@ edition.workspace = true
 license = "BSD-3-Clause"
 repository.workspace = true
 rust-version.workspace = true
-description = "Path coverage as Chrome's rasters give it: Skia's analytic anti-aliased fill, and fills and strokes as Chrome's GPU raster samples them (4x MSAA)."
+description = "Internal to zgx (zgx-gpu's SVG path coverage), with no stable API: a path's coverage as Chrome rasters it."
 
 [features]
 default = ["std"]

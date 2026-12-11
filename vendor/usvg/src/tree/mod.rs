@@ -1366,6 +1366,7 @@ pub struct Path {
 /// rounded corners as a rounded rect) where a `path` of the same outline is a
 /// path.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[doc(hidden)]
 pub enum Outline {
     /// A `path`, `line`, `polyline` or `polygon`, or a path made otherwise.
     #[default]
@@ -1426,6 +1427,7 @@ impl Path {
     }
 
     /// zgx: the shape its element draws.
+    #[doc(hidden)]
     pub fn outline(&self) -> Outline {
         self.outline
     }

@@ -10,6 +10,7 @@ use std::sync::RwLock;
 
 /// What a path is drawn as.
 #[derive(Clone, Copy, Debug)]
+#[doc(hidden)]
 pub enum Shape<'a> {
     /// Filled by the rule.
     Fill(tiny_skia::FillRule),
@@ -20,6 +21,7 @@ pub enum Shape<'a> {
 /// A path's coverage: `width` x `height` bytes, rows down, the first pixel at
 /// (`left`, `top`) in the pixmap's pixels.
 #[derive(Clone, Debug, Default)]
+#[doc(hidden)]
 pub struct Coverage {
     /// Its first pixel's column.
     pub left: i32,
@@ -36,6 +38,7 @@ pub struct Coverage {
 /// `path` (its element's `Outline`) drawn as its `Shape` by the `Transform`
 /// (into the pixmap's pixels), as coverage within the `IntRect` (the
 /// pixmap's own); `None` leaves the path to tiny-skia.
+#[doc(hidden)]
 pub type Rasterizer = fn(
     &tiny_skia::Path,
     Shape<'_>,
@@ -48,6 +51,7 @@ static RASTERIZER: RwLock<Option<Rasterizer>> = RwLock::new(None);
 
 /// Draws every anti-aliased fill and stroke's coverage with `rasterizer`, for
 /// every document after (`None`: tiny-skia's, as upstream).
+#[doc(hidden)]
 pub fn set_rasterizer(rasterizer: Option<Rasterizer>) {
     *RASTERIZER.write().unwrap_or_else(|e| e.into_inner()) = rasterizer;
 }
