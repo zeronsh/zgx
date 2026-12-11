@@ -1796,6 +1796,16 @@ fn apply_resolved(
         text_wrap,
         margin
     );
+    // A grid's `justify` unset is CSS's `normal`: its `auto` tracks share
+    // the free width, as `stretch` gives them.
+    if resolved.justify.is_none()
+        && style
+            .layout_options
+            .as_deref()
+            .is_some_and(|o| o.display == Some(crate::layout::Display::Grid))
+    {
+        style.justify = crate::scene::Justify::Stretch;
+    }
     // CSS `position`: relative and absolute exclude each other.
     if let Some(value) = rare.relative {
         style.relative = value;
