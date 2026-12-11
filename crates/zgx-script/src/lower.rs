@@ -11169,6 +11169,11 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             Some(repeat) => s.bg_repeat(repeat),
             None => s,
         },
+        // CSS's names: "scroll", "fixed", "local".
+        (BgAttachment, Lit::Str(css)) => match zgx::decoration::BackgroundAttachment::parse(css) {
+            Some(attachment) => s.bg_attachment(attachment),
+            None => s,
+        },
         (CornerCurve, Lit::Str(name)) => s.corner_curve(match &**name {
             "continuous" => zgx::decoration::CornerCurve::Continuous,
             _ => zgx::decoration::CornerCurve::Circular,

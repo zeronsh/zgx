@@ -1,13 +1,14 @@
 //! Backgrounds as CSS lays them: cut to and laid over its boxes
 //! (`background-clip`, `background-origin`), its tiles sized, placed and
-//! repeated, and its list of layers, the first on top; and a border drawn
-//! from a picture cut in nine (`border-image`).
+//! repeated, and laid over the window (`background-attachment: fixed`),
+//! and its list of layers, the first on top; and a border drawn from a
+//! picture cut in nine (`border-image`).
 
 use super::{BLUE, INK, NIGHT, PAPER, Scene, base64, css, el, placed, scene, stop_list};
 use zgx::compose::prelude::*;
 use zgx::decoration::{
-    BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize, BorderImageRepeat,
-    BorderImageSlice, BorderImageWidth, CssBackground, LayerPaint, LayerStyle,
+    BackgroundAttachment, BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize,
+    BorderImageRepeat, BorderImageSlice, BorderImageWidth, CssBackground, LayerPaint, LayerStyle,
 };
 use zgx::scene::{Color, Insets};
 
@@ -149,10 +150,20 @@ fn framed_box(
 /// placed and repeated as CSS's `background-size`, `-position` and
 /// `-repeat` say.
 fn tiled_box(
+    at: (f32, f32, f32, f32),
+    look: (f32, Color, f32, Color),
+    background: Result<Gradient<'_>, &Picture>,
+    (size, position, repeat): (&str, &str, &str),
+) -> (View, String) {
+    attached_box(at, look, background, (size, position, repeat, "scroll"))
+}
+/// `tiled_box`, its tiles laid over what CSS's `background-attachment`
+/// names (`fixed`: the window).
+fn attached_box(
     (x, y, w, h): (f32, f32, f32, f32),
     (border, color, radius, ground): (f32, Color, f32, Color),
     background: Result<Gradient<'_>, &Picture>,
-    (size, position, repeat): (&str, &str, &str),
+    (size, position, repeat, attachment): (&str, &str, &str, &str),
 ) -> (View, String) {
     let (v, s) = placed(x, y, w, h);
     let v = v
@@ -177,10 +188,17 @@ fn tiled_box(
         .bg_size(BackgroundSize::parse(size).unwrap())
         .bg_position(BackgroundPosition::parse(position).unwrap())
         .bg_repeat(BackgroundRepeat::parse(repeat).unwrap());
+    let (v, attached) = match attachment {
+        "scroll" => (v, String::new()),
+        other => (
+            v.bg_attachment(BackgroundAttachment::parse(other).unwrap()),
+            format!(";background-attachment:{other}"),
+        ),
+    };
     (
         v,
         el(&format!(
-            "{s}border-radius:{radius}px;border:{border}px solid {};background-color:{};background-image:{paint};background-size:{size};background-position:{position};background-repeat:{repeat}",
+            "{s}border-radius:{radius}px;border:{border}px solid {};background-color:{};background-image:{paint};background-size:{size};background-position:{position};background-repeat:{repeat}{attached}",
             css(color),
             css(ground),
         )),
@@ -221,6 +239,7 @@ fn layered_box(
                 size: BackgroundSize::parse(size),
                 position: BackgroundPosition::parse(position),
                 repeat: BackgroundRepeat::parse(repeat),
+                attachment: None,
             },
         });
         for (list, value) in css_lists
@@ -327,6 +346,50 @@ pub(super) fn scenes() -> Vec<Scene> {
                     (2., INK, 0., PAPER),
                     Ok((90., &[(0., red), (1., Color(245, 158, 11, 255))])),
                     ("50% auto", "center", "repeat-x"),
+                ),
+            ],
+        ),
+        // Tiles laid over the window: they line up across boxes as one
+        // pattern from the window's corner, beside the same tiles laid over
+        // their box.
+        scene(
+            "paint_bg_attachment",
+            "paint",
+            (360., 175.),
+            PAPER,
+            vec![
+                attached_box(
+                    (10., 10., 160., 45.),
+                    (4., Color(24, 24, 27, 90), 8., PAPER),
+                    Ok((90., &[(0., red), (1., BLUE)])),
+                    ("24px 16px", "0 0", "repeat", "fixed"),
+                ),
+                attached_box(
+                    (190., 10., 160., 45.),
+                    (4., Color(24, 24, 27, 90), 8., PAPER),
+                    Ok((90., &[(0., red), (1., BLUE)])),
+                    ("24px 16px", "0 0", "repeat", "scroll"),
+                ),
+                attached_box(
+                    (10., 65., 160., 45.),
+                    (0., INK, 0., Color(243, 244, 246, 255)),
+                    Err(&quarters),
+                    ("auto", "0 0", "repeat", "fixed"),
+                ),
+                attached_box(
+                    (190., 65., 160., 45.),
+                    (2., INK, 6., PAPER),
+                    Err(&quarters),
+                    ("auto", "200px 72px", "no-repeat", "fixed"),
+                ),
+                attached_box(
+                    (10.5, 120.25, 339., 45.),
+                    (2., INK, 12., PAPER),
+                    Ok((
+                        135.,
+                        &[(0., green), (0.5, green), (0.5, NIGHT), (1., NIGHT)],
+                    )),
+                    ("40px 40px", "center", "repeat", "fixed"),
                 ),
             ],
         ),

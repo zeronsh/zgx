@@ -994,6 +994,12 @@ areas_followed :: #force_inline proc(s: Str) -> Group {return followed(.Areas, T
 areas :: proc {areas_text, areas_followed}
 
 @(private = "file")
+bg_attachment_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Attachment, v)}
+@(private = "file")
+bg_attachment_followed :: #force_inline proc(s: Str) -> Group {return followed(.Bg_Attachment, TAG_STATE_STR, rawptr(s))}
+bg_attachment :: proc {bg_attachment_text, bg_attachment_followed}
+
+@(private = "file")
 bg_clip_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Clip, v)}
 @(private = "file")
 bg_clip_followed :: #force_inline proc(s: Str) -> Group {return followed(.Bg_Clip, TAG_STATE_STR, rawptr(s))}

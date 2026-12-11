@@ -824,8 +824,8 @@ pub(crate) struct ColdStyles {
     pub(crate) z: Option<i32>,
     /// `Styled::corner_curve`.
     pub(crate) corner_curve: Option<crate::decoration::CornerCurve>,
-    /// `Styled::bg_clip`, `bg_origin`, `bg_size`, `bg_position` and
-    /// `bg_repeat`.
+    /// `Styled::bg_clip`, `bg_origin`, `bg_size`, `bg_position`,
+    /// `bg_repeat` and `bg_attachment`.
     pub(crate) background: crate::decoration::CssBackground,
     /// `Styled::bg_layers`.
     pub(crate) background_layers: Option<std::sync::Arc<[crate::decoration::LayerStyle]>>,
@@ -1143,6 +1143,7 @@ impl RareStyles {
             bg.size = theirs_bg.size.or(bg.size);
             bg.position = theirs_bg.position.or(bg.position);
             bg.repeat = theirs_bg.repeat.or(bg.repeat);
+            bg.attachment = theirs_bg.attachment.or(bg.attachment);
             if theirs.background_layers.is_some() {
                 mine.background_layers = theirs.background_layers.clone();
             }
@@ -2708,6 +2709,16 @@ pub trait Styled: Sized {
     fn bg_repeat(mut self, repeat: crate::decoration::BackgroundRepeat) -> Self {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
         cold.background.repeat = Some(repeat);
+        self
+    }
+    /// What its gradient or image is laid over as things scroll (CSS's
+    /// `background-attachment`): its box by default, moving with it;
+    /// `Fixed`, the window, so it stays put as the box scrolls past;
+    /// `Local`, a scroll view's content, scrolling with it.
+    #[doc(hidden)]
+    fn bg_attachment(mut self, attachment: crate::decoration::BackgroundAttachment) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background.attachment = Some(attachment);
         self
     }
     /// The shape of its rounded corners (see `Scene::set_corner_curve`,

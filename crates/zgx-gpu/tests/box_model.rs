@@ -343,6 +343,64 @@ fn a_background_takes_its_clip_and_origin() {
         "in the padding above, the tile above's end: {r} {b}"
     );
 }
+/// A background laid over the window (CSS's `background-attachment:
+/// fixed`) is placed in the window, not in its box: its origin box is the
+/// viewport. Cut to its box all the same.
+#[test]
+fn a_fixed_background_lies_over_the_window() {
+    use zgx::decoration::{
+        Background, BackgroundAttachment, BackgroundPosition, BackgroundRepeat, BackgroundSize,
+        CssBackground,
+    };
+    let _gpu_fixture = gpu_fixture();
+    let draw = |attachment: BackgroundAttachment| {
+        let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+        let mut quad = QuadStyle {
+            fill: color(DARK),
+            decoration: Some(Arc::new(Decoration {
+                background: Some(Background::Linear {
+                    angle: 0.,
+                    stops: Arc::from([0., 1.].map(|offset| zgx::canvas::GradientStop {
+                        offset,
+                        color: color(RED),
+                    })),
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let css = CssBackground {
+            size: BackgroundSize::parse("20px 20px"),
+            position: BackgroundPosition::parse("60px 60px"),
+            repeat: BackgroundRepeat::parse("no-repeat"),
+            attachment: Some(attachment),
+            ..Default::default()
+        };
+        quad.decoration = zgx::decoration::css_layers(&quad, &css, None, None, Insets::default());
+        scene.append(
+            scene.root(),
+            NodeKind::Quad(quad),
+            Style {
+                margin: Insets {
+                    left: 50.,
+                    top: 50.,
+                    ..Default::default()
+                },
+                ..fixed(100., 100.)
+            },
+        );
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        render(&mut gpu, &mut scene)
+    };
+    // The box is (50, 50) to (150, 150); the tile 60 points in from the
+    // window's corner, or from the box's.
+    let p = draw(BackgroundAttachment::Fixed);
+    assert_eq!(pixel(&p, 70, 70), RED, "60 in from the window's corner");
+    assert_eq!(pixel(&p, 120, 120), DARK, "not from the box's");
+    let p = draw(BackgroundAttachment::Scroll);
+    assert_eq!(pixel(&p, 70, 70), DARK);
+    assert_eq!(pixel(&p, 120, 120), RED, "60 in from the box's corner");
+}
 /// A background's tiles sized, placed and repeated as CSS's
 /// `background-size`, `background-position` and `background-repeat` lay
 /// them: a gradient's in a corner, an image's spaced to the edges, and

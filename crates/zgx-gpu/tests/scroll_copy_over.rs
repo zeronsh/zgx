@@ -568,6 +568,51 @@ fn in_a_view(
     )
 }
 
+/// A box whose background is laid over the window (CSS's
+/// `background-attachment: fixed`) in a scrolling list: drawn again as it
+/// moves, its stripes staying put in the window, not copied along with it.
+#[test]
+fn a_fixed_background_stays_put_as_its_box_scrolls() {
+    use zgx::decoration::{BackgroundAttachment, BackgroundSize};
+    let _gpu_fixture = gpu_fixture();
+    let stop = |offset, color| zgx::canvas::GradientStop { offset, color };
+    let (red, blue) = (Color(200, 40, 40, 255), Color(40, 40, 200, 255));
+    for scale in SCALES {
+        in_a_view(
+            "a fixed background",
+            scale,
+            false,
+            6,
+            7.,
+            |_| {
+                column()
+                    .w(W)
+                    .child(div().w(W).h(60.))
+                    .child(
+                        div()
+                            .w(W - 40.)
+                            .h(120.)
+                            // Top to bottom: stripes across, which a scroll
+                            // down would move.
+                            .bg_gradient(
+                                std::f32::consts::FRAC_PI_2,
+                                [
+                                    stop(0., red),
+                                    stop(0.5, red),
+                                    stop(0.5, blue),
+                                    stop(1., blue),
+                                ],
+                            )
+                            .bg_size(BackgroundSize::parse("24px 24px").unwrap())
+                            .bg_attachment(BackgroundAttachment::Fixed),
+                    )
+                    .child(div().w(W).h(400.))
+            },
+            |_| {},
+        );
+    }
+}
+
 /// A stripe of cells across `width`, its own colours.
 fn stripes(width: f32, height: f32) -> View {
     let mut row = row().w(width).h(height);

@@ -37,6 +37,10 @@ struct Entry {
     /// How long it took to make on the frame: a change to a drawing slower
     /// than a frame waits is made off it (`get_panned`).
     took: std::time::Duration,
+    /// For a decoration with a layer laid over the window
+    /// (`BackgroundAttachment::Fixed`), the window's box from its own, as
+    /// drawn (`fixed_area`).
+    fixed: Option<zgx::scene::Rect>,
 }
 /// A raster drawn to be panned: a region of the drawing under one zoom, in
 /// the box's device pixels under the view it was first drawn under.
@@ -895,6 +899,10 @@ pub struct CanvasCache {
     issues: Vec<String>,
     /// What one that didn't draw is drawn with: a pixel, placed nowhere.
     nothing: Option<Arc<ImageData>>,
+    /// Decorations with a layer laid over the window, by node, and the
+    /// window's box from theirs as drawn, at the scale drawn at: what
+    /// `fixed_moved` checks.
+    fixed: HashMap<NodeId, zgx::scene::Rect>,
 }
 impl CanvasCache {
     /// Draw the text of canvases that draw it into their raster
@@ -1012,55 +1020,80 @@ impl CanvasCache {
         height: f32,
         scale: f32,
     ) -> Result<Raster, GpuError> {
-        self.clock = self.clock.wrapping_add(1);
-        if let Some(entry) = self.entries.get_mut(&node)
-            && entry.decoration.as_ref() == Some(style)
-            && entry.width == width
-            && entry.height == height
-            && entry.scale == scale
-        {
-            entry.used = self.clock;
-            return Ok(entry.raster());
-        }
-        let canvas = Arc::new(crate::decoration::canvas_at(style, width, height, scale)?);
-        let image = self.get(node, &canvas, width, height, scale)?;
-        if let Some(entry) = self.entries.get_mut(&node) {
-            entry.decoration = Some(style.clone());
-        }
-        Ok(image)
+        self.get_decoration_on(node, style, None, width, height, scale, None)
     }
-    /// `get_decoration`, its corners on `curve`: for frames of scenes with
-    /// continuous corners. (`forget_curved` drops what it drew on another
-    /// curve, for `get_decoration` once none are left.)
+    /// `get_decoration`, its corners on `curve` if given (for frames of
+    /// scenes with continuous corners; `forget_curved` drops what it drew on
+    /// another curve, for `get_decoration` once none are left), and a layer
+    /// laid over the window laid over `scene`'s (`fixed_area`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_decoration_on(
         &mut self,
         node: NodeId,
         style: &zgx::scene::QuadStyle,
-        curve: zgx::decoration::CornerCurve,
+        curve: Option<zgx::decoration::CornerCurve>,
         width: f32,
         height: f32,
         scale: f32,
+        scene: Option<&Scene>,
     ) -> Result<Raster, GpuError> {
         self.clock = self.clock.wrapping_add(1);
         if let Some(entry) = self.entries.get_mut(&node)
             && entry.decoration.as_ref() == Some(style)
-            && entry.curve == curve
+            && curve.is_none_or(|curve| entry.curve == curve)
             && entry.width == width
             && entry.height == height
             && entry.scale == scale
+            && (entry.fixed.is_none() || entry.fixed == fixed_area(scene, node, style))
         {
             entry.used = self.clock;
             return Ok(entry.raster());
         }
+        let fixed = fixed_area(scene, node, style);
+        let curve = curve.unwrap_or_default();
         let canvas = Arc::new(crate::decoration::canvas_on(
-            style, curve, width, height, scale,
+            style, curve, width, height, scale, fixed,
         )?);
         let image = self.get(node, &canvas, width, height, scale)?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
             entry.curve = curve;
+            entry.fixed = fixed;
         }
+        match fixed {
+            Some(area) => self.fixed.insert(node, area),
+            None => self.fixed.remove(&node),
+        };
         Ok(image)
+    }
+    /// `damage` and the boxes whose decoration lays a layer over the window
+    /// and that have moved in it since drawn (scrolled), each where it is
+    /// now: what a frame draws, as their layer stays put while they move.
+    /// Those gone from `scene` are forgotten.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn fixed_moved(
+        &mut self,
+        scene: &Scene,
+        damage: &[zgx::scene::Rect],
+    ) -> Vec<zgx::scene::Rect> {
+        let mut moved = damage.to_vec();
+        self.fixed.retain(|&node, drawn| {
+            if !scene.contains(node) {
+                return false;
+            }
+            let bounds = scene.bounds(node);
+            if window_from(scene, bounds) != *drawn {
+                moved.push(bounds);
+            }
+            true
+        });
+        moved
+    }
+    /// Whether any decoration lays a layer over the window (`fixed_moved`).
+    #[inline]
+    pub(crate) fn has_fixed(&self) -> bool {
+        !self.fixed.is_empty()
     }
     /// `canvas` rasterized for `node` at `width` by `height` logical points and
     /// `scale`, from the cache while unchanged.
@@ -1602,6 +1635,7 @@ impl CanvasCache {
                 used: self.clock,
                 panned,
                 took,
+                fixed: None,
             },
         );
         self.rasterizations += 1;
@@ -1610,6 +1644,37 @@ impl CanvasCache {
             pixels: Some(image),
         }
     }
+}
+/// The window's box from `node`'s (in its own points: where its top left
+/// corner is the origin), if `style` lays a layer over the window
+/// (`BackgroundAttachment::Fixed`) and `scene` says where it is.
+fn fixed_area(
+    scene: Option<&Scene>,
+    node: NodeId,
+    style: &zgx::scene::QuadStyle,
+) -> Option<zgx::scene::Rect> {
+    let scene = scene?;
+    let Some(zgx::decoration::Background::Layers(layers)) =
+        style.decoration.as_deref()?.background.as_ref()
+    else {
+        return None;
+    };
+    let fixed = zgx::decoration::BackgroundAttachment::Fixed;
+    if !layers.layers.iter().any(|layer| layer.attachment == fixed) || !scene.contains(node) {
+        return None;
+    }
+    Some(window_from(scene, scene.bounds(node)))
+}
+/// The window's box (its root's) from `bounds`' (in the window's points,
+/// as `Scene::bounds` gives them).
+fn window_from(scene: &Scene, bounds: zgx::scene::Rect) -> zgx::scene::Rect {
+    let window = scene.layout_bounds(scene.root());
+    zgx::scene::Rect::new(
+        window.x - bounds.x,
+        window.y - bounds.y,
+        window.width,
+        window.height,
+    )
 }
 /// Whether `node` is in the scene, a canvas or a decorated box.
 fn draws_raster(scene: &Scene, node: NodeId) -> bool {

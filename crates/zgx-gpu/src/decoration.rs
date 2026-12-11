@@ -4,9 +4,9 @@ use std::sync::Arc;
 use zgx::{
     canvas::*,
     decoration::{
-        Background, BackgroundBox, BackgroundLayer, BackgroundLayers, BackgroundSize, BorderImage,
-        BorderStyle, CornerCurve, Corners, EdgeRepeat, ImageWidth, LayerLength, LayerOffset,
-        LayerPaint, Repeat, SliceLength,
+        Background, BackgroundAttachment, BackgroundBox, BackgroundLayer, BackgroundLayers,
+        BackgroundSize, BorderImage, BorderStyle, CornerCurve, Corners, EdgeRepeat, ImageWidth,
+        LayerLength, LayerOffset, LayerPaint, Repeat, SliceLength,
     },
     scene::{Color, Insets, QuadStyle, Rect},
 };
@@ -603,13 +603,16 @@ fn border_imaged(
 /// box, then each layer from the last up (the first lies on top), each laid
 /// over its origin box in tiles repeated out to its clip box, cut to that
 /// box with the outer corners less the inset (as a border's inner edge); a
-/// tile laid once on a whole device pixel at `scale`, if known.
+/// tile laid once on a whole device pixel at `scale`, if known. A layer laid
+/// over the window (`BackgroundAttachment::Fixed`) is laid over `fixed`,
+/// the window's box from the box's, if known (CSS's: its origin box is the
+/// viewport), and cut to its clip box as any.
 fn laid(
     canvas: &mut Canvas,
     layers: &BackgroundLayers,
     style: &QuadStyle,
     (width, height): (f32, f32),
-    scale: Option<f32>,
+    (scale, fixed): (Option<f32>, Option<Rect>),
     radius: [(f32, f32); 4],
     shape: &dyn Fn(Rect, [(f32, f32); 4]) -> Path,
 ) -> Result<(), GpuError> {
@@ -635,7 +638,19 @@ fn laid(
     };
     canvas.fill(cut(boxed(layers.clip)), Brush::Solid(style.fill));
     for layer in layers.layers.iter().rev() {
-        let (clip_box, area) = (boxed(layer.clip), boxed(layer.origin));
+        let area = match (layer.attachment, fixed, &layer.paint) {
+            // An image's tiles on the window's device pixels, as Chrome
+            // lays them (a gradient's run on from where the window is).
+            (BackgroundAttachment::Fixed, Some(window), LayerPaint::Image(_)) => Rect::new(
+                on_pixel(window.x, scale),
+                on_pixel(window.y, scale),
+                window.width,
+                window.height,
+            ),
+            (BackgroundAttachment::Fixed, Some(window), _) => window,
+            _ => boxed(layer.origin),
+        };
+        let clip_box = boxed(layer.clip);
         let clip = cut(clip_box);
         let own = match &layer.paint {
             LayerPaint::Linear { angle, .. } if !angle.is_finite() => {
@@ -767,7 +782,7 @@ fn laid(
 /// `width` by `height`: what rasterizes when it can't draw analytically.
 /// CSS's dashes and dots fall as on a 1x screen (`canvas_at`).
 pub fn canvas(style: &QuadStyle, width: f32, height: f32) -> Result<Canvas, GpuError> {
-    canvas_on(style, CornerCurve::Circular, width, height, 1.)
+    canvas_on(style, CornerCurve::Circular, width, height, 1., None)
 }
 /// `canvas` for drawing at `scale` device pixels a point: a border's CSS
 /// dashes or dots (`BorderStyle::CSS_DASHED`, `BorderStyle::DOTTED`) laid
@@ -779,15 +794,18 @@ pub fn canvas_at(
     height: f32,
     scale: f32,
 ) -> Result<Canvas, GpuError> {
-    canvas_on(style, CornerCurve::Circular, width, height, scale)
+    canvas_on(style, CornerCurve::Circular, width, height, scale, None)
 }
-/// `canvas_at`, its corners on `curve`.
+/// `canvas_at`, its corners on `curve`, a layer laid over the window
+/// (`BackgroundAttachment::Fixed`) over `fixed`, the window's box from the
+/// box's (without it, over its origin box, as if it scrolled with it).
 pub(crate) fn canvas_on(
     style: &QuadStyle,
     curve: CornerCurve,
     width: f32,
     height: f32,
     scale: f32,
+    fixed: Option<Rect>,
 ) -> Result<Canvas, GpuError> {
     let Some(detail) = &style.decoration else {
         return Err(GpuError("missing detailed decoration".into()));
@@ -837,7 +855,7 @@ pub(crate) fn canvas_on(
                 layers,
                 style,
                 (width, height),
-                Some(scale),
+                (Some(scale), fixed),
                 radius,
                 &shape,
             )?;
