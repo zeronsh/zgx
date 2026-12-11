@@ -2175,6 +2175,7 @@ fn apply_rare(
         scene.set_text_shadows(node, cold.and_then(|cold| cold.text_shadows.clone()));
         scene.set_drop_shadow(node, cold.and_then(|cold| cold.drop_shadow()));
         scene.set_clip_path(node, cold.and_then(|cold| cold.clip_path()));
+        scene.set_css_mask(node, cold.and_then(|cold| cold.css_mask()));
         scene.set_image_slice(
             node,
             cold.and_then(|cold| cold.image_slice.as_deref().copied()),
@@ -2184,6 +2185,30 @@ fn apply_rare(
             cold.and_then(|cold| cold.image_rendering)
                 .unwrap_or_default(),
         );
+        scene.set_backface_hidden(
+            node,
+            cold.and_then(|cold| cold.backface_hidden).unwrap_or(false),
+        );
+        // One its local transform can't hold, made at its size: rare.
+        let css = (cold.and_then(|cold| cold.css_transform.as_ref()))
+            .filter(|css| css.flat_parts().is_none());
+        if css.is_some() || scene.has_css_transforms() {
+            scene.set_css_transform(node, css.cloned());
+        }
+        // Rare: nothing to do unless this style sets one or the scene holds
+        // one to take away.
+        let three_d = cold.and_then(|cold| cold.perspective.as_deref());
+        let perspective = three_d.and_then(|perspective| {
+            let origin = perspective.origin.unwrap_or((0.5, 0.5));
+            perspective.distance.map(|distance| (distance, origin))
+        });
+        if perspective.is_some() || scene.has_child_perspectives() {
+            scene.set_child_perspective(node, perspective);
+        }
+        let preserve = three_d.and_then(|three_d| three_d.preserve_3d);
+        if preserve.is_some() || scene.has_preserved_3d() {
+            scene.set_preserve_3d(node, preserve.unwrap_or(false));
+        }
         scene.set_outline_style(
             node,
             cold.and_then(|cold| cold.outline_style).unwrap_or_default(),
@@ -3246,6 +3271,34 @@ mod tests {
         }
     }
 
+    /// `backface_hidden` reaches the scene, and a style without it takes
+    /// it back.
+    #[test]
+    fn a_hidden_back_is_set_and_taken_back() {
+        let mut ui = Ui::new(200., 200.);
+        let node = ui.container(ui.root(), Layout::Column, Style::default());
+        let hidden = ui.signal(true);
+        let read = hidden.clone();
+        let inherited = inherited(&ui);
+        mount_style(
+            &mut ui,
+            node,
+            Styles::new().rotate_y(std::f32::consts::PI),
+            inherited,
+            Some(Box::new(move || match read.get() {
+                true => Styles::new().backface_hidden(true),
+                false => Styles::new(),
+            })),
+            Variants::default(),
+            None,
+            false,
+        );
+        assert!(ui.scene.borrow().backface_hidden(node));
+        hidden.set(false);
+        assert!(!ui.scene.borrow().backface_hidden(node));
+        hidden.set(true);
+        assert!(ui.scene.borrow().backface_hidden(node));
+    }
     #[test]
     fn consecutive_resizes_keep_external_paint() {
         let mut ui = Ui::new(200., 200.);
