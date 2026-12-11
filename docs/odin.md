@@ -134,12 +134,21 @@ back at once, so it returns as on the desktop. Its file is written by the
 desktop's encoders (zgx-decode's), the same PNG, JPEG or lossless WebP for
 the same pixels; the pixels are the page's (its anti-aliasing, its fonts).
 
+`ui.show_context_menu` opens its entries as a menu in the page, at the
+point given (CSS pixels from the page's top left): zgx-dom's menu, as a
+secondary click opens a view's `context_menu`. A chosen item's action goes
+to `ui.on_menu_action`'s handler, as from a desktop's pop-up menu (or runs
+the command it names). Standard items (undo, copy, ...) are left out: the
+browser's own menu has them.
+
 CI builds counter, tasks and notes for a page (linux-wasm), and runs
 `bindings/odin/tests/web` in headless Chrome (`scripts/odin_web_smoke.py`):
 its text, an f16 round trip through Odin's helpers, a press of its button,
 a message from its locale files in English, then in French, and work given
 `ui.background` posting back after `main` returned, and a drawing made
-into a PNG by `ui.render_canvas` and decoded back. It checks that
+into a PNG by `ui.render_canvas` and decoded back, and a menu opened by
+`ui.show_context_menu` whose item's action comes to its handler. It checks
+that
 each C function Odin's package declares is in a page's library, or is a
 gap `bindings/odin/web/not-in-a-page.txt` lists (`scripts/odin_web_exports.py`:
 3D and video's, now), and `odin_parity` lists zgx-dom's API as it does
@@ -154,7 +163,6 @@ same API, as it does for Luau there:
 | | On the desktop | In a page, for now |
 | --- | --- | --- |
 | `ui.replace_font` | the family is shaped with the new font | the font is added, as `ui.load_font` adds it |
-| `ui.show_context_menu` | a native pop-up menu | none (false) |
 | `ui.on_close_request`, `ui.on_window_closed` | asked and told as the window closes | a page isn't closed by the app: false |
 | Other windows, menus, native prompts | as the platform has them | none, as for a headless interface |
 | `ui.remember_folder` and the rest of kept folders | a grant kept in a file | no folder is given to a page: false |

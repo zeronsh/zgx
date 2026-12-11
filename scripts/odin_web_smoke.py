@@ -63,8 +63,8 @@ class Driver:
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.loads(r.read() or b"{}").get("value")
 
-    def click(self, label: str):
-        found = self.call("POST", "/element", {"using": "xpath", "value": f"//button[contains(., '{label}')]"})
+    def click(self, label: str, what: str = "button"):
+        found = self.call("POST", "/element", {"using": "xpath", "value": f"//{what}[contains(., '{label}')]"})
         self.call("POST", f"/element/{next(iter(found.values()))}/click", {})
 
     def text(self) -> str:
@@ -116,6 +116,12 @@ def main() -> int:
                    lambda: "decoded 2x1 ff0000ff 0000ff80" in driver.text(), end) and ok
         ok = until("a drawing renders to a PNG in the page, its view placed",
                    lambda: "rendered 2x1 0000ffff 00ff00ff" in driver.text(), end) and ok
+        driver.click("Open menu")
+        ok = until("a menu the app opens shows in the page, its shortcut beside its item",
+                   lambda: "Say hi" in driver.text() and "Cmd+Shift+H" in driver.text(), end) and ok
+        driver.click("Say hi", "*[@role='menuitem']")
+        ok = until("its item's action comes to the menu action handler",
+                   lambda: "menu chose hi" in driver.text(), end) and ok
         if ok:
             driver.click("Add one")
             ok = until("a press of its button counts", lambda: "Clicked 1 times" in driver.text(), end)
