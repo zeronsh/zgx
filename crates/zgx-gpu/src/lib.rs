@@ -4315,14 +4315,32 @@ static DXGI_PRESENT: std::sync::LazyLock<bool> =
 static PRESENT_DRAWABLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
     zgx::env::var_os("ZGX_PRESENT_DRAWABLE").is_some_and(|v| v != "0" && v != "auto")
 });
-/// `ZGX_SCROLL_DRAWABLES=0`: fall back to tiles during a live scroll.
-/// On by default: a live scroll's full-rate frames draw into `CAMetalLayer`
-/// drawables paced by the view's `CADisplayLink`, which Metal presents once
-/// their GPU work completes without blocking the main thread or losing frames
-/// to WindowServer tile races (`LayerPresent::scrolling`).
+/// `ZGX_SCROLL_DRAWABLES=1`: a live scroll's full-rate frames draw into
+/// `CAMetalLayer` drawables, which Metal presents once their GPU work is
+/// done (`LayerPresent::scrolling`). Off by default: on screen
+/// (`scripts/macos_scroll_probe.py`, M5 at 120 Hz, 2026-12-11) they missed
+/// fewer refreshes than tiles (8 against 50 in a 10 s scroll) but showed
+/// each frame 12 ms later (input to present 25.8 ms against 13.5, AppKit's
+/// 13.9): two drawables stand queued in the window server ahead of each.
 #[cfg(target_os = "macos")]
 static SCROLL_DRAWABLES: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| zgx::env::var_os("ZGX_SCROLL_DRAWABLES").is_none_or(|v| v != "0"));
+    std::sync::LazyLock::new(|| scroll_drawables(zgx::env::var_os("ZGX_SCROLL_DRAWABLES")));
+/// Whether live scrolls take drawables, given `ZGX_SCROLL_DRAWABLES`.
+#[cfg(target_os = "macos")]
+fn scroll_drawables(value: Option<std::ffi::OsString>) -> bool {
+    value.is_some_and(|v| v != "0")
+}
+#[cfg(all(test, target_os = "macos"))]
+mod scroll_drawables_tests {
+    /// Live scrolls present through tiles unless asked for drawables: tiles
+    /// show a frame as soon as AppKit does (see `SCROLL_DRAWABLES`).
+    #[test]
+    fn live_scrolls_take_tiles_unless_drawables_are_asked_for() {
+        assert!(!super::scroll_drawables(None));
+        assert!(!super::scroll_drawables(Some("0".into())));
+        assert!(super::scroll_drawables(Some("1".into())));
+    }
+}
 /// `ZGX_PRESENT_DRAWABLE=auto`: full-rate frames take whichever path costs
 /// less on this machine (`TrialRule`), tried once per machine (`verdicts`);
 /// slower frames stay tiles.
