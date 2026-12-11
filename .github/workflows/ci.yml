@@ -1807,12 +1807,13 @@ jobs:
       # binaries with empty shader cache so every shader compiles fresh, then
       # filtered area-binary tests (text_scripts, editor_selection, patched_wgpu_hal,
       # borders, transforms, rounded_clip, adapter, every_shader, box_model,
-      # popup_backdrop, layer_shader, colour_layers, color_glyphs, dx12_fill, fxc_child).
+      # popup_backdrop, layer_shader, colour_layers, color_glyphs, dx12_fill, fxc_child,
+      # and DirectWrite's glyphs and Chrome's contrast: direct_write_glyphs, low_density_text).
       - run: cargo test -p zgx-gpu --test shader_cache --test canvas --test app_shaders_d3d12 --test renderers_on_threads --test warp_handover --test shared_device_loss --test shared_device_rest --test native_views --locked
         env:
           LOCALAPPDATA: ${{ runner.temp }}\zgx-cold
           ZGX_EXPECT_COLD_CACHE: "1"
-      - run: "cargo test -p zgx-gpu --lib --test rendering --test layers --test text --test platform --locked -- borders:: transforms:: rounded_clip:: adapter:: every_shader:: box_model:: popup_backdrop:: layer_shader:: colour_layers:: color_glyphs:: text_scripts:: editor_selection:: patched_wgpu_hal:: dx12_fill fxc_child"
+      - run: "cargo test -p zgx-gpu --lib --test rendering --test layers --test text --test platform --locked -- borders:: transforms:: rounded_clip:: adapter:: every_shader:: box_model:: popup_backdrop:: layer_shader:: colour_layers:: color_glyphs:: text_scripts:: editor_selection:: direct_write_glyphs:: low_density_text:: patched_wgpu_hal:: dx12_fill fxc_child"
         env:
           LOCALAPPDATA: ${{ runner.temp }}\zgx-cold
           ZGX_EXPECT_COLD_CACHE: "1"
@@ -1966,6 +1967,10 @@ jobs:
             atlas_icons_survive_the_atlas_filling_up                     # fails on WARP without D3D11 (#2124)
             a_frame_kept_before_a_scroll_patches_after_it_as_drawn_afresh  # its first scrolled frame differs on D3D11 (#2154)
             growing_kept_text_matches_fresh_and_clears_shorter_values    # kept and fresh glyphs in other atlas cells, WARP samples them up to 2 apart (#2390)
+            alternating_growing_texts_recycle_kept_frame_instead_of_leaking_holes  # the same with DirectWrite's glyphs: 1 apart (#2390)
+            a_frame_patched_into_the_kept_window_is_the_frame_drawn_afresh  # the same with DirectWrite's glyphs: 1 apart (#2390)
+            a_window_keeps_a_frame_again_after_a_change_no_patch_makes   # the same with DirectWrite's glyphs: 1 apart (#2390)
+            a_filling_atlas_keeps_the_glyphs_its_text_draws_in_place     # the same with DirectWrite's glyphs: 1 apart (#2390)
           )
           args=()
           for skip in "${skips[@]}"; do args+=(--skip "$skip"); done

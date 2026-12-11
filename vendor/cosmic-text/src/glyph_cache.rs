@@ -22,8 +22,9 @@ bitflags::bitflags! {
         /// zgx: how macOS's font smoothing thickens the glyph's strokes
         /// (three bits): 0 not at all, else 1 to 5 by the text's colour, as
         /// Core Text thickens it (light text most). Set after shaping, by
-        /// the renderer, for Core Text to draw the glyph at; swash ignores
-        /// it.
+        /// the renderer, for Core Text to draw the glyph at (swash dilates
+        /// its outline as much); on Windows the contrast zgx-text gives the
+        /// mask for the text's colour, 1 to 4, the outline as it is.
         const SMOOTHING = 0b111 << 6;
     }
 }

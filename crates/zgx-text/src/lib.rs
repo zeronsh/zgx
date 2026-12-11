@@ -18,6 +18,8 @@ pub use core_text_fallback::{
 mod autohint_styles;
 #[cfg(target_os = "macos")]
 mod core_text_glyphs;
+#[cfg(windows)]
+mod direct_write_glyphs;
 #[doc(hidden)]
 pub mod font_cache;
 pub mod prepared;
@@ -31,6 +33,16 @@ pub use core_text_glyphs::core_text_glyph;
 #[doc(hidden)]
 pub fn rest_core_text_glyphs() {
     core_text_glyphs::rest();
+}
+#[cfg(windows)]
+#[doc(hidden)]
+pub use direct_write_glyphs::direct_write_glyph;
+/// The faces DirectWrite drew glyphs with, let go for an app at rest. Drawn
+/// again, they are read again.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn rest_direct_write_glyphs() {
+    direct_write_glyphs::rest();
 }
 pub use font_cache::set_desktop_sans_serif;
 
