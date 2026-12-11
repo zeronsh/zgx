@@ -191,6 +191,8 @@ Style :: enum u16 {
 	Mask_Position = 182,
 	Mask_Repeat = 183,
 	Backface_Visibility = 184,
+	Child_Perspective = 185,
+	Perspective_Origin = 186,
 }
 
 // A word a style takes (`ui.items(.Center)`), by its place.

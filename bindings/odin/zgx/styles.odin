@@ -749,6 +749,14 @@ perspective_followed :: #force_inline proc(s: Num) -> Group {return followed(.Pe
 perspective :: proc {perspective_num, perspective_token, perspective_followed}
 
 @(private = "file")
+child_perspective_num :: #force_inline proc(v: f32) -> Prop {return num(.Child_Perspective, v)}
+@(private = "file")
+child_perspective_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Child_Perspective, t.id)}
+@(private = "file")
+child_perspective_followed :: #force_inline proc(s: Num) -> Group {return followed(.Child_Perspective, TAG_STATE_NUM, rawptr(s))}
+child_perspective :: proc {child_perspective_num, child_perspective_token, child_perspective_followed}
+
+@(private = "file")
 bg_scale :: #force_inline proc(t: Color_Token) -> Prop {return token_prop(.Bg, u32(t))}
 @(private = "file")
 bg_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Bg, t.id)}
@@ -956,6 +964,8 @@ fade_insets_x :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Fade_In
 object_position :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Object_Position, a, b)}
 
 origin :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Origin, a, b)}
+
+perspective_origin :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Perspective_Origin, a, b)}
 
 outline_dash :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Outline_Dash, a, b)}
 

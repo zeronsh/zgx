@@ -4701,6 +4701,21 @@ fn quad_bounds(quads: &[Quad]) -> Rect {
         .reduce(|a, b| a.union(b))
         .unwrap_or_default()
 }
+/// `quad_bounds` for a layer's draw (and its shadow's): in perspective
+/// (`options.z` 2), where the GPU puts its corners (`projected_quad_rect`).
+/// Out of line as `quad_bounds` is, so the walk that calls it in its place
+/// compiles as it did.
+#[inline(never)]
+fn layer_bounds(quads: &[Quad]) -> Rect {
+    quads
+        .iter()
+        .map(|quad| match quad.options[2] >= 1.5 {
+            true => projected_quad_rect(quad),
+            false => quad_rect(quad),
+        })
+        .reduce(|a, b| a.union(b))
+        .unwrap_or_default()
+}
 /// A quad's rectangle. Bands of a split panel measure back from its far
 /// edge (`push_panel`): a negative width or height.
 fn quad_rect(quad: &Quad) -> Rect {
@@ -4713,6 +4728,30 @@ fn quad_rect(quad: &Quad) -> Rect {
     let [a, c, b, d] = quad.shape;
     let [tx, ty, ..] = quad.border;
     zgx::affine::Affine { a, b, c, d, tx, ty }.bounds(rect)
+}
+/// A layer's quad in perspective (`options.z` 2): where its corners land
+/// once divided by their `w` (`draw.wgsl`'s `vs`), as the GPU puts them,
+/// not `quad_rect`'s (the map before that divide), which the hot paths
+/// inline and never meet such a quad in.
+#[cold]
+#[inline(never)]
+fn projected_quad_rect(quad: &Quad) -> Rect {
+    let [x, y, w, h] = quad.rect;
+    let rect = Rect::new(x.min(x + w), y.min(y + h), w.abs(), h.abs());
+    let [a, c, b, d] = quad.shape;
+    let [tx, ty, px, py] = quad.border;
+    zgx::affine::Projective {
+        a,
+        b,
+        c,
+        d,
+        tx,
+        ty,
+        px,
+        py,
+        pw: 1. - quad.options[3],
+    }
+    .bounds(rect)
 }
 /// The GPU an interface draws on: the integrated one of a machine with two,
 /// which keeps a laptop's discrete GPU asleep. On Linux, where the display
@@ -11626,7 +11665,10 @@ impl GpuRenderer {
                                 (true, false) => 1.,
                                 (false, false) => 0.,
                             },
-                            if fine { -2. } else { 0. },
+                            // Rasterized finer: -2. In perspective, its
+                            // divisor's constant (1 or -1), as 1 less it;
+                            // 0 otherwise (`pw` 1).
+                            if fine { -2. } else { 1. - m.pw },
                         ],
                         shape: match matrix {
                             Some(_) => [m.a, m.c, m.b, m.d],
@@ -11677,7 +11719,7 @@ impl GpuRenderer {
                                 start,
                                 end: start + 1,
                                 clip,
-                                bounds: quad_bounds(&quads[start as usize..]),
+                                bounds: layer_bounds(&quads[start as usize..]),
                                 source: TextureSource::Image(effects::EFFECT_ATLAS),
                                 blur: None,
                             });
@@ -11702,7 +11744,7 @@ impl GpuRenderer {
                         start,
                         end: quads.len() as u32,
                         clip,
-                        bounds: quad_bounds(&quads[start as usize..]),
+                        bounds: layer_bounds(&quads[start as usize..]),
                         // Effect layers sample the effect atlas, and batch.
                         source: match effect {
                             Some(_) => TextureSource::Image(effects::EFFECT_ATLAS),

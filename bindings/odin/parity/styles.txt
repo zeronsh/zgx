@@ -44,6 +44,7 @@ style.characters        characters
 style.clip_feather      clip_feather
 style.clip_path         clip_path
 style.clip_inset        clip_inset
+style.child_perspective child_perspective
 style.clip_inset_percent clip_inset_percent
 style.col_span          col_span
 style.col_span_full     col_span_full
@@ -137,6 +138,7 @@ style.p                 p
 style.pb                pb
 style.pe                pe
 style.perspective       perspective
+style.perspective_origin perspective_origin
 style.pl                pl
 style.pr                pr
 style.ps                ps

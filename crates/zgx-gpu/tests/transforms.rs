@@ -1064,3 +1064,57 @@ fn a_face_turned_away_with_its_back_hidden_shows_nothing() {
         assert_eq!(pixel(&p, 100, 100), [0, 0, 255, 255], "direct {direct}");
     }
 }
+
+/// A card turned past a quarter about its vertical axis, seen from its
+/// parent's perspective (CSS's `perspective` on the parent): its plane runs
+/// back behind the eye at the window's origin, though the card itself is
+/// in front, so its divisor's constant is negative. It shows where Chrome
+/// puts it (its corners worked out in 4×4 matrices), its near side the
+/// taller; with its back hidden it still shows (its face is to the eye),
+/// and turned the other way it shows nothing and isn't hit.
+#[test]
+fn a_child_turned_past_a_quarter_shows_where_its_parents_eye_sees_it() {
+    let _gpu_fixture = gpu_fixture();
+    for direct in [true, false] {
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.set_direct_metal(direct);
+        let mut scene = scene();
+        let root = scene.root();
+        // Seen from 100 points in front of (200, 100).
+        scene.set_child_perspective(root, Some((100., (1., 0.5))));
+        let card = rect(&mut scene, root, 100., 70., (60., 60.), RED);
+        let turned = |degrees: f32| LocalTransform {
+            rotate_y: degrees.to_radians(),
+            ..LocalTransform::IDENTITY
+        };
+        scene.set_local_transform(card, turned(100.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        // Corners (108.0, 57.4), (141.9, 76.8), (141.9, 123.2), (108.0, 142.6).
+        assert_eq!(pixel(&p, 125, 100), [255, 0, 0, 255], "direct {direct}");
+        assert_eq!(pixel(&p, 105, 100), [0; 4], "direct {direct}");
+        assert_eq!(pixel(&p, 145, 100), [0; 4], "direct {direct}");
+        let (near, far) = (column(&p, 110), column(&p, 140));
+        assert!(
+            (80..=86).contains(&near) && (44..=50).contains(&far),
+            "direct {direct}: {near} {far}"
+        );
+        assert_eq!(scene.hit_test(125., 100.), Some(card));
+
+        scene.set_backface_hidden(card, true);
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(
+            pixel(&p, 125, 100),
+            [255, 0, 0, 255],
+            "its face is to the eye"
+        );
+        // Turned the other way, its back is: nothing of it shows or hits.
+        scene.set_local_transform(card, turned(-100.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert!((0..SIZE).all(|x| column(&p, x) == 0), "direct {direct}");
+        assert_ne!(scene.hit_test(125., 100.), Some(card));
+        // Shown again as it turns back.
+        scene.set_backface_hidden(card, false);
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert!(column(&p, 125) > 40, "direct {direct}");
+    }
+}

@@ -650,6 +650,31 @@ fn backface_visibility_reaches_the_scene() {
     );
 }
 
+/// `child_perspective` and `perspective_origin` take CSS's `perspective`
+/// and `perspective-origin` (fractions of the box), seen by its children.
+/// Following a state, the distance changes with it.
+#[test]
+fn child_perspective_reaches_the_scene() {
+    let mut h = Harness::inline(
+        r##"local d = ui.state("d", 300)
+        return ui.row { id = "row", w = 200, h = 80, child_perspective = d, perspective_origin = { 1, 0.5 },
+            ui.div { id = "card", w = 40, h = 40, rotate_y = 1.4 },
+            ui.button { id = "near", on_click = function() d:set(120) end } }"##,
+    );
+    h.ui.prepare_frame();
+    let row = h.find("row").unwrap();
+    assert_eq!(
+        h.ui.scene.borrow().child_perspective(row),
+        Some((300., (1., 0.5)))
+    );
+    h.click("near");
+    h.ui.prepare_frame();
+    assert_eq!(
+        h.ui.scene.borrow().child_perspective(row),
+        Some((120., (1., 0.5)))
+    );
+}
+
 /// So on a `ui.image`: the node drawing its picture samples it nearest,
 /// whatever wraps it (a `fallback`'s switch).
 #[test]

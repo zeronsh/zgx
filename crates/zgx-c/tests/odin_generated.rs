@@ -288,6 +288,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "rotate_x",
             "rotate_y",
             "perspective",
+            "child_perspective",
         ],
     ),
     (
@@ -340,6 +341,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "fade_insets_x",
             "object_position",
             "origin",
+            "perspective_origin",
             "outline_dash",
         ],
     ),

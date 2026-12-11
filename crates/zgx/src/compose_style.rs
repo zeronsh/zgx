@@ -2189,6 +2189,16 @@ fn apply_rare(
             node,
             cold.and_then(|cold| cold.backface_hidden).unwrap_or(false),
         );
+        // Rare: nothing to do unless this style sets one or the scene holds
+        // one to take away.
+        let perspective = cold.and_then(|cold| {
+            let perspective = cold.perspective.as_deref()?;
+            let origin = perspective.origin.unwrap_or((0.5, 0.5));
+            perspective.distance.map(|distance| (distance, origin))
+        });
+        if perspective.is_some() || scene.has_child_perspectives() {
+            scene.set_child_perspective(node, perspective);
+        }
         scene.set_outline_style(
             node,
             cold.and_then(|cold| cold.outline_style).unwrap_or_default(),

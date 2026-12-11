@@ -2481,6 +2481,12 @@ export type Styles = {
 	-- and take no pointer while its tilt (`rotate_x`, `rotate_y`) turns it
 	-- to face away (a card's two faces, back to back).
 	backface_visibility: ("visible" | "hidden")?,
+	-- CSS's `perspective` property: its children's tilts (`rotate_x`,
+	-- `rotate_y`) seen from this many points away, each from where it is in
+	-- this box, looking from `perspective_origin` (fractions of the box,
+	-- { 0.5, 0.5 }); apart from `perspective`, the view's own.
+	child_perspective: number?,
+	perspective_origin: Pair?,
 	layer: boolean?,
 	-- Where an image lies in its box, as fractions of the room to spare:
 	-- { 0.5, 0 } keeps a portrait's top under fit = "cover".
@@ -2708,6 +2714,8 @@ export type StyleProps = {
 	border_image_width: Reactive<string>?,
 	border_image_repeat: Reactive<string>?,
 	backface_visibility: ("visible" | "hidden")?,
+	child_perspective: Reactive<number>?,
+	perspective_origin: Reactive<Pair>?,
 	layer: Reactive<boolean>?,
 	object_position: Reactive<{ number }>?,
 	fit: Reactive<Fit>?,

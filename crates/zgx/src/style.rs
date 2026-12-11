@@ -803,6 +803,14 @@ impl TransformPatch {
 /// Properties few views set, kept apart and shared so that every `Styles`
 /// (a view's, its node's style effect's and that effect's memo) stays small:
 /// a `Styles` is copied and compared on every re-run.
+/// A parent's perspective on its children (`ColdStyles::perspective`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ChildPerspective {
+    /// `Styled::child_perspective`.
+    pub(crate) distance: Option<f32>,
+    /// `Styled::perspective_origin`.
+    pub(crate) origin: Option<(f32, f32)>,
+}
 /// The largest of what `RareStyles` holds, and what few of the styles that
 /// have one set: apart, so a node with a `min_width` doesn't carry a
 /// shader's uniforms (144 of its bytes) on each copy.
@@ -846,6 +854,10 @@ pub(crate) struct ColdStyles {
     pub(crate) image_rendering: Option<crate::image::ImageRendering>,
     /// `Styled::backface_hidden`.
     pub(crate) backface_hidden: Option<bool>,
+    /// `Styled::child_perspective` and `perspective_origin`. Behind a
+    /// pointer: inline, their 20 bytes would make every `ColdStyles` larger
+    /// to copy and compare.
+    pub(crate) perspective: Option<Box<ChildPerspective>>,
     /// `Styled::image_slice`. Behind a pointer: inline, its 36 bytes would
     /// make every `ColdStyles` larger to copy and compare, and allocate it
     /// a size class up, in apps without nine-slices.
@@ -1120,6 +1132,15 @@ impl RareStyles {
             }
             if theirs.backface_hidden.is_some() {
                 mine.backface_hidden = theirs.backface_hidden;
+            }
+            if let Some(theirs) = theirs.perspective.as_deref() {
+                let mine = mine.perspective.get_or_insert_default();
+                if theirs.distance.is_some() {
+                    mine.distance = theirs.distance;
+                }
+                if theirs.origin.is_some() {
+                    mine.origin = theirs.origin;
+                }
             }
             if theirs.image_slice.is_some() {
                 mine.image_slice = theirs.image_slice.clone();
@@ -2602,6 +2623,31 @@ pub trait Styled: Sized {
             .cold
             .get_or_insert_default()
             .backface_hidden = Some(hidden);
+        self
+    }
+    /// See its children's tilts (`rotate_x`, `rotate_y`) from `distance`
+    /// points away, as CSS's `perspective` property: each child's nearer
+    /// side shows larger, seen from where it is in this box (from
+    /// `perspective_origin`, its centre by default), so a row of cards
+    /// tilted alike turns each to the eye differently. Apart from
+    /// `perspective`, CSS's `perspective()` function, which sees the view's
+    /// own tilt from its own origin. 0: none.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn child_perspective(mut self, distance: f32) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.perspective.get_or_insert_default().distance = Some(distance);
+        self
+    }
+    /// Where `child_perspective` looks from, as fractions of this box ((0.5,
+    /// 0.5), its centre, by default), as CSS's `perspective-origin`.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn perspective_origin(mut self, x: f32, y: f32) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.perspective.get_or_insert_default().origin = Some((x, y));
         self
     }
     /// Draw the outline solid, dashed or dotted (CSS `outline-style`; see

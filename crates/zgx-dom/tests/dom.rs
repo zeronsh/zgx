@@ -220,6 +220,35 @@ fn tilts_and_hidden_backs_map_to_css() {
     written.remove();
 }
 
+/// A parent's perspective reaches the browser as Chrome reads it:
+/// `perspective` and `perspective-origin` (the origin in pixels of the
+/// box, as computed).
+#[wasm_bindgen_test]
+fn a_parents_perspective_maps_to_css() {
+    use zgx::compose::prelude::*;
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        div()
+            .size(200., 100.)
+            .child_perspective(300.)
+            .perspective_origin(1., 0.25)
+            .child(div().size(40., 40.).rotate_y(0.5)),
+    );
+    let style = web_sys::window()
+        .unwrap()
+        .get_computed_style(&first(&host))
+        .unwrap()
+        .unwrap();
+    assert_eq!(style.get_property_value("perspective").unwrap(), "300px");
+    assert_eq!(
+        style.get_property_value("perspective-origin").unwrap(),
+        "200px 25px"
+    );
+}
+
 #[wasm_bindgen_test]
 fn clicks_reach_handlers_through_the_root() {
     let runtime = Runtime::new();

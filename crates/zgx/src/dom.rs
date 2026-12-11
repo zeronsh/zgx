@@ -2844,6 +2844,22 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
                 false => "backface-visibility:visible;",
             });
         }
+        let perspective = cold.perspective.as_deref();
+        if let Some(distance) = perspective.and_then(|p| p.distance) {
+            match distance > 0. {
+                true => write!(css, "perspective:{}px;", num(distance)),
+                false => write!(css, "perspective:none;"),
+            }
+            .ok();
+        }
+        if let Some((x, y)) = perspective.and_then(|p| p.origin) {
+            let _ = write!(
+                css,
+                "perspective-origin:{}% {}%;",
+                num(x * 100.),
+                num(y * 100.)
+            );
+        }
     }
 }
 
