@@ -67,6 +67,28 @@ pub(crate) fn encode(ops: &mut Ops, canvas: &zgx::canvas::Canvas) {
                 radius,
                 opacity,
             } => image_words(ops, image, *rect, *fit, *radius, *opacity),
+            // Canvas 2D draws each copy, cut to what the pattern covers.
+            Draw::ImagePattern {
+                image,
+                tile,
+                repeat,
+                area,
+                opacity,
+            } => {
+                let Some(cover) = zgx::canvas::pattern_cover(*tile, *repeat, *area) else {
+                    continue;
+                };
+                let Some(tiles) = zgx::canvas::pattern_tiles(*tile, cover, 4096) else {
+                    continue;
+                };
+                ops.words
+                    .extend_from_slice(&[CLIP, rule_word(FillRule::Winding)]);
+                path_words(ops, &Path::rectangle(cover));
+                for tile in tiles {
+                    image_words(ops, image, tile, ObjectFit::Fill, 0., *opacity);
+                }
+                ops.words.push(RESTORE);
+            }
             Draw::Shadow {
                 path,
                 color,
@@ -84,6 +106,7 @@ pub(crate) fn encode(ops: &mut Ops, canvas: &zgx::canvas::Canvas) {
                 ]);
                 path_words(ops, path);
             }
+            _ => {}
         }
     }
     // Text goes over the shapes, whatever their order, unclipped.
@@ -150,6 +173,14 @@ fn brush_words(ops: &mut Ops, brush: &Brush) {
             ops.words.push(4);
             gradient_words(ops, transform, stops);
         }
+        // Only a box's raster draws one; the DOM writes a box's as CSS.
+        Brush::Css { gradient, .. } => {
+            let first = gradient
+                .stops
+                .first()
+                .map_or(Color(0, 0, 0, 0), |s| s.color);
+            ops.words.extend_from_slice(&[0, rgba(first)]);
+        }
         Brush::Slash {
             background,
             foreground,
@@ -162,6 +193,8 @@ fn brush_words(ops: &mut Ops, brush: &Brush) {
             spacing.to_bits(),
             width.to_bits(),
         ]),
+        // A brush this target predates: transparent.
+        _ => ops.words.extend_from_slice(&[0, 0]),
     }
 }
 
@@ -329,5 +362,43 @@ mod tests {
             assert_eq!(encoded(Some((40., 17.)), anchor), none);
             assert_eq!(encoded(Some((1., 1.)), anchor), none);
         }
+    }
+
+    /// Canvas 2D draws a repeating image (`Draw::ImagePattern`) copy by
+    /// copy, cut to what the pattern covers: its row, where it repeats
+    /// across alone.
+    #[test]
+    fn an_image_pattern_draws_its_copies_cut_to_its_cover() {
+        let image = Arc::new(ImageData::new(2, 2, [255; 16].to_vec()).unwrap());
+        let tile = Rect::new(-5., 4., 10., 10.);
+        let mut pattern = Canvas::new();
+        pattern.image_pattern(
+            image.clone(),
+            tile,
+            (true, false),
+            Rect::new(0., 0., 25., 30.),
+            1.,
+        );
+        let mut copies = Canvas::new();
+        copies.clip(
+            Path::rectangle(Rect::new(0., 4., 25., 10.)),
+            FillRule::Winding,
+        );
+        for x in [-5., 5., 15.] {
+            copies.image(
+                image.clone(),
+                Rect::new(x, 4., 10., 10.),
+                ObjectFit::Fill,
+                0.,
+                1.,
+            );
+        }
+        copies.restore();
+        let words = |canvas: &Canvas| {
+            let mut ops = Ops::default();
+            encode(&mut ops, canvas);
+            ops.words
+        };
+        assert_eq!(words(&pattern), words(&copies));
     }
 }

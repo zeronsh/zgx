@@ -160,6 +160,7 @@ fn generated() -> String {
         ("RADIAL", tag::RADIAL),
         ("SHADOWS", tag::SHADOWS),
         ("STATE_TEXT", tag::STATE_TEXT),
+        ("LAYERS", tag::LAYERS),
     ] {
         writeln!(w, "TAG_{name} :: u8({value})").unwrap();
     }
@@ -315,6 +316,10 @@ const TAKES: &[(&str, &[&str])] = &[
     // Shadows as CSS's, and a gradient's angle and stops.
     ("shadows", &["inset_shadow", "drop_shadow", "text_shadow"]),
     ("gradient", &["gradient", "mask_gradient", "text_gradient"]),
+    // Background layers, each a gradient or an image path.
+    ("layers", &["bg_layers"]),
+    // A border image: an image path or a gradient's angle and stops.
+    ("string gradient", &["border_image"]),
     // A radial gradient's centre, radius and stops.
     ("radial", &["radial", "mask_radial", "text_radial"]),
     ("Font_Token Token", &["font"]),
@@ -348,10 +353,18 @@ const TAKES: &[(&str, &[&str])] = &[
             "align",
             "area",
             "areas",
+            "bg_clip",
             "bg_fit",
             "bg_image",
+            "bg_origin",
+            "bg_position",
+            "bg_repeat",
+            "bg_size",
             "blend",
             "clip_path",
+            "border_image_repeat",
+            "border_image_slice",
+            "border_image_width",
             "border_style",
             "corner_curve",
             "cursor",
@@ -512,6 +525,12 @@ fn styles() -> String {
                         "gradient",
                         format!(
                             "(angle: f32, stops: ..Gradient_Stop) -> Prop {{return gradient_prop(.{id}, angle, stops)}}"
+                        ),
+                    ),
+                    "layers" => (
+                        "layers",
+                        format!(
+                            "(layers: ..Background_Layer) -> Prop {{return layers_prop(.{id}, layers)}}"
                         ),
                     ),
                     "string" => (

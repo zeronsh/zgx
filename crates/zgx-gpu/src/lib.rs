@@ -11805,7 +11805,10 @@ impl GpuRenderer {
                             } else {
                                 32
                             };
-                            for shadow in style.shadows().iter().take(shown) {
+                            // CSS's order: the first on top, so it draws last
+                            // (a slice backwards, as cheap as forwards).
+                            let shadows = style.shadows();
+                            for shadow in shadows[..shadows.len().min(shown)].iter().rev() {
                                 // A negative spread shrinks the box, as CSS's does.
                                 let spread =
                                     shadow.spread.max(-bounds.width.min(bounds.height) * 0.5);
@@ -22382,7 +22385,8 @@ fn area_quad(
                 Some(stops),
             )
         }
-        Brush::Radial { .. } | Brush::Conic { .. } | Brush::Slash { .. } => return None,
+        // Radial, conic, CSS's and slashed brushes, and any later one, rasterize.
+        _ => return None,
     };
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for [x, y] in top.iter().chain(&bottom) {
@@ -22830,7 +22834,8 @@ fn push_insets(
     ]) {
         *corner = (*corner - inset).max(0.);
     }
-    for s in shadows.iter().filter(|s| s.color.3 > 0) {
+    // CSS's order: the first on top, so it draws last.
+    for s in shadows.iter().rev().filter(|s| s.color.3 > 0) {
         let spread = if s.spread.is_finite() { s.spread } else { 0. };
         let fade = [bounds.x, bounds.y, bounds.width, bounds.height];
         if s.blur_radius > 0. && s.blur_radius.is_finite() {
