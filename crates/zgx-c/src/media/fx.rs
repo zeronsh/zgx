@@ -6,7 +6,8 @@
 //! until it lets go, every view drawing one holding its own clone (which
 //! shares a one-shot's shots, so firing the caller's fires the view's).
 //! zgx-c reads `FX` only once an app makes an effect: one that makes none
-//! links none of zgx-fx.
+//! links none of zgx-fx. An app whose first effect is a function's has
+//! zgx-script run the function once, which makes one.
 use super::told;
 use crate::platform::TextFn;
 use std::{ffi::c_void, rc::Rc};
@@ -74,7 +75,7 @@ pub unsafe extern "C" fn zgx_fx_new(
     data: *mut c_void,
     user: *mut c_void,
 ) -> *const c_void {
-    set_fx(wrap);
+    set_fx(wrap, release);
     // SAFETY (each): the caller's.
     let name = unsafe { crate::text(name, name_len) }.unwrap_or_default();
     let preset = (preset_len > 0)
@@ -195,6 +196,16 @@ pub unsafe extern "C" fn zgx_fx_release(fx: *const c_void) {
         // SAFETY: the caller's.
         drop(unsafe { Rc::from_raw(fx.cast::<Fx>()) });
     }
+}
+
+/// Lets go of a handle a function gave (zgx-script's, as it reads an app's
+/// first effect through the function making it).
+///
+/// # Safety
+/// As [`zgx_fx_release`]'s.
+unsafe fn release(fx: *const c_void) {
+    // SAFETY: the caller's.
+    unsafe { zgx_fx_release(fx) };
 }
 
 /// An element's `FX`: `view` drawing its effect.
