@@ -6772,8 +6772,28 @@ fn text_lands_on_whole_device_pixels() {
     };
     let on = draw(10., 10.);
     assert!(on.chunks(4).any(|p| p[3] == 255), "drawn");
-    assert!(on == draw(10.3, 10.3), "0.3 off draws as on the pixel");
-    assert!(draw(11., 11.) == draw(10.7, 10.7), "0.7 off as on the next");
+    // On macOS a text keeps its place along the line within the pixel, by
+    // quarters, as Chrome's there does: only its line snaps.
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(on == draw(10.3, 10.3), "0.3 off draws as on the pixel");
+        assert!(draw(11., 11.) == draw(10.7, 10.7), "0.7 off as on the next");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        assert!(on == draw(10., 10.3), "0.3 down draws as on the pixel");
+        assert!(draw(10., 11.) == draw(10., 10.7), "0.7 down as on the next");
+        assert!(on == draw(10.1, 10.), "a tenth along as on the pixel");
+        assert!(
+            draw(10.25, 10.) == draw(10.3, 10.),
+            "0.3 along as a quarter"
+        );
+        assert!(on != draw(10.25, 10.), "a quarter along is drawn so");
+        assert!(
+            draw(11., 10.) == draw(10.9, 10.),
+            "0.9 along as on the next"
+        );
+    }
 }
 
 /// A long text scrolled in a clipping view makes quads for the lines that
