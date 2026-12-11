@@ -2763,6 +2763,7 @@ fn blit_aaa_trapezoid_row<B: Additive>(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 fn blit_trapezoid_row<B: Additive>(
     b: &mut B,
     y: i32,
