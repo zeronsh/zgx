@@ -37,7 +37,10 @@ pub fn hb_ot_layout_kern(
 ) -> Option<()> {
     let mut c = AatApplyContext::new(plan, face, buffer);
 
-    let (kern, subtable_caches) = c.face.aat_tables.kern.as_ref()?;
+    let (table, caches) = c.face.aat_tables.kern.as_ref()?;
+    let num_glyphs = c.face.aat_tables.num_glyphs;
+    let subtable_caches = caches.get(|| crate::hb::aat::kern_caches(table, num_glyphs));
+    let kern = table;
 
     let mut subtable_idx = 0;
 
