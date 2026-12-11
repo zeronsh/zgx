@@ -25,7 +25,7 @@ pub mod prepared;
 pub mod text;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
-pub use core_text_glyphs::core_text_glyph;
+pub use core_text_glyphs::{core_text_glyph, read_faces_whole};
 /// The fonts Core Text drew glyphs with, let go for an app at rest: Core
 /// Text keeps their glyphs while they live. Drawn again, they are made again.
 #[cfg(target_os = "macos")]
