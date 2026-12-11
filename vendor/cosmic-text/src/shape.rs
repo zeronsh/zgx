@@ -1133,7 +1133,13 @@ fn shape_unkept(
         font_system.shape_buffer.run_key_line = 0;
         let found = match font_system.shape_run_cache.get(&key) {
             Some(cached) => {
-                glyphs.extend_from_slice(cached);
+                // A glyph at a time, as a buffer's hit takes them: an
+                // `extend_from_slice` here took `shape_run_cached`'s copy
+                // of a miss out of line (lab-stream +0.074%).
+                glyphs.reserve(cached.len());
+                for glyph in cached.iter().cloned() {
+                    glyphs.push(glyph);
+                }
                 true
             }
             None => false,
