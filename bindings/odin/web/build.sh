@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds an Odin app for a page: its module (Odin's js_wasm32, zgx-c's
 # library from `bindings/odin/build.sh --web` linked in), wasm-bindgen's
-# glue for the browser calls zgx-dom makes, and what loads them, in <out>;
-# serve <out> and open it.
+# glue for the browser calls zgx-dom makes, the app's files (its folder but
+# its Odin source), and what loads them, in <out>; serve <out> and open it.
 #
 #   bindings/odin/web/build.sh <app> <out> -collection:lib=bindings/odin \
 #     -collection:foreign=<folder> [odin build flags]
@@ -35,5 +35,18 @@ mkdir -p "$out"
 	-extra-linker-flags:"--no-demangle @$static/exports"
 "$bindgen" "$out/app.wasm" --target web --out-dir "$out" --out-name app --no-typescript
 rm "$out/app.wasm"
+# The app's folder, its Odin source aside (its locale files, say), as the
+# page's files: what reads a folder (`ui.i18n`) reads them, by the path the
+# app was built at (`#directory`) or one relative to it.
+if [ -d "$app" ]; then root=$(cd "$app" && pwd -P); else root=$(cd "$(dirname "$app")" && pwd -P); fi
+{
+	printf 'export const root = "%s";\nexport const files = {\n' "$root"
+	(cd "$root" && find . -type f ! -name '*.odin' ! -path '*/.*' | LC_ALL=C sort) |
+		while IFS= read -r file; do
+			case "$file" in *'"'* | *'\'*) echo "web/build.sh: can't name $file in a page" >&2; exit 1 ;; esac
+			printf '\t"%s": "%s",\n' "${file#./}" "$(base64 <"$root/$file" | tr -d '\n')"
+		done
+	printf '};\n'
+} >"$out/files.js"
 cp "$("$odin" root)/core/sys/wasm/js/odin.js" "$here/odin_env.js" "$here/zgx.js" "$here/index.html" "$out/"
 echo "$out"

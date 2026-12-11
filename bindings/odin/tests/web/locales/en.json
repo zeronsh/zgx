@@ -1,0 +1,3 @@
+{
+  "files": "Messages from {n, plural, one {# file} other {# files}}"
+}

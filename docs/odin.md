@@ -111,15 +111,23 @@ page's import map), and `zgx.js` runs the app's `main`; zgx keeps it
 running with the page. `ui.run`'s window is the page: its title is the
 page's, and it opens no other.
 
-CI builds counter for a page (linux-wasm), and runs `bindings/odin/tests/web`
-in headless Chrome (`scripts/odin_web_smoke.py`): its text, an f16 round
-trip through Odin's helpers, and a press of its button. It checks that
+A page has no disk: `web/build.sh` puts the app's folder in it, every file
+but its Odin source (`files.js`, which `zgx.js` hands to zgx before `main`
+runs). What reads a folder reads those, by the path the app was built at
+(`#directory + "/locales"`) or one relative to the app's folder: `ui.i18n`
+loads its locale files from them as from the disk. A folder outside the
+app's isn't in the page, and says so.
+
+CI builds counter and tasks for a page (linux-wasm), and runs
+`bindings/odin/tests/web` in headless Chrome (`scripts/odin_web_smoke.py`):
+its text, an f16 round trip through Odin's helpers, a press of its button,
+and a message from its locale files in English, then in French. It checks that
 each C function Odin's package declares is in a page's library, or is a
 gap `bindings/odin/web/not-in-a-page.txt` lists (`scripts/odin_web_exports.py`:
 3D and video's, now), and `odin_parity` lists zgx-dom's API as it does
-zgx-desktop's (`bindings/odin/parity/web.txt`). Counter, messages
-and composed run in a page as they do on the desktop; tasks and notes as
-the gaps below say.
+zgx-desktop's (`bindings/odin/parity/web.txt`). Counter, messages,
+composed and tasks run in a page as they do on the desktop; notes as the
+gaps below say.
 
 #### What a page doesn't do yet
 
@@ -137,7 +145,6 @@ same API, as it does for Luau there:
 | `ui.remember_folder` and the rest of kept folders | a grant kept in a file | no folder is given to a page: false |
 | 3D scenes and video | `scene3d`, `video` | not in the page's build |
 | Sound (`ui.audio_*`) | the app's engine on the system's output | plays nothing, as a desktop build without `audio` (zgx-dom's engine on the page's AudioContext is given to Luau hosts only) |
-| `ui.i18n` with a folder (the tasks example) | its message files read | a page has no files: none load |
 | `ui.post` from a thread of the app's (the notes example) | posts to the interface | Odin's js_wasm32 has no threads |
 | Struct sizes | asserted against zgx-c's (64-bit) | laid out by the same C rules, unasserted |
 

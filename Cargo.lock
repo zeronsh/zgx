@@ -5524,6 +5524,7 @@ dependencies = [
 name = "zgx-c"
 version = "0.3.0"
 dependencies = [
+ "js-sys",
  "polling",
  "rustls",
  "serde_json",

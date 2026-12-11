@@ -100,6 +100,48 @@ fn set_title(title: &str) {
     }
 }
 
+/// The files in the page's folder `dir`, by name, sorted: the app's folder
+/// as `web/build.sh` put it in the page (`zgx.js` hands it over as
+/// `zgxAppFiles`: `root` the folder's path as the app was built, `files`
+/// each file's bytes by its path in it). `dir` is a path under `root` (an
+/// app's `#directory`) or one relative to it; why not, if it's neither.
+pub(crate) fn files_in(dir: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    use js_sys::{Object, Reflect, Uint8Array};
+    let field = |of: &wasm_bindgen::JsValue, name: &str| Reflect::get(of, &name.into()).ok();
+    let app = field(&js_sys::global(), "zgxAppFiles").filter(|a| a.is_object());
+    let (Some(root), Some(files)) = (
+        app.as_ref().and_then(|a| field(a, "root")?.as_string()),
+        app.as_ref()
+            .and_then(|a| field(a, "files")?.dyn_into::<Object>().ok()),
+    ) else {
+        return Err("the page has no app files (web/build.sh puts them in)".into());
+    };
+    let outside = || format!("not in the app's folder ({root}), as the page has it");
+    let under = match dir.strip_prefix(root.trim_end_matches('/')) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => rest,
+        Some(_) => return Err(outside()),
+        None if dir.starts_with('/') => return Err(outside()),
+        None => dir,
+    };
+    let under = under.trim_start_matches("./").trim_matches('/');
+    let prefix = if under.is_empty() {
+        String::new()
+    } else {
+        format!("{under}/")
+    };
+    let mut found: Vec<(String, Vec<u8>)> = Object::keys(&files)
+        .iter()
+        .filter_map(|path| {
+            let path = path.as_string()?;
+            let name = path.strip_prefix(&prefix).filter(|n| !n.contains('/'))?;
+            let bytes = field(&files, &path)?.dyn_into::<Uint8Array>().ok()?;
+            Some((name.to_owned(), bytes.to_vec()))
+        })
+        .collect();
+    found.sort();
+    Ok(found)
+}
+
 /// Mounts `view` in the page's body, kept with the page.
 pub(crate) fn render(runtime: &Runtime, view: View) {
     let mounted = zgx_dom::mount_in_body(runtime, view);

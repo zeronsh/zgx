@@ -404,7 +404,7 @@ pub unsafe extern "C" fn zgx_i18n_load(
     // SAFETY: the caller's (each).
     let (runtime, dir) = unsafe { (&*runtime, crate::text(dir, dir_len).unwrap_or("")) };
     let source = unsafe { crate::text(source, source_len) }.filter(|s| !s.is_empty());
-    match zgx::i18n::I18n::load_dir(runtime, dir, source.unwrap_or("en")) {
+    match load_i18n(runtime, dir, source.unwrap_or("en")) {
         Ok(i18n) => {
             i18n.on_issue(|issue| {
                 eprintln!(
@@ -424,6 +424,40 @@ pub unsafe extern "C" fn zgx_i18n_load(
             false
         }
     }
+}
+
+/// The catalog of the locale files in `dir`, from the disk.
+#[cfg(not(target_arch = "wasm32"))]
+fn load_i18n(
+    runtime: &zgx::reactive::Runtime,
+    dir: &str,
+    source: &str,
+) -> Result<zgx::i18n::I18n, String> {
+    zgx::i18n::I18n::load_dir(runtime, dir, source).map_err(|e| e.to_string())
+}
+
+/// The catalog of the locale files in the page's folder `dir` (the app's
+/// folder, as `web/build.sh` put it in).
+#[cfg(target_arch = "wasm32")]
+fn load_i18n(
+    runtime: &zgx::reactive::Runtime,
+    dir: &str,
+    source: &str,
+) -> Result<zgx::i18n::I18n, String> {
+    let files = crate::page::files_in(dir)?;
+    let i18n = zgx::i18n::I18n::new(runtime, source);
+    let mut any = false;
+    for (name, bytes) in &files {
+        if let Some(locale) = name.strip_suffix(".json") {
+            any = true;
+            // Its errors are issues, as from the disk.
+            let _ = i18n.insert(locale, &String::from_utf8_lossy(bytes));
+        }
+    }
+    if !any {
+        return Err("no locale files (<locale>.json) in the page's".into());
+    }
+    Ok(i18n)
 }
 
 /// A message's argument (`zgx_t`): its name, and a number (`tag::NUM`, `a`
