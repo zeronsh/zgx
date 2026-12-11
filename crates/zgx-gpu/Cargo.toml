@@ -58,7 +58,8 @@ png = { version = "0.18", default-features = false, optional = true }
 # JPEGs, decoded at 1/2, 1/4 or 1/8 of their size where shown that small
 # (vendor/zune-jpeg/ZGX_PATCH.md); `image` reads their format alone.
 zune-jpeg = { package = "zgx-zune-jpeg", version = "0.5.15", path = "../../vendor/zune-jpeg", optional = true }
-resvg = { version = "0.51.0", default-features = false, optional = true }
+# zgx's fork: `vector-effect: non-scaling-stroke` (vendor/resvg/ZGX_PATCH.md).
+resvg = { package = "zgx-resvg", version = "0.51.0", path = "../../vendor/resvg", default-features = false, optional = true }
 # Canvas, decoration and image rasterization (what resvg draws with).
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
 unicode-segmentation = "1.12"
