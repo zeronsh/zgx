@@ -388,3 +388,59 @@ split_text_is_a_piece_to_animate_for_each_character_or_word :: proc(t: ^testing.
 	ui.release_animation(a)
 	ui.release_animation(b)
 }
+
+// A tween's own composition and modifier, a whole pass eased, and keyframes
+// in turn or by percentage.
+@(test)
+timing_takes_what_luau_timing_takes :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	box :: proc(name: string) -> ui.Node {
+		return ui.column({ui.id(name), ui.w(40), ui.h(10), ui.text({name})})
+	}
+	ui.mount(h, ui.column({box("added"), box("halved"), box("eased"), box("turns"), box("stops")}))
+	width :: proc(t: ^testing.T, h: ui.Headless, name: string) -> f32 {
+		r, ok := ui.headless_bounds(h, name, 1)
+		testing.expect(t, ok)
+		return r[2]
+	}
+
+	// 40 to 100 replaced, and 50 more added by a tween of its own.
+	a := ui.animate("#added", {{"width", 100}}, {duration = 100, ease = "linear"})
+	b := ui.animate("#added", {{"width", ui.Tween{to = 50, duration = 100, ease = "linear", composition = "add"}}})
+	c := ui.animate("#halved", {{"width", ui.Tween{to = 200, duration = 100, modifier = halve}}})
+	ui.wait(h, 200)
+	testing.expect_value(t, width(t, h, "added"), 150)
+	testing.expect_value(t, width(t, h, "halved"), 100)
+
+	// Half way through a pass eased inQuad is a quarter of the way.
+	d := ui.animate("#eased", {{"width", 240}}, {duration = 100, ease = "linear", playback_ease = "inQuad", paused = true})
+	ui.animation_seek(d, 50)
+	ui.wait(h, 20)
+	eased := width(t, h, "eased")
+	testing.expectf(t, eased > 85 && eased < 95, "a quarter of the way, got %v", eased)
+
+	// In turn, sharing the duration; by percentage, each from the stop before.
+	e := ui.animate("#turns", {}, {duration = 200, ease = "linear", paused = true, keyframes = {
+		{props = {{"width", 100}}},
+		{props = {{"width", 60}}},
+	}})
+	ui.animation_seek(e, 100)
+	ui.wait(h, 20)
+	testing.expect_value(t, width(t, h, "turns"), 100)
+	ui.animation_seek(e, 200)
+	ui.wait(h, 20)
+	testing.expect_value(t, width(t, h, "turns"), 60)
+	f := ui.animate("#stops", {}, {duration = 200, ease = "linear", paused = true, keyframes = {
+		{at = 0, props = {{"width", 20}}},
+		{at = 50, props = {{"width", 120}}},
+		{at = 100, props = {{"width", 60}}},
+	}})
+	ui.animation_seek(f, 50)
+	ui.wait(h, 20)
+	testing.expect_value(t, width(t, h, "stops"), 70)
+	ui.animation_seek(f, 150)
+	ui.wait(h, 20)
+	testing.expect_value(t, width(t, h, "stops"), 90)
+	for x in ([]ui.Animation{a, b, c, d, e, f}) {ui.release_animation(x)}
+}
