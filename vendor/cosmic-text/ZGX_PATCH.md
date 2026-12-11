@@ -619,7 +619,7 @@ make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
 plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
 held 9 KB. `FontSystem::shape_plans_made` counts them for a test.
 
-## Linux glyph masks as Skia fills them (zgx-cosmic-text 0.19.19)
+## Linux glyph masks as Skia fills them (zgx-cosmic-text 0.19.17)
 
 On Linux (`unix`, not Apple, not Android) `Hinted::image` fills a glyph's
 outline with `aaa::skia_glyph_mask`, not zeno: Chrome's A8 glyph mask, byte

@@ -234,11 +234,19 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     view
 }
 
-/// Calls its function as it drops: with its node.
+/// Calls its function as it drops: with its node (unless a build of its
+/// tree taking its place calls it instead, `native::carried`).
 struct Cleanup((Callback, *mut c_void, *mut c_void));
 impl Drop for Cleanup {
     fn drop(&mut self) {
         let (f, data, user) = self.0;
+        if crate::native::carried((
+            f as usize as u64,
+            data as usize as u64,
+            user as usize as u64,
+        )) {
+            return;
+        }
         // SAFETY: the caller's, live while the node is.
         unsafe { f(data, user) }
     }
@@ -618,4 +626,258 @@ unsafe fn mapped(view: View, map: &RawProp, to: &RawProp) -> View {
         let styles = out.get_or_insert_with(zgx::style::Styles::new);
         crate::lower::apply(styles, prop, &crate::node::Lit::Num(value));
     })
+}
+
+// Persisted states (`ui.persist`'s, for C and Odin): each key one JSON file
+// in the storage directory, read the first time it is asked for, and saved
+// as a script's are (`crate::persist`): a change begins 250 ms, after which
+// every value changed since goes to a writer thread, which renames a whole
+// file over the old one.
+
+/// What a persisted state holds, as JSON.
+#[doc(hidden)]
+pub trait Persisted: Clone + PartialEq + 'static {
+    /// `json` as one, if it is one.
+    fn from_json(json: &serde_json::Value) -> Option<Self>;
+    /// It as JSON text.
+    fn to_json(&self) -> String;
+}
+impl Persisted for i64 {
+    fn from_json(json: &serde_json::Value) -> Option<Self> {
+        json.as_i64()
+    }
+    fn to_json(&self) -> String {
+        self.to_string()
+    }
+}
+impl Persisted for f64 {
+    fn from_json(json: &serde_json::Value) -> Option<Self> {
+        json.as_f64()
+    }
+    fn to_json(&self) -> String {
+        serde_json::Number::from_f64(*self).map_or_else(|| "null".into(), |n| n.to_string())
+    }
+}
+impl Persisted for bool {
+    fn from_json(json: &serde_json::Value) -> Option<Self> {
+        json.as_bool()
+    }
+    fn to_json(&self) -> String {
+        self.to_string()
+    }
+}
+impl Persisted for String {
+    fn from_json(json: &serde_json::Value) -> Option<Self> {
+        json.as_str().map(str::to_owned)
+    }
+    fn to_json(&self) -> String {
+        serde_json::Value::String(self.clone()).to_string()
+    }
+}
+
+/// A persisted state: its file, and its JSON if it changed since saved.
+struct Kept {
+    path: Option<std::path::PathBuf>,
+    changed: Box<dyn Fn() -> Option<String>>,
+    signal: Box<dyn std::any::Any>,
+}
+enum Saving {
+    Write(std::path::PathBuf, String),
+    Barrier(std::sync::mpsc::Sender<()>),
+}
+#[derive(Default)]
+struct Store {
+    dir: Option<std::path::PathBuf>,
+    kept: std::collections::HashMap<String, Rc<Kept>>,
+    watches: Vec<zgx::reactive::Effect>,
+    dirty: Vec<String>,
+    scheduled: bool,
+    warned: bool,
+    writer: Option<(std::sync::mpsc::Sender<Saving>, std::thread::JoinHandle<()>)>,
+}
+impl Drop for Store {
+    fn drop(&mut self) {
+        // What changed in the last 250 ms is saved before the thread goes.
+        for key in std::mem::take(&mut self.dirty) {
+            if let Some(kept) = self.kept.get(&key)
+                && let (Some(path), Some(json)) = (&kept.path, (kept.changed)())
+                && let Err(e) = crate::persist::write(path, &json)
+            {
+                eprintln!("zgx: persisted {}: {e}", path.display());
+            }
+        }
+        if let Some((tx, thread)) = self.writer.take() {
+            drop(tx);
+            let _ = thread.join();
+        }
+    }
+}
+thread_local! {
+    static STORE: RefCell<Store> = RefCell::default();
+}
+
+/// Where this thread's persisted states are saved from now on: a
+/// directory (`crate::app_data_dir` of an app's id), or none (kept until
+/// the app quits). States made before keep where they were.
+#[doc(hidden)]
+pub fn persist_dir(dir: Option<std::path::PathBuf>) {
+    STORE.with(|store| store.borrow_mut().dir = dir);
+}
+
+/// The state saved under `key`: read from its file the first time (or
+/// `initial`, with none or one that isn't a `T`), the same state after.
+/// None if `key` holds another type's state.
+#[doc(hidden)]
+pub fn persisted<T: Persisted>(runtime: &Runtime, key: &str, initial: T) -> Option<Signal<T>> {
+    if let Some(kept) = STORE.with(|store| store.borrow().kept.get(key).cloned()) {
+        return kept.signal.downcast_ref::<Signal<T>>().cloned();
+    }
+    let path = STORE.with(|store| {
+        let store = store.borrow();
+        let dir = store.dir.as_ref()?;
+        Some(dir.join(format!("{}.json", crate::persist::file_name(key))))
+    });
+    let loaded = path
+        .as_deref()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|json| T::from_json(&json));
+    let value = loaded.unwrap_or(initial);
+    let signal = runtime.signal(value.clone());
+    let saved = Rc::new(RefCell::new(value));
+    let changed = {
+        let (signal, saved) = (signal.clone(), saved.clone());
+        Box::new(move || {
+            signal.with_untracked(|now| {
+                let changed = *now != *saved.borrow();
+                changed.then(|| {
+                    *saved.borrow_mut() = now.clone();
+                    now.to_json()
+                })
+            })
+        })
+    };
+    let kept = Rc::new(Kept {
+        path,
+        changed,
+        signal: Box::new(signal.clone()),
+    });
+    STORE.with(|store| store.borrow_mut().kept.insert(key.to_owned(), kept));
+    let (key, watched) = (key.to_owned(), signal.clone());
+    let watch = runtime.untracked(|| {
+        runtime.effect(move || {
+            if watched.with(|now| *now != *saved.borrow()) {
+                mark(&key);
+            }
+        })
+    });
+    STORE.with(|store| store.borrow_mut().watches.push(watch));
+    Some(signal)
+}
+
+fn mark(key: &str) {
+    let start = STORE.with(|store| {
+        let mut store = store.borrow_mut();
+        if !store.dirty.iter().any(|k| k == key) {
+            store.dirty.push(key.to_owned());
+        }
+        !std::mem::replace(&mut store.scheduled, true)
+    });
+    if !start {
+        return;
+    }
+    // No interface shows (and so no timer): saved at once.
+    if !TIMERS.with(crate::timers::Timers::has_tasks) {
+        flush();
+    } else {
+        spawn(async {
+            zgx::timer::sleep(Duration::from_millis(250)).await;
+            flush();
+        });
+    }
+}
+
+/// Hands every changed value to the writer.
+fn flush() {
+    let changed: Vec<Rc<Kept>> = STORE.with(|store| {
+        let mut store = store.borrow_mut();
+        store.scheduled = false;
+        let dirty = std::mem::take(&mut store.dirty);
+        dirty
+            .iter()
+            .filter_map(|key| store.kept.get(key).cloned())
+            .collect()
+    });
+    for kept in changed {
+        let Some(json) = (kept.changed)() else {
+            continue;
+        };
+        match &kept.path {
+            Some(path) => send(Saving::Write(path.clone(), json)),
+            None => STORE.with(|store| {
+                if !std::mem::replace(&mut store.borrow_mut().warned, true) {
+                    eprintln!(
+                        "zgx: persisted states have no storage (an application id, or \
+                         zgx_persist_storage), so they last until the app quits"
+                    );
+                }
+            }),
+        }
+    }
+}
+fn send(job: Saving) {
+    STORE.with(|store| {
+        let mut store = store.borrow_mut();
+        let (tx, _) = store.writer.get_or_insert_with(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<Saving>();
+            let thread = std::thread::Builder::new()
+                .name("zgx-persisted".into())
+                .stack_size(256 * 1024)
+                .spawn(move || {
+                    while let Ok(job) = rx.recv() {
+                        match job {
+                            Saving::Write(path, json) => {
+                                if let Err(e) = crate::persist::write(&path, &json) {
+                                    eprintln!("zgx: persisted {}: {e}", path.display());
+                                }
+                            }
+                            Saving::Barrier(done) => {
+                                let _ = done.send(());
+                            }
+                        }
+                    }
+                })
+                .expect("start the persisted states' writer");
+            (tx, thread)
+        });
+        let _ = tx.send(job);
+    });
+}
+
+/// Saves what changed and waits until it is on disk.
+#[doc(hidden)]
+pub fn save_persisted() {
+    flush();
+    if STORE.with(|store| store.borrow().writer.is_none()) {
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    send(Saving::Barrier(tx));
+    let _ = rx.recv();
+}
+
+/// The interface is over: what changed is saved, and its states let go
+/// (the next interface reads its own from the files).
+#[doc(hidden)]
+pub fn end_persisted() {
+    save_persisted();
+    let (kept, watches) = STORE.with(|store| {
+        let mut store = store.borrow_mut();
+        (
+            std::mem::take(&mut store.kept),
+            std::mem::take(&mut store.watches),
+        )
+    });
+    // Outside the borrow: a state let go may drop what reads it.
+    drop((watches, kept));
 }

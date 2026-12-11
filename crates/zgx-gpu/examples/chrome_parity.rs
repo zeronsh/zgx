@@ -18,6 +18,9 @@
 //! and, for text, each line's baseline and each character's left edge (by
 //! its index in the text). Each page, opened at `#geometry`, writes the same
 //! from Chrome's layout; `run.py` compares the two.
+#[path = "chrome_parity/svg.rs"]
+mod svg;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use zgx::canvas::GradientStop;
@@ -27,6 +30,8 @@ use zgx::scene::{BlendMode, BoxShadow, Color, Insets, Transform};
 use zgx::widgets::Ui;
 use zgx_gpu::GpuRenderer;
 
+#[path = "chrome_parity/backgrounds.rs"]
+mod backgrounds;
 #[path = "chrome_parity/borders.rs"]
 mod borders;
 #[path = "chrome_parity/clips.rs"]
@@ -1255,6 +1260,7 @@ fn scenes() -> Vec<Scene> {
     .chain(filters::scenes())
     .chain(clips::scenes())
     .chain(text_breadth::scenes())
+    .chain(backgrounds::scenes())
     .collect()
 }
 
@@ -1437,7 +1443,7 @@ fn render(dir: &std::path::Path, scale: f32) {
                 None => scene.name == *want || scene.category == *want,
             })
     };
-    for scene in scenes().into_iter().filter(chosen) {
+    for scene in scenes().into_iter().chain(svg::scenes()).filter(chosen) {
         let (w, h) = (
             (scene.width * scale).round() as u32,
             (scene.height * scale).round() as u32,

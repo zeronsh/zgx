@@ -23,7 +23,9 @@ use zgx::reactive::{Effect, Signal};
 use zgx_audio::{
     Audio, Bus, Config, Curve, EffectHandle, Interpolation, Offline, PanLaw, Play, Pull, Ramp,
     Sound, Source, Time, Voice,
-    effects::{Compressor, Delay, Duck, HighPass, LowPass, Peaking, Reverb, Slope},
+    effects::{
+        Binaural, Compressor, Delay, Duck, HighPass, HrtfSet, LowPass, Peaking, Reverb, Slope,
+    },
 };
 use zgx_script::native::{Callback, lent};
 
@@ -349,6 +351,27 @@ pub unsafe extern "C" fn zgx_audio_pull_release(pull: *mut c_void) {
     // SAFETY: the caller's.
     drop(unsafe { Box::from_raw(pull.cast::<Pull>()) });
 }
+/// Whether the app's output should be running: false once the quiet after
+/// the last sound has lasted (`zgx_audio_pull_fill` said so), until a sound
+/// wakes it.
+///
+/// # Safety
+/// `pull` is `zgx_audio_pulled`'s, used by one thread at a time.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_audio_pull_running(pull: *const c_void) -> bool {
+    // SAFETY: the caller's.
+    unsafe { &*pull.cast::<Pull>() }.running()
+}
+/// The app's output now runs at `rate` frames a second (its device changed):
+/// the engine mixes at it from the next fill.
+///
+/// # Safety
+/// `pull` is `zgx_audio_pulled`'s, used by one thread at a time.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_audio_pull_set_rate(pull: *mut c_void, rate: u32) {
+    // SAFETY: the caller's.
+    unsafe { &mut *pull.cast::<Pull>() }.set_rate(rate);
+}
 
 /// Lets go of the thread's engine, if it isn't an app's: what plays stops.
 #[unsafe(no_mangle)]
@@ -392,6 +415,37 @@ pub extern "C" fn zgx_audio_prewarm() {
 #[unsafe(no_mangle)]
 pub extern "C" fn zgx_audio_ui_sounds_enabled() -> bool {
     host().is_none_or(|h| h.ui_sounds.get())
+}
+/// Follows the user's interface-sound setting, as an app with its own
+/// output passes it on: off, the `ui` bus is silent and every other plays
+/// on. False with no engine.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_audio_set_ui_sounds(enabled: bool) -> bool {
+    let Some(host) = host() else {
+        return false;
+    };
+    host.ui_sounds.set(enabled);
+    host.audio.set_ui_sounds(enabled).is_ok()
+}
+/// The engine's frames a second; 0 with none.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_audio_rate() -> u32 {
+    host().map_or(0, |h| h.audio.rate())
+}
+/// How many blocks took each number of microseconds to mix (the last
+/// entry: that long or longer) since the engine was made, the first `room`
+/// into `out`; how many entries there are (0 with no engine).
+///
+/// # Safety
+/// `out` holds `room` (null if 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_audio_block_times(out: *mut u32, room: usize) -> usize {
+    let times = host().map(|h| h.audio.block_times()).unwrap_or_default();
+    for (i, n) in times.iter().take(room).enumerate() {
+        // SAFETY: the caller's: room for `room`.
+        unsafe { *out.add(i) = *n };
+    }
+    times.len()
 }
 
 /// What the mixer has done (`audio.stats()`), and when sound is heard:
@@ -726,6 +780,27 @@ pub unsafe extern "C" fn zgx_sound_duration(s: *const c_void) -> f64 {
     // SAFETY: the caller's.
     unsafe { slot(s) }.duration.get()
 }
+/// Its frames, channels and rate into `out`; false (nothing written) until
+/// it's decoded.
+///
+/// # Safety
+/// `s` is a live sound; `out` holds three.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_sound_format(s: *const c_void, out: *mut [u64; 3]) -> bool {
+    // SAFETY: the caller's.
+    let sound = unsafe { slot(s) }.sound.borrow();
+    let Some(sound) = sound.as_ref() else {
+        return false;
+    };
+    let format = [
+        sound.frames() as u64,
+        sound.channels() as u64,
+        u64::from(sound.rate()),
+    ];
+    // SAFETY: the caller's.
+    unsafe { *out = format };
+    true
+}
 
 /// Why it couldn't be loaded, lent to `f`, followed: false (and `f` not
 /// called) while it could.
@@ -801,7 +876,7 @@ pub struct VoiceCell {
     /// The frame the next call lands on (`zgx_voice_at`).
     at: Cell<Option<Time>>,
     /// What follows state into its gain, pan and pitch.
-    follows: RefCell<[Option<Effect>; 3]>,
+    follows: RefCell<[Option<Effect>; 4]>,
 }
 impl VoiceCell {
     /// Its voice, for the next call: at the frame `zgx_voice_at` set.
@@ -821,7 +896,9 @@ impl VoiceCell {
 /// `looping`, between `loop_start` and `loop_end` seconds into the sound
 /// (`loop_end` at most `loop_start`: the whole); kept over lower
 /// `priority` when every voice plays; faded in over `fade_in` seconds along
-/// `fade_curve`; panned by `law` (0 a balance, 1 equal power).
+/// `fade_curve`; panned by `law` (0 a balance, 1 equal power); through its
+/// own low-pass at `cutoff` Hz (0: none); started `offset` seconds into the
+/// sound; sent to up to two buses (null: none) at their levels.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RawPlay {
@@ -840,6 +917,10 @@ pub struct RawPlay {
     pub law: u32,
     pub priority: i8,
     pub looping: bool,
+    pub cutoff: f32,
+    pub offset: f64,
+    pub send_buses: [*const c_void; 2],
+    pub send_levels: [f32; 2],
 }
 
 /// A play, as asked.
@@ -855,6 +936,10 @@ struct Spec {
     priority: i8,
     fade_in: Option<Ramp>,
     law: PanLaw,
+    cutoff: Option<f32>,
+    /// Seconds into the sound.
+    offset: f64,
+    sends: Vec<(Bus, f32)>,
 }
 impl Default for Spec {
     fn default() -> Self {
@@ -869,6 +954,9 @@ impl Default for Spec {
             priority: 0,
             fade_in: None,
             law: PanLaw::Balance,
+            cutoff: None,
+            offset: 0.,
+            sends: Vec::new(),
         }
     }
 }
@@ -904,6 +992,13 @@ unsafe fn spec(host: &Host, raw: &RawPlay, default_bus: &str) -> Spec {
             1 => PanLaw::EqualPower,
             _ => PanLaw::Balance,
         },
+        cutoff: (raw.cutoff > 0.).then_some(raw.cutoff),
+        offset: if raw.offset > 0. { raw.offset } else { 0. },
+        sends: (raw.send_buses.iter().zip(raw.send_levels))
+            .filter(|(b, _)| !b.is_null())
+            // SAFETY: the caller's: live buses.
+            .map(|(b, level)| (unsafe { bus_of(*b) }.bus.clone(), level))
+            .collect(),
     }
 }
 
@@ -924,7 +1019,17 @@ impl Spec {
         if let Some(fade) = self.fade_in {
             play = play.fade_in(fade);
         }
+        if let Some(hz) = self.cutoff {
+            play = play.cutoff(hz);
+        }
+        for (bus, level) in &self.sends {
+            play = play.send(bus, *level);
+        }
         play
+    }
+    /// Its offset in frames of a sound at `rate`.
+    fn offset_at(&self, rate: u32) -> u64 {
+        (self.offset * f64::from(rate)).round() as u64
     }
 }
 
@@ -967,7 +1072,7 @@ fn start(sound: &Sound, cell: &Rc<VoiceCell>, spec: Spec) {
         cell.playing.set(false);
         return;
     };
-    let mut play = spec.play();
+    let mut play = spec.play().offset(spec.offset_at(sound.rate()));
     if spec.looping {
         play = match spec.loop_points {
             Some((start, end)) => {
@@ -1003,7 +1108,8 @@ fn track(host: &Host, voice: Voice, cell: &Rc<VoiceCell>, spec: &Spec) {
     }
 }
 
-/// What sets a voice's gain (0), pan (1) or pitch (2), with the glide.
+/// What sets a voice's gain (0), pan (1), pitch (2) or cutoff (3), with the
+/// glide.
 fn voice_setter(voice: &Voice, which: usize) -> impl Fn(f32) + 'static {
     let voice = voice.clone();
     move |value| {
@@ -1011,7 +1117,8 @@ fn voice_setter(voice: &Voice, which: usize) -> impl Fn(f32) + 'static {
         let _ = match which {
             0 => voice.set_gain(value, ramp),
             1 => voice.set_pan(value, ramp),
-            _ => voice.set_pitch(value, ramp),
+            2 => voice.set_pitch(value, ramp),
+            _ => voice.set_cutoff(value, ramp),
         };
     }
 }
@@ -1176,9 +1283,9 @@ pub unsafe extern "C" fn zgx_voice_fade(v: *const c_void, gain: f32, seconds: f6
     }
 }
 
-/// Sets its gain (`which` 0), pan (1) or pitch (2) to `value`, or follows
-/// it from `state` (a number state) if one is given, replacing what
-/// followed before.
+/// Sets its gain (`which` 0), pan (1), pitch (2) or own low-pass's cutoff
+/// (3, Hz) to `value`, or follows it from `state` (a number state) if one
+/// is given, replacing what followed before.
 ///
 /// # Safety
 /// `v` is a live voice; `state` null or a live number state.
@@ -1191,7 +1298,7 @@ pub unsafe extern "C" fn zgx_voice_set(
 ) {
     // SAFETY: the caller's.
     let cell = unsafe { cell(v) };
-    let which = which.min(2) as usize;
+    let which = which.min(3) as usize;
     cell.follows.borrow_mut()[which] = None;
     let Some(voice) = cell.voice() else {
         return;
@@ -1204,6 +1311,26 @@ pub unsafe extern "C" fn zgx_voice_set(
             cell.follows.borrow_mut()[which] = Some(unsafe { follow(&host, state, set) })
         }
         (false, None) => {}
+    }
+}
+
+/// Mixes it into `bus` too, at `level` (a gain) over `seconds`: a send (to
+/// a bus with a reverb, a binaural effect). Two buses at most: a third is
+/// refused until one is brought to 0, which takes it away.
+///
+/// # Safety
+/// `v` is a live voice; `bus` a live bus.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_voice_send(
+    v: *const c_void,
+    bus: *const c_void,
+    level: f32,
+    seconds: f64,
+) {
+    // SAFETY: the caller's.
+    let (cell, bus) = unsafe { (cell(v), &bus_of(bus).bus) };
+    if let Some(voice) = cell.voice() {
+        let _ = voice.set_send(bus, level, Ramp::seconds(seconds.max(0.)));
     }
 }
 
@@ -1809,7 +1936,8 @@ pub type EffectTailFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_voi
 
 /// An effect of the app's: its parameters (`count`), its functions, and
 /// their words, which `free` lets go of (on the app's thread) once the
-/// effect is gone.
+/// effect is gone; given `side`'s level each block (null: none, the
+/// context's side chain).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RawCustomEffect {
@@ -1821,6 +1949,7 @@ pub struct RawCustomEffect {
     pub data: *mut c_void,
     pub user: *mut c_void,
     pub free: Option<Callback>,
+    pub side: *const c_void,
 }
 
 /// The app's effect, as zgx-audio runs it.
@@ -1923,12 +2052,19 @@ pub unsafe extern "C" fn zgx_bus_add_custom_effect(
         })
         .collect();
     let names = parameters.iter().map(|p| p.name).collect();
+    let side = raw.side;
     let custom = Custom { parameters, raw };
     let Some(host) = host() else {
         return std::ptr::null();
     };
     // SAFETY: the caller's.
-    match unsafe { bus_of(b) }.bus().add_effect(custom) {
+    let bus = unsafe { bus_of(b) }.bus();
+    let added = match side.is_null() {
+        true => bus.add_effect(custom),
+        // SAFETY: the caller's: a live bus.
+        false => bus.add_effect_keyed(custom, &unsafe { bus_of(side) }.bus),
+    };
+    match added {
         // SAFETY: no states.
         Ok(handle) => unsafe { effect_handle(&host, handle, names, &[]) },
         Err(_) => std::ptr::null(),
@@ -1979,8 +2115,173 @@ pub unsafe extern "C" fn zgx_effect_context_block(cx: *const c_void, out: *mut u
     // SAFETY: the caller's.
     unsafe { out.cast::<[u64; 3]>().write(block) };
 }
+/// The level of the bus the effect was given as its side chain over the
+/// block before this one (the root of its mean square); not a number for
+/// an effect added without one.
+///
+/// # Safety
+/// `cx` is the context an effect's process was given, for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_effect_context_side_chain(cx: *const c_void) -> f32 {
+    // SAFETY: the caller's.
+    unsafe { context(cx) }.side_chain().unwrap_or(f32::NAN)
+}
+
+// Sound in two ears.
+
+/// A set of head-related impulse responses: `count` directions (unit
+/// vectors, y up, -z ahead, x right) and each one's left and right
+/// responses, `taps` samples each, direction by direction, at `rate`
+/// (copied). Null, with why lent to `error` (if given), if they aren't one.
+///
+/// # Safety
+/// `directions` holds `count`; `left` and `right` `count * taps` each.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_hrtf_set_new(
+    rate: u32,
+    directions: *const [f32; 3],
+    count: usize,
+    left: *const f32,
+    right: *const f32,
+    taps: usize,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    let list = |at: *const f32| match at.is_null() || taps == 0 {
+        true => vec![Vec::new(); count],
+        // SAFETY: the caller's: `count * taps`.
+        false => unsafe { std::slice::from_raw_parts(at, count * taps) }
+            .chunks(taps)
+            .map(<[f32]>::to_vec)
+            .collect(),
+    };
+    let directions = match directions.is_null() || count == 0 {
+        true => Vec::new(),
+        // SAFETY: the caller's.
+        false => unsafe { std::slice::from_raw_parts(directions, count) }.to_vec(),
+    };
+    match HrtfSet::new(rate, directions, list(left), list(right)) {
+        Ok(set) => Arc::into_raw(Arc::new(set)).cast(),
+        Err(why) => {
+            if let Some(f) = error {
+                let why = why.to_string();
+                // SAFETY: the caller's.
+                unsafe { f(data, user, why.as_ptr(), why.len()) }
+            }
+            std::ptr::null()
+        }
+    }
+}
+/// Lets go of a set: effects made with it keep it.
+///
+/// # Safety
+/// `set` is `zgx_hrtf_set_new`'s, let go once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_hrtf_set_release(set: *const c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Arc::from_raw(set.cast::<HrtfSet>()) });
+}
+/// Puts the bus's sound in two ears, from `azimuth` degrees (-180 to 180,
+/// 0 ahead, 90 right) and `elevation` (-90 to 90), through `set` (null:
+/// a spherical head, made at the engine's rate): the effect, whose
+/// parameters are those two (each not a number for 0, or followed from its
+/// state in `states`); or null.
+///
+/// # Safety
+/// `b` is a live bus; `set` null or live; `values` has 2, `states` 2
+/// (null, or live number states).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_bus_add_binaural(
+    b: *const c_void,
+    set: *const c_void,
+    values: *const f32,
+    states: *const *const c_void,
+) -> *const c_void {
+    let Some(host) = host() else {
+        return std::ptr::null();
+    };
+    // SAFETY: the caller's.
+    let (bus, values, states) = unsafe {
+        (
+            bus_of(b).bus(),
+            &*values.cast::<[f32; 2]>(),
+            &*states.cast::<[*const c_void; 2]>(),
+        )
+    };
+    let binaural = match set.is_null() {
+        true => Binaural::spherical(),
+        // SAFETY: the caller's: a live set, counted once more here.
+        false => Binaural::new(unsafe {
+            Arc::increment_strong_count(set.cast::<HrtfSet>());
+            Arc::from_raw(set.cast::<HrtfSet>())
+        }),
+    };
+    let v = |i: usize| match values[i].is_nan() {
+        true => 0.,
+        false => values[i],
+    };
+    match bus.add_effect(binaural.facing(v(0), v(1))) {
+        // SAFETY: the caller's.
+        Ok(handle) => unsafe { effect_handle(&host, handle, vec!["azimuth", "elevation"], states) },
+        Err(_) => std::ptr::null(),
+    }
+}
 
 // WAV files.
+
+/// What a WAV file's samples are lent to: `len` samples, `channels`
+/// interleaved, at `rate`.
+pub type SamplesFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    at: *const f32,
+    len: usize,
+    channels: u32,
+    rate: u32,
+);
+
+/// Reads a WAV file's bytes (8, 16, 24 or 32-bit PCM, or 32 or 64-bit
+/// float), its samples lent to `f`. False, with why lent to `error` (if
+/// given), if they aren't one.
+///
+/// # Safety
+/// `bytes` holds `len`; `f` a function of this type; `error` null or one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_wav_read(
+    at: *const u8,
+    len: usize,
+    f: SamplesFn,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    match zgx_audio::wav::read(unsafe { bytes(at, len) }) {
+        Ok(wav) => {
+            // SAFETY: the caller's: lent for the call.
+            unsafe {
+                f(
+                    data,
+                    user,
+                    wav.samples.as_ptr(),
+                    wav.samples.len(),
+                    wav.channels as u32,
+                    wav.rate,
+                )
+            };
+            true
+        }
+        Err(why) => {
+            if let Some(e) = error {
+                let why = why.to_string();
+                // SAFETY: the caller's.
+                unsafe { e(data, user, why.as_ptr(), why.len()) }
+            }
+            false
+        }
+    }
+}
 
 /// Writes `len` samples (`channels` interleaved, at `rate`) to `path` as a
 /// WAV file: `encoding` 0 16-bit, 1 24-bit, 2 32-bit float. False, with

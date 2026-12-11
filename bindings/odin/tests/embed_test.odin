@@ -52,6 +52,33 @@ a_terminal_session_before_its_platform_terminal :: proc(t: ^testing.T) {
 	testing.expect(t, ui.has_text(h, "gone"))
 }
 
+@(test)
+a_terminal_palette_numbers_its_colours_as_programs_do :: proc(t: ^testing.T) {
+	p := ui.Term_Palette {
+		foreground = 0xdcdfe4,
+		background = 0x16181c,
+		cursor     = 0xff0000,
+	}
+	p.ansi[1] = 0xcc6666
+	testing.expect_value(t, ui.term_palette_color(p, 1), 0xcc6666)
+	// The cube: 16 black, then 40 a level up from 55; 231 white.
+	testing.expect_value(t, ui.term_palette_color(p, 16), 0x000000)
+	testing.expect_value(t, ui.term_palette_color(p, 17), 0x00005f)
+	testing.expect_value(t, ui.term_palette_color(p, 196), 0xff0000)
+	testing.expect_value(t, ui.term_palette_color(p, 231), 0xffffff)
+	// Greys from 8 in tens.
+	testing.expect_value(t, ui.term_palette_color(p, 232), 0x080808)
+	testing.expect_value(t, ui.term_palette_color(p, 255), 0xeeeeee)
+	testing.expect_value(t, ui.term_palette_color(p, 256), 0xdcdfe4)
+	testing.expect_value(t, ui.term_palette_color(p, 257), 0x16181c)
+	testing.expect_value(t, ui.term_palette_color(p, 258), 0xff0000)
+	// Dim: two thirds of each channel.
+	testing.expect_value(t, ui.term_palette_color(p, 260), 0x884444)
+	testing.expect_value(t, ui.term_palette_color(p, 267), 0xdcdfe4)
+	testing.expect_value(t, ui.term_palette_color(p, 268), 0x929498)
+	testing.expect_value(t, ui.term_palette_color(p, 999), 0xdcdfe4)
+}
+
 web_failed: string
 hear_web_failure :: proc(ok: bool, text: string) {
 	if !ok {web_failed = strings.clone(text, context.temp_allocator)}
@@ -130,4 +157,40 @@ a_session_runs_its_command_and_shows_what_it_wrote :: proc(t: ^testing.T) {
 	ui.session_resize(s, {columns = 20, rows = 3})
 	testing.expect_value(t, ui.session_size(s).columns, 20)
 	ui.session_set_palette(s, {foreground = 0xffffff})
+}
+
+served: [dynamic]string
+serve_app :: proc(r: ui.Scheme_Request, answer: ui.Scheme_Answer) {
+	append(&served, strings.clone(r.url, context.temp_allocator))
+	if strings.has_suffix(r.url, "missing") {
+		ui.scheme_fail(answer)
+		return
+	}
+	ui.scheme_respond(answer, 200, transmute([]u8)string("<p>served</p>"), "Content-Type: text/html")
+}
+web_found: int
+hear_found :: proc(found: bool, matches: int) {web_found = matches if found else -2}
+only_links :: proc(n: ui.Navigation) -> bool {return n.kind == .Link && n.main_frame}
+
+// A page made with scripts and a scheme it serves; before its engine,
+// find finds nothing and its history is empty.
+@(test)
+a_page_takes_scripts_schemes_and_a_navigation_policy :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	page := ui.web({profile = "ephemeral", scripts = {{source = "window.a = 1"}, {source = "window.b = 2", main_frame_only = true}}, schemes = {{"myapp", serve_app}}})
+	defer ui.release_web(page)
+	ui.mount(h, ui.column({ui.webview({web = page, html = "<img src='myapp://logo'>"}, {ui.grow(1)}), ui.text({"under"})}))
+	testing.expect(t, ui.has_text(h, "under"))
+	web_found = 99
+	ui.web_find(page, "zgx", hear_found)
+	testing.expect_value(t, web_found, -2)
+	testing.expect_value(t, len(ui.web_history(page)), 0)
+	testing.expect_value(t, len(ui.web_history(page, forward = true)), 0)
+	ui.web_navigation_policy(page, only_links)
+	ui.web_navigation_policy(page, nil)
+	// Told, kept for an engine or dropped.
+	ui.web_print(page)
+	ui.web_clear_find(page)
+	ui.web_go_to_history(page, -1)
 }

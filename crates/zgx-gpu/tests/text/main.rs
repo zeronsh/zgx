@@ -13,6 +13,9 @@ mod color_glyphs;
 mod core_text_glyphs;
 #[path = "../decoration_lines.rs"]
 mod decoration_lines;
+#[cfg(windows)]
+#[path = "../direct_write_glyphs.rs"]
+mod direct_write_glyphs;
 #[path = "../editor_mark_turn.rs"]
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
@@ -32,6 +35,9 @@ mod flex_wrap_text;
 mod font_replace;
 #[path = "../generic_first_family.rs"]
 mod generic_first_family;
+#[cfg(target_os = "macos")]
+#[path = "../glyph_phase.rs"]
+mod glyph_phase;
 #[path = "../gradient_text.rs"]
 mod gradient_text;
 #[cfg(target_os = "macos")]

@@ -183,6 +183,13 @@ struct Zoom {
     /// drawing changing every frame still shows anew as each lands.
     change: bool,
 }
+/// A raster's side `points` long at `scale`: its device pixels, rounded up.
+/// A whole number a hair over (f32's error in a box snapped to pixels:
+/// 44.800003 points at 1.25x are 56.000004) is that number, not one pixel
+/// more, which the raster drawn over the box would be squeezed out of.
+fn device_pixels(points: f32, scale: f32) -> f32 {
+    (points * scale - 1e-3).ceil()
+}
 impl Zoom {
     /// `canvas`'s raster under `view` in a `width` by `height` box at
     /// `scale`, made off the frame from `due` on (in its own rasterizer, in
@@ -196,8 +203,8 @@ impl Zoom {
         fonts: CanvasFonts,
     ) -> Self {
         let size = [
-            (width * scale).ceil() as i32,
-            (height * scale).ceil() as i32,
+            device_pixels(width, scale) as i32,
+            device_pixels(height, scale) as i32,
         ];
         let done: Arc<Mutex<Option<Made>>> = Arc::default();
         let cancel: Arc<std::sync::atomic::AtomicBool> = Arc::default();
@@ -596,6 +603,13 @@ fn commands_bounds(commands: &[Draw]) -> Option<[f32; 4]> {
                 (0., 0.),
             ),
             Draw::Image { rect, .. } => within(&Path::rectangle(*rect), 0., (0., 0.)),
+            Draw::ImagePattern {
+                tile, repeat, area, ..
+            } => {
+                if let Some(cover) = zgx::canvas::pattern_cover(*tile, *repeat, *area) {
+                    within(&Path::rectangle(cover), 0., (0., 0.));
+                }
+            }
             // Grown by its spread and blurred three sigmas out.
             Draw::Shadow {
                 path,
@@ -609,6 +623,7 @@ fn commands_bounds(commands: &[Draw]) -> Option<[f32; 4]> {
                 (offset.x, offset.y),
             ),
             Draw::Clip { .. } | Draw::Restore => {}
+            _ => {}
         }
     }
     out
@@ -1165,8 +1180,8 @@ impl CanvasCache {
             ));
         }
         let size = [
-            (width * scale).ceil() as i32,
-            (height * scale).ceil() as i32,
+            device_pixels(width, scale) as i32,
+            device_pixels(height, scale) as i32,
         ];
         self.clock = self.clock.wrapping_add(1);
         if !wait {
@@ -1773,6 +1788,80 @@ fn path(path: &Path) -> Option<sk::Path> {
     }
     builder.finish()
 }
+/// `image`'s pixels, premultiplied, as tiny-skia draws them.
+fn premultiplied(image: &ImageData) -> Result<sk::Pixmap, GpuError> {
+    let mut premultiplied = image.pixels().to_vec();
+    if !image.is_premultiplied() {
+        for p in premultiplied.as_chunks_mut::<4>().0 {
+            let alpha = u16::from(p[3]);
+            for channel in &mut p[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+        }
+    }
+    let size = sk::IntSize::from_wh(image.width(), image.height())
+        .ok_or_else(|| GpuError("invalid canvas image".into()))?;
+    sk::Pixmap::from_vec(premultiplied, size).ok_or_else(|| GpuError("invalid canvas image".into()))
+}
+/// `image` stretched to `tile` and repeated over `area` as `repeat` says
+/// (`Draw::ImagePattern`): one pattern, sampled where each pixel falls, so
+/// copies meet without a seam. A picture with no pixels to read draws
+/// nothing.
+fn draw_image_pattern(
+    pixmap: &mut sk::Pixmap,
+    image: &ImageData,
+    (tile, repeat, area, opacity): (zgx::scene::Rect, (bool, bool), zgx::scene::Rect, f32),
+    transform: sk::Transform,
+    clip: Option<&sk::Mask>,
+) -> Result<(), GpuError> {
+    if ![tile.x, tile.y, tile.width, tile.height, opacity]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err(GpuError("invalid canvas image".into()));
+    }
+    let Some(cover) = zgx::canvas::pattern_cover(tile, repeat, area) else {
+        return Ok(());
+    };
+    if tile.width <= 0.
+        || tile.height <= 0.
+        || opacity <= 0.
+        || image.pixels().len() != image.width() as usize * image.height() as usize * 4
+    {
+        return Ok(());
+    }
+    let picture = premultiplied(image)?;
+    let (source_w, source_h) = (image.width() as f32, image.height() as f32);
+    // (One spread both ways: where it lies once, `cover` keeps to its row
+    // or column.)
+    let spread = match repeat {
+        (false, false) => sk::SpreadMode::Pad,
+        _ => sk::SpreadMode::Repeat,
+    };
+    let paint = sk::Paint {
+        shader: sk::Pattern::new(
+            picture.as_ref(),
+            spread,
+            sk::FilterQuality::Bilinear,
+            opacity.min(1.),
+            sk::Transform::from_row(
+                tile.width / source_w,
+                0.,
+                0.,
+                tile.height / source_h,
+                tile.x,
+                tile.y,
+            ),
+        ),
+        ..Default::default()
+    };
+    let shown = sk::PathBuilder::from_rect(
+        sk::Rect::from_xywh(cover.x, cover.y, cover.width, cover.height)
+            .ok_or_else(|| GpuError("invalid canvas image".into()))?,
+    );
+    pixmap.fill_path(&shown, &paint, sk::FillRule::Winding, transform, clip);
+    Ok(())
+}
 /// `image` drawn in `rect` as `fit` fills it, centred, cut to `rect`
 /// rounded by `radius`, at `opacity` (`Draw::Image`). A picture with no
 /// pixels to read (a GPU view's frame) draws nothing.
@@ -1822,19 +1911,7 @@ fn draw_image(
     let Some(shown) = placed.intersection(rect) else {
         return Ok(());
     };
-    let mut premultiplied = pixels.to_vec();
-    if !image.is_premultiplied() {
-        for p in premultiplied.as_chunks_mut::<4>().0 {
-            let alpha = u16::from(p[3]);
-            for channel in &mut p[..3] {
-                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
-            }
-        }
-    }
-    let size = sk::IntSize::from_wh(image.width(), image.height())
-        .ok_or_else(|| GpuError("invalid canvas image".into()))?;
-    let picture = sk::Pixmap::from_vec(premultiplied, size)
-        .ok_or_else(|| GpuError("invalid canvas image".into()))?;
+    let picture = premultiplied(image)?;
     // Sampled linearly, as the GPU samples `ui.image`'s pixels (bicubic took
     // three times as long here).
     let paint = sk::Paint {
@@ -2333,6 +2410,14 @@ fn draw_label(
         true => 1.,
         false => crate::SUPERSAMPLED,
     };
+    let upright = label.transform == zgx::affine::Affine::IDENTITY;
+    // An upright text's glyphs placed as the GPU renderer places them: on
+    // macOS a quarter of a pixel along by their place within it
+    // (`text_origin`). A turned one's, finer, as laid out.
+    let (left, phase) = match upright {
+        true => crate::text_origin((view.x + x * view.scale) * scale),
+        false => (0., 0),
+    };
     let glyphs = rasterize_scaled(
         text,
         &label.text.text,
@@ -2343,6 +2428,7 @@ fn draw_label(
         zoom * fine,
         fine,
         label.text.color,
+        phase,
     );
     // An upright text wholly within its clip's box (inside its corners)
     // needs no mask; one wholly past it, no drawing.
@@ -2397,8 +2483,8 @@ fn draw_label(
         }
         Some(mask)
     });
-    if label.transform == zgx::affine::Affine::IDENTITY {
-        let left = whole((view.x + x * view.scale) * scale) - origin.0;
+    if upright {
+        let left = whole(left) - origin.0;
         let top = whole((view.y + y * view.scale) * scale) - origin.1;
         blend_glyphs(
             pixmap,
@@ -2505,10 +2591,13 @@ fn blend_glyphs(
     mask: Option<&sk::Mask>,
 ) {
     // A mask's coverage firmed below 2x by how light the text is, as
-    // `draw.wgsl`'s `firm` does (not on Linux: `FIRMS_GLYPHS`).
+    // `draw.wgsl`'s `firm` does (not on Linux: `FIRMS_GLYPHS`; nor on
+    // Windows, whose masks came with Chrome's contrast: `rasterize_scaled`).
     let (r, g, b) = (label.color.0, label.color.1, label.color.2);
     let light = (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)) / 255.;
-    let firmness = if !cfg!(target_os = "linux") && zoom < crate::SHARP_TEXT_BELOW {
+    let firmness = if !cfg!(any(target_os = "linux", target_os = "windows"))
+        && zoom < crate::SHARP_TEXT_BELOW
+    {
         (light * 2.).clamp(0., 1.)
     } else {
         0.
@@ -2580,8 +2669,9 @@ fn label_box(label: &CanvasText, text: &mut crate::text::CpuTextRaster) -> (f32,
 }
 /// `text` rasterized by `raster` at `scale` device pixels a point, each
 /// glyph placed as the GPU renderer places it (`styled_glyphs`: below 2x on
-/// whole pixels) and thickened as it does for `color` (macOS's font
-/// smoothing): its position and image in pixels.
+/// whole pixels), `phase` quarters of a pixel past its origin's whole one
+/// (`text_origin`), and thickened as it does for `color` (macOS's font
+/// smoothing, Windows' text contrast): its position and image in pixels.
 #[allow(clippy::too_many_arguments)]
 fn rasterize_scaled(
     raster: &mut crate::text::CpuTextRaster,
@@ -2593,6 +2683,7 @@ fn rasterize_scaled(
     scale: f32,
     fine: f32,
     color: zgx::scene::Color,
+    phase: u8,
 ) -> Vec<(i32, i32, Arc<cosmic_text::SwashImage>)> {
     // Laid out in points once, placed at this scale each time.
     let lines = raster.layout(text, size, width, height, font);
@@ -2602,8 +2693,9 @@ fn rasterize_scaled(
     glyphs
         .into_iter()
         .filter_map(|glyph| {
-            let key = crate::text::smoothed(glyph.key, smoothing);
-            Some((glyph.x as i32, glyph.y as i32, raster.glyph(key)?))
+            let (key, x) = crate::phase_glyph(glyph.key, glyph.x, phase);
+            let key = crate::text::smoothed(key, smoothing);
+            Some((x as i32, glyph.y as i32, raster.glyph(key)?))
         })
         .collect()
 }
@@ -2689,8 +2781,8 @@ fn paint_up_to(
             "invalid canvas dimensions or command count".into(),
         ));
     }
-    let w = (width * scale).ceil() as u32;
-    let h = (height * scale).ceil() as u32;
+    let w = device_pixels(width, scale) as u32;
+    let h = device_pixels(height, scale) as u32;
     if w == 0
         || h == 0
         || (u64::from(w) * u64::from(h))
@@ -2961,6 +3053,22 @@ fn paint_commands<'a>(
                 )?;
                 continue;
             }
+            Draw::ImagePattern {
+                image,
+                tile,
+                repeat,
+                area,
+                opacity,
+            } => {
+                draw_image_pattern(
+                    &mut pixmap,
+                    image,
+                    (*tile, *repeat, *area, *opacity),
+                    transform,
+                    mask,
+                )?;
+                continue;
+            }
             Draw::Shadow {
                 path,
                 color,
@@ -3008,6 +3116,7 @@ fn paint_commands<'a>(
                 check_stops(stops)?;
                 sk::RadialGradient::new(
                     sk::Point::zero(),
+                    0.,
                     sk::Point::zero(),
                     1.,
                     premultiplied_stops(stops),
