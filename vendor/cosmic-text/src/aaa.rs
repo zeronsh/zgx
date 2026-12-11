@@ -2044,6 +2044,13 @@ fn blend(d: &mut u8, aa: u8) {
     }
 }
 
+/// `blend` without branches, so that a row's vectorize: the same bytes
+/// (`div255(255 * aa)` is `aa`, `aa` is 0xFF's, and `d` stays for 0).
+#[inline]
+fn blended(d: u8, aa: u8) -> u8 {
+    aa.wrapping_add(div255((255 - aa as u32) * d as u32))
+}
+
 #[inline]
 fn snap_alpha(a: u8) -> u8 {
     if a > 247 {
@@ -2328,7 +2335,7 @@ impl Runs<'_> {
         if self.curr_y >= self.top {
             let (px, skip) = self.dev.span(self.left, self.curr_y, self.row.len());
             for (d, &a) in px.iter_mut().zip(&self.row[skip.min(self.row.len())..]) {
-                blend(d, snap_alpha(a));
+                *d = blended(*d, snap_alpha(a));
             }
             self.row.fill(0);
             self.curr_y = self.top - 1;
@@ -2436,7 +2443,7 @@ impl Additive for Runs<'_> {
     fn dev_blend_row(&mut self, x: i32, y: i32, alphas: &[u8]) {
         let (px, skip) = self.dev.span(x, y, alphas.len());
         for (d, &aa) in px.iter_mut().zip(&alphas[skip..]) {
-            blend(d, aa);
+            *d = blended(*d, aa);
         }
     }
 }
