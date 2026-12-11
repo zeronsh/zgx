@@ -125,7 +125,8 @@ send. `ui.background` is work off the app's thread on both: a thread of
 its own on the desktop, and in a page the page's next turn (a task the
 browser runs after what it has queued, a frame drawn first), so the work
 mustn't wait there. It comes back by `ui.post` either way, as notes' peer
-does.
+does. Luau's `ui.background` is the same on both, a module run in a VM of
+its own.
 
 CI builds counter, tasks and notes for a page (linux-wasm), and runs
 `bindings/odin/tests/web` in headless Chrome (`scripts/odin_web_smoke.py`):

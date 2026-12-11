@@ -25615,6 +25615,11 @@ declare ui: {
 	-- Call a host action for its result (`ScriptHost::async_action`; a
 	-- plain action settles at once with nil): a promise of what it returns.
 	call: (name: string, arg: unknown?) -> Promise,
+	-- Run the module at `path` (from the script's directory) off the interface's
+	-- thread, in a VM of its own: the function it returns, called with a copy
+	-- of `arg` (plain data). A promise of a copy of what it returns. In a page,
+	-- which has one thread, it runs at the next turn: it mustn't block.
+	background: (path: string, arg: unknown?) -> Promise,
 	-- Run `f(...)` as a task: `p:await()` inside it waits for a promise
 	-- without blocking anything else. Its handle cancels it.
 	task: <A...>(f: (A...) -> (), A...) -> Task,

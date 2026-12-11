@@ -52,6 +52,7 @@ pub mod app_types;
 #[cfg(feature = "audio")]
 mod audio;
 mod b64;
+mod background;
 mod bundle;
 mod calls;
 mod canvas;
@@ -1714,15 +1715,21 @@ impl Files {
     /// requires) would corrupt the VM: read as source, it just fails to
     /// parse.
     fn chunk<'a>(&self, chunk: mlua::chunk::Chunk<'a>) -> mlua::chunk::Chunk<'a> {
-        match self {
-            Files::Bundle(_, Code::VerifiedBytecode)
-            | Files::Memory(_, Code::VerifiedBytecode)
-            | Files::Folder(_, Code::VerifiedBytecode) => chunk,
-            Files::Bundle(_, Code::Source)
-            | Files::Memory(_, Code::Source)
-            | Files::Folder(_, Code::Source)
-            | Files::Disk => chunk.set_mode(mlua::chunk::ChunkMode::Text),
+        if self.text_only() {
+            chunk.set_mode(mlua::chunk::ChunkMode::Text)
+        } else {
+            chunk
         }
+    }
+    /// Whether its scripts load as source alone (bytecode only from a
+    /// bundle the app's build compiled, as `chunk` says).
+    pub(crate) fn text_only(&self) -> bool {
+        !matches!(
+            self,
+            Files::Bundle(_, Code::VerifiedBytecode)
+                | Files::Memory(_, Code::VerifiedBytecode)
+                | Files::Folder(_, Code::VerifiedBytecode)
+        )
     }
     pub(crate) fn read(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
         match self {
@@ -5589,6 +5596,7 @@ impl ScriptHost {
             command::install_owner(lua, ui, commands)
         });
         i18n::install(&lazy, self.0.locales.clone(), self.files());
+        background::install(&lazy, self.files());
         let (windows, shared) = (self.0.windows.clone(), self.0.shared.clone());
         // The window's focus with it: a module of its own costs every VM
         // made one more entry, and every name a script reads first one more
