@@ -214,8 +214,14 @@ impl Projective {
     }
     fn from_rows(m: [[f64; 3]; 3]) -> Self {
         // Scaled so the divisor's constant is 1 where it can be: equal maps
-        // then compare equal, and affine ones are `Affine`'s.
-        let k = if m[2][2].abs() > 1e-12 { m[2][2] } else { 1. };
+        // then compare equal, and affine ones are `Affine`'s. By a positive
+        // factor only (-1 then): a point is in front of the eye where the
+        // divisor is positive, as it was.
+        let k = if m[2][2].abs() > 1e-12 {
+            m[2][2].abs()
+        } else {
+            1.
+        };
         let f = |v: f64| (v / k) as f32;
         Self {
             a: f(m[0][0]),
@@ -365,6 +371,188 @@ impl Projective {
     }
 }
 
+/// A 3D map, as CSS's `transform`s compose before a box is drawn flat
+/// (`flattened`): rows of a 4×4 matrix, a point a column (x, y, z, w).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Solid(pub(crate) [[f64; 4]; 4]);
+impl Solid {
+    pub(crate) const IDENTITY: Self = Self([
+        [1., 0., 0., 0.],
+        [0., 1., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 0., 0., 1.],
+    ]);
+    /// Apply `self`, then `next`.
+    pub(crate) fn then(self, next: Self) -> Self {
+        let (a, b) = (next.0, self.0);
+        let mut m = [[0.; 4]; 4];
+        for (i, row) in m.iter_mut().enumerate() {
+            for (j, value) in row.iter_mut().enumerate() {
+                *value = (0..4).map(|k| a[i][k] * b[k][j]).sum();
+            }
+        }
+        Self(m)
+    }
+    pub(crate) fn translation(x: f32, y: f32) -> Self {
+        let mut m = Self::IDENTITY;
+        (m.0[0][3], m.0[1][3]) = (x as f64, y as f64);
+        m
+    }
+    /// A flat map in the plane, z kept.
+    pub(crate) fn flat(m: Affine) -> Self {
+        let f = |v: f32| v as f64;
+        Self([
+            [f(m.a), f(m.c), 0., f(m.tx)],
+            [f(m.b), f(m.d), 0., f(m.ty)],
+            [0., 0., 1., 0.],
+            [0., 0., 0., 1.],
+        ])
+    }
+    /// CSS's `translate3d(x, y, z)`.
+    pub(crate) fn translation_3d(x: f64, y: f64, z: f64) -> Self {
+        let mut m = Self::IDENTITY;
+        (m.0[0][3], m.0[1][3], m.0[2][3]) = (x, y, z);
+        m
+    }
+    /// CSS's `scale3d(x, y, z)`.
+    pub(crate) fn scale_3d(x: f64, y: f64, z: f64) -> Self {
+        let mut m = Self::IDENTITY;
+        (m.0[0][0], m.0[1][1], m.0[2][2]) = (x, y, z);
+        m
+    }
+    /// CSS's `rotate3d(x, y, z, radians)`: about the axis (`x`, `y`, `z`),
+    /// clockwise looking along it toward its origin; none for an axis of no
+    /// length.
+    pub(crate) fn rotate_3d(x: f64, y: f64, z: f64, radians: f64) -> Self {
+        let length = (x * x + y * y + z * z).sqrt();
+        if length == 0. || !length.is_finite() {
+            return Self::IDENTITY;
+        }
+        let (x, y, z) = (x / length, y / length, z / length);
+        let (s, c) = (radians / 2.).sin_cos();
+        let (sc, sq) = (s * c, s * s);
+        Self([
+            [
+                1. - 2. * (y * y + z * z) * sq,
+                2. * (x * y * sq - z * sc),
+                2. * (x * z * sq + y * sc),
+                0.,
+            ],
+            [
+                2. * (x * y * sq + z * sc),
+                1. - 2. * (x * x + z * z) * sq,
+                2. * (y * z * sq - x * sc),
+                0.,
+            ],
+            [
+                2. * (x * z * sq - y * sc),
+                2. * (y * z * sq + x * sc),
+                1. - 2. * (x * x + y * y) * sq,
+                0.,
+            ],
+            [0., 0., 0., 1.],
+        ])
+    }
+    /// CSS's `skew(x, y)` (radians): x moves along by y's tangent, y down
+    /// by x's.
+    pub(crate) fn skew(x: f64, y: f64) -> Self {
+        let mut m = Self::IDENTITY;
+        (m.0[0][1], m.0[1][0]) = (x.tan(), y.tan());
+        m
+    }
+    /// CSS's `matrix3d(…)`: its sixteen values, a column at a time.
+    pub(crate) fn columns(values: [f64; 16]) -> Self {
+        let mut m = [[0.; 4]; 4];
+        for (i, value) in values.into_iter().enumerate() {
+            m[i % 4][i / 4] = value;
+        }
+        Self(m)
+    }
+    /// The affine map it is where it keeps the plane in place (no depth in
+    /// or out, no perspective); none otherwise.
+    pub(crate) fn flat_affine(self) -> Option<Affine> {
+        let m = self.0;
+        let flat =
+            m[2] == [0., 0., 1., 0.] && m[0][2] == 0. && m[1][2] == 0. && m[3] == [0., 0., 0., 1.];
+        flat.then(|| Affine {
+            a: m[0][0] as f32,
+            b: m[1][0] as f32,
+            c: m[0][1] as f32,
+            d: m[1][1] as f32,
+            tx: m[0][3] as f32,
+            ty: m[1][3] as f32,
+        })
+    }
+    /// CSS's `rotateX(radians)`: positive tips the top away.
+    pub(crate) fn rotate_x(radians: f32) -> Self {
+        let (s, c) = (radians as f64).sin_cos();
+        Self([
+            [1., 0., 0., 0.],
+            [0., c, -s, 0.],
+            [0., s, c, 0.],
+            [0., 0., 0., 1.],
+        ])
+    }
+    /// CSS's `rotateY(radians)`: positive turns the right side away.
+    pub(crate) fn rotate_y(radians: f32) -> Self {
+        let (s, c) = (radians as f64).sin_cos();
+        Self([
+            [c, 0., s, 0.],
+            [0., 1., 0., 0.],
+            [-s, 0., c, 0.],
+            [0., 0., 0., 1.],
+        ])
+    }
+    /// CSS's `perspective(distance)`: depth z divides as w = 1 - z /
+    /// distance; none (0) leaves depth out.
+    pub(crate) fn perspective(distance: f32) -> Self {
+        let mut m = Self::IDENTITY;
+        if distance > 0. {
+            m.0[3][2] = -1. / distance as f64;
+        }
+        m
+    }
+    /// What it does to the plane z = 0, seen flat: its rows and columns of
+    /// x, y and w.
+    pub(crate) fn flattened(self) -> Projective {
+        let m = self.0;
+        // Scaled as `Projective`s are, its divisor's constant 1 or -1.
+        Projective::from_rows([
+            [m[0][0], m[0][1], m[0][3]],
+            [m[1][0], m[1][1], m[1][3]],
+            [m[3][0], m[3][1], m[3][3]],
+        ])
+    }
+    /// How near the eye it takes the plane's point (`x`, `y`): its depth,
+    /// larger nearer (CSS's z, toward the viewer), before any perspective
+    /// divides.
+    pub(crate) fn depth_at(self, x: f32, y: f32) -> f64 {
+        let m = self.0;
+        m[2][0] * x as f64 + m[2][1] * y as f64 + m[2][3]
+    }
+    /// Whether it turns the plane's back to the eye, as Chrome tells
+    /// (`gfx::Transform::IsBackFaceVisible`): the inverse's depth-to-depth
+    /// factor is negative. A mirror in the plane (a negative scale) is not.
+    pub(crate) fn back_facing(self) -> bool {
+        let m = self.0;
+        let minor = |skip_row: usize, skip_col: usize| {
+            let rows: Vec<usize> = (0..4).filter(|r| *r != skip_row).collect();
+            let cols: Vec<usize> = (0..4).filter(|c| *c != skip_col).collect();
+            let e = |r: usize, c: usize| m[rows[r]][cols[c]];
+            e(0, 0) * (e(1, 1) * e(2, 2) - e(1, 2) * e(2, 1))
+                - e(0, 1) * (e(1, 0) * e(2, 2) - e(1, 2) * e(2, 0))
+                + e(0, 2) * (e(1, 0) * e(2, 1) - e(1, 1) * e(2, 0))
+        };
+        let determinant: f64 = (0..4)
+            .map(|c| {
+                let sign = if c % 2 == 0 { 1. } else { -1. };
+                sign * m[0][c] * minor(0, c)
+            })
+            .sum();
+        // The inverse's [2][2]: its cofactor over the determinant.
+        determinant != 0. && minor(2, 2) / determinant < 0.
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,5 +617,41 @@ mod tests {
             ..Projective::IDENTITY
         };
         assert!(broken.bounds(Rect::new(0., 0., 10., 10.)).width > 1e30);
+    }
+    #[test]
+    fn a_turned_back_faces_the_eye_and_a_mirror_does_not() {
+        assert!(!Solid::IDENTITY.back_facing());
+        assert!(Solid::rotate_y(std::f32::consts::PI).back_facing());
+        assert!(Solid::rotate_x(2.).back_facing());
+        assert!(!Solid::rotate_y(1.).back_facing());
+        assert!(!Solid::flat(Affine::scale(-1., 1.)).back_facing());
+        // Seen in perspective from beside it, a plane turned a little less
+        // than a quarter away from the eye shows its back.
+        let beside = Solid::rotate_y(-80_f32.to_radians())
+            .then(Solid::translation(-150., 0.))
+            .then(Solid::perspective(100.))
+            .then(Solid::translation(150., 0.));
+        assert!(beside.back_facing());
+    }
+    #[test]
+    fn a_flattened_map_keeps_points_in_front_of_the_eye_in_front() {
+        // Turned past a quarter and seen from beside it: its divisor's
+        // constant (at the origin, behind the eye) is negative.
+        let solid = Solid::translation(-130., 0.)
+            .then(Solid::rotate_y(100_f32.to_radians()))
+            .then(Solid::translation(130., 0.))
+            .then(Solid::translation(-200., 0.))
+            .then(Solid::perspective(100.))
+            .then(Solid::translation(200., 0.));
+        let map = solid.flattened();
+        assert_eq!(map.pw, -1.);
+        assert!(map.w(0., 0.) < 0. && map.w(130., 0.) > 0.);
+        let (x, _) = map.point(130., 0.);
+        assert!((x - 130.).abs() < 1e-3, "{x}");
+        // Composed further, it keeps its sign.
+        let moved = map.then(Projective::from(Affine::translation(5., 0.)));
+        assert_eq!(moved.pw, -1.);
+        let (x, _) = moved.point(130., 0.);
+        assert!((x - 135.).abs() < 1e-3, "{x}");
     }
 }

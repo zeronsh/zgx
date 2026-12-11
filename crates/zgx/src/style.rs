@@ -744,6 +744,7 @@ impl TransformPatch {
     const ROTATE_Y: u8 = 32;
     const PERSPECTIVE: u8 = 64;
     const TILT: u8 = Self::ROTATE_X | Self::ROTATE_Y | Self::PERSPECTIVE;
+    const ALL: u8 = 127;
     /// `self` with what `over` sets laid over it.
     #[inline]
     pub(crate) fn over(mut self, over: Self) -> Self {
@@ -803,6 +804,17 @@ impl TransformPatch {
 /// Properties few views set, kept apart and shared so that every `Styles`
 /// (a view's, its node's style effect's and that effect's memo) stays small:
 /// a `Styles` is copied and compared on every re-run.
+/// A parent's perspective on its children, and whether it keeps them in 3D
+/// (`ColdStyles::perspective`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ChildPerspective {
+    /// `Styled::child_perspective`.
+    pub(crate) distance: Option<f32>,
+    /// `Styled::perspective_origin`.
+    pub(crate) origin: Option<(f32, f32)>,
+    /// `Styled::preserve_3d`.
+    pub(crate) preserve_3d: Option<bool>,
+}
 /// The largest of what `RareStyles` holds, and what few of the styles that
 /// have one set: apart, so a node with a `min_width` doesn't carry a
 /// shader's uniforms (144 of its bytes) on each copy.
@@ -844,6 +856,15 @@ pub(crate) struct ColdStyles {
     pub(crate) text_shadows: Option<std::sync::Arc<[crate::scene::TextShadow]>>,
     /// `Styled::image_rendering`.
     pub(crate) image_rendering: Option<crate::image::ImageRendering>,
+    /// `Styled::backface_hidden`.
+    pub(crate) backface_hidden: Option<bool>,
+    /// `Styled::css_transform`, `css_transform_origin`, `css_translate`,
+    /// `css_rotate` and `css_scale`, each set or not.
+    pub(crate) css_transform: Option<std::sync::Arc<crate::css_transform::CssTransform>>,
+    /// `Styled::child_perspective`, `perspective_origin` and `preserve_3d`. Behind a
+    /// pointer: inline, their 20 bytes would make every `ColdStyles` larger
+    /// to copy and compare.
+    pub(crate) perspective: Option<Box<ChildPerspective>>,
     /// `Styled::image_slice`. Behind a pointer: inline, its 36 bytes would
     /// make every `ColdStyles` larger to copy and compare, and allocate it
     /// a size class up, in apps without nine-slices.
@@ -869,6 +890,8 @@ pub(crate) struct ColdStyles {
 pub(crate) struct LayerStyles {
     /// `Styled::mask_gradient`.
     pub(crate) mask: Option<crate::decoration::Gradient>,
+    /// `Styled::css_mask`.
+    pub(crate) css_mask: Option<crate::decoration::CssMask>,
     /// `Styled::text_gradient`.
     pub(crate) text: Option<crate::decoration::Gradient>,
     /// `Styled::drop_shadow`.
@@ -886,6 +909,10 @@ impl ColdStyles {
     /// `Styled::mask_gradient`.
     pub(crate) fn mask_gradient(&self) -> Option<&crate::decoration::Gradient> {
         self.layers.as_ref()?.mask.as_ref()
+    }
+    /// `Styled::css_mask`.
+    pub(crate) fn css_mask(&self) -> Option<&crate::decoration::CssMask> {
+        self.layers.as_ref()?.css_mask.as_ref()
     }
     /// `Styled::text_gradient`.
     pub(crate) fn text_gradient(&self) -> Option<&crate::decoration::Gradient> {
@@ -1109,6 +1136,27 @@ impl RareStyles {
             }
             if theirs.image_rendering.is_some() {
                 mine.image_rendering = theirs.image_rendering;
+            }
+            if theirs.backface_hidden.is_some() {
+                mine.backface_hidden = theirs.backface_hidden;
+            }
+            if let Some(theirs) = &theirs.css_transform {
+                match &mut mine.css_transform {
+                    Some(mine) => std::sync::Arc::make_mut(mine).merge(theirs),
+                    None => mine.css_transform = Some(theirs.clone()),
+                }
+            }
+            if let Some(theirs) = theirs.perspective.as_deref() {
+                let mine = mine.perspective.get_or_insert_default();
+                if theirs.distance.is_some() {
+                    mine.distance = theirs.distance;
+                }
+                if theirs.origin.is_some() {
+                    mine.origin = theirs.origin;
+                }
+                if theirs.preserve_3d.is_some() {
+                    mine.preserve_3d = theirs.preserve_3d;
+                }
             }
             if theirs.image_slice.is_some() {
                 mine.image_slice = theirs.image_slice.clone();
@@ -1399,11 +1447,13 @@ impl Styles {
                 self.fields_mut(bit::LAYOUT_OPTIONS).layout_options = Some(options.clone());
             }
         }
+        let mut css_transform = false;
         if let Some(rare) = &other.rare {
             match &mut self.fields_mut(bit::RARE).rare {
                 Some(own) => std::sync::Arc::make_mut(own).merge(rare),
                 None => self.fields_mut(bit::RARE).rare = Some(rare.clone()),
             }
+            css_transform = (rare.cold.as_ref()).is_some_and(|cold| cold.css_transform.is_some());
         }
         if other.paint_background.is_some() {
             self.fields_mut(bit::PAINT_BACKGROUND).paint_background =
@@ -1527,6 +1577,10 @@ impl Styles {
         }
         let local_transform = self.local_transform.over(other.local_transform);
         self.fields_mut(bit::LOCAL_TRANSFORM).local_transform = local_transform;
+        if css_transform {
+            // Laid over another's parts, its own say all of it.
+            lay_css_transform(self);
+        }
         if other.overflow().isolated.is_some() {
             self.fields_mut(bit::ISOLATED).overflow_mut().isolated = other.overflow().isolated;
         }
@@ -2377,6 +2431,18 @@ pub trait Styled: Sized {
         }));
         self
     }
+    /// Fill the background with one of CSS's gradients (`linear-`,
+    /// `radial-` or `conic-gradient`, repeating or not), laid over the box
+    /// at whatever size it is.
+    #[doc(hidden)]
+    fn bg_css_gradient(mut self, gradient: crate::decoration::CssGradient) -> Self {
+        self.styles_mut()
+            .fields_mut(bit::PAINT_BACKGROUND)
+            .paint_background = Some(Some(crate::decoration::Background::Css(
+            std::sync::Arc::new(gradient),
+        )));
+        self
+    }
     /// A background image filling the view as `fit` places it (centred),
     /// over its `bg` colour, cut to its rounded corners, under its border
     /// and children. Set after `bg`, which clears it.
@@ -2564,6 +2630,59 @@ pub trait Styled: Sized {
             .cold
             .get_or_insert_default()
             .image_rendering = Some(rendering);
+        self
+    }
+    /// Its back hidden, as CSS `backface-visibility: hidden`: turned by its
+    /// tilt (`rotate_x`, `rotate_y`) to face away, it and what it holds
+    /// show nothing and take no pointer (a card's two faces, back to back).
+    /// Out of line: rare, and Luau's `lower` would take it in.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn backface_hidden(mut self, hidden: bool) -> Self {
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .backface_hidden = Some(hidden);
+        self
+    }
+    /// See its children's tilts (`rotate_x`, `rotate_y`) from `distance`
+    /// points away, as CSS's `perspective` property: each child's nearer
+    /// side shows larger, seen from where it is in this box (from
+    /// `perspective_origin`, its centre by default), so a row of cards
+    /// tilted alike turns each to the eye differently. Apart from
+    /// `perspective`, CSS's `perspective()` function, which sees the view's
+    /// own tilt from its own origin. 0: none.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn child_perspective(mut self, distance: f32) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.perspective.get_or_insert_default().distance = Some(distance);
+        self
+    }
+    /// Where `child_perspective` looks from, as fractions of this box ((0.5,
+    /// 0.5), its centre, by default), as CSS's `perspective-origin`.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn perspective_origin(mut self, x: f32, y: f32) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.perspective.get_or_insert_default().origin = Some((x, y));
+        self
+    }
+    /// Keep its children in 3D, as CSS's `transform-style: preserve-3d`:
+    /// each child's tilt composes with this box's own (and its parent's
+    /// perspective) as one scene, rather than drawn flat on this box, and
+    /// they paint and hit from the farthest by their centres: the faces of
+    /// a card or a box turning together.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn preserve_3d(mut self, preserve: bool) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.perspective.get_or_insert_default().preserve_3d = Some(preserve);
         self
     }
     /// Draw the outline solid, dashed or dotted (CSS `outline-style`; see
@@ -2956,6 +3075,22 @@ pub trait Styled: Sized {
             .get_or_insert_default()
             .layers_mut()
             .mask = Some(gradient);
+        self
+    }
+    /// Show the view and what it holds through CSS's mask layers
+    /// (`CssMask::parse`, with `set_size`, `set_position` and
+    /// `set_repeat`): gradients and pictures, each sized, placed and
+    /// repeated over the box as a background is, their alpha added. Its
+    /// mask is made at the box's size and the display's scale, again as
+    /// either changes. In place of a `mask` or `mask_gradient`.
+    #[doc(hidden)]
+    fn css_mask(mut self, mask: crate::decoration::CssMask) -> Self {
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .layers_mut()
+            .css_mask = Some(mask);
         self
     }
     /// Fill a text's glyphs with `gradient` over its box rather than its
@@ -3854,6 +3989,136 @@ pub trait Styled: Sized {
         patch.set |= TransformPatch::ORIGIN;
         self
     }
+    /// Transform it by CSS's `transform`, a list of functions as Chrome
+    /// takes them (`translate(10px, 50%) rotate(15deg) skewX(5deg)`, and
+    /// `matrix`, `matrix3d`, `scale3d`, `rotate3d`, `translateZ`,
+    /// `perspective()`; `none`), about its `css_transform_origin`, after
+    /// `css_translate`, `css_rotate` and `css_scale`. In place of `translate`,
+    /// `scale`, `rotate`, `skew`, `rotate_x`, `rotate_y`, `perspective` and
+    /// `transform_origin`: one flat and the same at any size is those
+    /// (animated as they are); another is made at the box's size as it is
+    /// laid out (`Scene::set_css_transform`). A value Chrome would drop is
+    /// ignored.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn css_transform(mut self, css: &str) -> Self {
+        if let Some(list) = crate::css_transform::parse_transform(css) {
+            edit_css_transform(self.styles_mut(), |t| {
+                t.transform = Some(list);
+                t.rest = None;
+            });
+        }
+        self
+    }
+    /// The point `css_transform` (and `css_translate`, `css_rotate`,
+    /// `css_scale`) moves about, as CSS's `transform-origin`: keywords
+    /// (`left`, `center`, `right`, `top`, `bottom`), percentages or points,
+    /// and a depth in points (`right top`, `20px 30%`, `left 50% 10px`).
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn css_transform_origin(mut self, css: &str) -> Self {
+        if let Some(origin) = crate::css_transform::parse_origin(css) {
+            edit_css_transform(self.styles_mut(), |t| t.origin = Some(origin));
+        }
+        self
+    }
+    /// Move it by CSS's `translate` property (`10px 50%`, `0 0 20px`;
+    /// `none`), before `css_rotate`, `css_scale` and `css_transform`.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn css_translate(mut self, css: &str) -> Self {
+        use crate::css_transform::CssLength::Px;
+        if let Some(translate) = crate::css_transform::parse_translate(css) {
+            edit_css_transform(self.styles_mut(), |t| {
+                t.translate = Some(translate.unwrap_or((Px(0.), Px(0.), 0.)))
+            });
+        }
+        self
+    }
+    /// Turn it by CSS's `rotate` property (`45deg`, `x 30deg`, `1 1 0
+    /// 60deg`; `none`), before `css_scale` and `css_transform`.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn css_rotate(mut self, css: &str) -> Self {
+        if let Some(rotate) = crate::css_transform::parse_rotate(css) {
+            edit_css_transform(self.styles_mut(), |t| {
+                t.rotate = Some(rotate.unwrap_or((0., 0., 1., 0.)))
+            });
+        }
+        self
+    }
+    /// The CSS transform's properties `parts` sets (`Some`), as
+    /// `css_transform` and the others set them: what
+    /// `css_transform::interpolate_property` makes between two values.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn css_transform_parts(mut self, parts: &crate::css_transform::CssTransform) -> Self {
+        edit_css_transform(self.styles_mut(), |t| t.merge(parts));
+        self
+    }
+    /// Scale it by CSS's `scale` property (`1.5`, `2 0.5`, `1 1 2`, `50%`;
+    /// `none`), before `css_transform`.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn css_scale(mut self, css: &str) -> Self {
+        if let Some(scale) = crate::css_transform::parse_scale(css) {
+            edit_css_transform(self.styles_mut(), |t| {
+                t.scale = Some(scale.unwrap_or((1., 1., 1.)))
+            });
+        }
+        self
+    }
+}
+/// Change a style's CSS transform (`Styled::css_transform`), then lay it.
+#[cold]
+#[inline(never)]
+fn edit_css_transform(
+    styles: &mut Styles,
+    edit: impl FnOnce(&mut crate::css_transform::CssTransform),
+) {
+    let cold = styles.rare_mut().cold.get_or_insert_default();
+    edit(std::sync::Arc::make_mut(
+        cold.css_transform.get_or_insert_default(),
+    ));
+    lay_css_transform(styles);
+}
+/// Write a style's CSS transform into its `translate` and local transform:
+/// as its parts where they hold it (`CssTransform::flat_parts`); otherwise
+/// as none, the scene making it at the box's size (`Scene::set_css_transform`).
+/// Every part set: it replaces what others set.
+#[cold]
+#[inline(never)]
+fn lay_css_transform(styles: &mut Styles) {
+    let Some(css) = (styles.rare.as_ref())
+        .and_then(|rare| rare.cold.as_ref())
+        .and_then(|cold| cold.css_transform.as_ref())
+    else {
+        return;
+    };
+    let laid = css
+        .flat_parts()
+        .zip(css.origin_fraction())
+        .unwrap_or_default();
+    let (parts, origin) = laid;
+    let patch = &mut styles.fields_mut(bit::LOCAL_TRANSFORM).local_transform;
+    patch.values = LocalTransform {
+        scale: parts.scale,
+        rotate: parts.rotate,
+        skew: (parts.skew_x, 0.),
+        rotate_x: 0.,
+        rotate_y: 0.,
+        perspective: 0.,
+        origin,
+    };
+    patch.set = TransformPatch::ALL;
+    let (x, y) = parts.translate;
+    styles.fields_mut(bit::TRANSFORM).transform = Some(Transform { x, y });
 }
 impl Styled for Styles {
     fn styles_mut(&mut self) -> &mut Styles {

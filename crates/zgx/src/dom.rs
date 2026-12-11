@@ -2161,6 +2161,68 @@ fn kind_css(kind: &ElementKind) -> &'static str {
     }
 }
 
+/// A CSS transform's properties as they were written (to f32's
+/// precision, angles in radians).
+fn css_transform_decls(css: &mut String, t: &crate::css_transform::CssTransform) {
+    use crate::css_transform::{CssLength, TransformFunction as F};
+    let length = |l: CssLength| match l {
+        CssLength::Px(v) => format!("{v}px"),
+        CssLength::Percent(v) => format!("{v}%"),
+        CssLength::Sum(px, percent) => format!("calc({px}px + {percent}%)"),
+    };
+    let list = |values: &[f32]| {
+        (values.iter())
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    if let Some(functions) = &t.transform {
+        css.push_str("transform:");
+        // A blend that waits for the box's size: the list it is nearer
+        // (CSS can't say "between" for a size it doesn't know).
+        let mut all: Vec<F> = functions.to_vec();
+        if let Some(rest) = &t.rest {
+            all.extend(rest.nearer());
+        }
+        if all.is_empty() {
+            css.push_str("none");
+        }
+        for (i, function) in all.iter().enumerate() {
+            if i > 0 {
+                css.push(' ');
+            }
+            let _ = match *function {
+                F::Matrix(m) => write!(css, "matrix({})", list(&m)),
+                F::Matrix3d(m) => write!(css, "matrix3d({})", list(&m)),
+                F::Translate(x, y, 0.) => write!(css, "translate({},{})", length(x), length(y)),
+                F::Translate(x, y, z) => {
+                    write!(css, "translate3d({},{},{z}px)", length(x), length(y))
+                }
+                F::Scale(x, y, 1.) => write!(css, "scale({x},{y})"),
+                F::Scale(x, y, z) => write!(css, "scale3d({x},{y},{z})"),
+                F::Rotate(a) => write!(css, "rotate({a}rad)"),
+                F::Rotate3d(x, y, z, a) => write!(css, "rotate3d({x},{y},{z},{a}rad)"),
+                F::Skew(x, y) => write!(css, "skew({x}rad,{y}rad)"),
+                F::Perspective(None) => write!(css, "perspective(none)"),
+                F::Perspective(Some(d)) => write!(css, "perspective({d}px)"),
+            };
+        }
+        css.push(';');
+    }
+    if let Some((x, y, z)) = t.translate {
+        let _ = write!(css, "translate:{} {} {z}px;", length(x), length(y));
+    }
+    if let Some((x, y, z, a)) = t.rotate {
+        let _ = write!(css, "rotate:{x} {y} {z} {a}rad;");
+    }
+    if let Some((x, y, z)) = t.scale {
+        let _ = write!(css, "scale:{x} {y} {z};");
+    }
+    if let Some((x, y, z)) = t.origin {
+        let _ = write!(css, "transform-origin:{} {} {z}px;", length(x), length(y));
+    }
+}
+
 fn num(value: f32) -> String {
     if value.fract() == 0. && value.abs() < 1e9 {
         format!("{}", value as i64)
@@ -2435,8 +2497,14 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         let _ = write!(css, "opacity:{};", num(opacity));
     }
     let mut transform = String::new();
+    // A CSS transform's strings stand for the parts it laid (`Styled::
+    // css_transform`).
+    let css_transform = (s.rare.as_deref())
+        .and_then(|rare| rare.cold.as_deref())
+        .and_then(|cold| cold.css_transform.as_deref());
     if let Some(t) = s.transform
         && (t.x != 0. || t.y != 0.)
+        && css_transform.is_none()
     {
         if snap {
             let _ = write!(
@@ -2450,13 +2518,23 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         }
     }
     let local = s.local_transform;
-    if local.set != 0 {
+    if let Some(css_transform) = css_transform {
+        css_transform_decls(css, css_transform);
+    } else if local.set != 0 {
+        // In zgx's order (`LocalTransform::projective`): perspective, the
+        // tilt, then rotate, skew and scale.
         let v = local.values;
+        if v.perspective > 0. {
+            let _ = write!(transform, "perspective({}px) ", num(v.perspective));
+        }
+        if v.rotate_x != 0. {
+            let _ = write!(transform, "rotateX({}rad) ", num(v.rotate_x));
+        }
+        if v.rotate_y != 0. {
+            let _ = write!(transform, "rotateY({}rad) ", num(v.rotate_y));
+        }
         if v.rotate != 0. {
             let _ = write!(transform, "rotate({}rad) ", num(v.rotate));
-        }
-        if v.scale != (1., 1.) {
-            let _ = write!(transform, "scale({},{}) ", num(v.scale.0), num(v.scale.1));
         }
         if v.skew != (0., 0.) {
             let _ = write!(
@@ -2465,6 +2543,9 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
                 num(v.skew.0),
                 num(v.skew.1)
             );
+        }
+        if v.scale != (1., 1.) {
+            let _ = write!(transform, "scale({},{}) ", num(v.scale.0), num(v.scale.1));
         }
         let _ = write!(
             css,
@@ -2498,6 +2579,18 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     }
     if let Some(blur) = o.blur.get() {
         let _ = write!(css, "backdrop-filter:blur({}px);", num(blur));
+    }
+    // An image's picture in its box: its canvas is a replaced element, and
+    // the browser fits it as Chrome does an `<img>`.
+    if let Some(fit) = o.object_fit {
+        let fit = match fit {
+            crate::style::ObjectFit::Fill => "fill",
+            crate::style::ObjectFit::Contain => "contain",
+            crate::style::ObjectFit::Cover => "cover",
+            crate::style::ObjectFit::None => "none",
+            crate::style::ObjectFit::ScaleDown => "scale-down",
+        };
+        let _ = write!(css, "object-fit:{fit};");
     }
     if let Some(options) = &s.layout_options {
         layout_css(options, css);
@@ -2753,6 +2846,23 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if let Some(clip) = cold.clip_path() {
             let _ = write!(css, "clip-path:{};", clip.css());
         }
+        if let Some(mask) = cold.css_mask().filter(|mask| mask.masks()) {
+            css.push_str(&mask.css());
+        }
+        if let Some((x, y)) = cold.object_position {
+            let _ = write!(
+                css,
+                "object-position:{}% {}%;",
+                num(x * 100.),
+                num(y * 100.)
+            );
+        }
+        if let Some(rendering) = cold.image_rendering {
+            css.push_str(match rendering {
+                crate::image::ImageRendering::Pixelated => "image-rendering:pixelated;",
+                _ => "image-rendering:auto;",
+            });
+        }
         if let Some(z) = cold.z {
             let _ = write!(css, "z-index:{z};");
         }
@@ -2797,6 +2907,34 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         }
         if let Some(paint) = &cold.border_image {
             border_image_css(css, cold.border_image_css.with(paint.clone()));
+        }
+        if let Some(hidden) = cold.backface_hidden {
+            css.push_str(match hidden {
+                true => "backface-visibility:hidden;",
+                false => "backface-visibility:visible;",
+            });
+        }
+        let perspective = cold.perspective.as_deref();
+        if let Some(distance) = perspective.and_then(|p| p.distance) {
+            match distance > 0. {
+                true => write!(css, "perspective:{}px;", num(distance)),
+                false => write!(css, "perspective:none;"),
+            }
+            .ok();
+        }
+        if let Some(preserve) = perspective.and_then(|p| p.preserve_3d) {
+            css.push_str(match preserve {
+                true => "transform-style:preserve-3d;",
+                false => "transform-style:flat;",
+            });
+        }
+        if let Some((x, y)) = perspective.and_then(|p| p.origin) {
+            let _ = write!(
+                css,
+                "perspective-origin:{}% {}%;",
+                num(x * 100.),
+                num(y * 100.)
+            );
         }
     }
 }
@@ -2958,12 +3096,17 @@ fn background_css(css: &mut String, background: &crate::decoration::Background) 
                 .iter()
                 .map(|stop| format!("{} {}%", color_value(stop.color), num(stop.offset * 100.)))
                 .collect();
+            // CSS's angles point up at 0 and turn clockwise; zgx's are
+            // radians clockwise from left to right.
             let _ = write!(
                 css,
                 "background-image:linear-gradient({}deg,{});",
-                num(*angle),
+                num(angle.to_degrees() + 90.),
                 stops.join(",")
             );
+        }
+        Background::Css(gradient) => {
+            let _ = write!(css, "background-image:{};", gradient.css());
         }
         _ => {}
     }
