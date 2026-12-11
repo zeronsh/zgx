@@ -177,6 +177,10 @@ Style :: enum u16 {
 	Bg_Position = 168,
 	Bg_Repeat = 169,
 	Bg_Layers = 170,
+	Border_Image = 171,
+	Border_Image_Slice = 172,
+	Border_Image_Width = 173,
+	Border_Image_Repeat = 174,
 }
 
 // A word a style takes (`ui.items(.Center)`), by its place.

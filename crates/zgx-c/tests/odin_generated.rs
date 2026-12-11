@@ -318,6 +318,8 @@ const TAKES: &[(&str, &[&str])] = &[
     ("gradient", &["gradient", "mask_gradient", "text_gradient"]),
     // Background layers, each a gradient or an image path.
     ("layers", &["bg_layers"]),
+    // A border image: an image path or a gradient's angle and stops.
+    ("string gradient", &["border_image"]),
     // A radial gradient's centre, radius and stops.
     ("radial", &["radial", "mask_radial", "text_radial"]),
     ("Font_Token Token", &["font"]),
@@ -360,6 +362,9 @@ const TAKES: &[(&str, &[&str])] = &[
             "bg_size",
             "blend",
             "clip_path",
+            "border_image_repeat",
+            "border_image_slice",
+            "border_image_width",
             "border_style",
             "corner_curve",
             "cursor",
