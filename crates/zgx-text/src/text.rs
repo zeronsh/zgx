@@ -638,11 +638,16 @@ thread_local! {
 pub struct ShapedText {
     buffer: Buffer,
     text: Arc<str>,
-    line_offsets: Vec<usize>,
+    /// Where each line starts: boxed, not a `Vec`, so its 8 bytes of
+    /// capacity hold `size` instead (a terminal's run is one a frame).
+    line_offsets: Box<[usize]>,
     line_height: f32,
     /// Whether `buffer` ends with a synthetic `'…'` appended by truncation
     /// (`glyph.metadata == usize::MAX`), which is not part of `self.text`.
     has_ellipsis: bool,
+    /// Its width and height (`size`), measured once: it is never laid out
+    /// again.
+    size: (f32, f32),
 }
 impl ShapedText {
     /// `text` shaped in the default font at `font_size`, wrapped at `width`
@@ -691,12 +696,15 @@ impl ShapedText {
                 start
             })
             .collect();
+        let size = runs_size(&buffer);
+        let size = (layout_width(size.0, buffer.size().0), size.1);
         Self {
             buffer,
             text,
             line_offsets,
             line_height,
             has_ellipsis: false,
+            size,
         }
     }
     /// Shape all styled spans together, preserving paragraph bidi and wrapping.
@@ -748,25 +756,28 @@ impl ShapedText {
                 start
             })
             .collect();
+        let size = runs_size(&buffer);
+        let size = match rich.options() == Default::default() {
+            true => (layout_width(size.0, buffer.size().0), size.1),
+            false => (clamped_width(size.0, width), size.1),
+        };
         Self {
             buffer,
             text: rich.text_arc(),
             line_offsets,
             line_height,
             has_ellipsis,
+            size,
         }
     }
     /// The text.
     pub fn text(&self) -> &str {
         &self.text
     }
-    /// Its width and height.
+    /// Its width and height: its width up to a 64th of a pixel, as Blink
+    /// lays text out (`layout_width`).
     pub fn size(&self) -> (f32, f32) {
-        self.buffer
-            .layout_runs()
-            .fold((0_f32, 0_f32), |(w, h), run| {
-                (w.max(run.line_w), h.max(run.line_top + run.line_height))
-            })
+        self.size
     }
     /// The caret position at `x`, `y`, if the text has one there.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<TextCursor> {
@@ -1023,7 +1034,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
         let mut bytes = std::mem::size_of::<Self>()
             .saturating_add(self.text.len())
             .saturating_add(2 * std::mem::size_of::<usize>())
-            .saturating_add(vector_bytes(&self.line_offsets))
+            .saturating_add(std::mem::size_of_val(&*self.line_offsets))
             .saturating_add(vector_bytes(&self.buffer.lines));
         for line in &self.buffer.lines {
             let family_bytes = match line.attrs_list().defaults().family {
@@ -2295,11 +2306,12 @@ mod cache_weight_tests {
         assert!(
             weight > std::mem::size_of::<ShapedText>() + layout.text.len() + visible_glyph_bytes
         );
-        let prior_capacity = layout.line_offsets.capacity();
-        layout.line_offsets.reserve(2048);
+        let prior_capacity = layout.buffer.lines.capacity();
+        layout.buffer.lines.reserve(2048);
         assert_eq!(
             layout.cache_weight().unwrap() - weight,
-            (layout.line_offsets.capacity() - prior_capacity) * std::mem::size_of::<usize>()
+            (layout.buffer.lines.capacity() - prior_capacity)
+                * std::mem::size_of::<cosmic_text::BufferLine>()
         );
         let longer = ShapedText::new(&mut fonts, "alpha beta gamma\n".repeat(100), 18., Some(45.));
         assert!(longer.cache_weight().unwrap() > weight * 10);
@@ -4744,4 +4756,26 @@ mod hinted_outline_tests {
         assert!(kept.hinted().0 > 0, "outlines kept");
         assert_eq!(each.hinted(), (0, 0), "none kept when off");
     }
+}
+
+/// A text's width as Blink lays it out (`zgx::text_layout::layout_width`).
+pub(crate) use zgx::text_layout::layout_width;
+
+/// A clamped or ellipsized text's width (`layout_width`): measured at each
+/// width of its own, never held over a range, so within its room it is
+/// Blink's as an unwrapped text's is; only a rounding past its room's edge
+/// is left out.
+pub(crate) fn clamped_width(width: f32, room: Option<f32>) -> f32 {
+    let rounded = layout_width(width, None);
+    match room {
+        Some(room) if rounded > room => width,
+        _ => rounded,
+    }
+}
+
+/// The width and height `buffer`'s lines take.
+fn runs_size(buffer: &Buffer) -> (f32, f32) {
+    buffer.layout_runs().fold((0_f32, 0_f32), |(w, h), run| {
+        (w.max(run.line_w), h.max(run.line_top + run.line_height))
+    })
 }

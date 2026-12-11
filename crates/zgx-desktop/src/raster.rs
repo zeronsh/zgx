@@ -1463,12 +1463,17 @@ impl Raster {
             return true;
         };
         let (x0, y0, x1, y1) = self.region(clip);
-        // Its origin on a whole pixel, as the GPU renderer snaps it.
+        // Its origin on a whole pixel, as the GPU renderer snaps it; its
+        // glyphs' as it places them (on macOS, a quarter of a pixel along by
+        // their place within it).
         let (ox, oy) = (bounds.x.round() as i32, bounds.y.round() as i32);
+        let (gx, phase) = zgx_gpu::text_origin(bounds.x);
+        let gx = gx as i32;
         // Thickened for its colour as the GPU renderer keys its glyphs
         // (macOS's font smoothing, Windows' text contrast; none on Linux).
         let smoothing = zgx_gpu::text::smoothing(color);
         for (key, x, y) in places {
+            let (key, x) = zgx_gpu::phase_glyph(key, x, phase);
             let key = zgx_gpu::text::smoothed(key, smoothing);
             if !images.contains_key(&key) {
                 let image = zgx_gpu::glyph_image(swash, &mut fonts, key);
@@ -1482,7 +1487,7 @@ impl Raster {
             let Some(image) = &images[&key] else {
                 continue;
             };
-            let at = (ox + x as i32, oy + y as i32);
+            let at = (gx + x as i32, oy + y as i32);
             self.shared_glyph(image, at, color, (x0, y0, x1, y1), bounds, effects);
         }
         // Its underlines in its colour, as the GPU draws them: on whole
@@ -1595,8 +1600,12 @@ impl Raster {
             return true;
         };
         let region = self.region(clip);
-        // Its origin on a whole pixel, as the GPU renderer snaps it.
+        // Its origin on a whole pixel, as the GPU renderer snaps it; its
+        // glyphs' as it places them (on macOS, a quarter of a pixel along by
+        // their place within it).
         let (ox, oy) = (bounds.x.round() as i32, bounds.y.round() as i32);
+        let (gx, phase) = zgx_gpu::text_origin(bounds.x);
+        let gx = gx as i32;
         let paint = |raster: &mut Self, background: bool| {
             for d in decorations.iter().filter(|d| d.background == background) {
                 let (left, top) = (
@@ -1624,6 +1633,7 @@ impl Raster {
         // A run's level worked out once, not per glyph (as the renderer).
         let mut last: Option<(usize, Color, u8)> = None;
         for (key, x, y, run) in places {
+            let (key, x) = zgx_gpu::phase_glyph(key, x, phase);
             let (color, smoothing) = match last {
                 Some((at, color, smoothing)) if at == run => (color, smoothing),
                 _ => {
@@ -1651,7 +1661,7 @@ impl Raster {
             };
             self.shared_glyph(
                 image,
-                (ox + x as i32, oy + y as i32),
+                (gx + x as i32, oy + y as i32),
                 color,
                 region,
                 bounds,
