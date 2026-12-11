@@ -14917,6 +14917,63 @@ impl Scene {
         }
         held
     }
+    /// A shrinking row's children measured again at their whole widths
+    /// (CSS's max-content flex base size): one that sets no width of its own
+    /// and was capped at the row's room (wrapping or truncated text, or a box
+    /// holding it) shrinks from its whole width instead. The room left after
+    /// them (negative: the row shrinks).
+    #[cold]
+    #[inline(never)]
+    fn row_bases_whole(
+        &mut self,
+        rounds: FlexRounds,
+        ids: &[NodeId],
+        asked: &mut [Constraints],
+        sizes: &mut [(f32, f32)],
+        kept: &mut [Constraints],
+        bases: &mut [f32],
+    ) -> f32 {
+        let mut used = rounds.gaps;
+        for (i, &child) in ids.iter().enumerate() {
+            // A contents node lays out as its lead, the box it holds.
+            let mut lead = child;
+            while self.node(lead).contents() {
+                match self.children_raw(self.node(lead)).last() {
+                    Some(&last) => lead = last,
+                    None => break,
+                }
+            }
+            let node = self.node(lead);
+            let s = &node.style;
+            let margin = {
+                let own = &self.node(child).style.margin;
+                own.left + own.right
+            };
+            let sized =
+                s.width.is_some() || s.width_percent.is_some() || asked[i].force_width.is_some();
+            // Capped: as wide as the room (truncated text, or a box its
+            // content filled), or wrapping text, which wraps short of it.
+            let capped = asked[i].width.is_some_and(|room| sizes[i].0 + 0.5 >= room)
+                || (s.text_wrap
+                    && matches!(node.kind, NodeKind::Text { .. } | NodeKind::RichText { .. }));
+            if !sized && capped {
+                let whole = Constraints {
+                    width: None,
+                    ..asked[i]
+                };
+                let (size, under) = self.measure_kept(child, whole);
+                // Capped at the room: its whole width is its basis.
+                if size.0 > sizes[i].0 {
+                    asked[i] = whole;
+                    sizes[i] = size;
+                    kept[i] = under;
+                    bases[i] = size.0;
+                }
+            }
+            used += sizes[i].0 + margin;
+        }
+        rounds.limit - used
+    }
     /// Round `remaining`/`weight` of flex distribution stopped child `at` at
     /// its minimum or maximum: the others' shares in it are given again, and
     /// what they'd be measured at thrown away. From that child on, the
@@ -15317,6 +15374,26 @@ impl Scene {
                         if remaining.abs() < 0.001 {
                             break 'round;
                         }
+                        // A row that shrinks: its children shrink from their
+                        // whole widths (CSS's max-content flex basis), each
+                        // measured again unbounded, out of line.
+                        let remaining = if horizontal && remaining < 0.0 {
+                            self.row_bases_whole(
+                                FlexRounds {
+                                    id,
+                                    horizontal,
+                                    limit,
+                                    gaps,
+                                },
+                                &ids,
+                                &mut asked,
+                                &mut sizes,
+                                &mut kept,
+                                &mut bases,
+                            )
+                        } else {
+                            remaining
+                        };
                         weights.clear();
                         weights.extend(ids.iter().enumerate().map(|(i, child)| {
                             let s = &self.node(*child).style;
