@@ -4333,8 +4333,26 @@ mod tests {
         let measured = cache.measure_plain(&mut fonts, &text, 14., &font, Some(120.));
         assert_eq!(fonts.shape_run_cache.len(), 0);
         let shaped = ShapedText::with_font(&mut fonts, text.clone(), 14., Some(120.), &font);
-        assert!(fonts.shape_run_cache.len() > 5);
+        let runs = fonts.shape_run_cache.len();
+        assert!(runs > 5);
         assert_eq!(measured, shaped.size());
+        // What a buffer shaped is found there, not shaped again: each word
+        // looked up stays past a sweep that drops those not, and none is
+        // added.
+        for found in [true, false] {
+            let mut fonts = FontSystem::new();
+            ShapedText::with_font(&mut fonts, text.clone(), 14., Some(120.), &font);
+            fonts.shape_run_cache.sweep(1);
+            if found {
+                let mut cache = TextCache::default();
+                let again = cache.measure_plain(&mut fonts, &text, 14., &font, Some(120.));
+                assert_eq!(again, measured);
+                assert_eq!(fonts.shape_run_cache.len(), runs);
+            }
+            fonts.shape_run_cache.sweep(1);
+            let kept = fonts.shape_run_cache.len();
+            assert_eq!(kept, if found { runs } else { 0 }, "looked up: {found}");
+        }
     }
 
     /// Past its budget the word cache drops the words no text holds, not

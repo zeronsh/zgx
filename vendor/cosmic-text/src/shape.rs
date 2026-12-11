@@ -42,11 +42,6 @@ pub enum Shaping {
     /// script, the font used needs it, and/or multiple fonts in your system
     /// may be needed to display all of the glyphs.
     Advanced,
-    /// zgx patch: `Advanced`, past the shape run cache: for a caller that
-    /// keeps what it shapes (zgx's word cache), which a copy in the run
-    /// cache would hold twice.
-    #[doc(hidden)]
-    Unkept,
 }
 
 impl Shaping {
@@ -75,15 +70,6 @@ impl Shaping {
             ),
             #[cfg(feature = "shape-run-cache")]
             Self::Advanced => shape_run_cached(
-                glyphs,
-                font_system,
-                line,
-                attrs_list,
-                start_run,
-                end_run,
-                span_rtl,
-            ),
-            Self::Unkept => shape_run(
                 glyphs,
                 font_system,
                 line,
@@ -1108,6 +1094,58 @@ fn shape_run_cached(
     font_system.shape_buffer.run_key = Some(key);
 }
 
+/// zgx patch: a word that is one run with no spans (`ShapeWord::plain`),
+/// apart from `Shaping::run`, which every word of a buffer's lines takes:
+/// looked up in the run cache, where a buffer may have shaped it (an
+/// editor's lines, measured as plain text too), but never put there. An
+/// empty cache (no buffer shapes in this font system) is not looked in.
+#[inline(never)]
+fn shape_unkept(
+    glyphs: &mut Vec<ShapeGlyph>,
+    font_system: &mut FontSystem,
+    word: &str,
+    attrs_list: &AttrsList,
+) {
+    #[cfg(feature = "shape-run-cache")]
+    if !font_system.shape_run_cache.is_empty() {
+        // As `shape_run_cached` finds its key, for a run of no spans.
+        let defaults = attrs_list.defaults_owned();
+        let mut key = match font_system.shape_buffer.run_key.take() {
+            Some(mut key) => {
+                key.text.clear();
+                key.text.push_str(word);
+                key.attrs_spans.clear();
+                key
+            }
+            None => crate::ShapeRunKey::new(
+                word.to_string(),
+                defaults.clone(),
+                &mut font_system.shape_run_cache,
+            ),
+        };
+        if key.generation != font_system.shape_run_cache.generation
+            || *key.default_attrs != *defaults
+        {
+            key.set_defaults(defaults.clone(), &mut font_system.shape_run_cache);
+        }
+        key.rtl = false;
+        // A line's next word finds its list's spans again.
+        font_system.shape_buffer.run_key_line = 0;
+        let found = match font_system.shape_run_cache.get(&key) {
+            Some(cached) => {
+                glyphs.extend_from_slice(cached);
+                true
+            }
+            None => false,
+        };
+        font_system.shape_buffer.run_key = Some(key);
+        if found {
+            return;
+        }
+    }
+    shape_run(glyphs, font_system, word, attrs_list, 0, word.len(), false);
+}
+
 #[cfg(feature = "swash")]
 /// zgx patch: says once a process why its text does not show.
 fn no_font() {
@@ -1496,24 +1534,40 @@ impl ShapeWord {
     }
 
     /// zgx patch: `new` for a word of a left-to-right line (`plain_words`),
-    /// shaped alone: all of `word`, its glyphs' ranges from its start. Not
-    /// looked up in the run cache or kept there (`Shaping::Unkept`): its
-    /// caller keeps it.
+    /// shaped alone: all of `word`, its glyphs' ranges from its start. For a
+    /// caller that keeps what it shapes (zgx's word cache): found in the
+    /// run cache where a buffer shaped it, never kept there, which would
+    /// hold it twice (`shape_unkept`).
     pub fn plain(
         font_system: &mut FontSystem,
         word: &str,
         attrs_list: &AttrsList,
         blank: bool,
     ) -> Self {
-        Self::new(
-            font_system,
-            word,
-            attrs_list,
-            0..word.len(),
-            unicode_bidi::Level::ltr(),
-            blank,
-            Shaping::Unkept,
-        )
+        // One run: its list has no spans (as the word cache makes them) and
+        // the word no inline box. Otherwise as a line's word is, the run
+        // key's attributes found again for this list (`build_spans`): the
+        // last list's address could be this one's, its attributes another's.
+        if !attrs_list.spans.is_empty() || word.contains('\u{FFFC}') {
+            #[cfg(feature = "shape-run-cache")]
+            {
+                font_system.shape_buffer.run_key_line = 0;
+            }
+            return Self::new(
+                font_system,
+                word,
+                attrs_list,
+                0..word.len(),
+                unicode_bidi::Level::ltr(),
+                blank,
+                Shaping::Advanced,
+            );
+        }
+        let mut glyphs = Vec::new();
+        if !word.is_empty() {
+            shape_unkept(&mut glyphs, font_system, word, attrs_list);
+        }
+        Self { blank, glyphs }
     }
 
     /// See [`Self::new`].
