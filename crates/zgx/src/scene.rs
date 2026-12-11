@@ -824,6 +824,35 @@ impl LocalTransform {
         }
         map.then(Projective::from(Affine::translation(ox, oy)))
     }
+    /// `projective` before it is drawn flat: the 3D map CSS's transform
+    /// functions compose, which a parent's perspective then sees
+    /// (`viewed_map`). Flattened, it is `projective` (to rounding).
+    pub(crate) fn solid(&self, bounds: Rect) -> crate::affine::Solid {
+        use crate::affine::{Affine, Solid};
+        let skew = Affine {
+            b: self.skew.1.tan(),
+            c: self.skew.0.tan(),
+            ..Affine::IDENTITY
+        };
+        let flat = Affine::scale(self.scale.0, self.scale.1)
+            .then(skew)
+            .then(Affine::rotation(self.rotate));
+        let (ox, oy) = (
+            bounds.x + bounds.width * self.origin.0,
+            bounds.y + bounds.height * self.origin.1,
+        );
+        Solid::translation(-ox, -oy)
+            .then(Solid::flat(flat))
+            .then(Solid::rotate_y(self.rotate_y))
+            .then(Solid::rotate_x(self.rotate_x))
+            .then(Solid::perspective(self.perspective))
+            .then(Solid::translation(ox, oy))
+    }
+    /// Whether it turns the node out of its plane (`rotate_x`, `rotate_y`):
+    /// all a parent's perspective or a hidden back face can change.
+    pub(crate) fn tilted(&self) -> bool {
+        self.rotate_x != 0. || self.rotate_y != 0.
+    }
     /// Each nonfinite component takes its identity value, so equal writes
     /// compare equal (NaN never would).
     pub(crate) fn normalized(self) -> Self {
@@ -2302,7 +2331,7 @@ struct Node {
     style_writes: u32,
 }
 /// A node's local transform and zoom (`Node::local`).
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Local {
     transform: LocalTransform,
     /// Its subtree's lengths times this on screen (`Scene::set_zoom`).
@@ -2314,6 +2343,88 @@ struct Local {
     /// kept as either changes: one test where each step of a walk would
     /// compare the transform with the identity field by field.
     maps: bool,
+    /// Its back hidden (`Scene::set_backface_hidden`): turned to face away,
+    /// it shows nothing. Kept here, not in `LocalTransform`, which styles
+    /// and transitions copy whole.
+    backface_hidden: bool,
+    /// Its parent's perspective (`Scene::place_seen`): its distance, and
+    /// where it looks from, from the node's own place (its box as laid out,
+    /// moved by its own translation), which `place_seen` keeps so. None for
+    /// almost every node. Behind a pointer: inline, its 16 bytes would put
+    /// every boxed `Local` a size class up.
+    viewer: Option<Box<Viewer>>,
+}
+impl Local {
+    /// Whether it shows nothing as `transform` turns it: its back hidden
+    /// and the tilt turning its front from the eye, as Chrome decides it
+    /// (the z scale of the inverse, cos `rotate_x` · cos `rotate_y`, below
+    /// 0; a flat mirror, a negative scale, faces the eye still).
+    /// (Seen from a parent's perspective, `viewed_map` decides it.)
+    #[inline(always)]
+    fn hides(&self, transform: &LocalTransform) -> bool {
+        self.backface_hidden
+            && self.viewer.is_none()
+            && transform.rotate_x.cos() * transform.rotate_y.cos() < 0.
+    }
+    /// Whether it keeps this box through a turn by no transform at all:
+    /// what it holds is for a turn to come.
+    fn held(&self) -> bool {
+        self.backface_hidden || self.viewer.is_some()
+    }
+}
+/// Parents seeing their children in perspective (`ColdMaps::seen`).
+#[derive(Default)]
+struct SeenMaps {
+    /// Parents seeing their children in perspective
+    /// (`set_child_perspective`): its distance, and where it looks from, a
+    /// fraction of the box.
+    perspectives: NodeMap<Viewer>,
+    /// The children `place_seen` last gave their parent's eye
+    /// (`Local::viewer`).
+    viewers: NodeMap<Viewer>,
+}
+/// A parent's perspective as a child sees it: its distance, and where it
+/// looks from (`Scene::set_child_perspective`), from the child's own place
+/// (`Local::viewer`), or from the parent's box (`SeenMaps::perspectives`).
+type Viewer = (f32, (f32, f32));
+/// `local`'s map for a node at `bounds`, seen from its parent's
+/// perspective (`Local::viewer`), and shown as nothing (`hidden_map`) when
+/// its back is hidden and turned to that eye: Chrome's test, the inverse's
+/// depth-to-depth factor below 0 (`Solid::back_facing`), which takes the
+/// eye's place in, as `Local::hides` alone can't. `Node::projective` calls
+/// it through a pointer, so it takes its arguments as it did without it.
+#[cold]
+#[inline(never)]
+fn viewed_map(local: &Local, bounds: Rect) -> crate::affine::Projective {
+    use crate::affine::Solid;
+    let transform = &local.transform;
+    let Some(&(distance, eye)) = local.viewer.as_deref() else {
+        return transform.projective(bounds);
+    };
+    if !transform.tilted() {
+        return transform.projective(bounds);
+    }
+    let (x, y) = (bounds.x + eye.0, bounds.y + eye.1);
+    let solid = transform
+        .solid(bounds)
+        .then(Solid::translation(-x, -y))
+        .then(Solid::perspective(distance))
+        .then(Solid::translation(x, y));
+    if local.backface_hidden && solid.back_facing() {
+        return hidden_map(transform, bounds).into();
+    }
+    solid.flattened()
+}
+/// What maps a node shown as nothing (`Local::hides`): all of it to its
+/// origin, as a scale of 0 does, so it and what it holds paint nothing and
+/// take no damage nor pointer by the paths every transform takes.
+#[cold]
+#[inline(never)]
+fn hidden_map(transform: &LocalTransform, bounds: Rect) -> crate::affine::Affine {
+    crate::affine::Affine::scale(0., 0.).around(
+        bounds.x + bounds.width * transform.origin.0,
+        bounds.y + bounds.height * transform.origin.1,
+    )
 }
 /// The nodes that may paint other than as plain items (isolated,
 /// transformed, an effect's layer, faded or an image with an effect), for
@@ -2340,6 +2451,8 @@ pub(crate) enum MadeMask {
     Gradient(crate::decoration::Gradient),
     /// `set_clip_path`'s.
     Clip(crate::decoration::CssClipPath),
+    /// `set_css_mask`'s.
+    Css(crate::decoration::CssMask),
 }
 /// What few scenes have, by node; each entry goes with its node.
 #[derive(Default)]
@@ -2369,6 +2482,10 @@ struct ColdMaps {
     outside_fade: NodeMap<OutsideFade>,
     /// Nodes that stick in their scroll view (`set_sticky`).
     sticky: NodeMap<Sticky>,
+    /// Parents seeing their children in perspective, and those children
+    /// (`SeenMaps`). Behind a pointer: inline, its maps would put every
+    /// scene's `ColdMaps` a size class up.
+    seen: Option<Box<SeenMaps>>,
     /// Nodes whose translation rests on whole device pixels
     /// (`set_pixel_snap`), put on the pixel grid once a frame as it flushes
     /// (`snap_to_pixels`). Empty in most scenes, where that costs a length
@@ -2424,8 +2541,8 @@ struct ColdMaps {
     /// Text filled with a gradient (`set_text_gradient`).
     text_gradients: NodeMap<TextGradient>,
     /// Masks made at the flush for their boxes (`set_mask_gradient`,
-    /// `set_clip_path`), each with the size (and a clip's scale) its image
-    /// was last made at.
+    /// `set_clip_path`, `set_css_mask`), each with the size (and a clip's or
+    /// a CSS mask's scale) its image was last made at.
     mask_gradients: NodeMap<(MadeMask, (f32, f32, f32))>,
     /// The languages nodes say their text is in (`set_language`), for what
     /// they hold.
@@ -2701,7 +2818,20 @@ impl Node {
         let Some(local) = self.local.as_deref() else {
             return crate::affine::Projective::IDENTITY;
         };
-        let map = local.transform.projective(bounds);
+        if local.hides(&local.transform) {
+            return hidden_map(&local.transform, bounds).into();
+        }
+        let map = match local.viewer {
+            None => local.transform.projective(bounds),
+            // Through a pointer: called directly, even out of line and
+            // cold, it changes how this function takes `bounds`, and its
+            // callers' walks with it.
+            Some(_) => {
+                let viewed: fn(&Local, Rect) -> crate::affine::Projective =
+                    std::hint::black_box(viewed_map);
+                viewed(local, bounds)
+            }
+        };
         match local.zoom {
             1. => map,
             zoom => then_zoom(map, bounds, zoom),
@@ -2713,6 +2843,9 @@ impl Node {
         let Some(local) = self.local.as_deref() else {
             return crate::affine::Affine::IDENTITY;
         };
+        if local.hides(&local.transform) {
+            return hidden_map(&local.transform, bounds);
+        }
         let matrix = local.transform.matrix(bounds);
         match local.zoom {
             1. => matrix,
@@ -2741,6 +2874,12 @@ impl Node {
         match &mut self.local {
             // Zoomed: it maps either way.
             Some(local) if local.zoom != 1. => local.transform = transform,
+            // Its back hidden, or seen from a parent's perspective: kept
+            // for a turn to come.
+            Some(local) if local.held() => {
+                local.transform = transform;
+                local.maps = !transform.is_identity();
+            }
             _ if transform == LocalTransform::IDENTITY => self.local = None,
             Some(local) => {
                 local.transform = transform;
@@ -2752,21 +2891,54 @@ impl Node {
                     zoom: 1.,
                     placed: None,
                     maps: !transform.is_identity(),
+                    backface_hidden: false,
+                    viewer: None,
                 }))
             }
         }
     }
     fn set_local_and_zoom(&mut self, transform: LocalTransform, zoom: f32) {
+        let (backface_hidden, viewer) = self.local.as_deref_mut().map_or((false, None), |local| {
+            (local.backface_hidden, local.viewer.take())
+        });
+        let held = backface_hidden || viewer.is_some();
         let local = Local {
             transform,
             zoom,
             placed: None,
             maps: !transform.is_identity() || zoom != 1.,
+            backface_hidden,
+            viewer,
         };
         match &mut self.local {
-            _ if transform == LocalTransform::IDENTITY && zoom == 1. => self.local = None,
+            _ if transform == LocalTransform::IDENTITY && zoom == 1. && !held => self.local = None,
             Some(old) => **old = local,
             None => self.local = Some(Box::new(local)),
+        }
+    }
+    /// Its parent's perspective (`Scene::place_seen`), held while it has a
+    /// local transform (made with one when it has none yet, the identity,
+    /// which maps nothing).
+    fn set_viewer(&mut self, viewer: Option<Viewer>) {
+        match (&mut self.local, viewer) {
+            (Some(local), viewer) => {
+                local.viewer = viewer.map(Box::new);
+                if !local.held() && local.transform == LocalTransform::IDENTITY && local.zoom == 1.
+                {
+                    self.local = None;
+                }
+            }
+            (None, None) => {}
+            (None, Some(viewer)) => {
+                self.local = Some(Box::new(Local {
+                    transform: LocalTransform::IDENTITY,
+                    zoom: 1.,
+                    placed: None,
+                    maps: false,
+                    backface_hidden: false,
+                    viewer: Some(Box::new(viewer)),
+                }))
+            }
         }
     }
 }
@@ -5616,6 +5788,48 @@ impl Scene {
         self.damage_subtree(id);
         self.invalidate(id, COMPOSITE);
     }
+    /// Hide `id`'s back, as CSS `backface-visibility: hidden`: turned by
+    /// its tilt (`LocalTransform::rotate_x`, `rotate_y`) to face away, it
+    /// and its subtree show nothing and take no pointer (a card's two faces
+    /// back to back). Kept across transforms, a turn through none too.
+    #[doc(hidden)]
+    pub fn set_backface_hidden(&mut self, id: NodeId, hidden: bool) {
+        if !self.contains(id) || self.backface_hidden(id) == hidden {
+            return;
+        }
+        self.damage_subtree(id);
+        let node = self.node_mut(id);
+        match &mut node.local {
+            Some(local) => local.backface_hidden = hidden,
+            None => {
+                node.local = Some(Box::new(Local {
+                    transform: LocalTransform::IDENTITY,
+                    zoom: 1.,
+                    placed: None,
+                    maps: false,
+                    backface_hidden: true,
+                    viewer: None,
+                }))
+            }
+        }
+        if let Some(local) = node.local.as_deref()
+            && !local.held()
+            && local.transform == LocalTransform::IDENTITY
+            && local.zoom == 1.
+        {
+            node.local = None;
+        }
+        self.sync_cold(id);
+        self.geometry_revision = self.geometry_revision.wrapping_add(1);
+        self.damage_subtree(id);
+        self.invalidate(id, COMPOSITE);
+    }
+    /// Whether `id`'s back is hidden (`set_backface_hidden`).
+    #[doc(hidden)]
+    pub fn backface_hidden(&self, id: NodeId) -> bool {
+        self.contains(id)
+            && (self.node(id).local.as_deref()).is_some_and(|local| local.backface_hidden)
+    }
     /// `id`'s zoom (`set_zoom`): 1 unless set.
     pub fn zoom(&self, id: NodeId) -> f32 {
         self.node(id).zoom()
@@ -7566,7 +7780,10 @@ impl Scene {
                 (point, inherited_clip)
             } else {
                 let projective = match local {
-                    Some(local) => local.projective(bounds),
+                    Some(local) => match node.local.as_deref() {
+                        Some(own) if own.hides(&local) => hidden_map(&local, bounds).into(),
+                        _ => local.projective(bounds),
+                    },
                     _ => node.projective(bounds),
                 };
                 // Clipped around it, or flattened to nothing, nothing in it is hit.
@@ -9816,7 +10033,9 @@ impl Scene {
                 || cold.languages.contains_key(&id)
                 || cold.drop_shadows.contains_key(&id)
                 || cold.authored_borders.contains_key(&id)
-        }) || self.has_own_text_shadows(id);
+                || (cold.seen.as_ref()).is_some_and(|seen| seen.perspectives.contains_key(&id))
+        }) || self.has_own_text_shadows(id)
+            || self.backface_hidden(id);
         self.set_special(id, COLD, cold);
     }
     /// Paint and hit `id` by `z` among its siblings, higher over lower, equal
@@ -9847,6 +10066,113 @@ impl Scene {
         // frame is due (`flush` reports damage only with a node dirty).
         self.damage_subtree(id);
         self.invalidate(id, PAINT);
+    }
+    /// See `id`'s children's tilts (`rotate_x`, `rotate_y`) from `distance`
+    /// points away, looking from `origin` (a fraction of its box, (0.5,
+    /// 0.5) its centre), as CSS's `perspective` and `perspective-origin`:
+    /// a child's nearer side shows larger, each from where it is in the
+    /// parent (a row of cards tilted alike shows each one turned to the eye
+    /// differently). `None` (or a distance not above 0): none.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn set_child_perspective(&mut self, id: NodeId, perspective: Option<Viewer>) {
+        let perspective = perspective.filter(|(distance, (x, y))| {
+            *distance > 0. && distance.is_finite() && x.is_finite() && y.is_finite()
+        });
+        let held = self
+            .cold
+            .as_ref()
+            .and_then(|cold| cold.seen.as_ref()?.perspectives.get(&id));
+        if held.copied() == perspective {
+            return;
+        }
+        let seen = self
+            .cold
+            .get_or_insert_default()
+            .seen
+            .get_or_insert_default();
+        match perspective {
+            Some(perspective) => seen.perspectives.insert(id, perspective),
+            None => seen.perspectives.remove(&id),
+        };
+        self.sync_cold(id);
+        // A frame is due: its children are seen anew as it flushes
+        // (`place_seen`).
+        self.invalidate(id, COMPOSITE);
+    }
+    /// Whether any node sees its children in perspective
+    /// (`set_child_perspective`).
+    pub(crate) fn has_child_perspectives(&self) -> bool {
+        (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+            .is_some_and(|seen| !seen.perspectives.is_empty())
+    }
+    /// Its children's perspective (`set_child_perspective`).
+    #[doc(hidden)]
+    pub fn child_perspective(&self, id: NodeId) -> Option<Viewer> {
+        self.cold
+            .as_ref()?
+            .seen
+            .as_ref()?
+            .perspectives
+            .get(&id)
+            .copied()
+    }
+    /// Give each child of a parent in perspective its parent's eye
+    /// (`Local::viewer`), from its parent's box and its own place as they
+    /// are now; take it back from those no longer. A change maps it anew.
+    #[cold]
+    #[inline(never)]
+    fn place_seen(&mut self) {
+        let Some(seen) = self.cold.as_ref().and_then(|cold| cold.seen.as_deref()) else {
+            return;
+        };
+        let mut wanted: NodeMap<Viewer> = NodeMap::default();
+        for (&parent, &(distance, origin)) in &seen.perspectives {
+            if !self.contains(parent) {
+                continue;
+            }
+            let b = self.node(parent).bounds;
+            let at = (b.x + b.width * origin.0, b.y + b.height * origin.1);
+            for &child in self.children(parent) {
+                // From the child's own place, as `viewed_map` takes it.
+                let node = self.node(child);
+                let x = at.0 - node.bounds.x - node.transform.x;
+                let y = at.1 - node.bounds.y - node.transform.y;
+                wanted.insert(child, (distance, (x, y)));
+            }
+        }
+        let gone = (seen.viewers.keys())
+            .filter(|id| !wanted.contains_key(*id))
+            .map(|id| (*id, None));
+        let changes: Vec<(NodeId, Option<Viewer>)> = (wanted.iter())
+            .filter(|(id, viewer)| seen.viewers.get(*id) != Some(*viewer))
+            .map(|(id, viewer)| (*id, Some(*viewer)))
+            .chain(gone)
+            .collect();
+        for (id, viewer) in changes {
+            if let Some(seen) = self.cold.as_mut().and_then(|cold| cold.seen.as_deref_mut()) {
+                match viewer {
+                    Some(viewer) => seen.viewers.insert(id, viewer),
+                    None => seen.viewers.remove(&id),
+                };
+            }
+            if !self.contains(id) {
+                continue;
+            }
+            // Untilted, it is the plane itself: nothing to see it with until
+            // it tilts (`set_local` keeps what it is given).
+            let tilted = (self.node(id).local.as_deref()).is_some_and(|l| l.transform.tilted());
+            if tilted {
+                self.damage_subtree(id);
+            }
+            self.node_mut(id).set_viewer(viewer);
+            if tilted {
+                self.geometry_revision = self.geometry_revision.wrapping_add(1);
+                self.damage_subtree(id);
+                self.invalidate(id, COMPOSITE);
+            }
+        }
     }
     /// Keep `id` at `top` below the top of the scroll view around it once
     /// scrolling would take it past, inside its parent (CSS's `position:
@@ -10328,10 +10654,11 @@ impl Scene {
             })
         })
     }
-    /// Gradient masks' images (`set_mask_gradient`) and clip paths'
-    /// (`set_clip_path`), and gradient text's (`set_text_gradient`), made
-    /// again for nodes laid out at another size since (a clip's, at another
-    /// scale too): the gradient is the box's.
+    /// Gradient masks' images (`set_mask_gradient`), clip paths'
+    /// (`set_clip_path`) and CSS's masks (`set_css_mask`), and gradient
+    /// text's (`set_text_gradient`), made again for nodes laid out at another
+    /// size since (a clip's or a CSS mask's, at another scale too): the
+    /// gradient is the box's.
     #[cold]
     #[inline(never)]
     fn place_mask_gradients(&mut self) {
@@ -10351,6 +10678,7 @@ impl Scene {
             let key = match of {
                 MadeMask::Gradient(_) => (size.0, size.1, 0.),
                 MadeMask::Clip(_) => (size.0, size.1, scale),
+                MadeMask::Css(_) => (size.0, size.1, scale),
             };
             if *made == key {
                 continue;
@@ -10365,6 +10693,7 @@ impl Scene {
                     })
                 }
                 MadeMask::Clip(clip) => self.clip_mask(*id, clip, size, scale),
+                MadeMask::Css(mask) => mask.mask(size, scale),
             };
             self.set_mask(*id, mask);
         }
@@ -10603,6 +10932,10 @@ impl Scene {
             maps.outline_styles.remove(&id);
             maps.corner_curves.remove(&id);
             maps.authored_borders.remove(&id);
+            if let Some(seen) = &mut maps.seen {
+                seen.perspectives.remove(&id);
+                seen.viewers.remove(&id);
+            }
             if maps.corner_radii.remove(&id).is_some() {
                 self.corner_boxes -= 1;
                 // (`watch_kinds`, beside the maps borrowed.)
@@ -17222,6 +17555,11 @@ impl Scene {
             .is_some_and(|cold| !cold.sticky.is_empty())
         {
             self.place_sticky();
+        }
+        if (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+            .is_some_and(|seen| !seen.perspectives.is_empty() || !seen.viewers.is_empty())
+        {
+            self.place_seen();
         }
         if self
             .cold
@@ -29199,6 +29537,49 @@ mod local_transform_tests {
         assert!(tilt.projective(bounds).affine().is_none());
         // The affine matrix is the map before the tilt (here none).
         assert_eq!(item.matrix(), Some(crate::affine::Affine::IDENTITY));
+    }
+    /// A back hidden (`set_backface_hidden`) takes no pointer (nor paints:
+    /// zgx-gpu's transforms tests) only where the tilt turns the face from the eye (`rotate_x`
+    /// or `rotate_y` past a quarter turn, not both), as Chrome decides it; a
+    /// flat mirror (a negative scale) faces the eye still. It stays through
+    /// a turn by no transform at all, and shown again shows the back.
+    #[test]
+    fn a_hidden_back_shows_nothing_only_facing_away() {
+        use std::f32::consts::PI;
+        let mut scene = Scene::new(200., 200.);
+        let id = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Overlay),
+            fixed(100., 100.),
+        );
+        let held = scene.append(id, NodeKind::Rect(Color(9, 9, 9, 255)), fixed(100., 100.));
+        let face = |rotate_x: f32, rotate_y: f32, scale: f32| LocalTransform {
+            rotate_x,
+            rotate_y,
+            scale: (scale, 1.),
+            ..LocalTransform::IDENTITY
+        };
+        let shows = |scene: &mut Scene| {
+            scene.flush();
+            scene.hit_test(50., 50.) == Some(held)
+        };
+        scene.set_backface_hidden(id, true);
+        for (transform, shown) in [
+            (face(0., PI, 1.), false),
+            (face(PI * 0.6, 0., 1.), false),
+            (face(PI, PI, 1.), true),
+            (face(0., PI * 0.4, 1.), true),
+            (face(0., 0., -1.), true),
+            (LocalTransform::IDENTITY, true),
+            (face(0., PI, 1.), false),
+        ] {
+            scene.set_local_transform(id, transform);
+            assert_eq!(shows(&mut scene), shown, "{transform:?}");
+        }
+        assert!(scene.backface_hidden(id));
+        scene.set_backface_hidden(id, false);
+        assert!(!scene.backface_hidden(id));
+        assert!(shows(&mut scene));
     }
     #[test]
     fn equal_and_normalized_writes_do_nothing() {

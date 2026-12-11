@@ -803,6 +803,14 @@ impl TransformPatch {
 /// Properties few views set, kept apart and shared so that every `Styles`
 /// (a view's, its node's style effect's and that effect's memo) stays small:
 /// a `Styles` is copied and compared on every re-run.
+/// A parent's perspective on its children (`ColdStyles::perspective`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ChildPerspective {
+    /// `Styled::child_perspective`.
+    pub(crate) distance: Option<f32>,
+    /// `Styled::perspective_origin`.
+    pub(crate) origin: Option<(f32, f32)>,
+}
 /// The largest of what `RareStyles` holds, and what few of the styles that
 /// have one set: apart, so a node with a `min_width` doesn't carry a
 /// shader's uniforms (144 of its bytes) on each copy.
@@ -844,6 +852,12 @@ pub(crate) struct ColdStyles {
     pub(crate) text_shadows: Option<std::sync::Arc<[crate::scene::TextShadow]>>,
     /// `Styled::image_rendering`.
     pub(crate) image_rendering: Option<crate::image::ImageRendering>,
+    /// `Styled::backface_hidden`.
+    pub(crate) backface_hidden: Option<bool>,
+    /// `Styled::child_perspective` and `perspective_origin`. Behind a
+    /// pointer: inline, their 20 bytes would make every `ColdStyles` larger
+    /// to copy and compare.
+    pub(crate) perspective: Option<Box<ChildPerspective>>,
     /// `Styled::image_slice`. Behind a pointer: inline, its 36 bytes would
     /// make every `ColdStyles` larger to copy and compare, and allocate it
     /// a size class up, in apps without nine-slices.
@@ -869,6 +883,8 @@ pub(crate) struct ColdStyles {
 pub(crate) struct LayerStyles {
     /// `Styled::mask_gradient`.
     pub(crate) mask: Option<crate::decoration::Gradient>,
+    /// `Styled::css_mask`.
+    pub(crate) css_mask: Option<crate::decoration::CssMask>,
     /// `Styled::text_gradient`.
     pub(crate) text: Option<crate::decoration::Gradient>,
     /// `Styled::drop_shadow`.
@@ -886,6 +902,10 @@ impl ColdStyles {
     /// `Styled::mask_gradient`.
     pub(crate) fn mask_gradient(&self) -> Option<&crate::decoration::Gradient> {
         self.layers.as_ref()?.mask.as_ref()
+    }
+    /// `Styled::css_mask`.
+    pub(crate) fn css_mask(&self) -> Option<&crate::decoration::CssMask> {
+        self.layers.as_ref()?.css_mask.as_ref()
     }
     /// `Styled::text_gradient`.
     pub(crate) fn text_gradient(&self) -> Option<&crate::decoration::Gradient> {
@@ -1109,6 +1129,18 @@ impl RareStyles {
             }
             if theirs.image_rendering.is_some() {
                 mine.image_rendering = theirs.image_rendering;
+            }
+            if theirs.backface_hidden.is_some() {
+                mine.backface_hidden = theirs.backface_hidden;
+            }
+            if let Some(theirs) = theirs.perspective.as_deref() {
+                let mine = mine.perspective.get_or_insert_default();
+                if theirs.distance.is_some() {
+                    mine.distance = theirs.distance;
+                }
+                if theirs.origin.is_some() {
+                    mine.origin = theirs.origin;
+                }
             }
             if theirs.image_slice.is_some() {
                 mine.image_slice = theirs.image_slice.clone();
@@ -2377,6 +2409,18 @@ pub trait Styled: Sized {
         }));
         self
     }
+    /// Fill the background with one of CSS's gradients (`linear-`,
+    /// `radial-` or `conic-gradient`, repeating or not), laid over the box
+    /// at whatever size it is.
+    #[doc(hidden)]
+    fn bg_css_gradient(mut self, gradient: crate::decoration::CssGradient) -> Self {
+        self.styles_mut()
+            .fields_mut(bit::PAINT_BACKGROUND)
+            .paint_background = Some(Some(crate::decoration::Background::Css(
+            std::sync::Arc::new(gradient),
+        )));
+        self
+    }
     /// A background image filling the view as `fit` places it (centred),
     /// over its `bg` colour, cut to its rounded corners, under its border
     /// and children. Set after `bg`, which clears it.
@@ -2564,6 +2608,46 @@ pub trait Styled: Sized {
             .cold
             .get_or_insert_default()
             .image_rendering = Some(rendering);
+        self
+    }
+    /// Its back hidden, as CSS `backface-visibility: hidden`: turned by its
+    /// tilt (`rotate_x`, `rotate_y`) to face away, it and what it holds
+    /// show nothing and take no pointer (a card's two faces, back to back).
+    /// Out of line: rare, and Luau's `lower` would take it in.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn backface_hidden(mut self, hidden: bool) -> Self {
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .backface_hidden = Some(hidden);
+        self
+    }
+    /// See its children's tilts (`rotate_x`, `rotate_y`) from `distance`
+    /// points away, as CSS's `perspective` property: each child's nearer
+    /// side shows larger, seen from where it is in this box (from
+    /// `perspective_origin`, its centre by default), so a row of cards
+    /// tilted alike turns each to the eye differently. Apart from
+    /// `perspective`, CSS's `perspective()` function, which sees the view's
+    /// own tilt from its own origin. 0: none.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn child_perspective(mut self, distance: f32) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.perspective.get_or_insert_default().distance = Some(distance);
+        self
+    }
+    /// Where `child_perspective` looks from, as fractions of this box ((0.5,
+    /// 0.5), its centre, by default), as CSS's `perspective-origin`.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn perspective_origin(mut self, x: f32, y: f32) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.perspective.get_or_insert_default().origin = Some((x, y));
         self
     }
     /// Draw the outline solid, dashed or dotted (CSS `outline-style`; see
@@ -2956,6 +3040,22 @@ pub trait Styled: Sized {
             .get_or_insert_default()
             .layers_mut()
             .mask = Some(gradient);
+        self
+    }
+    /// Show the view and what it holds through CSS's mask layers
+    /// (`CssMask::parse`, with `set_size`, `set_position` and
+    /// `set_repeat`): gradients and pictures, each sized, placed and
+    /// repeated over the box as a background is, their alpha added. Its
+    /// mask is made at the box's size and the display's scale, again as
+    /// either changes. In place of a `mask` or `mask_gradient`.
+    #[doc(hidden)]
+    fn css_mask(mut self, mask: crate::decoration::CssMask) -> Self {
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .layers_mut()
+            .css_mask = Some(mask);
         self
     }
     /// Fill a text's glyphs with `gradient` over its box rather than its

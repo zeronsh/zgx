@@ -681,18 +681,18 @@ VertexOutput_vs vs(Vertex v, uint i : SV_VertexID)
     }
     if ((v.options.z > 1.5)) {
         float2 _e100 = p;
-        w = max((dot(v.border.zw, _e100) + 1.0), 0.0001);
+        w = max(((dot(v.border.zw, _e100) + 1.0) - v.options.w), 0.0001);
     }
-    float _e107 = position.x;
-    float _e110 = viewport.x;
-    float _e114 = w;
-    float _e116 = w;
-    float _e118 = position.y;
-    float _e121 = viewport.y;
-    float _e127 = w;
-    float2 _e131 = along;
-    float2 _e137 = p;
-    const Out out_1 = ConstructOut(float4((((_e107 / _e110) * 2.0) - _e114), (_e116 - ((_e118 / _e121) * 2.0)), 0.0, _e127), (v.uv.xy + (_e131 * v.uv.zw)), v.color, _e137, v.fade, v.options, v.shape, v.border, v.mask);
+    float _e110 = position.x;
+    float _e113 = viewport.x;
+    float _e117 = w;
+    float _e119 = w;
+    float _e121 = position.y;
+    float _e124 = viewport.y;
+    float _e130 = w;
+    float2 _e134 = along;
+    float2 _e140 = p;
+    const Out out_1 = ConstructOut(float4((((_e110 / _e113) * 2.0) - _e117), (_e119 - ((_e121 / _e124) * 2.0)), 0.0, _e130), (v.uv.xy + (_e134 * v.uv.zw)), v.color, _e140, v.fade, v.options, v.shape, v.border, v.mask);
     const VertexOutput_vs out_1_ = { out_1.uv, out_1.color, out_1.point_, out_1.fade, out_1.options, out_1.shape, out_1.border, out_1.mask, out_1.position };
     return out_1_;
 }

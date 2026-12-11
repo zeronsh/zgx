@@ -2710,6 +2710,11 @@ props! {
     "bg_layers" => BgLayers: Layers,
     "border_image" => BorderImage: Source, "border_image_slice" => BorderImageSlice: Str,
     "border_image_width" => BorderImageWidth: Str, "border_image_repeat" => BorderImageRepeat: Str,
+    "mask_image" => MaskImage: Str, "mask_size" => MaskSize: Str,
+    "mask_position" => MaskPosition: Str, "mask_repeat" => MaskRepeat: Str,
+    "backface_visibility" => BackfaceVisibility: Str,
+    "child_perspective" => ChildPerspective: Num,
+    "perspective_origin" => PerspectiveOrigin: Pair,
 }
 
 /// Per-script data the `ui` library reads.

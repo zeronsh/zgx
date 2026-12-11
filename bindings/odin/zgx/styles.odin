@@ -749,6 +749,14 @@ perspective_followed :: #force_inline proc(s: Num) -> Group {return followed(.Pe
 perspective :: proc {perspective_num, perspective_token, perspective_followed}
 
 @(private = "file")
+child_perspective_num :: #force_inline proc(v: f32) -> Prop {return num(.Child_Perspective, v)}
+@(private = "file")
+child_perspective_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Child_Perspective, t.id)}
+@(private = "file")
+child_perspective_followed :: #force_inline proc(s: Num) -> Group {return followed(.Child_Perspective, TAG_STATE_NUM, rawptr(s))}
+child_perspective :: proc {child_perspective_num, child_perspective_token, child_perspective_followed}
+
+@(private = "file")
 bg_scale :: #force_inline proc(t: Color_Token) -> Prop {return token_prop(.Bg, u32(t))}
 @(private = "file")
 bg_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Bg, t.id)}
@@ -957,6 +965,8 @@ object_position :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Objec
 
 origin :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Origin, a, b)}
 
+perspective_origin :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Perspective_Origin, a, b)}
+
 outline_dash :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Outline_Dash, a, b)}
 
 @(private)
@@ -992,6 +1002,12 @@ areas_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Areas, v)
 @(private = "file")
 areas_followed :: #force_inline proc(s: Str) -> Group {return followed(.Areas, TAG_STATE_STR, rawptr(s))}
 areas :: proc {areas_text, areas_followed}
+
+@(private = "file")
+backface_visibility_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Backface_Visibility, v)}
+@(private = "file")
+backface_visibility_followed :: #force_inline proc(s: Str) -> Group {return followed(.Backface_Visibility, TAG_STATE_STR, rawptr(s))}
+backface_visibility :: proc {backface_visibility_text, backface_visibility_followed}
 
 @(private = "file")
 bg_clip_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Clip, v)}
@@ -1064,6 +1080,30 @@ border_image_width_text :: #force_inline proc(v: string) -> Prop {return text_pr
 @(private = "file")
 border_image_width_followed :: #force_inline proc(s: Str) -> Group {return followed(.Border_Image_Width, TAG_STATE_STR, rawptr(s))}
 border_image_width :: proc {border_image_width_text, border_image_width_followed}
+
+@(private = "file")
+mask_image_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Mask_Image, v)}
+@(private = "file")
+mask_image_followed :: #force_inline proc(s: Str) -> Group {return followed(.Mask_Image, TAG_STATE_STR, rawptr(s))}
+mask_image :: proc {mask_image_text, mask_image_followed}
+
+@(private = "file")
+mask_position_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Mask_Position, v)}
+@(private = "file")
+mask_position_followed :: #force_inline proc(s: Str) -> Group {return followed(.Mask_Position, TAG_STATE_STR, rawptr(s))}
+mask_position :: proc {mask_position_text, mask_position_followed}
+
+@(private = "file")
+mask_repeat_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Mask_Repeat, v)}
+@(private = "file")
+mask_repeat_followed :: #force_inline proc(s: Str) -> Group {return followed(.Mask_Repeat, TAG_STATE_STR, rawptr(s))}
+mask_repeat :: proc {mask_repeat_text, mask_repeat_followed}
+
+@(private = "file")
+mask_size_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Mask_Size, v)}
+@(private = "file")
+mask_size_followed :: #force_inline proc(s: Str) -> Group {return followed(.Mask_Size, TAG_STATE_STR, rawptr(s))}
+mask_size :: proc {mask_size_text, mask_size_followed}
 
 @(private = "file")
 border_style_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Border_Style, v)}
