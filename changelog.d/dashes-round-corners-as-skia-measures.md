@@ -1,0 +1,4 @@
+---
+section: changed
+---
+- **Dashes and dots round a rounded border fall where Chrome's do** (zgx-gpu): a rounded dashed or dotted border's or outline's dashes are laid along its middle line as Skia measures it (`SkContourMeasure`): each corner in chords within half a pixel of its arc, a little shorter than it, so the line's whole-pixel length (which sets the gap) and every dash past a corner come out as Chrome's, not up to 0.75 pixels on. Each dash is the arc's own piece and each round dot a circle where Skia puts it, including the second dot Chrome draws beside the first. Against Chrome 158's GPU raster (`chrome_parity`, 1x / 1.25x / 2x): `borders_dashed` 0.21 / 0.37 / 0.34 → 0.20 / 0.16 / 0.08, `borders_dotted` 0.31 / 0.17 / 0.36 → 0.30 / 0.17 / 0.23, and the new `borders_dashed_round` (tight and wide corners, square and round dots) 1.38 / 0.58 / 0.32 → 0.27 / 0.27 / 0.23, all under Chrome's own software-against-GPU floor.
