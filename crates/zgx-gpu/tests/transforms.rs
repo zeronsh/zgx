@@ -252,6 +252,12 @@ fn transform_only_frames_composite_cached_layers_without_repainting() {
         }
         let (stats, _) = render(&mut gpu, &mut scene);
         assert_eq!(stats.layer_repaints, 4);
+        // Turned and still, their texts drew on the window (`device_text`);
+        // moving, they go back into their layers, drawn once more.
+        for card in &cards {
+            scene.set_local_transform(*card, rotated(0.2));
+        }
+        assert_eq!(render(&mut gpu, &mut scene).0.layer_repaints, 4);
         let allocated = gpu.debug_cache_stats().layer_bytes;
         for frame in 1..=5 {
             for card in &cards {
@@ -277,10 +283,12 @@ fn transform_only_frames_composite_cached_layers_without_repainting() {
             assert_eq!(stats.instances, 4, "direct={direct}");
         }
         assert_eq!(gpu.debug_cache_stats().layer_bytes, allocated);
-        // Back through identity and out again: the texture is kept.
+        // Back through identity and out again: the texture is kept. (The
+        // other three, still now, draw their texts on the window: drawn once
+        // more without them.)
         scene.set_local_transform(cards[0], LocalTransform::IDENTITY);
         let (stats, _) = render(&mut gpu, &mut scene);
-        assert_eq!(stats.layer_repaints, 0);
+        assert_eq!(stats.layer_repaints, 3);
         assert_eq!(gpu.debug_cache_stats().layer_textures, 4);
         scene.set_local_transform(cards[0], rotated(0.3));
         let (stats, _) = render(&mut gpu, &mut scene);
@@ -314,8 +322,10 @@ fn raster_scale_rerenders_only_when_it_changes() {
     // (scale, repaints). Smaller than laid out: √2 steps, three quarters
     // of a step of hysteresis. Larger, moving: the raster it has while it
     // is fine enough, else the next √2 step above (room to grow into).
+    // (Its text, drawn on the window while it held still at a right
+    // angle, goes back into the layer as it moves: drawn once more.)
     let steps = [
-        (0.9, 0),
+        (0.9, 1),
         (0.8, 0),
         (0.6, 1),
         (0.55, 0),
