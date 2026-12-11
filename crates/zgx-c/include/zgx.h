@@ -145,6 +145,9 @@ void zgx_recipe_release(const void *recipe);
 
 uint32_t zgx_token(const uint8_t *name, size_t len);
 bool zgx_theme_declare(const zgx_runtime *runtime, uint32_t token, const uint8_t *expr, size_t len);
+/* A token's colour in the theme now (0xRRGGBBAA), followed as the theme
+ * switches; false for a token that isn't a colour. */
+bool zgx_token_color(const zgx_runtime *runtime, uint32_t token, uint32_t *out);
 bool zgx_theme_load(const zgx_runtime *runtime, const uint8_t *path, size_t len);
 bool zgx_theme_set(const zgx_runtime *runtime, const uint8_t *name, size_t len);
 

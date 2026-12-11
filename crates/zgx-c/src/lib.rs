@@ -375,6 +375,31 @@ pub unsafe extern "C" fn zgx_token(name: *const u8, len: usize) -> u32 {
     }
 }
 
+/// Token `token`'s colour in the theme now, `0xRRGGBBAA` into `out`:
+/// followed, so an effect or computed value reading it runs again as the
+/// theme switches (a 3D material set from `accent`). False, `out` not
+/// written, for a token that isn't a colour.
+///
+/// # Safety
+/// `runtime` is live; `out` is one word.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_token_color(
+    runtime: *const Runtime,
+    token: u32,
+    out: *mut u32,
+) -> bool {
+    let Some(token) = TokenId::from_raw(token) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    let Some(c) = Themes::of(unsafe { &*runtime }).get(token).color() else {
+        return false;
+    };
+    // SAFETY: the caller's: one word.
+    unsafe { *out = u32::from_be_bytes([c.0, c.1, c.2, c.3]) };
+    true
+}
+
 /// Declares token `token`'s default, as a theme expression (`"#1a2230"`,
 /// `"{surface.raised}"`, `"alpha({text.primary}, 0.6)"`), for every theme
 /// that doesn't set it. False if the expression doesn't parse.

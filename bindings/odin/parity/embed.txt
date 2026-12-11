@@ -42,9 +42,10 @@ ModelProps.scale                                    model
 ModelProps.src                                      load_model
 ModelProps.time                                     model_clip
 NodeProps.sound                                     sound
-Object3DProps.position                              scene_set_transform
-Object3DProps.rotation                              scene_set_transform
-Object3DProps.scale                                 scene_set_transform
+# A part given a state or a binding follows it: `scene_follow`.
+Object3DProps.position                              scene_set_transform scene_follow
+Object3DProps.rotation                              scene_set_transform scene_follow
+Object3DProps.scale                                 scene_set_transform scene_follow
 Scene3DProps.antialias                              scene_look
 Scene3DProps.background                             scene_background
 Scene3DProps.camera                                 scene_set_camera

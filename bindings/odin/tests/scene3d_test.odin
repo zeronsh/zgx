@@ -4,6 +4,7 @@
 package zgx_test
 
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:path/filepath"
 import "core:testing"
@@ -321,4 +322,68 @@ a_model_file_is_read_off_the_thread_and_placed_once_read :: proc(t: ^testing.T) 
 	}
 	testing.expect(t, failed)
 	testing.expect(t, len(why) > 0)
+}
+
+// A camera the app sets on an orbiting scene is kept: its lens from then on,
+// the orbit turning on around it from where it put it, not the one the view
+// was built with.
+@(test)
+an_orbiting_scene_keeps_the_camera_the_app_set :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	s := ui.scene()
+	defer ui.release_scene(s)
+	ui.mesh(s, {})
+	ui.mount(h, ui.column({ui.scene3d(s, {ui.w(200), ui.h(200), ui.orbit(), ui.auto_rotate(90)})}))
+	ui.wait(h, 100)
+	first := ui.scene_camera(s)
+	testing.expect(t, abs(first.fov - 45) < 1e-3)
+	ui.scene_set_camera(s, {position = {0, 0, 10}, fov = 60})
+	ui.wait(h, 200)
+	c := ui.scene_camera(s)
+	testing.expect(t, abs(c.fov - 60) < 1e-3)
+	d := c.position - c.target
+	distance := math.sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
+	testing.expect(t, abs(distance - 10) < 1e-3)
+	// Level with its target, as the app put it, and still turning.
+	testing.expect(t, abs(d.y) < 1e-3)
+	testing.expect(t, abs(d.x) > 0.1)
+}
+
+// A 3D object's place follows a number state in Rust: an eased one moves
+// it through the values between with no Odin called a frame.
+@(test)
+an_objects_place_follows_an_eased_number :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	s := ui.scene()
+	defer ui.release_scene(s)
+	cube := ui.mesh(s, {})
+	ui.mount(h, ui.column({ui.scene3d(s, {ui.w(200), ui.h(200)})}))
+	open := ui.state(false)
+	slide := ui.eased(ui.tween(open, ms = 200, ease = "linear", from = 0, to = 4))
+	defer ui.release_eased(slide)
+	ui.scene_follow(s, cube, .X, slide.value)
+	turn := ui.state(0.0)
+	ui.scene_follow(s, cube, .Turn_Y, turn)
+	m, ok := ui.scene_world_matrix(s, cube)
+	testing.expect(t, ok && m[0, 3] == 0)
+
+	ui.set(open, true)
+	ui.wait(h, 100)
+	m, _ = ui.scene_world_matrix(s, cube)
+	testing.expectf(t, m[0, 3] > 0.5 && m[0, 3] < 3.5, "half way, not %v", m[0, 3])
+	ui.wait(h, 300)
+	m, _ = ui.scene_world_matrix(s, cube)
+	testing.expect(t, abs(m[0, 3] - 4) < 1e-4)
+
+	// Turned 90° about y, its x axis points along -z.
+	ui.set(turn, 90)
+	m, _ = ui.scene_world_matrix(s, cube)
+	testing.expectf(t, abs(m[2, 0] + 1) < 1e-4, "turned, not %v", m)
+	// Followed no more, it stays.
+	ui.scene_follow(s, cube, .Turn_Y, nil)
+	ui.set(turn, 0)
+	m, _ = ui.scene_world_matrix(s, cube)
+	testing.expect(t, abs(m[2, 0] + 1) < 1e-4)
 }

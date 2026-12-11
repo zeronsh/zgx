@@ -207,6 +207,34 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
 /// A bound style's state, read as a number (tracked).
 type Source = Rc<dyn Fn() -> f32>;
 
+/// The state of a binding's tag (`STATE_INT`, `STATE_NUM`, `STATE_BOOL`
+/// or `STATE_F32`) at `a`, read as a number (tracked).
+///
+/// # Safety
+/// `a` is a live state of `tag`'s type.
+unsafe fn source_of(tag: u8, a: u64) -> Option<Source> {
+    // SAFETY (each): the caller's.
+    Some(match tag {
+        tag::STATE_INT => {
+            let s = unsafe { held::<i64>(a) };
+            Rc::new(move || s.get() as f32)
+        }
+        tag::STATE_NUM => {
+            let s = unsafe { held::<f64>(a) };
+            Rc::new(move || s.get() as f32)
+        }
+        tag::STATE_BOOL => {
+            let s = unsafe { held::<bool>(a) };
+            Rc::new(move || f32::from(u8::from(s.get())))
+        }
+        tag::STATE_F32 => {
+            let s = unsafe { held::<f32>(a) };
+            Rc::new(move || s.get())
+        }
+        _ => return None,
+    })
+}
+
 /// `view` given this area's properties among its node's (`own`).
 ///
 /// # Safety
@@ -228,26 +256,13 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             Rc::increment_strong_count(at);
             Rc::from_raw(at)
         };
-        // SAFETY (each): the caller's.
-        let source: Option<Source> = match (&spec.curve, p.tag) {
-            (Curve::Loop { .. }, _) => None,
-            (_, tag::STATE_INT) => {
-                let s = unsafe { held::<i64>(p.a) };
-                Some(Rc::new(move || s.get() as f32))
-            }
-            (_, tag::STATE_NUM) => {
-                let s = unsafe { held::<f64>(p.a) };
-                Some(Rc::new(move || s.get() as f32))
-            }
-            (_, tag::STATE_BOOL) => {
-                let s = unsafe { held::<bool>(p.a) };
-                Some(Rc::new(move || f32::from(u8::from(s.get()))))
-            }
-            (_, tag::STATE_F32) => {
-                let s = unsafe { held::<f32>(p.a) };
-                Some(Rc::new(move || s.get()))
-            }
-            _ => continue,
+        let source: Option<Source> = match &spec.curve {
+            Curve::Loop { .. } => None,
+            // SAFETY: the caller's.
+            _ => match unsafe { source_of(p.tag, p.a) } {
+                Some(source) => Some(source),
+                None => continue,
+            },
         };
         bound.push((*prop, spec, source));
     }
@@ -437,4 +452,185 @@ pub fn spring_to(
         }
     });
     run
+}
+
+/// A number easing after a state on a binding's curve (`ui.eased`): for
+/// what takes a number state rather than a style (a sound's gain, a 3D
+/// object's place). It moves a frame at a time in Rust while it lives,
+/// asking nothing of the display at rest; dropped, it stops where it is.
+#[doc(hidden)]
+pub struct Eased {
+    /// Where it is now: a number state to read or follow.
+    pub value: zgx::reactive::Signal<f64>,
+    _follows: Option<zgx::reactive::Effect>,
+    live: Rc<std::cell::Cell<bool>>,
+}
+impl Drop for Eased {
+    fn drop(&mut self) {
+        self.live.set(false);
+    }
+}
+
+/// Where an eased number goes, from where, and since when.
+struct Leg {
+    from: f64,
+    goal: f64,
+    /// Its speed as the leg began, and now (units a second).
+    launch: f64,
+    speed: f64,
+    began: crate::time::Instant,
+    running: bool,
+}
+
+/// A number following state `state` (of `tag`'s type: `STATE_INT`,
+/// `STATE_NUM`, `STATE_BOOL`, `STATE_F32`; none for a loop) on `spec`'s
+/// curve, its 0 and 1 mapped to the spec's numbers if it has them. With
+/// no frame clock it lands on each value at once, and a loop rests at its
+/// start. Or why it can't be (a colour's ends, a state of no number).
+///
+/// # Safety
+/// `state` is a live state of `tag`'s type (or none, a loop's); `spec`
+/// came from [`spec`].
+pub unsafe fn eased(
+    runtime: &zgx::reactive::Runtime,
+    tag: u8,
+    state: u64,
+    spec: *const Spec,
+) -> Result<Eased, String> {
+    // SAFETY: a spec `spec` made, kept for the thread.
+    let spec = unsafe { &*spec };
+    let (low, high) = match (&spec.from, &spec.to) {
+        (Some(Lit::Num(a)), Some(Lit::Num(b))) => (f64::from(*a), f64::from(*b)),
+        (None, None) => (0., 1.),
+        _ => return Err("an eased number's `from` and `to` are numbers".into()),
+    };
+    let map = move |t: f64| low + (high - low) * t;
+    let live = Rc::new(std::cell::Cell::new(true));
+    let frames = super::reactive::frames();
+    if let Curve::Loop {
+        ms,
+        ease,
+        yoyo,
+        fps,
+    } = spec.curve.clone()
+    {
+        let value = runtime.signal(map(0.));
+        if let Some(frames) = frames {
+            let (out, live) = (value.clone(), live.clone());
+            super::reactive::spawn(async move {
+                let began = zgx::clock::now();
+                while live.get() {
+                    match fps {
+                        Some(hz) => frames.next().max_rate(hz).await,
+                        None => frames.next().await,
+                    };
+                    let cycles = zgx::clock::now().duration_since(began).as_secs_f64() * 1000.
+                        / f64::from(ms);
+                    let phase = if yoyo {
+                        let p = cycles % 2.;
+                        if p > 1. { 2. - p } else { p }
+                    } else {
+                        cycles.fract()
+                    };
+                    out.set(map(ease.at_native(phase)));
+                }
+            });
+        }
+        return Ok(Eased {
+            value,
+            _follows: None,
+            live,
+        });
+    }
+    // SAFETY: the caller's.
+    let source = unsafe { source_of(tag, state) }.ok_or("an eased number follows a state")?;
+    let value = runtime.signal(runtime.untracked(|| map(f64::from(source()))));
+    let leg = Rc::new(RefCell::new(Leg {
+        from: value.with_untracked(|v| *v),
+        goal: value.with_untracked(|v| *v),
+        launch: 0.,
+        speed: 0.,
+        began: zgx::clock::now(),
+        running: false,
+    }));
+    let curve = spec.curve.clone();
+    let (out, ran) = (value.clone(), live.clone());
+    let follows = runtime.untracked(|| {
+        runtime.effect(move || {
+            let goal = map(f64::from(source()));
+            let mut l = leg.borrow_mut();
+            if goal == l.goal {
+                return;
+            }
+            let Some(frames) = &frames else {
+                l.goal = goal;
+                drop(l);
+                out.set(goal);
+                return;
+            };
+            // A change mid-way goes on from where it is, at its speed.
+            (l.from, l.goal, l.launch, l.began) =
+                (out.with_untracked(|v| *v), goal, l.speed, zgx::clock::now());
+            if l.running {
+                return;
+            }
+            l.running = true;
+            let (frames, out, leg, live, curve) = (
+                frames.clone(),
+                out.clone(),
+                leg.clone(),
+                ran.clone(),
+                curve.clone(),
+            );
+            super::reactive::spawn(async move {
+                while live.get() {
+                    frames.next().await;
+                    let mut l = leg.borrow_mut();
+                    let elapsed = zgx::clock::now().duration_since(l.began).as_secs_f64();
+                    let (at, speed, settled) = match &curve {
+                        Curve::Tween { ms, ease } => {
+                            let t = elapsed * 1000. / f64::from(*ms);
+                            if t >= 1. {
+                                (l.goal, 0., true)
+                            } else {
+                                (l.from + (l.goal - l.from) * ease.at_native(t), 0., false)
+                            }
+                        }
+                        Curve::Spring { stiffness, damping } => {
+                            let (left, speed) = crate::node::spring_at(
+                                l.from - l.goal,
+                                l.launch,
+                                f64::from(*stiffness),
+                                f64::from(*damping),
+                                elapsed,
+                            );
+                            // At rest within a thousandth of the way it goes.
+                            let rest = ((l.from - l.goal).abs() * 1e-3).clamp(1e-6, 0.5);
+                            let settled =
+                                !left.is_finite() || left.abs() < rest && speed.abs() < rest * 10.;
+                            (l.goal + left, speed, settled)
+                        }
+                        Curve::Loop { .. } => unreachable!("a loop follows no state"),
+                    };
+                    // The speed a change mid-way starts the next leg with.
+                    l.speed = if settled { 0. } else { speed };
+                    let goal = l.goal;
+                    if settled {
+                        l.running = false;
+                    }
+                    drop(l);
+                    out.set(if settled { goal } else { at });
+                    if settled {
+                        return;
+                    }
+                }
+                leg.borrow_mut().running = false;
+            });
+        })
+    });
+    Ok(Eased {
+        value,
+        _follows: Some(follows),
+        live,
+    })
 }

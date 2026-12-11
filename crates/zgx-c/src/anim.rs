@@ -4,7 +4,7 @@ use crate::platform::TextFn;
 use std::{ffi::c_void, rc::Rc};
 use zgx_script::native::{
     Callback,
-    areas::anim::{RawAnim, RawSpringTo, SpringRun, spec, spring_to},
+    areas::anim::{Eased, RawAnim, RawSpringTo, Spec, SpringRun, eased, spec, spring_to},
 };
 
 /// A binding's curve (`ui.tween`, `ui.spring`, `ui.loop`), for an
@@ -74,6 +74,54 @@ pub unsafe extern "C" fn zgx_spring_stop(run: *const SpringRun) -> f64 {
     // SAFETY: the caller's.
     let run = unsafe { Rc::from_raw(run) };
     run.stop()
+}
+
+/// A number following state `state` (of tag `tag`'s type: an int, number,
+/// flag or f32 state; none for a loop) on curve `spec` (a `zgx_anim`'s,
+/// its ends numbers if it has any), a frame at a time in Rust while it
+/// lives (`ui.eased`). `*value` is its number state, lent until
+/// `zgx_eased_release`. Null, and `why` told, for ends that aren't numbers.
+///
+/// # Safety
+/// `runtime` is live; `state` is a live state of `tag`'s type (or none);
+/// `spec` came from `zgx_anim`; `value` is one pointer; `why` may be called
+/// with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn zgx_eased_new(
+    runtime: *const zgx::reactive::Runtime,
+    tag: u8,
+    state: *const c_void,
+    spec: *const c_void,
+    value: *mut *const c_void,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *mut Eased {
+    // SAFETY: the caller's.
+    match unsafe { eased(&*runtime, tag, state as usize as u64, spec.cast::<Spec>()) } {
+        Ok(made) => {
+            // SAFETY: the caller's: one pointer.
+            unsafe { *value = made.value.addr() as *const c_void };
+            Box::into_raw(Box::new(made))
+        }
+        Err(e) => {
+            // SAFETY: the caller's.
+            unsafe { crate::media::told(why, data, user, &e) };
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Stops an eased number where it is and lets go of it: its state lives on
+/// while something follows it.
+///
+/// # Safety
+/// `eased` came from `zgx_eased_new`, released once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_eased_release(eased: *mut Eased) {
+    // SAFETY: the caller's.
+    drop(unsafe { Box::from_raw(eased) });
 }
 
 // anime: `zgx_animate` and its animations (`areas::anim::anime`).

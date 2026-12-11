@@ -1421,10 +1421,29 @@ pub(crate) fn viewed(world: &World, viewing: Viewing, cx: &mut Context) -> zgx::
     if camera_followed {
         let world = world.clone();
         let orbit_state = orbit.as_ref().map(|(state, _)| state.clone());
+        // Orbiting: a camera set on the world since this last set one (a
+        // native app's `zgx_scene_set_camera`, a zoom slider's) is kept, its
+        // lens from then on and the orbit going on from where it put it.
+        let lens = Rc::new(std::cell::Cell::new(base));
+        let written = Rc::new(std::cell::Cell::new(None::<Camera>));
         follow(
             cx,
             Box::new(move || {
-                let mut camera = base;
+                if let Some(orbit) = &orbit_state {
+                    let now = world.camera();
+                    if written.get().is_some_and(|last| last != now) {
+                        lens.set(now);
+                        let offset = now.position - now.target;
+                        let distance = offset.length().max(1e-3);
+                        orbit.update(|o| {
+                            o.target = now.target;
+                            o.azimuth = offset.x.atan2(offset.z);
+                            o.elevation = (offset.y / distance).clamp(-1., 1.).asin();
+                            o.distance = distance;
+                        });
+                    }
+                }
+                let mut camera = lens.get();
                 if let Some(fov) = &fov {
                     camera.fov = fov().clamp(1., 170.).to_radians();
                 }
@@ -1439,6 +1458,7 @@ pub(crate) fn viewed(world: &World, viewing: Viewing, cx: &mut Context) -> zgx::
                     }
                 }
                 world.set_camera(camera);
+                written.set(Some(camera));
             }),
         );
     }
