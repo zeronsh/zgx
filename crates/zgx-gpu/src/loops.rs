@@ -767,8 +767,15 @@ impl GpuRenderer {
                 cell.1 as f32 / scale,
             )];
             self.loop_time = Some(time);
-            let (back, result) =
-                self.paint_layer(scene, vec![drawn], bounds, texture, scale, &damage, false);
+            let (back, result) = self.paint_layer(
+                scene,
+                vec![drawn],
+                bounds,
+                texture,
+                (scale, 1.),
+                &damage,
+                false,
+            );
             texture = back;
             self.loop_time = None;
             result.ok()?;

@@ -1314,6 +1314,59 @@ fn a_still_shrunk_layers_edges_are_covered_once() {
     assert!(row[3] >= 250, "{row:?}");
 }
 
+/// Text in a still layer shown smaller has its baseline where Chrome's
+/// goes: laid out on a whole pixel at the window's scale, then scaled and
+/// put on a pixel, not laid out on a pixel of the smaller scale (18
+/// points at 0.9 on a display of 2×: a pixel higher).
+#[test]
+fn text_shown_smaller_keeps_its_baseline_where_it_is_laid_out() {
+    let _gpu_fixture = gpu_fixture();
+    // The last row its glyphs ink, drawn at `shown` about its box's corner.
+    let last_row = |shown: f32, size: f32| {
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.set_scale_factor(2.);
+        let mut scene = Scene::new(SIZE as f32 / 2., SIZE as f32 / 2.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        let card = label(&mut scene, 10., 10., (60., 24.), size);
+        let text = scene.children(card)[0];
+        scene.set_kind(
+            text,
+            NodeKind::Text {
+                text: "HH".into(),
+                color: Color(255, 255, 255, 255),
+                font_size: size,
+            },
+        );
+        if shown != 1. {
+            scene.set_local_transform(
+                card,
+                LocalTransform {
+                    origin: (0., 0.),
+                    ..scaled(shown)
+                },
+            );
+        }
+        let damage = scene.flush().damage;
+        gpu.render(&scene, &damage).unwrap();
+        let a = alphas(&gpu.readback().unwrap());
+        (0..SIZE)
+            .rev()
+            .find(|y| (0..SIZE).any(|x| a[(y * SIZE + x) as usize] > 127))
+            .expect("inked")
+    };
+    // Those where the two roundings part, of the default face.
+    for (size, shown) in [(18., 0.9), (18., 0.7), (12., 0.8)] {
+        // Its box's corner at 20 pixels; its baseline the row after its ink.
+        let laid = last_row(1., size) + 1 - 20;
+        let expected = (20. + laid as f32 * shown).round() as u32 - 1;
+        assert_eq!(
+            last_row(shown, size),
+            expected,
+            "{size} at {shown}: laid out {laid} below its box"
+        );
+    }
+}
+
 /// Shrinking, a layer keeps to √2 steps, drawn once per step it crosses;
 /// held still, it is drawn once more at its scale exactly, then kept.
 #[test]
