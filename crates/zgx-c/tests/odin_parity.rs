@@ -128,6 +128,23 @@ fn rust_items(src: &str) -> BTreeSet<String> {
 /// [`rust_items`], each with how it's declared: `use`, `fn`, `struct`…, and
 /// `mod;` for a module in a file of its own.
 fn rust_decls(src: &str) -> Vec<(String, &'static str)> {
+    rust_decls_hidden_too(src)
+        .into_iter()
+        .filter(|(_, _, hidden)| !hidden)
+        .map(|(name, kind, _)| (name, kind))
+        .collect()
+}
+
+/// [`rust_items`], each with whether it is hidden.
+fn rust_items_hidden_too(src: &str) -> BTreeMap<String, bool> {
+    rust_decls_hidden_too(src)
+        .into_iter()
+        .map(|(name, _, hidden)| (name, hidden))
+        .collect()
+}
+
+/// [`rust_decls`], hidden ones too, each with whether it is.
+fn rust_decls_hidden_too(src: &str) -> Vec<(String, &'static str, bool)> {
     let mut items = Vec::new();
     let mut hidden = false;
     let mut lines = src.lines();
@@ -148,9 +165,6 @@ fn rust_decls(src: &str) -> Vec<(String, &'static str)> {
                     None => break,
                 }
             }
-            if was_hidden {
-                continue;
-            }
             let whole = whole.trim_end_matches(';');
             let names = match (whole.find('{'), whole.rfind('}')) {
                 (Some(open), Some(close)) => whole[open + 1..close].to_string(),
@@ -161,7 +175,7 @@ fn rust_decls(src: &str) -> Vec<(String, &'static str)> {
                 let name = name.rsplit(" as ").next().unwrap_or(name);
                 let name = name.rsplit("::").next().unwrap_or(name).trim();
                 if !name.is_empty() && name != "self" {
-                    items.push((name.to_string(), "use"));
+                    items.push((name.to_string(), "use", was_hidden));
                 }
             }
             continue;
@@ -183,9 +197,9 @@ fn rust_decls(src: &str) -> Vec<(String, &'static str)> {
                     .chars()
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                     .collect();
-                if !was_hidden && !name.is_empty() {
+                if !name.is_empty() {
                     let file = kind == "mod" && line.trim_end().ends_with(';');
-                    items.push((name, if file { "mod;" } else { kind }));
+                    items.push((name, if file { "mod;" } else { kind }, was_hidden));
                 }
                 break;
             }
@@ -220,6 +234,21 @@ const CORE_TYPES: &[(&str, &str, &str)] = &[
 /// The methods, not hidden, of the `impl` blocks in `src` whose first line
 /// `head` accepts.
 fn impl_methods(src: &str, head: impl Fn(&str) -> bool, into: &mut BTreeSet<String>) {
+    let mut all = BTreeMap::new();
+    impl_methods_hidden_too(src, head, &mut all);
+    into.extend(
+        all.into_iter()
+            .filter(|(_, hidden)| !hidden)
+            .map(|(m, _)| m),
+    );
+}
+
+/// [`impl_methods`], hidden ones too, each with whether it is.
+fn impl_methods_hidden_too(
+    src: &str,
+    head: impl Fn(&str) -> bool,
+    into: &mut BTreeMap<String, bool>,
+) {
     let mut depth = 0usize;
     let mut inside = false;
     let mut hidden = false;
@@ -236,9 +265,7 @@ fn impl_methods(src: &str, head: impl Fn(&str) -> bool, into: &mut BTreeSet<Stri
                     .chars()
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                     .collect();
-                if !std::mem::take(&mut hidden) {
-                    into.insert(name);
-                }
+                into.insert(name, std::mem::take(&mut hidden));
             } else if !(t.starts_with("#[") || t.starts_with("///") || t.is_empty()) {
                 hidden = false;
             }
@@ -554,6 +581,75 @@ fn rust() -> BTreeMap<String, Option<String>> {
     held
 }
 
+/// zgx's composition items, hidden until it is published: held in step
+/// all the same (`composition`).
+const HIDDEN_COMPOSITION: &[&str] = &[
+    "rust:zgx::compose::ViewTargets",
+    "rust:zgx::compose::portable",
+    "rust:zgx::compose::portable_adopting",
+    "rust:View::class",
+    "rust:View::hook",
+    "rust:View::label",
+    "rust:View::targets",
+    "rust:View::untargeted",
+];
+
+/// `impl <ty> {`, `impl<…> <ty> {` and `impl <ty><'_> {`: the first line of
+/// one of `ty`'s own `impl` blocks.
+fn impl_of(ty: &str) -> impl Fn(&str) -> bool {
+    let (plain, lent, generic) = (
+        format!("impl {ty} {{"),
+        format!("impl {ty}<'_> {{"),
+        format!(" {ty} {{"),
+    );
+    move |line: &str| {
+        line.starts_with(&plain)
+            || line.starts_with(&lent)
+            || line.starts_with("impl<") && line.trim_end().ends_with(&generic)
+    }
+}
+
+/// Composition's Rust API, hidden or not until it is published: every item
+/// of zgx-script's `composition.rs` (`rust:zgx_script::composition::Owner`), the
+/// methods of its types (`rust:Owner::filter_text`), and zgx's
+/// [`HIDDEN_COMPOSITION`], each of which must still be there.
+fn composition(problems: &mut Vec<String>) -> BTreeSet<String> {
+    let src = read("crates/zgx-script/src/composition.rs");
+    let mut items: BTreeSet<String> = rust_items_hidden_too(&src)
+        .into_keys()
+        .map(|item| format!("rust:zgx_script::composition::{item}"))
+        .collect();
+    for ty in ["Owner", "Ranked", "Composition"] {
+        let mut all = BTreeMap::new();
+        impl_methods_hidden_too(&src, impl_of(ty), &mut all);
+        items.extend(all.into_keys().map(|m| format!("rust:{ty}::{m}")));
+    }
+    let mut zgx = BTreeSet::new();
+    let src_dir = root().join("crates/zgx/src");
+    for entry in std::fs::read_dir(&src_dir).expect("zgx's sources") {
+        let file = entry.unwrap().path();
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        if !(name == "compose.rs" || name.starts_with("compose_")) {
+            continue;
+        }
+        let src = std::fs::read_to_string(&file).unwrap();
+        for item in rust_items_hidden_too(&src).into_keys() {
+            zgx.insert(format!("rust:zgx::compose::{item}"));
+        }
+        let mut all = BTreeMap::new();
+        impl_methods_hidden_too(&src, impl_of("View"), &mut all);
+        zgx.extend(all.into_keys().map(|m| format!("rust:View::{m}")));
+    }
+    for item in HIDDEN_COMPOSITION {
+        if zgx.contains(*item) {
+            items.insert(item.to_string());
+        } else {
+            problems.push(format!("HIDDEN_COMPOSITION's {item} is no longer in zgx"));
+        }
+    }
+    items
+}
+
 /// Every style: `style.<name>` (zgx-script's property table).
 /// How Luau gives a property's value, beyond the property: `type.Reactive`
 /// (a literal, a state, or a function of states, followed), while
@@ -740,6 +836,7 @@ fn odin_has_everything_or_says_why_not() {
     items.extend(value_types());
     let held = rust();
     items.extend(held.keys().cloned());
+    items.extend(composition(&mut problems));
 
     // An item's exception covers what it holds: a module's items, a type's
     // methods.

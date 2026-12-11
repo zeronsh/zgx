@@ -1007,7 +1007,7 @@ impl CanvasCache {
             entry.used = self.clock;
             return Ok(entry.raster());
         }
-        let canvas = Arc::new(crate::decoration::canvas(style, width, height)?);
+        let canvas = Arc::new(crate::decoration::canvas_at(style, width, height, scale)?);
         let image = self.get(node, &canvas, width, height, scale)?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
@@ -1037,7 +1037,9 @@ impl CanvasCache {
             entry.used = self.clock;
             return Ok(entry.raster());
         }
-        let canvas = Arc::new(crate::decoration::canvas_on(style, curve, width, height)?);
+        let canvas = Arc::new(crate::decoration::canvas_on(
+            style, curve, width, height, scale,
+        )?);
         let image = self.get(node, &canvas, width, height, scale)?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
@@ -2317,6 +2319,20 @@ fn draw_label(
     } = *at;
     let (x, y, size) = label.at;
     let zoom = scale * view.scale;
+    // Turned off the right angles, rasterized twice as fine and averaged
+    // down, as a window's turned layer is (`tilted`). Not where an entry of
+    // its matrix is 0 (a scale, a quarter turn, a shear): its rows (or
+    // columns) are then the pixel grid's, each moved along it, which the
+    // upright raster sampled bilinear draws as Chrome does, its rows where
+    // the upright text's are (a label sheared across by half its height
+    // kept its ink's top and bottom rows in Chrome on Linux; twice as fine
+    // it lost a row of its top, hinted on the finer grid).
+    let t = label.transform;
+    let square = t.a == 0. || t.b == 0. || t.c == 0. || t.d == 0.;
+    let fine = match square {
+        true => 1.,
+        false => crate::SUPERSAMPLED,
+    };
     let glyphs = rasterize_scaled(
         text,
         &label.text.text,
@@ -2324,7 +2340,8 @@ fn draw_label(
         size.0,
         size.1,
         &label.text.font,
-        zoom,
+        zoom * fine,
+        fine,
         label.text.color,
     );
     // An upright text wholly within its clip's box (inside its corners)
@@ -2395,6 +2412,7 @@ fn draw_label(
     }
     // Turned: drawn upright into pixels of its own, then those mapped; none
     // past the raster's budget (a paragraph zoomed far in).
+    let zoom = zoom * fine;
     let own_px = |across: f32| {
         f64::from((across * zoom).ceil()) + 2. * f64::from((label.text.size * zoom).ceil() + 2.)
     };
@@ -2411,21 +2429,60 @@ fn draw_label(
         return;
     };
     blend_glyphs(&mut own, (pad, pad), &glyphs, label.text, zoom, None);
-    let t = label.transform;
     let placed = transform
         .pre_concat(sk::Transform::from_row(t.a, t.b, t.c, t.d, t.tx, t.ty))
         .pre_translate(x, y)
         .pre_scale(1. / zoom, 1. / zoom)
         .pre_translate(-pad as f32, -pad as f32);
+    let paint = sk::PixmapPaint {
+        quality: sk::FilterQuality::Bilinear,
+        ..Default::default()
+    };
+    if fine == 1. {
+        pixmap.draw_pixmap(0, 0, own.as_ref(), &paint, placed, mask.as_ref());
+        return;
+    }
+    // Four samples a pixel, a quarter pixel each way off its centre along
+    // the label's axes, averaged (`image_effects.wgsl`'s `supersampled`),
+    // over the pixels the label reaches only.
+    let Some(reach) = sk::Rect::from_xywh(0., 0., tw as f32, th as f32)
+        .and_then(|r| r.transform(placed))
+        .and_then(|r| {
+            let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
+            sk::IntRect::from_ltrb(
+                (r.left().floor() - 1.).max(0.) as i32,
+                (r.top().floor() - 1.).max(0.) as i32,
+                (r.right().ceil() + 1.).min(w) as i32,
+                (r.bottom().ceil() + 1.).min(h) as i32,
+            )
+        })
+    else {
+        return;
+    };
+    let Some(mut sum) = sk::Pixmap::new(reach.width(), reach.height()) else {
+        return;
+    };
+    let (left, top) = (reach.left() as f32, reach.top() as f32);
+    // A quarter of a pixel in the label's own pixels, along each axis.
+    let across = 0.25 / placed.sx.hypot(placed.ky);
+    let down = 0.25 / placed.kx.hypot(placed.sy);
+    for (dx, dy) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
+        let paint = sk::PixmapPaint {
+            opacity: 0.25,
+            blend_mode: sk::BlendMode::Plus,
+            ..paint
+        };
+        let at = placed
+            .post_translate(-left, -top)
+            .pre_translate(-dx * across, -dy * down);
+        sum.draw_pixmap(0, 0, own.as_ref(), &paint, at, None);
+    }
     pixmap.draw_pixmap(
-        0,
-        0,
-        own.as_ref(),
-        &sk::PixmapPaint {
-            quality: sk::FilterQuality::Bilinear,
-            ..Default::default()
-        },
-        placed,
+        reach.left(),
+        reach.top(),
+        sum.as_ref(),
+        &sk::PixmapPaint::default(),
+        sk::Transform::identity(),
         mask.as_ref(),
     );
 }
@@ -2537,12 +2594,13 @@ fn rasterize_scaled(
     height: f32,
     font: &zgx::text_layout::FontStyle,
     scale: f32,
+    fine: f32,
     color: zgx::scene::Color,
 ) -> Vec<(i32, i32, Arc<cosmic_text::SwashImage>)> {
     // Laid out in points once, placed at this scale each time.
     let lines = raster.layout(text, size, width, height, font);
     let runs = crate::text::LaidRuns::new(&lines);
-    let glyphs = crate::styled_glyphs(Vec::new(), runs, scale, |_, _| 0);
+    let glyphs = crate::styled_glyphs::<true>(Vec::new(), runs, scale, fine, |_, _| 0);
     let smoothing = crate::text::smoothing(color);
     glyphs
         .into_iter()

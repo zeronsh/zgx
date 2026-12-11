@@ -174,6 +174,8 @@ Style :: enum u16 {
 	Rotate_Y = 165,
 	Perspective = 166,
 	Origin = 167,
+	Filter = 168,
+	Clip_Path = 169,
 }
 
 // A word a style takes (`ui.items(.Center)`), by its place.

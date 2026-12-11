@@ -1,6 +1,8 @@
 //! Text shaping, glyph atlases, editors and font fallback. One test binary for
 //! the area (see AGENTS.md): a test file goes in the group for its area,
 //! listed here.
+#[path = "../aat_caches_lazy.rs"]
+mod aat_caches_lazy;
 #[cfg(target_os = "macos")]
 #[path = "../cjk_cascade.rs"]
 mod cjk_cascade;
@@ -9,6 +11,8 @@ mod color_glyphs;
 #[cfg(target_os = "macos")]
 #[path = "../core_text_glyphs.rs"]
 mod core_text_glyphs;
+#[path = "../decoration_lines.rs"]
+mod decoration_lines;
 #[cfg(windows)]
 #[path = "../direct_write_glyphs.rs"]
 mod direct_write_glyphs;

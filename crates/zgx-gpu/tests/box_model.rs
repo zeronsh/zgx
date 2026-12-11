@@ -301,3 +301,85 @@ fn an_inset_shadow_starts_at_the_padding_edge_inside_the_border() {
     );
     assert_eq!(at(70, 22), (255, 255, 255), "clear inside the ring");
 }
+
+/// A square box 100 points wide at (20, 20) on a clear page, its `insets`
+/// and its `shadow`, rendered.
+fn shadowed_box(insets: &[BoxShadow], shadow: Option<BoxShadow>) -> Vec<u8> {
+    let mut scene = Scene::new(140., 140.);
+    scene.append(
+        scene.root(),
+        NodeKind::Quad(QuadStyle {
+            fill: Color(255, 255, 255, 255),
+            shadow,
+            decoration: Some(Arc::new(Decoration {
+                inset_shadows: Some(Arc::from(insets)),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }),
+        Style {
+            width: Some(100.),
+            height: Some(100.),
+            margin: Insets {
+                left: 20.,
+                top: 20.,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut gpu = GpuRenderer::new(140, 140).unwrap();
+    let damage = scene.flush().damage;
+    gpu.render(&scene, &damage).unwrap();
+    gpu.readback().unwrap()
+}
+fn black(x: f32, y: f32, blur_radius: f32, spread: f32) -> BoxShadow {
+    BoxShadow {
+        color: Color(0, 0, 0, 255),
+        offset: Transform { x, y },
+        blur_radius,
+        spread,
+    }
+}
+
+/// As CSS's: an inset shadow's hole is the box shrunk by its spread (grown,
+/// a negative one) and moved by its offset, so a sharp one's band on each
+/// side is the spread less the offset's pull, none where it pulls past.
+#[test]
+fn an_inset_shadow_lies_where_its_hole_leaves_the_box() {
+    let _gpu_fixture = gpu_fixture();
+    let grey = |pixels: &[u8], x: usize, y: usize| pixels[(y * 140 + x) * 4 + 1];
+    // 1 all round, moved 3 right: 4 on the left, 1 top and bottom, none on
+    // the right.
+    let sharp = shadowed_box(&[black(3., 0., 0., 1.)], None);
+    assert_eq!(grey(&sharp, 23, 70), 0, "the left band's last column");
+    assert_eq!(grey(&sharp, 24, 70), 255, "past it");
+    assert_eq!(grey(&sharp, 70, 20), 0, "the top band");
+    assert_eq!(grey(&sharp, 70, 21), 255);
+    assert_eq!(grey(&sharp, 70, 119), 0, "the bottom band");
+    assert_eq!(grey(&sharp, 119, 70), 255, "no band on the right");
+    // A negative spread grows the hole: a blurred one lighter at the edge.
+    let spread = |spread| grey(&shadowed_box(&[black(0., 0., 4., spread)], None), 70, 20);
+    let (none, less) = (spread(0.), spread(-4.));
+    assert!(less > none + 40, "{less} vs {none}");
+}
+
+/// A sharp shadow's edge half across a pixel covers half of it, on its far
+/// sides as on its near ones (the far ones' pixels fell outside its quad).
+#[test]
+fn a_sharp_shadow_covers_half_a_pixel_it_half_reaches() {
+    let _gpu_fixture = gpu_fixture();
+    let p = shadowed_box(&[], Some(black(0., 0., 0., 0.5)));
+    let alpha = |x: usize, y: usize| p[(y * 140 + x) * 4 + 3];
+    for (x, y, side) in [
+        (19, 70, "left"),
+        (120, 70, "right"),
+        (70, 19, "top"),
+        (70, 120, "bottom"),
+    ] {
+        let a = alpha(x, y);
+        assert!((115..=140).contains(&a), "{side}: {a}");
+    }
+    assert_eq!(alpha(18, 70), 0);
+    assert_eq!(alpha(121, 70), 0);
+}

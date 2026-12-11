@@ -167,6 +167,28 @@ const fn put(out: &mut [u8], len: usize, byte: u8) -> usize {
     len + 1
 }
 
+/// Where draw.wgsl's quad pipelines' own stages start, `fs` first: the
+/// modules built on it take what's before (`DRAW_SHARED`).
+pub(crate) const QUADS_OWN: &str = "@fragment fn fs(";
+
+/// How much of `text` (draw.wgsl, `stripped`) the modules built on it take:
+/// up to `QUADS_OWN`, or all of it without.
+pub(crate) const fn shared_len(text: &str) -> usize {
+    let (text, own) = (text.as_bytes(), QUADS_OWN.as_bytes());
+    let mut at = 0;
+    while at + own.len() <= text.len() {
+        let mut i = 0;
+        while i < own.len() && text[at + i] == own[i] {
+            i += 1;
+        }
+        if i == own.len() {
+            return at;
+        }
+        at += 1;
+    }
+    text.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::stripped;

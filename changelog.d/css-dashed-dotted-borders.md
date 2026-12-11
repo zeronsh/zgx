@@ -1,0 +1,4 @@
+---
+section: changed
+---
+- **Dashed and dotted borders lay out as Chrome's** (zgx-gpu, zgx-script): a border's CSS dashes (`border_style = "dashed"`, new in Luau; Rust `BorderStyle::CSS_DASHED`) and dots (`"dotted"`) are placed as Blink places them, in the window's device pixels, as an outline's already were: on a square box each side a line from corner to corner, its gap fitted to end on a dash, thin dots pinned to the ends and thick ones round; on rounded and continuous corners one pattern round the border's middle from the top-left, cut to the ring. A rounded line's middle is in by half its width cut to whole pixels, as Blink's is, for outlines too. Against Chrome 157 (`chrome_parity` `borders_dashed`, `borders_dotted`): mean error 4.79 → 0.12 (1x) and 5.44 → 0.32 (2x) for dashes, 3.17 → 0.38 and 2.57 → 0.50 for dots, at or near the runs' own floor. `outline_style = "dashed"` is CSS's dashes too.

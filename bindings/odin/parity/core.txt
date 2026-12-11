@@ -2,43 +2,6 @@
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 FocusSnapshot.restore                     luau-only: internal to zgx-script's reload (puts focus back after a hot reload), documented as subject to change.
-HookContribution.after                    contribute_plain.place
-HookContribution.append                   contribute_plain.place
-HookContribution.before                   contribute_plain.place
-HookContribution.prepend                  contribute_plain.place
-HookContribution.priority                 contribute_plain.priority
-HookContribution.remove                   contribute_plain.place
-HookContribution.replace                  contribute_plain.place
-HookContribution.target                   contribute_plain.target
-HookContribution.wrap                     contribute_wrap.wrap
-HookFilter.class                         filter_text
-HookFilter.disabled                      filter_bool
-HookFilter.hidden                        filter_bool
-HookFilter.items                         filter_items
-HookFilter.label                         filter_text
-HookFilter.on_aux_click                  filter_handler
-HookFilter.on_blur                       filter_handler
-HookFilter.on_click                      filter_handler
-HookFilter.on_double_click               filter_handler
-HookFilter.on_file_drop                  filter_handler
-HookFilter.on_file_hover                 filter_handler
-HookFilter.on_focus                      filter_handler
-HookFilter.on_hover                      filter_handler
-HookFilter.on_key                        filter_handler
-HookFilter.on_key_up                     filter_handler
-HookFilter.on_navigate                   filter_handler
-HookFilter.on_pinch                      filter_handler
-HookFilter.on_pointer_lock               filter_handler
-HookFilter.on_pointer_move               filter_handler
-HookFilter.on_press                      filter_handler
-HookFilter.on_release                    filter_handler
-HookFilter.on_wheel                      filter_handler
-HookFilter.order                         filter_text
-HookFilter.priority                      filter_text.priority
-HookFilter.style                         filter_number
-HookFilter.target                        filter_text.target
-HookFilter.text                          filter_text
-HookFilter.tooltip                       filter_text
 JsonData.__iter                           luau-only: ui.json's data, for Lua tables; Odin has core:encoding/json.
 JsonData.__len                            luau-only: ui.json's data, for Lua tables; Odin has core:encoding/json.
 ListProps.ahead                           list_ahead

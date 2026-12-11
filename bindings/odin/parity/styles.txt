@@ -24,6 +24,7 @@ style.bottom            bottom
 style.brightness        brightness
 style.characters        characters
 style.clip_feather      clip_feather
+style.clip_path         clip_path
 style.clip_inset        clip_inset
 style.clip_inset_percent clip_inset_percent
 style.col_span          col_span
@@ -48,6 +49,7 @@ style.fade_insets_x     fade_insets_x
 style.fade_overflow     fade_overflow
 style.fade_sides        fade_sides
 style.fade_x            fade_x
+style.filter            filter_style
 style.fit               fit
 style.flex_wrap         flex_wrap
 style.flow              flow

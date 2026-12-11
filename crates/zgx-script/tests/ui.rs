@@ -716,8 +716,8 @@ fn a_box_takes_its_corner_curve() {
     );
 }
 
-/// `border_style = "dotted"` dots the border; `outline_style` and
-/// `outline_dash` break the outline.
+/// `border_style = "dotted"` dots the border and `"dashed"` dashes it, as
+/// CSS's; `outline_style` and `outline_dash` break the outline.
 #[test]
 fn borders_and_outlines_take_their_styles() {
     use zgx::decoration::BorderStyle;
@@ -726,18 +726,22 @@ fn borders_and_outlines_take_their_styles() {
             ui.div { id = "dotted", w = 20, h = 20, border = 2, border_style = "dotted",
                 outline = 1, outline_style = "dotted" },
             ui.div { id = "dashed", w = 20, h = 20, outline = 1, outline_dash = { 6, 3 } },
-            ui.div { id = "solid", w = 20, h = 20, outline = 1 } }"##,
+            ui.div { id = "solid", w = 20, h = 20, outline = 1 },
+            ui.div { id = "css", w = 20, h = 20, border = 2, border_style = "dashed",
+                outline = 1, outline_style = "dashed" } }"##,
     );
     h.ui.prepare_frame();
-    let ids = ["dotted", "dashed", "solid"].map(|id| h.find(id).unwrap());
+    let ids = ["dotted", "dashed", "solid", "css"].map(|id| h.find(id).unwrap());
     let scene = h.ui.scene.borrow();
-    let border = match scene.kind(ids[0]) {
+    let border = |id| match scene.kind(id) {
         zgx::scene::NodeKind::Quad(q) | zgx::scene::NodeKind::Panel { quad: q, .. } => {
             q.decoration.as_ref().map(|d| d.border_style)
         }
         other => panic!("{other:?}"),
     };
-    assert_eq!(border, Some(BorderStyle::DOTTED));
+    assert_eq!(border(ids[0]), Some(BorderStyle::DOTTED));
+    assert_eq!(border(ids[3]), Some(BorderStyle::CSS_DASHED));
+    assert_eq!(scene.outline_style(ids[3]), BorderStyle::CSS_DASHED);
     assert_eq!(scene.outline_style(ids[0]), BorderStyle::DOTTED);
     assert_eq!(
         scene.outline_style(ids[1]),
@@ -747,6 +751,112 @@ fn borders_and_outlines_take_their_styles() {
         }
     );
     assert_eq!(scene.outline_style(ids[2]), BorderStyle::Solid);
+}
+
+/// CSS's other border styles reach the scene by their names, the border's
+/// and the outline's alike.
+#[test]
+fn borders_and_outlines_take_css_relief_styles() {
+    use zgx::decoration::BorderStyle;
+    let styles = [
+        ("double", BorderStyle::Double),
+        ("groove", BorderStyle::Groove),
+        ("ridge", BorderStyle::Ridge),
+        ("inset", BorderStyle::Inset),
+        ("outset", BorderStyle::Outset),
+    ];
+    let divs: Vec<String> = styles
+        .iter()
+        .map(|(name, _)| {
+            format!(
+                r#"ui.div {{ id = "{name}", w = 20, h = 20, border = 4, border_style = "{name}",
+                    outline = 3, outline_style = "{name}" }}"#
+            )
+        })
+        .collect();
+    let mut h = Harness::inline(&format!("return ui.column {{ {} }}", divs.join(", ")));
+    h.ui.prepare_frame();
+    let ids = styles.map(|(name, _)| h.find(name).unwrap());
+    let scene = h.ui.scene.borrow();
+    for ((name, style), id) in styles.into_iter().zip(ids) {
+        let border = match scene.kind(id) {
+            zgx::scene::NodeKind::Quad(q) | zgx::scene::NodeKind::Panel { quad: q, .. } => {
+                q.decoration.as_ref().map(|d| d.border_style)
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(border, Some(style), "{name}");
+        assert_eq!(scene.outline_style(id), style, "{name}");
+    }
+}
+
+/// `filter` takes CSS's `filter`, its functions in order: colour steps the
+/// layer shader takes, `blur()` the content blur, `drop-shadow()` the drop
+/// shadow (its blur Chrome's deviation), and brightness alone the colour
+/// effect, with no layer. Following a state, it changes with it.
+#[test]
+fn filter_takes_css_filters() {
+    let mut h = Harness::inline(
+        r##"local f = ui.state("f", "brightness(0.5)")
+        return ui.column {
+            ui.div { id = "chain", w = 40, h = 20, bg = "#fff", filter = "sepia(1) hue-rotate(90deg)" },
+            ui.div { id = "shadow", w = 40, h = 20, bg = "#fff",
+                filter = "blur(2px) drop-shadow(1px 2px 3px #000)" },
+            ui.div { id = "followed", w = 40, h = 20, bg = "#fff", filter = f },
+            ui.button { id = "swap", on_click = function() f:set("grayscale(1)") end } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["chain", "shadow", "followed"].map(|id| h.find(id).unwrap());
+    {
+        let scene = h.ui.scene.borrow();
+        let chain = scene.layer_shader(ids[0]).expect("its steps");
+        assert_eq!(chain.uniforms.params[0], [7., 1., 5., 90.]);
+        assert_eq!(scene.filter_blur(ids[1]), 2.);
+        let shadow = scene.drop_shadow(ids[1]).expect("a drop shadow");
+        assert_eq!(
+            (shadow.offset.x, shadow.offset.y, shadow.blur),
+            (1., 2., 3.)
+        );
+        assert_eq!(scene.effects(ids[2]).brightness, 0.5);
+        assert!(scene.layer_shader(ids[2]).is_none());
+    }
+    h.click("swap");
+    h.ui.prepare_frame();
+    let scene = h.ui.scene.borrow();
+    assert_eq!(scene.effects(ids[2]).brightness, 1.);
+    let gray = scene.layer_shader(ids[2]).expect("a grayscale step");
+    assert_eq!(gray.uniforms.params[0], [3., 1., 0., 0.]);
+}
+
+/// `clip_path` takes CSS's `clip-path`: the box shows through a mask of
+/// its shape, made at the flush for its size; one zgx can't read is none.
+/// Following a state, it changes with it.
+#[test]
+fn clip_path_takes_css_clip_paths() {
+    let mut h = Harness::inline(
+        r##"local c = ui.state("c", "circle(50%)")
+        return ui.column {
+            ui.div { id = "padded", w = 80, h = 40, border = 4, bg = "#fff", clip_path = "padding-box" },
+            ui.div { id = "followed", w = 40, h = 40, bg = "#fff", clip_path = c },
+            ui.div { id = "unread", w = 40, h = 40, bg = "#fff", clip_path = "url(#c)" },
+            ui.button { id = "swap", on_click = function() c:set("inset(10px)") end } }"##,
+    );
+    h.ui.prepare_frame();
+    h.ui.scene.borrow_mut().flush();
+    let ids = ["padded", "followed", "unread"].map(|id| h.find(id).unwrap());
+    {
+        let scene = h.ui.scene.borrow();
+        let padded = scene.mask(ids[0]).expect("a padding box's mask");
+        assert_eq!((padded.offset, padded.size), ((4., 4.), (72., 32.)));
+        assert_eq!(scene.mask(ids[1]).expect("a circle's").size, (40., 40.));
+        assert!(scene.mask(ids[2]).is_none());
+    }
+    h.click("swap");
+    h.ui.prepare_frame();
+    h.ui.scene.borrow_mut().flush();
+    let scene = h.ui.scene.borrow();
+    let inset = scene.mask(ids[1]).expect("an inset's");
+    assert_eq!((inset.offset, inset.size), ((10., 10.), (20., 20.)));
 }
 
 /// `text_gradient` and `text_radial` fill text with a gradient; text
@@ -1832,6 +1942,20 @@ fn a_keep_open_menu_item_runs_and_leaves_the_menu_open() {
 #[test]
 fn tooltips_show_after_a_rest_and_at_once_after_another() {
     use zgx::input::InputEvent;
+    // On the test's own time, in `wait_ms`'s steps: a reshow counts from when
+    // the last tooltip closed, and a loaded machine's wall clock put that past
+    // the 500 ms a reshow is within (Dec 10).
+    let clock = zgx::clock::VirtualClock::new();
+    let wait_ms = |h: &mut Harness, ms: u64| {
+        for _ in 0..ms.div_ceil(5) {
+            clock.advance(
+                clock.elapsed() + std::time::Duration::from_millis(5),
+                || h.settle(),
+            );
+            h.settle();
+            h.frames(1);
+        }
+    };
     let mut h = Harness::inline(
         r##"return ui.column { p = 40, gap = 10,
             ui.button { id = "a", w = 40, h = 20, tooltip = "Copy link", "a" },
@@ -1866,6 +1990,9 @@ fn tooltips_show_after_a_rest_and_at_once_after_another() {
         !visible(&mut h, "bee"),
         "gone as the pointer leaves (after its fade)"
     );
+    // A loaded machine's pause, past any platform's reshow window (1 s at
+    // most): the test's time stands still meanwhile.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     to(&mut h, "b");
     // At once (GTK's: after its short wait), just after another.
     wait_ms(&mut h, reshow);
