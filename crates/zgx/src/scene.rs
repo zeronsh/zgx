@@ -4046,6 +4046,10 @@ pub struct Scene {
     /// (500,000+ pt) keep whole-pixel `ScrollMove` deltas and exact child
     /// alignment without `f32` ULP loss.
     scroll_exact: Vec<(NodeId, (f64, f64))>,
+    /// Whether a clip inset was ever set: its edges between device pixels
+    /// cut antialiased (`inset_clips`) in the walk out of the way
+    /// (`layer_items_walk_rare`), so a scene without one walks as it did.
+    clip_insets: bool,
     /// Where scroll content that moved again sat between its first move and
     /// its last, since the last flush, while nothing was transformed or
     /// filtered: the damage taken there moves on with the copy
@@ -4237,6 +4241,7 @@ impl Scene {
             platform_nodes: Vec::new(),
             pending_moves: Vec::new(),
             scroll_exact: Vec::new(),
+            clip_insets: false,
             moved_between: [(
                 NodeId {
                     index: 0,
@@ -6137,6 +6142,7 @@ impl Scene {
         }
         // Clipping more or less shows nothing the subtree doesn't paint.
         self.damage_subtree(id);
+        self.clip_insets |= inset.is_some();
         let node = self.node_mut(id);
         node.clip_inset = inset.map(Box::new);
         let flags = if node.transformed() { PAINT } else { COMPOSITE };
@@ -19195,7 +19201,8 @@ impl Scene {
         from: Option<(NodeId, &Inherited)>,
         around: Option<NodeId>,
     ) -> Vec<PaintItem<'_>> {
-        let mut items = if self.scroll_exact.is_empty() && !self.snap_needed() {
+        let mut items = if self.scroll_exact.is_empty() && !self.snap_needed() && !self.clip_insets
+        {
             self.layer_items_walk_body::<POPUPS, RECORD, CLIPS, AROUND, LONG>(
                 root, damage, inherited, from, around,
             )
@@ -19230,14 +19237,15 @@ impl Scene {
     ) -> Vec<PaintItem<'_>> {
         layer_items_walk_impl!(
             self, root, damage, inherited, from, around, POPUPS, RECORD, CLIPS, AROUND, LONG,
-            false, Transform
+            false, Transform, false
         )
     }
     /// `layer_items_walk`'s walk where some box may be put on device pixels
-    /// (`snap_needed`) or a scroll holds a translation `f32` can't: out of
-    /// the way of the walk most frames take, compiled as though neither were.
-    /// Snapping, a box's rounded clip is cut about its box as painted
-    /// (`rounded_clip_as_painted`).
+    /// (`snap_needed`), a scroll holds a translation `f32` can't or a clip
+    /// inset was set: out of the way of the walk most frames take, compiled
+    /// as though none were. Snapping, a box's rounded clip is cut about its
+    /// box as painted (`rounded_clip_as_painted`); a clip inset's edges
+    /// between device pixels cut antialiased (`inset_clips`).
     #[cold]
     #[inline(never)]
     fn layer_items_walk_rare<
@@ -19261,9 +19269,11 @@ impl Scene {
         }
         layer_items_walk_impl!(
             self, root, damage, inherited, from, around, POPUPS, RECORD, CLIPS, AROUND, LONG, true,
-            Transform
+            Transform, true
         )
     }
+    /// `layer_items_walk_rare`'s walk where a scroll container holds a
+    /// translation `f32` can't keep exactly (on `f64`), the rest as there.
     #[cold]
     #[inline(never)]
     fn layer_items_walk_body_exact<
@@ -19293,7 +19303,8 @@ impl Scene {
             AROUND,
             LONG,
             true,
-            (f64, f64)
+            (f64, f64),
+            true
         )
     }
     /// `items` of nodes painted outside their parent's own fade
@@ -19836,6 +19847,56 @@ fn own_clip<const FITTED: bool>(
         inherited[0],
     ]
 }
+/// A clip inset's box `inset` on the clip a node passes on (`clip`) and on
+/// the rounded clip it and its descendants take (`child_rounded`, which is
+/// `rounded`, the one it was given, unless it rounds its own): its own
+/// rounded clip rounds the inset box. An inset box with an edge between
+/// device pixels (at `scale`) cuts antialiased, as Chrome's `clip-path`
+/// does, not on the nearest pixel: the clip takes the whole pixels around
+/// it and a rounded clip of its own (square, unless the node rounds it)
+/// cuts the edge within.
+#[cold]
+#[inline(never)]
+fn inset_clips(
+    clip: Option<Rect>,
+    inset: Rect,
+    rounded: RoundedClip,
+    child_rounded: RoundedClip,
+    scale: f32,
+) -> (Option<Rect>, RoundedClip) {
+    let between = scale > 0. && snap_box(inset, scale) != inset;
+    let scissor = match between {
+        // A hair inside a pixel's edge is on it.
+        true => {
+            let (left, top) = (
+                (inset.x * scale + 1e-3).floor() / scale,
+                (inset.y * scale + 1e-3).floor() / scale,
+            );
+            let (right, bottom) = (
+                ((inset.x + inset.width) * scale - 1e-3).ceil() / scale,
+                ((inset.y + inset.height) * scale - 1e-3).ceil() / scale,
+            );
+            Rect::new(left, top, (right - left).max(0.), (bottom - top).max(0.))
+        }
+        false => inset,
+    };
+    let clip = Some(clip.map_or(scissor, |clip| {
+        clip.intersection(scissor).unwrap_or_default()
+    }));
+    let cut = match (child_rounded != rounded, between) {
+        (true, _) => round_inset(child_rounded, inset),
+        (false, true) => [
+            Some(RoundRect {
+                rect: inset,
+                radii: [0.; 4],
+                feather: Feather::NONE,
+            }),
+            rounded[0],
+        ],
+        (false, false) => rounded,
+    };
+    (clip, cut)
+}
 /// A node's own rounded clip (`clip[0]`, from `rounded_clip`) on its inset
 /// box instead, its corners held to half that box's shorter side as they are
 /// to the box's: a round box stays round as its inset closes in (an oval
@@ -19984,7 +20045,8 @@ macro_rules! layer_items_walk_impl {
         $around_flag:expr,
         $long:expr,
         $snaps:expr,
-        $acc:ty
+        $acc:ty,
+        $insets:expr
     ) => {{
         type Acc = $acc;
         let scene = $self;
@@ -20189,13 +20251,25 @@ macro_rules! layer_items_walk_impl {
                     .map(|inset| inset.apply(bounds));
                 let clip = match inset {
                     None => clip,
+                    // (Antialiased between device pixels, in the walk of a
+                    // scene that sets clip insets.)
+                    Some(inset) if $insets => {
+                        let (clip, cut) =
+                            inset_clips(clip, inset, rounded, child_rounded, scene.pixel_scale);
+                        child_rounded = cut;
+                        clip
+                    }
                     Some(inset) => Some(
                         clip.map_or(inset, |clip| clip.intersection(inset).unwrap_or_default()),
                     ),
                 };
                 // Its rounded clip rounds the inset box instead.
                 let mut item_rounded = rounded;
-                if let Some(inset) = inset
+                if $insets {
+                    if inset.is_some() {
+                        item_rounded = child_rounded;
+                    }
+                } else if let Some(inset) = inset
                     && child_rounded != rounded
                 {
                     child_rounded = round_inset(child_rounded, inset);
