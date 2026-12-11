@@ -1471,6 +1471,12 @@ impl AccessibilityTree {
             if let Some(selection) = semantic.document_selection {
                 documents.push((nodes.len(), selection));
             }
+            // A drop-down opens as a button does, as GTK's and a browser's
+            // `<select>` do; an editable combo box (an editor, which always
+            // tells its selection) doesn't.
+            if semantic.role == Role::ComboBox && semantic.text_selection.is_none() {
+                n.add_action(Action::Click);
+            }
             n.set_children(native_children);
             nodes.push((native, n));
             self.projection_revisions.insert(id, revision);
@@ -5312,6 +5318,75 @@ mod atspi_tests {
         assert!(name.state().contains(State::InvalidEntry));
         assert!(name.relation_set(|id| id).unwrap().is_empty());
         assert_eq!(name.description().unwrap(), "Too long");
+    }
+
+    /// A drop-down tells its choice as GTK 4's does (`valuetext`, which
+    /// Orca reads as a combo box's value) and opens as a button does (its
+    /// one action); an editable combo box is a field, with no such action.
+    #[test]
+    fn a_drop_down_tells_its_choice_and_opens_as_a_button_does() {
+        use accesskit_atspi_common::Interface;
+        use zgx_components::{ComboItem, ComboboxOptions, SelectOption, combobox, select};
+        let mut ui = Ui::new(400., 300.);
+        let fruit = ui.signal("pear".to_owned());
+        let (typed, chosen) = (ui.signal(String::new()), ui.signal(None));
+        let cities = ui.signal(vec![ComboItem::new("oslo", "Oslo")]);
+        let options = vec![
+            SelectOption::new("apple", "Apple"),
+            SelectOption::new("pear", "Pear"),
+        ];
+        ui.mount(
+            column()
+                .w(300.)
+                .child(select("Fruit", fruit, options, "Pick one"))
+                .child(combobox(
+                    "City",
+                    typed,
+                    chosen,
+                    cities,
+                    ComboboxOptions::default(),
+                )),
+        );
+        ui.prepare_frame();
+        let update = AccessibilityTree::new().update(
+            &ui.scene.borrow(),
+            &ui.semantics.borrow(),
+            None,
+            "Test",
+            1.,
+        );
+        let adapter = Adapter::new(
+            &AppContext::new(None),
+            Quiet,
+            update,
+            true,
+            WindowBounds::default(),
+            Ignore,
+        );
+        let mut nodes = Vec::new();
+        walk(
+            &adapter,
+            adapter.platform_node(adapter.root_id()),
+            &mut nodes,
+        );
+        let named = |name: &str| {
+            nodes
+                .iter()
+                .find(|n| n.name().unwrap() == name && n.role().unwrap() != AtspiRole::Label)
+                .unwrap_or_else(|| panic!("no {name}"))
+        };
+        let drop_down = named("Fruit");
+        assert_eq!(drop_down.role().unwrap(), AtspiRole::ComboBox);
+        let attributes = drop_down.attributes().unwrap();
+        assert_eq!(
+            attributes.get("valuetext").map(String::as_str),
+            Some("Pear")
+        );
+        assert!(drop_down.interfaces().unwrap().contains(Interface::Action));
+        assert_eq!(drop_down.n_actions().unwrap(), 1);
+        let city = named("City");
+        assert!(!city.attributes().unwrap().contains_key("valuetext"));
+        assert!(!city.interfaces().unwrap().contains(Interface::Action));
     }
 
     /// AT-SPI's `EditableText` on an editable field, not a read-only one:

@@ -16,6 +16,10 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
   editable  The entry is AT-SPI's EditableText, as GTK's is, and inserts,
             deletes, copies, cuts, pastes and sets its text through it, the
             app's own text changing each time (before, no EditableText).
+  drop-down The drop-down tells its choice (its `valuetext`, as GTK4's
+            does), which Orca says on focus ("combo box, Apple", as for
+            GTK3's), and opens by its one action, as GTK's press does
+            (before, Orca said no choice and it had no action).
   orca-keys The window says it is active (window:activate), and Orca's
             commands stay Orca's: keypad Enter ("where am I") in the text
             view is spoken and types nothing, as in GTK, where before it
@@ -33,7 +37,7 @@ import sys
 import time
 from platform_smoke import private_runtime, stop, wait_for_wm
 
-CHECKS = ("password", "text", "editable", "orca-keys")
+CHECKS = ("password", "text", "editable", "drop-down", "orca-keys")
 
 
 class Session:
@@ -322,6 +326,34 @@ def check_editable(s, report):
             failures.append(f"{name}: the entry reads {s.field_log()!r}, not {want!r}")
             break
     report.update(editable_failures=failures)
+    assert not failures, "; ".join(failures)
+
+
+def check_drop_down(s, report):
+    """GTK3: Orca says "Survey drop down, combo box, Apple." and its press
+    action opens it; GTK4: its valuetext is "Apple"."""
+    Atspi, drop = s.Atspi, s.find("Survey drop down")
+    expanded = lambda: drop.get_state_set().contains(Atspi.StateType.EXPANDED)
+    attributes = Atspi.Accessible.get_attributes(drop) or {}
+    _, speech = s.step(lambda: Atspi.Component.grab_focus(drop))
+    s.wait_for(lambda: drop.get_state_set().contains(Atspi.StateType.FOCUSED), "the drop-down focused")
+    actions = Atspi.Action.get_n_actions(drop) if "Action" in drop.get_interfaces() else 0
+    report.update(drop_down_valuetext=attributes.get("valuetext"), drop_down_speech=speech, drop_down_actions=actions)
+    failures = []
+    if attributes.get("valuetext") != "Apple":
+        failures.append(f"the drop-down's valuetext is {attributes.get('valuetext')!r}, not 'Apple'")
+    if not any("Apple" in said for said in speech):
+        failures.append(f"Orca said no choice for the drop-down: {speech!r}")
+    if actions < 1:
+        failures.append("the drop-down has no action to open it")
+    else:
+        s.step(lambda: Atspi.Action.do_action(drop, 0))
+        try:
+            s.wait_for(expanded, "the drop-down open", 5)
+            s.keys("Escape")
+            s.wait_for(lambda: not expanded(), "the drop-down closed again", 5)
+        except AssertionError as error:
+            failures.append(str(error))
     assert not failures, "; ".join(failures)
 
 

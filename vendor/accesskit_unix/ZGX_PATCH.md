@@ -109,6 +109,13 @@ Chromium give it:
    `PASTE_TEXT`, which zgx-desktop takes as its clipboard's commands on
    that editor). A copy puts the selection back.
 
+11. A drop-down's choice (`accesskit_atspi_common/src/node.rs`,
+   `attributes`): a combo box with a value that opens as a button does (a
+   drop-down, not an editable one) has it as its `valuetext` object attribute, as GTK 4's
+   drop-down does. Orca reads a combo box's value from `valuetext` first,
+   then its selected child, then its name. AccessKit's combo box has none
+   of these, so Orca said its name and role but never the choice.
+
 zgx-desktop's `atspi_tests` (`src/accessibility.rs`, Linux) read a zgx
 data grid and tree, and an invalid field, through the patched adapter.
 Run the vendored tests with

@@ -467,6 +467,16 @@ impl NodeWrapper<'_> {
         if let Some(toolkit) = self.0.author_id().and_then(crate::embedded_toolkit) {
             attributes.insert("toolkit", toolkit.to_string());
         }
+        // zgx patch: a drop-down's choice, as GTK 4 tells it (ZGX_PATCH.md):
+        // what Orca reads first for a combo box's value. A drop-down opens
+        // as a button does; an editable combo box's value is its text.
+        if self.0.role() == Role::ComboBox
+            && self.0.is_clickable(&filter)
+            && !self.0.supports_text_ranges()
+            && let Some(value) = self.0.value()
+        {
+            attributes.insert("valuetext", value);
+        }
 
         attributes
     }
