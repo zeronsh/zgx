@@ -3600,6 +3600,16 @@ impl Host {
             joined = self.held_damage.with(&report.damage, full[0]);
             &joined[..]
         };
+        // A frame that changes nothing else: the layers a move left off the
+        // window's pixels draw again on them, once (`settle_damage`).
+        let settle;
+        let damage = match &mut self.renderer {
+            Some(renderer) if damage.is_empty() && renderer.wants_settle() => {
+                settle = renderer.settle_damage();
+                &settle[..]
+            }
+            _ => damage,
+        };
         // What a hold kept back shows with this frame, unless it too waits
         // for one to be granted.
         if damage.is_empty() || !self.frame_paced || self.present_ready {
@@ -7934,6 +7944,18 @@ impl Host {
         if !wanted {
             self.frame_heartbeat = None;
             self.frame_deadline = None;
+            // Its moves over: one frame more for the layers they left off
+            // the window's pixels (`draw_frame`), then none.
+            if self.frames_presented()
+                && !scrolling
+                && self
+                    .renderer
+                    .as_ref()
+                    .is_some_and(|renderer| renderer.wants_settle())
+                && let Some(window) = &self.window
+            {
+                window.request_redraw();
+            }
         }
         // Steady frames of the app's own timing present against the refresh
         // grid (`refresh_grid`), which the link reports.

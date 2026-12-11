@@ -712,6 +712,8 @@ impl GpuRenderer {
                 parked: false,
                 watched: None,
                 incomplete: false,
+                off_grid: false,
+                settle_asked: false,
             },
         );
         self.band_keys.push((key, view.clone()));

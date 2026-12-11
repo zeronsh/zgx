@@ -134,3 +134,74 @@ fn a_kept_group_moved_by_a_fraction_keeps_its_texture() {
         );
     }
 }
+
+/// Come to rest off the pixels, it draws again on them once, in a frame
+/// that changes nothing else (`settle_damage`): then it is what a fresh
+/// frame draws, and nothing more is asked for.
+#[test]
+fn a_group_at_rest_off_the_pixels_draws_again_on_them_once() {
+    let _fixture = gpu_fixture();
+    let mut gpu = GpuRenderer::new(100, 100).unwrap();
+    gpu.set_scale_factor(1.25);
+    let mut scene = Scene::new(80., 80.);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    scene.append(
+        scene.root(),
+        NodeKind::Rect(Color(255, 255, 255, 255)),
+        fixed(80., 80.),
+    );
+    let group = scene.append(
+        scene.root(),
+        NodeKind::Container(Layout::Overlay),
+        fixed(40., 40.),
+    );
+    scene.set_isolated(group, true);
+    scene.set_effects(
+        group,
+        Effects {
+            opacity: 0.5,
+            ..Default::default()
+        },
+    );
+    scene.append(
+        group,
+        NodeKind::Rect(Color(255, 0, 0, 255)),
+        fixed(40., 40.),
+    );
+    scene.set_transform(group, Transform { x: 8., y: 8. });
+    let damage = scene.flush().damage;
+    gpu.render(&scene, &damage).unwrap();
+    assert!(!gpu.wants_settle(), "drawn on the pixels");
+    // Moving by fractions of a pixel, then at rest at x.5 device pixels.
+    for x in [8.3, 9.1, 10.] {
+        scene.set_transform(group, Transform { x, y: 10. });
+        let damage = scene.flush().damage;
+        assert_eq!(gpu.render(&scene, &damage).unwrap().layer_repaints, 0);
+    }
+    assert!(gpu.wants_settle());
+    let settle = gpu.settle_damage();
+    assert_eq!(settle.len(), 1);
+    assert!(!gpu.wants_settle(), "asked once");
+    let stats = gpu.render(&scene, &settle).unwrap();
+    assert_eq!(stats.layer_repaints, 1);
+    assert!(!gpu.wants_settle());
+    let mut fresh = GpuRenderer::new_with_context(100, 100, &gpu.context()).unwrap();
+    fresh.set_scale_factor(1.25);
+    fresh.render(&scene, &[scene.bounds(scene.root())]).unwrap();
+    assert!(gpu.readback().unwrap() == fresh.readback().unwrap());
+    // A move by whole pixels leaves it on them: nothing to settle.
+    scene.set_transform(group, Transform { x: 10.8, y: 10. });
+    let damage = scene.flush().damage;
+    assert_eq!(gpu.render(&scene, &damage).unwrap().layer_repaints, 0);
+    assert!(!gpu.wants_settle());
+    // Removed while off them: asked once, then the window is idle.
+    scene.set_transform(group, Transform { x: 11.1, y: 10. });
+    let damage = scene.flush().damage;
+    gpu.render(&scene, &damage).unwrap();
+    assert!(gpu.wants_settle());
+    scene.remove(group);
+    let damage = scene.flush().damage;
+    gpu.render(&scene, &damage).unwrap();
+    let _ = gpu.settle_damage();
+    assert!(!gpu.wants_settle());
+}
