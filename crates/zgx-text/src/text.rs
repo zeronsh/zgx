@@ -500,6 +500,13 @@ pub fn glyph_image_transformed(
     if size.is_nan() || size * stretch.max(1.) > MAX_GLYPH_SIZE {
         return None;
     }
+    // Core Text's on macOS, as upright glyphs are (`glyph_image`).
+    #[cfg(target_os = "macos")]
+    if let Some(image) =
+        crate::core_text_glyphs::glyph_image_transformed(fonts, key, matrix, offset)
+    {
+        return Some(image);
+    }
     swash.get_image_transformed(fonts, key, matrix, offset)
 }
 /// `glyph_image` of each of `keys`, in `images` by index: Core Text's
