@@ -91,14 +91,93 @@ fn glyph_mask(
     verbs: &[Verb],
     offset: Vector,
 ) -> (Placement, Vec<u8>) {
-    let mut at = 0;
     // Skia's path: y down (fontations' pen negates y), then the subpixel
     // offset (`SkPath::makeOffset`), down for a positive y here.
     let point = |v: &Vector| P {
         x: v.x + offset.x,
         y: -v.y + -offset.y,
     };
-    let mut open = false;
+    match simple_verbs(path, verbs) {
+        // Nearly every glyph's: its verbs, then its points in one go.
+        Some(n) if n <= points.len() => path.pts.extend(points[..n].iter().map(point)),
+        _ => {
+            path.verbs.clear();
+            any_path(path, points, verbs, point);
+        }
+    }
+    let empty = (
+        Placement {
+            left: 0,
+            top: 0,
+            width: 0,
+            height: 0,
+        },
+        Vec::new(),
+    );
+    // The glyph's bounds (`GenerateMetricsFromPath`): its points', rounded
+    // out.
+    let Some(bounds) = Rect::bounds(&path.pts) else {
+        return empty;
+    };
+    let ir = bounds.round_out();
+    let (width, height) = (ir.r - ir.l, ir.b - ir.t);
+    if width <= 0 || height <= 0 || width > u16::MAX as i32 || height > u16::MAX as i32 {
+        return empty;
+    }
+    // Drawn at the mask's origin (`GenerateImageFromPath`'s matrix).
+    let (tx, ty) = (-(ir.l as f32), -(ir.t as f32));
+    for p in &mut path.pts {
+        p.x += tx;
+        p.y += ty;
+    }
+    let raw = Raw::new(path, Rect {
+        l: bounds.l + tx,
+        t: bounds.t + ty,
+        r: bounds.r + tx,
+        b: bounds.b + ty,
+    });
+    let data = anti_fill_path(&raw, scratch, width, height);
+    let placement = Placement {
+        left: ir.l,
+        top: -ir.t,
+        width: width as u32,
+        height: height as u32,
+    };
+    (placement, data)
+}
+
+/// `verbs` into `path` if every contour opens with a move (no implicit
+/// one): how many points they take.
+fn simple_verbs(path: &mut Path, verbs: &[Verb]) -> Option<usize> {
+    let (mut n, mut open) = (0, false);
+    for verb in verbs {
+        let (more, v) = match verb {
+            Verb::MoveTo => {
+                open = true;
+                (1, PVerb::Move)
+            }
+            Verb::Close => {
+                if open {
+                    path.verbs.push(PVerb::Close);
+                    open = false;
+                }
+                continue;
+            }
+            _ if !open => return None,
+            Verb::LineTo => (1, PVerb::Line),
+            Verb::QuadTo => (2, PVerb::Quad),
+            _ => (3, PVerb::Cubic),
+        };
+        path.verbs.push(v);
+        n += more;
+    }
+    Some(n)
+}
+
+/// `points` and `verbs` into `path` as `SkPathBuilder` takes them, as far as
+/// there are points.
+fn any_path(path: &mut Path, points: &[Vector], verbs: &[Verb], point: impl Fn(&Vector) -> P + Copy) {
+    let (mut at, mut open) = (0, false);
     let mut last_move = 0;
     for verb in verbs {
         match verb {
@@ -144,45 +223,6 @@ fn glyph_mask(
             }
         }
     }
-    let empty = (
-        Placement {
-            left: 0,
-            top: 0,
-            width: 0,
-            height: 0,
-        },
-        Vec::new(),
-    );
-    // The glyph's bounds (`GenerateMetricsFromPath`): its points', rounded
-    // out.
-    let Some(bounds) = Rect::bounds(&path.pts) else {
-        return empty;
-    };
-    let ir = bounds.round_out();
-    let (width, height) = (ir.r - ir.l, ir.b - ir.t);
-    if width <= 0 || height <= 0 || width > u16::MAX as i32 || height > u16::MAX as i32 {
-        return empty;
-    }
-    // Drawn at the mask's origin (`GenerateImageFromPath`'s matrix).
-    let (tx, ty) = (-(ir.l as f32), -(ir.t as f32));
-    for p in &mut path.pts {
-        p.x += tx;
-        p.y += ty;
-    }
-    let raw = Raw::new(path, Rect {
-        l: bounds.l + tx,
-        t: bounds.t + ty,
-        r: bounds.r + tx,
-        b: bounds.b + ty,
-    });
-    let data = anti_fill_path(&raw, scratch, width, height);
-    let placement = Placement {
-        left: ir.l,
-        top: -ir.t,
-        width: width as u32,
-        height: height as u32,
-    };
-    (placement, data)
 }
 
 /// What a glyph's fill needs beside its mask, kept from glyph to glyph on a
