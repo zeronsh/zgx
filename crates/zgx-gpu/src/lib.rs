@@ -9116,8 +9116,13 @@ impl GpuRenderer {
             // puts on a pixel: it composites on whole pixels, as Chrome's
             // compositor puts a layer placed by a translation alone, rather
             // than its texels half a pixel off them, each edge smeared over
-            // two. What translates it moves it whole, as one picture.
-            (false, None) => (on_grid(bounds.x, root.x, 0.), on_grid(bounds.y, root.y, 0.)),
+            // two. What translates it moves it whole, as one picture. Scaled
+            // (its own transform, a zoom or what holds it), its texels aren't
+            // the window's pixels: they stay counted from its content.
+            (false, None) if magnification == 1. && local.is_identity() => {
+                (on_grid(bounds.x, root.x, 0.), on_grid(bounds.y, root.y, 0.))
+            }
+            (false, None) => (bounds.x, bounds.y),
         };
         let (width, height) = match (x, y) == (bounds.x, bounds.y) {
             true => (bounds.width, bounds.height),
