@@ -299,7 +299,7 @@ SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # The native probes: Linux's (linux-lint tests their list's core counts).
     (("linux-lint", "linux-probes"), ["scripts/linux_smokes.py", "scripts/platform_smoke.py"]),
     # An Odin app in a page, in headless Chrome: linux-wasm runs it.
-    (("linux-wasm",), ["scripts/odin_web_smoke.py"]),
+    (("linux-wasm",), ["scripts/odin_web_smoke.py", "scripts/odin_web_exports.py"]),
     (("linux-probes",), ["scripts/*_smoke.py"]),
     # The Odin package's install check and its tools: linux-odin runs them.
     (("linux-odin",), ["scripts/odin_*.sh"]),

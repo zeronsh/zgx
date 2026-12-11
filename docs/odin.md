@@ -113,7 +113,11 @@ page's, and it opens no other.
 
 CI builds counter for a page (linux-wasm), and runs `bindings/odin/tests/web`
 in headless Chrome (`scripts/odin_web_smoke.py`): its text, an f16 round
-trip through Odin's helpers, and a press of its button. Counter, messages
+trip through Odin's helpers, and a press of its button. It checks that
+each C function Odin's package declares is in a page's library, or is a
+gap `bindings/odin/web/not-in-a-page.txt` lists (`scripts/odin_web_exports.py`:
+3D and video's, now), and `odin_parity` lists zgx-dom's API as it does
+zgx-desktop's (`bindings/odin/parity/web.txt`). Counter, messages
 and composed run in a page as they do on the desktop; tasks and notes as
 the gaps below say.
 
@@ -132,6 +136,7 @@ same API, as it does for Luau there:
 | Other windows, menus, native prompts | as the platform has them | none, as for a headless interface |
 | `ui.remember_folder` and the rest of kept folders | a grant kept in a file | no folder is given to a page: false |
 | 3D scenes and video | `scene3d`, `video` | not in the page's build |
+| Sound (`ui.audio_*`) | the app's engine on the system's output | plays nothing, as a desktop build without `audio` (zgx-dom's engine on the page's AudioContext is given to Luau hosts only) |
 | `ui.i18n` with a folder (the tasks example) | its message files read | a page has no files: none load |
 | `ui.post` from a thread of the app's (the notes example) | posts to the interface | Odin's js_wasm32 has no threads |
 | Struct sizes | asserted against zgx-c's (64-bit) | laid out by the same C rules, unasserted |
