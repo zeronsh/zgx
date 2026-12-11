@@ -23,8 +23,8 @@ import ScreenCaptureKit
 //   torn       frames whose three heights disagree (a tear: rows from two frames)
 //   backward   frames showing a position before the last (a stale frame)
 //   missed     refreshes without a new frame inside a gesture (gaps over
-//              1.5 refreshes, counted in refreshes; the capture misses some
-//              too, alike for every app)
+//              1.5 refreshes, counted in refreshes; not across a step of a
+//              point or less, a slow coast's own pace)
 //   p2p_p50/p99/max   present-to-present, ms
 //   lat_p50/p99       input to present: a frame's display time after the
 //              event that asked for its position (ms; display time, not
@@ -215,8 +215,14 @@ for (t, o) in positions {
     if abs(o - last) > 0.25 { changes.append((t, o)) }
     last = o
 }
-// Within gestures: a gap over 100 ms is a pause between them.
-let gaps = zip(changes, changes.dropFirst()).map { ($1.0 - $0.0) * 1e3 }.filter { $0 < 100 }
+// Within gestures: a gap over 100 ms is a pause between them. One across a
+// step of a point or less is a slow coast's own pace (a pixel or a point at
+// a time, refreshes apart, as zgx's and AppKit's coasts end), not a frame
+// missed.
+let gaps = zip(changes, changes.dropFirst())
+    .filter { abs($1.1 - $0.1) > 1.01 }
+    .map { ($1.0 - $0.0) * 1e3 }
+    .filter { $0 < 100 }
 let missed = gaps.map { max(0, Int(($0 / (refresh * 1e3)).rounded()) - 1) }.reduce(0, +)
 var latency: [Double] = []
 for (t, o) in changes {

@@ -1503,13 +1503,18 @@ a half and three quarters of the height, and from those it counts:
 
 - torn: the three heights disagree, so rows from two frames show at once;
 - backward: a stale frame;
-- missed refreshes: gaps over 1.5 refreshes within a gesture;
+- missed refreshes: gaps over 1.5 refreshes within a gesture. A gap across
+  a step of a point or less doesn't count: that is a slow coast's own pace,
+  as zgx's and AppKit's coasts end a pixel or a point at a time;
 - present-to-present p50 and p99;
 - input to present: a frame's display time after the tape event that asked
   for its position. The tape's start comes on the host clock, from the
   replay's reply or the reference's output.
 
-The runner alternates the apps over rounds and prints medians. The apps are
+The runner alternates the apps over rounds and prints medians, with each
+run's CPU for the app and for the window server (`ps`, in % of a core). A
+run whose window another app covers (an overlay ordered front) is tried
+again 30 s later. The apps are
 `appkit`, `zgx`, and `zgx-tiles` (live scrolls through tiles,
 `ZGX_SCROLL_DRAWABLES=0`).
 

@@ -35,7 +35,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SCENES = ROOT / "scroll_probe"
 TAPES = {"steady": 12, "fling": 6}
-MEASURES = ["frames", "missed", "torn", "backward", "p2p_p50", "p2p_p99", "lat_p50", "lat_p99"]
+MEASURES = ["frames", "missed", "torn", "backward", "p2p_p50", "p2p_p99", "lat_p50", "lat_p99", "cpu", "ws_cpu"]
 
 
 def build(out: Path) -> tuple[Path, Path]:
@@ -69,17 +69,40 @@ def stop(app: subprocess.Popen) -> None:
 own_input_until = float(os.environ.get("ZGX_PROBE_OWN_INPUT_UNTIL", 0))
 
 
+def cpu_seconds(pid: int) -> float:
+    """A process's CPU time so far (`ps`, which reads any user's)."""
+    out = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    if not out:
+        return 0.0
+    minutes, seconds = out.split(":") if ":" in out else ("0", out)
+    return float(minutes) * 60 + float(seconds)
+
+
+def window_server() -> int:
+    for line in subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True).stdout.splitlines():
+        pid, comm = line.split(None, 1)
+        if comm.endswith("/WindowServer"):
+            return int(pid)
+    return 0
+
+
 def run_probe(probe: Path, pid: int, tape: str, out: Path, extra: list[str], command: list[str]) -> dict:
     global own_input_until
     args = [str(probe), str(pid), str(TAPES[tape]), str(SCENES / f"{tape}.tape"), str(out), *extra, "--", *command]
     env = {**os.environ, "ZGX_PROBE_OWN_INPUT_UNTIL": repr(own_input_until)}
+    # The app's CPU and the window server's over the probe's run, in % of a core.
+    ws = window_server()
+    began, app0, ws0 = time.monotonic(), cpu_seconds(pid), cpu_seconds(ws)
     run = subprocess.run(args, capture_output=True, text=True, env=env)
+    wall = time.monotonic() - began
+    app_cpu, ws_cpu = (cpu_seconds(pid) - app0) / wall * 100, (cpu_seconds(ws) - ws0) / wall * 100
     line = run.stdout.strip().splitlines()
     result = json.loads(line[-1]) if line else {"error": "the probe printed nothing"}
     if run.returncode == 4:
         return {"error": "someone used the machine during the run"}
     if "error" not in result:
         own_input_until = result["own_input_until"]
+        result["cpu"], result["ws_cpu"] = app_cpu, ws_cpu
     if "error" not in result and result.get("frames", 0) < 10:
         # A run that never scrolled measures nothing.
         result = {"error": f"only {result.get('frames')} frames moved"}
@@ -155,10 +178,17 @@ def main() -> int:
         for app in order:
             for tape in args.tapes.split(","):
                 path = out / f"{app}-{tape}-{round}.txt"
-                if app == "appkit":
-                    result = run_appkit(ref, probe, tape, path, envs[app])
-                else:
-                    result = run_zgx(args.bins, probe, tape, path, envs[app])
+                for attempt in range(3):
+                    if app == "appkit":
+                        result = run_appkit(ref, probe, tape, path, envs[app])
+                    else:
+                        result = run_zgx(args.bins, probe, tape, path, envs[app])
+                    # Another app's window came over this one (an overlay
+                    # ordered front): try again once it has gone.
+                    if "isn't presenting" not in result.get("error", ""):
+                        break
+                    print(f"round {round} {app} {tape}: covered, again in 30 s", flush=True)
+                    time.sleep(30)
                 print(f"round {round} {app} {tape}: {json.dumps(result)}", flush=True)
                 if "error" in result:
                     return 3
