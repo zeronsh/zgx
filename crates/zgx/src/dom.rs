@@ -2365,6 +2365,7 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
             TextAlign::Center => "text-align:center;",
             TextAlign::Right => "text-align:right;",
             TextAlign::End => "text-align:end;",
+            TextAlign::Justify => "text-align:justify;",
             #[allow(unreachable_patterns)]
             _ => "",
         });

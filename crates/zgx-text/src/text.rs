@@ -424,6 +424,7 @@ pub(crate) fn alignment(font: &zgx::text_layout::FontStyle) -> Option<cosmic_tex
         zgx::text_layout::TextAlign::Right | zgx::text_layout::TextAlign::End => {
             cosmic_text::Align::Right
         }
+        zgx::text_layout::TextAlign::Justify => cosmic_text::Align::Justified,
     })
 }
 fn family(family: &zgx::text_layout::FontFamily) -> Family<'_> {
@@ -450,7 +451,7 @@ fn fallback_spans<'a>(
     let families: Vec<_> = std::iter::once(&font.family)
         .chain(font.fallbacks.iter())
         .collect();
-    let faces: Vec<_> = families
+    let mut faces: Vec<_> = families
         .iter()
         .map(|f| {
             let id = fonts.query_face(
@@ -465,6 +466,13 @@ fn fallback_spans<'a>(
             id.and_then(|id| fonts.get_font(id, cosmic_text::Weight(font.weight)))
         })
         .collect();
+    // A generic family always has a face, as CSS's do: where the database
+    // names none installed (macOS's sans-serif), the one shaping takes for
+    // it. Without it the next family drew all it could: a Hebrew face the
+    // digits and spaces of the system font's text.
+    if faces[0].is_none() && !matches!(font.family, zgx::text_layout::FontFamily::Named(_)) {
+        faces[0] = fonts.primary_font(&base);
+    }
     let mut ranges: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
     for (start, grapheme) in text.grapheme_indices(true) {
         let selected = faces
@@ -488,9 +496,20 @@ fn fallback_spans<'a>(
             ranges.push((start..start + grapheme.len(), selected));
         }
     }
+    // A fallback family's spans keep the first's face's ascent and descent:
+    // a line box at a set line height takes only its primary font's.
+    let strut = faces[0]
+        .as_ref()
+        .map_or(0, |face| fonts.strut_index(face.id()));
     ranges
         .into_iter()
-        .map(|(range, index)| (&text[range], base.clone().family(family(families[index]))))
+        .map(|(range, index)| {
+            let attrs = base.clone().family(family(families[index]));
+            (
+                &text[range],
+                if index > 0 { attrs.strut(strut) } else { attrs },
+            )
+        })
         .collect()
 }
 /// Whether the buffer's last line ends in a line break, leaving no row for a

@@ -33,8 +33,13 @@ mod borders;
 mod clips;
 #[path = "chrome_parity/filters.rs"]
 mod filters;
+#[path = "chrome_parity/text_breadth.rs"]
+mod text_breadth;
 
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+/// Geist's regular alone, renamed (`Geist Single`, its ASCII): a family of one
+/// face, installed nowhere else, whose bold and italic both draw synthetic.
+const GEIST_SINGLE: &[u8] = include_bytes!("../tests/fonts/GeistSingle-subset.ttf");
 const INK: Color = Color(24, 24, 27, 255);
 const BLUE: Color = Color(37, 99, 235, 255);
 const PAPER: Color = Color(255, 255, 255, 255);
@@ -817,6 +822,7 @@ fn scenes() -> Vec<Scene> {
     .chain(outlines::scenes())
     .chain(filters::scenes())
     .chain(clips::scenes())
+    .chain(text_breadth::scenes())
     .collect()
 }
 
@@ -832,6 +838,7 @@ if (location.hash == "#geometry") addEventListener("load", () => document.fonts.
     const t = e.childNodes.length == 1 && e.firstChild.nodeType == 3 ? e.firstChild : null;
     if (t) {
       const s = t.data, tops = [];
+      let bottom = -Infinity;
       g.glyphs = {};
       for (let i = 0; i < s.length; i++) {
         const range = document.createRange();
@@ -842,7 +849,10 @@ if (location.hash == "#geometry") addEventListener("load", () => document.fonts.
         g.glyphs[i] = q.left * px;
         // A space where a line breaks may report the next line's top.
         if (/\s/.test(s[i])) continue;
-        if (!tops.length || Math.abs(q.top - tops[tops.length - 1]) > 1) tops.push(q.top);
+        // A character below the last one starts a line; on one line, a
+        // fallback font's taller box (an emoji's, CJK's) overlaps it.
+        if (q.top >= bottom - 1) tops.push(q.top);
+        bottom = q.bottom;
       }
       // A character's box is its font's ascent above the baseline, which an
       // empty inline-block at the start sits on.
@@ -862,11 +872,11 @@ if (location.hash == "#geometry") addEventListener("load", () => document.fonts.
 }));
 </script>"##;
 
-fn page(scene: &Scene, font: &str) -> String {
+fn page(scene: &Scene, faces: &str) -> String {
     let mut out = String::new();
     let _ = write!(
         out,
-        "<!doctype html><html><head><meta charset=\"utf-8\"><style>@font-face{{font-family:Geist;src:url(data:font/ttf;base64,{font}) format('truetype');font-weight:100 900}}html,body{{margin:0;padding:0;overflow:hidden}}body{{position:relative;width:{}px;height:{}px;background:{};-webkit-font-smoothing:antialiased}}</style>{GEOMETRY}</head><body>{}</body></html>",
+        "<!doctype html><html><head><meta charset=\"utf-8\"><style>{faces}html,body{{margin:0;padding:0;overflow:hidden}}body{{position:relative;width:{}px;height:{}px;background:{};-webkit-font-smoothing:antialiased}}</style>{GEOMETRY}</head><body>{}</body></html>",
         scene.width,
         scene.height,
         css(scene.ground),
@@ -925,10 +935,18 @@ fn geometry(
                 .collect();
             let mut glyphs = Vec::new();
             for line in &lines {
-                // The scenes' text is ASCII: a byte is a character is a
-                // grapheme, each of whose left edges `carets` holds.
-                for (k, at) in line.range.clone().enumerate() {
-                    glyphs.push(format!("\"{at}\":{}", line.carets[k] * scale));
+                // Each grapheme's left edge, by where it starts in the text
+                // as the page counts (UTF-16 code units). `carets` holds its
+                // edges in logical order: right to left, its start is its
+                // right.
+                use unicode_segmentation::UnicodeSegmentation;
+                let start = line.range.start;
+                for (k, (at, _)) in text[line.range.clone()].grapheme_indices(true).enumerate() {
+                    let (Some(&a), Some(&b)) = (line.carets.get(k), line.carets.get(k + 1)) else {
+                        break;
+                    };
+                    let index = text[..start + at].encode_utf16().count();
+                    glyphs.push(format!("\"{index}\":{}", a.min(b) * scale));
                 }
             }
             if !g.is_empty() {
@@ -969,7 +987,12 @@ fn base64(bytes: &[u8]) -> String {
 
 fn render(dir: &std::path::Path, scale: f32) {
     std::fs::create_dir_all(dir).unwrap();
-    let font = base64(GEIST);
+    let faces = format!(
+        "@font-face{{font-family:Geist;src:url(data:font/ttf;base64,{}) format('truetype');font-weight:100 900}}\
+         @font-face{{font-family:'Geist Single';src:url(data:font/ttf;base64,{}) format('truetype')}}",
+        base64(GEIST),
+        base64(GEIST_SINGLE),
+    );
     let mut index = String::new();
     // `run.py --only`: the scenes named, or of the categories named, or
     // whose names start with one ending in `*` (`text_*`); none, every one.
@@ -993,9 +1016,11 @@ fn render(dir: &std::path::Path, scale: f32) {
             eprintln!("zgx on {} ({:?})", info.name, info.backend);
         }
         gpu.set_scale_factor(scale);
-        zgx_gpu::text::FontData::new(GEIST)
-            .unwrap()
-            .install(&mut gpu.text_system().borrow_mut());
+        for font in [GEIST, GEIST_SINGLE] {
+            zgx_gpu::text::FontData::new(font)
+                .unwrap()
+                .install(&mut gpu.text_system().borrow_mut());
+        }
         let mut ui = Ui::new(scene.width, scene.height);
         // As a window's host does: boxes on whole device pixels.
         ui.scene.borrow_mut().set_pixel_scale(scale);
@@ -1029,7 +1054,7 @@ fn render(dir: &std::path::Path, scale: f32) {
                     view: div(),
                     ..scene
                 },
-                &font,
+                &faces,
             ),
         )
         .unwrap();
