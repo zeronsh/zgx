@@ -54,18 +54,46 @@ fn rasterize(
         r if r == SvgRaster::SwiftShader as u8 => Msaa4::SWIFTSHADER,
         _ => Msaa4::GANESH,
     };
-    if analytic(
-        path,
-        shape,
-        outline,
-        transform,
-        raster == SvgRaster::Metal as u8,
-    ) {
-        return None;
-    }
+    let t = transform;
+    let matrix = [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty];
     let clip = Some([clip.left(), clip.top(), clip.right(), clip.bottom()]);
-    let mask = match shape {
-        resvg::Shape::Fill(rule) => {
+    let style = match shape {
+        resvg::Shape::Fill(_) => None,
+        // A hairline is tiny-skia's (Chrome's is a pixel wide).
+        resvg::Shape::Stroke(stroke, _) if stroke.width.is_nan() || stroke.width <= 0. => {
+            return None;
+        }
+        resvg::Shape::Stroke(stroke, _) => Some(zgx_aaa::Stroke {
+            width: stroke.width,
+            cap: match stroke.line_cap {
+                tiny_skia::LineCap::Butt => zgx_aaa::Cap::Butt,
+                tiny_skia::LineCap::Round => zgx_aaa::Cap::Round,
+                tiny_skia::LineCap::Square => zgx_aaa::Cap::Square,
+            },
+            join: match stroke.line_join {
+                tiny_skia::LineJoin::Round => zgx_aaa::Join::Round,
+                tiny_skia::LineJoin::Bevel => zgx_aaa::Join::Bevel,
+                tiny_skia::LineJoin::Miter | tiny_skia::LineJoin::MiterClip => zgx_aaa::Join::Miter,
+            },
+            miter_limit: stroke.miter_limit,
+        }),
+    };
+    let metal = raster == SvgRaster::Metal as u8;
+    if let Some(analytic) = analytic(path, shape, outline, transform, metal) {
+        let drawn = match style {
+            None => zgx_aaa::Style::Fill,
+            Some(s) => zgx_aaa::Style::Stroke {
+                width: s.width,
+                join: s.join,
+                cap: s.cap,
+            },
+        };
+        if let Some(mask) = zgx_aaa::shape_coverage(analytic, drawn, matrix, clip) {
+            return Some(coverage(mask));
+        }
+    }
+    let mask = match (shape, style) {
+        (resvg::Shape::Fill(rule), _) => {
             let device = path.clone().transform(transform)?;
             let (points, verbs) = points_and_verbs(&device);
             let rule = match rule {
@@ -74,78 +102,76 @@ fn rasterize(
             };
             zgx_aaa::fill_msaa4(&points, &verbs, rule, gpu, clip)
         }
-        resvg::Shape::Stroke(stroke, dash) => {
-            // A hairline is tiny-skia's (Chrome's is a pixel wide).
-            if stroke.width.is_nan() || stroke.width <= 0. {
-                return None;
-            }
+        (resvg::Shape::Stroke(_, dash), Some(style)) => {
             let (points, verbs) = points_and_verbs(path);
-            let style = zgx_aaa::Stroke {
-                width: stroke.width,
-                cap: match stroke.line_cap {
-                    tiny_skia::LineCap::Butt => zgx_aaa::Cap::Butt,
-                    tiny_skia::LineCap::Round => zgx_aaa::Cap::Round,
-                    tiny_skia::LineCap::Square => zgx_aaa::Cap::Square,
-                },
-                join: match stroke.line_join {
-                    tiny_skia::LineJoin::Round => zgx_aaa::Join::Round,
-                    tiny_skia::LineJoin::Bevel => zgx_aaa::Join::Bevel,
-                    tiny_skia::LineJoin::Miter | tiny_skia::LineJoin::MiterClip => {
-                        zgx_aaa::Join::Miter
-                    }
-                },
-                miter_limit: stroke.miter_limit,
-            };
-            let t = transform;
-            let matrix = [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty];
             zgx_aaa::stroke_msaa4(&points, &verbs, &style, dash, matrix, gpu, clip)
         }
+        (resvg::Shape::Stroke(..), None) => return None,
     };
-    Some(resvg::Coverage {
+    Some(coverage(mask))
+}
+
+fn coverage(mask: zgx_aaa::Mask) -> resvg::Coverage {
+    resvg::Coverage {
         left: mask.left,
         top: mask.top,
         width: mask.width,
         height: mask.height,
         data: mask.data,
-    })
+    }
 }
 
-/// Whether Chrome draws `path` as a shape of its own rather than a path:
-/// Blink gives Skia a `circle` or `ellipse` as an oval and a rounded `rect`
-/// as a rounded rect, Skia takes a path that is a rect as one, and Ganesh
-/// strokes a lone line without round caps (at least a pixel wide) as a rect.
-/// Those it covers analytically, by each pixel's distance to the edge, under
-/// any transform: tiny-skia's coverage is nearer that than 4 samples (Chrome
-/// parity's `svg_view_box`: 0.21 mean at 1x as tiny-skia's, 0.78 sampled).
-/// A dashed stroke is a path.
+/// The shape Chrome draws `path` as, where it takes it as one rather than a
+/// path: Blink gives Skia a `circle` or `ellipse` as an oval and a rounded
+/// `rect` as a rounded rect, Skia takes a path that is a rect as one, and
+/// Ganesh strokes a lone line without round caps (at least a pixel wide) as a
+/// rect. Those it covers analytically, by each pixel's distance to the edge,
+/// under any transform (Chrome parity's `svg_view_box`: 0.78 mean at 1x
+/// multisampled, 0.21 as tiny-skia covers them). A dashed stroke is a path.
 fn analytic(
     path: &tiny_skia::Path,
     shape: resvg::Shape<'_>,
     outline: resvg::usvg::Outline,
     transform: tiny_skia::Transform,
     metal: bool,
-) -> bool {
+) -> Option<zgx_aaa::Shape> {
     use resvg::usvg::Outline;
     use tiny_skia::PathSegment as S;
-    let shaped = matches!(
-        outline,
-        Outline::Ellipse | Outline::RoundedRect | Outline::Rect
-    );
+    let bounds = path.bounds();
+    let [l, t, r, b] = [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()];
+    let round = match outline {
+        Outline::Ellipse => Some([(r - l) * 0.5, (b - t) * 0.5]),
+        // usvg starts a rounded rect `rx` in along its top, and its first
+        // corner's arc ends `ry` down its right side.
+        Outline::RoundedRect => {
+            let rx = path.points().first()?.x - l;
+            let ry = path.segments().find_map(|s| match s {
+                S::LineTo(p) | S::QuadTo(_, p) | S::CubicTo(_, _, p) if p.x == r => Some(p.y),
+                _ => None,
+            })? - t;
+            Some([rx, ry])
+        }
+        Outline::Rect => Some([0.; 2]),
+        Outline::Path => None,
+    };
+    let rect = zgx_aaa::Shape::RoundRect([l, t, r, b], [0.; 2]);
+    let shaped = round.map(|radii| zgx_aaa::Shape::RoundRect([l, t, r, b], radii));
     match shape {
-        resvg::Shape::Fill(_) => shaped || is_rect(path, false),
+        resvg::Shape::Fill(_) => shaped.or(is_rect(path, false).then_some(rect)),
         resvg::Shape::Stroke(stroke, None) if stroke.dash.is_none() => {
             let mut segments = path.segments();
-            let line = matches!(
-                (segments.next(), segments.next(), segments.next()),
-                (Some(S::MoveTo(_)), Some(S::LineTo(_)), None)
-            );
-            shaped
-                || is_rect(path, true)
-                || line
-                    && stroke.line_cap != tiny_skia::LineCap::Round
-                    && (metal || stroke.width * max_scale(transform) >= 1.)
+            let line = match (segments.next(), segments.next(), segments.next()) {
+                (Some(S::MoveTo(a)), Some(S::LineTo(b)), None)
+                    if stroke.line_cap != tiny_skia::LineCap::Round
+                        && (metal || stroke.width * max_scale(transform) >= 1.) =>
+                {
+                    Some(zgx_aaa::Shape::Line([a.x, a.y], [b.x, b.y]))
+                }
+                _ => None,
+            };
+            shaped.or(is_rect(path, true).then_some(rect)).or(line)
         }
-        resvg::Shape::Stroke(..) => false,
+        resvg::Shape::Stroke(..) => None,
     }
 }
 

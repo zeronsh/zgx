@@ -15,9 +15,12 @@ extern crate std;
 mod dash;
 mod msaa;
 mod raster;
+mod shape;
 mod stroke;
 
 use alloc::vec::Vec;
+
+pub use shape::{Shape, Style};
 
 /// A path's verbs, each taking the next of its points: a move and a line
 /// one, a quadratic two (control, end), a cubic three, a close none.
@@ -169,4 +172,18 @@ pub fn stroke_msaa4(
     clip: Option<[i32; 4]>,
 ) -> Mask {
     stroke::stroke(points, verbs, stroke, dash, transform, gpu, clip)
+}
+
+/// `shape` drawn as `style`, mapped by `transform` into device pixels and
+/// covered as Chrome covers the shapes it takes as such (a rect, a rounded
+/// rect, an oval, a stroked line): by each pixel centre's distance to the
+/// edge. None where Chrome would draw it as a path.
+#[doc(hidden)]
+pub fn shape_coverage(
+    shape: Shape,
+    style: Style,
+    transform: [f32; 6],
+    clip: Option<[i32; 4]>,
+) -> Option<Mask> {
+    shape::coverage(shape, style, transform, clip)
 }
