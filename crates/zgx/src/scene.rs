@@ -3065,14 +3065,16 @@ impl Node {
             }
             (None, None) => {}
             (None, Some(seen)) => {
-                self.local = Some(Box::new(Local {
+                let mut local = Local {
                     transform: LocalTransform::IDENTITY,
                     zoom: 1.,
                     placed: None,
                     maps: false,
                     backface_hidden: false,
                     seen: Some(Box::new(seen)),
-                }))
+                };
+                local.maps = local.mapping();
+                self.local = Some(Box::new(local));
             }
         }
     }
@@ -10578,7 +10580,15 @@ impl Scene {
                 continue;
             }
             self.damage_subtree(id);
+            // Counted as transformed as its map comes and goes, as a local
+            // transform is (`set_local_transform`).
+            let was = self.node(id).transformed();
             self.node_mut(id).set_seen(seen);
+            match (was, self.node(id).transformed()) {
+                (false, true) => self.transformed += 1,
+                (true, false) => self.transformed -= 1,
+                _ => {}
+            }
             self.geometry_revision = self.geometry_revision.wrapping_add(1);
             self.damage_subtree(id);
             self.invalidate(id, COMPOSITE);

@@ -485,6 +485,43 @@ fn a_tilted_layers_edges_cover_pixels_as_far_as_they_reach() {
     }
 }
 
+/// So are a layer's that a CSS transform turns in perspective, its map
+/// alone saying it is transformed: its sides cross the middle row where
+/// its map puts them, each pixel covered as far as the box reaches in.
+#[test]
+fn a_css_turned_layers_edges_cover_pixels_as_far_as_they_reach() {
+    let _gpu_fixture = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut scene = scene();
+    let root = scene.root();
+    let card = rect(&mut scene, root, 50., 50., (100., 100.), RED);
+    scene.set_css_transform(
+        card,
+        Some(std::sync::Arc::new(zgx::css_transform::CssTransform {
+            transform: zgx::css_transform::parse_transform("perspective(300px) rotateY(40deg)"),
+            ..Default::default()
+        })),
+    );
+    let (_, p) = render(&mut gpu, &mut scene);
+    let (left, right) = {
+        let items = scene.layer_items(None);
+        let item = items.iter().find(|item| item.id == card).expect("painted");
+        let map = item.projective().expect("mapped");
+        (map.point(50., 100.).0, map.point(150., 100.).0)
+    };
+    for (x, cover) in [
+        (left.floor(), 1. - left.fract()),
+        (right.floor(), right.fract()),
+    ] {
+        let alpha = pixel(&p, x as u32, 100)[3];
+        let expected = cover * 255.;
+        assert!(
+            (f32::from(alpha) - expected).abs() <= 8.,
+            "pixel {x} {alpha}, not {expected} (edges at {left}, {right})"
+        );
+    }
+}
+
 /// A `size` × `size` window, cleared to transparent, at device scale 1.
 fn window(size: u32) -> (GpuRenderer, Scene) {
     let gpu = GpuRenderer::new(size, size).unwrap();

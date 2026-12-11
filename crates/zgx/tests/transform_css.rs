@@ -193,3 +193,35 @@ fn what_chrome_drops_moves_nothing() {
     let scene = ui.scene.borrow();
     assert!((scene.local_transform(id).rotate - 10f32.to_radians()).abs() < 1e-5);
 }
+
+/// A box a CSS transform maps counts as transformed while it is, its map
+/// changed included, and no longer once it is gone: what draws a
+/// transformed layer's edges asks (`Scene::any_transformed`), and removing
+/// it took one off a count it was never added to.
+#[test]
+fn a_css_transformed_box_counts_as_transformed_until_removed() {
+    let mut ui = Ui::new(300., 200.);
+    let id = mount(
+        &mut ui,
+        Styles::new().css_transform("perspective(200px) rotateY(50deg)"),
+    );
+    assert!(ui.scene.borrow().any_transformed());
+    let turned = |degrees: f32| {
+        std::sync::Arc::new(zgx::css_transform::CssTransform {
+            transform: zgx::css_transform::parse_transform(&format!(
+                "perspective(200px) rotateY({degrees}deg)"
+            )),
+            ..Default::default()
+        })
+    };
+    for degrees in [30., 60.] {
+        let mut scene = ui.scene.borrow_mut();
+        scene.set_css_transform(id, Some(turned(degrees)));
+        scene.flush();
+        assert!(scene.any_transformed(), "{degrees}");
+    }
+    let mut scene = ui.scene.borrow_mut();
+    scene.remove(id);
+    scene.flush();
+    assert!(!scene.any_transformed());
+}
