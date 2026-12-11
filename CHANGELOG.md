@@ -17,7 +17,7 @@ A breaking release for apps that load scripts beside their root: zgx has no plug
 - **Web views** take snapshots, keep their page's icon, take a browser's Edit menu, say when a page hangs, and leave certificate errors and credentials to the app; from the repository they can show Ladybird's pages.
 - Not on crates.io: `zgx-c` and its Odin bindings (the repository, and this release's `zgx-foreign-*` archives), `zgx-fx`, `zgx-video`, `zgx-dom` and `zgx-ladybird-sys`. Take every zgx crate from one revision of the repository to use them.
 
-Published with it: the forks `zgx-harfrust` 0.5.6, `zgx-skrifa` 0.40.1 (new on crates.io: the font reader zgx-swash and Linux's autohinter read faces with), `zgx-swash` 0.2.12, `zgx-cosmic-text` 0.19.16, `zgx-taffy` 0.9.3 and `zgx-mlua-sys` 0.13.2; the rest as in 0.2.1.
+Published with it: the forks `zgx-harfrust` 0.5.6, `zgx-skrifa` 0.40.1 (new on crates.io: the font reader zgx-swash and Linux's autohinter read faces with), `zgx-swash` 0.2.12, `zgx-cosmic-text` 0.20.0 (and 0.19.17, which is 0.19.14 again: 0.19.16 broke zgx-text 0.2.1), `zgx-taffy` 0.9.3 and `zgx-mlua-sys` 0.13.2; the rest as in 0.2.1.
 
 **Apps from crates.io get upstream winit, wgpu-hal and AccessKit**, not the copies patched in this repository; docs/releasing.md lists what that leaves out. Entries below about a patched crate reach only builds from the repository.
 
