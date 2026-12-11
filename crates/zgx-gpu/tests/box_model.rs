@@ -215,7 +215,7 @@ fn a_gradient_spans_the_padding_box() {
         };
         // As styles lay it (`bg_gradient` on a bordered box).
         quad.decoration =
-            zgx::decoration::css_layers(&quad, &Default::default(), None, Insets::default());
+            zgx::decoration::css_layers(&quad, &Default::default(), None, None, Insets::default());
         assert!(quad.decoration.is_some(), "laid as CSS's");
         scene.append(
             scene.root(),
@@ -279,7 +279,8 @@ fn a_background_takes_its_clip_and_origin() {
                 origin,
                 ..Default::default()
             };
-            quad.decoration = zgx::decoration::css_layers(&quad, &css, None, Insets::all(padding));
+            quad.decoration =
+                zgx::decoration::css_layers(&quad, &css, None, None, Insets::all(padding));
             assert!(quad.decoration.is_some(), "laid as CSS's");
             scene.append(
                 scene.root(),
@@ -368,7 +369,7 @@ fn a_background_lies_in_sized_placed_repeated_tiles() {
             repeat: BackgroundRepeat::parse(repeat),
             ..Default::default()
         };
-        quad.decoration = zgx::decoration::css_layers(&quad, &css, None, Insets::default());
+        quad.decoration = zgx::decoration::css_layers(&quad, &css, None, None, Insets::default());
         scene.append(
             scene.root(),
             NodeKind::Quad(quad),
@@ -486,8 +487,13 @@ fn background_layers_lie_first_on_top() {
         decoration: Some(Arc::new(Decoration::default())),
         ..Default::default()
     };
-    quad.decoration =
-        zgx::decoration::css_layers(&quad, &Default::default(), Some(&layers), Insets::default());
+    quad.decoration = zgx::decoration::css_layers(
+        &quad,
+        &Default::default(),
+        Some(&layers),
+        None,
+        Insets::default(),
+    );
     scene.append(
         scene.root(),
         NodeKind::Quad(quad),
@@ -518,8 +524,13 @@ fn layered(layers: &[zgx::decoration::LayerStyle]) -> Vec<u8> {
         decoration: Some(Arc::new(Decoration::default())),
         ..Default::default()
     };
-    quad.decoration =
-        zgx::decoration::css_layers(&quad, &Default::default(), Some(layers), Insets::default());
+    quad.decoration = zgx::decoration::css_layers(
+        &quad,
+        &Default::default(),
+        Some(layers),
+        None,
+        Insets::default(),
+    );
     scene.append(
         scene.root(),
         NodeKind::Quad(quad),
@@ -564,6 +575,100 @@ fn a_background_tile_laid_once_lies_on_whole_pixels() {
     assert_eq!(pixel(&p, 100, 91), RED, "its first row, whole");
     assert_eq!(pixel(&p, 100, 110), RED, "its last row, whole");
     assert_eq!(pixel(&p, 100, 111), DARK, "the row below it");
+}
+/// A border image cut in nine: a 3 by 3 image, red corners, green edges and
+/// a blue middle, cut a pixel in, over a box (50, 50) 100 square with a
+/// 10-point border: corners in the border's corners, edges along it, the
+/// middle (`fill`) over the box inside, and without `fill` the box's colour
+/// there. The border's colour isn't drawn.
+#[test]
+fn a_border_image_lies_in_nine_pieces() {
+    use zgx::decoration::{BorderImageSlice, CssBorderImage, LayerPaint};
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let image = {
+        let mut pixels = Vec::new();
+        for y in 0..3 {
+            for x in 0..3 {
+                pixels.extend(match (x == 1, y == 1) {
+                    (true, true) => BLUE,
+                    (false, false) => RED,
+                    _ => GREEN,
+                });
+            }
+        }
+        Arc::new(zgx::image::ImageData::new(3, 3, pixels).unwrap())
+    };
+    let framed_at = |slice: &str, width: &str, scale: f32, (at, height): (f32, f32)| {
+        let _gpu_fixture = gpu_fixture();
+        let mut scene = Scene::new(SIZE as f32 / scale, SIZE as f32 / scale);
+        // As a window's host does: boxes on whole device pixels.
+        scene.set_pixel_scale(scale);
+        // `at` on a whole device pixel.
+        let on_pixel = (at * scale).round() / scale;
+        let mut quad = QuadStyle {
+            fill: color(DARK),
+            border_width: 10.,
+            border_color: color(RED),
+            decoration: Some(Arc::new(Decoration::default())),
+            ..Default::default()
+        };
+        let css = CssBorderImage {
+            slice: BorderImageSlice::parse(slice),
+            width: zgx::decoration::BorderImageWidth::parse(width),
+            ..Default::default()
+        };
+        let border_image = Some(css.with(LayerPaint::Image(image.clone())));
+        quad.decoration = zgx::decoration::css_layers(
+            &quad,
+            &Default::default(),
+            None,
+            border_image,
+            Insets::default(),
+        );
+        scene.append(
+            scene.root(),
+            NodeKind::Quad(quad),
+            Style {
+                margin: Insets {
+                    left: on_pixel,
+                    top: on_pixel,
+                    ..Default::default()
+                },
+                ..fixed(100., height)
+            },
+        );
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.set_scale_factor(scale);
+        render(&mut gpu, &mut scene)
+    };
+    let framed = |slice: &str| framed_at(slice, "1", 1., (50., 100.));
+    let p = framed("1 fill");
+    assert_eq!(pixel(&p, 55, 55), RED, "the top-left corner");
+    assert_eq!(pixel(&p, 144, 144), RED, "the bottom-right corner");
+    assert_eq!(pixel(&p, 100, 55), GREEN, "the top edge");
+    assert_eq!(pixel(&p, 55, 100), GREEN, "the left edge");
+    assert_eq!(pixel(&p, 100, 100), BLUE, "the middle, filled");
+    let p = framed("1");
+    assert_eq!(pixel(&p, 100, 55), GREEN, "the top edge");
+    assert_eq!(pixel(&p, 100, 100), DARK, "the box's colour in the middle");
+    // At 1.75x the box starts on device pixel 88. Its pieces are whole
+    // device pixels wide, as Chrome's are: 6 points (10.5) round down to 10,
+    // and 10 points of border (17.5) snap down to 17.
+    let p = framed_at("1 fill", "6px", 1.75, (50., 100.));
+    assert_eq!(pixel(&p, 150, 97), GREEN, "the top edge's last row");
+    assert_eq!(pixel(&p, 150, 98), BLUE, "the middle's first row");
+    let p = framed_at("1 fill", "1", 1.75, (50., 100.));
+    assert_eq!(pixel(&p, 104, 150), GREEN, "the left edge's last column");
+    assert_eq!(pixel(&p, 105, 150), BLUE, "the middle's first column");
+    // At 1.25x a box 45 points high from device pixel 13 is 56 pixels high,
+    // 44.800003 points in f32: its raster is 56 rows, not 57 squeezed into
+    // 56, its edges as sharp. (10 points of border, 12.5, snap down to 12.)
+    let p = framed_at("1 fill", "1", 1.25, (10., 45.));
+    assert_eq!(pixel(&p, 60, 24), GREEN, "the top edge's last row");
+    assert_eq!(pixel(&p, 60, 25), BLUE, "the middle's first row");
+    assert_eq!(pixel(&p, 60, 56), BLUE, "the middle's last row");
+    assert_eq!(pixel(&p, 60, 57), GREEN, "the bottom edge's first row");
 }
 /// Translucent gradient tiles meet without overlapping: the row where one
 /// starts is as light as the rest, not painted twice.

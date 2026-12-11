@@ -224,6 +224,94 @@ fn background_tiles_read_css_syntax_and_are_laid_as_layers() {
         repeat(Repeat::Repeat, Repeat::NoRepeat).unwrap()
     );
 }
+/// `border-image-slice`, `-width` and `-repeat` read in CSS's syntax (and
+/// write it back, as the DOM backend does), and `border_image` lays a box
+/// as layers with its border image, CSS's defaults where unset.
+#[test]
+fn border_images_read_css_syntax_and_are_laid_as_layers() {
+    use zgx::decoration::{
+        Background, BorderImageRepeat as Repeats, BorderImageSlice as Slice,
+        BorderImageWidth as Width, EdgeRepeat, ImageWidth, LayerPaint, SliceLength,
+    };
+    let slice = Slice::parse("30 25% fill").unwrap();
+    assert_eq!(
+        slice.sides,
+        [
+            SliceLength::Pixels(30.),
+            SliceLength::Fraction(0.25),
+            SliceLength::Pixels(30.),
+            SliceLength::Fraction(0.25),
+        ]
+    );
+    assert!(slice.fill);
+    assert_eq!(Slice::parse("fill 10"), Slice::parse("10 fill"));
+    assert!(!Slice::parse("1 2 3").unwrap().fill);
+    for bad in ["", "fill", "1 fill 2", "-1", "1 2 3 4 5", "10px"] {
+        assert_eq!(Slice::parse(bad), None, "{bad}");
+    }
+    assert_eq!(slice.css(), "30 25% 30 25% fill");
+    let width = Width::parse("1 12px 10% auto").unwrap();
+    assert_eq!(
+        width.sides,
+        [
+            ImageWidth::Border(1.),
+            ImageWidth::Points(12.),
+            ImageWidth::Fraction(0.1),
+            ImageWidth::Auto,
+        ]
+    );
+    assert_eq!(Width::parse("2").unwrap().css(), "2 2 2 2");
+    assert_eq!(Width::parse("-1"), None);
+    assert_eq!(
+        Repeats::parse("round"),
+        Some(Repeats {
+            x: EdgeRepeat::Round,
+            y: EdgeRepeat::Round
+        })
+    );
+    assert_eq!(
+        Repeats::parse("repeat space").unwrap().css(),
+        "repeat space"
+    );
+    assert_eq!(Repeats::parse("repeat-x"), None);
+
+    let mut ui = Ui::new(180., 140.);
+    let stops: std::sync::Arc<[GradientStop]> = std::sync::Arc::from([
+        GradientStop {
+            offset: 0.,
+            color: rgb(0xff0000),
+        },
+        GradientStop {
+            offset: 1.,
+            color: rgb(0x0000ff),
+        },
+    ]);
+    let view = ui.mount(
+        div().child(
+            div()
+                .id("framed")
+                .size(60., 40.)
+                .border(6.)
+                .border_image(LayerPaint::Linear { angle: 0., stops })
+                .border_image_repeat(Repeats::parse("round").unwrap()),
+        ),
+    );
+    ui.prepare_frame();
+    ui.scene.borrow_mut().flush();
+    let node = view.find("framed").unwrap();
+    let (NodeKind::Panel { quad, .. } | NodeKind::Quad(quad)) =
+        ui.scene.borrow().kind(node).clone()
+    else {
+        panic!("a quad")
+    };
+    let Some(Background::Layers(laid)) = quad.decoration.unwrap().background.clone() else {
+        panic!("a border image as layers")
+    };
+    let image = laid.border_image.as_ref().expect("its border image");
+    assert_eq!(image.slice, Slice::default(), "CSS's: 100%");
+    assert_eq!(image.width, Width::default(), "CSS's: the border's widths");
+    assert_eq!(image.repeat, Repeats::parse("round").unwrap());
+}
 /// `bg_layers` lays CSS's list of layers, the first on top: each takes its
 /// own properties, else the box's single-layer ones, else CSS's defaults,
 /// and the colour lies cut to the last one's clip.

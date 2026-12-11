@@ -4,8 +4,9 @@ use std::sync::Arc;
 use zgx::{
     canvas::*,
     decoration::{
-        Background, BackgroundBox, BackgroundLayer, BackgroundLayers, BackgroundSize, BorderStyle,
-        CornerCurve, Corners, LayerLength, LayerOffset, LayerPaint, Repeat,
+        Background, BackgroundBox, BackgroundLayer, BackgroundLayers, BackgroundSize, BorderImage,
+        BorderStyle, CornerCurve, Corners, EdgeRepeat, ImageWidth, LayerLength, LayerOffset,
+        LayerPaint, Repeat, SliceLength,
     },
     scene::{Color, Insets, QuadStyle, Rect},
 };
@@ -262,6 +263,294 @@ fn tile_starts(
             .collect(),
     )
 }
+/// A linear gradient along `angle`, its ends spanning `tile`.
+fn spanning(tile: Rect, angle: f32, stops: &Arc<[GradientStop]>) -> Result<Brush, GpuError> {
+    let (sin, cos) = angle.sin_cos();
+    let (w, h) = (tile.width, tile.height);
+    let half = (w * cos.abs() + h * sin.abs()) * 0.5;
+    let (cx, cy) = (tile.x + w * 0.5, tile.y + h * 0.5);
+    Brush::linear(
+        Point::new(cx - cos * half, cy - sin * half),
+        Point::new(cx + cos * half, cy + sin * half),
+        stops.clone(),
+    )
+    .map_err(|e| GpuError(e.into()))
+}
+/// The most pixels a gradient border image is drawn in before it is cut.
+const BORDER_IMAGE_PIXELS: f32 = 16_777_216.;
+/// `image`'s pixels from (`x`, `y`), `width` by `height`, as an image of
+/// their own (premultiplied if it is); `None` if empty.
+fn cropped(
+    image: &zgx::image::ImageData,
+    (x, y, width, height): (u32, u32, u32, u32),
+) -> Option<Arc<zgx::image::ImageData>> {
+    let (iw, ih) = (image.width(), image.height());
+    if width == 0 || height == 0 || x + width > iw || y + height > ih {
+        return None;
+    }
+    let pixels = image.pixels();
+    if pixels.len() != iw as usize * ih as usize * 4 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(width as usize * height as usize * 4);
+    for row in y..y + height {
+        let start = (row as usize * iw as usize + x as usize) * 4;
+        out.extend_from_slice(&pixels[start..start + width as usize * 4]);
+    }
+    let made = match image.is_premultiplied() {
+        true => zgx::image::ImageData::new_premultiplied(width, height, out),
+        false => zgx::image::ImageData::new(width, height, out),
+    };
+    made.ok().map(Arc::new)
+}
+/// `piece` drawn `width` by `height` points at `scale`, its size rounded to
+/// whole device pixels: one tile of a border image's edge. `None` if too
+/// large.
+fn resampled(
+    piece: &Arc<zgx::image::ImageData>,
+    (width, height): (f32, f32),
+    scale: f32,
+) -> Result<Option<Arc<zgx::image::ImageData>>, GpuError> {
+    let (w, h) = (
+        (width * scale).round().max(1.),
+        (height * scale).round().max(1.),
+    );
+    let pixels = w * h;
+    if !pixels.is_finite() || pixels > BORDER_IMAGE_PIXELS || !scale.is_finite() || scale <= 0. {
+        return Ok(None);
+    }
+    // A hair under, so the raster is `w` by `h` pixels, not one more.
+    let (width, height) = (w / scale * (1. - 1e-6), h / scale * (1. - 1e-6));
+    let mut drawn = Canvas::new();
+    let whole = Rect::new(0., 0., width, height);
+    drawn.image(piece.clone(), whole, zgx::style::ObjectFit::Fill, 0., 1.);
+    let raster = crate::canvas::rasterize(&drawn, width, height, scale)?;
+    Ok(Some(Arc::new(raster)))
+}
+/// Where tiles `size` long lie along `(start, room)` as `repeat` fills it,
+/// and their length: one stretched over it, tiles out from one in its
+/// middle, a whole number stretched to fit, or as many as fit whole with
+/// the room left spread around them (none if none fits). `None` past
+/// `MOST_TILES`.
+fn edge_tiles(repeat: EdgeRepeat, size: f32, (start, room): (f32, f32)) -> Option<(Vec<f32>, f32)> {
+    if room <= 0. || !(size > 0. && size.is_finite()) {
+        return Some((vec![], size));
+    }
+    let (first, size, count) = match repeat {
+        EdgeRepeat::Stretch => return Some((vec![start], room)),
+        EdgeRepeat::Round => {
+            let count = (room / size).round().max(1.);
+            (start, room / count, count)
+        }
+        EdgeRepeat::Repeat => {
+            // Out both ways from the middle one.
+            let middle = start + (room - size) / 2.;
+            let before = ((middle - start) / size).ceil();
+            let count = before + ((start + room - middle) / size).ceil();
+            (middle - before * size, size, count)
+        }
+        EdgeRepeat::Space => {
+            let count = (room / size).floor();
+            let gap = (room - count * size) / (count + 1.);
+            if count > MOST_TILES as f32 {
+                return None;
+            }
+            let at = (0..count as usize).map(|k| start + gap + k as f32 * (size + gap));
+            return Some((at.collect(), size));
+        }
+    };
+    if count > MOST_TILES as f32 {
+        return None;
+    }
+    Some((
+        (0..count as usize)
+            .map(|k| first + k as f32 * size)
+            .collect(),
+        size,
+    ))
+}
+/// `image` drawn as CSS's border image over a box `width` by `height`
+/// whose border is `borders` (top, right, bottom, left) wide: cut in nine,
+/// the pieces laid on a grid of `border-image-width`, its lines on whole
+/// device pixels at `scale` if known.
+#[cold]
+#[inline(never)]
+fn border_imaged(
+    canvas: &mut Canvas,
+    image: &BorderImage,
+    borders: [f32; 4],
+    (width, height): (f32, f32),
+    scale: Option<f32>,
+) -> Result<(), GpuError> {
+    // Its pixels, and how many of them a point (a slice's number) is.
+    let (source, unit) = match &image.paint {
+        LayerPaint::Image(source) => (source.clone(), 1.),
+        LayerPaint::Linear { angle, stops } => {
+            if !angle.is_finite() {
+                return Err(GpuError("nonfinite gradient angle".into()));
+            }
+            let mut unit = scale.unwrap_or(1.).max(f32::EPSILON);
+            let pixels = width * height * unit * unit;
+            if !(pixels > 0. && pixels.is_finite()) {
+                return Ok(());
+            }
+            if pixels > BORDER_IMAGE_PIXELS {
+                unit *= (BORDER_IMAGE_PIXELS / pixels).sqrt();
+            }
+            let mut drawn = Canvas::new();
+            let whole = Rect::new(0., 0., width, height);
+            drawn.fill(Path::rectangle(whole), spanning(whole, *angle, stops)?);
+            let raster = crate::canvas::rasterize(&drawn, width, height, unit)?;
+            (Arc::new(raster), unit)
+        }
+    };
+    let (iw, ih) = (source.width() as f32, source.height() as f32);
+    // Its cuts, in its pixels: top, right, bottom, left.
+    let sides = [ih, iw, ih, iw];
+    let cut = std::array::from_fn::<f32, 4, _>(|i| {
+        let length = match image.slice.sides[i] {
+            SliceLength::Pixels(v) => v * unit,
+            SliceLength::Fraction(v) => v * sides[i],
+        };
+        length.clamp(0., sides[i]).round()
+    });
+    // The pieces' widths in the box, shrunk together to fit it: at a known
+    // scale in whole device pixels, as Chrome lays them (a length's and a
+    // shrunk width's rounded down, a number of borders' or the image's own
+    // to the nearest, the border's snapped down to one at least).
+    let pixel = scale.filter(|s| *s > 0. && s.is_finite());
+    let whole = |v: f32, round: fn(f32) -> f32| match pixel {
+        Some(s) => round(v * s + 1e-3) / s,
+        None => v,
+    };
+    let border = |v: f32| match pixel {
+        Some(s) if v > 0. && v * s < 1. => 1. / s,
+        _ => whole(v, f32::floor),
+    };
+    let room = [height, width, height, width];
+    let mut widths = std::array::from_fn::<f32, 4, _>(|i| {
+        let w = match image.width.sides[i] {
+            ImageWidth::Border(v) => whole(v * border(borders[i]), f32::round),
+            ImageWidth::Points(v) => whole(v, f32::floor),
+            ImageWidth::Fraction(v) => whole(v * room[i], f32::floor),
+            ImageWidth::Auto => whole(cut[i] / unit, f32::round),
+        };
+        if w.is_finite() { w.max(0.) } else { 0. }
+    });
+    let fit = |a: f32, b: f32, room: f32| match a + b > room && a + b > 0. {
+        true => room / (a + b),
+        false => 1.,
+    };
+    let shrink = fit(widths[0], widths[2], height).min(fit(widths[3], widths[1], width));
+    if shrink < 1. {
+        for w in &mut widths {
+            *w = whole(*w * shrink, f32::floor);
+        }
+    }
+    let snap = |at: f32| on_pixel(at, scale);
+    let [top, right, bottom, left] = widths;
+    let xs = [0., snap(left), snap(width - right), width];
+    let ys = [0., snap(top), snap(height - bottom), height];
+    let [ct, cr, cb, cl] = cut;
+    let us = [0., cl, iw - cr, iw];
+    let vs = [0., ct, ih - cb, ih];
+    // A piece's scale along a side: the dest's over the cut's, or of the
+    // other edge, or none (its points as its pixels).
+    let ratio = |dest: f32, cut: f32| (cut > 0. && dest > 0.).then(|| dest / cut);
+    let across = ratio(top, ct).or(ratio(bottom, cb)).unwrap_or(1. / unit);
+    let down = ratio(left, cl).or(ratio(right, cr)).unwrap_or(1. / unit);
+    for row in 0..3 {
+        for column in 0..3 {
+            if row == 1 && column == 1 && !image.slice.fill {
+                continue;
+            }
+            let (u0, u1, v0, v1) = (us[column], us[column + 1], vs[row], vs[row + 1]);
+            let dest = Rect::new(
+                xs[column],
+                ys[row],
+                xs[column + 1] - xs[column],
+                ys[row + 1] - ys[row],
+            );
+            if u1 <= u0 || v1 <= v0 || dest.width <= 0. || dest.height <= 0. {
+                continue;
+            }
+            let Some(piece) = cropped(
+                &source,
+                (u0 as u32, v0 as u32, (u1 - u0) as u32, (v1 - v0) as u32),
+            ) else {
+                continue;
+            };
+            // Corners stretch; edges and the middle fill their sides as
+            // `repeat` says, their tiles in proportion with the edges'.
+            let (repeat_x, repeat_y) = (
+                match column {
+                    1 => image.repeat.x,
+                    _ => EdgeRepeat::Stretch,
+                },
+                match row {
+                    1 => image.repeat.y,
+                    _ => EdgeRepeat::Stretch,
+                },
+            );
+            let tile_w = match row {
+                1 => across * (u1 - u0),
+                _ => ratio(dest.height, v1 - v0).unwrap_or(across) * (u1 - u0),
+            };
+            let tile_h = match column {
+                0 | 2 => ratio(dest.width, u1 - u0).unwrap_or(down) * (v1 - v0),
+                _ => down * (v1 - v0),
+            };
+            let (Some((columns, tile_w)), Some((rows, tile_h))) = (
+                edge_tiles(repeat_x, tile_w, (dest.x, dest.width)),
+                edge_tiles(repeat_y, tile_h, (dest.y, dest.height)),
+            ) else {
+                continue;
+            };
+            if columns.is_empty() || rows.is_empty() {
+                continue;
+            }
+            // Repeated or rounded, a copy is drawn at its size first and
+            // that copied, as Chrome's is: copies meet edge to edge, not
+            // blended into the next one's first pixels. (Spaced ones stand
+            // apart: each is drawn itself.)
+            let tiled = (repeat_x != EdgeRepeat::Stretch || repeat_y != EdgeRepeat::Stretch)
+                && repeat_x != EdgeRepeat::Space
+                && repeat_y != EdgeRepeat::Space;
+            let piece = match scale {
+                Some(scale) if tiled => {
+                    resampled(&piece, (tile_w, tile_h), scale)?.unwrap_or(piece)
+                }
+                _ => piece,
+            };
+            let repeats =
+                |repeat: EdgeRepeat| matches!(repeat, EdgeRepeat::Repeat | EdgeRepeat::Round);
+            if repeat_x != EdgeRepeat::Space && repeat_y != EdgeRepeat::Space {
+                // One pattern: copies meet without a seam.
+                let tile = Rect::new(columns[0], rows[0], tile_w, tile_h);
+                canvas.image_pattern(
+                    piece,
+                    tile,
+                    (repeats(repeat_x), repeats(repeat_y)),
+                    dest,
+                    1.,
+                );
+                continue;
+            }
+            if columns.len() * rows.len() > MOST_TILES {
+                continue;
+            }
+            canvas.clip(Path::rectangle(dest), FillRule::Winding);
+            for &y in &rows {
+                for &x in &columns {
+                    let tile = Rect::new(x, y, tile_w, tile_h);
+                    canvas.image(piece.clone(), tile, zgx::style::ObjectFit::Fill, 0., 1.);
+                }
+            }
+            canvas.restore();
+        }
+    }
+    Ok(())
+}
 /// Backgrounds as CSS lays them (`Background::Layers`) on a box `size` with
 /// corners `radius`, shaped by `shape`: its `fill` colour cut to the colour's
 /// box, then each layer from the last up (the first lies on top), each laid
@@ -311,19 +600,7 @@ fn laid(
         let Some((width, height)) = tile_size(layer, own, area) else {
             continue;
         };
-        // A gradient's ends span a tile.
-        let gradient = |tile: Rect, angle: f32, stops: &Arc<[GradientStop]>| {
-            let (sin, cos) = angle.sin_cos();
-            let (w, h) = (tile.width, tile.height);
-            let half = (w * cos.abs() + h * sin.abs()) * 0.5;
-            let (cx, cy) = (tile.x + w * 0.5, tile.y + h * 0.5);
-            Brush::linear(
-                Point::new(cx - cos * half, cy - sin * half),
-                Point::new(cx + cos * half, cy + sin * half),
-                stops.clone(),
-            )
-            .map_err(|e| GpuError(e.into()))
-        };
+        let gradient = spanning;
         // A tile's paint: a gradient, or an image filling it.
         let paint = |canvas: &mut Canvas, tile: Rect, under: (f32, f32)| match &layer.paint {
             LayerPaint::Linear { angle, stops } => {
@@ -537,7 +814,19 @@ pub(crate) fn canvas_on(
     let top = borders.top.clamp(0., height);
     let bottom = borders.bottom.clamp(0., height - top);
     let maximum = left.max(right).max(top).max(bottom);
-    if maximum > 0. && style.border_color.3 > 0 {
+    let border_image = match &detail.background {
+        Some(Background::Layers(layers)) => layers.border_image.as_ref(),
+        _ => None,
+    };
+    if let Some(image) = border_image {
+        border_imaged(
+            &mut canvas,
+            image,
+            [top, right, bottom, left],
+            (width, height),
+            Some(scale),
+        )?;
+    } else if maximum > 0. && style.border_color.3 > 0 {
         let mut ring = Path::builder();
         ring.append(&outer);
         let inner = Rect::new(

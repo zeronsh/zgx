@@ -1,12 +1,13 @@
 //! Backgrounds as CSS lays them: cut to and laid over its boxes
 //! (`background-clip`, `background-origin`), its tiles sized, placed and
-//! repeated, and its list of layers, the first on top.
+//! repeated, and its list of layers, the first on top; and a border drawn
+//! from a picture cut in nine (`border-image`).
 
 use super::{BLUE, INK, NIGHT, PAPER, Scene, base64, css, el, placed, scene, stop_list};
 use zgx::compose::prelude::*;
 use zgx::decoration::{
-    BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize, CssBackground, LayerPaint,
-    LayerStyle,
+    BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize, BorderImageRepeat,
+    BorderImageSlice, BorderImageWidth, CssBackground, LayerPaint, LayerStyle,
 };
 use zgx::scene::{Color, Insets};
 
@@ -70,6 +71,78 @@ fn quarters() -> Picture {
     (
         std::sync::Arc::new(zgx::image::ImageData::new(16, 16, pixels).unwrap()),
         format!("data:image/png;base64,{}", base64(png.get_ref())),
+    )
+}
+/// A frame 30 pixels square cut in nine 10-pixel cells: a colour in each
+/// corner, stripes along the edges (across the top and bottom, down the
+/// sides) so repeats show, a pale middle.
+fn frame() -> Picture {
+    let mut pixels = Vec::with_capacity(30 * 30 * 4);
+    for y in 0..30 {
+        for x in 0..30 {
+            let (column, row) = (x / 10, y / 10);
+            let rgb: [u8; 3] = match (column, row) {
+                (0, 0) => [220, 38, 38],
+                (2, 0) => [37, 99, 235],
+                (0, 2) => [22, 163, 74],
+                (2, 2) => [245, 158, 11],
+                (1, 1) => [254, 243, 199],
+                (1, _) if x % 10 < 5 => [24, 24, 27],
+                (1, _) => [148, 163, 184],
+                _ if y % 10 < 5 => [124, 58, 237],
+                _ => [236, 72, 153],
+            };
+            pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_raw(30, 30, pixels.clone())
+        .unwrap()
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    (
+        std::sync::Arc::new(zgx::image::ImageData::new(30, 30, pixels).unwrap()),
+        format!("data:image/png;base64,{}", base64(png.get_ref())),
+    )
+}
+/// A box with a `border`-wide border drawn from an image or a gradient
+/// (CSS's `border-image`), cut, sized and repeated as `slice`, `width` and
+/// `repeat` say, over `ground`, rounded `radius`.
+fn framed_box(
+    (x, y, w, h): (f32, f32, f32, f32),
+    (border, radius, ground): (f32, f32, Color),
+    source: Result<Gradient<'_>, &Picture>,
+    (slice, width, repeat): (&str, &str, &str),
+) -> (View, String) {
+    let (v, s) = placed(x, y, w, h);
+    let (paint, image) = match source {
+        Ok((degrees, stops)) => {
+            let (list, css_stops) = stop_list(stops);
+            (
+                LayerPaint::Linear {
+                    angle: (degrees - 90.).to_radians(),
+                    stops: list.into(),
+                },
+                format!("linear-gradient({degrees}deg,{css_stops})"),
+            )
+        }
+        Err((image, url)) => (LayerPaint::Image(image.clone()), format!("url({url})")),
+    };
+    let v = v
+        .rounded(radius)
+        .border_edges(Insets::all(border))
+        .border_color(Color(0, 0, 0, 0))
+        .bg(ground)
+        .border_image(paint)
+        .border_image_slice(BorderImageSlice::parse(slice).unwrap())
+        .border_image_width(BorderImageWidth::parse(width).unwrap())
+        .border_image_repeat(BorderImageRepeat::parse(repeat).unwrap());
+    (
+        v,
+        el(&format!(
+            "{s}border-radius:{radius}px;border:{border}px solid transparent;background-color:{};border-image-source:{image};border-image-slice:{slice};border-image-width:{width};border-image-repeat:{repeat}",
+            css(ground),
+        )),
     )
 }
 /// A box with a border over `ground`, its gradient or image tiles sized,
@@ -179,6 +252,7 @@ pub(super) fn scenes() -> Vec<Scene> {
     let red = Color(220, 38, 38, 255);
     let green = Color(22, 163, 74, 255);
     let quarters = quarters();
+    let frame = frame();
     vec![
         scene(
             "paint_bg_clip",
@@ -365,6 +439,47 @@ pub(super) fn scenes() -> Vec<Scene> {
                             ["auto", "0 0", "repeat", "border-box", "border-box"],
                         ),
                     ],
+                ),
+            ],
+        ),
+        scene(
+            "paint_border_image",
+            "paint",
+            (360., 175.),
+            PAPER,
+            vec![
+                framed_box(
+                    (10., 10., 160., 45.),
+                    (10., 0., Color(243, 244, 246, 255)),
+                    Err(&frame),
+                    ("10", "1", "stretch"),
+                ),
+                framed_box(
+                    (190., 10., 160., 45.),
+                    (10., 8., PAPER),
+                    Err(&frame),
+                    ("10 fill", "1", "round"),
+                ),
+                framed_box(
+                    (10., 65., 160., 45.),
+                    (10., 0., PAPER),
+                    Err(&frame),
+                    ("10", "1", "repeat"),
+                ),
+                framed_box(
+                    (190., 65., 160., 45.),
+                    (8., 0., Color(243, 244, 246, 255)),
+                    Err(&frame),
+                    ("10 fill", "6px 12px", "space round"),
+                ),
+                framed_box(
+                    (10., 120., 340., 45.),
+                    (12., 0., PAPER),
+                    Ok((
+                        45.,
+                        &[(0., Color(220, 38, 38, 255)), (0.5, NIGHT), (1., BLUE)],
+                    )),
+                    ("25%", "1", "stretch"),
                 ),
             ],
         ),
