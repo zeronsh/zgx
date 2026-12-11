@@ -414,14 +414,26 @@ fn border_imaged(
         };
         length.clamp(0., sides[i]).round()
     });
-    // The pieces' widths in the box, shrunk together to fit it.
+    // The pieces' widths in the box, shrunk together to fit it: at a known
+    // scale in whole device pixels, as Chrome lays them (a length's and a
+    // shrunk width's rounded down, a number of borders' or the image's own
+    // to the nearest, the border's snapped down to one at least).
+    let pixel = scale.filter(|s| *s > 0. && s.is_finite());
+    let whole = |v: f32, round: fn(f32) -> f32| match pixel {
+        Some(s) => round(v * s + 1e-3) / s,
+        None => v,
+    };
+    let border = |v: f32| match pixel {
+        Some(s) if v > 0. && v * s < 1. => 1. / s,
+        _ => whole(v, f32::floor),
+    };
     let room = [height, width, height, width];
     let mut widths = std::array::from_fn::<f32, 4, _>(|i| {
         let w = match image.width.sides[i] {
-            ImageWidth::Border(v) => v * borders[i],
-            ImageWidth::Points(v) => v,
-            ImageWidth::Fraction(v) => v * room[i],
-            ImageWidth::Auto => cut[i] / unit,
+            ImageWidth::Border(v) => whole(v * border(borders[i]), f32::round),
+            ImageWidth::Points(v) => whole(v, f32::floor),
+            ImageWidth::Fraction(v) => whole(v * room[i], f32::floor),
+            ImageWidth::Auto => whole(cut[i] / unit, f32::round),
         };
         if w.is_finite() { w.max(0.) } else { 0. }
     });
@@ -430,8 +442,10 @@ fn border_imaged(
         false => 1.,
     };
     let shrink = fit(widths[0], widths[2], height).min(fit(widths[3], widths[1], width));
-    for w in &mut widths {
-        *w *= shrink;
+    if shrink < 1. {
+        for w in &mut widths {
+            *w = whole(*w * shrink, f32::floor);
+        }
     }
     let snap = |at: f32| on_pixel(at, scale);
     let [top, right, bottom, left] = widths;

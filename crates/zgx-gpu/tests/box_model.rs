@@ -599,9 +599,13 @@ fn a_border_image_lies_in_nine_pieces() {
         }
         Arc::new(zgx::image::ImageData::new(3, 3, pixels).unwrap())
     };
-    let framed = |slice: &str| {
+    let framed_at = |slice: &str, width: &str, scale: f32, (at, height): (f32, f32)| {
         let _gpu_fixture = gpu_fixture();
-        let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+        let mut scene = Scene::new(SIZE as f32 / scale, SIZE as f32 / scale);
+        // As a window's host does: boxes on whole device pixels.
+        scene.set_pixel_scale(scale);
+        // `at` on a whole device pixel.
+        let on_pixel = (at * scale).round() / scale;
         let mut quad = QuadStyle {
             fill: color(DARK),
             border_width: 10.,
@@ -611,6 +615,7 @@ fn a_border_image_lies_in_nine_pieces() {
         };
         let css = CssBorderImage {
             slice: BorderImageSlice::parse(slice),
+            width: zgx::decoration::BorderImageWidth::parse(width),
             ..Default::default()
         };
         let border_image = Some(css.with(LayerPaint::Image(image.clone())));
@@ -626,16 +631,18 @@ fn a_border_image_lies_in_nine_pieces() {
             NodeKind::Quad(quad),
             Style {
                 margin: Insets {
-                    left: 50.,
-                    top: 50.,
+                    left: on_pixel,
+                    top: on_pixel,
                     ..Default::default()
                 },
-                ..fixed(100., 100.)
+                ..fixed(100., height)
             },
         );
         let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.set_scale_factor(scale);
         render(&mut gpu, &mut scene)
     };
+    let framed = |slice: &str| framed_at(slice, "1", 1., (50., 100.));
     let p = framed("1 fill");
     assert_eq!(pixel(&p, 55, 55), RED, "the top-left corner");
     assert_eq!(pixel(&p, 144, 144), RED, "the bottom-right corner");
@@ -645,6 +652,23 @@ fn a_border_image_lies_in_nine_pieces() {
     let p = framed("1");
     assert_eq!(pixel(&p, 100, 55), GREEN, "the top edge");
     assert_eq!(pixel(&p, 100, 100), DARK, "the box's colour in the middle");
+    // At 1.75x the box starts on device pixel 88. Its pieces are whole
+    // device pixels wide, as Chrome's are: 6 points (10.5) round down to 10,
+    // and 10 points of border (17.5) snap down to 17.
+    let p = framed_at("1 fill", "6px", 1.75, (50., 100.));
+    assert_eq!(pixel(&p, 150, 97), GREEN, "the top edge's last row");
+    assert_eq!(pixel(&p, 150, 98), BLUE, "the middle's first row");
+    let p = framed_at("1 fill", "1", 1.75, (50., 100.));
+    assert_eq!(pixel(&p, 104, 150), GREEN, "the left edge's last column");
+    assert_eq!(pixel(&p, 105, 150), BLUE, "the middle's first column");
+    // At 1.25x a box 45 points high from device pixel 13 is 56 pixels high,
+    // 44.800003 points in f32: its raster is 56 rows, not 57 squeezed into
+    // 56, its edges as sharp. (10 points of border, 12.5, snap down to 12.)
+    let p = framed_at("1 fill", "1", 1.25, (10., 45.));
+    assert_eq!(pixel(&p, 60, 24), GREEN, "the top edge's last row");
+    assert_eq!(pixel(&p, 60, 25), BLUE, "the middle's first row");
+    assert_eq!(pixel(&p, 60, 56), BLUE, "the middle's last row");
+    assert_eq!(pixel(&p, 60, 57), GREEN, "the bottom edge's first row");
 }
 /// Translucent gradient tiles meet without overlapping: the row where one
 /// starts is as light as the rest, not painted twice.
