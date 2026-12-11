@@ -282,6 +282,19 @@ python3 scripts/parity/guard.py bless scripts/parity/baseline-linux.json /tmp/p1
 python3 scripts/parity/guard.py check scripts/parity/baseline-linux.json /tmp/p1
 ```
 
+## Layout corpus
+
+`crates/zgx-gpu/examples/layout_corpus.rs` holds about 330 small layout cases, each written once as a fragment of HTML. The cases cover flex (grow, shrink, basis, wrap, alignment, gaps, limits, auto margins, nesting), grid (tracks, `fr`, `minmax`, `fit-content`, `min-content` and `max-content` tracks, `auto-fill` and `auto-fit`, spans, placement, dense flow, table-like grids), absolute and relative positioning, percentages, aspect ratios, padding and borders, scroll viewports (nested, and as flex items), and text in flex and grid, with images inline. `overflow: auto` makes a scroll viewport, and `[img:16]` in a text is a 16 px square image. zgx lays each case out with the renderer's text and writes every box with an id. The same cases go into one page, and `scripts/layout_corpus.py` measures that page in headless Chrome. It lists every box more than 0.01 px from where zgx put it, and writes `mismatches.json`. A name prefix runs a subset.
+
+```sh
+cargo run -p zgx-gpu --example layout_corpus -- <out dir> [name prefix]
+python3 scripts/layout_corpus.py --chrome <chrome-headless-shell> <out dir>
+```
+
+Some differences are known and kept:
+- A box shrink-wraps its text to the widest line it breaks into (`text_col_center`, `x_text_center_wrap`).
+- Chrome's 1/64 px layout unit leaves a few hundredths of a pixel in thirds (`grid_fr_gap`, `justify_around`).
+
 ## Text in every script
 
 Real text, shaped in each system's own fonts, as an editor shows, walks, selects and deletes it. [`text_scripts.rs`](../crates/zgx-gpu/tests/text_scripts.rs) runs in every platform's CI job, beside `editor_selection.rs`. The [probe](platform-validation/text-scripts/app.luau) is the same text in a real window (`zgx-run --inspect`), its marks row selected with `zgx inspect drag`. The captures are below.
