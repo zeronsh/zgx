@@ -5909,6 +5909,15 @@ pub(crate) fn layout_box(
                     let (dw, dh) = (size.0 - width, size.1 - height);
                     dw.abs() > 0.5 && dw * dh <= 0.
                 });
+            // Height corrections coming from virtualized rows measuring as an
+            // ancestor list scrolls should snap rather than launch a 200 ms
+            // layout tween that re-lays out every ancestor on 24 frames in a row.
+            let scrolling = grow_h
+                && !grow_w
+                && previous.is_some()
+                && me
+                    .content
+                    .recently_scrolled(std::time::Duration::from_millis(120));
             for (on, prop, side, now, before) in [
                 (
                     grow_h,
@@ -5928,7 +5937,7 @@ pub(crate) fn layout_box(
                 if !on {
                     continue;
                 }
-                if reflowed && prop == Prop::Mb {
+                if (reflowed || scrolling) && prop == Prop::Mb {
                     snap.push((element.clone(), Property::Style(prop), V::Num(0.), None));
                     if clip {
                         snap.push((element.clone(), side, V::Num(0.), None));

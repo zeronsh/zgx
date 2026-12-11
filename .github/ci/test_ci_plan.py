@@ -105,6 +105,8 @@ class RuleTests(unittest.TestCase):
             ("scripts/test_semver_verdict.py", ("linux-lint",)),
             ("scripts/unpatched_check.sh", ("linux-lint", "macos")),
             ("scripts/perf/gate.py", ("linux-lint", "perf")),
+            ("scripts/parity/guard.py", ("linux-gpu",)),
+            ("scripts/parity/run.py", ("linux-gpu",)),
             ("scripts/fetch_release.sh", LINUX),
             ("scripts/something_new.py", LINUX),
             ("stylua.toml", ("linux-lint",)),
@@ -348,6 +350,31 @@ class SelectTests(unittest.TestCase):
         # One waiting behind it, past ten minutes: a queue, xeon up; the next waits too.
         waiting = {"name": "perf-xeon", "status": "queued", "created": now - 1200, "started": None}
         self.assertEqual(plan.perf_runner(True, True, [beat, running, waiting], now), (True, "xeon"))
+
+    def test_parity_guard_runs_where_its_scenes_draw(self):
+        """linux-gpu's Chrome parity step: what the scenes draw with, the
+        guard, a workflow change selecting linux-gpu, unknown changes, and
+        every main push linux-gpu runs on; never without linux-gpu."""
+        def guard(paths, event="pull_request", ref="refs/pull/1/merge", overrides=None):
+            jobs, _ = plan.select(paths, event, overrides=overrides)
+            return plan.parity(paths, event, ref, jobs)[0]
+        for path in ("crates/zgx/src/compose.rs", "crates/zgx-gpu/src/lib.rs", "crates/zgx-text/src/lib.rs",
+                     "vendor/wgpu/src/lib.rs", "Cargo.lock",
+                     "scripts/parity/guard.py", "scripts/parity/baseline-linux.json",
+                     ".github/ci/linux-image/Dockerfile"):
+            self.assertTrue(guard([path]), path)
+        # linux-gpu runs, its scenes untouched; or linux-gpu doesn't run.
+        self.assertFalse(guard(["crates/zgx-3d/src/lib.rs"]))
+        self.assertFalse(guard(["crates/zgx/tests/overlays.rs"]))
+        self.assertFalse(guard(["docs/validation.md"]))
+        self.assertFalse(guard(["crates/zgx-dom/tests/dom.rs"]))
+        # The workflow: where its change selects linux-gpu.
+        self.assertTrue(guard([plan.WORKFLOW], overrides={plan.WORKFLOW: ("linux-gpu",)}))
+        self.assertFalse(guard([plan.WORKFLOW], overrides={plan.WORKFLOW: ("linux-lint",)}))
+        self.assertTrue(guard(None))
+        # main: with every linux-gpu run.
+        self.assertTrue(guard(["crates/zgx-3d/src/lib.rs"], "push", "refs/heads/main"))
+        self.assertFalse(guard(["docs/validation.md"], "push", "refs/heads/main"))
 
     def test_perf_with_every_main_run(self):
         jobs, _ = plan.select(["crates/zgx/tests/overlays.rs"], "push")

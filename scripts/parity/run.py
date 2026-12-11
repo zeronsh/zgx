@@ -189,6 +189,11 @@ def main():
         default="",
         help="scenes to run, by name or category, comma separated; a name ending in * is a prefix",
     )
+    parser.add_argument(
+        "--skip-noise",
+        action="store_true",
+        help="no software raster pass (the noise floor): guard.py's check, whose baseline has it",
+    )
     args = parser.parse_args()
     out = os.path.abspath(args.out or tempfile.mkdtemp(prefix="chrome-parity-"))
     gpu = GPU_FLAGS.get(platform.system(), [])
@@ -207,12 +212,13 @@ def main():
             text=True,
             env={**os.environ, "ZGX_PARITY_ONLY": args.only},
         )
-        if not report:
+        if len(results) == 1:
             report += [line for line in drawn.stderr.splitlines() if line.startswith("zgx on")] + [""]
         with open(os.path.join(out, "scenes.tsv")) as f:
             scenes = [line.rstrip("\n").split("\t") for line in f if line.strip()]
         for name, _category, width, height in scenes:
-            for tag, flags in (("chrome", gpu), ("chrome-sw", ["--disable-gpu"])):
+            rasters = (("chrome", gpu),) + (() if args.skip_noise else (("chrome-sw", ["--disable-gpu"]),))
+            for tag, flags in rasters:
                 shot = os.path.join(out, f"{name}@{scale}x.{tag}.png")
                 subprocess.run(
                     [
@@ -246,7 +252,10 @@ def main():
             with open(os.path.join(out, f"{name}@{scale}x.chrome.json"), "w") as f:
                 json.dump(chrome, f)
             laid_out.append((name, category, offsets(zgx, chrome)))
-        for title, a in (("zgx against Chrome", "zgx"), ("noise floor: Chrome software against GPU raster", "chrome-sw")):
+        tables = (("zgx against Chrome", "zgx"),)
+        if not args.skip_noise:
+            tables += (("noise floor: Chrome software against GPU raster", "chrome-sw"),)
+        for title, a in tables:
             table = subprocess.run(
                 [args.bin, "diff", out, scale, a, "chrome"],
                 check=True,

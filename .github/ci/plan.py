@@ -224,6 +224,9 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
     (ALL, [WORKFLOW, ".github/actions/**"]),
     # perf's base binaries (which commit's stand in for the base): perf.
     (("perf",), [".github/ci/gate_base.py"]),
+    # The Linux image (its Mesa, fonts and Chrome): what Chrome parity's
+    # guard draws on, in linux-gpu (`parity`).
+    (("linux-gpu",), [".github/ci/linux-image/**"]),
     # The planner, admission and the cache prune decide what runs, not what
     # passes: their unit tests run in the plan job on every run (and in
     # linux-lint, against the workspace), and every run exercises plan, admit
@@ -234,6 +237,7 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
         "site/**", "website/**", "changelog.d/**", "CHANGELOG.md", "LICENSE", ".gitignore", ".zed/**",
         ".github/workflows/site.yml", ".github/workflows/changelog.yml", ".github/workflows/release.yml",
         ".github/workflows/d3d12-debug-layer.yml", ".github/workflows/ci-caches.yml",
+        ".github/workflows/d3d11-dxbc.yml",
         ".github/workflows/perf-base.yml",
         ".github/workflows/perf-image.yml",
         ".github/workflows/xeon.yml",
@@ -264,8 +268,19 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # The Odin bindings: tested in linux-odin.
     (("linux-odin",), ["bindings/**"]),
 ]
+# What Chrome parity's scenes draw and lay out with, and its guard: a change
+# to one runs the guard, a step of linux-gpu (the `parity` output), when
+# linux-gpu runs. The image pins Chrome's version; vendor/ holds wgpu and the
+# text stack. A ci.yml change runs it where it runs linux-gpu (`parity`).
+PARITY = [
+    "crates/zgx/**", "crates/zgx-gpu/**", "crates/zgx-text/**", "vendor/**", "Cargo.lock",
+    "scripts/parity/**", ".github/ci/linux-image/**",
+]
+
 # Scripts, after the packages (scripts/perf/fingerprint is one).
 SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
+    # Chrome parity's harness and guard: linux-gpu runs the guard (`parity`).
+    (("linux-gpu",), ["scripts/parity/**"]),
     # The gate and the inlining check, and their tests (linux-lint).
     (("linux-lint", "perf"), ["scripts/perf/**"]),
     # The checks linux-lint runs, and the scripts' own tests.
@@ -397,6 +412,7 @@ def _glob(pattern: str) -> re.Pattern:
 
 
 _COMPILED = [(jobs, [_glob(p) for p in patterns]) for jobs, patterns in RULES]
+_PARITY = [_glob(p) for p in PARITY]
 _SCRIPTS = [(jobs, [_glob(p) for p in patterns]) for jobs, patterns in SCRIPT_RULES]
 _LINUX_ONLY = [_glob(p) for p in LINUX_ONLY]
 # Deepest first: crates/zgx-module/fixture before crates/zgx-module.
@@ -508,6 +524,22 @@ def select(paths: list[str] | None, event: str, labels: set[str] = frozenset(),
             why[part] = why["perf"]
     jobs[PERF_XEON] = False
     return jobs, why
+
+
+def parity(paths: list[str] | None, event: str, ref: str, jobs: dict[str, bool]) -> tuple[bool, str]:
+    """Whether linux-gpu runs Chrome parity's guard, and why: on every main
+    push it runs on, else when what the scenes draw with changed (PARITY), the
+    workflow changed where it selects linux-gpu, or the files are unknown."""
+    if not jobs["linux-gpu"]:
+        return False, "linux-gpu doesn't run"
+    if paths is None:
+        return True, "changed files unknown"
+    if event == "push" and ref == "refs/heads/main":
+        return True, "main: with every linux-gpu run"
+    for path in paths:
+        if path == WORKFLOW or any(p.match(path) for p in _PARITY):
+            return True, f"`{path}`"
+    return False, "nothing its scenes draw with changed"
 
 
 # xeon --------------------------------------------------------------------------------------------
@@ -893,6 +925,7 @@ def main() -> int:
         for job in LINUX:
             if jobs[job]:
                 why[job] = f"{why[job]}; {reason}"
+    guard, guard_why = parity(paths, event, payload.get("ref", ""), jobs)
     running = jobs_to_run(*suites_of(jobs))
     if linux_xeon:
         running = on_xeon_linux(running)
@@ -908,6 +941,8 @@ def main() -> int:
         "linux_cache": "xeon-" if linux_xeon else "",
         "pr": str(payload["pull_request"]["number"]) if event == "pull_request" else "",
         "admit": "true" if admitting(jobs, os.environ.get("CI_ADMISSION")) else "false",
+        # linux-gpu's Chrome parity guard (scripts/parity/guard.py): a step, not a job.
+        "parity": "true" if guard else "false",
     }
     with open(os.environ["GITHUB_OUTPUT"], "a") as f:
         for key, value in out.items():
@@ -917,6 +952,7 @@ def main() -> int:
              "| job | runs | because of |", "|---|---|---|"]
     for job, on in jobs.items():
         lines.append(f"| {job} | {'yes' if on else '–'} | {why.get(job, 'not affected')} |")
+    lines += ["", f"Chrome parity guard (in linux-gpu): {'yes' if guard else 'no'}, {guard_why}"]
     lines += ["", f"Reserved runners: `{out['reservation']}`"]
     if event == "pull_request" and not jobs["perf"]:
         lines += ["", f"perf runs on pull requests that change what it measures. Add the `{PERF_LABEL}` "

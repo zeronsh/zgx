@@ -12065,6 +12065,14 @@ impl NodeHandle {
             .contains(self.node)
             .then(|| ui.observe_bounds(self.node))
     }
+    /// Whether a non-zero scroll event was dispatched within `within`
+    /// (`Ui::recently_scrolled`).
+    #[doc(hidden)]
+    pub fn recently_scrolled(&self, within: std::time::Duration) -> bool {
+        self.ui
+            .upgrade()
+            .is_some_and(|ui| ui.recently_scrolled(within))
+    }
     /// The node's laid-out size (its border box), republished after each
     /// layout that changes it: for what depends on a size alone (a
     /// ResizeObserver), at no cost when only something above it moves.

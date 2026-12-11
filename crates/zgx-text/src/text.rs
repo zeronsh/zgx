@@ -3019,6 +3019,51 @@ mod rich_tests {
         );
         assert_eq!(medium, regular, "its own Book, not Geist's Medium");
     }
+    /// A feed whose messages go through more scripts and feature sets than
+    /// six (DejaVu Sans's Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew
+    /// and Arabic, each plain and with tabular figures) makes each shape
+    /// plan once: with six kept, each message's words wanted the plans the
+    /// last ones had pushed out, and every word made one again.
+    #[test]
+    fn a_feed_in_many_scripts_makes_each_shape_plan_once() {
+        let mut fonts = bundled_test_fonts();
+        let words = [
+            "hello",
+            "καλημέρα",
+            "привет",
+            "բարեւ",
+            "გამარჯობა",
+            "שלום",
+            "مرحبا",
+        ];
+        let plain = FontStyle {
+            family: zgx::text_layout::FontFamily::Named("DejaVu Sans".into()),
+            ..Default::default()
+        };
+        let figures = FontStyle {
+            features: zgx::text_layout::FontFeatures::new([(*b"tnum", 1)]),
+            ..plain.clone()
+        };
+        let before = fonts.shape_plans_made();
+        let mut first = 0;
+        for message in 0..50 {
+            for font in [&plain, &figures] {
+                for word in words {
+                    // A word of its own each message (its figures take its
+                    // script), so none is one shaped before.
+                    let text = format!("{word}{message}");
+                    let _ = ShapedText::with_font(&mut fonts, text, 16., None, font);
+                }
+            }
+            if message == 0 {
+                first = fonts.shape_plans_made() - before;
+            }
+        }
+        // A plan for each script and feature set (and the figures' own
+        // left-to-right runs in Hebrew and Arabic), made by the first message.
+        assert!(first >= 2 * words.len(), "{first}");
+        assert_eq!(fonts.shape_plans_made() - before, first, "none made again");
+    }
     #[test]
     fn one_line_ellipsis_cuts_inside_the_word_that_overflows() {
         use zgx::text_layout::{TextOptions, TextOverflow};
