@@ -431,7 +431,7 @@ impl Compact {
     }
     /// Moved to chunk `index`, what its heights are kept.
     fn set_chunk(&mut self, index: usize) {
-        debug_assert!(index as u32 & Self::HEIGHTS == 0, "chunk {index}");
+        debug_assert!(index < 1 << 30, "chunk {index}");
         self.chunk = (self.chunk & Self::HEIGHTS) | index as u32;
     }
     /// The line height all of its `words` set, where they set the same
@@ -922,6 +922,9 @@ impl Slab {
                         self.chunks.len() - 1
                     }
                 };
+                // Its index goes below a compact's height bits
+                // (`Compact::HEIGHTS`): 2^30 chunks would be 64 TiB.
+                debug_assert!(index < 1 << 30, "chunk {index}");
                 // A text's own chunk takes no others.
                 if !large {
                     self.newest = Some(index);
