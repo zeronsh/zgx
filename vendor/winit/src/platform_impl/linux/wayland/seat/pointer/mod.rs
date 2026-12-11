@@ -169,7 +169,7 @@ impl PointerHandler for WinitState {
                         window_id,
                     );
                 },
-                PointerEventKind::Axis { horizontal, vertical, .. } => {
+                PointerEventKind::Axis { time, horizontal, vertical, .. } => {
                     // Get the current phase.
                     let mut pointer_data = pointer.winit_data().inner.lock().unwrap();
 
@@ -209,9 +209,12 @@ impl PointerHandler for WinitState {
                         )
                     };
 
-                    self.events_sink.push_window_event(
+                    // zgx patch: when it happened: a busy app takes a swipe's events
+                    // together, and their speed is in their times.
+                    self.events_sink.push_timed_window_event(
                         WindowEvent::MouseWheel { device_id, delta, phase },
                         window_id,
+                        Some(time),
                     )
                 },
             }
