@@ -75,6 +75,34 @@ app_tokens_are_named_from_an_enum :: proc(t: ^testing.T) {
 	testing.expect(t, ui.has_text(h, "styled"))
 }
 
+@(private = "file")
+accent_seen: [dynamic]u32
+
+// A token's colour, read in an effect, follows the theme: a 3D material
+// can take the app's colours as Luau's `$token` ones do.
+@(test)
+a_tokens_colour_follows_the_theme :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	defer delete(accent_seen)
+	clear(&accent_seen)
+	testing.expect(t, ui.set_theme("zgx-dark"))
+	e := ui.effect(proc() {
+		accent, ok := ui.token_color(ui.token("accent"))
+		if ok {append(&accent_seen, accent.rgba)}
+	})
+	defer ui.release_effect(e)
+	testing.expect(t, ui.set_theme("zgx-light"))
+	ui.wait(h, 20)
+	testing.expect_value(t, len(accent_seen), 2)
+	if len(accent_seen) == 2 {
+		testing.expect_value(t, accent_seen[0], 0x5ea5ffff)
+		testing.expect_value(t, accent_seen[1], 0x2563ebff)
+	}
+	_, ok := ui.token_color(ui.token("font.size.md"))
+	testing.expect(t, !ok)
+}
+
 @(test)
 numbers_follow_in_a_text :: proc(t: ^testing.T) {
 	h := ui.headless()

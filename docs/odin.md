@@ -170,6 +170,11 @@ What's the same:
 - **Overlays, text, media, sound, 3D, video, windows**: the same elements
   and props (`ui.modal`, `ui.menu`, `ui.tooltip`, `ui.rich`,
   `ui.markdown_view`, `ui.t`, `ui.canvas`, `ui.scene3d`, `ui.window`, …).
+  Where Luau gives a 3D colour a `$token` or a sound's gain a tween, Odin
+  reads the token's colour in an effect (`ui.token_color`, followed as the
+  theme switches) and eases a number with `ui.eased(ui.tween(open, ...))`,
+  whose state a voice's gain or an object's place (`ui.scene_follow`)
+  follows frame by frame in Rust.
 
 What differs is Odin, not zgx:
 

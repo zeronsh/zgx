@@ -219,6 +219,7 @@ foreign lib {
 
 	zgx_token :: proc(name: [^]u8, len: uint) -> u32 ---
 	zgx_theme_declare :: proc(runtime: Raw_Runtime, token: u32, expr: [^]u8, len: uint) -> bool ---
+	zgx_token_color :: proc(runtime: Raw_Runtime, token: u32, out: ^u32) -> bool ---
 	zgx_theme_load :: proc(runtime: Raw_Runtime, path: [^]u8, len: uint) -> bool ---
 	zgx_theme_set :: proc(runtime: Raw_Runtime, name: [^]u8, len: uint) -> bool ---
 
@@ -535,6 +536,8 @@ foreign lib {
 	zgx_anim :: proc(raw: ^Raw_Anim, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_spring_to :: proc(state: rawptr, target: f64, params: ^Raw_Spring_To, done: Raw_Callback, data, user: rawptr) -> rawptr ---
 	zgx_spring_stop :: proc(run: rawptr) -> f64 ---
+	zgx_eased_new :: proc(runtime: Raw_Runtime, tag: u8, state, spec: rawptr, value: ^rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_eased_release :: proc(eased: rawptr) ---
 	zgx_anime_table_new :: proc() -> rawptr ---
 	zgx_anime_table_free :: proc(table: rawptr) ---
 	zgx_anime_put :: proc(table: rawptr, key: [^]u8, key_len: uint, value: ^Raw_Anime_Value) ---
@@ -646,6 +649,7 @@ foreign lib {
 	zgx_scene_add_triangles :: proc(scene: rawptr, triangles: ^Raw_Triangles, material: ^Raw_Material, parent: u64, transform: ^Raw_Transform, error: Raw_Text_Fn, data, user: rawptr) -> u64 ---
 	zgx_scene_remove :: proc(scene: rawptr, object: u64) ---
 	zgx_scene_set_transform :: proc(scene: rawptr, object: u64, transform: ^Raw_Transform) ---
+	zgx_scene_follow :: proc(runtime: Raw_Runtime, scene: rawptr, object: u64, which: u32, state: rawptr) ---
 	zgx_scene_set_material :: proc(scene: rawptr, object: u64, material: ^Raw_Material) ---
 	zgx_scene_set_visible :: proc(scene: rawptr, object: u64, visible: bool) ---
 	zgx_scene_parent :: proc(scene: rawptr, object: u64) -> u64 ---

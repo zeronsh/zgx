@@ -33,6 +33,15 @@ typedef struct zgx_spring_run zgx_spring_run;
 const zgx_spring_run *zgx_spring_to(const void *state, double target, const zgx_raw_spring_to *params, zgx_callback done, void *data, void *user);
 double zgx_spring_stop(const zgx_spring_run *run);
 
+/* A number following state `state` (of tag `tag`'s type; none for a loop)
+ * on curve `spec` (a zgx_anim's whose ends, if any, are numbers), frame by
+ * frame in Rust: for a sound's gain or a 3D object's place. `*value` is its
+ * number state, lent while it lives. The caller's until zgx_eased_release;
+ * null, `why` told, for ends that aren't numbers. */
+typedef struct zgx_eased zgx_eased;
+zgx_eased *zgx_eased_new(const zgx_runtime *runtime, uint8_t tag, const void *state, const void *spec, const void **value, zgx_text_fn why, void *data, void *user);
+void zgx_eased_release(zgx_eased *eased);
+
 /* anime: animations of named elements (`#id`, `.class`), played in Rust as
  * a script's anime.animate are. Parameters are tables: zgx_anime_table_new
  * makes one, zgx_anime_put fills it (a null key adds to its list), and
