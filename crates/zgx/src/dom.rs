@@ -2753,6 +2753,9 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if let Some(clip) = cold.clip_path() {
             let _ = write!(css, "clip-path:{};", clip.css());
         }
+        if let Some(mask) = cold.css_mask().filter(|mask| mask.masks()) {
+            css.push_str(&mask.css());
+        }
         if let Some(z) = cold.z {
             let _ = write!(css, "z-index:{z};");
         }
