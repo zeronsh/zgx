@@ -49,6 +49,60 @@ fn font_features_set_inherit_and_follow_state() {
     assert_eq!(h.error(), None);
 }
 
+/// `keep-words` in `font_features` keeps lines from breaking inside words
+/// (CSS's `overflow-wrap: normal`), with the other features; Odin's
+/// `font_features` lowers the same string.
+#[test]
+fn font_features_keep_words_whole() {
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.text { id = "kept", font_features = "keep-words ss01", "kept" },
+            ui.text { id = "plain", font_features = "ss01", "plain" },
+        }"##,
+    );
+    h.frames(1);
+    let keeps = |h: &mut Harness, id: &str| {
+        let node = h.find(id).unwrap();
+        let scene = h.ui.scene.borrow();
+        scene.font(scene.children(node)[0]).features.keep_words()
+    };
+    assert!(keeps(&mut h, "kept"));
+    assert!(!keeps(&mut h, "plain"));
+    assert!(features(&mut h, "kept").contains(&("ss01".to_string(), 1)));
+    assert_eq!(h.error(), None);
+}
+
+/// `font_features = "uppercase"` (`"lowercase"`, `"capitalize"`) draws a
+/// text's letters in that case, as CSS's `text-transform`, beside the other
+/// features; Odin's `font_features` lowers the same string.
+#[test]
+fn font_features_name_a_case() {
+    use zgx::text_layout::TextTransform;
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.text { id = "upper", font_features = "uppercase ss01", "upper" },
+            ui.text { id = "lower", font_features = "lowercase", "LOWER" },
+            ui.text { id = "title", font_features = "capitalize", "title" },
+            ui.text { id = "plain", font_features = "ss01", "plain" },
+        }"##,
+    );
+    h.frames(1);
+    let case = |h: &mut Harness, id: &str| {
+        let node = h.find(id).unwrap();
+        let scene = h.ui.scene.borrow();
+        scene
+            .font(scene.children(node)[0])
+            .features
+            .text_transform()
+    };
+    assert_eq!(case(&mut h, "upper"), TextTransform::Uppercase);
+    assert_eq!(case(&mut h, "lower"), TextTransform::Lowercase);
+    assert_eq!(case(&mut h, "title"), TextTransform::Capitalize);
+    assert_eq!(case(&mut h, "plain"), TextTransform::None);
+    assert!(features(&mut h, "upper").contains(&("ss01".to_string(), 1)));
+    assert_eq!(h.error(), None);
+}
+
 /// The runs a rich text shows, as its text, weight, family and colour.
 fn runs(h: &mut Harness, id: &str) -> Vec<(String, u16, String, zgx::scene::Color)> {
     use zgx::scene::NodeKind;

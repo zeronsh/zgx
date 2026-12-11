@@ -110,6 +110,68 @@ fn styles_become_shared_classes_and_css() {
     assert_eq!(row_style.get_property_value("padding-top").unwrap(), "4px");
 }
 
+/// A text's case (`FontFeatures::with_text_transform`) is CSS's
+/// `text-transform`; features set without one say `none`, as features set
+/// in zgx replace the inherited ones.
+#[wasm_bindgen_test]
+fn a_texts_case_is_css_text_transform() {
+    use zgx::text_layout::{FontFeatures, TextTransform};
+    let runtime = Runtime::new();
+    let host = host();
+    let upper = FontFeatures::default().with_text_transform(TextTransform::Uppercase);
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column().font_features(upper).child(text("a")).child(
+            column()
+                .font_features(FontFeatures::new([(*b"tnum", 1)]))
+                .child(text("b")),
+        ),
+    );
+    let view = first(&host);
+    let case = |element: &web_sys::Element| {
+        let style = web_sys::window().unwrap().get_computed_style(element);
+        style
+            .unwrap()
+            .unwrap()
+            .get_property_value("text-transform")
+            .unwrap()
+    };
+    assert_eq!(case(&view), "uppercase");
+    // Its text is a text node: the inner column is its first element.
+    assert_eq!(case(&view.children().item(0).unwrap()), "none");
+}
+
+#[wasm_bindgen_test]
+fn a_text_keeping_its_words_is_css_overflow_wrap_normal() {
+    use zgx::text_layout::FontFeatures;
+    let runtime = Runtime::new();
+    let host = host();
+    let keep = FontFeatures::default().with_keep_words(true);
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column().font_features(keep).child(text("a")).child(
+            column()
+                .font_features(FontFeatures::new([(*b"tnum", 1)]))
+                .child(text("b")),
+        ),
+    );
+    let view = first(&host);
+    let wrap = |element: &web_sys::Element| {
+        let style = web_sys::window().unwrap().get_computed_style(element);
+        style
+            .unwrap()
+            .unwrap()
+            .get_property_value("overflow-wrap")
+            .unwrap()
+    };
+    assert_eq!(wrap(&view), "normal");
+    // Features set replace zgx's inherited ones: its own break anywhere.
+    // (Its text is a text node: the inner column is its first element.)
+    assert_eq!(wrap(&view.children().item(0).unwrap()), "anywhere");
+}
+
 #[wasm_bindgen_test]
 fn clicks_reach_handlers_through_the_root() {
     let runtime = Runtime::new();

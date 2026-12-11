@@ -160,6 +160,11 @@ pub struct ShapeBuffer {
     /// zgx: whether the run `shape_run` is shaping is text past ASCII, for
     /// its family's strut (`family_strut`): false outside it.
     family: bool,
+
+    /// zgx: whether the line being shaped is a paragraph whose base level
+    /// is right to left (`FontFeatures::RTL`): false outside
+    /// `BufferLine::shape`.
+    pub(crate) rtl: bool,
 }
 
 impl ShapeBuffer {
@@ -227,6 +232,90 @@ fn guess_script(buffer: &mut harfrust::UnicodeBuffer, run: &str) {
     }
 }
 
+/// zgx: `buffer`, holding the run `line[start_run..end_run]`, holds it in
+/// another case instead (CSS's `text-transform`, zgx's `_ttf` feature):
+/// `transform` 1 every letter's capital, 2 its small letter, 3 the first
+/// letter of each word's title case. Each character keeps its own byte as
+/// its cluster, so a glyph's place in the text is the character's, whatever
+/// the case gives (`ß` drawn `SS`): carets, selections and copying are the
+/// text's, as Blink keeps an offset map for them. As Chrome draws them: a
+/// capital is the full one (`ﬁ`, `FI`), a word's first letter its simple
+/// title case (`ǆ`, `ǅ`; `ß` stays), and a word is letters, digits, `_`,
+/// the marks on them, and an apostrophe or a middle dot between them (`.`,
+/// `:`, `/`, `-` part words).
+///
+/// The buffer moves in and out by value: passed by reference, its address
+/// would escape into this function, and its move into the shaper is a copy
+/// on every run (a memcpy of it per shaping, cased or not).
+#[cold]
+#[inline(never)]
+fn cased(
+    mut buffer: harfrust::UnicodeBuffer,
+    line: &str,
+    start_run: usize,
+    end_run: usize,
+    transform: u32,
+) -> harfrust::UnicodeBuffer {
+    use unicode_bidi::BidiClass;
+    fn in_word(c: char) -> bool {
+        c.is_alphanumeric()
+            || c == '_'
+            || matches!(unicode_bidi::bidi_class(c), BidiClass::NSM | BidiClass::BN)
+    }
+    fn joins(c: char) -> bool {
+        matches!(c, '\'' | '\u{2019}' | '\u{B7}')
+    }
+    fn title(c: char) -> char {
+        match c {
+            '\u{1C4}'..='\u{1C6}' => '\u{1C5}',
+            '\u{1C7}'..='\u{1C9}' => '\u{1C8}',
+            '\u{1CA}'..='\u{1CC}' => '\u{1CB}',
+            '\u{1F1}'..='\u{1F3}' => '\u{1F2}',
+            c => {
+                let mut upper = c.to_uppercase();
+                match (upper.next(), upper.next()) {
+                    (Some(u), None) => u,
+                    _ => c,
+                }
+            }
+        }
+    }
+    let (direction, script, language) = (buffer.direction(), buffer.script(), buffer.language());
+    buffer.clear();
+    buffer.set_direction(direction);
+    buffer.set_script(script);
+    if let Some(language) = language {
+        buffer.set_language(language);
+    }
+    // Whether the run starts inside a word, from the characters before it.
+    let mut before = line[..start_run].chars().rev();
+    let mut word = match before.next() {
+        Some(c) if in_word(c) => true,
+        Some(c) if joins(c) => before.next().is_some_and(in_word) && line[start_run..].chars().next().is_some_and(in_word),
+        _ => false,
+    };
+    let run = &line[start_run..end_run];
+    let mut chars = run.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let cluster = at as u32;
+        let c = if c == '\t' { ' ' } else { c };
+        let next = || chars.clone().next().map(|(_, c)| c).or_else(|| line[end_run..].chars().next());
+        match transform {
+            1 => c.to_uppercase().for_each(|u| buffer.add(u, cluster)),
+            2 if c == '\u{3A3}' => {
+                // A word's last sigma is final (`ς`), as `str::to_lowercase`.
+                let last = word && !next().is_some_and(in_word);
+                buffer.add(if last { '\u{3C2}' } else { '\u{3C3}' }, cluster);
+            }
+            2 => c.to_lowercase().for_each(|l| buffer.add(l, cluster)),
+            3 if !word && c.is_alphabetic() => buffer.add(title(c), cluster),
+            _ => buffer.add(c, cluster),
+        }
+        word = in_word(c) || (word && joins(c) && next().is_some_and(in_word));
+    }
+    buffer
+}
+
 fn shape_fallback(
     scratch: &mut ShapeBuffer,
     glyphs: &mut Vec<ShapeGlyph>,
@@ -265,14 +354,24 @@ fn shape_fallback(
 
     let attrs = attrs_list.get_span(start_run);
     let mut rb_font_features = Vec::new();
+    let mut transform = 0;
 
     // Convert attrs::Feature to harfrust::Feature
     for feature in &attrs.font_features.features {
+        // zgx: text drawn in another case (`text_transform`), its own
+        // characters kept for carets and selections: only text with
+        // features compares a tag for it.
+        if feature.tag.as_bytes() == b"_ttf" {
+            transform = feature.value;
+        }
         rb_font_features.push(harfrust::Feature::new(
             harfrust::Tag::new(feature.tag.as_bytes()),
             feature.value,
             0..usize::MAX,
         ));
+    }
+    if transform != 0 {
+        buffer = cased(buffer, line, start_run, end_run, transform);
     }
 
     let language = buffer.language();
@@ -2451,7 +2550,7 @@ impl ShapeLine {
         let simple = line
             .bytes()
             .all(|b| b.is_ascii() && !matches!(b, b'\n' | b'\r' | 0x1C..=0x1E));
-        if simple {
+        if simple && !font_system.shape_buffer.rtl {
             self.build_spans(font_system, line, attrs_list, shaping, tab_width, None);
         } else {
             self.build_mixed(font_system, line, attrs_list, shaping, tab_width);
@@ -2470,6 +2569,9 @@ impl ShapeLine {
         shaping: Shaping,
         tab_width: u16,
     ) {
+        if font_system.shape_buffer.rtl {
+            return self.build_rtl(font_system, line, attrs_list, shaping, tab_width);
+        }
         match line_kind(attrs_list, line) {
             LineKind::Hinted => self.build_hinted(font_system, line, attrs_list, shaping, tab_width),
             LineKind::LeftToRight => {
@@ -2480,6 +2582,23 @@ impl ShapeLine {
                 self.build_spans(font_system, line, attrs_list, shaping, tab_width, Some(bidi));
             }
         }
+    }
+
+    /// zgx: `build` for a paragraph whose base level is right to left
+    /// (`FontFeatures::RTL`), whatever its first strong character: the
+    /// bidi analysis at that level, so English in it ends at its left.
+    #[cold]
+    #[inline(never)]
+    fn build_rtl(
+        &mut self,
+        font_system: &mut FontSystem,
+        line: &str,
+        attrs_list: &AttrsList,
+        shaping: Shaping,
+        tab_width: u16,
+    ) {
+        let bidi = unicode_bidi::BidiInfo::new(line, Some(unicode_bidi::Level::rtl()));
+        self.build_spans(font_system, line, attrs_list, shaping, tab_width, Some(bidi));
     }
 
     /// zgx: `build`'s spans and their tab stops, by `bidi`'s levels, or as
