@@ -220,6 +220,72 @@ fn tilts_and_hidden_backs_map_to_css() {
     written.remove();
 }
 
+/// CSS's `transform`, `transform-origin` and the individual `translate`,
+/// `rotate` and `scale` reach the browser as written: their computed values
+/// are those of the same CSS on an element beside them, one flat and one
+/// made at the box's size alike.
+#[wasm_bindgen_test]
+fn css_transforms_map_to_css() {
+    use zgx::compose::prelude::*;
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        div()
+            .child(
+                div()
+                    .size(100., 50.)
+                    .css_transform("translate(10px, 5px) rotate(30deg) skewX(10deg)"),
+            )
+            .child(
+                div()
+                    .size(100., 50.)
+                    .css_transform("translate(50%, 0) perspective(200px) rotateY(40deg)")
+                    .css_transform_origin("left 20px")
+                    .css_translate("5px 10%")
+                    .css_rotate("x 15deg")
+                    .css_scale("1.5 0.5"),
+            ),
+    );
+    let view = first(&host);
+    let document = web_sys::window().unwrap().document().unwrap();
+    let computed = |element: &web_sys::Element, property: &str| {
+        let style = web_sys::window()
+            .unwrap()
+            .get_computed_style(element)
+            .unwrap()
+            .unwrap();
+        style.get_property_value(property).unwrap()
+    };
+    let written = [
+        "width: 100px; height: 50px; transform: translate(10px, 5px) rotate(30deg) skewX(10deg)",
+        "width: 100px; height: 50px; transform: translate(50%, 0) perspective(200px) \
+         rotateY(40deg); transform-origin: left 20px; translate: 5px 10%; rotate: x 15deg; \
+         scale: 1.5 0.5",
+    ];
+    for (i, css) in written.iter().enumerate() {
+        let element = document.create_element("div").unwrap();
+        element.set_attribute("style", css).unwrap();
+        host.append_child(&element).unwrap();
+        let ours = view.children().item(i as u32).unwrap();
+        for property in [
+            "transform",
+            "transform-origin",
+            "translate",
+            "rotate",
+            "scale",
+        ] {
+            assert_eq!(
+                computed(&ours, property),
+                computed(&element, property),
+                "{i}: {property}"
+            );
+        }
+        element.remove();
+    }
+}
+
 /// A parent's perspective and its 3D reach the browser as Chrome reads
 /// them: `perspective`, `perspective-origin` (the origin in pixels of the
 /// box, as computed) and `transform-style`.

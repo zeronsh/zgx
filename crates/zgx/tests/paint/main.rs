@@ -46,6 +46,8 @@ mod rounded_clip;
 mod scroll_jump_damage;
 #[path = "../svg.rs"]
 mod svg;
+#[path = "../transform_css.rs"]
+mod transform_css;
 #[path = "../transform_perspective.rs"]
 mod transform_perspective;
 #[path = "../transform_preserve_3d.rs"]

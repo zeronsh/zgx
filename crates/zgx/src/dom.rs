@@ -2161,6 +2161,61 @@ fn kind_css(kind: &ElementKind) -> &'static str {
     }
 }
 
+/// A CSS transform's properties as they were written (to f32's
+/// precision, angles in radians).
+fn css_transform_decls(css: &mut String, t: &crate::css_transform::CssTransform) {
+    use crate::css_transform::{CssLength, TransformFunction as F};
+    let length = |l: CssLength| match l {
+        CssLength::Px(v) => format!("{v}px"),
+        CssLength::Percent(v) => format!("{v}%"),
+    };
+    let list = |values: &[f32]| {
+        (values.iter())
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    if let Some(functions) = &t.transform {
+        css.push_str("transform:");
+        if functions.is_empty() {
+            css.push_str("none");
+        }
+        for (i, function) in functions.iter().enumerate() {
+            if i > 0 {
+                css.push(' ');
+            }
+            let _ = match *function {
+                F::Matrix(m) => write!(css, "matrix({})", list(&m)),
+                F::Matrix3d(m) => write!(css, "matrix3d({})", list(&m)),
+                F::Translate(x, y, 0.) => write!(css, "translate({},{})", length(x), length(y)),
+                F::Translate(x, y, z) => {
+                    write!(css, "translate3d({},{},{z}px)", length(x), length(y))
+                }
+                F::Scale(x, y, 1.) => write!(css, "scale({x},{y})"),
+                F::Scale(x, y, z) => write!(css, "scale3d({x},{y},{z})"),
+                F::Rotate(a) => write!(css, "rotate({a}rad)"),
+                F::Rotate3d(x, y, z, a) => write!(css, "rotate3d({x},{y},{z},{a}rad)"),
+                F::Skew(x, y) => write!(css, "skew({x}rad,{y}rad)"),
+                F::Perspective(None) => write!(css, "perspective(none)"),
+                F::Perspective(Some(d)) => write!(css, "perspective({d}px)"),
+            };
+        }
+        css.push(';');
+    }
+    if let Some((x, y, z)) = t.translate {
+        let _ = write!(css, "translate:{} {} {z}px;", length(x), length(y));
+    }
+    if let Some((x, y, z, a)) = t.rotate {
+        let _ = write!(css, "rotate:{x} {y} {z} {a}rad;");
+    }
+    if let Some((x, y, z)) = t.scale {
+        let _ = write!(css, "scale:{x} {y} {z};");
+    }
+    if let Some((x, y, z)) = t.origin {
+        let _ = write!(css, "transform-origin:{} {} {z}px;", length(x), length(y));
+    }
+}
+
 fn num(value: f32) -> String {
     if value.fract() == 0. && value.abs() < 1e9 {
         format!("{}", value as i64)
@@ -2435,8 +2490,14 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         let _ = write!(css, "opacity:{};", num(opacity));
     }
     let mut transform = String::new();
+    // A CSS transform's strings stand for the parts it laid (`Styled::
+    // css_transform`).
+    let css_transform = (s.rare.as_deref())
+        .and_then(|rare| rare.cold.as_deref())
+        .and_then(|cold| cold.css_transform.as_deref());
     if let Some(t) = s.transform
         && (t.x != 0. || t.y != 0.)
+        && css_transform.is_none()
     {
         if snap {
             let _ = write!(
@@ -2450,7 +2511,9 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         }
     }
     let local = s.local_transform;
-    if local.set != 0 {
+    if let Some(css_transform) = css_transform {
+        css_transform_decls(css, css_transform);
+    } else if local.set != 0 {
         // In zgx's order (`LocalTransform::projective`): perspective, the
         // tilt, then rotate, skew and scale.
         let v = local.values;

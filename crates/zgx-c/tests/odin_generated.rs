@@ -278,10 +278,8 @@ const TAKES: &[(&str, &[&str])] = &[
             "sticky_top",
             "x",
             "y",
-            "scale",
             "scale_x",
             "scale_y",
-            "rotate",
             "skew",
             "skew_x",
             "skew_y",
@@ -291,6 +289,8 @@ const TAKES: &[(&str, &[&str])] = &[
             "child_perspective",
         ],
     ),
+    // A number, or CSS's text ("x 45deg", "1 2").
+    ("f32 Token string", &["scale", "rotate"]),
     (
         "Color_Token Token Rgba",
         &[
@@ -368,6 +368,9 @@ const TAKES: &[(&str, &[&str])] = &[
             "areas",
             "backface_visibility",
             "transform_style",
+            "transform",
+            "transform_origin",
+            "translate",
             "bg_clip",
             "bg_fit",
             "bg_image",

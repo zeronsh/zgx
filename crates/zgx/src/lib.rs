@@ -71,6 +71,8 @@ pub mod zoom;
 
 pub mod affine;
 pub mod background;
+#[doc(hidden)]
+pub mod css_transform;
 
 pub mod compose;
 mod compose_checkbox;

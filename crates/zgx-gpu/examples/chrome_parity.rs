@@ -36,6 +36,8 @@ mod backgrounds;
 mod borders;
 #[path = "chrome_parity/clips.rs"]
 mod clips;
+#[path = "chrome_parity/css_transforms.rs"]
+mod css_transforms;
 #[path = "chrome_parity/filters.rs"]
 mod filters;
 #[path = "chrome_parity/gradients.rs"]
@@ -1274,6 +1276,7 @@ fn scenes() -> Vec<Scene> {
     .chain(images::scenes())
     .chain(three_d::scenes())
     .chain(three_d::preserve_scenes())
+    .chain(css_transforms::scenes())
     .collect()
 }
 

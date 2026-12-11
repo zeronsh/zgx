@@ -183,6 +183,9 @@ style.text_size         text_size
 style.tint              tint
 style.top               top
 style.transform_style transform_style
+style.transform transform
+style.transform_origin transform_origin
+style.translate translate
 style.truncate          truncate
 style.underline         underline
 style.underline_offset  underline_offset

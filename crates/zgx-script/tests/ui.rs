@@ -698,6 +698,50 @@ fn transform_style_reaches_the_scene() {
     assert!(!h.ui.scene.borrow().preserves_3d(ids[0]));
 }
 
+/// CSS's `transform`, `transform_origin`, `translate`, and `rotate` and
+/// `scale` given as CSS's text, reach the scene: one flat and the same at
+/// any size as the node's own turn and move, one a percentage makes at the
+/// box's size. A number for `rotate` stays degrees; following a state, the
+/// text changes with it.
+#[test]
+fn css_transforms_reach_the_scene() {
+    let mut h = Harness::inline(
+        r##"local t = ui.state("t", "translate(10px, 5px) rotate(90deg)")
+        return ui.column {
+            ui.div { id = "flat", w = 100, h = 50, transform = t },
+            ui.div { id = "sized", w = 100, h = 50, transform = "translate(50%, 0)",
+                transform_origin = "left top" },
+            ui.div { id = "parts", w = 100, h = 50, translate = "10px 0", rotate = "z 90deg",
+                scale = "2 1" },
+            ui.div { id = "degrees", w = 100, h = 50, rotate = 90 },
+            ui.button { id = "move", on_click = function() t:set("translateX(30%)") end } }"##,
+    );
+    h.ui.prepare_frame();
+    let [flat, sized, parts, degrees] =
+        ["flat", "sized", "parts", "degrees"].map(|id| h.find(id).unwrap());
+    {
+        let scene = h.ui.scene.borrow();
+        let quarter = std::f32::consts::FRAC_PI_2;
+        assert!((scene.local_transform(flat).rotate - quarter).abs() < 1e-5);
+        assert_eq!(
+            (scene.transform(flat).x, scene.transform(flat).y),
+            (10., 5.)
+        );
+        assert!(scene.css_transform(flat).is_none());
+        assert!(scene.css_transform(sized).is_some());
+        let local = scene.local_transform(parts);
+        assert!((local.rotate - quarter).abs() < 1e-5);
+        assert!((local.scale.0 - 2.).abs() < 1e-5 && (local.scale.1 - 1.).abs() < 1e-5);
+        assert_eq!(scene.transform(parts).x, 10.);
+        assert!((scene.local_transform(degrees).rotate - quarter).abs() < 1e-5);
+    }
+    h.click("move");
+    h.ui.prepare_frame();
+    let scene = h.ui.scene.borrow();
+    assert!(scene.css_transform(flat).is_some());
+    assert_eq!(scene.local_transform(flat).rotate, 0.);
+}
+
 /// So on a `ui.image`: the node drawing its picture samples it nearest,
 /// whatever wraps it (a `fallback`'s switch).
 #[test]

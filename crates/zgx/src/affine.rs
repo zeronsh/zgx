@@ -408,6 +408,81 @@ impl Solid {
             [0., 0., 0., 1.],
         ])
     }
+    /// CSS's `translate3d(x, y, z)`.
+    pub(crate) fn translation_3d(x: f64, y: f64, z: f64) -> Self {
+        let mut m = Self::IDENTITY;
+        (m.0[0][3], m.0[1][3], m.0[2][3]) = (x, y, z);
+        m
+    }
+    /// CSS's `scale3d(x, y, z)`.
+    pub(crate) fn scale_3d(x: f64, y: f64, z: f64) -> Self {
+        let mut m = Self::IDENTITY;
+        (m.0[0][0], m.0[1][1], m.0[2][2]) = (x, y, z);
+        m
+    }
+    /// CSS's `rotate3d(x, y, z, radians)`: about the axis (`x`, `y`, `z`),
+    /// clockwise looking along it toward its origin; none for an axis of no
+    /// length.
+    pub(crate) fn rotate_3d(x: f64, y: f64, z: f64, radians: f64) -> Self {
+        let length = (x * x + y * y + z * z).sqrt();
+        if length == 0. || !length.is_finite() {
+            return Self::IDENTITY;
+        }
+        let (x, y, z) = (x / length, y / length, z / length);
+        let (s, c) = (radians / 2.).sin_cos();
+        let (sc, sq) = (s * c, s * s);
+        Self([
+            [
+                1. - 2. * (y * y + z * z) * sq,
+                2. * (x * y * sq - z * sc),
+                2. * (x * z * sq + y * sc),
+                0.,
+            ],
+            [
+                2. * (x * y * sq + z * sc),
+                1. - 2. * (x * x + z * z) * sq,
+                2. * (y * z * sq - x * sc),
+                0.,
+            ],
+            [
+                2. * (x * z * sq - y * sc),
+                2. * (y * z * sq + x * sc),
+                1. - 2. * (x * x + y * y) * sq,
+                0.,
+            ],
+            [0., 0., 0., 1.],
+        ])
+    }
+    /// CSS's `skew(x, y)` (radians): x moves along by y's tangent, y down
+    /// by x's.
+    pub(crate) fn skew(x: f64, y: f64) -> Self {
+        let mut m = Self::IDENTITY;
+        (m.0[0][1], m.0[1][0]) = (x.tan(), y.tan());
+        m
+    }
+    /// CSS's `matrix3d(…)`: its sixteen values, a column at a time.
+    pub(crate) fn columns(values: [f64; 16]) -> Self {
+        let mut m = [[0.; 4]; 4];
+        for (i, value) in values.into_iter().enumerate() {
+            m[i % 4][i / 4] = value;
+        }
+        Self(m)
+    }
+    /// The affine map it is where it keeps the plane in place (no depth in
+    /// or out, no perspective); none otherwise.
+    pub(crate) fn flat_affine(self) -> Option<Affine> {
+        let m = self.0;
+        let flat =
+            m[2] == [0., 0., 1., 0.] && m[0][2] == 0. && m[1][2] == 0. && m[3] == [0., 0., 0., 1.];
+        flat.then(|| Affine {
+            a: m[0][0] as f32,
+            b: m[1][0] as f32,
+            c: m[0][1] as f32,
+            d: m[1][1] as f32,
+            tx: m[0][3] as f32,
+            ty: m[1][3] as f32,
+        })
+    }
     /// CSS's `rotateX(radians)`: positive tips the top away.
     pub(crate) fn rotate_x(radians: f32) -> Self {
         let (s, c) = (radians as f64).sin_cos();

@@ -2189,6 +2189,12 @@ fn apply_rare(
             node,
             cold.and_then(|cold| cold.backface_hidden).unwrap_or(false),
         );
+        // One its local transform can't hold, made at its size: rare.
+        let css = (cold.and_then(|cold| cold.css_transform.as_ref()))
+            .filter(|css| css.flat_parts().is_none());
+        if css.is_some() || scene.has_css_transforms() {
+            scene.set_css_transform(node, css.cloned());
+        }
         // Rare: nothing to do unless this style sets one or the scene holds
         // one to take away.
         let three_d = cold.and_then(|cold| cold.perspective.as_deref());

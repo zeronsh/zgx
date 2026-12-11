@@ -8858,7 +8858,7 @@ impl GpuRenderer {
             self.effect_jobs.is_empty(),
             "effect jobs left for another draw"
         );
-        let local = scene.local_transform(id);
+        let local = scene.raster_transform(id);
         let zoom = scene.zoom(id);
         let magnification = magnified * local.magnification() * zoom;
         let magnifying = magnification > 1. && magnification.is_finite();
@@ -8944,7 +8944,7 @@ impl GpuRenderer {
         // Its box as painted: on pixels where layout put it between them
         // (`Scene::snap_kept_item`), and its texels with it.
         let root = placing.item.bounds;
-        let local = scene.local_transform(id);
+        let local = scene.raster_transform(id);
         let zoom = scene.zoom(id);
         // Parked a while once it has none (`LAYER_PARK_FRAMES`).
         let transformed = !local.is_identity()
@@ -9563,7 +9563,7 @@ impl GpuRenderer {
         // (`tilted`): its text still goes on the pixels it shows on, counted
         // from its own box (`on_fine_grid`).
         let tilt = match items.first() {
-            Some(item) => tilted(&scene.local_transform(item.id)),
+            Some(item) => tilted(&scene.raster_transform(item.id)),
             None => 1.,
         };
         let fine = self.fine;

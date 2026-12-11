@@ -669,14 +669,6 @@ y_followed :: #force_inline proc(s: Num) -> Group {return followed(.Y, TAG_STATE
 y :: proc {y_num, y_token, y_followed}
 
 @(private = "file")
-scale_num :: #force_inline proc(v: f32) -> Prop {return num(.Scale, v)}
-@(private = "file")
-scale_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Scale, t.id)}
-@(private = "file")
-scale_followed :: #force_inline proc(s: Num) -> Group {return followed(.Scale, TAG_STATE_NUM, rawptr(s))}
-scale :: proc {scale_num, scale_token, scale_followed}
-
-@(private = "file")
 scale_x_num :: #force_inline proc(v: f32) -> Prop {return num(.Scale_X, v)}
 @(private = "file")
 scale_x_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Scale_X, t.id)}
@@ -691,14 +683,6 @@ scale_y_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Scale_
 @(private = "file")
 scale_y_followed :: #force_inline proc(s: Num) -> Group {return followed(.Scale_Y, TAG_STATE_NUM, rawptr(s))}
 scale_y :: proc {scale_y_num, scale_y_token, scale_y_followed}
-
-@(private = "file")
-rotate_num :: #force_inline proc(v: f32) -> Prop {return num(.Rotate, v)}
-@(private = "file")
-rotate_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Rotate, t.id)}
-@(private = "file")
-rotate_followed :: #force_inline proc(s: Num) -> Group {return followed(.Rotate, TAG_STATE_NUM, rawptr(s))}
-rotate :: proc {rotate_num, rotate_token, rotate_followed}
 
 @(private = "file")
 skew_num :: #force_inline proc(v: f32) -> Prop {return num(.Skew, v)}
@@ -755,6 +739,26 @@ child_perspective_token :: #force_inline proc(t: Token) -> Prop {return token_pr
 @(private = "file")
 child_perspective_followed :: #force_inline proc(s: Num) -> Group {return followed(.Child_Perspective, TAG_STATE_NUM, rawptr(s))}
 child_perspective :: proc {child_perspective_num, child_perspective_token, child_perspective_followed}
+
+@(private = "file")
+scale_num :: #force_inline proc(v: f32) -> Prop {return num(.Scale, v)}
+@(private = "file")
+scale_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Scale, t.id)}
+@(private = "file")
+scale_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Scale, v)}
+@(private = "file")
+scale_followed :: #force_inline proc(s: Num) -> Group {return followed(.Scale, TAG_STATE_NUM, rawptr(s))}
+scale :: proc {scale_num, scale_token, scale_text, scale_followed}
+
+@(private = "file")
+rotate_num :: #force_inline proc(v: f32) -> Prop {return num(.Rotate, v)}
+@(private = "file")
+rotate_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Rotate, t.id)}
+@(private = "file")
+rotate_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Rotate, v)}
+@(private = "file")
+rotate_followed :: #force_inline proc(s: Num) -> Group {return followed(.Rotate, TAG_STATE_NUM, rawptr(s))}
+rotate :: proc {rotate_num, rotate_token, rotate_text, rotate_followed}
 
 @(private = "file")
 bg_scale :: #force_inline proc(t: Color_Token) -> Prop {return token_prop(.Bg, u32(t))}
@@ -1014,6 +1018,24 @@ transform_style_text :: #force_inline proc(v: string) -> Prop {return text_prop(
 @(private = "file")
 transform_style_followed :: #force_inline proc(s: Str) -> Group {return followed(.Transform_Style, TAG_STATE_STR, rawptr(s))}
 transform_style :: proc {transform_style_text, transform_style_followed}
+
+@(private = "file")
+transform_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Transform, v)}
+@(private = "file")
+transform_followed :: #force_inline proc(s: Str) -> Group {return followed(.Transform, TAG_STATE_STR, rawptr(s))}
+transform :: proc {transform_text, transform_followed}
+
+@(private = "file")
+transform_origin_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Transform_Origin, v)}
+@(private = "file")
+transform_origin_followed :: #force_inline proc(s: Str) -> Group {return followed(.Transform_Origin, TAG_STATE_STR, rawptr(s))}
+transform_origin :: proc {transform_origin_text, transform_origin_followed}
+
+@(private = "file")
+translate_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Translate, v)}
+@(private = "file")
+translate_followed :: #force_inline proc(s: Str) -> Group {return followed(.Translate, TAG_STATE_STR, rawptr(s))}
+translate :: proc {translate_text, translate_followed}
 
 @(private = "file")
 bg_clip_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Clip, v)}

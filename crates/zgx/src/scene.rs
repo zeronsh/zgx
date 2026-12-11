@@ -2373,7 +2373,10 @@ impl Local {
     fn mapping(&self) -> bool {
         !self.transform.is_identity()
             || self.zoom != 1.
-            || (self.backface_hidden && self.seen.as_deref().is_some_and(|seen| seen.within))
+            || self
+                .seen
+                .as_deref()
+                .is_some_and(|seen| (self.backface_hidden && seen.within) || seen.own.is_some())
     }
 }
 /// A parent's perspective as its children see it: its distance, and where
@@ -2391,6 +2394,24 @@ struct Seen {
     /// parent's plane, which `after` flattened maps to the screen, so its
     /// map is given there (`viewed_map`).
     within: bool,
+    /// Its own map in place of its `LocalTransform`'s, where a CSS
+    /// transform gives it one the box's size or a depth makes
+    /// (`Scene::set_css_transform`): in the box's own points (its top left
+    /// at 0, 0), made at its size as laid out.
+    own: Option<crate::affine::Solid>,
+}
+impl Seen {
+    /// The node's own 3D map at `bounds`: its CSS transform's, or its
+    /// `LocalTransform`'s.
+    fn own(&self, transform: &LocalTransform, bounds: Rect) -> crate::affine::Solid {
+        use crate::affine::Solid;
+        match self.own {
+            Some(own) => Solid::translation(-bounds.x, -bounds.y)
+                .then(own)
+                .then(Solid::translation(bounds.x, bounds.y)),
+            None => transform.solid(bounds),
+        }
+    }
 }
 /// `node`'s map at `bounds` (laid out at `node.bounds`, moved by its own
 /// translation) as it is seen (`Local::seen`): in its parent's
@@ -2415,7 +2436,7 @@ fn viewed_map(node: &Node, bounds: Rect) -> crate::affine::Projective {
     let (laid, own) = (node.bounds, node.transform);
     // Untilted, it lies in its parent's plane: its map there is its own
     // (unless its back may turn away with its parent's).
-    if !transform.tilted() && !(seen.within && local.backface_hidden) {
+    if !transform.tilted() && !(seen.within && local.backface_hidden) && seen.own.is_none() {
         return transform.projective(bounds);
     }
     // Its parent's frame on screen: the node's place, less its own move
@@ -2424,7 +2445,7 @@ fn viewed_map(node: &Node, bounds: Rect) -> crate::affine::Projective {
     let after = Solid::translation(-x, -y)
         .then(seen.after)
         .then(Solid::translation(x, y));
-    let solid = transform.solid(bounds).then(after);
+    let solid = seen.own(transform, bounds).then(after);
     if local.backface_hidden && solid.back_facing() {
         return hidden_map(transform, bounds).into();
     }
@@ -2437,6 +2458,45 @@ fn viewed_map(node: &Node, bounds: Rect) -> crate::affine::Projective {
     match after.flattened().inverse() {
         Some(parent) => map.then(parent),
         None => hidden_map(transform, bounds).into(),
+    }
+}
+/// `Scene::raster_transform` of a node seen past its own transform: as
+/// its own, unless a CSS transform maps it (`Seen::own`), then its map's
+/// scale where its centre lands, where that magnifies (drawn smaller or turned, its raster is the box's own, as
+/// Chrome's is).
+#[cold]
+#[inline(never)]
+fn seen_raster(node: &Node) -> LocalTransform {
+    let local = node.local();
+    if !(node.local.as_deref())
+        .and_then(|local| local.seen.as_deref())
+        .is_some_and(|seen| seen.own.is_some())
+    {
+        return local;
+    }
+    let b = node.bounds;
+    let map = node.projective(b);
+    let (cx, cy) = (b.x + b.width / 2., b.y + b.height / 2.);
+    let w = map.w(cx, cy);
+    let (x, y) = map.point(cx, cy);
+    // The map's derivative there, its scale apart from its turn and skew
+    // (as `LocalTransform::magnification` takes it).
+    let derivative = crate::affine::Affine {
+        a: (map.a - x * map.px) / w,
+        b: (map.b - y * map.px) / w,
+        c: (map.c - x * map.py) / w,
+        d: (map.d - y * map.py) / w,
+        tx: 0.,
+        ty: 0.,
+    };
+    let magnification = crate::css_transform::decompose(derivative)
+        .map_or(1., |parts| parts.scale.0.abs().max(parts.scale.1.abs()));
+    match magnification > 1. && magnification.is_finite() {
+        true => LocalTransform {
+            scale: (magnification, magnification),
+            ..LocalTransform::IDENTITY
+        },
+        false => local,
     }
 }
 /// What maps a node shown as nothing (`Local::hides`): all of it to its
@@ -2492,6 +2552,9 @@ struct SeenMaps {
     /// Children of a parent keeping 3D, placed from the farthest (0) as
     /// `place_seen` last found them: the order they paint and hit in.
     depth_ranks: NodeMap<u32>,
+    /// Nodes moved by a CSS transform the box's size or a depth makes
+    /// (`set_css_transform`), made at each one's size as it flushes.
+    css: NodeMap<Arc<crate::css_transform::CssTransform>>,
 }
 /// What few scenes have, by node; each entry goes with its node.
 #[derive(Default)]
@@ -5787,6 +5850,19 @@ impl Scene {
     /// `id`'s scale, rotation, skew and origin.
     pub fn local_transform(&self, id: NodeId) -> LocalTransform {
         self.node(id).local()
+    }
+    /// What `id`'s layer rasterizes for (its magnification and whether it
+    /// turns off the right angles): its `local_transform`, or for a CSS
+    /// transform made at its size (`set_css_transform`) the scale, turn and
+    /// skew its map has at its box's centre.
+    #[doc(hidden)]
+    #[inline]
+    pub fn raster_transform(&self, id: NodeId) -> LocalTransform {
+        let node = self.node(id);
+        match node.local.as_deref() {
+            Some(local) if local.seen.is_some() => seen_raster(node),
+            _ => node.local(),
+        }
     }
     /// Set scale, rotation, skew and origin, normalizing each nonfinite
     /// component to its identity value. Changes composite only: the subtree
@@ -10082,6 +10158,7 @@ impl Scene {
                     seen.perspectives.contains_key(&id)
                         || seen.preserved.contains_key(&id)
                         || seen.depth_ranks.contains_key(&id)
+                        || seen.css.contains_key(&id)
                 })
         }) || self.has_own_text_shadows(id)
             || self.backface_hidden(id);
@@ -10198,6 +10275,43 @@ impl Scene {
         (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
             .is_some_and(|seen| !seen.preserved.is_empty())
     }
+    /// Move `id` by a CSS transform made at its size as it is laid out
+    /// (`CssTransform::solid`): one a percentage, an origin in points or a
+    /// depth (a tilt, `matrix3d`, `perspective()`) makes, which its
+    /// `LocalTransform` can't hold. In place of its `LocalTransform` while
+    /// set (`Seen::own`); `None` takes it back. A flat one the same at any
+    /// size is its `LocalTransform` instead (`CssTransform::flat_parts`).
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn set_css_transform(
+        &mut self,
+        id: NodeId,
+        css: Option<Arc<crate::css_transform::CssTransform>>,
+    ) {
+        let css = css.filter(|css| !css.is_empty());
+        if self.css_transform(id) == css.as_ref() {
+            return;
+        }
+        let seen = (self.cold.get_or_insert_default().seen).get_or_insert_default();
+        match css {
+            Some(css) => seen.css.insert(id, css),
+            None => seen.css.remove(&id),
+        };
+        self.sync_cold(id);
+        // Made at its size as it flushes (`place_seen`).
+        self.invalidate(id, COMPOSITE);
+    }
+    /// Whether any node has a CSS transform (`set_css_transform`).
+    pub(crate) fn has_css_transforms(&self) -> bool {
+        (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+            .is_some_and(|seen| !seen.css.is_empty())
+    }
+    /// Its CSS transform (`set_css_transform`).
+    #[doc(hidden)]
+    pub fn css_transform(&self, id: NodeId) -> Option<&Arc<crate::css_transform::CssTransform>> {
+        self.cold.as_ref()?.seen.as_ref()?.css.get(&id)
+    }
     /// Give each child of a parent in perspective or keeping 3D what it is
     /// seen with (`Seen`), its parent's box laid out as it is now, outer
     /// parents first (a 3D parent's own goes into its children's); take it
@@ -10216,6 +10330,20 @@ impl Scene {
                 (id, level) = (parent, level + 1);
             }
             level
+        };
+        // A node's own 3D map: its CSS transform's, made at its size, or
+        // its `LocalTransform`'s.
+        let own_map = |id: NodeId| {
+            let node = self.node(id);
+            let b = node.bounds;
+            match cold.css.get(&id) {
+                Some(css) => Solid::translation(-b.x, -b.y)
+                    .then(css.solid((b.width, b.height)))
+                    .then(Solid::translation(b.x, b.y)),
+                None => (node.local.as_deref())
+                    .map_or(LocalTransform::IDENTITY, |l| l.transform)
+                    .solid(b),
+            }
         };
         let mut parents: Vec<(u32, NodeId)> = (cold.perspectives.keys())
             .chain(cold.preserved.keys())
@@ -10249,29 +10377,27 @@ impl Scene {
                             .then(seen.after)
                             .then(Solid::translation(-own.x, -own.y))
                     });
-                    let transform = node
-                        .local
-                        .as_deref()
-                        .map_or(LocalTransform::IDENTITY, |l| l.transform);
-                    eye.then(transform.solid(b)).then(outer)
+                    eye.then(own_map(parent)).then(outer)
                 }
                 false => eye,
             };
             let children = self.children(parent);
             for &child in children {
-                wanted.insert(child, Seen { after, within });
+                wanted.insert(
+                    child,
+                    Seen {
+                        after,
+                        within,
+                        own: None,
+                    },
+                );
             }
             if within {
                 // Farthest first: by how near each one's centre comes.
                 let mut by_depth: Vec<(f64, NodeId)> = (children.iter())
                     .map(|&child| {
-                        let node = self.node(child);
-                        let b = node.bounds;
-                        let transform = node
-                            .local
-                            .as_deref()
-                            .map_or(LocalTransform::IDENTITY, |l| l.transform);
-                        let solid = transform.solid(b).then(after);
+                        let b = self.node(child).bounds;
+                        let solid = own_map(child).then(after);
                         (
                             solid.depth_at(b.x + b.width * 0.5, b.y + b.height * 0.5),
                             child,
@@ -10281,6 +10407,18 @@ impl Scene {
                 by_depth.sort_by(|a, b| a.0.total_cmp(&b.0));
                 orders.push((parent, by_depth.into_iter().map(|(_, id)| id).collect()));
             }
+        }
+        for (&id, css) in &cold.css {
+            if !self.contains(id) {
+                continue;
+            }
+            let b = self.node(id).bounds;
+            let seen = wanted.entry(id).or_insert(Seen {
+                after: Solid::IDENTITY,
+                within: false,
+                own: None,
+            });
+            seen.own = Some(css.solid((b.width, b.height)));
         }
         let gone = (cold.given.keys())
             .filter(|id| !wanted.contains_key(*id))
@@ -11117,6 +11255,7 @@ impl Scene {
                 seen.preserved.remove(&id);
                 seen.given.remove(&id);
                 seen.depth_ranks.remove(&id);
+                seen.css.remove(&id);
             }
             if maps.corner_radii.remove(&id).is_some() {
                 self.corner_boxes -= 1;
@@ -17739,7 +17878,10 @@ impl Scene {
             self.place_sticky();
         }
         if (self.cold.as_ref().and_then(|cold| cold.seen.as_deref())).is_some_and(|seen| {
-            !seen.perspectives.is_empty() || !seen.preserved.is_empty() || !seen.given.is_empty()
+            !seen.perspectives.is_empty()
+                || !seen.preserved.is_empty()
+                || !seen.given.is_empty()
+                || !seen.css.is_empty()
         }) {
             self.place_seen();
         }

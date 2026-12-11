@@ -8573,7 +8573,7 @@ fn resolve(source: &Owned, ty: Ty, scalar: Option<&Signal<f32>>, vm: &Vm) -> Opt
         Owned::Map(spec) => mapped(spec, ty),
         // A colour or a number (most computed styles): read from what the
         // function returned as it is, without making a `Value` of it first.
-        Owned::Computed(f, cache) if matches!(ty, Ty::Color | Ty::Num) => {
+        Owned::Computed(f, cache) if matches!(ty, Ty::Color | Ty::Num | Ty::NumOrCss) => {
             // Copy short hex keys or parse other colours before leaving the call guard.
             let result = if matches!(ty, Ty::Color) {
                 vm.guard(vm.budget, || {
@@ -10845,7 +10845,8 @@ pub(crate) fn apply_all<S: Styled>(mut s: S, lits: &[(Prop, Lit)]) -> S {
 /// this, is 632 bytes copied twice.
 pub(crate) fn apply_in(styles: &mut Styles, lits: &[(Prop, Lit)]) {
     for (prop, lit) in lits {
-        if !is_transform(*prop) {
+        // (A transform's CSS text, `rotate = "x 45deg"`, is a style's own.)
+        if !is_transform(*prop) || matches!(lit, Lit::Str(_)) {
             apply(&mut *styles, *prop, lit);
         }
     }
@@ -11264,6 +11265,14 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (PerspectiveOrigin, Lit::Pair(x, y)) => s.perspective_origin(*x, *y),
         // CSS's `transform-style`: "preserve-3d" keeps the children in 3D.
         (TransformStyle, Lit::Str(v)) => s.preserve_3d(&**v == "preserve-3d"),
+        // CSS's `transform` ("translate(10px, 50%) rotate(15deg)"), its
+        // origin ("left 20px"), and the individual `translate`, `rotate` and
+        // `scale` as text ("x 45deg", "1 2").
+        (CssTransform, Lit::Str(css)) => s.css_transform(css),
+        (TransformOrigin, Lit::Str(css)) => s.css_transform_origin(css),
+        (CssTranslate, Lit::Str(css)) => s.css_translate(css),
+        (Rotate, Lit::Str(css)) => s.css_rotate(css),
+        (Scale, Lit::Str(css)) => s.css_scale(css),
         // `{ top, right, bottom, left }`; 0 keeps an edge sharp.
         (FadeSides, Lit::Corners(c)) => {
             s.fade_sides(c.top_left, c.top_right, c.bottom_right, c.bottom_left)
