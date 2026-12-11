@@ -5,7 +5,7 @@
     python3 scripts/parity/dom.py --chrome <chrome-headless-shell> [--out DIR]
         [--scales 1,2] [--only flex_chips,text_*] [--wasm-bindgen <bin>]
 
-Each scene of crates/zgx-gpu/examples/chrome_parity/scenes.rs is mounted by
+Each scene of crates/zgx-gpu/examples/chrome_parity.rs is mounted by
 zgx-dom (examples/dom_parity.rs, built for wasm32 here) in a page with the
 scene's own head (its font, its body), and drawn by the same Chrome as the
 scene's hand-written HTML. Both run in one browser, so any difference is
