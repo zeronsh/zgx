@@ -150,6 +150,23 @@ pub fn hinted_at(key: cosmic_text::CacheKey, scale: f32) -> cosmic_text::CacheKe
     }
     key
 }
+/// `key` for its glyph drawn at `scale` device pixels a point on Linux: a
+/// system face's (one fontconfig found, `SYSTEM_FACE`) hinted at 1x,
+/// unhinted above, as Chrome draws one (it turns a system font's hinting
+/// off where it places glyphs within the pixel); a face the app loads
+/// keeps the slight hinting Chrome gives a web font at every scale. On the
+/// Linux CI image, DejaVu Sans unhinted above 1x read 0.57 and 0.45 from
+/// Chrome at 1.5x and 2x (line_height_system) where hinted it read 1.88
+/// and 1.65; Geist unhinted read worse.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn hinted_at(key: cosmic_text::CacheKey, scale: f32) -> cosmic_text::CacheKey {
+    let mut key = key;
+    if scale != 1. && key.flags.contains(cosmic_text::CacheKeyFlags::SYSTEM_FACE) {
+        key.flags |= cosmic_text::CacheKeyFlags::DISABLE_HINTING;
+    }
+    key
+}
 /// The largest glyph `glyph_image` draws, in pixels: the GPU renderer's
 /// atlas side, past which it draws none either.
 #[doc(hidden)]
@@ -2087,6 +2104,30 @@ mod visual_line_tests {
 mod line_height_tests {
     use super::*;
     use zgx::text_layout::{FontStyle, LineHeight, TextLayout, TextPosition};
+
+    /// On Linux a system face's glyphs (a font file's: `SYSTEM_FACE`) are
+    /// hinted at 1x and unhinted above, as Chrome draws a system font; an
+    /// app's face (from bytes, as Chrome's web font) keeps its hinting at
+    /// every scale.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_system_face_is_unhinted_above_1x_on_linux() {
+        use cosmic_text::{CacheKey, CacheKeyFlags, fontdb::ID};
+        let hinted = |flags, scale| {
+            let (key, ..) =
+                CacheKey::new(ID::dummy(), 36, 13., (0., 0.), Default::default(), 0, flags);
+            !hinted_at(key, scale)
+                .flags
+                .contains(CacheKeyFlags::DISABLE_HINTING)
+        };
+        let (system, app) = (CacheKeyFlags::SYSTEM_FACE, CacheKeyFlags::empty());
+        assert!(hinted(system, 1.));
+        assert!(!hinted(system, 1.25));
+        assert!(!hinted(system, 2.));
+        assert!(hinted(app, 1.));
+        assert!(hinted(app, 1.5));
+        assert!(hinted(app, 2.));
+    }
 
     /// On Linux at a device scale, a line in a system face (a font file)
     /// whose descent rounds down there lends its ascent's last pixel, as

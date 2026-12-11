@@ -1927,8 +1927,9 @@ fn styled_glyphs<'a>(
             };
             let run_index = style(run.line_i, glyph);
             let key = p.cache_key;
-            // macOS: hinted at 1x only, as Core Text draws (`hinted_at`).
-            #[cfg(target_os = "macos")]
+            // macOS: hinted at 1x only, as Core Text draws; Linux: a system
+            // face too, as Chrome draws one (`hinted_at`).
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             let key = text::hinted_at(key, scale);
             glyphs.push(Glyph {
                 key,
