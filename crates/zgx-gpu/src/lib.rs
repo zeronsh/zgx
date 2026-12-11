@@ -9242,8 +9242,16 @@ impl GpuRenderer {
             let mut cache = self.layers.remove(&id).expect("kept above");
             cache.placement_mut().seen = seen;
             self.banding = banding;
-            let (texture, result) =
-                self.paint_layer(scene, items, bounds, cache.texture, scale, &damage, false);
+            let (texture, result) = self.paint_layer(
+                scene,
+                items,
+                bounds,
+                cache.texture,
+                scale,
+                exact,
+                &damage,
+                false,
+            );
             self.layers.insert(
                 id,
                 LayerCache {
@@ -9362,7 +9370,7 @@ impl GpuRenderer {
         let coarser_glyphs = magnifying && factor > 1.;
         let outer = std::mem::replace(&mut self.layer_glyph_too_large, (0., coarser_glyphs));
         let (texture, result) =
-            self.paint_layer(scene, items, bounds, texture, scale, &whole, true);
+            self.paint_layer(scene, items, bounds, texture, scale, exact, &whole, true);
         let (too_large, _) = std::mem::replace(&mut self.layer_glyph_too_large, outer);
         let result = result?;
         add_layer_stats(stats, &result);
@@ -9422,7 +9430,9 @@ impl GpuRenderer {
     /// corner at `bounds`' (nested layers find theirs from it): where
     /// `damage` says (in its own points from that corner), all of it
     /// when `fresh` (its slack too, so an earlier larger frame never bleeds
-    /// into sampling at the content's edge).
+    /// into sampling at the content's edge). Shown smaller, its text is laid
+    /// out at the window's scale (`text::set_layout_scale`), or its own when
+    /// `exact` (zoomed, as its content would lay out there).
     #[allow(clippy::too_many_arguments)]
     fn paint_layer(
         &mut self,
@@ -9431,6 +9441,7 @@ impl GpuRenderer {
         bounds: Rect,
         texture: wgpu::Texture,
         scale: f32,
+        exact: bool,
         damage: &[Rect],
         fresh: bool,
     ) -> (wgpu::Texture, Result<GpuStats, GpuError>) {
@@ -9449,6 +9460,14 @@ impl GpuRenderer {
         // Everything inside draws at the layer's raster scale: glyphs,
         // canvases and nested layers rasterize as finely as it shows.
         let device_scale = std::mem::replace(&mut self.scale, scale);
+        // Shown smaller, as Chrome lays a transformed box's text out: at
+        // the window's scale, or the layer's holding it (`text::Baselines`).
+        let laid = match (exact, text::layout_scale()) {
+            (true, _) => scale,
+            (false, 0.) => device_scale,
+            (false, laid) => laid,
+        };
+        let laid = text::set_layout_scale(laid);
         #[cfg(target_os = "macos")]
         self.refuse_layered_loops(scene, &items);
         zgx::scene::translate_items(&mut items, -bounds.x, -bounds.y);
@@ -9484,6 +9503,7 @@ impl GpuRenderer {
         self.layer_root = root;
         self.in_layer = in_layer;
         self.fine = fine;
+        text::set_layout_scale(laid);
         self.grid_origin = grid_origin;
         self.layer_origin = old_origin;
         let texture = std::mem::replace(&mut self.target, target);

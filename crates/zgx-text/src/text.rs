@@ -1303,6 +1303,12 @@ impl<'a> StrutRuns<'a> for LaidRuns<'a> {
 /// less than this at 2x) has no leading. A run without a strut keeps its
 /// own baseline.
 ///
+/// In a layer shown smaller, Chrome lays the line out at the window's scale
+/// and scales what it laid out: its ascent and leading are rounded there
+/// (`set_layout_scale`), carried to the layer's scale, and the baseline
+/// rounded to its pixels once. Magnified, a line keeps the layout of a
+/// screen as dense.
+///
 /// A line's strut is looked up only when its height or its baseline's place
 /// in it differs from the line before (in any text: a terminal's rows, a
 /// list's, are mostly one) and from the few placed before it (a list whose
@@ -1331,6 +1337,35 @@ thread_local! {
             std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., less: 0., above: 0. })
         }; KEPT]
     };
+}
+thread_local! {
+    /// The scale lines are laid out at (`set_layout_scale`); 0: the scale
+    /// they're drawn at.
+    static LAID_OUT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
+}
+/// Lays lines out at `scale` while they're drawn at another (a layer's raster
+/// scale, `Baselines`), 0 at the scale they're drawn at; the one before.
+/// The scale lines are laid out at (`set_layout_scale`), 0 if the scale
+/// they're drawn at.
+#[doc(hidden)]
+pub fn layout_scale() -> f32 {
+    LAID_OUT.get()
+}
+#[doc(hidden)]
+pub fn set_layout_scale(scale: f32) -> f32 {
+    let was = LAID_OUT.replace(scale);
+    if was != scale {
+        // What was placed was placed at the other.
+        PLACED.with(|placed| {
+            for kept in placed {
+                kept.set(Placed {
+                    height: f32::NAN,
+                    ..kept.get()
+                });
+            }
+        });
+    }
+    was
 }
 impl Default for Baselines {
     fn default() -> Self {
@@ -1391,10 +1426,21 @@ impl Baselines {
             // As the fork centres it (`LayoutRunIter`), so a line of text
             // alone is exactly there.
             true => {
-                let (a, d) = (round_px(ascent * scale), round_px(descent * scale));
+                // Shown smaller than laid out: laid out at its layout scale,
+                // carried to `scale`. Magnified, it keeps the layout of a
+                // screen as dense (`GpuRenderer`'s magnified layers).
+                let laid = match LAID_OUT.get() {
+                    laid if laid > scale => laid,
+                    _ => scale,
+                };
+                let (a, d) = (round_px(ascent * laid), round_px(descent * laid));
                 let above = match strut_height == round_px(ascent) + round_px(descent) {
                     true => a,
-                    false => floor_px((strut_height * scale - a - d) / 2.) + a,
+                    false => floor_px((strut_height * laid - a - d) / 2.) + a,
+                };
+                let above = match laid == scale {
+                    true => above,
+                    false => above * scale / laid,
                 };
                 ((strut_height - (ascent + descent)) / 2. + ascent, above)
             }
@@ -4504,6 +4550,39 @@ mod line_pitch_tests {
                 assert_eq!(laid.drawn_baselines(1.)[0], alone[i], "{size} in {line}");
             }
         }
+    }
+
+    /// In a layer shown smaller at 2x, a line is laid out at 2x and scaled, as
+    /// Chrome draws a transformed box's text: 16 px Geist in a line of 20.5
+    /// (normal, measured at 2x) has its baseline 32 device pixels down
+    /// there, so 28.8 at 0.9 and 17.6 at 0.55, rounded once. Worked out at
+    /// the layer's own scale, its leading came to less than none and the
+    /// baseline a pixel high (28 and 17).
+    #[test]
+    fn a_shrunk_layers_line_is_laid_out_at_the_windows_scale() {
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        let geist = FontStyle {
+            family: FontFamily::Named("Geist".into()),
+            line_height: LineHeight::px(20.5),
+            ..Default::default()
+        };
+        let laid = ShapedText::with_font(&mut fonts, "Ag 42", 16., None, &geist);
+        assert_eq!(laid.drawn_baselines(2.)[0], 32.);
+        assert_eq!(laid.drawn_baselines(1.8)[0], 28., "at its own scale");
+        let before = set_layout_scale(2.);
+        // Magnified, as a screen of that density lays it out (3x: 47).
+        let scaled = [(0.9, 29.), (0.7, 22.), (0.55, 18.), (1., 32.), (1.5, 47.)];
+        let drawn: Vec<f32> = scaled
+            .iter()
+            .map(|&(by, _)| laid.drawn_baselines(2. * by)[0])
+            .collect();
+        set_layout_scale(before);
+        assert_eq!(drawn, scaled.map(|(_, baseline)| baseline));
+        // Laid out where drawn again: nothing placed meanwhile is kept.
+        assert_eq!(laid.drawn_baselines(1.8)[0], 28.);
     }
 
     /// A kept pitch answers every copy of a style, its family named by
