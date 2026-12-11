@@ -41,7 +41,7 @@ mod atoms;
 mod dnd;
 mod event_processor;
 pub mod ffi;
-mod ime;
+pub(crate) mod ime;
 mod monitor;
 mod util;
 mod window;

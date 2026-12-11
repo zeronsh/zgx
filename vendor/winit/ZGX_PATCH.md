@@ -507,3 +507,29 @@ event's time beside it (`event_loop/sink.rs`; the pointer's axis sets it,
 (`event_loop/mod.rs`): `winit::platform::wayland::event_time`
 (`src/platform/wayland.rs`). zgx-desktop times a paged view's lift by it;
 `scripts/paging_smoke.py`'s "flick-taken-late" stops the app during a flick.
+
+## X11: an input context made while its window has the focus has it too
+
+`set_ime_allowed` destroys the window's input context and makes another, of
+the style asked for, but focused only the old one (`XSetICFocus` at the
+window's `FocusIn`). An app allowing the input method as an editor takes the
+focus, in a window that already has it, left the input method with no
+context focused until the window lost and regained it: Fcitx 5's XIM server
+took its keys with its input method off, and `fcitx5-remote` acted on the
+context gone. `Ime` keeps the window whose context has the focus
+(`focus`/`unfocus` in `platform_impl/linux/x11/ime/mod.rs`) and focuses the
+new context of that window. `scripts/x11_xim_fcitx_smoke.py`.
+
+## X11: a preedit's XIM feedback
+
+An XIM server marks each character of its preedit (`XIMText.feedback`:
+`XIMReverse`, `XIMUnderline`, `XIMHighlight`), the clause being converted
+apart from the rest, which winit's draw callback dropped. The callback keeps
+the marks beside the text (`ImeContextClientData::feedback` in
+`platform_impl/linux/x11/ime/context.rs`, a draw with no string changing
+only the marks), and each preedit update carries them as byte ranges
+(`ImeEvent::Update`). The event processor sets them while the
+`Ime::Preedit` callback runs (`platform_impl/linux/x11/ime/mod.rs`,
+`event_processor.rs`): `winit::platform::x11::ime_preedit_feedback`
+(`src/platform/x11.rs`). zgx-desktop draws the reversed or highlighted run
+as the clause converted. `scripts/x11_xim_fcitx_smoke.py --styles`.

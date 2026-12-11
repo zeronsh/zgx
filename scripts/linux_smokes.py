@@ -154,6 +154,8 @@ SMOKES = [
     ("covers-display-wayland", "python3 scripts/covers_display_smoke.py {bin}/agents_intro --output {out}", False),
     ("native-ime", "python3 scripts/native_ime_smoke.py {bin}/native_ime --output {out}", False),
     ("native-ime-atom", "python3 scripts/native_ime_smoke.py {bin}/native_ime --atom --output {out}", False),
+    ("x11-xim-fcitx", "python3 scripts/x11_xim_fcitx_smoke.py {bin}/native_ime --output {out}", False),
+    ("x11-xim-preedit-styles", "python3 scripts/x11_xim_fcitx_smoke.py {bin}/native_ime --styles --output {out}", False),
     ("ime-server-gone", "python3 scripts/native_ime_smoke.py {bin}/native_ime --server-gone --output {out}", False),
     ("ime-server-stopped", "python3 scripts/native_ime_smoke.py {bin}/native_ime --server-stopped --output {out}", False),
     ("ime-password", "python3 scripts/native_ime_smoke.py {bin}/native_ime --password --output {out}", False),
