@@ -2096,6 +2096,22 @@ const WATCHED: u8 = 16;
 const QUEUED: u8 = 32;
 /// A layer (`isolated`) for its opacity, not isolated (`Isolation::Grouped`).
 const GROUPED: u8 = 64;
+/// `boxed`: a scroll view (`set_scroll_fits`), as large as what it holds
+/// where nothing sizes it, as a CSS scroll container (`scroll_natural`),
+/// and its content (`scroll_content_relevant`).
+const SCROLL_FITS: u8 = 128;
+/// `Node::flags`: scroll content (`set_scroll_copy`), whose translation is
+/// reported as a `ScrollMove` the renderer may apply by copying pixels.
+const SCROLL_COPY: u8 = 1;
+/// `Node::flags`: scroll content of a scroll view as large as what it holds
+/// (`SCROLL_COPY` and `SCROLL_FITS`): its room and fill come from its
+/// viewport (`scroll_content_style`, `scroll_fills`).
+const FITTING_CONTENT: u8 = 2;
+/// `Node::flags`: a row or column a child of which grows and clips or
+/// stops at a maximum (`may_defer`), so it lays that one out last
+/// (`line_deferring`). Set as such a child comes or takes such a style,
+/// never cleared: a stale one costs a look at the line's children.
+const DEFERS: u8 = 4;
 /// `Scene::ended`'s room: the nodes whose opacity came to or left an end
 /// in one frame, as many as a flush looks at one by one.
 const ENDED: usize = 16;
@@ -2271,9 +2287,10 @@ struct Node {
     /// (see `invalidate`).
     promoted: bool,
     layer_revision: u64,
-    /// Scroll content: a translation is reported as a `ScrollMove` the
-    /// renderer may apply by copying pixels (see `set_scroll_copy`).
-    scroll_copy: bool,
+    /// `SCROLL_COPY`, `FITTING_CONTENT` and `DEFERS`: what layout and
+    /// scrolling ask of few nodes, set as styles and children change and
+    /// tested where they're asked.
+    flags: u8,
     /// `CONTENTS`: lays out as its last child (`Scene::set_contents`):
     /// `style` is then derived, its own kept in `Scene::contents_styles`.
     /// `ZOOMED`: has a zoom (`Scene::set_zoom`). One byte, so the branches
@@ -2341,6 +2358,9 @@ pub(crate) enum MadeMask {
     /// `set_clip_path`'s.
     Clip(crate::decoration::CssClipPath),
 }
+/// A scroll view's question of its content, the answer, and the axes the
+/// answer sized (1 width, 2 height): `ColdMaps::scroll_naturals`.
+type ScrollNatural = (Constraints, (f32, f32), u8);
 /// What few scenes have, by node; each entry goes with its node.
 #[derive(Default)]
 struct ColdMaps {
@@ -2377,6 +2397,12 @@ struct ColdMaps {
     /// at the next frame (`snap_once`: a finished animation's box). A node
     /// gone is let go of as the pass runs: its id can't come back.
     snapping: rustc_hash::FxHashMap<NodeId, bool>,
+    /// Scroll views whose answers took what they hold as their size along
+    /// an axis nothing else sized (`scroll_natural`): the question asked
+    /// of the content, its answer, and the axes taken (1 width, 2 height).
+    /// Their viewport, laid out alone, checks its content still answers so
+    /// (`scroll_natural_moved`).
+    scroll_naturals: NodeMap<Vec<ScrollNatural>>,
     /// Columns streamed into (`KEPT_COLUMN`).
     column_memos: NodeMap<ColumnMemo>,
     /// What columns resumed at their end keep aside while they are arranged
@@ -3006,22 +3032,16 @@ fn relevant_to(node: &Node, bits: u8, mut constraints: Constraints) -> Constrain
 }
 #[inline(always)]
 fn relevant_to_in_place(node: &Node, bits: u8, constraints: &mut Constraints) {
+    if node.flags & SCROLL_COPY != 0 {
+        // By value: the constraints stay out of memory on the common path.
+        *constraints = scroll_content_relevant(node, bits, *constraints);
+        return;
+    }
     if bits & OWN_PERCENT_WIDTH == 0 {
         constraints.percent_width = None;
     }
     if bits & OWN_PERCENT_HEIGHT == 0 {
         constraints.percent_height = None;
-    }
-    // Scroll content is as large as its content along an axis nothing
-    // sizes it on: the viewport's room does not fit it (it scrolls),
-    // so nothing in it shrinks or wraps to the viewport there.
-    if node.scroll_copy {
-        if node.style.width.is_none() && node.style.width_percent.is_none() {
-            constraints.width = None;
-        }
-        if node.style.height.is_none() && node.style.height_percent.is_none() {
-            constraints.height = None;
-        }
     }
     if constraints.force_width.is_some() || bits & READS_WIDTH == 0 {
         constraints.width = constraints.force_width;
@@ -3029,6 +3049,71 @@ fn relevant_to_in_place(node: &Node, bits: u8, constraints: &mut Constraints) {
     if constraints.force_height.is_some() || bits & READS_HEIGHT == 0 {
         constraints.height = constraints.force_height;
     }
+}
+/// `relevant_to_in_place` for a scroll view's content (`set_scroll_copy`). Along an
+/// axis nothing sizes it on it is as large as what it holds: the viewport's
+/// room does not fit it (it scrolls), so nothing in it shrinks or wraps to
+/// the viewport there. A scroll's that fits what it holds (`SCROLL_FITS`)
+/// takes that room as its basis instead, which it fills at least
+/// (`scroll_content_style`), as a CSS scroll container lays its content
+/// out in all of its box; measured with none (`scroll_natural`), it is its
+/// content's size alone.
+#[cold]
+#[inline(never)]
+fn scroll_content_relevant(node: &Node, bits: u8, mut constraints: Constraints) -> Constraints {
+    if node.boxed & SCROLL_FITS == 0 {
+        if bits & OWN_PERCENT_WIDTH == 0 {
+            constraints.percent_width = None;
+        }
+        if bits & OWN_PERCENT_HEIGHT == 0 {
+            constraints.percent_height = None;
+        }
+        if node.style.width.is_none() && node.style.width_percent.is_none() {
+            constraints.width = None;
+        }
+        if node.style.height.is_none() && node.style.height_percent.is_none() {
+            constraints.height = None;
+        }
+        if constraints.force_width.is_some() || bits & READS_WIDTH == 0 {
+            constraints.width = constraints.force_width;
+        }
+        if constraints.force_height.is_some() || bits & READS_HEIGHT == 0 {
+            constraints.height = constraints.force_height;
+        }
+        return constraints;
+    }
+    // Across, the room is what it fills; along the way it scrolls, only
+    // where it reads it (`scroll_fills`, or a percentage inside), so the
+    // measure with it and the one without (`scroll_natural`) are one.
+    let horizontal = matches!(node.kind, NodeKind::Container(Layout::Row));
+    let style = &node.style;
+    let reads_w = !horizontal || bits & (OWN_PERCENT_WIDTH | PERCENT_WIDTH) != 0;
+    let reads_h = horizontal || bits & (OWN_PERCENT_HEIGHT | PERCENT_HEIGHT) != 0;
+    if style.width.is_none() && style.width_percent.is_none() {
+        constraints.percent_width = match reads_w {
+            true => constraints.percent_width.or(constraints.width),
+            false => None,
+        };
+        constraints.width = None;
+    } else if bits & OWN_PERCENT_WIDTH == 0 {
+        constraints.percent_width = None;
+    }
+    if style.height.is_none() && style.height_percent.is_none() {
+        constraints.percent_height = match reads_h {
+            true => constraints.percent_height.or(constraints.height),
+            false => None,
+        };
+        constraints.height = None;
+    } else if bits & OWN_PERCENT_HEIGHT == 0 {
+        constraints.percent_height = None;
+    }
+    if constraints.force_width.is_some() || bits & READS_WIDTH == 0 {
+        constraints.width = constraints.force_width;
+    }
+    if constraints.force_height.is_some() || bits & READS_HEIGHT == 0 {
+        constraints.height = constraints.force_height;
+    }
+    constraints
 }
 /// Put `evicted` (most recent first) ahead of `sizes`' older entries, each
 /// constraint kept once, at most `PROBE_SIZES`.
@@ -3062,6 +3147,13 @@ fn flexed(size: f32) -> f32 {
     } else {
         size
     }
+}
+/// Whether a row's or column's child with `style` may be measured after
+/// the others, its size what they leave (`line_deferring`): it grows, and
+/// clips or stops at a maximum.
+#[inline]
+fn may_defer(style: &Style) -> bool {
+    style.flex_grow > 0. && (style.clip || style.max_width.is_some() || style.max_height.is_some())
 }
 /// Whether a node clips its content on either axis, which makes it a
 /// scroll container to CSS: its automatic minimum is 0.
@@ -4196,7 +4288,7 @@ impl Scene {
                     clip_inset: None,
                     shader_uniforms: None,
                     promoted: false,
-                    scroll_copy: false,
+                    flags: 0,
                     special: Special::None,
                     boxed: 0,
                     rtl: false,
@@ -4853,7 +4945,7 @@ impl Scene {
         let mut parent = node.parent;
         while let Some(at) = parent {
             let ancestor = self.tree_node(at);
-            if ancestor.scroll_copy {
+            if ancestor.flags & SCROLL_COPY != 0 {
                 break;
             }
             below.x += ancestor.transform.x;
@@ -5025,7 +5117,7 @@ impl Scene {
             nil |= own <= 0.;
             opacity *= own;
             clip = clip_in(clip, ancestor, below);
-            if ancestor.scroll_copy {
+            if ancestor.flags & SCROLL_COPY != 0 {
                 break at;
             }
             below.x += ancestor.transform.x;
@@ -6191,7 +6283,7 @@ impl Scene {
         };
         self.children_raw(self.tree_node(*viewport))
             .first()
-            .is_some_and(|content| self.tree_node(*content).scroll_copy)
+            .is_some_and(|content| self.tree_node(*content).flags & SCROLL_COPY != 0)
     }
     /// A flex child's automatic minimum along the main axis (CSS's
     /// `min-width: auto` / `min-height: auto`): the smaller of its own size
@@ -7713,7 +7805,7 @@ impl Scene {
     /// Whether `id` is scroll content (`set_scroll_copy`): its parent is a
     /// scroll viewport.
     pub fn is_scroll_content(&self, id: NodeId) -> bool {
-        self.node(id).scroll_copy
+        self.node(id).flags & SCROLL_COPY != 0
     }
     /// The axes (width, height) on which `id` has a percentage size that
     /// the last layout could not resolve, because its parent's size on that
@@ -9085,6 +9177,9 @@ impl Scene {
         let rtl = self.node(parent).rtl;
         self.relative_count += usize::from(style.relative);
         let overflow_fade = style.fade_overflow;
+        if may_defer(&style) {
+            self.node_mut(parent).flags |= DEFERS;
+        }
         let way = Way {
             own: rtl,
             parent: rtl,
@@ -9127,7 +9222,7 @@ impl Scene {
             clip_inset: None,
             shader_uniforms: None,
             promoted: false,
-            scroll_copy: false,
+            flags: 0,
             special: Special::None,
             boxed: 0,
             rtl,
@@ -9236,6 +9331,9 @@ impl Scene {
         self.content_revision = self.content_revision.wrapping_add(1);
         debug_assert!(self.node(id).parent.is_none(), "attach of an attached node");
         self.node_mut(id).parent = Some(parent);
+        if may_defer(&self.node(id).style) {
+            self.node_mut(parent).flags |= DEFERS;
+        }
         self.node_mut(parent).children.get_mut().push(id);
         self.mark_subtree_moved(id);
         self.invalidate_layout(parent);
@@ -9508,7 +9606,7 @@ impl Scene {
     /// What the scene keeps about `node`, gone, but in the lists `kill`
     /// filters.
     fn forget(&mut self, id: NodeId, node: &Node) {
-        if node.scroll_copy {
+        if node.flags & SCROLL_COPY != 0 {
             self.scroll_exact.retain(|(n, _)| *n != id);
         }
         if node.boxed & OFF_GRID != 0 {
@@ -10481,7 +10579,10 @@ impl Scene {
     /// How far below its place `id` holds to stay `top` below its scroll
     /// view's top, its box staying inside its parent's content box.
     fn sticky_offset(&self, id: NodeId, top: f32) -> f32 {
-        let Some(content) = self.ancestors(id).find(|node| self.node(*node).scroll_copy) else {
+        let Some(content) = self
+            .ancestors(id)
+            .find(|node| self.node(*node).flags & SCROLL_COPY != 0)
+        else {
             return 0.;
         };
         // A `contents` parent has no box: the block is the one it lays out in.
@@ -11030,6 +11131,11 @@ impl Scene {
         node.style = style;
         let absolute = node.style.absolute;
         node.style_writes = node.style_writes.wrapping_add(1);
+        if may_defer(&node.style)
+            && let Some(parent) = node.parent
+        {
+            self.node_mut(parent).flags |= DEFERS;
+        }
         if paints {
             self.damage_subtree(id);
             self.invalidate(id, PAINT);
@@ -11104,8 +11210,11 @@ impl Scene {
         // What it needs of the node, read once (a move is the hottest
         // setter: a reorder animation moves every row each frame).
         let node = self.node(id);
-        let (scroll_copy, from, transparent) =
-            (node.scroll_copy, node.transform, node.effects.opacity <= 0.);
+        let (scroll_copy, from, transparent) = (
+            node.flags & SCROLL_COPY != 0,
+            node.transform,
+            node.effects.opacity <= 0.,
+        );
         if scroll_copy {
             let exact = self.on_pixels_exact(transform);
             let from_exact = self.scroll_exact_or(id, from);
@@ -11430,7 +11539,7 @@ impl Scene {
     #[inline(always)]
     fn write_transform_and_effects(&mut self, id: NodeId, transform: Transform, effects: Effects) {
         let node = self.node(id);
-        if node.scroll_copy || node.transform == transform || node.effects == effects {
+        if node.flags & SCROLL_COPY != 0 || node.transform == transform || node.effects == effects {
             self.set_transform(id, transform);
             self.set_finite_effects(id, effects);
             return;
@@ -12352,7 +12461,9 @@ impl Scene {
         // its own size answers as it did. Asked only under a row or column
         // that shrank (`shrank`).
         let floor = flexed.is_none() && !self.shrank.is_empty() && self.shrank_bit(parent);
-        let stands = (held || flexed.is_none())
+        // Or grown to its maximum, its line's one flexible child: what it
+        // holds decides nothing of its size (`sole_flexed`).
+        let stands = (held || flexed.is_none_or(|size| self.held_at_maximum(id, parent, size)))
             && self.reads_bits(id) == kept_reads
             && self.measure_full(id, asked) == was
             && !(floor && self.floor_dropped_alone(id));
@@ -12363,6 +12474,51 @@ impl Scene {
             node.sizes.clear();
         }
         stands
+    }
+    /// Whether `id`, laid out at `size` along the axis of `parent` (a plain
+    /// row or column), is held there at its maximum as the line's one
+    /// flexible child in a line of fixed length that never shrank its
+    /// children: grown to that maximum, it stays there whatever it holds,
+    /// as long as the others are as they were (`sole_flexed`).
+    #[cold]
+    #[inline(never)]
+    fn held_at_maximum(&self, id: NodeId, parent: NodeId, size: f32) -> bool {
+        let line = self.tree_node(parent);
+        let Some(asked) = line.measurement.as_ref().map(|m| m.constraints) else {
+            return false;
+        };
+        let horizontal = matches!(
+            line.kind,
+            NodeKind::Container(Layout::Row)
+                | NodeKind::Panel {
+                    layout: Layout::Row,
+                    ..
+                }
+        );
+        let s = &line.style;
+        let fixed = match horizontal {
+            true => asked
+                .force_width
+                .or(s.width)
+                .or_else(|| percentage(s.width_percent, asked.percent_width)),
+            false => asked
+                .force_height
+                .or(s.height)
+                .or_else(|| percentage(s.height_percent, asked.percent_height)),
+        };
+        let style = &self.tree_node(id).style;
+        let max = match horizontal {
+            true => style.max_width,
+            false => style.max_height,
+        };
+        fixed.is_some()
+            && style.flex_grow > 0.
+            && max == Some(size)
+            && !self.shrank_bit(parent)
+            && self.children_raw(line).iter().all(|child| {
+                let s = &self.tree_node(*child).style;
+                *child == id || s.absolute || (s.flex_grow <= 0. && s.flex_shrink <= 0.)
+            })
     }
     /// The children walks stopped at (`stops_alone`), before any other
     /// layout this pass: each measured again (`relayout_alone`) and, if it
@@ -14481,7 +14637,39 @@ impl Scene {
                 }));
         let heights = style.height_percent.is_some()
             || options.is_some_and(|o| percent(o.min_height) || percent(o.max_height));
+        if node.flags & FITTING_CONTENT != 0 {
+            let (w, h) = self.scroll_fills(id);
+            return (widths || w, heights || h);
+        }
         (widths, heights)
+    }
+    /// Whether scroll content `id` fills its viewport along the way it
+    /// scrolls when it holds less (something in it grows, an auto margin, a
+    /// `justify`), and so reads the viewport's room as a basis there
+    /// (`scroll_content_relevant`): (across a row, down a column).
+    #[cold]
+    #[inline(never)]
+    fn scroll_fills(&self, id: NodeId) -> (bool, bool) {
+        let node = self.node(id);
+        if node.boxed & SCROLL_FITS == 0 {
+            return (false, false);
+        }
+        let horizontal = matches!(node.kind, NodeKind::Container(Layout::Row));
+        let auto =
+            |m: Option<crate::layout::Length>| matches!(m, Some(crate::layout::Length::Auto));
+        let fills = node.style.justify != Justify::Start
+            || self.children_raw(node).iter().any(|child| {
+                let s = &self.node(*child).style;
+                !s.absolute
+                    && (s.flex_grow > 0.
+                        || s.layout_options
+                            .as_deref()
+                            .is_some_and(|o| match horizontal {
+                                true => auto(o.margin.left) || auto(o.margin.right),
+                                false => auto(o.margin.top) || auto(o.margin.bottom),
+                            }))
+            });
+        (horizontal && fills, !horizontal && fills)
     }
     /// `percent_bases`, from the bits cached with what `id` reads.
     #[inline]
@@ -14904,6 +15092,216 @@ impl Scene {
         self.measure_depth -= 1;
         size
     }
+    /// Scroll view `id`'s content measured as large as what it holds: none
+    /// of a viewport's room along the way it scrolls, and across, `id`'s
+    /// own width or height (`explicit_w`, `explicit_h`) where it has one.
+    /// With whether its viewport is in its flow: a horizontal scroll as
+    /// tall as what it holds, whose viewport takes the width `id` was last
+    /// laid out at, which says nothing of what it holds.
+    #[cold]
+    #[inline(never)]
+    fn scroll_natural(
+        &mut self,
+        id: NodeId,
+        explicit_w: Option<f32>,
+        explicit_h: Option<f32>,
+    ) -> Option<((f32, f32), bool)> {
+        let viewport = *self.children_raw(self.tree_node(id)).first()?;
+        let in_flow = !self.tree_node(viewport).style.absolute;
+        let content = *self.children_raw(self.tree_node(viewport)).first()?;
+        if self.tree_node(content).boxed & SCROLL_FITS == 0 {
+            return None;
+        }
+        let insets = self.content_insets(id);
+        let horizontal = matches!(
+            self.tree_node(content).kind,
+            NodeKind::Container(Layout::Row)
+        );
+        // Across, the room its viewport gives it there, as that layout asks
+        // (`scroll_content_relevant`): the same question, so the basis and
+        // the layout are one measure, kept.
+        let constraints = match horizontal {
+            true => Constraints {
+                percent_height: explicit_h.map(|h| (h - insets.top - insets.bottom).max(0.)),
+                ..Constraints::default()
+            },
+            false => Constraints {
+                percent_width: explicit_w.map(|w| (w - insets.left - insets.right).max(0.)),
+                ..Constraints::default()
+            },
+        };
+        let natural = self.measure(content, constraints);
+        let taken = u8::from(explicit_w.is_none()) | u8::from(explicit_h.is_none()) << 1;
+        let asked = self
+            .cold
+            .get_or_insert_default()
+            .scroll_naturals
+            .entry(id)
+            .or_default();
+        match asked.iter_mut().find(|(c, ..)| *c == constraints) {
+            Some(entry) => *entry = (constraints, natural, entry.2 | taken),
+            None => asked.push((constraints, natural, taken)),
+        }
+        Some((natural, in_flow))
+    }
+    /// Whether viewport `id`, just laid out alone, is a scroll view's whose
+    /// answers took its content's size (`scroll_natural`) and whose content
+    /// now answers otherwise there: then the scroll view's own answers have
+    /// changed, and its ancestors are laid out.
+    #[cold]
+    #[inline(never)]
+    fn scroll_natural_moved(&mut self, id: NodeId) -> bool {
+        let node = self.node(id);
+        let (Some(root), Some(&content)) = (node.parent, self.children_raw(node).first()) else {
+            return false;
+        };
+        if !node.style.absolute || self.tree_node(root).boxed & SCROLL_FITS == 0 {
+            return false;
+        }
+        let Some(asked) = self
+            .cold
+            .as_mut()
+            .and_then(|cold| cold.scroll_naturals.remove(&root))
+        else {
+            return false;
+        };
+        let moved = asked.iter().any(|&(constraints, was, taken)| {
+            let now = self.measure(content, constraints);
+            (taken & 1 != 0 && now.0 != was.0) || (taken & 2 != 0 && now.1 != was.1)
+        });
+        if !moved && let Some(cold) = self.cold.as_mut() {
+            cold.scroll_naturals.insert(root, asked);
+        }
+        moved
+    }
+    /// The children of `id`, a row or column whose length is fixed (its
+    /// `explicit_w` or `explicit_h`, with its padding along it), measured,
+    /// if one grows and clips or stops at a maximum: that one after the
+    /// others (`sole_flexed`), the line's one flexible child taking what
+    /// they leave, whatever its basis. Whether there was one (none
+    /// measured if not: an overlay, a line of no fixed length, or none).
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn line_deferring(
+        &mut self,
+        (id, layout, explicit_w, explicit_h): (NodeId, Layout, Option<f32>, Option<f32>),
+        (horizontal_padding, vertical_padding): (f32, f32),
+        ids: &[NodeId],
+        asked: &mut [Constraints],
+        sizes: &mut Vec<(f32, f32)>,
+        kept: &mut Vec<Constraints>,
+        allocated: &mut Vec<bool>,
+    ) -> bool {
+        let horizontal = layout == Layout::Row;
+        let (fixed, padding) = match horizontal {
+            true => (explicit_w, horizontal_padding),
+            false => (explicit_h, vertical_padding),
+        };
+        let Some(length) = fixed.filter(|_| layout != Layout::Overlay) else {
+            return false;
+        };
+        let Some(deferred) = ids
+            .iter()
+            .position(|child| may_defer(&self.tree_node(*child).style))
+        else {
+            return false;
+        };
+        for i in 0..ids.len() {
+            if i == deferred {
+                sizes.push((0., 0.));
+                kept.push(asked[i]);
+                continue;
+            }
+            let (size, under) = self.measure_kept(ids[i], asked[i]);
+            sizes.push(size);
+            kept.push(under);
+        }
+        allocated.clear();
+        allocated.resize(ids.len(), false);
+        let style = &self.tree_node(id).style;
+        let limit = match horizontal {
+            true => dimension(length, style.min_width, style.max_width),
+            false => dimension(length, style.min_height, style.max_height),
+        } - padding;
+        let gap = style.gap;
+        self.sole_flexed(
+            (deferred, horizontal, limit, gap),
+            ids,
+            asked,
+            sizes,
+            kept,
+            allocated,
+        );
+        true
+    }
+    /// Child `i` of a row or column whose length is fixed (`limit`, inside
+    /// its padding), a growing child left unmeasured: if it is the line's
+    /// one flexible child (the others neither grow nor shrink), its size is
+    /// what CSS's flexing gives it whatever its basis, where that is known
+    /// without it: what the others leave if it clips and shrinks too (its
+    /// automatic minimum is 0), or its maximum if they leave more (the
+    /// automatic minimum is no more than that). Measured there alone, its
+    /// content is laid out once, not for a basis as well. Otherwise it is
+    /// measured as every child is, for the flex rounds after.
+    #[cold]
+    #[inline(never)]
+    fn sole_flexed(
+        &mut self,
+        (i, horizontal, limit, gap): (usize, bool, f32, f32),
+        ids: &[NodeId],
+        asked: &mut [Constraints],
+        sizes: &mut [(f32, f32)],
+        kept: &mut [Constraints],
+        allocated: &mut [bool],
+    ) {
+        let main_margin = |s: &Style| match horizontal {
+            true => s.margin.left + s.margin.right,
+            false => s.margin.top + s.margin.bottom,
+        };
+        let style = &self.node(ids[i]).style;
+        let min_elsewhere = style
+            .layout_options
+            .as_deref()
+            .is_some_and(|o| match horizontal {
+                true => o.min_width.is_some(),
+                false => o.min_height.is_some(),
+            });
+        let clipped = clips(style) && style.flex_shrink > 0.;
+        let sole = style.flex_grow > 0.
+            && !min_elsewhere
+            && ids.iter().enumerate().all(|(j, child)| {
+                let s = &self.node(*child).style;
+                j == i || (s.flex_grow <= 0. && s.flex_shrink <= 0.)
+            });
+        let (own_min, max) = match horizontal {
+            true => (style.min_width, style.max_width),
+            false => (style.min_height, style.max_height),
+        };
+        let mut used = main_margin(style) + gap * ids.len().saturating_sub(1) as f32;
+        for (j, child) in ids.iter().enumerate() {
+            if j != i {
+                let size = sizes[j];
+                used += main_margin(&self.node(*child).style)
+                    + if horizontal { size.0 } else { size.1 };
+            }
+        }
+        let wanted = flexed(limit - used);
+        let size = dimension(wanted, own_min.or(Some(0.)), max);
+        // Grown to its maximum: its basis and its automatic minimum (capped
+        // by that maximum) decide nothing.
+        let capped = max.is_some_and(|max| wanted >= max);
+        if !sole || !(capped || (clipped && (size - wanted).abs() <= 0.001)) {
+            (sizes[i], kept[i]) = self.measure_kept(ids[i], asked[i]);
+            return;
+        }
+        match horizontal {
+            true => asked[i].force_width = Some(size),
+            false => asked[i].force_height = Some(size),
+        }
+        allocated[i] = true;
+        (sizes[i], kept[i]) = self.measure_kept(ids[i], asked[i]);
+    }
     /// `measured`, when nothing kept serves.
     /// A contents or zoomed node goes to `measure_special`.
     fn measure_uncached(&mut self, id: NodeId, constraints: Constraints) -> (f32, f32) {
@@ -15106,14 +15504,29 @@ impl Scene {
                 }));
                 sizes.clear();
                 kept.clear();
-                for i in 0..ids.len() {
-                    let (size, under) = self.measure_kept(ids[i], asked[i]);
-                    sizes.push(size);
-                    kept.push(under);
+                // In a line whose length is fixed, a child that grows and
+                // clips or stops at a maximum is measured after the others
+                // (`line_deferring`).
+                if self.tree_node(id).flags & DEFERS == 0
+                    || !self.line_deferring(
+                        (id, layout, explicit_w, explicit_h),
+                        (horizontal_padding, vertical_padding),
+                        &ids,
+                        &mut asked,
+                        &mut sizes,
+                        &mut kept,
+                        &mut allocated,
+                    )
+                {
+                    for i in 0..ids.len() {
+                        let (size, under) = self.measure_kept(ids[i], asked[i]);
+                        sizes.push(size);
+                        kept.push(under);
+                    }
+                    // Children whose main size flex distribution decided.
+                    allocated.clear();
+                    allocated.resize(ids.len(), false);
                 }
-                // Children whose main size flex distribution decided.
-                allocated.clear();
-                allocated.resize(ids.len(), false);
                 let main_margin = |s: &Style| {
                     if horizontal {
                         s.margin.left + s.margin.right
@@ -15486,7 +15899,27 @@ impl Scene {
                     weights,
                     margins,
                 });
-                (natural_w, natural_h)
+                // A scroll view nothing sizes along an axis is as large as
+                // what it holds there, as a CSS scroll container is: its
+                // viewport, placed at its size, gave none (out of its flow),
+                // or the width it was last laid out at (a horizontal one as
+                // tall as what it holds).
+                if layout == Layout::Overlay
+                    && style.clip
+                    && (explicit_w.is_none() || explicit_h.is_none())
+                    && self.tree_node(id).boxed & SCROLL_FITS != 0
+                    && let Some((natural, in_flow)) =
+                        self.scroll_natural(id, explicit_w, explicit_h)
+                {
+                    let width = if in_flow {
+                        natural.0
+                    } else {
+                        natural_w.max(natural.0)
+                    };
+                    (width, natural_h.max(natural.1))
+                } else {
+                    (natural_w, natural_h)
+                }
             }
         };
         width = dimension(
@@ -17151,6 +17584,11 @@ impl Scene {
             };
             if (self.measure_full(id, constraints) != size && !self.placed_alone(id))
                 || (!self.shrank.is_empty() && self.floor_dropped(id, constraints, size))
+                || (self
+                    .cold
+                    .as_ref()
+                    .is_some_and(|cold| !cold.scroll_naturals.is_empty())
+                    && self.scroll_natural_moved(id))
             {
                 // Not actually independent of its content: lay out normally.
                 relayout_all = true;
@@ -17473,11 +17911,32 @@ impl Scene {
             .entry(id)
             .or_insert(false);
     }
+    /// Mark scroll view `id`, and its `content`, as large as what it holds
+    /// along an axis nothing sizes it on, as a CSS scroll container (a
+    /// virtual list, which builds only the rows in view, is not).
+    #[doc(hidden)]
+    pub fn set_scroll_fits(&mut self, id: NodeId, content: NodeId) {
+        for node in [id, content] {
+            let held = self.node_mut(node);
+            held.boxed |= SCROLL_FITS;
+            if held.flags & SCROLL_COPY != 0 {
+                held.flags |= FITTING_CONTENT;
+            }
+            self.invalidate_layout(node);
+        }
+    }
     /// Mark `id` as scroll content: translating it reports a `ScrollMove`
     /// instead of damaging everything it paints, and it moves by whole
     /// device pixels (`set_pixel_scale`).
     pub fn set_scroll_copy(&mut self, id: NodeId, enabled: bool) {
-        self.node_mut(id).scroll_copy = enabled;
+        let node = self.node_mut(id);
+        node.flags &= !(SCROLL_COPY | FITTING_CONTENT);
+        if enabled {
+            node.flags |= SCROLL_COPY;
+            if node.boxed & SCROLL_FITS != 0 {
+                node.flags |= FITTING_CONTENT;
+            }
+        }
         if !enabled {
             self.scroll_exact.retain(|(n, _)| *n != id);
         }
@@ -17515,7 +17974,7 @@ impl Scene {
         let mut stack = vec![self.root()];
         while let Some(id) = stack.pop() {
             let node = self.node(id);
-            if node.scroll_copy {
+            if node.flags & SCROLL_COPY != 0 {
                 contents.push(id);
             }
             if matches!(node.kind, NodeKind::Quad(_) | NodeKind::Panel { .. }) {
@@ -17646,7 +18105,7 @@ impl Scene {
     /// `f32` `transform`.
     #[inline]
     fn exact_transform(&self, id: NodeId, node: &Node) -> (f64, f64) {
-        if node.scroll_copy {
+        if node.flags & SCROLL_COPY != 0 {
             return self.scroll_exact_or(id, node.transform);
         }
         (f64::from(node.transform.x), f64::from(node.transform.y))
@@ -21175,7 +21634,7 @@ mod tests {
                             }
                         };
                         if next(2) == 0 && !inside(to) {
-                            let scroll = scene.node(at).scroll_copy;
+                            let scroll = scene.node(at).flags & SCROLL_COPY != 0;
                             let from = scene.transform(at);
                             let again = scene.append(
                                 to,
@@ -21335,7 +21794,7 @@ mod tests {
                             }
                         };
                         if next(2) == 0 && !inside(to) {
-                            let scroll = scene.node(at).scroll_copy;
+                            let scroll = scene.node(at).flags & SCROLL_COPY != 0;
                             let from = scene.transform(at);
                             let again = scene.append(
                                 to,
@@ -23315,6 +23774,115 @@ mod tests {
     /// its last child growing, or a child appended, is laid out alone, its
     /// earlier children kept where they were, and every box is where a
     /// column built at the end puts it.
+    /// A row's one growing child, which the row's room grows past its
+    /// maximum (a chat's message bubble, as wide as its longest line up to a
+    /// limit): its size is that maximum whatever its basis, as CSS's
+    /// flexing gives it, so its text changing (on one line, its size kept)
+    /// lays it out at that width alone, the row left as it was.
+    #[test]
+    fn a_growing_child_held_at_its_maximum_is_laid_out_alone() {
+        let mut scene = Scene::new(800.0, 600.0);
+        scene.set_text_measurer(|text: &str, _: f32, limit: Option<f32>| {
+            let width = text.len() as f32 * 7.0;
+            (limit.map_or(width, |room| width.min(room)), 18.0)
+        });
+        let row = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Row),
+            Style {
+                width: Some(600.0),
+                ..Style::default()
+            },
+        );
+        let bubble = scene.append(
+            row,
+            NodeKind::Container(Layout::Column),
+            Style {
+                flex_grow: 1.0,
+                max_width: Some(400.0),
+                ..Style::default()
+            },
+        );
+        let said = scene.append(bubble, text("a reply"), Style::default());
+        scene.flush();
+        // Its row lays it out last, as it came (`DEFERS`).
+        assert!(scene.node(row).flags & DEFERS != 0);
+        let mut words = String::from("a reply");
+        for more in 0..3 {
+            // Shorter than the maximum: its basis is less than its size.
+            words.push_str(" and more");
+            let before = scene.measure_calls;
+            scene.set_text(said, words.as_str());
+            scene.flush();
+            assert!(
+                scene.measure_calls - before <= 2,
+                "grow {more}: {} measures",
+                scene.measure_calls - before
+            );
+            assert_eq!(scene.bounds(bubble).width, 400.0, "grow {more}");
+        }
+    }
+    /// A row on taffy's path (a child with a basis) of fixed height, whose
+    /// other child, stretched, holds text: that child is that height
+    /// whatever its text, so a change to the text lays it out once, at
+    /// it, as Blink does, not at its content's height first and then at
+    /// the row's.
+    #[test]
+    fn a_stretched_item_in_a_taffy_line_of_fixed_height_is_laid_out_once() {
+        let mut scene = Scene::new(800.0, 600.0);
+        scene.set_text_measurer(|text: &str, _: f32, limit: Option<f32>| {
+            let width = text.len() as f32 * 7.0;
+            let room = limit.unwrap_or(width).max(7.0);
+            (width.min(room), (width / room).ceil().max(1.0) * 18.0)
+        });
+        let row = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Row),
+            Style {
+                width: Some(600.0),
+                height: Some(100.0),
+                align: Align::Stretch,
+                ..Style::default()
+            },
+        );
+        scene.append(
+            row,
+            text("the rest"),
+            Style {
+                flex_grow: 1.0,
+                layout_options: Some(Arc::new(crate::layout::LayoutOptions {
+                    basis: Some(crate::layout::Length::Px(0.0)),
+                    ..Default::default()
+                })),
+                ..Style::default()
+            },
+        );
+        let pane = scene.append(
+            row,
+            NodeKind::Container(Layout::Column),
+            Style {
+                width: Some(100.0),
+                ..Style::default()
+            },
+        );
+        let said = scene.append(pane, text("a few words"), Style::default());
+        scene.flush();
+        assert_eq!(scene.bounds(pane).height, 100.0);
+        let mut words = String::from("a few words");
+        for more in 0..3 {
+            words.push_str(" and more");
+            let before = scene.measure_calls;
+            scene.set_text(said, words.as_str());
+            scene.flush();
+            // 11 when the pane was measured at its text's height first.
+            assert!(
+                scene.measure_calls - before <= 9,
+                "grow {more}: {} measures",
+                scene.measure_calls - before
+            );
+            assert_eq!(scene.bounds(pane).height, 100.0, "grow {more}");
+        }
+    }
     #[test]
     fn a_column_growing_at_its_end_lays_out_only_its_end() {
         let build = |words: &[String]| {
