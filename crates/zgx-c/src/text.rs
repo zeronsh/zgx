@@ -587,6 +587,59 @@ pub unsafe extern "C" fn zgx_markdown_parser_set(
     unsafe { lend_blocks(&parser.blocks(), f, data, user) };
 }
 
+/// Gives `parser` a text landing whole (a long reply loaded at once), as
+/// Luau's `ui.markdown { key, lazy }` does: one of `threshold` bytes or more
+/// that isn't an append is only scanned, each block but the last a stand-in
+/// `{ t = "pending", hint, lines, from, to }` (what it is by its first
+/// token, its lines, its bytes from 1) until `zgx_markdown_parser_step`
+/// parses it; a shorter one or an append parses as `zgx_markdown_parser_set`
+/// does. Its blocks are lent to `f` as `zgx_markdown`'s.
+///
+/// # Safety
+/// As `zgx_markdown_parser_set`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_markdown_parser_set_lazy(
+    parser: *mut zgx_script::markdown::Incremental,
+    text: *const u8,
+    len: usize,
+    threshold: usize,
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) {
+    // SAFETY: the caller's (each).
+    let (parser, text) = unsafe { (&mut *parser, crate::text(text, len).unwrap_or("")) };
+    parser.set_text_lazy(text, threshold);
+    // SAFETY: the caller's.
+    unsafe { lend_blocks(&parser.blocks(), f, data, user) };
+}
+
+/// Parses about `budget` bytes of `parser`'s pending blocks: block `first`
+/// (from 0, as the blocks are lent; below 0 none) before the others, then
+/// from the end back, as Luau's `lazy` text does each frame with `first`.
+/// Its blocks are lent to `f` (with `data` and `user`), and whether any are
+/// still pending returned.
+///
+/// # Safety
+/// `parser` came from `zgx_markdown_parser_new`, not freed; `f` is called
+/// with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_markdown_parser_step(
+    parser: *mut zgx_script::markdown::Incremental,
+    budget: usize,
+    first: i64,
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let parser = unsafe { &mut *parser };
+    let more = parser.parse_pending(budget, usize::try_from(first).ok());
+    // SAFETY: the caller's.
+    unsafe { lend_blocks(&parser.blocks(), f, data, user) };
+    more
+}
+
 /// Frees `parser`.
 ///
 /// # Safety

@@ -270,3 +270,49 @@ markdown_parses_into_blocks_and_streams :: proc(t: ^testing.T) {
 	grown = ui.markdown_parse(p, "A **bold** reply.\n\nNext", context.temp_allocator)
 	testing.expect(t, len(grown) == 2 && grown[1].runs[0].text == "Next")
 }
+
+// A long text landing whole comes back at once, its blocks but the last
+// pending, and parses over steps: the block asked for first, then the end
+// back.
+@(test)
+markdown_landing_whole_parses_over_steps :: proc(t: ^testing.T) {
+	b := strings.builder_make(context.temp_allocator)
+	for i in 1 ..= 200 {
+		if i > 1 {strings.write_string(&b, "\n\n")}
+		strings.write_string(&b, "Paragraph number ")
+		strings.write_int(&b, i)
+		strings.write_string(&b, " with a few more words.")
+	}
+	src := strings.to_string(b)
+	p := ui.markdown_parser()
+	defer ui.release_markdown_parser(p)
+	blocks := ui.markdown_parse_lazy(p, src, allocator = context.temp_allocator)
+	testing.expect_value(t, len(blocks), 200)
+	if len(blocks) < 200 {return}
+	testing.expect_value(t, blocks[0].kind, ui.Markdown_Block_Kind.Pending)
+	testing.expect_value(t, blocks[0].hint, "p")
+	testing.expect_value(t, blocks[0].lines, 1)
+	testing.expect_value(t, blocks[0].from, 1)
+	testing.expect_value(t, blocks[199].kind, ui.Markdown_Block_Kind.Paragraph)
+
+	// Block 3 first, with a budget of one block.
+	more: bool
+	blocks, more = ui.markdown_parse_pending(p, first = 3, budget = 1, allocator = context.temp_allocator)
+	testing.expect(t, more)
+	testing.expect_value(t, blocks[2].kind, ui.Markdown_Block_Kind.Paragraph)
+	testing.expect_value(t, blocks[2].runs[0].text, "Paragraph number 3 with a few more words.")
+	testing.expect_value(t, blocks[1].kind, ui.Markdown_Block_Kind.Pending)
+	testing.expect_value(t, blocks[198].kind, ui.Markdown_Block_Kind.Pending)
+	// Then from the end back.
+	blocks, more = ui.markdown_parse_pending(p, budget = 1, allocator = context.temp_allocator)
+	testing.expect_value(t, blocks[198].kind, ui.Markdown_Block_Kind.Paragraph)
+	testing.expect_value(t, blocks[197].kind, ui.Markdown_Block_Kind.Pending)
+	for more {blocks, more = ui.markdown_parse_pending(p, allocator = context.temp_allocator)}
+	for blk in blocks {testing.expect_value(t, blk.kind, ui.Markdown_Block_Kind.Paragraph)}
+
+	// A short text parses whole.
+	q := ui.markdown_parser()
+	defer ui.release_markdown_parser(q)
+	short := ui.markdown_parse_lazy(q, "one\n\ntwo", allocator = context.temp_allocator)
+	testing.expect(t, len(short) == 2 && short[0].kind == .Paragraph && short[1].kind == .Paragraph)
+}

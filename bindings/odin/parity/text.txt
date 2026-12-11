@@ -4,6 +4,13 @@
 Locale.get                                    locale_get
 Locale.peek                                   locale_peek
 Locale.set                                    set_locale
+MarkdownOptions.autolinks              Markdown_Options.autolinks
+MarkdownOptions.breaks                 Markdown_Options.breaks
+MarkdownOptions.first                  markdown_parse_pending.first
+MarkdownOptions.html_marks             Markdown_Options.html_marks
+MarkdownOptions.key                    markdown_parser
+MarkdownOptions.lazy                   markdown_parse_lazy
+MarkdownOptions.paths                  Markdown_Options.paths
 MarkdownViewProps.autolinks                   autolinks
 MarkdownViewProps.breaks                      breaks
 MarkdownViewProps.copy                        code_copy

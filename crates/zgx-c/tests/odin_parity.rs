@@ -108,7 +108,6 @@ const ODIN_LACKS: &[(&str, &str)] = &[
     ("ThemeTable", "a registered theme's name and kind"),
     ("ShaderPass", "a layer shader's passes"),
     ("LayerShaderOptions", "passes, images and geometry"),
-    ("MarkdownOptions", "lazy parsing and the first block"),
 ];
 
 /// Names a Rust item list declares at its top level, not hidden:
