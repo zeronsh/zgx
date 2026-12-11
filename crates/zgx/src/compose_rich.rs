@@ -758,6 +758,12 @@ pub(crate) fn opens(url: &str) -> bool {
             .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
     })
 }
+#[cfg(test)]
+thread_local! {
+    /// How often links and icons were placed (`mount_links`,
+    /// `mount_icons`): for tests that a scroll places none again.
+    pub(crate) static PLACED_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 pub(crate) fn mount_links(
     ui: &mut crate::widgets::Ui,
     owner: crate::scene::NodeId,
@@ -791,10 +797,10 @@ pub(crate) fn mount_links(
         /// Restyled under the pointer: no ring for hover.
         styled: Rc<Cell<bool>>,
     }
-    // Its box and its owner's, watched once it has a link to place: most
+    // Its box in its owner, watched once it has a link to place: most
     // paragraphs never do, and each box watched is published at every
-    // layout that moves it.
-    let mut observed: Option<(crate::reactive::Signal<Rect>, crate::reactive::Signal<Rect>)> = None;
+    // layout that moves it in its owner (not as a scroll moves both).
+    let mut observed: Option<crate::reactive::Signal<Rect>> = None;
     let engine = ui.observe_text_geometry_revision();
     let theme = ui.theme_scope();
     let weak = ui.downgrade();
@@ -812,6 +818,8 @@ pub(crate) fn mount_links(
     };
     ui.retain(owner, guard);
     ui.bind(owner, move || {
+        #[cfg(test)]
+        PLACED_RUNS.with(|runs| runs.set(runs.get() + 1));
         let data = content.get();
         let Some(mut ui) = weak.upgrade() else {
             return;
@@ -832,11 +840,9 @@ pub(crate) fn mount_links(
         if data.links.is_empty() && mounted.is_empty() {
             return;
         }
-        let (bounds, owner_bounds) = observed
-            .get_or_insert_with(|| (ui.observe_bounds(paragraph), ui.observe_bounds(owner)))
-            .clone();
-        let bounds = bounds.get();
-        let owner_bounds = owner_bounds.get();
+        let bounds = observed
+            .get_or_insert_with(|| ui.observe_bounds_within(paragraph, owner))
+            .get();
         let engine = engine.get();
         let key = (
             data.rich.clone(),
@@ -1106,8 +1112,8 @@ pub(crate) fn mount_links(
             style.height = Some(first.height);
             // Placed from the owner's content box: inside its padding and border.
             let padding = ui.scene.borrow().content_insets(owner);
-            style.margin.left = bounds.x - owner_bounds.x + first.x - padding.left;
-            style.margin.top = bounds.y - owner_bounds.y + first.y - padding.top;
+            style.margin.left = bounds.x + first.x - padding.left;
+            style.margin.top = bounds.y + first.y - padding.top;
             ui.scene.borrow_mut().set_style(entry.node, style);
             ui.set_disabled(entry.node, rects.is_empty());
             if !ui.scene.borrow().contains(owner) {
@@ -1164,10 +1170,7 @@ pub(crate) fn mount_icons(
 ) {
     use crate::scene::{NodeId, NodeKind, Style};
     // Watched once it has an icon, as links' boxes are (`mount_links`).
-    let mut observed: Option<(
-        crate::reactive::Signal<crate::scene::Rect>,
-        crate::reactive::Signal<crate::scene::Rect>,
-    )> = None;
+    let mut observed: Option<crate::reactive::Signal<crate::scene::Rect>> = None;
     let engine = ui.observe_text_geometry_revision();
     let weak = ui.downgrade();
     let mut mounted: Vec<NodeId> = Vec::new();
@@ -1176,6 +1179,8 @@ pub(crate) fn mount_icons(
     let mut geometry_key = None;
     let mut rects: Vec<Option<crate::scene::Rect>> = Vec::new();
     ui.bind(owner, move || {
+        #[cfg(test)]
+        PLACED_RUNS.with(|runs| runs.set(runs.get() + 1));
         let data = content.get();
         let Some(mut ui) = weak.upgrade() else {
             return;
@@ -1189,11 +1194,9 @@ pub(crate) fn mount_icons(
         if data.icons.is_empty() {
             return;
         }
-        let (bounds, owner_bounds) = observed
-            .get_or_insert_with(|| (ui.observe_bounds(paragraph), ui.observe_bounds(owner)))
-            .clone();
-        let bounds = bounds.get();
-        let owner_bounds = owner_bounds.get();
+        let bounds = observed
+            .get_or_insert_with(|| ui.observe_bounds_within(paragraph, owner))
+            .get();
         let engine = engine.get();
         let key = (data.rich.clone(), bounds.width.to_bits(), engine);
         if geometry_key.as_ref() != Some(&key) {
@@ -1225,9 +1228,8 @@ pub(crate) fn mount_icons(
                 width: Some(side),
                 height: Some(side),
                 margin: crate::scene::Insets {
-                    left: bounds.x - owner_bounds.x + rect.x + icon.inset - padding.left,
-                    top: bounds.y - owner_bounds.y + rect.y + (rect.height - side) / 2.
-                        - padding.top,
+                    left: bounds.x + rect.x + icon.inset - padding.left,
+                    top: bounds.y + rect.y + (rect.height - side) / 2. - padding.top,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1324,4 +1326,99 @@ pub(crate) fn mount_icons(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod placed_tests {
+    use super::PLACED_RUNS;
+    use crate::compose::prelude::*;
+    use crate::scene::Rect;
+    use crate::widgets::Ui;
+
+    fn runs() -> usize {
+        PLACED_RUNS.with(|runs| runs.get())
+    }
+
+    const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"#;
+
+    /// A transcript's rows: a box, and in it a padded paragraph with a
+    /// link and an icon, as a reply with a file chip.
+    fn row(index: usize, pad: &crate::reactive::Signal<f32>) -> View {
+        let pad = pad.clone();
+        let icon = super::SpanIcon {
+            svg: std::sync::Arc::new(crate::svg::SvgData::new(SVG.as_bytes()).unwrap()),
+            size: 10.,
+            gap: 4.,
+            tint: None,
+            bg: None,
+            radius: 0.,
+            pad: 0.,
+        };
+        let paragraph: View = rich_text()
+            .text_size(14.)
+            .child(text_span(format!("Row {index}: see ")))
+            .child(text_span("the docs").href("https://example.org"))
+            .child(text_span(" and ").icon(icon))
+            .child(text_span("a file"))
+            .into();
+        div()
+            .w_full()
+            .child(paragraph.reactive_style(move || Styles::new().p(pad.get())))
+    }
+
+    /// Where the first link's box is, in the window.
+    fn first_link(ui: &Ui) -> Rect {
+        let scene = ui.scene.borrow();
+        let mut found: Vec<Rect> = ui
+            .semantics
+            .borrow()
+            .iter()
+            .filter(|(_, s)| matches!(s.role, crate::semantics::Role::Link))
+            .map(|(id, _)| scene.bounds(id))
+            .collect();
+        found.sort_by(|a, b| a.y.total_cmp(&b.y));
+        found[0]
+    }
+
+    /// A scroll moves every row and its paragraph together: where the links
+    /// and icons sit in their paragraph holds, and placing them does not
+    /// run again. Padding moves the text in its paragraph's box: they are
+    /// placed again.
+    #[test]
+    fn a_scroll_places_no_link_or_icon_again() {
+        let mut ui = Ui::new(400., 300.);
+        let offset = ui.signal(0_f32);
+        let pad = ui.signal(4_f32);
+        let mut list = column();
+        for index in 0..40 {
+            list = list.child(row(index, &pad));
+        }
+        let mounted = ui.mount(scroll(offset.clone()).w_full().h(300.).child(list));
+        ui.prepare_frame();
+        let at_rest = first_link(&ui);
+        let before = runs();
+        assert!(before > 0, "placed once mounted");
+        for step in 1..=30 {
+            offset.set(step as f32 * 8.);
+            ui.prepare_frame();
+        }
+        assert_eq!(runs() - before, 0, "a scroll places nothing again");
+        let scrolled = first_link(&ui);
+        assert_eq!(scrolled.x, at_rest.x);
+        assert_eq!(scrolled.y, at_rest.y - 240., "the link moved with its row");
+        // Moved in its row: placed again, where the paragraph now is.
+        pad.set(10.);
+        ui.prepare_frame();
+        assert!(runs() > before, "a move in the box places them again");
+        let padded = first_link(&ui);
+        assert_eq!(padded.x, at_rest.x + 6.);
+        assert_eq!(
+            ui.observer_counts()[2],
+            40,
+            "one a paragraph, for its links and icons"
+        );
+        ui.remove(mounted.node());
+        ui.prepare_frame();
+        assert_eq!(ui.observer_counts()[2], 0, "gone with them");
+    }
 }
