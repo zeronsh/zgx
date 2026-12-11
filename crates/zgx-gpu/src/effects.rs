@@ -150,6 +150,27 @@ impl Slot {
             ],
         )
     }
+    /// Where this slot, composited at `bounds`, puts the target's points in
+    /// the atlas, in texels: a point `p` (logical) at `start + p / texel`.
+    /// And the texels it fills (its first, and how many across and down,
+    /// whole): `(start, texel, first, count)`.
+    pub(crate) fn texels(&self, bounds: Rect) -> ([f32; 2], f32, [f32; 2], [f32; 2]) {
+        let at = |at: u32, origin: f32| at as f32 + 1. - origin / self.texel;
+        let start = [
+            at(self.at.0, bounds.x + self.origin.0),
+            at(self.at.1, bounds.y + self.origin.1),
+        ];
+        let rect = bounds.expand(self.spread);
+        let first = [
+            (start[0] + rect.x / self.texel).round(),
+            (start[1] + rect.y / self.texel).round(),
+        ];
+        let count = [
+            (rect.width / self.texel).round(),
+            (rect.height / self.texel).round(),
+        ];
+        (start, self.texel, first, count)
+    }
 }
 /// A slot to draw this frame: its layer, its mask image, and its passes'
 /// quads (see effects.wgsl): across, where it blurs, then down.
@@ -281,7 +302,11 @@ impl GpuRenderer {
                 true => scene.drop_shadow(item.id).copied(),
                 false => None,
             };
-            let content = item.effects.filter_blur > 0. || scene.mask(item.id).is_some();
+            // (Faded over its shadow, its content in a slot too: the
+            // shadow's pipeline reads its alpha there, `Shading::ShadowUnder`.)
+            let content = item.effects.filter_blur > 0.
+                || scene.mask(item.id).is_some()
+                || (shadow.is_some() && item.effects.opacity < 1.);
             // Its content's slot, and its shadow's: the content's blur and
             // the shadow's together, as CSS chains them, tinted.
             let purposes = [

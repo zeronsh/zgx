@@ -1397,9 +1397,9 @@ const IMAGE_EFFECT_NAMES: [&str; 4] = [
 /// Layer effects' cells (`EFFECT_NAMES`): a box holding a bar on striped
 /// content, blurred (narrow, wide enough to be averaged down, and changing
 /// sigma), masked by a ramp (still and sliding), and both, and casting a
-/// drop shadow (hard, blurred, and under a content blur), with nothing
-/// first and at a few moments after, as this process draws them at
-/// `scale`. Each must change its cell: drawn as painted in both processes,
+/// drop shadow (hard, blurred, under a content blur, and faded with its
+/// caster), with nothing first and at a few moments after, as this process
+/// draws them at `scale`. Each must change its cell: drawn as painted in both processes,
 /// they would match.
 #[cfg(windows)]
 fn effect_frames(scale: f32) -> Vec<Vec<u8>> {
@@ -1534,6 +1534,25 @@ fn effect_frames(scale: f32) -> Vec<Vec<u8>> {
                         }),
                     );
                 }
+                // Faded, over its shadow (`Shading::ShadowUnder`): its
+                // translucent fill lets part of the shadow through.
+                "shadow faded" => {
+                    scene.set_drop_shadow(
+                        id,
+                        Some(DropShadow {
+                            offset: Transform { x: 5., y: 5. },
+                            blur: 1.5,
+                            color: Color(200, 30, 60, 255),
+                        }),
+                    );
+                    scene.set_effects(
+                        id,
+                        Effects {
+                            opacity: 0.7 - 0.2 * m,
+                            ..Effects::default()
+                        },
+                    );
+                }
                 name => unreachable!("{name}"),
             }
         }
@@ -1558,7 +1577,7 @@ fn effect_frames(scale: f32) -> Vec<Vec<u8>> {
 }
 /// The layer effects' cells (`effect_frames`), in their order.
 #[cfg(windows)]
-const EFFECT_NAMES: [&str; 10] = [
+const EFFECT_NAMES: [&str; 11] = [
     "blur 1.5",
     "blur 6",
     "blur 24",
@@ -1569,6 +1588,7 @@ const EFFECT_NAMES: [&str; 10] = [
     "shadow",
     "shadow blurred",
     "shadow under blur",
+    "shadow faded",
 ];
 
 /// The suite's view's frames at `scale`.

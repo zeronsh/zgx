@@ -615,6 +615,68 @@ fn a_blurred_layers_drop_shadow_lies_under_its_box() {
     }
 }
 
+/// Opacity fades a drop-shadowed node and its shadow as one group, as CSS's
+/// `opacity` does: where the node covers its own shadow, the shadow doesn't
+/// show through it; beside it, the shadow fades with it. Fading on costs
+/// composites alone: no repaint, no effect pass.
+#[test]
+fn opacity_fades_a_drop_shadow_and_its_caster_as_one() {
+    let _gpu_fixture = gpu_fixture();
+    let white = Color(255, 255, 255, 255);
+    let opacity = |opacity: f32| Effects {
+        opacity,
+        ..Effects::default()
+    };
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        rect(&mut scene, 0., 0., (SIZE as f32, SIZE as f32), white);
+        let square = rect(&mut scene, 80., 80., (40., 40.), RED);
+        scene.set_drop_shadow(
+            square,
+            Some(DropShadow {
+                offset: Transform { x: 10., y: 10. },
+                blur: 0.,
+                color: Color(0, 255, 0, 255),
+            }),
+        );
+        scene.set_effects(square, opacity(0.5));
+        let (_, p) = render(&mut gpu, &mut scene);
+        let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
+        // Over its shadow: the square alone, half over white.
+        let over = pixel(&p, 115, 115);
+        assert!(
+            near(over, [255, 128, 128, 255]),
+            "direct={direct}: {over:?}"
+        );
+        // Beside it: the square, and its shadow, each half over white.
+        let square_alone = pixel(&p, 85, 85);
+        assert!(
+            near(square_alone, [255, 128, 128, 255]),
+            "direct={direct}: {square_alone:?}"
+        );
+        let shadow_alone = pixel(&p, 125, 125);
+        assert!(
+            near(shadow_alone, [128, 255, 128, 255]),
+            "direct={direct}: {shadow_alone:?}"
+        );
+        // Fading on: composited again, its layer and slots kept.
+        scene.set_effects(square, opacity(0.25));
+        let (stats, p) = render(&mut gpu, &mut scene);
+        assert_eq!(stats.layer_repaints, 0, "direct={direct}");
+        assert_eq!(stats.effect_passes, 0, "direct={direct}");
+        let over = pixel(&p, 115, 115);
+        assert!(
+            near(over, [255, 191, 191, 255]),
+            "direct={direct}: {over:?}"
+        );
+        // Opaque again: as it draws with no opacity at all.
+        scene.set_effects(square, opacity(1.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 115, 115), [255, 0, 0, 255], "direct={direct}");
+        assert_eq!(pixel(&p, 125, 125), [0, 255, 0, 255], "direct={direct}");
+    }
+}
+
 /// A drop-shadowed caster half out of its clip, then, in one frame, its
 /// child resized (its ink worked out again) and the caster moved wholly out
 /// of the clip: its shadow, still inside, still draws (the paint walk culls

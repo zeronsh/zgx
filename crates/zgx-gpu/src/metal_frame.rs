@@ -100,6 +100,9 @@ pub(crate) struct MetalFrame {
     /// The image effects' pipeline (image_effects.wgsl), with the first
     /// image drawn with one (`None`: it did not compile).
     image_effects: std::cell::OnceCell<Option<Pipeline>>,
+    /// Faded layers' drop shadows' pipeline (`crate::shadow_under_source`),
+    /// with the first drawn (`None`: it did not compile).
+    shadow_under: std::cell::OnceCell<Option<Pipeline>>,
     /// The corners module's pipeline (`crate::continuous_source`: corners
     /// past a box's middle, continuous corners), compiled with the first
     /// frame drawing one (`None`: it did not compile).
@@ -303,6 +306,7 @@ impl MetalFrame {
             effects: std::cell::OnceCell::new(),
             fills: Default::default(),
             image_effects: std::cell::OnceCell::new(),
+            shadow_under: std::cell::OnceCell::new(),
             corners: std::cell::OnceCell::new(),
             nearest: std::cell::OnceCell::new(),
             polyline: std::cell::OnceCell::new(),
@@ -426,6 +430,26 @@ impl MetalFrame {
                         &self.device,
                         "vs",
                         "zgx_image_effect",
+                        MTLPixelFormat::BGRA8Unorm,
+                        Blend::Over,
+                    )
+                    .ok()
+            })
+            .is_some()
+    }
+
+    /// Whether faded layers' drop shadows can be drawn here
+    /// (`Shading::ShadowUnder`): their pipeline, compiled now from the same
+    /// module as wgpu's (`crate::shadow_under_source`) if new.
+    pub(crate) fn shadow_under(&self) -> bool {
+        self.shadow_under
+            .get_or_init(|| {
+                Library::new(&self.device, &crate::shadow_under_source(), Kind::Quads)
+                    .ok()?
+                    .pipeline(
+                        &self.device,
+                        "vs",
+                        "zgx_shadow_under",
                         MTLPixelFormat::BGRA8Unorm,
                         Blend::Over,
                     )
@@ -653,6 +677,12 @@ impl MetalFrame {
                 .unwrap_or_else(|| self.plain.clone()),
             Shading::ImageEffect => self
                 .image_effects
+                .get()
+                .cloned()
+                .flatten()
+                .unwrap_or_else(|| self.plain.clone()),
+            Shading::ShadowUnder => self
+                .shadow_under
                 .get()
                 .cloned()
                 .flatten()
@@ -1049,6 +1079,7 @@ impl Frame {
                 | Shading::Blend
                 | Shading::FilterBlend(_)
                 | Shading::ImageEffect
+                | Shading::ShadowUnder
                 | Shading::Polyline
                 | Shading::SourceIn
                 | Shading::Behind
