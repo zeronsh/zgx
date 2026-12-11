@@ -2540,7 +2540,9 @@ fn rasterize_scaled(
     let lines = raster.layout(text, size, width, height, font);
     let runs = crate::text::LaidRuns::new(&lines);
     // Canvas text has no line box: a normal line measured at 1x.
-    let glyphs = crate::styled_glyphs(Vec::new(), runs, scale, false, |_, _| 0);
+    let glyphs = crate::text::without_line_phase(|| {
+        crate::styled_glyphs(Vec::new(), runs, scale, false, |_, _| 0)
+    });
     let smoothing = crate::text::smoothing(color);
     glyphs
         .into_iter()
