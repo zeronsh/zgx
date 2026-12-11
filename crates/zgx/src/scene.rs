@@ -40,12 +40,14 @@ impl NodeId {
     }
 }
 /// A child of a line whose flexible lengths resolve out of line
-/// (`flex_rounds_clamped`): its factor, its base before its limits, the
-/// limits, its target and how far its limits moved it, and whether it is
+/// (`flex_rounds_clamped`): its factor, its base before its limits (and its
+/// content's part of it), the limits, its target and how far its limits moved it, and whether it is
 /// frozen.
 struct FlexItem {
     factor: f32,
     base: f32,
+    /// Its base less its padding and border: what shrinking weighs.
+    inner: f32,
     min: Option<f32>,
     max: Option<f32>,
     target: f32,
@@ -2159,6 +2161,11 @@ const FLOORED: u8 = 4;
 /// or such a style is given, never cleared: a stale one costs the line
 /// that resolution.
 const FLEX_CLAMPS: u8 = 8;
+/// `Node::flags`: a row or column a child of which has padding or a border
+/// (`FLOORED`, shifted), so its flexible lengths resolve out of line as it
+/// shrinks: CSS weighs a shrinking child by its content alone. Set as such
+/// a child comes or such a style or kind is given, never cleared.
+const SHRINKS_PADDED: u8 = FLOORED << 4;
 /// Repaints a scene holds for a renderer before giving up on its patching
 /// (`Scene::repaints`): past them, it would draw the frame whole anyway.
 const REPAINTS_KEPT: usize = 1 << 14;
@@ -6878,6 +6885,13 @@ impl Scene {
             self.given_styles.remove(&id);
             self.keep_contents_style(id, own);
             self.set_special(id, CONTENTS, true);
+            // Its box is its lead's, whose padding it can't see: a shrinking
+            // line weighs it out of line (`main_insets`).
+            let node = self.node_mut(id);
+            node.flags |= FLOORED;
+            if let Some(parent) = node.parent {
+                self.node_mut(parent).flags |= SHRINKS_PADDED;
+            }
             self.sync_contents(id);
         } else {
             let own = self.contents_styles.remove(&id).unwrap_or_default();
@@ -9026,6 +9040,9 @@ impl Scene {
             let node = self.node_mut(id);
             if layout_bordered(&node.kind) {
                 node.flags |= FLOORED;
+                if let Some(parent) = node.parent {
+                    self.node_mut(parent).flags |= SHRINKS_PADDED;
+                }
             }
             self.invalidate_layout(id);
         }
@@ -9207,8 +9224,10 @@ impl Scene {
         if style.absolute {
             self.note_static_place(parent, self_aligned(&style));
         }
-        if clamps_flex(&style) {
-            self.node_mut(parent).flags |= FLEX_CLAMPS;
+        let floored = floors(&style, &kind);
+        let line = (u8::from(clamps_flex(&style)) * FLEX_CLAMPS) | (floored << 4);
+        if line != 0 {
+            self.node_mut(parent).flags |= line;
         }
         // It runs as its parent does until it says otherwise (and the
         // parent must be live).
@@ -9225,7 +9244,7 @@ impl Scene {
         if given.is_some() {
             style = laid_out_style(style, way);
         }
-        let flags = floors(&style, &kind);
+        let flags = floored;
         let node = Node {
             cursor: None,
             parent: Some(parent),
@@ -9371,8 +9390,11 @@ impl Scene {
         if self.node(id).style.absolute {
             self.note_static_place(parent, self_aligned(&self.node(id).style));
         }
-        if clamps_flex(&self.node(id).style) {
-            self.node_mut(parent).flags |= FLEX_CLAMPS;
+        let child = self.node(id);
+        let line =
+            (u8::from(clamps_flex(&child.style)) * FLEX_CLAMPS) | ((child.flags & FLOORED) << 4);
+        if line != 0 {
+            self.node_mut(parent).flags |= line;
         }
         self.mark_subtree_moved(id);
         self.invalidate_layout(parent);
@@ -11171,17 +11193,20 @@ impl Scene {
         {
             self.note_static_place(parent, self_aligned(&style));
         }
-        if clamps_flex(&style)
+        // Padding come (`paints`, as a change of padding is).
+        let padded = paints && (style.padding != 0.0 || style.padding_edges.is_some());
+        let line =
+            (u8::from(clamps_flex(&style)) * FLEX_CLAMPS) | (u8::from(padded) * SHRINKS_PADDED);
+        if line != 0
             && let Some(parent) = self.node(id).parent
         {
-            self.node_mut(parent).flags |= FLEX_CLAMPS;
+            self.node_mut(parent).flags |= line;
         }
         if !places_at_start(style.justify, style.align) {
             self.note_static_places(id);
         }
         let node = self.node_mut(id);
-        // Padding come (`paints`, as a change of padding is).
-        if paints && (style.padding != 0.0 || style.padding_edges.is_some()) {
+        if padded {
             node.flags |= FLOORED;
         }
         node.style = style;
@@ -14867,7 +14892,9 @@ impl Scene {
         items.clear();
         let mut margins = 0.0_f32;
         for (i, &child) in ids.iter().enumerate() {
-            let s = &self.node(child).style;
+            let node = self.node(child);
+            let padded = node.flags & FLOORED != 0;
+            let s = &node.style;
             let factor = if growing { s.flex_grow } else { s.flex_shrink }.max(0.0);
             let options = s.layout_options.as_deref();
             let (own_min, set_elsewhere, max, size, margin) = if horizontal {
@@ -14919,9 +14946,16 @@ impl Scene {
             let frozen = factor == 0.0
                 || (growing && base > hypothetical)
                 || (!growing && base < hypothetical);
+            // Padding and a border (`FLOORED`) only where it has any.
+            let inner = if growing || !padded {
+                base
+            } else {
+                (base - self.main_insets(child, horizontal)).max(0.0)
+            };
             items.push(FlexItem {
                 factor,
                 base,
+                inner,
                 min,
                 max,
                 target: hypothetical,
@@ -14955,7 +14989,7 @@ impl Scene {
                 if growing {
                     it.factor
                 } else {
-                    it.factor * it.base
+                    it.factor * it.inner
                 }
             };
             let total: f32 = items.iter().filter(|it| !it.frozen).map(weight).sum();
@@ -15004,6 +15038,24 @@ impl Scene {
             (sizes[i], kept[i]) = self.measure_kept(child, asked[i]);
         }
         self.flex_items = items;
+    }
+    /// `id`'s padding and border along an axis (`horizontal`, or down): the
+    /// part of its flex base size that is not content. A contents node's
+    /// own count for nothing: its box is the one it lays out as.
+    #[inline(never)]
+    fn main_insets(&self, mut id: NodeId, horizontal: bool) -> f32 {
+        while self.node(id).contents() {
+            match self.children_raw(self.node(id)).last() {
+                Some(&lead) => id = lead,
+                None => return 0.0,
+            }
+        }
+        let (padding, border) = (self.padding(id), self.layout_border(id));
+        if horizontal {
+            padding.left + padding.right + border.left + border.right
+        } else {
+            padding.top + padding.bottom + border.top + border.bottom
+        }
     }
     /// `id`'s size along an axis (`horizontal`, or down) under `asked`, its
     /// own minimum and maximum there set aside: its flex base size, where
@@ -15352,7 +15404,7 @@ impl Scene {
                     // clips (a scroll container's is 0) or sets its own.
                     floors.clear();
                     floors.resize(ids.len(), None);
-                    let clamps = self.tree_node(id).flags & FLEX_CLAMPS != 0;
+                    let line = self.tree_node(id).flags;
                     // One round: a round that stops no child is the
                     // last, and one that stops a child goes on out of line.
                     'round: {
@@ -15424,10 +15476,19 @@ impl Scene {
                             } else {
                                 dimension(wanted, min, s.max_height)
                             };
-                            // A line with a limit or a factor under one (set
-                            // as styles change) resolves as CSS does, out of
-                            // line, as does one whose child is held here.
-                            if clamps || (size - wanted).abs() > 0.001 {
+                            // A line with a limit or a factor under one, or
+                            // shrinking with padding (set as styles change),
+                            // resolves as CSS does, out of line, as does one
+                            // whose child is held here.
+                            if line
+                                & if remaining < 0.0 {
+                                    FLEX_CLAMPS | SHRINKS_PADDED
+                                } else {
+                                    FLEX_CLAMPS
+                                }
+                                != 0
+                                || (size - wanted).abs() > 0.001
+                            {
                                 // The others' shares this round are given
                                 // again: out of line, measured once, from
                                 // this child (held there, and marked shrunk,
