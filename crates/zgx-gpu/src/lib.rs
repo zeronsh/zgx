@@ -8896,6 +8896,21 @@ impl GpuRenderer {
                 root.x + ((bounds.x - root.x) * scale).floor() / scale,
                 root.y + ((bounds.y - root.y) * scale).floor() / scale,
             ),
+            // At the device's scale, its texels on the device's pixels,
+            // counted from its box's corner as the walk paints it
+            // (`Scene::snapped_bounds`: a box 10 points in at 1.25x from
+            // 13, not layout's 12.5): from layout's corner, every edge of
+            // a filtered, masked or clipped box composited resampled half
+            // a pixel off, a blended row.
+            (false, None) if exact && scene.pixel_scale() > 0. => {
+                let pixels = scene.pixel_scale();
+                let corner = |at: f32| (at * pixels + 0.5).floor() / pixels;
+                let (left, top) = (corner(root.x), corner(root.y));
+                (
+                    left + ((bounds.x - left) * scale + 1e-3).floor() / scale,
+                    top + ((bounds.y - top) * scale + 1e-3).floor() / scale,
+                )
+            }
             (false, None) if magnifying => (
                 on_grid(bounds.x, root.x, phase.0),
                 on_grid(bounds.y, root.y, phase.1),
