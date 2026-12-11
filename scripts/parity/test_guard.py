@@ -97,6 +97,14 @@ class GuardTests(unittest.TestCase):
         self.assertIn("| new | 1x | not in the baseline |", out)
         self.assertIn("| b | 1x | gone from the run |", out)
 
+    def test_a_run_where_nothing_moved_still_leaves_its_report_to_bless_from(self):
+        self.bless(report({"a": 1.0}))
+        diffs = os.path.join(self.dir, "diffs")
+        code, _ = self.check(report({"a": 1.0}), diffs)
+        self.assertEqual(code, 0)
+        for name in ("report.json", "report.txt"):
+            self.assertTrue(os.path.exists(os.path.join(diffs, name)), name)
+
     def test_a_moved_scene_s_pictures_and_where_they_differ(self):
         self.bless(report({"a": 1.0}))
         now = self.run_dir(report({"a": 2.0}), "now")
