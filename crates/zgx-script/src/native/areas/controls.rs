@@ -738,15 +738,28 @@ unsafe fn kind_made<const COMPOSED: bool>(
             }
         }
         kind::SLIDER => {
-            let value = unsafe { r.value_of::<f32>(tag::STATE_F32) }?;
+            // An `F32`, or a number state (a form's number field).
+            let value = match unsafe { r.value_of::<f32>(tag::STATE_F32) } {
+                Some(value) => Ok(value),
+                None => Err(unsafe { r.value_of::<f64>(tag::STATE_NUM) }?),
+            };
             let (min, max) = (r.min.unwrap_or(0.) as f32, r.max.unwrap_or(1.) as f32);
             if !(min.is_finite() && max.is_finite() && min < max) {
                 return None;
             }
-            let view = slider(r.label, value, min..=max);
-            match r.step.map(|s| s as f32) {
-                Some(step) if step.is_finite() && step > 0. => view.step(step),
-                _ => view,
+            let (label, step) = (r.label, r.step.map(|s| s as f32));
+            let made = move |value: Signal<f32>| {
+                let view = slider(label, value, min..=max);
+                match step {
+                    Some(step) if step.is_finite() && step > 0. => view.step(step),
+                    _ => view,
+                }
+            };
+            match value {
+                Ok(value) => made(value),
+                Err(number) => zgx::compose::component(move |cx| {
+                    made(bridged(cx, number, |v| *v as f32, |v| f64::from(*v)))
+                }),
             }
         }
         kind::PROGRESS => {
@@ -798,11 +811,32 @@ unsafe fn library<const COMPOSED: bool>(
     let view = match kind {
         kind::SEPARATOR => separator(r.vertical),
         kind::SEGMENTED => {
-            // SAFETY: the caller's.
-            let value = unsafe { r.value_of::<i64>(tag::STATE_INT) }?;
+            // The chosen option's place (an `Int`), or its text (a text
+            // state: a form's text field).
+            // SAFETY (each): the caller's.
+            let value = match unsafe { r.value_of::<i64>(tag::STATE_INT) } {
+                Some(value) => Ok(value),
+                None => Err(unsafe { r.value_of::<String>(tag::STATE_STR) }?),
+            };
             let (label, options) = (r.label, r.texts);
             component(move |cx| {
-                let selected = bridged(cx, value, |v| (*v).max(0) as usize, |i| *i as i64);
+                let selected = match value {
+                    Ok(value) => bridged(cx, value, |v| (*v).max(0) as usize, |i| *i as i64),
+                    Err(text) => {
+                        let (names, back, kept) = (options.clone(), options.clone(), text.clone());
+                        bridged(
+                            cx,
+                            text,
+                            // Not one of them: none chosen, the text kept.
+                            move |t| names.iter().position(|o| o == t).unwrap_or(usize::MAX),
+                            move |i| {
+                                back.get(*i)
+                                    .cloned()
+                                    .unwrap_or_else(|| kept.with_untracked(Clone::clone))
+                            },
+                        )
+                    }
+                };
                 segmented(label, selected, options)
             })
         }

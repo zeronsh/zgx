@@ -168,7 +168,7 @@ pub(crate) fn forget_headless(id: WindowId) {
         if m.get() == id {
             m.set(0);
             // Its commands were made on its runtime.
-            commands::clear();
+            forget_commands();
         }
     });
 }
@@ -182,6 +182,11 @@ pub(crate) fn end_app() {
     MENUS.with(|m| m.borrow_mut().take());
     MENU_ACTION.with(|m| m.set(None));
     SET_MENUS.with(|m| m.borrow_mut().clear());
+    forget_commands();
+}
+/// Every command gone, and what followed their keys.
+fn forget_commands() {
+    KEYS_FOLLOWED.with(|k| k.borrow_mut().clear());
     commands::clear();
 }
 
@@ -1458,6 +1463,14 @@ pub struct RawCommand {
     pub menu: RawStr,
     pub key: RawStr,
     pub flags: u32,
+    /// A text state holding its key, followed (the menus rebound as it
+    /// changes), in place of `key`; null: `key`.
+    pub key_state: *const c_void,
+}
+
+thread_local! {
+    /// What follows each command's key state, by its id.
+    static KEYS_FOLLOWED: RefCell<HashMap<String, Effect>> = RefCell::default();
 }
 
 /// Adds a command to the app's menus (in place of one with its id), run by
@@ -1496,6 +1509,40 @@ pub unsafe extern "C" fn zgx_command_add(
             owned(raw.key),
         )
     };
+    // SAFETY: the caller's: a live text state, or null.
+    let key_state = (!raw.key_state.is_null())
+        .then(|| Signal::clone(&*unsafe { lent::<String>(raw.key_state) }));
+    let key = match &key_state {
+        Some(state) => state.with_untracked(Clone::clone),
+        None => key,
+    };
+    // Its key followed: the list's command rebound, the menus again.
+    let followed = key_state.map(|state| {
+        let id = id.clone();
+        main.runtime.effect(move || {
+            let key = state.get();
+            let key = (!key.is_empty()).then_some(key);
+            let Some(list) = commands::made() else {
+                return;
+            };
+            let changed = list.with_untracked(|all| all.iter().any(|c| c.id == id && c.key != key));
+            if changed {
+                list.update(|all| {
+                    if let Some(c) = all.iter_mut().find(|c| c.id == id) {
+                        c.key = key;
+                    }
+                });
+                let _ = publish();
+            }
+        })
+    });
+    KEYS_FOLLOWED.with(|k| {
+        let mut k = k.borrow_mut();
+        match followed {
+            Some(effect) => k.insert(id.clone(), effect),
+            None => k.remove(&id),
+        }
+    });
     let command = commands::AppCommand {
         title: if title.is_empty() { id.clone() } else { title },
         id,
@@ -1527,6 +1574,7 @@ pub unsafe extern "C" fn zgx_command_remove(id: *const u8, len: usize) -> bool {
     let Some(id) = (unsafe { text(id, len) }) else {
         return false;
     };
+    KEYS_FOLLOWED.with(|k| k.borrow_mut().remove(id));
     let had = commands::remove(id);
     if had {
         let _ = publish();

@@ -147,6 +147,9 @@ bool zgx_has_native_app_menu(void);
 typedef struct zgx_app_command {
     zgx_str id, title, menu, key;
     uint32_t flags;
+    /* A text state holding its key, followed (the menus rebound as it
+     * changes), in place of key; null: key. */
+    const void *key_state;
 } zgx_app_command;
 bool zgx_command_add(const zgx_app_command *command, zgx_callback run, void *data, void *user, zgx_free free);
 bool zgx_command_remove(const uint8_t *id, size_t len);

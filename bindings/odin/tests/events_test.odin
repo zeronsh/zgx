@@ -139,6 +139,57 @@ a_drag_carries_its_payload_to_the_destination_that_takes_it :: proc(t: ^testing.
 
 drag_ended: bool
 
+// A drag source's own, told apart by its data.
+Drag_Source :: struct {
+	ended, dropped, previews, exports, leaves: int,
+}
+// What a target takes: payloads its `want` holds.
+Drop_Target :: struct {
+	want, took: u64,
+}
+
+@(test)
+drag_handlers_hear_their_own_data :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	one, two := Drag_Source{}, Drag_Source{}
+	target := Drop_Target{want = 2}
+	ended :: proc(payload: u64, dropped: bool, data: rawptr) {
+		s := cast(^Drag_Source)data
+		s.ended += 1
+		if dropped {s.dropped += 1}
+	}
+	preview :: proc(payload: int, data: rawptr) -> ui.Node {
+		(cast(^Drag_Source)data).previews += 1
+		return ui.text({"preview"})
+	}
+	export :: proc(payload: u64, out: ui.Drag_Export, data: rawptr) {(cast(^Drag_Source)data).exports += 1}
+	ui.mount(h, ui.column({
+		ui.gap(40),
+		ui.text({ui.on_drag(proc() -> (u64, bool) {return 1, true}), ui.on_drag_end(ended, &one), ui.drag_preview(preview, &one), ui.drag_export(export, &one), "one"}),
+		ui.text({ui.on_drag(proc() -> (u64, bool) {return 2, true}), ui.on_drag_end(ended, &two), ui.drag_preview(preview, &two), ui.drag_export(export, &two), "two"}),
+		ui.column({
+			ui.p(20),
+			ui.drop_when(proc(payload: u64, data: rawptr) -> bool {return payload == (cast(^Drop_Target)data).want}, &target),
+			ui.on_drop(proc(payload: u64, at: ui.Drag, data: rawptr) {(cast(^Drop_Target)data).took = payload}, &target),
+			ui.text({"target"}),
+		}),
+	}))
+	// One's payload isn't the target's: not taken, and only one hears.
+	testing.expect(t, ui.drag_to(h, "one", "target"))
+	testing.expect_value(t, target.took, 0)
+	testing.expect_value(t, one.ended, 1)
+	testing.expect_value(t, one.dropped, 0)
+	testing.expect_value(t, two.ended, 0)
+	testing.expect(t, one.exports == 1 && two.exports == 0)
+	// Two's is.
+	testing.expect(t, ui.drag_to(h, "two", "target"))
+	testing.expect_value(t, target.took, 2)
+	testing.expect(t, two.ended == 1 && two.dropped == 1)
+	testing.expect_value(t, one.ended, 1)
+	testing.expect(t, one.previews >= 1 && two.previews >= 1)
+}
+
 // What the export below was asked for: this test's alone.
 exported_payload: u64
 exports: int
