@@ -1868,6 +1868,8 @@ fn spans_cover(clip: Rect, rects: impl Iterator<Item = Rect>, scale: f32) -> boo
 /// Its colour is read when quads are made, from the retained rich text.
 /// `FINE`: in a layer rasterized finer than it shows, `fine` times
 /// (`GpuRenderer::fine`); the copy for every other text has no such code.
+/// `font` is plain text's, whose line height says whether its lines' heights
+/// were set (`text::sets_lines`); rich text's runs say it.
 #[inline]
 fn glyphs_of<'a, const FINE: bool>(
     glyphs: Vec<Glyph>,
@@ -1876,14 +1878,21 @@ fn glyphs_of<'a, const FINE: bool>(
     rich: Option<&zgx::rich_text::RichText>,
     scale: f32,
     fine: f32,
+    font: &zgx::text_layout::FontStyle,
 ) -> Vec<Glyph> {
+    // Lines whose heights were set (`text::sets_lines`): a rich paragraph's
+    // first run's, else the text's font's.
+    let set = match rich {
+        Some(rich) => text::rich_sets_lines(rich),
+        None => text::sets_lines(font),
+    };
     match rich {
         // Glyphs come mostly in their run's order: the run of the last one
         // is tried first, and searched for (`run_at`) only when it isn't
         // this one's (runs cover the text in order, `RichText::new`).
         Some(rich) => {
             let mut current = 0;
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, |line, glyph| {
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, set, |line, glyph| {
                 let byte = starts[line] + glyph.start;
                 if !rich.runs()[current].range.contains(&byte) {
                     current = text::run_at(rich, byte);
@@ -1892,7 +1901,7 @@ fn glyphs_of<'a, const FINE: bool>(
             })
         }
         // Every plain buffer here uses text::attrs, without colour spans.
-        None => styled_glyphs::<FINE>(glyphs, runs, scale, fine, |_, _| 0),
+        None => styled_glyphs::<FINE>(glyphs, runs, scale, fine, set, |_, _| 0),
     }
 }
 /// The scale below which text is drawn for a low-density screen: glyphs on
@@ -1934,15 +1943,17 @@ fn glyph_texture(color: bool, scale: f32) -> f32 {
         1.
     }
 }
-/// `glyphs_of`, each glyph's run from `style` (given its line).
+/// `glyphs_of`, each glyph's run from `style` (given its line); `set`,
+/// the lines' heights set (`text::sets_lines`).
 fn styled_glyphs<'a, const FINE: bool>(
     mut glyphs: Vec<Glyph>,
     mut runs: impl text::StrutRuns<'a>,
     scale: f32,
     fine: f32,
+    set: bool,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> usize,
 ) -> Vec<Glyph> {
-    let mut baselines = text::Baselines::default();
+    let mut baselines = text::Baselines::new(set);
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
@@ -9095,6 +9106,21 @@ impl GpuRenderer {
                 let (px, py) = grid.point(bounds.x, bounds.y);
                 (bounds.x - back(px, grid.a), bounds.y - back(py, grid.d))
             }
+            // At its target's scale and not turned: its texels on the
+            // target's pixels, from the pixel corner at or before its own,
+            // so it composites texel for pixel and its content snaps as it
+            // would outside it. Left where it falls, a box at x.5 device
+            // pixels (10 points at 1.25x) showed resampled half a pixel off,
+            // its edges soft and a pixel wide (Chrome parity's
+            // group_opacity, filter_blur).
+            (false, None) if factor == 1. && scale == placing.scale && local.is_identity() => {
+                let on_target =
+                    |edge: f32, from: f32| from + ((edge - from) * scale + 1e-3).floor() / scale;
+                (
+                    on_target(bounds.x, placing.origin.0),
+                    on_target(bounds.y, placing.origin.1),
+                )
+            }
             (false, None) => (bounds.x, bounds.y),
         };
         let (width, height) = match (x, y) == (bounds.x, bounds.y) {
@@ -11102,6 +11128,11 @@ impl GpuRenderer {
         if self.drew_curves != curves {
             self.curves_changed(curves);
         }
+        // Texts with a line part way into a device pixel, moved by a
+        // fraction since their lines were placed: placed again.
+        if TEXT_PHASES_KEPT.get() {
+            self.place_moved_texts(&items);
+        }
         let result = match curves || scene.has_corner_radii() || self.turned {
             false => self.render_flat_taking::<MODE, false>(scene, items, damage, merged, record),
             true => self.render_flat_taking::<MODE, true>(scene, items, damage, merged, record),
@@ -11110,6 +11141,80 @@ impl GpuRenderer {
             self.forget_slots(&planned);
         }
         result
+    }
+    /// Where the text `id`, its top at `y`, is about to be shaped: its lines
+    /// are placed with its phase (`text::begin_line_phase`), and the text
+    /// shaped before it is kept by the lines it placed (`TextPhases`). Out
+    /// of line, called once where a text is shaped: the frame's code
+    /// (`render_flat_taking`) is as it was but for this call.
+    // (`extern "C"`: a panic in it aborts rather than unwinding through the
+    // frame's code, which then keeps no cleanup for it.)
+    #[allow(improper_ctypes_definitions)]
+    #[inline(never)]
+    extern "C" fn begin_phase(&mut self, id: NodeId, y: f32) {
+        let phase = y_phase(y, self.scale);
+        let moving = self.settle_phase();
+        TEXT_PHASES.with(|phases| {
+            phases.pending.set(Some((self.renderer_key(), id, phase)));
+        });
+        TEXT_PHASES_KEPT.set(true);
+        // A text with a line part way into a pixel is no other's twin: its
+        // lines are its own phase's.
+        if let Some(moving) = moving {
+            self.shaped_like.retain(|_, id| *id != moving);
+        }
+        text::begin_line_phase(i32::from(phase));
+    }
+    /// The text shaped last kept by the lines it placed: its phase if one
+    /// of them lay part way into a device pixel, then its id.
+    fn settle_phase(&mut self) -> Option<NodeId> {
+        let pending = TEXT_PHASES.with(|phases| phases.pending.take());
+        let (key, id, phase) = pending?;
+        let moves = text::end_line_phase().is_some();
+        TEXT_PHASES.with(|phases| {
+            let mut kept = phases.kept.borrow_mut();
+            match moves {
+                true => kept.insert((key, id), phase),
+                false => kept.remove(&(key, id)),
+            };
+        });
+        moves.then_some(id)
+    }
+    /// Texts of `items` with a line part way into a device pixel whose
+    /// phase changed since their lines were placed (`begin_phase`): their
+    /// shapes dropped, so they are shaped again.
+    #[cold]
+    #[inline(never)]
+    fn place_moved_texts(&mut self, items: &[zgx::scene::PaintItem<'_>]) {
+        if let Some(moving) = self.settle_phase() {
+            self.shaped_like.retain(|_, id| *id != moving);
+        }
+        let key = self.renderer_key();
+        let moved: Vec<NodeId> = TEXT_PHASES.with(|phases| {
+            let mut kept = phases.kept.borrow_mut();
+            // Those no longer shaped (gone, or trimmed) forgotten.
+            if kept.len() > 2 * self.shapes.len() + 64 {
+                kept.retain(|(at, id), _| *at != key || self.shapes.contains_key(id));
+            }
+            TEXT_PHASES_KEPT.set(!kept.is_empty());
+            items
+                .iter()
+                .filter(|item| {
+                    kept.get(&(key, item.id))
+                        .is_some_and(|phase| *phase != y_phase(item.bounds.y, self.scale))
+                })
+                .map(|item| item.id)
+                .collect()
+        });
+        for id in moved {
+            if let Some(old) = self.shapes.remove(&id) {
+                self.shaped_bytes -= old.bytes();
+            }
+        }
+    }
+    /// This renderer, among a thread's (`TextPhases`).
+    fn renderer_key(&self) -> usize {
+        std::ptr::from_ref(&self.shapes) as usize
     }
     fn render_flat_taking<const MODE: u8, const CURVES: bool>(
         &mut self,
@@ -12423,6 +12528,7 @@ impl GpuRenderer {
                         // the map once, not in and out again to place it.
                         let mut fresh = None;
                         if stale {
+                            self.begin_phase(item.id, bounds.y);
                             // The old shape's glyphs and quads hold the new one's:
                             // a changed value is as many allocations fewer.
                             let (mut spare_glyphs, mut spare_quads) = (Vec::new(), Vec::new());
@@ -12504,6 +12610,7 @@ impl GpuRenderer {
                                     None,
                                     self.scale,
                                     self.fine,
+                                    item.font,
                                 );
                                 let underlines =
                                     item.font.underline.map_or_else(Vec::new, |line| {
@@ -12526,6 +12633,7 @@ impl GpuRenderer {
                                     Some(rich),
                                     self.scale,
                                     self.fine,
+                                    item.font,
                                 );
                                 let decorations = text::rich_decorations_in(
                                     laid.runs(Some(bounds.height)),
@@ -12578,6 +12686,7 @@ impl GpuRenderer {
                                         rich.as_deref(),
                                         self.scale,
                                         self.fine,
+                                        item.font,
                                     ),
                                     match (&rich, item.font.underline) {
                                         (Some(rich), _) => {
@@ -12638,7 +12747,7 @@ impl GpuRenderer {
                                 smooth_glyphs(shaped, color);
                             }
                         }
-                        let snap = |value: f32| (value * self.scale).round() / self.scale;
+                        let snap = |value: f32| device_pixel(value, self.scale);
                         // Its box's origin, and its glyphs': right of its box's,
                         // its lines balanced and centred or right-aligned. In a
                         // layer turned and rasterized finer, on the pixels it
@@ -23584,8 +23693,59 @@ fn blit_group(
 /// `ToPixelSnappedRect` takes it (an icon on a line whose top is a quarter
 /// point off at 2x is drawn whole, not straddling two rows).
 fn snap_origin(rect: [f32; 4], scale: f32) -> [f32; 4] {
-    let snap = |value: f32| (value * scale).round() / scale;
+    let snap = |value: f32| device_pixel(value, scale);
     [snap(rect[0]), snap(rect[1]), rect[2], rect[3]]
+}
+/// `value` (logical pixels) on the nearest whole device pixel at `scale`,
+/// a half rounding up, as Blink rounds a LayoutUnit (a 64th of a device
+/// pixel): taken to its nearest 64th first, so a place layout's float sums
+/// leave a hair short of a half pixel (394.49997 for Chrome's 394.5, at
+/// 1.75x) rounds as Chrome's does. (Both roundings at once: a 64th's
+/// nearest pixel, a half up, is the floor of it a half and a 128th on;
+/// floored without the libm call x86-64's baseline makes of `floor` or
+/// `round`, for every text's and image's origin each frame.) A call of
+/// its own: inlined into `render_flat`, its few instructions moved that
+/// function's code about and cost a scene drawing neither (fx-layer,
+/// +0.022%).
+#[inline(never)]
+fn device_pixel(value: f32, scale: f32) -> f32 {
+    floor_px(value * scale + (0.5 + 1. / 128.)) / scale
+}
+/// How far past the device pixel a text whose top is `y` is drawn from
+/// (`device_pixel`) its top lies, in 64ths (-32 up to 32): its lines rounded
+/// with it, once, as Chrome rounds a line's place on the page
+/// (`text::begin_line_phase`).
+#[inline]
+fn y_phase(y: f32, scale: f32) -> i8 {
+    // (Its top in whole 64ths: the pixel it rounds to, a half up, is the
+    // 64ths past a half below it, a mask.)
+    let top = y * scale * 64. + 0.5;
+    let whole = top as i32;
+    let top = whole - i32::from(top < whole as f32);
+    (((top + 32) & 63) - 32) as i8
+}
+/// The phases texts' lines were placed at, of those with a line part way
+/// into a device pixel, by renderer and node: kept apart from their shapes
+/// (`Shaped`), whose layout the frame's code is laid out around, and
+/// looked at before a frame only while there are any (`TEXT_PHASES_KEPT`).
+#[derive(Default)]
+struct TextPhases {
+    kept: std::cell::RefCell<FxHashMap<(usize, NodeId), i8>>,
+    /// The text being shaped (`GpuRenderer::begin_phase`), its lines not
+    /// yet counted.
+    pending: std::cell::Cell<Option<(usize, NodeId, i8)>>,
+}
+thread_local! {
+    static TEXT_PHASES: TextPhases = TextPhases::default();
+    /// Whether `TEXT_PHASES` keeps a text, or one is being shaped: a
+    /// frame's one look, a load.
+    static TEXT_PHASES_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// `x.floor()` for a pixel coordinate (under 2^23), without a libm call.
+#[inline]
+fn floor_px(x: f32) -> f32 {
+    let whole = x as i32 as f32;
+    if x < whole { whole - 1. } else { whole }
 }
 fn snap_out(r: Rect, scale: f32) -> Rect {
     let x = (r.x * scale).floor() / scale;
@@ -24343,7 +24503,17 @@ pub fn plain_glyph_places(
         return None;
     }
     let laid = cache.layout_plain(fonts, text, font_size, font, Some(wrap));
-    let glyphs = styled_glyphs::<false>(Vec::new(), laid.runs(Some(height)), scale, 1., |_, _| 0);
+    let runs = laid.runs(Some(height));
+    let glyphs = text::without_line_phase(|| {
+        styled_glyphs::<false>(
+            Vec::new(),
+            runs,
+            scale,
+            1.,
+            text::sets_lines(font),
+            |_, _| 0,
+        )
+    });
     let underlines = font.underline.map_or_else(Vec::new, |line| {
         text::plain_underlines(laid.runs(Some(height)), font_size, line, scale)
             .into_iter()
@@ -24387,30 +24557,38 @@ pub fn rich_glyph_places(
             .map(|g| (g.key, g.x, g.y, g.run))
             .collect()
     };
+    // Unread: rich text's lines are its runs' (`glyphs_of`).
+    let plain = zgx::text_layout::FontStyle::default();
     if prepared::TextCache::handles(rich) {
         let laid = cache.layout(fonts, rich, Some(wrap));
         let starts = laid.line_starts();
-        let glyphs = glyphs_of::<false>(
-            Vec::new(),
-            laid.runs(Some(height)),
-            &starts,
-            Some(rich),
-            scale,
-            1.,
-        );
+        let glyphs = text::without_line_phase(|| {
+            glyphs_of::<false>(
+                Vec::new(),
+                laid.runs(Some(height)),
+                &starts,
+                Some(rich),
+                scale,
+                1.,
+                &plain,
+            )
+        });
         let decorations =
             text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts, scale);
         return (places(glyphs), decorations, Some(laid.key()));
     }
     let buffer = text::rich_buffer(fonts, rich, Some(wrap), Some(height));
-    let glyphs = glyphs_of::<false>(
-        Vec::new(),
-        buffer.layout_runs(),
-        &text::line_starts(&buffer),
-        Some(rich),
-        scale,
-        1.,
-    );
+    let glyphs = text::without_line_phase(|| {
+        glyphs_of::<false>(
+            Vec::new(),
+            buffer.layout_runs(),
+            &text::line_starts(&buffer),
+            Some(rich),
+            scale,
+            1.,
+            &plain,
+        )
+    });
     let decorations = text::rich_decorations(&buffer, rich, fonts, scale);
     (places(glyphs), decorations, None)
 }

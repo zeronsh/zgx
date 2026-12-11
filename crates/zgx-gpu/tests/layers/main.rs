@@ -9,6 +9,10 @@ mod kept_frames;
 mod kept_lists;
 #[path = "../kept_under_blur.rs"]
 mod kept_under_blur;
+#[path = "../layer_on_pixels.rs"]
+mod layer_on_pixels;
+#[path = "../layer_pixel_grid.rs"]
+mod layer_pixel_grid;
 #[path = "../layer_redraw.rs"]
 mod layer_redraw;
 #[path = "../layer_shader.rs"]
