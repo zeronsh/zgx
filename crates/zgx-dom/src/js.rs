@@ -24,6 +24,7 @@ extern "C" {
     pub(crate) fn zgx_trim_arm(fire: &Closure<dyn FnMut()>, ms: f64);
     pub(crate) fn zgx_frame_asked() -> bool;
     pub(crate) fn zgx_adopt(id: u32, element: &web_sys::Element);
+    pub(crate) fn zgx_element(id: u32) -> JsValue;
     pub(crate) fn zgx_apply(memory: &JsValue, ops: u32, ops_len: u32, text: u32, text_len: u32);
     pub(crate) fn zgx_picture(memory: &JsValue, words: &[u32], numbers: &[f32]) -> Vec<u8>;
     pub(crate) fn zgx_live_nodes() -> u32;

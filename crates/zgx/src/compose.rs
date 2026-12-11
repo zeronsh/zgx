@@ -4067,6 +4067,12 @@ pub fn gpu_view(label: impl Into<String>, view: &crate::gpu_view::GpuView) -> Vi
         let frames = cx.try_service::<crate::frame::FrameClock>();
         // Clipping its frame: its own corners cut it, as `rounded` says.
         div().overflow_hidden().on_mount(move |handle| {
+            // In a page, the host draws it (a `<canvas>`), if it can.
+            #[cfg(feature = "dom")]
+            if let Some(dom) = &handle.dom {
+                dom.gpu_view(&label, &view);
+                return;
+            }
             if let Some(mut ui) = handle.ui.upgrade() {
                 ui.scene.borrow_mut().set_replaced(handle.node, true);
                 // Unnamed, it is none of assistive technology's: what holds

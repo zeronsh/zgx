@@ -11,7 +11,11 @@ one, downloads, a prompt shows in the page, answered by a press and by
 Escape, a folder of the page's own is written, listed and read, kept,
 and found again once the page reloads, and other windows open as panels
 over the page: one renamed from inside, its close refused and then
-allowed, and one declared, its close button setting its state false.
+allowed, and one declared, its close button setting its state false. A
+3D scene draws through the browser's WebGPU (with no GPU, SwiftShader's
+adapter and ANGLE, which headless Chrome uses when told to): the page,
+captured as it shows, has the red cube in the scene's middle on its dark
+gray background.
 
     python3 scripts/odin_web_smoke.py <site>
 
@@ -123,7 +127,10 @@ def main() -> int:
     try:
         if not until("chromedriver answers", lambda: _ready(driver), end):
             return 1
-        options = {"args": ["--headless=new", "--no-sandbox", "--disable-gpu"]}
+        # WebGPU: SwiftShader's adapter, and its ANGLE for a canvas to
+        # present to (with `--disable-gpu`, a canvas's texture is invalid).
+        options = {"args": ["--headless=new", "--no-sandbox", "--enable-unsafe-webgpu",
+                            "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]}
         if os.environ.get("CHROME"):
             options["binary"] = os.environ["CHROME"]
         made = driver.call("POST", "/session", {"capabilities": {"alwaysMatch": {
@@ -167,6 +174,7 @@ def main() -> int:
                        lambda: "Messages de 2 fichiers" in driver.text(), end)
         ok = windows(driver, end) and ok
         ok = video(driver, end) and ok
+        ok = scene(driver, end) and ok
         driver.click("Use folder")
         ok = until("a folder of the page's own is written, listed and read, and kept",
                    lambda: "folder a.txt 11 | in a folder | kept true" in driver.text(), end) and ok
@@ -294,6 +302,54 @@ def video(driver: Driver, end: float) -> bool:
     stopped = shown()
     time.sleep(0.5)
     ok = until("stopped, it stays", lambda: stopped is not None and shown() == stopped, end) and ok
+    return ok
+
+
+def scene(driver: Driver, end: float) -> bool:
+    """The 3D scene as the page shows it: a screenshot of its canvas (a
+    copy of the canvas itself is empty once presented), decoded by the
+    page, its middle the cube's red and its corner the background's gray."""
+    def pixels():
+        box = driver.script("""
+            const canvas = document.querySelector('canvas[aria-label="A red cube"]');
+            if (!canvas || !canvas.width) return null;
+            canvas.scrollIntoView({block: 'center'});
+            const r = canvas.getBoundingClientRect();
+            // The capture's clip is in the document's coordinates.
+            return [r.x + scrollX, r.y + scrollY, r.width, r.height];""")
+        if not box:
+            return None
+        x, y, width, height = box
+        shot = driver.cdp("Page.captureScreenshot", {"format": "png", "clip": {
+            "x": x, "y": y, "width": width, "height": height, "scale": 1}})["data"]
+        return driver.call("POST", "/execute/async", {"script": """
+            const [png, done] = arguments;
+            const image = new Image();
+            image.onload = () => {
+                const copy = document.createElement('canvas');
+                copy.width = image.width;
+                copy.height = image.height;
+                const g = copy.getContext('2d');
+                g.drawImage(image, 0, 0);
+                const at = (x, y) => [...g.getImageData(x, y, 1, 1).data];
+                done([at(image.width >> 1, image.height >> 1), at(2, 2)]);
+            };
+            image.onerror = () => done(null);
+            image.src = 'data:image/png;base64,' + png;""", "args": [shot]})
+
+    def drawn() -> bool:
+        seen = pixels()
+        if not seen:
+            return False
+        (r, g, b, a), corner = seen
+        red = a == 255 and r > 100 and r > 2 * g and r > 2 * b
+        gray = corner[3] == 255 and all(abs(c - 0x20) <= 12 for c in corner[:3])
+        return red and gray
+
+    ok = until("a 3D scene draws through WebGPU: its red cube in the middle, its background around",
+               drawn, end)
+    if not ok:
+        print(f"odin_web_smoke: the scene's canvas: {pixels()}")
     return ok
 
 

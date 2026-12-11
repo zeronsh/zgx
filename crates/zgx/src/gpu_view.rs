@@ -188,6 +188,13 @@ impl GpuView {
     pub fn opaque(&self) -> bool {
         self.0.opaque.get()
     }
+    /// Shown by a host's box (a page's `<canvas>`): `requests` counts the
+    /// frames it asks for, `animating` says whether it wants one every
+    /// refresh, until what this returns drops.
+    #[doc(hidden)]
+    pub fn shown_in(&self, requests: Signal<u64>, animating: Signal<bool>) -> Box<dyn Any> {
+        Box::new(self.mount(requests, animating))
+    }
     /// A box's signals, until the returned guard drops.
     pub(crate) fn mount(&self, requests: Signal<u64>, animating: Signal<bool>) -> MountGuard {
         let key = self.0.next_key.get();

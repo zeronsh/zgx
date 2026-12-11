@@ -1,12 +1,10 @@
 # C functions Odin's package declares that a page's library doesn't define,
 # each group a prefix and why (docs/odin.md, "What a page doesn't do yet").
 # scripts/odin_web_exports.py fails on one declared, undefined and unlisted,
-# and on a prefix that matches a function the library defines.
-zgx_scene_            3D scenes: zgx-c's scene3d isn't in a page's build
-zgx_model_            3D scenes: zgx-c's scene3d isn't in a page's build
-zgx_environment_      3D scenes: zgx-c's scene3d isn't in a page's build
-zgx_texture_          3D scenes: zgx-c's scene3d isn't in a page's build
-zgx_camera_matrices   3D scenes: zgx-c's scene3d isn't in a page's build
+# and on a prefix that matches a function the library defines. It reads
+# the library as CI builds it, with 3D scenes (`ZGX_C_WEB_FEATURES=
+# video,scene3d`): without them, a page has no `zgx_scene_*`, `zgx_model_*`,
+# `zgx_environment_*`, `zgx_texture_*` or `zgx_camera_matrices`.
 zgx_video_render      exporting video: no GPU in a page to draw frames, nor a disk to write them
 zgx_video_still_      exporting video: no GPU in a page to draw frames, nor a disk to write them
 zgx_video_stage_      exporting video: no GPU in a page to draw frames, nor a disk to write them

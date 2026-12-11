@@ -779,14 +779,7 @@ impl Viewport for Renderer {
             Some(bind) if lit => bind,
             _ => &gpu.bind,
         };
-        let clear = world
-            .background
-            .map_or(wgpu::Color::TRANSPARENT, |[r, g, b, a]| wgpu::Color {
-                r: f64::from(r),
-                g: f64::from(g),
-                b: f64::from(b),
-                a: f64::from(a),
-            });
+        let clear = clear_color(world.background, encode);
         // What is behind meshes light passes through: the others drawn
         // first into a picture of their own, made smaller and smaller for
         // rough surfaces to read blurred.
@@ -1420,6 +1413,31 @@ fn surface_word(d: &crate::world::Drawn) -> f32 {
         1. + cutoff
     } else {
         -cutoff
+    }
+}
+
+/// What shows where nothing is drawn: the background (linear light), or
+/// transparent; encoded as the shader encodes where the target holds sRGB
+/// as it is (no sRGB view: GL, a page's canvas).
+fn clear_color(background: Option<[f32; 4]>, encode: bool) -> wgpu::Color {
+    let Some([r, g, b, a]) = background else {
+        return wgpu::Color::TRANSPARENT;
+    };
+    let channel = |c: f32| {
+        let c = f64::from(c.clamp(0., 1.));
+        if !encode {
+            c
+        } else if c <= 0.0031308 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1. / 2.4) - 0.055
+        }
+    };
+    wgpu::Color {
+        r: channel(r),
+        g: channel(g),
+        b: channel(b),
+        a: f64::from(a),
     }
 }
 
@@ -3022,6 +3040,15 @@ fn encode(c: vec3<f32>) -> vec3<f32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_background_is_encoded_where_the_shader_encodes() {
+        let grey = Some([0.214, 0.214, 0.214, 1.]);
+        assert!((super::clear_color(grey, false).r - 0.214).abs() < 1e-6);
+        // Half way in sRGB: as an sRGB view would write it.
+        assert!((super::clear_color(grey, true).r - 0.5).abs() < 1e-3);
+        assert_eq!(super::clear_color(grey, true).a, 1.);
+        assert_eq!(super::clear_color(None, true), wgpu::Color::TRANSPARENT);
+    }
     use super::*;
     use crate::{Camera, World, math::vec3};
 

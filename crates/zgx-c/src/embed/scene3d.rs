@@ -1323,13 +1323,17 @@ fn off_thread<T: Send + 'static>(
         )
     });
     let thread = std::thread::current().id();
+    let make = move || {
+        let made: Box<dyn Any + Send> = Box::new(work());
+        MADE.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((thread, number, made));
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let _ = std::thread::Builder::new()
         .name("zgx-c scenes".into())
         .spawn(move || {
-            let made: Box<dyn Any + Send> = Box::new(work());
-            MADE.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((thread, number, made));
+            make();
             // SAFETY: a function with no words.
             unsafe {
                 crate::post::zgx_post(
@@ -1340,6 +1344,20 @@ fn off_thread<T: Send + 'static>(
                 )
             };
         });
+    // In a page, which has no threads: made at its next turn, as
+    // `ui.background`'s work is.
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::{JsCast, closure::Closure};
+        let run = Closure::once_into_js(move || {
+            make();
+            // SAFETY: a function with no words.
+            unsafe { delivered(std::ptr::null_mut(), std::ptr::null_mut()) };
+        });
+        if let Some(window) = web_sys::window() {
+            let _ = window.set_timeout_with_callback(run.unchecked_ref());
+        }
+    }
 }
 unsafe extern "C" fn delivered(_: *mut c_void, _: *mut c_void) {
     deliver();
@@ -1370,8 +1388,11 @@ fn deliver() {
         }
     }
 }
-/// A file's bytes, or why not.
+/// A file's bytes, or why not: in a page, one of the app's files.
 fn read(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    #[cfg(target_arch = "wasm32")]
+    return crate::page::file(path);
+    #[cfg(not(target_arch = "wasm32"))]
     std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -1598,13 +1619,19 @@ pub unsafe extern "C" fn zgx_model_load(path: *const u8, len: usize) -> *mut c_v
                 .to_path_buf();
             Model::from_bytes_with(&bytes, |uri| {
                 let beside = folder.join(uri);
-                // Its buffers from its own directory or below, no further.
+                // Its buffers from its own directory or below, no further
+                // (in a page, among the app's files, named so).
+                #[cfg(target_arch = "wasm32")]
+                let within = std::path::Path::new(uri)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)));
+                #[cfg(not(target_arch = "wasm32"))]
                 let within = beside
                     .canonicalize()
                     .ok()
                     .zip(folder.canonicalize().ok())
                     .is_some_and(|(b, f)| b.starts_with(f));
-                within.then(|| std::fs::read(&beside).ok()).flatten()
+                within.then(|| read(&beside).ok()).flatten()
             })
             .map_err(|e| format!("{}: {e}", path.display()))
         },
