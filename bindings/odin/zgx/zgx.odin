@@ -1329,6 +1329,19 @@ enum_name :: proc(value: $E) -> string {
 declare :: proc(token: Token, expr: string) -> bool {
 	return zgx_theme_declare(current_runtime, token.id, raw_data(expr), uint(len(expr)))
 }
+// `token`'s colour in the theme now; not ok for a token that isn't one.
+// Followed: read in an effect or a computed value, it runs again as the
+// theme switches, as Luau's `$token` colours do. A 3D material or light
+// that follows the theme:
+//
+//	ui.effect(proc(s: ^ui.Scene) {
+//		accent, _ := ui.token_color(ui.token("accent"))
+//		ui.scene_set_material(s, cube, {color = accent})
+//	}, s)
+token_color :: proc(token: Token) -> (color: Rgba, ok: bool) {
+	ok = zgx_token_color(current_runtime, token.id, &color.rgba)
+	return
+}
 // Loads a theme file (JSON) and switches to it.
 load_theme :: proc(path: string) -> bool {
 	return zgx_theme_load(current_runtime, raw_data(path), uint(len(path)))

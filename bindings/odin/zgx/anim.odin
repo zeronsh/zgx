@@ -116,6 +116,29 @@ animated :: proc(s: Style, b: Binding) -> Prop {
 	return {prop = EXTRA_ANIM, tag = b.tag, word = u32(s), a = u64(uintptr(b.state)), b = u64(uintptr(b.spec))}
 }
 
+// A number easing after `b`'s state on its curve (`ui.tween`, `ui.spring`,
+// or a `ui.loop` going round; its `from` and `to` numbers, if it has them),
+// a frame at a time in Rust with no Odin called: for what takes a Num
+// rather than a style. `value` lives while it does; `release_eased` stops
+// it where it is.
+//
+//	open := ui.state(false)
+//	fade := ui.eased(ui.tween(open, ms = 400, from = 0, to = 1))
+//	ui.voice_gain(voice, fade.value)
+//	ui.scene_follow(s, lid, .Turn_X, ui.eased(ui.spring(open, from = 0, to = -110)).value)
+Eased :: struct {
+	raw:   rawptr,
+	value: Num,
+}
+eased :: proc(b: Binding) -> (e: Eased) {
+	if b.spec == nil {return}
+	value: rawptr
+	e.raw = zgx_eased_new(current_runtime, b.tag, b.state, b.spec, &value, say_why, nil, nil)
+	if e.raw != nil {e.value = Num(value)}
+	return
+}
+release_eased :: proc(e: Eased) {if e.raw != nil {zgx_eased_release(e.raw)}}
+
 // How `ui.spring_to` runs: stiffness and damping, or with `response` (ms,
 // one undamped swing) SwiftUI's `response` and `bounce`; its speed as it
 // starts (units a second); where the spring itself begins (NaN: the

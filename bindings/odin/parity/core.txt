@@ -99,7 +99,8 @@ ui.slot                                   luau-only: deprecated in Luau: a named
 ui.sort                                   odin-core: a fast path around Luau calling a comparator per pair; Odin's core:slice sort_by is native code already.
 ui.state                                  state
 ui.text                                   text
-ui.theme                                  set_theme
+# `ui.theme.get` (a token's value, tracked) is `token_color` for colours.
+ui.theme                                  set_theme token_color
 ui.toggle                                 toggle
 ui.tokens                                 token
 ui.variants                               variants

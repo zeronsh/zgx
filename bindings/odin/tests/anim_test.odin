@@ -124,3 +124,41 @@ a_layout_id_moves_from_where_the_last_with_it_showed :: proc(t: ^testing.T) {
 	testing.expectf(t, abs(to[0] - (from[0] + 200)) < 0.5, "landed: %v from %v", to, from)
 	testing.expectf(t, half[0] > from[0] + 20 && half[0] < to[0] - 20, "on the way: %v", half)
 }
+
+// A number eased after a state, for what takes a Num rather than a style
+// (a sound's gain, a 3D object's place): it passes through the values
+// between, frame by frame in Rust, and lands.
+@(test)
+an_eased_number_moves_between_and_lands :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.text({"shown"})}))
+	open := ui.state(false)
+	n := ui.state(0.0)
+	tweened := ui.eased(ui.tween(open, ms = 200, ease = "linear", from = 10, to = 30))
+	defer ui.release_eased(tweened)
+	sprung := ui.eased(ui.spring(n))
+	defer ui.release_eased(sprung)
+	looped := ui.eased(ui.loop(ms = 400, ease = "linear", from = 0, to = 4))
+	defer ui.release_eased(looped)
+	testing.expect(t, tweened.raw != nil && sprung.raw != nil && looped.raw != nil)
+	testing.expect_value(t, ui.get(tweened.value), 10)
+	testing.expect_value(t, ui.get(sprung.value), 0)
+
+	ui.set(open, true)
+	ui.set(n, 5)
+	ui.wait(h, 100)
+	mid := ui.get(tweened.value)
+	testing.expectf(t, mid > 12 && mid < 28, "a tween half way is between, not %v", mid)
+	sprung_mid := ui.get(sprung.value)
+	testing.expectf(t, sprung_mid > 0.1 && sprung_mid < 4.9, "a spring on its way is between, not %v", sprung_mid)
+	round := ui.get(looped.value)
+	testing.expectf(t, round > 0 && round < 4, "a loop goes round, not %v", round)
+	ui.wait(h, 2000)
+	testing.expect_value(t, ui.get(tweened.value), 30)
+	testing.expect_value(t, ui.get(sprung.value), 5)
+
+	// Ends that aren't numbers can't make a number.
+	bad := ui.eased(ui.tween(open, from = ui.rgb(0x000000), to = ui.rgb(0xffffff)))
+	testing.expect(t, bad.raw == nil && bad.value == nil)
+}

@@ -30,6 +30,8 @@ pub struct Scene {
     world: World,
     /// Models placed, by the group holding each.
     models: RefCell<HashMap<u64, Rc<Placing>>>,
+    /// What follows a number state (`zgx_scene_follow`), by object and part.
+    follows: RefCell<HashMap<(u64, u32), zgx::reactive::Effect>>,
 }
 
 /// A model placed in a scene's group: placed once read, posed or played.
@@ -73,6 +75,7 @@ pub extern "C" fn zgx_scene_new() -> *mut Scene {
     Box::into_raw(Box::new(Scene {
         world: World::new(),
         models: RefCell::default(),
+        follows: RefCell::default(),
     }))
 }
 /// Lets go of a scene: a view showing it keeps its world until it goes.
@@ -533,8 +536,64 @@ pub unsafe extern "C" fn zgx_scene_remove(scene: *const Scene, object: u64) {
         if let Some(placing) = scene.models.borrow_mut().remove(&object.to_bits()) {
             placing.playing.set(placing.playing.get() + 1);
         }
+        let bits = object.to_bits();
+        scene.follows.borrow_mut().retain(|(at, _), _| *at != bits);
         scene.world.remove(object);
     }
+}
+/// Object `object`'s part `which` follows number state `state` as it
+/// changes, in Rust: 0, 1, 2 its position's x, y, z; 3 its scale, every
+/// axis; 4, 5, 6 its scale's x, y, z; 7, 8, 9 its rotation, that many
+/// degrees about x, y or z. An eased number's state (`zgx_eased_new`) moves
+/// it a frame at a time with no app code. Null `state`: it stays where it
+/// is, followed no more.
+///
+/// # Safety
+/// `runtime` and `scene` are live; `state` is a live number state or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scene_follow(
+    runtime: *const zgx::reactive::Runtime,
+    scene: *const Scene,
+    object: u64,
+    which: u32,
+    state: *const c_void,
+) {
+    // SAFETY: the caller's.
+    let (runtime, scene) = unsafe { (&*runtime, &*scene) };
+    scene.follows.borrow_mut().remove(&(object, which));
+    let (Some(id), false, true) = (id(object), state.is_null(), which <= 9) else {
+        return;
+    };
+    // SAFETY: the caller's.
+    let state = zgx::reactive::Signal::clone(&*unsafe { zgx_script::native::lent::<f64>(state) });
+    let world = scene.world.clone();
+    let effect = runtime.untracked(|| {
+        runtime.effect(move || {
+            let v = state.get() as f32;
+            if !v.is_finite() {
+                return;
+            }
+            world.update(id, |o| {
+                let t = &mut o.transform;
+                let axis = |n: u32| Vec3 {
+                    x: f32::from(n == 0),
+                    y: f32::from(n == 1),
+                    z: f32::from(n == 2),
+                };
+                match which {
+                    0 => t.position.x = v,
+                    1 => t.position.y = v,
+                    2 => t.position.z = v,
+                    3 => t.scale = Vec3 { x: v, y: v, z: v },
+                    4 => t.scale.x = v,
+                    5 => t.scale.y = v,
+                    6 => t.scale.z = v,
+                    n => t.rotation = Quat::from_axis_angle(axis(n - 7), v.to_radians()),
+                }
+            });
+        })
+    });
+    scene.follows.borrow_mut().insert((object, which), effect);
 }
 /// Places object `object` by `transform`.
 ///

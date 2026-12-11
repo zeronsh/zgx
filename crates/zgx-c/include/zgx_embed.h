@@ -410,6 +410,11 @@ uint64_t zgx_scene_add(const void *scene, const zgx_shape *shape, const zgx_mate
 uint64_t zgx_scene_add_triangles(const void *scene, const zgx_triangles *triangles, const zgx_material *material, uint64_t parent, const zgx_transform *transform, zgx_text_fn error, void *data, void *user);
 void zgx_scene_remove(const void *scene, uint64_t object);
 void zgx_scene_set_transform(const void *scene, uint64_t object, const zgx_transform *transform);
+/* Its part `which` follows a number state, in Rust: 0-2 position x/y/z,
+ * 3 scale (all axes), 4-6 scale x/y/z, 7-9 its rotation in degrees about
+ * x/y/z. An eased number (zgx_eased_new) moves it with no app code a frame.
+ * Null `state`: followed no more. */
+void zgx_scene_follow(const zgx_runtime *runtime, const void *scene, uint64_t object, uint32_t which, const void *state);
 void zgx_scene_set_material(const void *scene, uint64_t object, const zgx_material *material);
 void zgx_scene_set_visible(const void *scene, uint64_t object, bool visible);
 uint64_t zgx_scene_parent(const void *scene, uint64_t object);

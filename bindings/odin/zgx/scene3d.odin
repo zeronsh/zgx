@@ -583,6 +583,27 @@ scene_set_transform :: proc(s: ^Scene, o: Object3D, t: Transform3D) {
 	raw := raw_transform(t)
 	zgx_scene_set_transform(s.raw, u64(o), &raw)
 }
+// What of an object `scene_follow` moves: its position's x, y or z, its
+// scale (every axis, or one), or its rotation: degrees about x, y or z.
+Part3D :: enum u32 {
+	X,
+	Y,
+	Z,
+	Scale,
+	Scale_X,
+	Scale_Y,
+	Scale_Z,
+	Turn_X,
+	Turn_Y,
+	Turn_Z,
+}
+// Object `o`'s `part` follows `n` as it changes, in Rust: an eased number's
+// (`ui.eased`) moves it a frame at a time with no Odin called. nil: it
+// stays where it is, followed no more. The scene keeps it until it, or the
+// object, goes.
+scene_follow :: proc(s: ^Scene, o: Object3D, part: Part3D, n: Num) {
+	zgx_scene_follow(current_runtime, s.raw, u64(o), u32(part), rawptr(n))
+}
 scene_set_material :: proc(s: ^Scene, o: Object3D, m: Material3D) {
 	raw := raw_material(m)
 	zgx_scene_set_material(s.raw, u64(o), &raw)
