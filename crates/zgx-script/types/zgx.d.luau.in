@@ -2270,17 +2270,17 @@ export type Styles = {
 	border_color: Color?,
 	border_over: boolean?,
 	border_dash: Pair?,
-	-- "dotted": round dots as wide as the border, evenly round the box
-	-- (CSS's `border-style`); dashes are `border_dash`.
-	border_style: ("solid" | "dotted")?,
+	-- "dotted" and "dashed": CSS's `border-style`, its dots and dashes
+	-- laid out as Chrome lays them; dashes of a length are `border_dash`.
+	border_style: ("solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset")?,
 	-- An outline around the box (CSS's): its width, colour, and how far
 	-- outside it starts (negative: over the box's edge, an inset ring).
 	outline: Num?,
 	outline_color: Color?,
 	outline_offset: Num?,
-	-- How the outline is drawn (CSS's `outline-style`): dotted, or dashed
-	-- `{ length, gap }` (`outline_dash`).
-	outline_style: ("solid" | "dotted")?,
+	-- How the outline is drawn (CSS's `outline-style`): dotted or dashed,
+	-- or dashes `{ length, gap }` (`outline_dash`).
+	outline_style: ("solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset")?,
 	outline_dash: Pair?,
 	shadow: Shadow?,
 	-- Under a text's glyphs, as CSS `text-shadow`: `{ x, y, blur, color }`, or
@@ -2298,6 +2298,13 @@ export type Styles = {
 	hue_rotate: number?,
 	sepia: number?,
 	invert: number?,
+	-- CSS's `filter`, its functions in order: "sepia(1) hue-rotate(90deg)",
+	-- "drop-shadow(0 4px 8px #0006) brightness(1.1)".
+	filter: string?,
+	-- CSS's `clip-path`: "circle(40% at 50% 50%)", "inset(8px round 12px)",
+	-- "polygon(50% 0, 100% 100%, 0 100%)", "path('M0 0 L40 0 L20 30 Z')",
+	-- each in "border-box" (its default), "padding-box" or "content-box".
+	clip_path: string?,
 	-- Mixes the node with what lies beneath it (CSS `mix-blend-mode`).
 	blend: BlendMode?,
 	blur: number?,
@@ -2495,11 +2502,11 @@ export type StyleProps = {
 	border_over: Reactive<boolean>?,
 	-- A function may return nil: a solid border.
 	border_dash: Reactive<Pair?>?,
-	border_style: ("solid" | "dotted")?,
+	border_style: ("solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset")?,
 	outline: Reactive<Num>?,
 	outline_color: Reactive<Color>?,
 	outline_offset: Reactive<Num>?,
-	outline_style: ("solid" | "dotted")?,
+	outline_style: ("solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset")?,
 	outline_dash: Reactive<Pair?>?,
 	shadow: Reactive<Shadow>?,
 	text_shadow: Reactive<Shadow>?,
@@ -2512,6 +2519,8 @@ export type StyleProps = {
 	hue_rotate: Reactive<number>?,
 	sepia: Reactive<number>?,
 	invert: Reactive<number>?,
+	filter: Reactive<string>?,
+	clip_path: Reactive<string>?,
 	blend: Reactive<BlendMode>?,
 	blur: Reactive<number>?,
 	backdrop_blur: Reactive<Num>?,
@@ -4406,6 +4415,12 @@ declare ui: {
 	-- What `build` makes of the value, entering and exiting as it changes;
 	-- nil shows nothing. The value is `any`, as `each`'s item is.
 	presence: (value: string | Readable<unknown> | (() -> unknown), build: (value: any) -> Node, opts: PresenceOptions?) -> Node,
+	-- `node`, moved with its nodes and state rather than built again when
+	-- a rebuild takes it out and mounts the same `key` elsewhere before the
+	-- next frame (a wrapper coming or going around it, a panel moving to
+	-- another column); a key not mounted again by then goes as any removal
+	-- does. One mount per key at a time.
+	portable: (key: string, node: Node) -> Node,
 	-- Where scripts' contributions to `name` go: an extension point.
 	-- Deprecated: a named element is one already (`ui.column { id =
 	-- "sidebar" }`, which `ui.contribute { target = "#sidebar", append =

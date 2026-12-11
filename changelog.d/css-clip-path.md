@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **CSS's `clip-path`, as Chrome clips** (zgx, zgx-script): `clip_path = "circle(40% at 50% 50%)"` takes `inset()` (with `round`), `circle()`, `ellipse()` (`closest-side` and `farthest-side` too), `polygon()` and `path()` (nonzero or `evenodd`), against the `border-box`, `padding-box` or `content-box`, or one of those boxes alone with its rounded corners, in Luau, in Odin (`clip_path`) and as a state; Rust reads one with `CssClipPath::parse` and sets it with `css_clip_path` (hidden for now), and the DOM target writes it back as CSS's. Its shape is filled into a mask at the flush with exact area coverage, a texel a device pixel, and the mask pipeline draws it: no new shader, and nothing on a frame where the box keeps its size. Against Chrome 157 (`chrome_parity` `clip_shapes`, `clip_boxes`, `clip_past_the_box`): 0.21, 0.07 and 0.03 mean error at 1x, 0.10, 0.03 and 0.01 at 2x, at Chrome's own GPU-to-software difference.

@@ -932,7 +932,9 @@ fn hooked_children(
     if inner {
         children.push(inside(node, low, crate::node::Place::Append));
     }
-    view.children(children)
+    // Taken as built: `children` would copy every view into a vector of
+    // its own.
+    view.children_vec(children)
 }
 /// A childless container that is a mount point, where owners may add its
 /// first and last child: built with regions for them.
@@ -3831,6 +3833,7 @@ fn kind_view(
         }
         Kind::WebView(spec) => web_view_of(spec, vm, low),
         Kind::Host(name) => crate::host_views::view(name),
+        Kind::Portable { key, child } => zgx::compose::portable(key.clone(), shown(child, low)),
         Kind::Terminal(term) => zgx::terminal::terminal(term),
         #[cfg(feature = "scene3d")]
         Kind::Scene3d(spec) => crate::scene3d::lower(spec, vm, &low.assets, need(&mut cx)),
@@ -8265,13 +8268,21 @@ fn refused(value: &Value, ty: Ty, vm: &Vm, from: Option<&mlua::Function>) -> Opt
     }
     None
 }
-/// A `border_style` or `outline_style`: `"dotted"`, round dots as wide as
-/// the line (`BorderStyle::DOTTED`); anything else solid (dashes take their
-/// lengths: `border_dash`, `outline_dash`).
+/// A `border_style` or `outline_style`: CSS's `"dotted"` and `"dashed"`
+/// (`BorderStyle::DOTTED`, `BorderStyle::CSS_DASHED`), `"double"`,
+/// `"groove"`, `"ridge"`, `"inset"` and `"outset"`; anything else solid
+/// (dashes of a length take it: `border_dash`, `outline_dash`).
 fn line_style(name: &str) -> zgx::decoration::BorderStyle {
+    use zgx::decoration::BorderStyle;
     match name {
-        "dotted" => zgx::decoration::BorderStyle::DOTTED,
-        _ => zgx::decoration::BorderStyle::Solid,
+        "dotted" => BorderStyle::DOTTED,
+        "dashed" => BorderStyle::CSS_DASHED,
+        "double" => BorderStyle::Double,
+        "groove" => BorderStyle::Groove,
+        "ridge" => BorderStyle::Ridge,
+        "inset" => BorderStyle::Inset,
+        "outset" => BorderStyle::Outset,
+        _ => BorderStyle::Solid,
     }
 }
 /// A `gradient` or `radial` literal as a `Gradient` over a node's box.
@@ -9020,6 +9031,7 @@ fn node_text(node: &Node, vm: &Vm) -> String {
     match &node.kind {
         Kind::Text(text) => return render_text(text, vm),
         Kind::Rich(spans) => return spans.iter().map(|s| render_text(&s.text, vm)).collect(),
+        Kind::Portable { child, .. } => return node_text(child, vm),
         Kind::Show {
             when,
             then,
@@ -10878,6 +10890,18 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (HueRotate, Lit::Num(v)) => s.hue_rotate(*v),
         (Sepia, Lit::Num(v)) => s.sepia(*v),
         (Invert, Lit::Num(v)) => s.invert(*v),
+        // CSS's `filter`, its functions in order; one zgx can't read, none.
+        (Filter, Lit::Str(v)) => {
+            match zgx::decoration::CssFilter::parse_with(v, &crate::node::parse_color) {
+                Some(filter) => s.css_filter(filter),
+                None => s,
+            }
+        }
+        // CSS's `clip-path`; one zgx can't read, none.
+        (ClipPath, Lit::Str(v)) => match zgx::decoration::CssClipPath::parse(v) {
+            Some(clip) => s.css_clip_path(clip),
+            None => s,
+        },
         // CSS `mix-blend-mode` names; another leaves it normal.
         (Blend, Lit::Str(v)) => s.blend(zgx::scene::BlendMode::parse(v).unwrap_or_default()),
         (Fade, Lit::Pair(top, bottom)) => s.fade_edges(*top, *bottom),
