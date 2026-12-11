@@ -5635,6 +5635,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "zgx",
+ "zgx-components",
  "zgx-script",
 ]
 
@@ -5696,6 +5697,7 @@ dependencies = [
  "winit",
  "x11rb",
  "zgx",
+ "zgx-components",
  "zgx-cosmic-text",
  "zgx-fx",
  "zgx-harfrust",
