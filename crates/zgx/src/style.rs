@@ -3196,6 +3196,17 @@ pub trait Styled: Sized {
             .isolated = Some(value);
         self
     }
+    /// CSS's `isolation`: `"isolate"` is `isolated(true)`, a group a
+    /// blended node inside mixes within; `"auto"` is `isolated(false)`.
+    /// Other text changes nothing.
+    #[doc(hidden)]
+    fn css_isolation(self, text: &str) -> Self {
+        match text.trim() {
+            "isolate" => self.isolated(true),
+            "auto" => self.isolated(false),
+            _ => self,
+        }
+    }
     /// Wrap text at the content width (true), or keep each line whole.
     /// Inherited.
     fn text_wrap(mut self, value: bool) -> Self {

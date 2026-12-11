@@ -2711,6 +2711,7 @@ props! {
     "border_image" => BorderImage: Source, "border_image_slice" => BorderImageSlice: Str,
     "border_image_width" => BorderImageWidth: Str, "border_image_repeat" => BorderImageRepeat: Str,
     "bg_attachment" => BgAttachment: Str,
+    "isolation" => Isolation: Str,
 }
 
 /// Per-script data the `ui` library reads.

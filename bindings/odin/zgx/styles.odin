@@ -1072,6 +1072,12 @@ border_image_width_followed :: #force_inline proc(s: Str) -> Group {return follo
 border_image_width :: proc {border_image_width_text, border_image_width_followed}
 
 @(private = "file")
+isolation_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Isolation, v)}
+@(private = "file")
+isolation_followed :: #force_inline proc(s: Str) -> Group {return followed(.Isolation, TAG_STATE_STR, rawptr(s))}
+isolation :: proc {isolation_text, isolation_followed}
+
+@(private = "file")
 border_style_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Border_Style, v)}
 @(private = "file")
 border_style_followed :: #force_inline proc(s: Str) -> Group {return followed(.Border_Style, TAG_STATE_STR, rawptr(s))}

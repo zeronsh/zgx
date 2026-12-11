@@ -93,6 +93,7 @@ style.inset_shadow      inset_shadow
 style.inset_start       inset_start
 style.invert            invert
 style.invisible         invisible
+style.isolation         isolation
 style.italic            italic
 style.items             items
 style.justify           justify
