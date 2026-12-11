@@ -2051,7 +2051,8 @@ jobs:
             scripts/fetch_release.sh odin-lang/Odin dev-2026-11a odin-windows-amd64-dev-2026-11a.zip "$dir.zip"
             echo "259effedf2997293c8fa4a5e497496f8ebce9f826652d9dd353a9dd2113c31fd  $dir.zip" | sha256sum --check --strict -
             mkdir -p "$dir"
-            unzip -q "$dir.zip" -d "$dir.unzip"
+            # Git Bash has no unzip; Windows' runners have Python.
+            python -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$dir.zip" "$dir.unzip"
             mv "$dir.unzip"/dist/* "$dir/"
             rm -rf "$dir.zip" "$dir.unzip"
           fi
