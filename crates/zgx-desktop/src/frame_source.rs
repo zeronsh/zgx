@@ -236,7 +236,7 @@ pub(crate) const VSYNC_RESYNC: Duration = Duration::from_secs(1);
 #[cfg(windows)]
 pub(crate) use compositor_clock::{DisplayLink, refresh_phase, sleep_precisely};
 #[cfg(target_os = "macos")]
-pub(crate) use display_link::DisplayLink;
+pub(crate) use display_link::{DisplayLink, host_seconds};
 
 #[cfg(target_os = "macos")]
 mod display_link {
@@ -359,6 +359,12 @@ mod display_link {
             (info.numer as i128, info.denom.max(1) as i128)
         });
         ticks * numer / denom
+    }
+    /// Now on the host clock (`mach_absolute_time`), in seconds: the clock
+    /// a capture's display times are on, for a probe timing what it sees.
+    pub(crate) fn host_seconds() -> f64 {
+        // SAFETY: reads the monotonic host clock.
+        nanos(i128::from(unsafe { mach_absolute_time() })) as f64 / 1e9
     }
 
     /// One window's subscription, reachable from the link thread.
@@ -1419,6 +1425,24 @@ mod tests {
     const REFRESH: Duration = Duration::from_nanos(16_666_667);
     fn ms(ms: f64) -> Duration {
         Duration::from_secs_f64(ms / 1000.)
+    }
+
+    /// A replay's start (`host_seconds`) is on the clock ScreenCaptureKit
+    /// stamps frames with, `CLOCK_UPTIME_RAW`: a probe subtracts the two.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn host_seconds_are_on_the_capture_clock() {
+        unsafe extern "C" {
+            fn clock_gettime_nsec_np(clock: u32) -> u64;
+        }
+        const CLOCK_UPTIME_RAW: u32 = 8;
+        // SAFETY: reads a clock.
+        let uptime = unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) } as f64 / 1e9;
+        let host = host_seconds();
+        assert!(
+            (0. ..0.05).contains(&(host - uptime)),
+            "{host} against {uptime}"
+        );
     }
 
     #[test]

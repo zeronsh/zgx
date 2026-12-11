@@ -1483,6 +1483,60 @@ rate, intermittently, as a window started. The app is launched as a direct
 child from a temporary directory and sends no input. Passed on macOS 26 (M5,
 120 Hz), 2026-10-25: 113.7, 117.2 and 116.7 fps.
 
+## macOS scrolling on screen (against AppKit)
+
+`scripts/macos_scroll_probe.py` measures scrolling by what the screen shows,
+the same way for zgx and for AppKit. Each app shows 4,096 rows 40 points tall,
+and each row's index is written as 12 black or white cells at its left: zgx's
+`scripts/scroll_probe/stripes` and AppKit's `StripesRef.swift`, an
+NSTableView in an NSScrollView. Each app plays the same wheel tapes:
+`steady.tape` moves 8 points a refresh for 10 s, and `fling.tape` is three
+flings that end in a coast. zgx plays them through its window's input path
+(`zgx inspect replay`). AppKit gets them as continuous, phased scroll events
+posted to its own process through the window server, from a thread of their
+own, as a trackpad's events arrive. Posted in-process, AppKit's responsive
+scrolling took only the first event of a gesture.
+
+`scripts/macos_scroll_probe.swift` captures the window with ScreenCaptureKit
+at 120 Hz in device pixels. In each frame it reads the row code at a quarter,
+a half and three quarters of the height, and from those it counts:
+
+- torn: the three heights disagree, so rows from two frames show at once;
+- backward: a stale frame;
+- missed refreshes: gaps over 1.5 refreshes within a gesture;
+- present-to-present p50 and p99;
+- input to present: a frame's display time after the tape event that asked
+  for its position. The tape's start comes on the host clock, from the
+  replay's reply or the reference's output.
+
+The runner alternates the apps over rounds and prints medians. The apps are
+`appkit`, `zgx`, and `zgx-tiles` (live scrolls through tiles,
+`ZGX_SCROLL_DRAWABLES=0`).
+
+The probe takes the front, so it refuses to run unless the input has been idle
+for 20 minutes, and it fails a run if someone touches the machine during it.
+The system counts AppKit's posted events as input: they reset `HIDIdleTime`.
+The probe therefore treats input up to the end of a tape it posted as its own
+(`--own-input`, `ZGX_PROBE_OWN_INPUT_UNTIL`), so input during that tape goes
+unseen; any input after it fails the run. It needs Screen Recording and the
+right to post events, and it only checks for them.
+
+Run on macOS 26 (M5, 120 Hz) on 2026-12-11, medians of 3 alternated rounds
+(steady / fling, ms):
+
+| | missed | torn, stale | p2p p50 | p2p p99 | input to present p50 | p99 |
+| --- | --- | --- | --- | --- | --- | --- |
+| AppKit | 46 / 47 | 0 / 0 | 8.8 / 9.0 | 17.6 / 30.1 | 13.9 / 14.8 | 19.1 / 20.9 |
+| zgx (drawables) | 8 / 20 | 0 / 0 | 8.7 / 8.8 | 12.1 / 25.0 | 25.8 / 25.7 | 28.2 / 40.8 |
+| zgx, tiles | 50 / 32 | 0 / 0 | 8.8 / 9.0 | 14.5 / 24.7 | 13.5 / 17.4 | 17.2 / 22.8 |
+
+zgx's drawables miss the fewest refreshes but show each frame about a
+refresh and a half later. The present log (`ZGX_PRESENT_LOG=1`) shows why:
+a drawable is handed over about 1.5 ms after its refresh starts, but shown
+three refreshes after it. Two frames stand queued ahead of it in the
+window server; the frame itself is short. Tiles, like AppKit, show a frame
+sooner but miss more refreshes.
+
 ## A resting pointer over moving content
 
 A pointer resting over content that moves under it (a transcript following its
