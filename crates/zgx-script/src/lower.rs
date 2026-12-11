@@ -8267,14 +8267,14 @@ fn refused(value: &Value, ty: Ty, vm: &Vm, from: Option<&mlua::Function>) -> Opt
     None
 }
 /// A `border_style` or `outline_style`: CSS's `"dotted"` and `"dashed"`
-/// (`BorderStyle::DOTTED`, `BorderStyle::CSS_DASHED`), `"double"`,
+/// (`BorderStyle::DOTTED`, `BorderStyle::CssDashed`), `"double"`,
 /// `"groove"`, `"ridge"`, `"inset"` and `"outset"`; anything else solid
 /// (dashes of a length take it: `border_dash`, `outline_dash`).
 fn line_style(name: &str) -> zgx::decoration::BorderStyle {
     use zgx::decoration::BorderStyle;
     match name {
         "dotted" => BorderStyle::DOTTED,
-        "dashed" => BorderStyle::CSS_DASHED,
+        "dashed" => BorderStyle::CssDashed,
         "double" => BorderStyle::Double,
         "groove" => BorderStyle::Groove,
         "ridge" => BorderStyle::Ridge,
