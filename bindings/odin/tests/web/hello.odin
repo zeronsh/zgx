@@ -3,8 +3,9 @@
 // ways through Odin's runtime helpers (wasm has no f16: compiler_builtins
 // defines the same helpers, and the link must take Odin's, not trap),
 // messages read from its locales folder, which build.sh puts in the page,
-// and work off the app's thread (`ui.background`: in a page, its next turn,
-// once `main` has returned) posting what it made back to the interface.
+// work off the app's thread (`ui.background`: in a page, its next turn,
+// once `main` has returned) posting what it made back to the interface, and
+// a PNG decoded (`ui.decode_image`) as on the desktop.
 //
 //	bindings/odin/web/build.sh bindings/odin/tests/web target/odin-web-hello \
 //	  -collection:lib=bindings/odin -collection:foreign=<folder>
@@ -15,6 +16,8 @@ import "core:fmt"
 import ui "lib:zgx"
 
 LOCALES :: #directory + "/locales"
+// Two pixels: opaque red, then half-transparent blue.
+TWO :: #load("two.png")
 
 count: ui.Int
 done: ui.Str
@@ -36,6 +39,17 @@ half_trip :: proc() -> string {
 	return fmt.aprintf("half %s", "ok" if back == 0.0999755859375 else fmt.tprint(back))
 }
 
+// The PNG's size and pixels, straight RGBA.
+decoded :: proc() -> string {
+	b, why := ui.decode_image(TWO)
+	if b == nil {return fmt.aprintf("decode: %s", why)}
+	defer ui.release_bitmap(b)
+	w, h := ui.bitmap_size(b)
+	p := ui.bitmap_pixels(b, context.temp_allocator)
+	if len(p) != 8 {return fmt.aprintf("decoded %dx%d, %d bytes", w, h, len(p))}
+	return fmt.aprintf("decoded %dx%d %02x%02x%02x%02x %02x%02x%02x%02x", w, h, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7])
+}
+
 app :: proc() -> ui.Node {
 	count = ui.state(0)
 	done = ui.state("background waits")
@@ -54,6 +68,7 @@ app :: proc() -> ui.Node {
 		ui.text({ui.t("files", {"n", 2.0})}),
 		ui.button({ui.on_click(in_french), "Français"}),
 		ui.text({done}),
+		ui.text({decoded()}),
 	})
 }
 

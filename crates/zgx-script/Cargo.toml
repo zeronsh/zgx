@@ -63,11 +63,11 @@ i18n = ["zgx/i18n"]
 # `ui.model`: glTF 2.0 models (`.glb`, `.gltf`) in 3D scenes, read by
 # zgx-3d's `gltf`.
 gltf = ["scene3d", "zgx-3d/gltf"]
-svg = ["zgx-gpu/svg"]
-png = ["zgx-gpu/png"]
-jpeg = ["zgx-gpu/jpeg"]
-webp = ["zgx-gpu/webp"]
-gif = ["zgx-gpu/gif"]
+svg = ["zgx-gpu/svg", "zgx-decode/svg"]
+png = ["zgx-gpu/png", "zgx-decode/png"]
+jpeg = ["zgx-gpu/jpeg", "zgx-decode/jpeg"]
+webp = ["zgx-gpu/webp", "zgx-decode/webp"]
+gif = ["zgx-gpu/gif", "zgx-decode/gif"]
 # Windows: Vulkan where Direct3D 12 has no adapter (see zgx-gpu).
 vulkan = ["zgx-gpu/vulkan"]
 # Views built from a flat description another language writes
@@ -81,6 +81,9 @@ native = []
 inspect = ["zgx/trace", "dep:png"]
 
 [dependencies]
+# Pictures from their files' bytes, in a window and in the browser alike
+# (`src/gpu.rs`): zgx-gpu's decoder, its formats this crate's features.
+zgx-decode = { path = "../zgx-decode", version = "0.3.0", default-features = false }
 zgx = { path = "../zgx", version = "0.3.0", default-features = false }
 zgx-components = { path = "../zgx-components", version = "0.3.0", optional = true }
 zgx-3d = { path = "../zgx-3d", version = "0.3.0", optional = true }

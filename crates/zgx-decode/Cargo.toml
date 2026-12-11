@@ -1,0 +1,35 @@
+[package]
+name = "zgx-decode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+description = "zgx's bounded image decoding and SVG rasterization, with no GPU: what zgx-gpu draws and a page's app decodes."
+keywords = ["gui", "image", "decoding"]
+categories = ["gui", "multimedia::images"]
+
+[features]
+default = ["svg", "png", "jpeg", "gif", "webp"]
+svg = ["dep:resvg"]
+png = ["image/png", "dep:png"]
+# (Decoding with zune-jpeg; `image` reads the format alone.)
+jpeg = ["dep:zune-jpeg", "image/jpeg"]
+# WebP, lossy and lossless; an animated one plays, as a GIF does.
+webp = ["image/webp"]
+gif = ["dep:gif"]
+
+[dependencies]
+zgx = { path = "../zgx", version = "0.3.0", default-features = false }
+image = { version = "0.25.10", default-features = false }
+# `image`'s own version of it: a kept PNG is read row by row, shrunk as it comes.
+png = { version = "0.18", default-features = false, optional = true }
+# JPEGs, decoded at 1/2, 1/4 or 1/8 of their size where shown that small
+# (vendor/zune-jpeg/ZGX_PATCH.md); `image` reads their format alone.
+zune-jpeg = { package = "zgx-zune-jpeg", version = "0.5.15", path = "../../vendor/zune-jpeg", optional = true }
+# zgx's fork: `vector-effect: non-scaling-stroke` (vendor/resvg/ZGX_PATCH.md).
+resvg = { package = "zgx-resvg", version = "0.51.0", path = "../../vendor/resvg", default-features = false, optional = true }
+# An SVG's raster (what resvg draws with).
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
+gif = { version = "=0.14.2", default-features = false, features = ["std"], optional = true }

@@ -3,7 +3,8 @@
 for a page (bindings/odin/web/build.sh) shows its text and an f16 round
 trip's result, a press of its button counts, its messages come from the
 locale files build.sh put in the page, in English and then in French, and
-work it gave `ui.background` ran after its `main` returned and posted back.
+work it gave `ui.background` ran after its `main` returned and posted back,
+and a PNG decodes to its size and straight RGBA pixels.
 
     python3 scripts/odin_web_smoke.py <site>
 
@@ -111,6 +112,8 @@ def main() -> int:
         ok = until("the count starts at 0", lambda: "Clicked 0 times" in driver.text(), end) and ok
         ok = until("background work ran at the page's next turn and posted back",
                    lambda: "background ok" in driver.text(), end) and ok
+        ok = until("a PNG decodes as on the desktop",
+                   lambda: "decoded 2x1 ff0000ff 0000ff80" in driver.text(), end) and ok
         if ok:
             driver.click("Add one")
             ok = until("a press of its button counts", lambda: "Clicked 1 times" in driver.text(), end)

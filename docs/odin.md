@@ -147,8 +147,7 @@ same API, as it does for Luau there:
 | | On the desktop | In a page, for now |
 | --- | --- | --- |
 | `ui.replace_font` | the family is shaped with the new font | the font is added, as `ui.load_font` adds it |
-| A headless interface's clipboard (`ui.headless`), given a PNG with its types | decoded and kept | not decoded: the write says false |
-| `ui.decode_image`, `ui.render_canvas` | an image, a picture file | an error: "not in the browser yet" |
+| `ui.render_canvas` | a picture file | an error: "not in the browser yet" |
 | `ui.show_context_menu` | a native pop-up menu | none (false) |
 | `ui.on_close_request`, `ui.on_window_closed` | asked and told as the window closes | a page isn't closed by the app: false |
 | Other windows, menus, native prompts | as the platform has them | none, as for a headless interface |
