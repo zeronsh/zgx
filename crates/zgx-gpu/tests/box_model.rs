@@ -670,6 +670,69 @@ fn a_border_image_lies_in_nine_pieces() {
     assert_eq!(pixel(&p, 60, 56), BLUE, "the middle's last row");
     assert_eq!(pixel(&p, 60, 57), GREEN, "the bottom edge's first row");
 }
+/// A spaced border image's edge (`space`): as many copies as fit whole,
+/// the room left spread evenly around them. Two 10-point copies on a top
+/// edge 29 points long (a box 49 wide, its corners 10) lie 3 points apart,
+/// the box's colour between them.
+#[test]
+fn a_spaced_border_image_spreads_its_copies() {
+    use zgx::decoration::{BorderImageRepeat, BorderImageSlice, CssBorderImage, LayerPaint};
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    let _gpu_fixture = gpu_fixture();
+    let image = {
+        let mut pixels = Vec::new();
+        for y in 0..3 {
+            for x in 0..3 {
+                pixels.extend(match (x == 1, y == 1) {
+                    (false, false) => RED,
+                    _ => GREEN,
+                });
+            }
+        }
+        Arc::new(zgx::image::ImageData::new(3, 3, pixels).unwrap())
+    };
+    let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+    let mut quad = QuadStyle {
+        fill: color(DARK),
+        border_width: 10.,
+        decoration: Some(Arc::new(Decoration::default())),
+        ..Default::default()
+    };
+    let css = CssBorderImage {
+        slice: BorderImageSlice::parse("1"),
+        repeat: BorderImageRepeat::parse("space"),
+        ..Default::default()
+    };
+    quad.decoration = zgx::decoration::css_layers(
+        &quad,
+        &Default::default(),
+        None,
+        Some(css.with(LayerPaint::Image(image))),
+        Insets::default(),
+    );
+    scene.append(
+        scene.root(),
+        NodeKind::Quad(quad),
+        Style {
+            margin: Insets {
+                left: 50.,
+                top: 50.,
+                ..Default::default()
+            },
+            ..fixed(49., 49.)
+        },
+    );
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let p = render(&mut gpu, &mut scene);
+    // The top edge runs from 60 to 89: gaps 60–63, 73–76 and 86–89, copies
+    // 63–73 and 76–86.
+    let y = 55;
+    assert_eq!(pixel(&p, 61, y), DARK, "the first gap");
+    assert_eq!(pixel(&p, 68, y), GREEN, "the first copy");
+    assert_eq!(pixel(&p, 74, y), DARK, "the gap between");
+    assert_eq!(pixel(&p, 81, y), GREEN, "the second copy");
+    assert_eq!(pixel(&p, 87, y), DARK, "the last gap");
+}
 /// Translucent gradient tiles meet without overlapping: the row where one
 /// starts is as light as the rest, not painted twice.
 #[test]

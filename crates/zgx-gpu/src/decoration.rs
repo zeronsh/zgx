@@ -327,6 +327,36 @@ fn resampled(
     let raster = crate::canvas::rasterize(&drawn, width, height, scale)?;
     Ok(Some(Arc::new(raster)))
 }
+/// `piece` drawn `width` by `height` points at the top left of a tile
+/// `period` (its copy and the space after it) at `scale`: the tile on whole
+/// device pixels, the piece stretched with it, as Skia rasterizes the tile of
+/// Chrome's spaced pattern (a picture shader's) before repeating it. `None`
+/// if too large.
+fn spaced(
+    piece: &Arc<zgx::image::ImageData>,
+    (width, height): (f32, f32),
+    period: (f32, f32),
+    scale: f32,
+) -> Result<Option<Arc<zgx::image::ImageData>>, GpuError> {
+    let whole = |side: f32| (side * scale - 1e-3).ceil().max(1.);
+    let pixels = (whole(period.0), whole(period.1));
+    if !scale.is_finite()
+        || scale <= 0.
+        || !(pixels.0 * pixels.1).is_finite()
+        || pixels.0 * pixels.1 > BORDER_IMAGE_PIXELS
+        || !(width > 0. && height > 0.)
+    {
+        return Ok(None);
+    }
+    // How far the whole pixels stretch the tile, and the piece with it.
+    let (kx, ky) = (pixels.0 / (period.0 * scale), pixels.1 / (period.1 * scale));
+    let (w, h) = (pixels.0 / scale, pixels.1 / scale);
+    let mut drawn = Canvas::new();
+    let copy = Rect::new(0., 0., width * kx, height * ky);
+    drawn.image(piece.clone(), copy, zgx::style::ObjectFit::Fill, 0., 1.);
+    let raster = crate::canvas::rasterize(&drawn, w, h, scale)?;
+    Ok(Some(Arc::new(raster)))
+}
 /// Where tiles `size` long lie along `(start, room)` as `repeat` fills it,
 /// and their length: one stretched over it, tiles out from one in its
 /// middle, a whole number stretched to fit, or as many as fit whole with
@@ -511,8 +541,8 @@ fn border_imaged(
             }
             // Repeated or rounded, a copy is drawn at its size first and
             // that copied, as Chrome's is: copies meet edge to edge, not
-            // blended into the next one's first pixels. (Spaced ones stand
-            // apart: each is drawn itself.)
+            // blended into the next one's first pixels. (Spaced ones are
+            // drawn with their space, below.)
             let tiled = (repeat_x != EdgeRepeat::Stretch || repeat_y != EdgeRepeat::Stretch)
                 && repeat_x != EdgeRepeat::Space
                 && repeat_y != EdgeRepeat::Space;
@@ -535,6 +565,23 @@ fn border_imaged(
                     1.,
                 );
                 continue;
+            }
+            // Spaced, a copy and the space after it are one tile, drawn on
+            // whole device pixels and that copied, as Chrome's spaced
+            // pattern is: its copies filtered twice, as Chrome's are.
+            let period = |repeat: EdgeRepeat, at: &[f32], size: f32| match (repeat, at) {
+                (EdgeRepeat::Space, [first, next, ..]) => (*first, next - first, true),
+                (EdgeRepeat::Space, _) => (at[0], size, false),
+                _ => (at[0], size, repeats(repeat)),
+            };
+            if let Some(scale) = scale {
+                let (x, w, across) = period(repeat_x, &columns, tile_w);
+                let (y, h, down) = period(repeat_y, &rows, tile_h);
+                if let Some(tile) = spaced(&piece, (tile_w, tile_h), (w, h), scale)? {
+                    let at = Rect::new(x, y, w, h);
+                    canvas.image_pattern(tile, at, (across, down), dest, 1.);
+                    continue;
+                }
             }
             if columns.len() * rows.len() > MOST_TILES {
                 continue;
@@ -2265,5 +2312,30 @@ mod shadow_tests {
         assert_eq!(shadow_tile_side([12.; 4], 8., 0., 400.), None);
         assert_eq!(shadow_tile_side([12.; 4], f32::NAN, 400., 400.), None);
         assert_eq!(shadow_tile_side([12.; 4], 8., f32::NAN, 400.), None);
+    }
+}
+#[cfg(test)]
+mod spaced_tests {
+    use super::spaced;
+    use std::sync::Arc;
+    /// A spaced border image's tile, its copy 6 points and its period 6.25
+    /// at 1x: 7 whole pixels (Skia's picture shader rounds the tile up),
+    /// the copy stretched with it to 6.72, so its last column is partly
+    /// covered and the one after it clear.
+    #[test]
+    fn a_spaced_tile_lies_on_whole_pixels_its_copy_stretched() {
+        let green = [0, 255, 0, 255].repeat(4);
+        let piece = Arc::new(zgx::image::ImageData::new(2, 2, green).unwrap());
+        let tile = spaced(&piece, (6., 6.), (6.25, 6.), 1.).unwrap().unwrap();
+        assert_eq!((tile.width(), tile.height()), (7, 6));
+        let alpha = |x: usize| tile.pixels()[x * 4 + 3];
+        assert_eq!(alpha(5), 255, "the copy, stretched past 6");
+        assert!(
+            (100..255).contains(&alpha(6)),
+            "its edge, partly: {}",
+            alpha(6)
+        );
+        let tall = spaced(&piece, (6., 6.), (6.25, 6.), 2.).unwrap().unwrap();
+        assert_eq!((tall.width(), tall.height()), (13, 12), "13 pixels at 2x");
     }
 }
