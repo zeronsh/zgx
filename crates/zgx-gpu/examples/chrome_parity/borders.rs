@@ -28,7 +28,7 @@ fn lined(
         "ridge" => BorderStyle::Ridge,
         "inset" => BorderStyle::Inset,
         "outset" => BorderStyle::Outset,
-        _ => BorderStyle::CSS_DASHED,
+        _ => BorderStyle::CssDashed,
     };
     (
         v.bg(PAPER)

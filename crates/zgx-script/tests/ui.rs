@@ -693,8 +693,8 @@ fn borders_and_outlines_take_their_styles() {
         other => panic!("{other:?}"),
     };
     assert_eq!(border(ids[0]), Some(BorderStyle::DOTTED));
-    assert_eq!(border(ids[3]), Some(BorderStyle::CSS_DASHED));
-    assert_eq!(scene.outline_style(ids[3]), BorderStyle::CSS_DASHED);
+    assert_eq!(border(ids[3]), Some(BorderStyle::CssDashed));
+    assert_eq!(scene.outline_style(ids[3]), BorderStyle::CssDashed);
     assert_eq!(scene.outline_style(ids[0]), BorderStyle::DOTTED);
     assert_eq!(
         scene.outline_style(ids[1]),
