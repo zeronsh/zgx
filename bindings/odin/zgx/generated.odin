@@ -186,6 +186,14 @@ Style :: enum u16 {
 	Border_Image_Slice = 177,
 	Border_Image_Width = 178,
 	Border_Image_Repeat = 179,
+	Mask_Image = 180,
+	Mask_Size = 181,
+	Mask_Position = 182,
+	Mask_Repeat = 183,
+	Backface_Visibility = 184,
+	Child_Perspective = 185,
+	Perspective_Origin = 186,
+	Transform_Style = 187,
 }
 
 // A word a style takes (`ui.items(.Center)`), by its place.
