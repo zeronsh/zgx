@@ -82,8 +82,22 @@ odin run bindings/odin/examples/tasks \
 ```
 
 Odin's own tests drive an app headless, with no window: `ui.headless`,
-`ui.mount`, then `ui.click`, `ui.type_text`, `ui.press_key`, `ui.has_text`
-and `ui.bounds` (`bindings/odin/tests`, run with `odin test`).
+`ui.mount`, then `ui.click`, `ui.type_text`, `ui.press_key`, `ui.drag_to`,
+`ui.drag_out` (let go outside the window: a tab torn off), `ui.has_text`
+and `ui.bounds` (`bindings/odin/tests`, run with `odin test`). What needs a
+running app (windows opened and closed, a page's and a session's events)
+is `bindings/odin/tests/app`, a program of its own that `run.sh` builds
+and runs offscreen.
+
+CI runs all of it, and builds the five examples, on Linux, macOS and
+Windows, as `scripts/odin_ci.sh` does; the same on your machine:
+
+```sh
+bindings/odin/build.sh
+scripts/odin_ci.sh odin bindings/odin/zgx/foreign
+```
+
+On Windows run them from Git Bash (`odin.exe` on its `PATH`).
 
 ## The library
 

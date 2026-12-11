@@ -14,7 +14,7 @@ description = "Run a zgx Luau script as a desktop app, with hot reload: `zgx-run
 # mimalloc as the runner's allocator (zgx-desktop's `mimalloc`): 6-10%
 # less CPU for script, text and layout work, for about 2 MB more memory.
 # `--no-default-features` keeps the system's.
-default = ["mimalloc", "inspect", "fetch", "socket", "scene3d", "i18n", "gltf", "webkitgtk", "terminal", "modules"]
+default = ["mimalloc", "inspect", "fetch", "socket", "scene3d", "i18n", "gltf", "webkitgtk", "webview2", "terminal", "modules"]
 mimalloc = ["zgx-desktop/mimalloc"]
 # Native modules (zgx-script's `modules`): the app's own Rust libraries
 # zgx.json's `modules` names, loaded before its scripts (docs/modules.md).
@@ -57,6 +57,11 @@ i18n = ["zgx-script/i18n"]
 # the library opened as a page is first shown; where it is missing pages are
 # placeholders. Nothing elsewhere.
 webkitgtk = ["zgx-desktop/webkitgtk"]
+# `ui.webview` on Windows (zgx-desktop's `webview2`): WebView2 pages, on the
+# runtime Windows 11 ships (Windows 10 has it with Edge); where it is missing
+# pages are placeholders. Its loader is linked in (zgx_c.dll: +0.5 MB, no
+# DLL more). Nothing elsewhere.
+webview2 = ["zgx-desktop/webview2"]
 # `ui.terminal` drawn by zgx on every platform (zgx-desktop's `terminal`):
 # a pseudoterminal and its screen, with alacritty_terminal.
 terminal = ["zgx-desktop/terminal"]

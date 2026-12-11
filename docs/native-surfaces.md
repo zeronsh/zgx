@@ -20,7 +20,7 @@ A web view (`zgx::web_view`, `ui.webview`) is the platform's own page, laid out 
 
 | | macOS | Windows | Linux |
 | --- | --- | --- | --- |
-| Engine | WKWebView | WebView2 (`webview2` feature) | WebKitGTK 4.1 (`webkitgtk` feature; zgx-run has it) |
+| Engine | WKWebView | WebView2 (`webview2` feature; zgx-run has it) | WebKitGTK 4.1 (`webkitgtk` feature; zgx-run has it) |
 | Shown as | a native view between zgx's base and overlay planes, one Core Animation transaction | a DirectComposition visual between the planes, one commit | an image: drawn offscreen (`GtkOffscreenWindow`), uploaded into a GPU view's texture, composited with zgx's paint |
 | Clip, rounded corners, opacity, transforms | yes | yes | yes |
 | zgx content over the page | overlay plane | overlay plane | ordinary paint |

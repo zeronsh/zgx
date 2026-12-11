@@ -939,12 +939,12 @@ jobs:
           tar xzf target/odin-dist/zgx-foreign-linux-amd64.tar.gz -C target/odin-foreign
           readelf -d target/odin-foreign/zgx/linux-amd64/shared/libzgx_c.so | grep -F '[libzgx_c.so]'
           grep -q '^## winit ' target/odin-foreign/zgx/linux-amd64/THIRD-PARTY.md
-          collections="-collection:lib=bindings/odin -collection:foreign=target/odin-foreign"
-          "$dir/odin" test bindings/odin/tests $collections
-          "$dir/odin" build bindings/odin/examples/counter $collections -out:target/counter
-          "$dir/odin" build bindings/odin/examples/counter $collections -define:ZGX_SHARED=true -out:target/counter-shared
-          "$dir/odin" build bindings/odin/examples/messages $collections -out:target/messages
-          "$dir/odin" build bindings/odin/examples/tasks $collections -out:target/tasks
+          # The tests, the app test (windows, a page's and a session's events
+          # in a running app, under Xvfb) and the examples, as on macOS and
+          # Windows; and counter on the shared library.
+          scripts/odin_ci.sh "$dir/odin" target/odin-foreign
+          "$dir/odin" build bindings/odin/examples/counter -collection:lib=bindings/odin \
+            -collection:foreign=target/odin-foreign -define:ZGX_SHARED=true -out:target/counter-shared
       # zgx's Odin package as an app gets it: opm installs it by version, in
       # a project outside this checkout, with the archive above as its
       # release's (a stand-in for GitHub serves both), and counter is built
@@ -1644,7 +1644,7 @@ jobs:
   macos:
     needs: [plan, admit]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.admit.result)
-      && (fromJSON(needs.plan.outputs.jobs).macos || fromJSON(needs.plan.outputs.jobs)['macos-metal']) }}
+      && (fromJSON(needs.plan.outputs.jobs).macos || fromJSON(needs.plan.outputs.jobs)['macos-metal'] || fromJSON(needs.plan.outputs.jobs)['macos-odin']) }}
     runs-on: macos-latest
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
@@ -1656,6 +1656,7 @@ jobs:
     env:
       CRATES: ${{ fromJSON(needs.plan.outputs.jobs).macos }}
       METAL: ${{ fromJSON(needs.plan.outputs.jobs)['macos-metal'] }}
+      ODIN: ${{ fromJSON(needs.plan.outputs.jobs)['macos-odin'] }}
     steps:
       - uses: actions/checkout@v4
         # The merge's base too, for the Video step to see what changed.
@@ -1766,6 +1767,34 @@ jobs:
       - name: Report incomplete Metal artifact upload
         if: ${{ always() && steps.macos-evidence-upload.outcome == 'failure' && env.METAL == 'true' }}
         run: echo "::warning::Metal artifact upload failed. Text diagnostics remain in job logs; downloadable evidence preservation is incomplete (check artifact quota). This is not native validation completion."
+      # The Odin bindings (macos-odin, folded here: macOS runners are few):
+      # zgx-c built as Odin apps link it, then the tests, the app test
+      # (offscreen) and the examples (scripts/odin_ci.sh).
+      - uses: actions/cache@v4
+        if: ${{ !cancelled() && env.ODIN == 'true' }}
+        with:
+          path: ~/.local/odin-dev-2026-11a
+          key: odin-dev-2026-11a-macos-arm64
+      - name: Odin bindings
+        if: ${{ !cancelled() && env.ODIN == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          start=$SECONDS
+          dir="$HOME/.local/odin-dev-2026-11a"
+          if [ ! -x "$dir/odin" ]; then
+            scripts/fetch_release.sh odin-lang/Odin dev-2026-11a odin-macos-arm64-dev-2026-11a.tar.gz "$dir.tar.gz"
+            echo "fa10eee280c8786758e3ff0b8fdd9355e1c9447b1f0b8c72764e25ee4ebc3e22  $dir.tar.gz" | shasum -a 256 --check --strict -
+            mkdir -p "$dir"
+            tar xzf "$dir.tar.gz" -C "$dir" --strip-components=1
+            rm "$dir.tar.gz"
+          fi
+          lib=$SECONDS
+          ZGX_C_PROFILE=dev bindings/odin/build.sh target/odin-foreign
+          echo "- Odin: zgx-c built, $((SECONDS - lib)) s" >> "$GITHUB_STEP_SUMMARY"
+          scripts/odin_ci.sh "$dir/odin" target/odin-foreign
+          echo "### Odin on macOS: $((SECONDS - start)) s in all" >> "$GITHUB_STEP_SUMMARY"
       - name: Remote compile cache
         if: always() && env.RUSTC_WRAPPER != ''
         shell: bash
@@ -1976,6 +2005,67 @@ jobs:
         shell: bash
         run: "\"$RUSTC_WRAPPER\" --show-stats"
 
+  # The Odin bindings on Windows, as an opm user builds them: zgx-c as a
+  # static library on the static C runtime (bindings/odin/build.sh), linked
+  # by Odin's own linker, then the tests, the app test (on the runner's
+  # desktop) and the examples (scripts/odin_ci.sh). A job of its own:
+  # build.sh's RUSTFLAGS (`+crt-static`) rebuild every crate, which in the
+  # windows job would add their whole build to its time.
+  windows-odin:
+    needs: [plan, admit]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.admit.result)
+      && fromJSON(needs.plan.outputs.jobs)['windows-odin'] }}
+    runs-on: windows-latest
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+      deployment: false
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-odin
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # After rust-cache, whose key reads RUST* variables.
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: windows-odin
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/odin-dev-2026-11a
+          key: odin-dev-2026-11a-windows-amd64
+      - name: Odin bindings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          start=$SECONDS
+          dir="$HOME/.local/odin-dev-2026-11a"
+          if [ ! -x "$dir/odin.exe" ]; then
+            scripts/fetch_release.sh odin-lang/Odin dev-2026-11a odin-windows-amd64-dev-2026-11a.zip "$dir.zip"
+            echo "259effedf2997293c8fa4a5e497496f8ebce9f826652d9dd353a9dd2113c31fd  $dir.zip" | sha256sum --check --strict -
+            mkdir -p "$dir"
+            # Git Bash has no unzip; Windows' runners have Python.
+            python -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$dir.zip" "$dir.unzip"
+            mv "$dir.unzip"/dist/* "$dir/"
+            rm -rf "$dir.zip" "$dir.unzip"
+          fi
+          lib=$SECONDS
+          ZGX_C_PROFILE=dev bindings/odin/build.sh target/odin-foreign
+          echo "- Odin: zgx-c built, $((SECONDS - lib)) s" >> "$GITHUB_STEP_SUMMARY"
+          scripts/odin_ci.sh "$dir/odin.exe" target/odin-foreign
+          echo "### Odin on Windows: $((SECONDS - start)) s in all" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remote compile cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        run: "\"$RUSTC_WRAPPER\" --show-stats"
+
   # Direct3D 11, on WARP: its own build of zgx-gpu (the `d3d11` feature)
   # and its tests, apart from the windows job (which saves the Rust cache
   # both restore): as one job, with these 7 minutes, Windows took 26.
@@ -2088,7 +2178,7 @@ jobs:
   # it: #2598). Counted in the run's reservation (plan.py): one Linux runner.
   result:
     name: CI result
-    needs: [plan, admit, linux-lint, linux-test, linux-wasm, linux-gpu, linux-probes, linux-odin, perf-main, perf-rest, perf-xeon, perf, macos, windows, windows-d3d11]
+    needs: [plan, admit, linux-lint, linux-test, linux-wasm, linux-gpu, linux-probes, linux-odin, perf-main, perf-rest, perf-xeon, perf, macos, windows, windows-d3d11, windows-odin]
     if: always()
     # As plan's (ZGX_PLAN_RUNNER).
     runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.ZGX_PLAN_RUNNER == 'xeon-light' && 'xeon-light' || 'ubuntu-24.04' }}
