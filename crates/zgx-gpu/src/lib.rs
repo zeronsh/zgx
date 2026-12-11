@@ -11837,6 +11837,20 @@ impl GpuRenderer {
                                 let sigma = shadow.blur_radius.max(0.001);
                                 let curved = continuous
                                     && scene.corner_curve(item.id) == CornerCurve::Continuous;
+                                // Unblurred and square: a ring, antialiased
+                                // as a border is (`push_sharp_shadow`).
+                                if shadow.blur_radius <= 0.
+                                    && !curved
+                                    && corners.into_iter().chain(own).all(|r| r <= 0.)
+                                    && push_sharp_shadow(
+                                        &mut quads,
+                                        (core, bounds),
+                                        rgba(shadow.color, item.effects.opacity),
+                                        self.scale,
+                                    )
+                                {
+                                    continue;
+                                }
                                 // Its box blurred read from its corners' tile
                                 // in the atlas (draw.wgsl's shadow), but a
                                 // continuous corner's, which isn't CSS's.
@@ -22775,6 +22789,65 @@ fn ring_quad(style: &zgx::scene::QuadStyle, bounds: Rect, opacity: f32, edge_fad
         border: decoration::shadow_corners(style, bounds.width, bounds.height, 0.),
         mask: NO_MASK,
     }
+}
+/// An unblurred shadow with square corners, its own box's square too: what
+/// CSS paints of it, outside its box, is a ring round `core` (`ring_quad`),
+/// each side as wide as `bounds` leaves it uncovered there, its edges
+/// antialiased as a border's are (draw.wgsl's erfc of a blur of nothing, a
+/// step at each pixel's centre, left an edge between device pixels, as a
+/// 2 pt offset puts it at 1.25x, wholly covered or bare). False for a side
+/// past the packing's reach, drawn as a blur instead.
+#[cold]
+#[inline(never)]
+fn push_sharp_shadow(
+    quads: &mut Vec<Quad>,
+    (core, bounds): (Rect, Rect),
+    color: [f32; 4],
+    scale: f32,
+) -> bool {
+    let (width, height) = (core.width, core.height);
+    if !(width > 0. && height > 0.) {
+        return true;
+    }
+    // Past its box on each side (all of it, where its box misses it).
+    let sides = [
+        bounds.y - core.y,
+        core.x + width - (bounds.x + bounds.width),
+        core.y + height - (bounds.y + bounds.height),
+        bounds.x - core.x,
+    ];
+    let misses = sides[0] >= height || sides[1] >= width || sides[2] >= height || sides[3] >= width;
+    let [top, right, bottom, left] = match misses {
+        true => [height, 0., 0., 0.],
+        false => sides.map(|side| side.max(0.)),
+    };
+    if top + right + bottom + left <= 0. {
+        return true;
+    }
+    let packed = [top, right, bottom, left].map(|side| (side * 16.).round());
+    if packed.iter().any(|side| side.is_nan() || *side > 4095.) {
+        return false;
+    }
+    let fade = [core.x, core.y, width, height];
+    // Out to the pixels its edges are in: an edge through a pixel's centre
+    // (half a pixel in) leaves that pixel out of a quad ending there.
+    let reach = core.expand(0.5 / scale);
+    quads.push(Quad {
+        rect: [reach.x, reach.y, reach.width, reach.height],
+        uv: [0.; 4],
+        color,
+        fade,
+        options: [0., 0., 0., 1.],
+        shape: [
+            packed[0] + 4096. * packed[1],
+            -1.,
+            packed[2] + 4096. * packed[3],
+            1.,
+        ],
+        border: [0.; 4],
+        mask: NO_MASK,
+    });
+    true
 }
 /// A box's inset shadows (`Decoration::inset_shadows`): a sharp one a ring
 /// inside it as wide on each side as its spread less the offset's pull
