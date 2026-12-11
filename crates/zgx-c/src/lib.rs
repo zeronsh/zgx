@@ -1255,6 +1255,63 @@ pub unsafe extern "C" fn zgx_headless_drag_text(
     true
 }
 
+/// Drags from the middle of the text showing exactly `from` to (`x`, `y`)
+/// in steps past the drag threshold, and lets go there. Let go outside the
+/// interface, a drag is released over none of the app's windows, as a
+/// desktop host ends one (a tab torn off: `on_drag_outside`). Lays out.
+/// False if `from` shows nowhere.
+///
+/// # Safety
+/// `headless` is live; `from` is `from_len` bytes, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_drag_out(
+    headless: *mut Headless,
+    from: *const u8,
+    from_len: usize,
+    x: f32,
+    y: f32,
+) -> bool {
+    use zgx::input::{InputEvent, PointerButton};
+    // SAFETY: the caller's.
+    let (headless, Some(from)) = (unsafe { &mut *headless }, unsafe { text(from, from_len) })
+    else {
+        return false;
+    };
+    let Some(start) = middle_of(headless, from) else {
+        return false;
+    };
+    let button = PointerButton::Primary;
+    headless.ui.input.note_gesture();
+    headless.ui.dispatch(InputEvent::PointerDown {
+        x: start.0,
+        y: start.1,
+        button,
+    });
+    headless.settle();
+    for step in 1..=8 {
+        let t = step as f32 / 8.;
+        let at = (start.0 + (x - start.0) * t, start.1 + (y - start.1) * t);
+        headless
+            .ui
+            .dispatch(InputEvent::PointerMove { x: at.0, y: at.1 });
+        headless.settle();
+    }
+    let inside = {
+        let scene = headless.ui.scene.borrow();
+        let r = scene.bounds(scene.root());
+        (r.x..=r.x + r.width).contains(&x) && (r.y..=r.y + r.height).contains(&y)
+    };
+    if !inside && headless.ui.input.drag_state().is_some() {
+        headless.ui.dispatch(InputEvent::PointerLeave);
+        let ui = &headless.ui;
+        ui.input.end_drag_elsewhere(&ui.scene, false, true);
+    }
+    headless.ui.input.note_gesture();
+    headless.ui.dispatch(InputEvent::PointerUp { x, y, button });
+    headless.settle();
+    true
+}
+
 /// Where the text showing exactly `text` is laid out, or the element `up`
 /// levels above it (1, a button holding the label): `x`, `y`, width and
 /// height into `out`. False if no text shows it.

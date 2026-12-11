@@ -251,6 +251,9 @@ bool zgx_headless_key(zgx_headless *headless, const uint8_t *name, size_t len, u
 bool zgx_headless_swipe_text(zgx_headless *headless, const uint8_t *text, size_t len, bool forward);
 /* Drags from the text `from` to the text `to` and lets go there. */
 bool zgx_headless_drag_text(zgx_headless *headless, const uint8_t *from, size_t from_len, const uint8_t *to, size_t to_len);
+/* From the text `from` to (x, y), let go there: outside the interface, over
+ * none of the app's windows (a tab torn off). */
+bool zgx_headless_drag_out(zgx_headless *headless, const uint8_t *from, size_t from_len, float x, float y);
 bool zgx_headless_bounds(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t up, float *out);
 /* The first scrollbar shown: its track's box, then its thumb's as drawn
  * (0 tall while hidden), x, y, width, height each; false if none. */
