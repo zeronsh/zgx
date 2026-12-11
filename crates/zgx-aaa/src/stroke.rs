@@ -146,13 +146,21 @@ pub(crate) fn stroke(
         }
     }
     // Without a multisampled target, Ganesh fills the stroke's outline
-    // through its atlas.
+    // through its atlas, placed by the outline's bounds: its points' and
+    // its round caps' conic control points' (`SkStroke`'s `RoundCapper`,
+    // `SkPath::getBounds`), which reach past the cap.
     let samples = match gpu.coverage_target {
         true => {
             let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
             for &[x0, y0, x1, y1] in &lines {
                 (l, t) = (l.min(x0).min(x1), t.min(y0).min(y1));
                 (r, b) = (r.max(x0).max(x1), b.max(y0).max(y1));
+            }
+            if stroke.cap == Cap::Round {
+                for p in round_cap_controls(&contours, radius) {
+                    let [x, y] = [sx * p[0] + kx * p[1] + tx, ky * p[0] + sy * p[1] + ty];
+                    (l, t, r, b) = (l.min(x), t.min(y), r.max(x), b.max(y));
+                }
             }
             msaa::atlas_samples([l, t, r, b], gpu)
         }
@@ -545,6 +553,37 @@ impl Writer {
             .find(|q| *q != last)
             .unwrap_or(p[0]);
     }
+}
+
+/// The control points of each open contour's round caps, `radius` out
+/// (user units): a cap's two conics bend through the corners of the square
+/// on its end, `pivot + (d ± n)·radius` for its outward direction `d`.
+fn round_cap_controls(contours: &[Contour], radius: f32) -> Vec<P> {
+    let mut out = Vec::new();
+    for contour in contours.iter().filter(|c| !c.closed) {
+        let (Some(first), Some(last)) = (contour.segs.first(), contour.segs.last()) else {
+            continue;
+        };
+        let ends = [
+            (first.start(), first.first_tangent(), -1.),
+            (last.end(), last.last_tangent(), 1.),
+        ];
+        for (pivot, tangent, sign) in ends {
+            let length = tangent[0].hypot(tangent[1]);
+            if length.is_nan() || length <= 0. {
+                continue;
+            }
+            let d = [sign * tangent[0] / length, sign * tangent[1] / length];
+            let n = [-d[1], d[0]];
+            for side in [1., -1.] {
+                out.push([
+                    pivot[0] + (d[0] + side * n[0]) * radius,
+                    pivot[1] + (d[1] + side * n[1]) * radius,
+                ]);
+            }
+        }
+    }
+    out
 }
 
 /// The control point the piece after `seg` joins from.
@@ -942,4 +981,31 @@ fn dot(a: P, b: P) -> f32 {
 
 fn cross(a: P, b: P) -> f32 {
     a[0] * b[1] - a[1] * b[0]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_round_cap_bends_through_the_corners_of_the_square_on_its_end() {
+        // A line from (0, 0) to (10, 0), a unit out: its caps' control
+        // points a unit past each end and a unit to either side.
+        let line = contours(&[[0., 0.], [10., 0.]], &[Verb::Move, Verb::Line]);
+        let mut controls = round_cap_controls(&line, 1.);
+        controls.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        assert_eq!(controls, [[-1., -1.], [-1., 1.], [11., -1.], [11., 1.]]);
+        // Turned 45°, they reach √2 out along the axes, past the cap.
+        let turned = contours(&[[0., 0.], [10., 10.]], &[Verb::Move, Verb::Line]);
+        let reach = round_cap_controls(&turned, 1.)
+            .iter()
+            .fold(f32::MIN, |m, p| m.max(p[0]));
+        assert!((reach - (10. + 2f32.sqrt())).abs() < 1e-5, "{reach}");
+        // A closed contour has none.
+        let closed = contours(
+            &[[0., 0.], [10., 0.], [10., 10.]],
+            &[Verb::Move, Verb::Line, Verb::Line, Verb::Close],
+        );
+        assert!(round_cap_controls(&closed, 1.).is_empty());
+    }
 }
