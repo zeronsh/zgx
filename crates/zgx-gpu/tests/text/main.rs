@@ -25,6 +25,9 @@ mod first_font;
 mod flex_wrap_text;
 #[path = "../font_replace.rs"]
 mod font_replace;
+#[cfg(not(windows))]
+#[path = "../glyph_phase.rs"]
+mod glyph_phase;
 #[path = "../gradient_text.rs"]
 mod gradient_text;
 #[cfg(target_os = "macos")]

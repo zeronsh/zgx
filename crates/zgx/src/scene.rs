@@ -3349,10 +3349,12 @@ fn stale() -> ! {
 }
 /// Whether a text's stated size is the one shaping measured
 /// (`Scene::state_text_size`): its height exactly, its width to within a
-/// 256th of a point, what summing a grid's cell advances in EM leaves.
+/// 256th of a point, what summing a grid's cell advances in EM leaves, and
+/// a 64th more: shaping's is rounded up to one (`text_layout::layout_width`),
+/// a grid's stated size not.
 #[cfg(debug_assertions)]
 fn stated_size_agrees(stated: (f32, f32), measured: (f32, f32)) -> bool {
-    (stated.0 - measured.0).abs() <= 1. / 256. && stated.1 == measured.1
+    (stated.0 - measured.0).abs() <= 1. / 64. + 1. / 256. && stated.1 == measured.1
 }
 /// A context's bits, to compare a kept one with one worked out again.
 #[cfg(test)]

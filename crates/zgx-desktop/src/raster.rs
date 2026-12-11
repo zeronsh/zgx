@@ -1402,6 +1402,10 @@ impl Raster {
             drawn,
         } = &mut *shared;
         let mut fonts = fonts.borrow_mut();
+        // Its glyphs' origin as the GPU renderer places it (on macOS, past
+        // its pixel by their place within it).
+        let (gx, phase) = zgx_gpu::text_origin(bounds.x);
+        let gx = gx as i32;
         let Some((places, underlines, key)) = zgx_gpu::plain_glyph_places(
             &mut fonts,
             &mut cache.borrow_mut(),
@@ -1411,6 +1415,7 @@ impl Raster {
             bounds.width,
             bounds.height,
             1.,
+            phase,
         ) else {
             return false;
         };
@@ -1438,7 +1443,7 @@ impl Raster {
             let Some(image) = &images[&key] else {
                 continue;
             };
-            let at = (ox + x as i32, oy + y as i32);
+            let at = (gx + x as i32, oy + y as i32);
             self.shared_glyph(image, at, color, (x0, y0, x1, y1), bounds, effects);
         }
         // Its underlines in its colour, as the GPU draws them: on whole
@@ -1538,6 +1543,10 @@ impl Raster {
             drawn,
         } = &mut *shared;
         let mut fonts = fonts.borrow_mut();
+        // Its glyphs' origin as the GPU renderer places it (on macOS, past
+        // its pixel by their place within it).
+        let (gx, phase) = zgx_gpu::text_origin(bounds.x);
+        let gx = gx as i32;
         let (places, decorations, key) = zgx_gpu::rich_glyph_places(
             &mut fonts,
             &mut cache.borrow_mut(),
@@ -1545,6 +1554,7 @@ impl Raster {
             bounds.width,
             bounds.height,
             1.,
+            phase,
         );
         drawn.extend(key);
         let Some(clip) = intersect(bounds, clip) else {
@@ -1607,7 +1617,7 @@ impl Raster {
             };
             self.shared_glyph(
                 image,
-                (ox + x as i32, oy + y as i32),
+                (gx + x as i32, oy + y as i32),
                 color,
                 region,
                 bounds,
