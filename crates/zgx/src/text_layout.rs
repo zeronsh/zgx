@@ -2389,15 +2389,24 @@ pub fn ascii_breaks(before: u8, after: u8) -> bool {
 /// between two printable ASCII characters `ascii_breaks` doesn't break.
 #[inline]
 fn ascii_keeps(text: &str, at: usize) -> bool {
+    // Most breaks follow a space or a character past ASCII: one byte read
+    // and one compare, the table out of line (`ascii_keeps_after`). A
+    // line's end has nothing after it.
     let bytes = text.as_bytes();
-    match (at.checked_sub(1).and_then(|i| bytes.get(i)), bytes.get(at)) {
-        (Some(&before), Some(&after)) => {
-            (b'!'..=0x7F).contains(&before)
-                && (b'!'..=0x7F).contains(&after)
-                && !ascii_breaks(before, after)
+    match at.checked_sub(1).and_then(|i| bytes.get(i)) {
+        Some(&before) if before.wrapping_sub(b'!') <= 0x7F - b'!' && at < bytes.len() => {
+            ascii_keeps_after(before, bytes[at])
         }
         _ => false,
     }
+}
+/// `ascii_keeps` past a printable ASCII character `before`: whether
+/// `after`, printable ASCII too, follows it where `ascii_breaks` doesn't
+/// break.
+#[cold]
+#[inline(never)]
+fn ascii_keeps_after(before: u8, after: u8) -> bool {
+    (b'!'..=0x7F).contains(&after) && !ascii_breaks(before, after)
 }
 /// A text's width as Blink lays it out: its shaped width up to the next
 /// 64th of a pixel (`LayoutUnit::FromFloatCeil`, as `ShapeResult::
