@@ -1367,6 +1367,42 @@ fn text_shown_smaller_keeps_its_baseline_where_it_is_laid_out() {
     }
 }
 
+/// A box moved toward the eye in perspective (`translateZ`) rasterizes as
+/// Chrome's composited layer does: at the scale it shows at (1.25), its
+/// texels counted from its own corner, not put on the window's pixels.
+/// So two halves that abut at its middle (texel 37.5) each cover half of
+/// the texel they share, and the ground shows a little through it, as it
+/// does in Chrome; on the window's pixels they met edge to edge.
+#[test]
+fn a_box_moved_forward_in_depth_keeps_its_texels_from_its_corner() {
+    use zgx::{compose::prelude::*, style::Styles, widgets::Ui};
+    let _gpu_fixture = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+    let half = || div().w(30.).h(40.).bg(rgb(0xff0000));
+    ui.mount(
+        div().w(SIZE as f32).h(SIZE as f32).child(
+            div()
+                .absolute()
+                .left(70.)
+                .top(80.)
+                .w(60.)
+                .h(40.)
+                .flex_row()
+                .style(Styles::new().css_transform("perspective(200px) translateZ(40px)"))
+                .child(half())
+                .child(half()),
+        ),
+    );
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let a = alphas(&gpu.readback().unwrap());
+    let row: Vec<u8> = (96..104).map(|x| a[(100 * SIZE + x) as usize]).collect();
+    assert!(row.iter().any(|a| *a < 250), "{row:?}");
+    assert!(row.iter().all(|a| *a > 128), "{row:?}");
+}
+
 /// Shrinking, a layer keeps to √2 steps, drawn once per step it crosses;
 /// held still, it is drawn once more at its scale exactly, then kept.
 #[test]

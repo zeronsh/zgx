@@ -408,6 +408,12 @@ impl Solid {
             [0., 0., 0., 1.],
         ])
     }
+    /// Whether it keeps the plane in itself, as CSS's 2D transforms do:
+    /// nothing in or out of depth, no perspective.
+    pub(crate) fn is_planar(self) -> bool {
+        let m = self.0;
+        m[2] == [0., 0., 1., 0.] && m[0][2] == 0. && m[1][2] == 0. && m[3] == [0., 0., 0., 1.]
+    }
     /// CSS's `translate3d(x, y, z)`.
     pub(crate) fn translation_3d(x: f64, y: f64, z: f64) -> Self {
         let mut m = Self::IDENTITY;

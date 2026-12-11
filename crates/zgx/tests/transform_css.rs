@@ -194,6 +194,33 @@ fn what_chrome_drops_moves_nothing() {
     assert!((scene.local_transform(id).rotate - 10f32.to_radians()).abs() < 1e-5);
 }
 
+/// A CSS transform with depth that flattens to an upright scale (moved
+/// back in perspective, `translateZ`) rasterizes at the scale it shows at,
+/// smaller too, as Chrome's composited layer does; turned out of the plane
+/// or kept in perspective, at its own; in the plane alone, it has no depth
+/// and keeps its transform's own scale.
+#[test]
+fn a_box_moved_back_in_depth_rasterizes_at_the_scale_it_shows() {
+    let mut ui = Ui::new(300., 200.);
+    for (css, deep, scale) in [
+        ("perspective(200px) translateZ(-60px)", true, 200. / 260.),
+        ("perspective(200px) translateZ(40px)", true, 200. / 160.),
+        ("rotateX(60deg)", true, 1.),
+        ("perspective(200px) rotateY(30deg)", true, 1.),
+        ("scale(0.6)", false, 0.6),
+    ] {
+        let id = mount(&mut ui, Styles::new().css_transform(css));
+        let scene = ui.scene.borrow();
+        assert_eq!(scene.composited_in_depth(id), deep, "{css}");
+        let raster = scene.raster_transform(id);
+        assert!(
+            (raster.scale.0 - scale).abs() < 1e-3 && raster.scale.0 == raster.scale.1,
+            "{css}: {:?}",
+            raster.scale
+        );
+    }
+}
+
 /// A box a CSS transform maps counts as transformed while it is, its map
 /// changed included, and no longer once it is gone: what draws a
 /// transformed layer's edges asks (`Scene::any_transformed`), and removing

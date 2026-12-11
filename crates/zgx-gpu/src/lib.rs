@@ -9266,6 +9266,7 @@ impl GpuRenderer {
         // rather than resampled half a pixel off.
         let aligned = placed
             .filter(|_| at_scale && !exact && !moving && factor != 1.)
+            .filter(|_| !scene.composited_in_depth(id))
             .and_then(|placed| placed.aligned(scale));
         // Moving, its texels where they were at this scale: its grid's
         // phase from its box's corner kept as it was (worked out again from
