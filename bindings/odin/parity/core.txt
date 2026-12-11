@@ -1,6 +1,16 @@
 # Odin's core: the elements, state, styles by recipe, themes and composition it started with.
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
+FocusSnapshot.restore                     luau-only: internal to zgx-script's reload (puts focus back after a hot reload), documented as subject to change.
+HookContribution.after                    contribute_plain.place
+HookContribution.append                   contribute_plain.place
+HookContribution.before                   contribute_plain.place
+HookContribution.prepend                  contribute_plain.place
+HookContribution.priority                 contribute_plain.priority
+HookContribution.remove                   contribute_plain.place
+HookContribution.replace                  contribute_plain.place
+HookContribution.target                   contribute_plain.target
+HookContribution.wrap                     contribute_wrap.wrap
 JsonData.__iter                           luau-only: ui.json's data, for Lua tables; Odin has core:encoding/json.
 JsonData.__len                            luau-only: ui.json's data, for Lua tables; Odin has core:encoding/json.
 ListProps.ahead                           list_ahead
@@ -29,6 +39,8 @@ ListProps.start_distance                  on_list_start
 ListProps.sticky                          list
 ListProps.sticky_top                      list
 ListProps.virtualize                      virtualize_in_ancestor
+ModuleOverride.module                     luau-only: replaces one of an app's Luau modules; Odin apps have no script modules to replace.
+ModuleOverride.with                       luau-only: replaces one of an app's Luau modules; Odin apps have no script modules to replace.
 NodeProps.active                          active
 NodeProps.class                           class
 NodeProps.disabled                        disabled
@@ -38,7 +50,42 @@ NodeProps.hover                           hover
 NodeProps.id                              id
 NodeProps.theme                           theme
 NodeProps.variants                        variant
+Query.max_height                          Query.max_h
+Query.max_width                           Query.max_w
+Query.min_height                          Query.min_h
+Query.min_width                           Query.min_w
+Query.style                               when_container.args
 TextProps.literal                         odin-core: Odin's text shows a string as it is, braces and all: it is never a template (a state or a computed follows a value).
+Tokens.accent                             Color_Token
+Tokens.backdrop                           Color_Token
+Tokens.background                         Color_Token
+Tokens.border                             Color_Token
+Tokens.button                             Color_Token
+Tokens.caption                            Color_Token
+Tokens.control                            Number_Token
+Tokens.danger                             Color_Token
+Tokens.find                               Color_Token
+Tokens.focus                              Color_Token
+Tokens.font                               Font_Token
+Tokens.glass                              Color_Token
+Tokens.hover                              Color_Token
+Tokens.info                               Color_Token
+Tokens.input                              Color_Token
+Tokens.mark                               Number_Token
+Tokens.menu                               Color_Token
+Tokens.motion                             Number_Token
+Tokens.popover                            Color_Token
+Tokens.pressed                            Color_Token
+Tokens.radius                             Radius
+Tokens.scrollbar                          Color_Token
+Tokens.selection                          Color_Token
+Tokens.shadow                             Shadow_Token
+Tokens.space                              Space
+Tokens.success                            Color_Token
+Tokens.surface                            Color_Token
+Tokens.terminal                           Color_Token
+Tokens.text                               Color_Token
+Tokens.warning                            Color_Token
 rust:View::active                         active
 rust:View::child                          column
 rust:View::child_when                     show

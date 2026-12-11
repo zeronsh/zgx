@@ -1,6 +1,27 @@
 # The `platform` area (bindings/odin/zgx/platform.odin).
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
+ClipboardReadRequest.allow           answer_clipboard_read
+ClipboardReadRequest.deny            answer_clipboard_read
+Control.at_end                       luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.at_start                     luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.checked                      luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.disabled                     luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.expanded                     luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.focused                      luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.h                            luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.handle                       luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.haspopup                     luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.name                         luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.pressed                      luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.role                         luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.scroll_offset                luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.scroll_range                 luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.selected                     luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.w                            luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.x                            luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+Control.y                            luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+ControlsOptions.limit                luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
 Download.ask                         ask_download
 Download.cancel                      cancel_download
 Download.mime                        Download
@@ -8,12 +29,51 @@ Download.name                        Download
 Download.save_temp                   luau-only: internal to Luau and subject to change (the host's own download folder); Odin saves where it names (save_download)
 Download.save_to                     save_download
 Download.url                         Download
+DownloadOptions.on_finish            save_download.status
+DownloadOptions.on_progress          save_download.status
+FilePickerOptions.directory          Picker.directory
+FilePickerOptions.filters            Picker.filters
+FilePickerOptions.multiple           Picker.multiple
+FilePickerOptions.name               Picker.file_name
+FilePickerOptions.title              Picker.title
 Folder.file                          odin-core: Odin reaches a picked folder's files with core:os (no script sandbox to pass)
 Folder.forget                        forget_folder
 Folder.list                          odin-core: Odin lists a picked folder with core:os (no script sandbox to pass)
 Folder.name                          odin-core: a folder is its path (core:path/filepath's base)
 Folder.read                          odin-core: Odin reads a picked folder's files with core:os (no script sandbox to pass)
 Folder.write                         odin-core: Odin writes a picked folder's files with core:os (no script sandbox to pass)
+FolderPickerOptions.directory        Picker.directory
+FolderPickerOptions.remember         remember_folder
+FolderPickerOptions.title            Picker.title
+Response.body                        Response.body
+Response.headers                     Response.headers
+Response.json                        Response.body
+Response.ok                          Response.ok
+Response.status                      Response.status
+Socket.attempt                       Socket.attempt
+Socket.buffered                      Socket.buffered
+Socket.close                         close_socket
+Socket.error                         socket_error
+Socket.reconnect                     reconnect_socket
+Socket.retry_in                      Socket.retry_in
+Socket.send                          send
+Socket.send_bytes                    send.binary
+Socket.status                        Socket.status
+SocketOptions.json                   Socket_Options.on_message
+SocketOptions.max_buffered           Socket_Options.max_buffered
+SocketOptions.on_close               Socket_Options.on_close
+SocketOptions.on_message             Socket_Options.on_message
+SocketOptions.on_open                Socket_Options.on_open
+SocketOptions.protocols              Socket_Options.protocols
+SocketOptions.reconnect              Socket_Options.reconnect
+SocketReconnect.attempts             Reconnect.attempts
+SocketReconnect.factor               Reconnect.factor
+SocketReconnect.jitter               Reconnect.jitter
+SocketReconnect.max                  Reconnect.max
+SocketReconnect.min                  Reconnect.min
+Zip.add                              luau-only: zgx's Rust API has no zip writer either; it streams a script's entries to a picked file on a thread as its memory is capped, where an Odin app writes files itself (core:os) with the archive code it links
+Zip.add_canvas                       luau-only: zgx's Rust API has no zip writer either; it streams a script's entries to a picked file on a thread as its memory is capped, where an Odin app writes files itself (core:os) with the archive code it links
+Zip.close                            luau-only: zgx's Rust API has no zip writer either; it streams a script's entries to a picked file on a thread as its memory is capped, where an Odin app writes files itself (core:os) with the archive code it links
 rust:zgx_desktop::FileDialogError    open_files
 rust:zgx_desktop::FileDialogOptions  Picker
 rust:zgx_desktop::FileDialogResult   open_files
