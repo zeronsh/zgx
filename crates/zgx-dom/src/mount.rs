@@ -1567,6 +1567,101 @@ pub fn show_menu(entries: Vec<View>, x: f32, y: f32) -> bool {
     open_menu(&scope, entries, (x, y), None)
 }
 
+/// A prompt the app showed (`show_prompt`): its block, its wrapper, its
+/// open state and the effect answering its closing.
+type Prompt = (
+    Block,
+    u32,
+    zgx::reactive::Signal<bool>,
+    zgx::reactive::Effect,
+);
+thread_local! {
+    /// The prompts shown; closed ones go as the next opens.
+    static PROMPTS: RefCell<Vec<Prompt>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A prompt the app shows in the page, as a desktop shows an alert: a modal
+/// `<dialog>` of `title`, `message` and a button for each of `buttons` in
+/// order (the last the default, focused). `done` hears the index of the
+/// button pressed, or `dismissed` as the person closes it otherwise
+/// (Escape). Whether it showed: not before a view is mounted.
+#[doc(hidden)]
+pub fn show_prompt(
+    title: String,
+    message: String,
+    buttons: Vec<String>,
+    dismissed: usize,
+    done: impl FnOnce(usize) + 'static,
+) -> bool {
+    use zgx::{
+        compose::{button, modal, row, text},
+        style::Styled,
+        theme::tok,
+    };
+    let (Some(scope), Some(host)) = (
+        MENU_SCOPE.with(|scope| scope.borrow().clone()),
+        MENU_HOST.with(|host| host.get()),
+    ) else {
+        return false;
+    };
+    PROMPTS.with(|prompts| {
+        prompts.borrow_mut().retain(|(_, wrapper, open, _)| {
+            let showing = open.with_untracked(|open| *open);
+            if !showing {
+                ops::with(|ops| ops.op(&[ops::REMOVE, *wrapper]));
+            }
+            showing
+        })
+    });
+    let runtime = scope.runtime().clone();
+    let open = runtime.signal(true);
+    let done = std::cell::Cell::new(Some(done));
+    // Answered once: the first button pressed, or its closing.
+    let answer: Rc<dyn Fn(usize)> = Rc::new({
+        let open = open.clone();
+        move |answer| {
+            if let Some(done) = done.take() {
+                open.set(false);
+                done(answer);
+            }
+        }
+    });
+    // The default first, which the dialog focuses as it opens, laid out
+    // last (right to left).
+    let buttons = buttons.into_iter().enumerate().rev().map(|(i, label)| {
+        let answer = answer.clone();
+        button().on_click(move || answer(i)).child(text(label))
+    });
+    let view = modal(title.clone(), open.clone())
+        .w(360.)
+        .p(16.)
+        .gap(8.)
+        .child(text(title).heading(2).font_weight(600))
+        .child(text(message).text_color(tok::TEXT_SECONDARY))
+        .child(
+            row()
+                .flex_row_reverse()
+                .justify_start()
+                .gap(8.)
+                .mt(8.)
+                .children(buttons),
+        );
+    let closed = runtime.effect({
+        let (open, answer) = (open.clone(), answer.clone());
+        move || {
+            if !open.get() {
+                answer(dismissed);
+            }
+        }
+    });
+    let mut block = Block::default();
+    let wrapper = runtime.batch(|| runtime.untracked(|| mount_view(view, &scope, &mut block)));
+    block.root = wrapper;
+    ops::with(|ops| ops.op(&[ops::APPEND, host, wrapper]));
+    PROMPTS.with(|prompts| prompts.borrow_mut().push((block, wrapper, open, closed)));
+    true
+}
+
 /// A link's click: its action run (batched), and its `href` kept from
 /// opening if the action handled it.
 fn link_click(

@@ -351,7 +351,11 @@ pub unsafe extern "C" fn zgx_set_menus(
     false
 }
 
-/// No native prompts in a browser: answered 5, with why.
+/// A prompt in the page, as `alert` and `confirm` ask but in the app's
+/// look (`zgx_dom::show_prompt`): a modal `<dialog>` of its heading,
+/// message and buttons, the default last. Closed with Escape it answers
+/// Cancel where it offers one, else No, else OK; before a view is mounted,
+/// 5. Its level is not shown.
 ///
 /// # Safety
 /// As the desktop's.
@@ -359,17 +363,37 @@ pub unsafe extern "C" fn zgx_set_menus(
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn zgx_prompt(
     _: WindowId,
-    _: RawStr,
-    _: RawStr,
+    title: RawStr,
+    description: RawStr,
     _: u32,
-    _: u32,
+    buttons: u32,
     done: PromptFn,
     data: *mut c_void,
     user: *mut c_void,
 ) {
-    let why = "no native prompt in a browser";
-    // SAFETY: the caller's: once.
-    unsafe { done(data, user, 5, why.as_ptr(), why.len()) }
+    // SAFETY: the caller's.
+    let (title, description) = unsafe { (owned(title), owned(description)) };
+    // Each button's label and answer (0 OK, 1 Cancel, 2 Yes, 3 No), and
+    // the answer closing gives.
+    let (shown, dismissed): (&[(&str, u32)], u32) = match buttons {
+        1 => (&[("Cancel", 1), ("OK", 0)], 1),
+        2 => (&[("No", 3), ("Yes", 2)], 3),
+        3 => (&[("Cancel", 1), ("No", 3), ("Yes", 2)], 1),
+        _ => (&[("OK", 0)], 0),
+    };
+    let labels = shown.iter().map(|(label, _)| label.to_string()).collect();
+    let at = shown.iter().position(|(_, answer)| *answer == dismissed);
+    let answers: Vec<u32> = shown.iter().map(|(_, answer)| *answer).collect();
+    let tell = move |chosen: usize| {
+        let answer = answers.get(chosen).copied().unwrap_or(dismissed);
+        // SAFETY: the caller's: once.
+        unsafe { done(data, user, answer, "".as_ptr(), 0) }
+    };
+    if !zgx_dom::show_prompt(title, description, labels, at.unwrap_or(0), tell) {
+        let why = "no view in the page to show it over yet";
+        // SAFETY: the caller's: once.
+        unsafe { done(data, user, 5, why.as_ptr(), why.len()) }
+    }
 }
 
 #[unsafe(no_mangle)]

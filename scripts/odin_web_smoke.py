@@ -4,7 +4,11 @@ for a page (bindings/odin/web/build.sh) shows its text and an f16 round
 trip's result, a press of its button counts, its messages come from the
 locale files build.sh put in the page, in English and then in French, and
 work it gave `ui.background` ran after its `main` returned and posted back,
-and a PNG decodes to its size and straight RGBA pixels.
+a PNG decodes to its size and straight RGBA pixels, a drawing renders to a
+PNG, a menu it opens chooses, a file picked in the browser's file picker
+reads back, a file saves through the save picker's handle and, without
+one, downloads, and a prompt shows in the page, answered by a press and
+by Escape.
 
     python3 scripts/odin_web_smoke.py <site>
 
@@ -21,6 +25,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -66,6 +71,17 @@ class Driver:
     def click(self, label: str, what: str = "button"):
         found = self.call("POST", "/element", {"using": "xpath", "value": f"//{what}[contains(., '{label}')]"})
         self.call("POST", f"/element/{next(iter(found.values()))}/click", {})
+
+    def script(self, js: str):
+        return self.call("POST", "/execute/sync", {"script": js, "args": []})
+
+    def cdp(self, cmd: str, params: dict):
+        return self.call("POST", "/goog/cdp/execute", {"cmd": cmd, "params": params})
+
+    def keys(self, text: str):
+        """`text` typed into what has focus (`\ue00c` is Escape)."""
+        active = self.call("GET", "/element/active")
+        self.call("POST", f"/element/{next(iter(active.values()))}/value", {"text": text})
 
     def text(self) -> str:
         return self.call("POST", "/execute/sync",
@@ -122,6 +138,16 @@ def main() -> int:
         driver.click("Say hi", "*[@role='menuitem']")
         ok = until("its item's action comes to the menu action handler",
                    lambda: "menu chose hi" in driver.text(), end) and ok
+        ok = files(driver, end) and ok
+        driver.click("Ask")
+        ok = until("a prompt shows in the page", lambda: "Discard changes?" in driver.text(), end) and ok
+        driver.click("Yes", "dialog//button")
+        ok = until("the button pressed answers it", lambda: "answered Yes" in driver.text(), end) and ok
+        driver.click("Ask")
+        until("it shows again", lambda: "Discard changes?" in driver.text(), end)
+        driver.keys("\ue00c")
+        ok = until("closed with Escape, a Yes/No prompt answers No",
+                   lambda: "answered No" in driver.text(), end) and ok
         if ok:
             driver.click("Add one")
             ok = until("a press of its button counts", lambda: "Clicked 1 times" in driver.text(), end)
@@ -148,6 +174,47 @@ def main() -> int:
                 pass
         proc.terminate()
         proc.wait(timeout=10)
+
+
+def files(driver: Driver, end: float) -> bool:
+    """A file picked in the browser's picker read; one saved through the
+    save picker's handle, then, with no save picker, downloaded."""
+    folder = tempfile.mkdtemp(prefix="odin-web-smoke-")
+    picked = os.path.join(folder, "picked.txt")
+    with open(picked, "w") as f:
+        f.write("from a file")
+    # No chooser shows: its files are sent to the page's input, as a
+    # person picking them.
+    driver.cdp("Page.setInterceptFileChooserDialog", {"enabled": True})
+    driver.click("Open file")
+    found = driver.call("POST", "/element", {"using": "css selector", "value": "input[data-zgx-files]"})
+    driver.call("POST", f"/element/{next(iter(found.values()))}/value", {"text": picked})
+    ok = until("a file picked in the browser's file picker reads back",
+               lambda: 'read "from a file"' in driver.text(), end)
+    # Chromium's save picker, its handle a stand-in recording what is written.
+    driver.script("""
+        window.written = [];
+        window.showSaveFilePicker = async (options) => ({
+            name: options.suggestedName,
+            getFile: async () => new File([], options.suggestedName),
+            createWritable: async () => ({
+                seek: async () => {},
+                write: async (bytes) => { window.written.push(new TextDecoder().decode(bytes)); },
+                close: async () => {},
+            }),
+        });""")
+    driver.click("Save file")
+    ok = until("a file saves through the save picker's handle",
+               lambda: driver.script("return window.written.join('|')") == "saved by odin"
+               and "save failed" not in driver.text(), end) and ok
+    driver.cdp("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": folder})
+    driver.script("window.showSaveFilePicker = undefined")
+    driver.click("Save file")
+    saved = os.path.join(folder, "from-odin.txt")
+    ok = until("with no save picker, the file downloads",
+               lambda: os.path.exists(saved) and open(saved).read() == "saved by odin", end) and ok
+    shutil.rmtree(folder, ignore_errors=True)
+    return ok
 
 
 def _ready(driver: Driver) -> bool:

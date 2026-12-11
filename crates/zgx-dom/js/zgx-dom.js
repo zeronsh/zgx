@@ -2277,6 +2277,143 @@ export function zgx_open_url(url) {
   return window.open(url, "_blank", "noopener,noreferrer") !== null || true;
 }
 
+// Files a person gave the page (`Browser` in platform.rs), by the paths
+// zgx names them with: one picked to open is its `File`, read as asked; one
+// chosen to save is the `FileSystemFileHandle` the save picker gave, or,
+// without one (`showSaveFilePicker` is Chromium's), a name each write
+// downloads the file as.
+const pageFiles = new Map();
+let pageFileCount = 0;
+let fileInput = null;
+let fileInputDone = null;
+
+// The file input a pick opens: one, kept in the page (a person's
+// WebDriver sends its files to it), its answer to the pick waiting.
+function filePicker() {
+  if (fileInput) return fileInput;
+  fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.dataset.zgxFiles = "";
+  fileInput.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none";
+  fileInput.tabIndex = -1;
+  const answer = (files) => {
+    const done = fileInputDone;
+    fileInputDone = null;
+    if (!done) return;
+    done(files.map((file) => {
+      const path = `/picked/${++pageFileCount}/${file.name}`;
+      pageFiles.set(path, { file });
+      return path;
+    }));
+  };
+  fileInput.addEventListener("change", () => answer([...fileInput.files]));
+  fileInput.addEventListener("cancel", () => answer([]));
+  document.body.append(fileInput);
+  return fileInput;
+}
+
+// The browser's file picker (`<input type=file>`): `done` hears the paths
+// of the files picked, none if the person cancels (or a newer pick
+// replaced this one).
+export function zgx_files_open(accept, multiple, done) {
+  const input = filePicker();
+  if (fileInputDone) fileInputDone([]);
+  fileInputDone = done;
+  input.accept = accept;
+  input.multiple = multiple;
+  input.value = "";
+  input.click();
+}
+
+// Where to save: the browser's save picker where it has one (`done` hears
+// the path, or none if the person cancels), else a path writes download as
+// `name`.
+export function zgx_files_save(name, filters, done) {
+  const downloaded = () => {
+    const file = name || "download";
+    const path = `/saved/${++pageFileCount}/${file}`;
+    pageFiles.set(path, { name: file, size: 0 });
+    done(path, null);
+  };
+  if (typeof window.showSaveFilePicker !== "function") return downloaded();
+  // Filters as its types take them: extensions it would refuse left out.
+  const types = [];
+  for (let i = 0; i + 1 < filters.length; i += 2) {
+    const extensions = filters[i + 1].split(",")
+      .filter((e) => /^[A-Za-z0-9+]{1,15}$/.test(e))
+      .map((e) => "." + e);
+    if (extensions.length) {
+      types.push({ description: filters[i], accept: { "application/octet-stream": extensions } });
+    }
+  }
+  const options = { types };
+  if (name) options.suggestedName = name;
+  window.showSaveFilePicker(options).then(
+    (handle) => {
+      const path = `/saved/${++pageFileCount}/${handle.name}`;
+      pageFiles.set(path, { handle, size: 0, writes: Promise.resolve() });
+      done(path, null);
+    },
+    (error) => {
+      if (error.name === "AbortError") return done(null, null);
+      // Not from a person's press (its activation gone): downloaded.
+      if (error.name === "SecurityError" || error.name === "NotAllowedError") return downloaded();
+      done(null, String(error));
+    },
+  );
+}
+
+// A kept file's size in bytes; -1 for a path the page doesn't keep.
+export function zgx_files_size(path) {
+  const kept = pageFiles.get(path);
+  if (!kept) return -1;
+  return kept.file ? kept.file.size : kept.size;
+}
+
+// A kept file's bytes: `done` hears them, or why not.
+export function zgx_files_read(path, done) {
+  const kept = pageFiles.get(path);
+  const failed = (error) => done(null, `${path}: ${error}`);
+  if (!kept) return failed("not a file this page was given");
+  const file = kept.file ? Promise.resolve(kept.file)
+    : kept.handle ? kept.handle.getFile()
+    : null;
+  if (!file) return failed("a download, not a file to read back");
+  file.then((file) => file.arrayBuffer())
+    .then((bytes) => done(new Uint8Array(bytes), null), failed);
+}
+
+// `bytes` into a kept file chosen to save, onto its end with `append`:
+// `done` hears none, or why not. Writes go in the order made. A file
+// downloaded is written whole each time: appending needs the save picker.
+export function zgx_files_write(path, bytes, append, done) {
+  const kept = pageFiles.get(path);
+  const failed = (error) => done(`${path}: ${error}`);
+  if (!kept) return failed("not a file this page was given");
+  if (kept.file) return failed("a file opened in a page is read-only; ui.save_file picks one to write");
+  if (kept.handle) {
+    kept.writes = kept.writes.then(async () => {
+      // A file chosen to save starts over: what it held before goes.
+      const keep = append && kept.size > 0;
+      const writer = await kept.handle.createWritable({ keepExistingData: keep });
+      if (keep) await writer.seek(kept.size);
+      await writer.write(bytes);
+      await writer.close();
+      kept.size = (append ? kept.size : 0) + bytes.length;
+    }).then(() => done(null), (error) => failed(error));
+    return;
+  }
+  if (append) return failed("this browser downloads a whole file at a time: no save picker to append through");
+  const url = URL.createObjectURL(new Blob([bytes]));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = kept.name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  kept.size = bytes.length;
+  done(null);
+}
+
 // A text area's atoms on the clipboard beside its text (`ATOMS_TYPE` in
 // zgx): what its model hands a copy (`zgx_copy_atoms`).
 const ATOMS_TYPE = "application/x-zgx-atoms";

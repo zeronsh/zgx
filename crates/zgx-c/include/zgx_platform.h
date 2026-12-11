@@ -60,6 +60,13 @@ typedef void (*zgx_paths_fn)(void *data, void *user, const zgx_str *paths, size_
 void zgx_open_files(const zgx_picker *picker, zgx_paths_fn done, void *data, void *user);
 void zgx_save_file(const zgx_picker *picker, zgx_paths_fn done, void *data, void *user);
 void zgx_open_folder(const zgx_picker *picker, zgx_paths_fn done, void *data, void *user);
+/* A file a dialog gave, read or written: told once, on the interface's
+ * thread, with its bytes (read) or why not (`error` not empty; a write's
+ * `done`, if any, hears "" once written). A desktop's are on disk; a
+ * page's, kept by the page. */
+typedef void (*zgx_bytes_fn)(void *data, void *user, const uint8_t *at, size_t len, const uint8_t *error, size_t error_len);
+void zgx_read_file(zgx_str path, zgx_bytes_fn done, void *data, void *user);
+void zgx_write_file(zgx_str path, const uint8_t *bytes, size_t len, bool append, zgx_text_fn done, void *data, void *user);
 
 /* HTTP requests (feature `fetch`, on by default): each on a thread of its
  * own, told on the interface's thread. A request's method is empty for GET;
