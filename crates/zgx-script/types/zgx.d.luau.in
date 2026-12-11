@@ -2458,6 +2458,16 @@ export type Styles = {
 	-- Its background as CSS's list of layers, the first on top, over `bg`
 	-- (cut to the last one's clip); it replaces `gradient` and `bg_image`.
 	bg_layers: { BackgroundLayer }?,
+	-- Its border drawn from a picture cut in nine (CSS's border-image): a
+	-- path, a bitmap or a gradient the size of the box, in the border's
+	-- place. Where it is cut (border-image-slice: "30", "25% fill"), how wide
+	-- its pieces lie (border-image-width: "1", the border's widths; "12px",
+	-- "auto") and how its edges fill their sides (border-image-repeat:
+	-- "stretch", "round", "repeat space"), in CSS's syntax.
+	border_image: (string | Bitmap | Gradient)?,
+	border_image_slice: string?,
+	border_image_width: string?,
+	border_image_repeat: string?,
 	layer: boolean?,
 	-- Where an image lies in its box, as fractions of the room to spare:
 	-- { 0.5, 0 } keeps a portrait's top under fit = "cover".
@@ -2675,6 +2685,10 @@ export type StyleProps = {
 	bg_position: Reactive<string>?,
 	bg_repeat: Reactive<string>?,
 	bg_layers: Reactive<{ BackgroundLayer }>?,
+	border_image: Reactive<string | Bitmap | Gradient>?,
+	border_image_slice: Reactive<string>?,
+	border_image_width: Reactive<string>?,
+	border_image_repeat: Reactive<string>?,
 	layer: Reactive<boolean>?,
 	object_position: Reactive<{ number }>?,
 	fit: Reactive<Fit>?,

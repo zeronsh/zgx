@@ -286,3 +286,78 @@ fn background_layers_from_arrays_reach_the_scene() {
         }
     );
 }
+
+/// `border_image` as Odin gives a gradient: it reaches the scene, cut as
+/// `border_image_slice` says; a path draws nothing (a native tree loads
+/// none).
+#[test]
+fn a_border_image_gradient_from_arrays_reaches_the_scene() {
+    use zgx::decoration::{BorderImageSlice, LayerPaint, SliceLength};
+    let stops = [
+        RawStop {
+            offset: 0.,
+            rgba: 0xff0000ff,
+        },
+        RawStop {
+            offset: 1.,
+            rgba: 0x0000ffff,
+        },
+    ];
+    let mut gradient = array("border_image", tag::GRADIENT, &stops);
+    gradient.word = 90f32.to_bits();
+    let slice = "6";
+    let props = [
+        gradient,
+        RawProp {
+            prop: style("border_image_slice"),
+            tag: tag::STR,
+            slot: 0,
+            word: 0,
+            a: slice.as_ptr() as u64,
+            b: slice.len() as u64,
+            c: 0,
+        },
+        num("border", 6.),
+        num("w", 40.),
+        num("h", 20.),
+    ];
+    let nodes = [RawNode {
+        kind: kind::DIV,
+        flags: 0,
+        props: 0,
+        props_len: props.len() as u32,
+        kids: 0,
+        kids_len: 0,
+    }];
+    let raw = RawTree {
+        nodes: nodes.as_ptr(),
+        nodes_len: nodes.len(),
+        props: props.as_ptr(),
+        props_len: props.len(),
+        kids: std::ptr::null(),
+        kids_len: 0,
+    };
+    let mut ui = Ui::new(400., 300.);
+    // SAFETY: a whole tree, its arrays live through the call.
+    ui.mount(unsafe { zgx_script::native::build(&raw) });
+    ui.prepare_frame();
+    let quads = quads(&ui);
+    let image = quads
+        .iter()
+        .find_map(|(_, q)| match &q.decoration.as_deref()?.background {
+            Some(Background::Layers(laid)) => laid.border_image.clone(),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{quads:#?}"));
+    assert!(
+        matches!(image.paint, LayerPaint::Linear { .. }),
+        "{image:#?}"
+    );
+    assert_eq!(
+        image.slice,
+        BorderImageSlice {
+            sides: [SliceLength::Pixels(6.); 4],
+            fill: false,
+        }
+    );
+}
