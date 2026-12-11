@@ -597,6 +597,8 @@ pub struct Headless {
     window: windows::WindowId,
     /// A refresh's length (`zgx_headless_frames`; 60 a second unless set).
     interval: std::time::Duration,
+    /// The platform stand-in of what it mounted last.
+    stand_in: Option<std::rc::Rc<StandIn>>,
 }
 impl Drop for Headless {
     fn drop(&mut self) {
@@ -612,11 +614,18 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// A headless interface's platform: a clipboard, and links and badges
-/// taken (and dropped).
+/// A headless interface's platform: a clipboard, links and badges taken
+/// (and dropped), and notification clicks as a test makes them.
 #[derive(Default)]
 struct StandIn {
     clipboard: std::cell::RefCell<Option<String>>,
+    /// Clicked notifications' tags not yet heard, and what waits on them.
+    clicks: std::rc::Rc<std::cell::RefCell<Clicks>>,
+}
+#[derive(Default)]
+struct Clicks {
+    tags: std::collections::VecDeque<String>,
+    waker: Option<std::task::Waker>,
 }
 impl zgx::platform::Platform for StandIn {
     fn clipboard_text(&self) -> Option<String> {
@@ -631,6 +640,19 @@ impl zgx::platform::Platform for StandIn {
     }
     fn set_badge(&self, _: Option<&str>) -> bool {
         true
+    }
+    fn next_notification_click(&self) -> zgx::platform::Pending<Option<String>> {
+        let clicks = self.clicks.clone();
+        Box::pin(std::future::poll_fn(move |cx| {
+            let mut clicks = clicks.borrow_mut();
+            match clicks.tags.pop_front() {
+                Some(tag) => std::task::Poll::Ready(Some(tag)),
+                None => {
+                    clicks.waker = Some(cx.waker().clone());
+                    std::task::Poll::Pending
+                }
+            }
+        }))
     }
     fn open_files(
         &self,
@@ -673,6 +695,7 @@ pub extern "C" fn zgx_headless_new(width: f32, height: f32) -> *mut Headless {
         clock,
         window,
         interval: std::time::Duration::from_secs_f64(1. / 60.),
+        stand_in: None,
     }))
 }
 
@@ -763,7 +786,9 @@ pub unsafe extern "C" fn zgx_headless_runtime(headless: *mut Headless) -> *const
 pub unsafe extern "C" fn zgx_headless_mount(headless: *mut Headless, view: *mut View) {
     // SAFETY: the caller's.
     let (headless, view) = unsafe { (&mut *headless, take_view(view)) };
-    let platform = zgx::platform::PlatformService(std::rc::Rc::new(StandIn::default()));
+    let stand_in = std::rc::Rc::new(StandIn::default());
+    headless.stand_in = Some(stand_in.clone());
+    let platform = zgx::platform::PlatformService(stand_in);
     let tasks = zgx::compose::TaskRunner::from_executor(headless.tasks.clone());
     let handle = headless.ui.mount(zgx::compose::provide(
         tasks,
@@ -774,6 +799,35 @@ pub unsafe extern "C" fn zgx_headless_mount(headless: *mut Headless, view: *mut 
     ));
     areas::text::mounted(handle);
     headless.settle();
+}
+
+/// The person clicks the notification tagged `len` bytes at `tag`, as the
+/// system tells it: what `zgx_notification_clicks` set hears it, and what
+/// it changes is laid out. False before anything is mounted.
+///
+/// # Safety
+/// `headless` is live; `tag` is `len` bytes, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_click_notification(
+    headless: *mut Headless,
+    tag: *const u8,
+    len: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, tag) = unsafe { (&mut *headless, text(tag, len)) };
+    let (Some(stand_in), Some(tag)) = (&headless.stand_in, tag) else {
+        return false;
+    };
+    let waker = {
+        let mut clicks = stand_in.clicks.borrow_mut();
+        clicks.tags.push_back(tag.to_owned());
+        clicks.waker.take()
+    };
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+    headless.settle();
+    true
 }
 
 /// Lays out what changed, as a frame does.

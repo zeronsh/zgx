@@ -253,6 +253,7 @@ foreign lib {
 	zgx_headless_scrollbar :: proc(headless: Raw_Headless, out: ^[8]f32) -> bool ---
 	zgx_headless_system :: proc(headless: Raw_Headless, prefers, held: u32) ---
 	zgx_headless_paste :: proc(headless: Raw_Headless) -> bool ---
+	zgx_headless_click_notification :: proc(headless: Raw_Headless, tag: [^]u8, len: uint) -> bool ---
 	zgx_headless_copy :: proc(headless: Raw_Headless, text: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_headless_save_into :: proc(headless: Raw_Headless, dir: Raw_Str) ---
 	zgx_headless_download :: proc(f: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
@@ -343,6 +344,7 @@ foreign lib {
 	zgx_open_url :: proc(at: [^]u8, len: uint) -> bool ---
 	zgx_badge :: proc(at: [^]u8, len: uint) -> bool ---
 	zgx_notify :: proc(title: [^]u8, title_len: uint, body: [^]u8, body_len: uint, tag: [^]u8, tag_len: uint, done: Raw_Notified, data, user: rawptr) ---
+	zgx_notification_clicks :: proc(f: Raw_Text_Fn, data, user: rawptr) ---
 	zgx_open_files :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_save_file :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---

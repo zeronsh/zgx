@@ -18,6 +18,9 @@ bool zgx_badge(const uint8_t *at, size_t len);
 typedef void (*zgx_notified_fn)(void *data, void *user, uint32_t outcome, const uint8_t *why, size_t why_len);
 void zgx_notify(const uint8_t *title, size_t title_len, const uint8_t *body, size_t body_len,
                 const uint8_t *tag, size_t tag_len, zgx_notified_fn done, void *data, void *user);
+/* `f` hears the tag of each notification the person clicks (lent for the
+ * call), the app brought forward first; null hears none. */
+void zgx_notification_clicks(zgx_text_fn f, void *data, void *user);
 
 /* File dialogs: what one shows (empty texts for none; each filter's
  * extensions split by commas), and what the person picked (none if they

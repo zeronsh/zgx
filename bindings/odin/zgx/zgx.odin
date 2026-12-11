@@ -1422,6 +1422,11 @@ report_system :: proc(h: Headless, prefers: bit_set[Preference;u32] = {}, held: 
 // the first, clicked), as a person's paste does: its `on_paste` hears it
 // first. False if there is no input.
 paste :: proc(h: Headless) -> bool {return zgx_headless_paste(Raw_Headless(h))}
+// The person clicks the notification tagged `tag`, as the system tells it:
+// its `on_click` runs. False before anything is mounted.
+click_notification :: proc(h: Headless, tag: string) -> bool {
+	return zgx_headless_click_notification(Raw_Headless(h), raw_data(tag), uint(len(tag)))
+}
 // Sockets opened from now on reach a peer answering each message with
 // itself ("end" ends the connection, "fail" fails it), not the network;
 // false: the network again.
