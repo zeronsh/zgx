@@ -131,8 +131,10 @@ Grid_Column :: struct {
 // A grid of `rows` rows under `columns`, each cell's text `cell`'s (row
 // from 0, as it shows). `sort` (a column's id, empty none) and
 // `sort_descending` are set by its headers, and the app gives its rows in
-// that order. The current cell is `row` (-1 none) and `column`, the
-// selected rows `selection` (one a line: `rows_of`), each both ways.
+// that order; with `sorts`, the grid sorts them itself and every row it
+// gives and takes is the app's, as Luau's grid's are. The current cell is
+// `row` (-1 none) and `column`, the selected rows `selection` (one a line:
+// `rows_of`; with `key`, their keys), each both ways.
 // `on_edit` keeps an edit (without it nothing edits), `on_activate` runs on
 // a double click or Enter, `on_columns` hears them resized or moved. Each
 // proc runs with `context.user_ptr` set to `data`: which grid, of several.
@@ -149,6 +151,20 @@ Data_Grid :: struct {
 	on_activate:     proc(row: int),
 	on_columns:      proc(columns: []Grid_Column),
 	data:            rawptr,
+	// The grid sorts its rows as `sort` says, by `compare` (below 0: `a`
+	// first) or else by their cells' text (numbers by value, text without
+	// case, the empty last). `cell`, `on_edit`, `on_activate`, `row` and
+	// `selection` then hold the app's rows, whatever the sort: the current
+	// cell and the selection stay on their rows as the sort changes.
+	sorts:           bool,
+	compare:         proc(a, b: int, column: string) -> int,
+	// A row's key, unique among them: `selection` then holds the selected
+	// rows' keys, which keep them selected as rows move, come and go.
+	key:             proc(row: int) -> u64,
+	// The columns as they are now, in place of `columns`: read as a computed
+	// value is, the grid's columns change as the states it reads do (a column
+	// added, hidden or renamed). Their texts live until its next call.
+	columns_of:      proc() -> []Grid_Column,
 }
 @(private)
 Raw_Grid_Column :: struct {
@@ -193,9 +209,10 @@ call_grid_columns :: proc "c" (data, user: rawptr, raw: [^]Raw_Grid_Column, n: u
 	}
 	(cast(proc(columns: []Grid_Column))data)(columns)
 }
-data_grid :: proc(g: Data_Grid, args: []Arg = nil) -> Node {
-	columns := make([]Raw_Grid_Column, len(g.columns), context.temp_allocator)
-	for c, i in g.columns {
+@(private)
+raw_grid_columns :: proc(given: []Grid_Column) -> []Raw_Grid_Column {
+	columns := make([]Raw_Grid_Column, len(given), context.temp_allocator)
+	for c, i in given {
 		columns[i] = {
 			raw_str(c.id),
 			raw_str(c.title),
@@ -204,7 +221,31 @@ data_grid :: proc(g: Data_Grid, args: []Arg = nil) -> Node {
 			u32(c.sortable) | u32(c.editable) << 1 | u32(c.align_end) << 2,
 		}
 	}
-	own: [11]Raw_Prop
+	return columns
+}
+@(private)
+call_grid_compare :: proc "c" (data, user: rawptr, a, b: u64, column: [^]u8, n: uint) -> i32 {
+	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
+	return i32(clamp((cast(proc(a, b: int, column: string) -> int)data)(int(a), int(b), string(column[:n])), -1, 1))
+}
+@(private)
+call_grid_key :: proc "c" (data, user: rawptr, row: u64) -> u64 {
+	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
+	return (cast(proc(row: int) -> u64)data)(int(row))
+}
+@(private)
+call_grid_columns_of :: proc "c" (data, user: rawptr, n: ^uint) -> [^]Raw_Grid_Column {
+	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
+	columns := raw_grid_columns((cast(proc() -> []Grid_Column)data)())
+	n^ = len(columns)
+	return raw_data(columns)
+}
+data_grid :: proc(g: Data_Grid, args: []Arg = nil) -> Node {
+	columns := raw_grid_columns(g.columns)
+	own: [15]Raw_Prop
 	n := 0
 	own[n] = {prop = EXTRA_GRID_COLUMNS, tag = TAG_INDEX, a = u64(uintptr(raw_data(columns))), b = u64(len(columns))};n += 1
 	own[n] = state_prop(EXTRA_GRID_ROWS, TAG_STATE_INT, rawptr(g.rows));n += 1
@@ -217,6 +258,10 @@ data_grid :: proc(g: Data_Grid, args: []Arg = nil) -> Node {
 	if g.on_edit != nil {own[n] = fn_prop(EXTRA_ON_EDIT, rawptr(call_grid_edit), rawptr(g.on_edit), g.data);n += 1}
 	if g.on_activate != nil {own[n] = fn_prop(EXTRA_ON_ACTIVATE, rawptr(call_grid_row), rawptr(g.on_activate), g.data);n += 1}
 	if g.on_columns != nil {own[n] = fn_prop(EXTRA_ON_COLUMNS, rawptr(call_grid_columns), rawptr(g.on_columns), g.data);n += 1}
+	if g.sorts {own[n] = Raw_Prop(area_flag(EXTRA_GRID_SORTS, true));n += 1}
+	if g.compare != nil {own[n] = fn_prop(EXTRA_GRID_COMPARE, rawptr(call_grid_compare), rawptr(g.compare), g.data);n += 1}
+	if g.key != nil {own[n] = fn_prop(EXTRA_GRID_KEY, rawptr(call_grid_key), rawptr(g.key), g.data);n += 1}
+	if g.columns_of != nil {own[n] = fn_prop(EXTRA_GRID_COLUMNS_OF, rawptr(call_grid_columns_of), rawptr(g.columns_of), g.data);n += 1}
 	return node(KIND_DATA_GRID, args, own[:n])
 }
 
