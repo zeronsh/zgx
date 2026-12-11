@@ -10710,19 +10710,29 @@ fn mount_scroll(
     // is taken as it is and decides whether the view stays pinned.
     let (applied, pinned) = (std::cell::Cell::new(0_f32), std::cell::Cell::new(true));
     let sized_by_content = std::cell::Cell::new(false);
+    // Whether a layout has sized it or what it holds: until one has, both
+    // are nothing, and an offset it starts at (a page's `scrollTop` set
+    // before it shows) waits for that layout to clamp it, not to nothing.
+    let measured = std::cell::Cell::new(false);
     let pixel_scale = ui.pixel_scale();
     ui.bind(root, move || {
         // Placed again from where it was asked to be at a new scale.
         let _ = pixel_scale.get();
         let (width, height) = size.get();
-        let limit = (main_size(extent.get()) - main_size((width, height))).max(0.);
+        let held = extent.get();
+        if !measured.get() && (width, height, held.0, held.1) != (0., 0., 0., 0.) {
+            measured.set(true);
+        }
+        let limit = (main_size(held) - main_size((width, height))).max(0.);
         let requested = offset.get();
         let position = if requested.is_nan() {
             0.
         } else if follow_end && pinned.get() && requested == applied.get() {
             limit
-        } else {
+        } else if measured.get() {
             requested.clamp(0., limit)
+        } else {
+            requested.max(0.)
         };
         if follow_end {
             applied.set(position);

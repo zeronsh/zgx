@@ -21,8 +21,8 @@ mod composition;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use zgx_text::{
-    core_text_advance, install_chrome_core_text_fallback, install_core_text_fallback,
-    rest_core_text_glyphs,
+    core_text_advance, core_text_advance_from, install_chrome_core_text_fallback,
+    install_core_text_fallback, rest_core_text_glyphs,
 };
 #[cfg(d3d11)]
 mod d3d11_frame;
