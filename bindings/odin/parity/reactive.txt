@@ -47,12 +47,12 @@ Paged.loading                     Paged.loading
 Paged.more                        more
 Paged.reload                      reload_pages
 Paged.status                      Paged.status
-Promise.after                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-Promise.await                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Promise.after                     odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Promise.await                     odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 Promise.cancel                    cancel_fetch
-Promise.done                      odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-Promise.error                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-Promise.value                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Promise.done                      odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Promise.error                     odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Promise.value                     odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 ReadOnlyState.get                 get
 ReadOnlyState.peek                peek
 Ref.count                         count
@@ -91,8 +91,8 @@ State.set_key                     set_key
 State.sub                         sub
 State.toggle                      toggle
 State.update                      update
-Task.cancel                       odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-Task.cancelled                    odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Task.cancel                       odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Task.cancelled                    odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 UiError.__concat                  luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
 UiError.__tostring                luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
 UiError.body                      luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
@@ -107,13 +107,13 @@ UiError.status                    luau-only: a script's errors are values with s
 UiError.sub                       luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
 UiError.upper                     luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
 UiError.value                     luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
-rust:Context::frames              odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:Context::frames              odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:Context::retain              on_cleanup
 rust:Context::runtime             odin-core: one runtime per interface, made by run or headless and current while its procs run (current_runtime); an app never makes one
 rust:Context::service             use_context
 rust:Context::slot                odin-core: a caller hands an Odin component its content as built Nodes, so what that content read with use_context is the caller's already: nothing to capture
 rust:Context::state               state
-rust:Context::tasks               odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:Context::tasks               odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:Context::text_measure        measure_text
 rust:Context::theme               theme
 rust:Context::try_service         use_context
@@ -183,18 +183,18 @@ rust:Signal::update               update
 rust:Signal::version              not-for-apps: the host's plumbing (a Ui, a script host or zgx-c over the runtime), which zgx-c's procs stand on; an app never calls it
 rust:Signal::with                 get
 rust:Signal::with_untracked       peek
-rust:Tasks::spawn                 odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:Tasks::spawn                 odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::compose::Context        component
 rust:zgx::compose::Followed       label
 rust:zgx::compose::Followed::get               get
 rust:zgx::compose::FollowedLabel  label
 rust:zgx::compose::FollowedLabel::around       label
 rust:zgx::compose::FollowedLabel::take         label
-rust:zgx::compose::LocalFuture    odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::compose::LocalFuture    odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::compose::NodeHandle     ref
-rust:zgx::compose::TaskRunner     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-rust:zgx::compose::TaskToken      odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-rust:zgx::compose::Tasks          odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::compose::TaskRunner     odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::compose::TaskToken      odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::compose::Tasks          odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::compose::ViewHandle     ref
 rust:zgx::compose::ViewHandle::find            ref
 rust:zgx::compose::ViewHandle::find_all        ref
@@ -205,12 +205,12 @@ rust:zgx::compose::ViewHandle::unmount         show
 rust:zgx::compose::component      component
 rust:zgx::compose::provide        provide
 rust:zgx::compose::provide_with   provide
-rust:zgx_desktop::ScopedTask      odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
-rust:zgx_desktop::TaskSpawner     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx_desktop::ScopedTask      odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx_desktop::TaskSpawner     odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 ui.action                         luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts
 ui.actions                        luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts
 ui.after                          after
-ui.async                          odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.async                          odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 ui.batch                          batch
 ui.debounced                      debounced
 ui.effect                         effect
@@ -231,7 +231,7 @@ ui.resource                       resource
 ui.shared                         luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts
 ui.sleep                          luau-only: suspends a script's coroutine (a task); Rust awaits zgx's timer in a task, Odin waits with after, a proc run once later
 ui.sorted                         sorted_items
-ui.task                           odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.task                           odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 ui.try                            luau-only: catches an error a script raised; Rust and Odin return failures as values beside the result, so there is nothing to catch
 ui.use_context                    use_context
 ui.use_state                      state
@@ -264,7 +264,7 @@ rust:zgx::collections::Row::id                 index_of
 rust:zgx::collections::Row::read               item_at
 rust:zgx::collections::Row::with               item_at
 rust:zgx::collections::Row::write              set_key
-rust:zgx::task                                 odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::task                                 odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::timer                                after
 rust:zgx::timer::Hosted                        not-for-apps: an event loop's hold on the timers, so it fires them as it wakes; a host's
 rust:zgx::timer::MAX_SLEEP                     not-for-apps: the longest a host's event loop sleeps between timers

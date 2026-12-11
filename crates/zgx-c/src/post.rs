@@ -137,6 +137,58 @@ pub unsafe extern "C" fn zgx_post(
     });
 }
 
+/// Runs `f(data, user)` off the app's UI thread, then `free(data, user)`
+/// if given: on a thread of its own on the desktop; in a page, which has
+/// one thread, at its next turn (a task the browser runs after what it
+/// has queued: `f` mustn't wait there). What it makes goes to the
+/// interface by `zgx_post`. False if it couldn't start: `free` is then
+/// called here, `f` never.
+///
+/// # Safety
+/// `f` and `free` may be called with `data` and `user` on another thread.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_background(
+    f: Option<Callback>,
+    data: *mut c_void,
+    user: *mut c_void,
+    free: Option<FreeFn>,
+) -> bool {
+    background(Posted {
+        f,
+        data,
+        user,
+        free,
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn background(job: Posted) -> bool {
+    // A thread not made drops its closure, and so frees the job.
+    std::thread::Builder::new()
+        .name("zgx-background".into())
+        .spawn(move || job.run())
+        .is_ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn background(job: Posted) -> bool {
+    use wasm_bindgen::{JsCast, closure::Closure};
+    let job = std::rc::Rc::new(std::cell::Cell::new(Some(job)));
+    let held = job.clone();
+    let run = Closure::once_into_js(move || {
+        if let Some(job) = held.take() {
+            job.run();
+        }
+    });
+    let set = web_sys::window().map(|w| w.set_timeout_with_callback(run.unchecked_ref()));
+    if !matches!(set, Some(Ok(_))) {
+        drop(job.take());
+        return false;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,5 +402,47 @@ mod tests {
             assert!(seen.runs[id].load(Ordering::SeqCst) <= 1);
         }
         assert_eq!(seen.freed_before_run.load(Ordering::SeqCst), 0);
+    }
+
+    /// What `zgx_background` did with its job: the thread `f` ran on, and
+    /// the one `free` was called on, after it.
+    struct Job {
+        ran_on: Mutex<Option<std::thread::ThreadId>>,
+        freed: std::sync::mpsc::Sender<(Option<std::thread::ThreadId>, std::thread::ThreadId)>,
+    }
+    unsafe extern "C" fn job_ran(data: *mut c_void, _: *mut c_void) {
+        // SAFETY: the test's `Job`, live until it's freed.
+        let job = unsafe { &*(data as *const Job) };
+        *job.ran_on.lock().unwrap() = Some(std::thread::current().id());
+    }
+    unsafe extern "C" fn job_freed(data: *mut c_void, _: *mut c_void) {
+        // SAFETY: the test's `Job`, given up here.
+        let job = unsafe { Box::from_raw(data as *mut Job) };
+        let ran_on = *job.ran_on.lock().unwrap();
+        let _ = job.freed.send((ran_on, std::thread::current().id()));
+    }
+
+    #[test]
+    fn background_work_runs_on_a_thread_of_its_own_then_frees() {
+        let (freed, told) = std::sync::mpsc::channel();
+        let job = Box::into_raw(Box::new(Job {
+            ran_on: Mutex::new(None),
+            freed,
+        }));
+        // SAFETY: `job` is the callbacks', freed by `job_freed`.
+        let started = unsafe {
+            zgx_background(
+                Some(job_ran),
+                job.cast(),
+                std::ptr::null_mut(),
+                Some(job_freed),
+            )
+        };
+        assert!(started);
+        let (ran_on, freed_on) = told
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("freed");
+        assert_eq!(ran_on, Some(freed_on), "ran, then freed, on one thread");
+        assert_ne!(freed_on, std::thread::current().id(), "not this one");
     }
 }

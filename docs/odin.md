@@ -118,16 +118,25 @@ runs). What reads a folder reads those, by the path the app was built at
 loads its locale files from them as from the disk. A folder outside the
 app's isn't in the page, and says so.
 
-CI builds counter and tasks for a page (linux-wasm), and runs
+A page has one thread, and Odin's js_wasm32 has no `core:thread`: threads
+in a page would take wasm's shared memory, which Rust's standard library
+has only when rebuilt on nightly, and headers the page's server has to
+send. `ui.background` is work off the app's thread on both: a thread of
+its own on the desktop, and in a page the page's next turn (a task the
+browser runs after what it has queued, a frame drawn first), so the work
+mustn't wait there. It comes back by `ui.post` either way, as notes' peer
+does.
+
+CI builds counter, tasks and notes for a page (linux-wasm), and runs
 `bindings/odin/tests/web` in headless Chrome (`scripts/odin_web_smoke.py`):
 its text, an f16 round trip through Odin's helpers, a press of its button,
-and a message from its locale files in English, then in French. It checks that
+a message from its locale files in English, then in French, and work given
+`ui.background` posting back after `main` returned. It checks that
 each C function Odin's package declares is in a page's library, or is a
 gap `bindings/odin/web/not-in-a-page.txt` lists (`scripts/odin_web_exports.py`:
 3D and video's, now), and `odin_parity` lists zgx-dom's API as it does
 zgx-desktop's (`bindings/odin/parity/web.txt`). Counter, messages,
-composed and tasks run in a page as they do on the desktop; notes as the
-gaps below say.
+composed, tasks and notes run in a page as they do on the desktop.
 
 #### What a page doesn't do yet
 
@@ -145,7 +154,6 @@ same API, as it does for Luau there:
 | `ui.remember_folder` and the rest of kept folders | a grant kept in a file | no folder is given to a page: false |
 | 3D scenes and video | `scene3d`, `video` | not in the page's build |
 | Sound (`ui.audio_*`) | the app's engine on the system's output | plays nothing, as a desktop build without `audio` (zgx-dom's engine on the page's AudioContext is given to Luau hosts only) |
-| `ui.post` from a thread of the app's (the notes example) | posts to the interface | Odin's js_wasm32 has no threads |
 | Struct sizes | asserted against zgx-c's (64-bit) | laid out by the same C rules, unasserted |
 
 ## The library
@@ -324,8 +332,8 @@ All in `bindings/odin/examples`, built in CI, each with a test driving it
 headless in `bindings/odin/tests`:
 
 - `counter`: tokens of the app's own and a two-tone button recipe.
-- `messages` and `notes`: text input, a growing list, a thread posting
-  to the app's (`ui.post`).
+- `messages` and `notes`: text input, a growing list, work off the app's
+  thread posting to it (`ui.background`, `ui.post`).
 - `composed`: three empty regions filled by two owners.
 - `tasks`: a real app: states and computed states, a keyed virtual list,
   a menu, a confirming modal and tooltips, markdown and messages in two

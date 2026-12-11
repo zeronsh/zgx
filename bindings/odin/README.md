@@ -49,7 +49,10 @@ holds it once, and an edit's new value shares the chunks it didn't touch.
 `ui.post` runs a proc on the app's thread from any thread, in the order
 posted. Posts made before the app runs wait for it; once it has ended, a
 post only calls its `free`, which runs once either way. Nothing wakes
-while nothing is posted.
+while nothing is posted. `ui.background` runs work off the app's thread
+where an app runs: on a thread of its own on the desktop, and in a page
+(one thread) at the page's next turn, so the work mustn't wait there;
+what it makes comes back by `ui.post`.
 
 ```odin
 draft := ui.state("")
@@ -57,6 +60,9 @@ ui.input({draft, ui.label("New note"), ui.placeholder("Write a note"), ui.on_sub
 
 // On a reader's thread: `add_note(n)` runs on the app's, then `free_note(n)`.
 ui.post(add_note, n, free_note)
+
+// Off the app's thread, on the desktop and in a page alike.
+ui.background(proc() {ui.post(add_note, make_note(), free_note)})
 ```
 
 ## Pictures, painting and rich text

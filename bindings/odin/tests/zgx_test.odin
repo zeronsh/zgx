@@ -7,7 +7,9 @@ package zgx_test
 
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:time"
 import ui "lib:zgx"
 import notes "../examples/notes"
 
@@ -450,6 +452,33 @@ the_notes_example_adds_a_note_on_enter_and_clears_its_box :: proc(t: ^testing.T)
 	for n in notes.notes {delete(n)}
 	delete(notes.notes)
 	notes.notes = nil
+}
+
+Background_Seen :: struct {
+	ran_on, freed_on: int,
+	runs, frees:      i32,
+	freed:            sync.Sema,
+}
+
+@(test)
+background_work_runs_on_a_thread_of_its_own_then_frees :: proc(t: ^testing.T) {
+	seen := new(Background_Seen)
+	defer free(seen)
+	started := ui.background(proc(s: ^Background_Seen) {
+		s.ran_on = sync.current_thread_id()
+		sync.atomic_add(&s.runs, 1)
+		_ = fmt.tprint("the thread's own temp allocator")
+	}, seen, proc(s: ^Background_Seen) {
+		s.freed_on = sync.current_thread_id()
+		sync.atomic_add(&s.frees, 1)
+		sync.sema_post(&s.freed)
+	})
+	testing.expect(t, started)
+	testing.expect(t, sync.sema_wait_with_timeout(&seen.freed, 10 * time.Second))
+	testing.expect_value(t, sync.atomic_load(&seen.runs), 1)
+	testing.expect_value(t, sync.atomic_load(&seen.frees), 1)
+	testing.expect_value(t, seen.freed_on, seen.ran_on)
+	testing.expect(t, seen.ran_on != sync.current_thread_id(), "off the test's thread")
 }
 
 // Every word but 2, last first.

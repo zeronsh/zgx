@@ -1,6 +1,8 @@
 // Notes: a live list with a text box under it. Enter adds what was typed
-// and clears the box; a thread of its own, standing in for a remote peer,
-// posts a note every few seconds (`ui.post`), which shows as it arrives.
+// and clears the box; a remote peer, stood in for by work off the app's
+// thread (`ui.background`: a thread of its own on the desktop, the page's
+// next turn in a browser), posts a note every few seconds (`ui.post`),
+// which shows as it arrives.
 //
 //	bindings/odin/build.sh
 //	odin run bindings/odin/examples/notes \
@@ -10,8 +12,6 @@ package notes
 import "core:fmt"
 import "core:strings"
 import "core:sync"
-import "core:thread"
-import "core:time"
 import ui "lib:zgx"
 
 // The notes, in order; the list shows `count` of them.
@@ -48,15 +48,14 @@ app :: proc() -> ui.Node {
 	})
 }
 
-// The remote peer: a note made on its thread, added on the app's.
+// The remote peer: a note made off the app's thread, added on it.
 
 Remote :: struct {
 	text: string,
 }
 // Every few seconds; `-define:NOTES_EVERY_MS=500` sets how often.
 EVERY_MS :: #config(NOTES_EVERY_MS, 3000)
-every :: EVERY_MS * time.Millisecond
-feeding: bool
+made: int
 
 remote_arrived :: proc(n: ^Remote) {
 	add(n.text)
@@ -68,27 +67,23 @@ remote_free :: proc(n: ^Remote) {
 	free(n)
 }
 
-// The first note is posted at once, most likely before the window is up:
-// it waits, and shows as the app starts.
+// Off the app's thread: a note made, posted to the app's.
 feed :: proc() {
-	next := time.now()
-	for i := 1; ; i += 1 {
-		n := new(Remote)
-		n.text = fmt.aprintf("Remote note %d, from node-2", i)
-		ui.post(remote_arrived, n, remote_free)
-		next = time.time_add(next, every)
-		for time.diff(time.now(), next) > 0 {
-			if !sync.atomic_load(&feeding) {return}
-			time.sleep(min(time.diff(time.now(), next), 50 * time.Millisecond))
-		}
-	}
+	n := new(Remote)
+	n.text = fmt.aprintf("Remote note %d, from node-2", sync.atomic_add(&made, 1) + 1)
+	ui.post(remote_arrived, n, remote_free)
+}
+peer :: proc() {ui.background(feed)}
+
+// The app with its peer: the first note made at once, likely before the
+// window is up (its post waits, and shows as the app starts), then one
+// every few seconds.
+live :: proc() -> ui.Node {
+	peer()
+	ui.every(EVERY_MS, peer)
+	return app()
 }
 
 main :: proc() {
-	sync.atomic_store(&feeding, true)
-	peer := thread.create_and_start(feed)
-	ui.run({title = "Notes", width = 420, height = 560}, app)
-	sync.atomic_store(&feeding, false)
-	thread.join(peer)
-	thread.destroy(peer)
+	ui.run({title = "Notes", width = 420, height = 560}, live)
 }
