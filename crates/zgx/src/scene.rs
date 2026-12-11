@@ -19765,6 +19765,55 @@ fn own_clip<const FITTED: bool>(
         inherited[0],
     ]
 }
+/// A clip inset's box `inset` on the clip a node passes on (`clip`) and on
+/// the rounded clips it and its descendants take (`rounded`, given; with
+/// its own, `child_rounded`): its own rounded clip rounds the inset box.
+/// An inset box with an edge between device pixels (at `scale`) cuts
+/// antialiased, as Chrome's `clip-path` does, not on the nearest pixel:
+/// the clip takes the whole pixels around it and a rounded clip of its
+/// own (square, unless the node rounds it) cuts the edge within.
+#[cold]
+#[inline(never)]
+fn inset_clips(
+    clip: Option<Rect>,
+    inset: Rect,
+    rounded: RoundedClip,
+    child_rounded: RoundedClip,
+    scale: f32,
+) -> (Option<Rect>, RoundedClip) {
+    let between = scale > 0. && snap_box(inset, scale) != inset;
+    let scissor = match between {
+        // A hair inside a pixel's edge is on it.
+        true => {
+            let (left, top) = (
+                (inset.x * scale + 1e-3).floor() / scale,
+                (inset.y * scale + 1e-3).floor() / scale,
+            );
+            let (right, bottom) = (
+                ((inset.x + inset.width) * scale - 1e-3).ceil() / scale,
+                ((inset.y + inset.height) * scale - 1e-3).ceil() / scale,
+            );
+            Rect::new(left, top, (right - left).max(0.), (bottom - top).max(0.))
+        }
+        false => inset,
+    };
+    let clip = Some(clip.map_or(scissor, |clip| {
+        clip.intersection(scissor).unwrap_or_default()
+    }));
+    let cut = match (child_rounded != rounded, between) {
+        (true, _) => round_inset(child_rounded, inset),
+        (false, true) => [
+            Some(RoundRect {
+                rect: inset,
+                radii: [0.; 4],
+                feather: Feather::NONE,
+            }),
+            rounded[0],
+        ],
+        (false, false) => rounded,
+    };
+    (clip, cut)
+}
 /// A node's own rounded clip (`clip[0]`, from `rounded_clip`) on its inset
 /// box instead, its corners held to half that box's shorter side as they are
 /// to the box's: a round box stays round as its inset closes in (an oval
@@ -20103,20 +20152,15 @@ macro_rules! layer_items_walk_impl {
                         (false, false) => true,
                     })
                     .map(|inset| inset.apply(bounds));
-                let clip = match inset {
-                    None => clip,
-                    Some(inset) => Some(
-                        clip.map_or(inset, |clip| clip.intersection(inset).unwrap_or_default()),
-                    ),
+                let (clip, item_rounded) = match inset {
+                    None => (clip, rounded),
+                    Some(inset) => {
+                        let (clip, cut) =
+                            inset_clips(clip, inset, rounded, child_rounded, scene.pixel_scale);
+                        child_rounded = cut;
+                        (clip, cut)
+                    }
                 };
-                // Its rounded clip rounds the inset box instead.
-                let mut item_rounded = rounded;
-                if let Some(inset) = inset
-                    && child_rounded != rounded
-                {
-                    child_rounded = round_inset(child_rounded, inset);
-                    item_rounded = child_rounded;
-                }
                 let own = Own {
                     mask,
                     outer_mask,
