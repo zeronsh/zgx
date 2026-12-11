@@ -1450,6 +1450,12 @@ swipe :: proc(h: Headless, s: string, forward := false) -> bool {
 drag_to :: proc(h: Headless, from, to: string) -> bool {
 	return zgx_headless_drag_text(Raw_Headless(h), raw_data(from), uint(len(from)), raw_data(to), uint(len(to)))
 }
+// Drags from the text showing exactly `from` to (`x`, `y`) and lets go
+// there: outside the interface, over none of the app's windows, as a tab
+// is torn off.
+drag_out :: proc(h: Headless, from: string, x, y: f32) -> bool {
+	return zgx_headless_drag_out(Raw_Headless(h), raw_data(from), uint(len(from)), x, y)
+}
 // Where the text showing exactly `s` is laid out (`up` levels above it: 1,
 // the button a label is in), as x, y, width and height.
 headless_bounds :: proc(h: Headless, s: string, up := 0) -> (rect: [4]f32, ok: bool) {
