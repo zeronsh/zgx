@@ -7,8 +7,11 @@
 // once `main` has returned) posting what it made back to the interface, a
 // PNG decoded (`ui.decode_image`) as on the desktop, and a drawing made into
 // a PNG (`ui.render_canvas`: the page's Canvas 2D on a canvas no one sees)
-// and decoded back, and a menu the app opens (`ui.show_context_menu`: an
-// in-page menu) whose item's action comes to its handler.
+// and decoded back, a menu the app opens (`ui.show_context_menu`: an
+// in-page menu) whose item's action comes to its handler, a file picked in
+// the browser's picker read (`ui.open_files`, `ui.read_file`), files saved
+// through the browser's save picker and as a download (`ui.save_file`,
+// `ui.write_file`), and a prompt answered in the page (`ui.prompt`).
 //
 //	bindings/odin/web/build.sh bindings/odin/tests/web target/odin-web-hello \
 //	  -collection:lib=bindings/odin -collection:foreign=<folder>
@@ -25,6 +28,9 @@ TWO :: #load("two.png")
 count: ui.Int
 done: ui.Str
 menu_said: ui.Str
+file_said: ui.Str
+saved_said: ui.Str
+asked: ui.Str
 main_returned: bool
 
 add_one :: proc(n: ui.Int) {ui.add(n, 1)}
@@ -41,6 +47,41 @@ open_menu :: proc() {
 	if !ui.show_context_menu(entries, 40, 40) {ui.set(menu_said, "menu didn't open")}
 }
 heard_menu :: proc(action: string) {ui.set(menu_said, fmt.tprintf("menu chose %s", action))}
+
+// A file the person picks, read: in a page, the page keeps it.
+open_file :: proc() {
+	ui.open_files({title = "Open", filters = {{name = "Text", extensions = {"txt"}}}}, proc(paths: []string, err: string) {
+		if len(paths) == 0 {
+			ui.set(file_said, fmt.tprintf("no file: %s", err))
+			return
+		}
+		ui.read_file(paths[0], proc(bytes: []u8, err: string) {
+			if err != "" {
+				ui.set(file_said, fmt.tprintf("read failed: %s", err))
+			} else {
+				ui.set(file_said, fmt.tprintf("read %q", string(bytes)))
+			}
+		})
+	})
+}
+// Where the person says, written: through the save picker's file, or
+// downloaded.
+save :: proc() {
+	ui.save_file({title = "Save", file_name = "from-odin.txt"}, proc(path: string, err: string) {
+		if path == "" {
+			ui.set(saved_said, fmt.tprintf("not saved: %s", err))
+			return
+		}
+		ui.write_file(path, transmute([]u8)string("saved by odin"), proc(err: string) {
+			ui.set(saved_said, "saved" if err == "" else fmt.tprintf("save failed: %s", err))
+		})
+	})
+}
+ask :: proc() {
+	ui.prompt({title = "Discard changes?", description = "They can't be had back.", buttons = .Yes_No, level = .Warning}, proc(r: ui.Prompt_Response, _: string) {
+		ui.set(asked, fmt.tprintf("answered %v", r))
+	})
+}
 
 // Off the app's thread, its result posted back.
 work :: proc() {ui.post(show_work)}
@@ -95,6 +136,9 @@ app :: proc() -> ui.Node {
 	count = ui.state(0)
 	done = ui.state("background waits")
 	menu_said = ui.state("menu waits")
+	file_said = ui.state("file waits")
+	saved_said = ui.state("save waits")
+	asked = ui.state("prompt waits")
 	ui.on_menu_action(heard_menu)
 	if !ui.background(work) {ui.set(done, "background didn't start")}
 	loaded := "i18n ok"
@@ -115,6 +159,12 @@ app :: proc() -> ui.Node {
 		ui.text({rendered()}),
 		ui.button({ui.on_click(open_menu), "Open menu"}),
 		ui.text({menu_said}),
+		ui.button({ui.on_click(open_file), "Open file"}),
+		ui.text({file_said}),
+		ui.button({ui.on_click(save), "Save file"}),
+		ui.text({saved_said}),
+		ui.button({ui.on_click(ask), "Ask"}),
+		ui.text({asked}),
 	})
 }
 

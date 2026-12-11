@@ -3,7 +3,7 @@
 //! run there, its state bound to the nodes that show it.
 #![cfg(target_arch = "wasm32")]
 
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::*;
 use zgx::reactive::Runtime;
 use zgx_script::ScriptHost;
@@ -269,6 +269,78 @@ async fn luau_renders_a_canvas_into_a_picture_file_in_the_browser() {
         "{}",
         text()
     );
+}
+
+#[wasm_bindgen_test]
+async fn luau_reads_a_picked_file_and_writes_through_the_save_picker() {
+    // A page's files: one picked in the browser's file picker (its input
+    // given a file here, as a person picking it), read; one chosen in its
+    // save picker (a stand-in for Chromium's), written, appended to and
+    // read back; the picked one read-only.
+    let runtime = Runtime::new();
+    let script = ScriptHost::inline(
+        &runtime,
+        "files.luau",
+        r#"
+        local said = ui.state("said", "none")
+        ui.after(1, function()
+            ui.task(function()
+                local file = ui.open_files({ filters = { { "Text", { "txt" } } } }):await()[1]
+                local text = ui.read_file(file):await()
+                local saved = ui.save_file({ name = "out.txt" }):await()
+                ui.write_file(saved, "head|"):await()
+                ui.write_file(saved, "tail", { append = true }):await()
+                local back = ui.read_file(saved):await()
+                local wrote = pcall(function()
+                    ui.write_file(file, "over"):await()
+                end)
+                said:set(`{file.name} {file.size} {text} | {saved.name} {saved.path:sub(1, 7)} {back} | {wrote}`)
+            end)
+        end)
+        return ui.text { "{said}" }
+        "#,
+    );
+    script.reload().expect("the script loads");
+    js_sys::Function::new_no_args(
+        r#"
+        let content = "";
+        window.showSaveFilePicker = async (options) => ({
+            name: options.suggestedName,
+            getFile: async () => new File([content], options.suggestedName),
+            createWritable: async ({ keepExistingData }) => {
+                if (!keepExistingData) content = "";
+                return {
+                    seek: async () => {},
+                    write: async (bytes) => { content += new TextDecoder().decode(bytes); },
+                    close: async () => {},
+                };
+            },
+        });"#,
+    )
+    .call0(&JsValue::NULL)
+    .unwrap();
+    let host = host();
+    let _mounted = zgx_dom::mount(&runtime, &host, script.view());
+    let text = || host.text_content().unwrap_or_default();
+    sleep(20).await;
+    let accept = js_sys::Function::new_no_args(
+        r#"
+        const input = document.querySelector("input[data-zgx-files]");
+        const files = new DataTransfer();
+        files.items.add(new File(["from a page"], "in.txt"));
+        input.files = files.files;
+        input.dispatchEvent(new Event("change"));
+        return input.accept;"#,
+    )
+    .call0(&JsValue::NULL)
+    .unwrap();
+    assert_eq!(accept.as_string().as_deref(), Some(".txt"));
+    sleep(50).await;
+    assert_eq!(
+        text(),
+        "in.txt 11 from a page | out.txt /saved/ head|tail | false"
+    );
+    js_sys::Reflect::delete_property(&js_sys::global(), &"showSaveFilePicker".into()).unwrap();
 }
 
 #[wasm_bindgen_test]

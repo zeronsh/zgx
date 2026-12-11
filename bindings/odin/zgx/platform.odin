@@ -256,6 +256,40 @@ open_folder :: proc(p: Picker, done: proc(path: string, err: string)) {
 	ask(p, zgx_open_folder, call_path, rawptr(done))
 }
 
+// Reads the file at `path`, one a dialog gave: `done` hears its bytes, or
+// why not, once, each lent for the call. On a desktop it reads the disk
+// (as core:os does); in a page, which has none, the file the person
+// picked, kept by the page: the way that works on both.
+//
+//	ui.open_files({title = "Open"}, proc(paths: []string, _: string) {
+//		if len(paths) > 0 {ui.read_file(paths[0], proc(bytes: []u8, err: string) {fmt.println(len(bytes))})}
+//	})
+read_file :: proc(path: string, done: proc(bytes: []u8, err: string)) {
+	zgx_read_file(raw_str(path), call_bytes, rawptr(done), nil)
+}
+@(private)
+call_bytes :: proc "c" (data, _: rawptr, at: [^]u8, len: uint, error: [^]u8, error_len: uint) {
+	context = handler_context
+	(cast(proc(_: []u8, _: string))data)(at[:len], string(error[:error_len]))
+}
+// Writes `bytes` to the file at `path`, one a dialog gave (`save_file`):
+// in its place whole, or onto its end with `append`. `done`, if given,
+// hears why not ("" once written). On a desktop it writes the disk; in a
+// page, through the browser's save picker's file, or as a download
+// (written whole: appending needs the picker).
+write_file :: proc(path: string, bytes: []u8, done: proc(err: string) = nil, append := false) {
+	if done == nil {
+		zgx_write_file(raw_str(path), raw_data(bytes), uint(len(bytes)), append, nil, nil, nil)
+		return
+	}
+	zgx_write_file(raw_str(path), raw_data(bytes), uint(len(bytes)), append, call_written, rawptr(done), nil)
+}
+@(private)
+call_written :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	(cast(proc(_: string))data)(string(at[:len]))
+}
+
 // How serious a prompt is: its icon.
 Prompt_Level :: enum u32 {
 	Info,
