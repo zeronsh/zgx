@@ -3023,6 +3023,7 @@ fn paint_commands<'a>(
                 check_stops(stops)?;
                 sk::RadialGradient::new(
                     sk::Point::zero(),
+                    0.,
                     sk::Point::zero(),
                     1.,
                     premultiplied_stops(stops),
