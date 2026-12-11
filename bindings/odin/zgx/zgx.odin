@@ -75,7 +75,7 @@ building: Builder
 builder :: #force_inline proc() -> ^Builder {
 	b := &building
 	if b.nodes.allocator.procedure == nil {
-		heap := runtime.heap_allocator()
+		heap := runtime.default_allocator()
 		b.nodes = make([dynamic]Raw_Node, heap)
 		b.props = make([dynamic]Raw_Prop, heap)
 		b.kids = make([dynamic]u32, heap)
@@ -1101,13 +1101,13 @@ call_post_free :: proc "c" (data, _: rawptr) {
 	context = handler_context if handler_context.allocator.procedure != nil else runtime.default_context()
 	pack := cast(^Post_Pack)data
 	if pack.free != nil {pack.free(pack.data)}
-	free(pack, runtime.heap_allocator())
+	free(pack, runtime.default_allocator())
 }
 post_plain :: proc(f: proc()) {zgx_post(call_plain, rawptr(f), nil, nil)}
 post_typed :: proc(f: proc(data: ^$T), data: ^T) {zgx_post(call_with, rawptr(f), data, nil)}
 // `free` is called with `data` once, after `f` or in its place.
 post_freed :: proc(f: proc(data: ^$T), data: ^T, free: proc(data: ^T)) {
-	pack := new(Post_Pack, runtime.heap_allocator())
+	pack := new(Post_Pack, runtime.default_allocator())
 	pack^ = {cast(proc(_: rawptr))f, cast(proc(_: rawptr))free, data}
 	zgx_post(call_post, pack, nil, call_post_free)
 }
@@ -1198,7 +1198,7 @@ call_free_pack :: proc "c" (data, _: rawptr) {
 	context = handler_context
 	pack := cast(^Pack)data
 	if pack.free != nil {pack.free(pack.data)}
-	free(pack, runtime.heap_allocator())
+	free(pack, runtime.default_allocator())
 }
 
 // What `build` makes, put `place` each element `target` names, among other
@@ -1219,7 +1219,7 @@ contribute_with :: proc(
 	free: proc(data: ^T) = nil,
 	priority := 0,
 ) -> Compose_Error {
-	pack := new(Pack, runtime.heap_allocator())
+	pack := new(Pack, runtime.default_allocator())
 	pack^ = {cast(proc(_: rawptr) -> Node)build, cast(proc(_: rawptr))free, data}
 	return Compose_Error(
 		zgx_contribute(current_runtime, u64(o), raw_data(target), uint(len(target)), u32(place), i32(priority), call_build_with, pack, nil, call_free_pack),

@@ -139,7 +139,9 @@ class RuleTests(unittest.TestCase):
                     todo += [(f"scripts/{m}", True) for m in re.findall(r"['\"/]([\w-]+\.(?:py|sh|swift))['\"]", source)]
 
     def test_odin_bindings(self):
-        self.check([("bindings/odin/zgx.odin", ("linux-odin",)), ("bindings/odin/tests/a.odin", ("linux-odin",))])
+        # Tested in linux-odin, built for a page in linux-wasm.
+        odin = ("linux-odin", "linux-wasm")
+        self.check([("bindings/odin/zgx.odin", odin), ("bindings/odin/tests/a.odin", odin), ("bindings/odin/web/zgx.js", odin)])
 
     def test_tests_skip_perf(self):
         self.check([
@@ -297,10 +299,10 @@ class SelectTests(unittest.TestCase):
 
     def test_odin_change(self):
         jobs, _ = plan.select(["bindings/odin/zgx.odin"], "pull_request")
-        self.assertEqual({j for j, on in jobs.items() if on}, {"linux-odin"})
-        self.assertEqual(self.reserve(jobs), {"linux": 2, "windows": 0, "macos": 0})
+        self.assertEqual({j for j, on in jobs.items() if on}, {"linux-odin", "linux-wasm"})
+        self.assertEqual(self.reserve(jobs), {"linux": 3, "windows": 0, "macos": 0})
         flags = plan.job_flags(plan.jobs_to_run(*plan.suites_of(jobs)))
-        self.assertEqual({j for j, on in flags.items() if on}, {"linux-odin"})
+        self.assertEqual({j for j, on in flags.items() if on}, {"linux-odin", "linux-wasm"})
 
     def test_core_change(self):
         jobs, _ = plan.select(["crates/zgx/src/layout.rs", "docs/layout.md"], "pull_request")

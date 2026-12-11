@@ -16,8 +16,8 @@ unsure, everything runs.
   - A workspace package's files run the jobs that compile it (CRATE_JOBS,
     from the manifests: the jobs building the whole workspace, and those
     building a part of it that depends on the package); its tests, the jobs
-    that run them (TEST_JOBS), never perf. The Odin bindings run linux-odin,
-    and each script the jobs that run it.
+    that run them (TEST_JOBS), never perf. The Odin bindings run linux-odin
+    and linux-wasm, and each script the jobs that run it.
   - Anything else (vendor/, Cargo.*, CI itself, a file no rule knows) runs
     every job.
 
@@ -268,8 +268,9 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
     (LINUX + ("perf",), [".github/apt-install.sh"]),
     # Luau formatting.
     (("linux-lint",), ["stylua.toml", ".styluaignore"]),
-    # The Odin bindings: tested in linux-odin.
-    (("linux-odin",), ["bindings/**"]),
+    # The Odin bindings: tested in linux-odin, built for a page in
+    # linux-wasm.
+    (("linux-odin", "linux-wasm"), ["bindings/**"]),
 ]
 # What Chrome parity's scenes draw and lay out with, and its guard: a change
 # to one runs the guard, a step of linux-gpu (the `parity` output), when
