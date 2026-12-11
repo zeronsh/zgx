@@ -4701,6 +4701,21 @@ fn quad_bounds(quads: &[Quad]) -> Rect {
         .reduce(|a, b| a.union(b))
         .unwrap_or_default()
 }
+/// `quad_bounds` for a layer's draw (and its shadow's): in perspective
+/// (`options.z` 2), where the GPU puts its corners (`projected_quad_rect`).
+/// Out of line as `quad_bounds` is, so the walk that calls it in its place
+/// compiles as it did.
+#[inline(never)]
+fn layer_bounds(quads: &[Quad]) -> Rect {
+    quads
+        .iter()
+        .map(|quad| match quad.options[2] >= 1.5 {
+            true => projected_quad_rect(quad),
+            false => quad_rect(quad),
+        })
+        .reduce(|a, b| a.union(b))
+        .unwrap_or_default()
+}
 /// A quad's rectangle. Bands of a split panel measure back from its far
 /// edge (`push_panel`): a negative width or height.
 fn quad_rect(quad: &Quad) -> Rect {
@@ -4713,6 +4728,77 @@ fn quad_rect(quad: &Quad) -> Rect {
     let [a, c, b, d] = quad.shape;
     let [tx, ty, ..] = quad.border;
     zgx::affine::Affine { a, b, c, d, tx, ty }.bounds(rect)
+}
+/// Each transformed layer's composite among `draws` (one quad from its own
+/// texture, drawn plainly: no effect slot, layer shader or blend, no edge
+/// fade; neither rasterized finer, `options.y` 3, nor zoomed texel for
+/// pixel, `exact`): drawn with its edges covered as Skia covers a quad's,
+/// through the image effects' pipeline (`image_effects.wgsl`'s
+/// `perspective_edges`), as a layer in perspective (`options.z` 2; `w` 1
+/// where it isn't), what it painted (from the target's `origin`) in
+/// `fade`. Whether any is.
+#[cold]
+#[inline(never)]
+fn edge_layers(
+    draws: &mut [Draw],
+    quads: &mut [Quad],
+    layers: &FxHashMap<NodeId, LayerCache>,
+    (x, y): (f32, f32),
+) -> bool {
+    let mut any = false;
+    for draw in draws {
+        let (Shading::Full, TextureSource::Layer(id)) = (draw.shading, draw.source) else {
+            continue;
+        };
+        let Some(layer) = layers.get(&id) else {
+            continue;
+        };
+        if draw.end != draw.start + 1 {
+            continue;
+        }
+        let quad = &mut quads[draw.start as usize];
+        let [fade, texture, transformed, _] = quad.options;
+        if transformed < 0.5
+            || texture != 2.
+            || fade > 0.
+            || quad.mask[1] != 0.
+            || quad.mask[2] != 0.
+            || (layer.exact && transformed < 1.5)
+        {
+            continue;
+        }
+        let c = layer.content;
+        quad.fade = [c.x - x, c.y - y, c.width, c.height];
+        quad.options[1] = 3.;
+        quad.options[2] = 2.;
+        draw.shading = Shading::ImageEffect;
+        any = true;
+    }
+    any
+}
+/// A layer's quad in perspective (`options.z` 2): where its corners land
+/// once divided by their `w` (`draw.wgsl`'s `vs`), as the GPU puts them,
+/// not `quad_rect`'s (the map before that divide), which the hot paths
+/// inline and never meet such a quad in.
+#[cold]
+#[inline(never)]
+fn projected_quad_rect(quad: &Quad) -> Rect {
+    let [x, y, w, h] = quad.rect;
+    let rect = Rect::new(x.min(x + w), y.min(y + h), w.abs(), h.abs());
+    let [a, c, b, d] = quad.shape;
+    let [tx, ty, px, py] = quad.border;
+    zgx::affine::Projective {
+        a,
+        b,
+        c,
+        d,
+        tx,
+        ty,
+        px,
+        py,
+        pw: 1. - quad.options[3],
+    }
+    .bounds(rect)
 }
 /// The GPU an interface draws on: the integrated one of a machine with two,
 /// which keeps a laptop's discrete GPU asleep. On Linux, where the display
@@ -8819,7 +8905,7 @@ impl GpuRenderer {
             self.effect_jobs.is_empty(),
             "effect jobs left for another draw"
         );
-        let local = scene.local_transform(id);
+        let local = scene.raster_transform(id);
         let zoom = scene.zoom(id);
         let magnification = magnified * local.magnification() * zoom;
         let magnifying = magnification > 1. && magnification.is_finite();
@@ -8905,7 +8991,7 @@ impl GpuRenderer {
         // Its box as painted: on pixels where layout put it between them
         // (`Scene::snap_kept_item`), and its texels with it.
         let root = placing.item.bounds;
-        let local = scene.local_transform(id);
+        let local = scene.raster_transform(id);
         let zoom = scene.zoom(id);
         // Parked a while once it has none (`LAYER_PARK_FRAMES`).
         let transformed = !local.is_identity()
@@ -9524,7 +9610,7 @@ impl GpuRenderer {
         // (`tilted`): its text still goes on the pixels it shows on, counted
         // from its own box (`on_fine_grid`).
         let tilt = match items.first() {
-            Some(item) => tilted(&scene.local_transform(item.id)),
+            Some(item) => tilted(&scene.raster_transform(item.id)),
             None => 1.,
         };
         let fine = self.fine;
@@ -11587,6 +11673,12 @@ impl GpuRenderer {
                     // perspective (`options.z` 2), divided by `w` there too.
                     let mut m = matrix.unwrap_or_default();
                     let projective = matrix.is_some_and(|m| m.affine().is_none());
+                    // In perspective, it may be a part of a layer cut in 3D:
+                    // its quad cut to it.
+                    let (bounds, uv) = match projective {
+                        true => part_quad(scene, bounds, uv, &item),
+                        false => (bounds, uv),
+                    };
                     // Zoomed: its corner on a pixel of this target, so its texels
                     // land on pixels (`prepare_layer`).
                     if layer.exact && !projective {
@@ -11626,7 +11718,10 @@ impl GpuRenderer {
                                 (true, false) => 1.,
                                 (false, false) => 0.,
                             },
-                            if fine { -2. } else { 0. },
+                            // Rasterized finer: -2. In perspective, its
+                            // divisor's constant (1 or -1), as 1 less it;
+                            // 0 otherwise (`pw` 1).
+                            if fine { -2. } else { 1. - m.pw },
                         ],
                         shape: match matrix {
                             Some(_) => [m.a, m.c, m.b, m.d],
@@ -11677,7 +11772,7 @@ impl GpuRenderer {
                                 start,
                                 end: start + 1,
                                 clip,
-                                bounds: quad_bounds(&quads[start as usize..]),
+                                bounds: layer_bounds(&quads[start as usize..]),
                                 source: TextureSource::Image(effects::EFFECT_ATLAS),
                                 blur: None,
                             });
@@ -11702,7 +11797,7 @@ impl GpuRenderer {
                         start,
                         end: quads.len() as u32,
                         clip,
-                        bounds: quad_bounds(&quads[start as usize..]),
+                        bounds: layer_bounds(&quads[start as usize..]),
                         // Effect layers sample the effect atlas, and batch.
                         source: match effect {
                             Some(_) => TextureSource::Image(effects::EFFECT_ATLAS),
@@ -13327,6 +13422,13 @@ impl GpuRenderer {
             }
             ends.push(draws.len());
             phase += 1;
+        }
+        // Transformed layers' edges, covered as Skia covers a quad's: out
+        // of the walk, which compiles as it did.
+        if scene.any_transformed()
+            && edge_layers(&mut draws, &mut quads, &self.layers, self.layer_origin)
+        {
+            self.prepare_image_effects();
         }
         // The bands' draws apart from the frame's.
         if let Some(&last) = ends.last() {
@@ -22075,6 +22177,39 @@ fn bled_quad(bounds: Rect, uv: [f32; 4], reach: Rect) -> (Rect, [f32; 4]) {
             uv[1] + (grown.y - bounds.y) * dv,
             grown.width * du,
             grown.height * dv,
+        ],
+    )
+}
+/// A layer's quad in perspective cut to `item`'s bounds where it is a part
+/// of a layer cut in 3D (`Scene::paints_in_parts`): what of it lies there,
+/// its uv cut alike. Out of line: only a layer crossing another's plane in
+/// 3D paints in parts.
+#[cold]
+#[inline(never)]
+fn part_quad(
+    scene: &zgx::scene::Scene,
+    bounds: Rect,
+    uv: [f32; 4],
+    item: &zgx::scene::PaintItem<'_>,
+) -> (Rect, [f32; 4]) {
+    if !scene.paints_in_parts(item.id) {
+        return (bounds, uv);
+    }
+    let part = item.bounds;
+    let (x0, y0) = (bounds.x.max(part.x), bounds.y.max(part.y));
+    let x1 = (bounds.x + bounds.width).min(part.x + part.width).max(x0);
+    let y1 = (bounds.y + bounds.height).min(part.y + part.height).max(y0);
+    let (du, dv) = (
+        uv[2] / bounds.width.max(1e-6),
+        uv[3] / bounds.height.max(1e-6),
+    );
+    (
+        Rect::new(x0, y0, x1 - x0, y1 - y0),
+        [
+            uv[0] + (x0 - bounds.x) * du,
+            uv[1] + (y0 - bounds.y) * dv,
+            (x1 - x0) * du,
+            (y1 - y0) * dv,
         ],
     )
 }

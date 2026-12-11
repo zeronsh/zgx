@@ -2477,6 +2477,30 @@ export type Styles = {
 	border_image_slice: string?,
 	border_image_width: string?,
 	border_image_repeat: string?,
+	-- CSS's `backface-visibility`: "hidden", it and its content show nothing
+	-- and take no pointer while its tilt (`rotate_x`, `rotate_y`) turns it
+	-- to face away (a card's two faces, back to back).
+	backface_visibility: ("visible" | "hidden")?,
+	-- CSS's `perspective` property: its children's tilts (`rotate_x`,
+	-- `rotate_y`) seen from this many points away, each from where it is in
+	-- this box, looking from `perspective_origin` (fractions of the box,
+	-- { 0.5, 0.5 }); apart from `perspective`, the view's own.
+	child_perspective: number?,
+	perspective_origin: Pair?,
+	-- CSS's `transform-style`: "preserve-3d" keeps its children's tilts in
+	-- 3D with its own, painted from the farthest; "flat" (the default)
+	-- draws them on it.
+	transform_style: ("flat" | "preserve-3d")?,
+	-- CSS's `transform`, a list of functions as Chrome takes them:
+	-- "translate(10px, 50%) rotate(15deg) skewX(5deg)", "matrix(…)",
+	-- "perspective(400px) rotateY(30deg)", "none". In place of `x`, `y`,
+	-- `scale`, `rotate`, `skew`, `rotate_x`, `rotate_y`, `perspective` and
+	-- `origin`; after `translate`, `rotate` and `scale` given as text.
+	transform: string?,
+	-- CSS's `transform-origin`: "left top", "20px 30%", "right 50% 10px".
+	transform_origin: string?,
+	-- CSS's `translate`: "10px 50%", "0 0 20px".
+	translate: string?,
 	layer: boolean?,
 	-- Where an image lies in its box, as fractions of the room to spare:
 	-- { 0.5, 0 } keeps a portrait's top under fit = "cover".
@@ -2533,10 +2557,12 @@ export type Styles = {
 	-- Transforms: after layout, about `origin` (fractions of the node).
 	x: number?,
 	y: number?,
-	scale: number?,
+	-- A factor, or CSS's `scale` ("1.5", "2 0.5", "1 1 2").
+	scale: (number | string)?,
 	scale_x: number?,
 	scale_y: number?,
-	rotate: number?,
+	-- Degrees, or CSS's `rotate` ("45deg", "x 30deg", "1 1 0 60deg").
+	rotate: (number | string)?,
 	skew: number?,
 	skew_x: number?,
 	skew_y: number?,
@@ -2703,6 +2729,13 @@ export type StyleProps = {
 	border_image_slice: Reactive<string>?,
 	border_image_width: Reactive<string>?,
 	border_image_repeat: Reactive<string>?,
+	backface_visibility: ("visible" | "hidden")?,
+	child_perspective: Reactive<number>?,
+	perspective_origin: Reactive<Pair>?,
+	transform_style: ("flat" | "preserve-3d")?,
+	transform: Reactive<string>?,
+	transform_origin: Reactive<string>?,
+	translate: Reactive<string>?,
 	layer: Reactive<boolean>?,
 	object_position: Reactive<{ number }>?,
 	fit: Reactive<Fit>?,
@@ -2745,10 +2778,10 @@ export type StyleProps = {
 	-- Transforms: after layout, about `origin` (fractions of the node).
 	x: Reactive<number>?,
 	y: Reactive<number>?,
-	scale: Reactive<number>?,
+	scale: Reactive<number | string>?,
 	scale_x: Reactive<number>?,
 	scale_y: Reactive<number>?,
-	rotate: Reactive<number>?,
+	rotate: Reactive<number | string>?,
 	skew: Reactive<number>?,
 	skew_x: Reactive<number>?,
 	skew_y: Reactive<number>?,

@@ -7475,7 +7475,51 @@ fn resolve_style(source: &Owned, prop: Prop, scalar: Option<&Signal<f32>>, vm: &
         }
         return Some(lit);
     }
+    // A CSS transform tweened from one string to another, as CSS
+    // interpolates it.
+    if let Owned::Anim(Some(a), Some(b)) = source
+        && is_css_transform(prop)
+        && let Some(lit) = css_between(prop, a, b, scalar)
+    {
+        return Some(lit);
+    }
     resolve(source, prop.ty(), scalar, vm)
+}
+/// Whether `prop` is one of CSS's transform properties, which take text.
+fn is_css_transform(prop: Prop) -> bool {
+    matches!(
+        prop,
+        Prop::CssTransform
+            | Prop::CssTranslate
+            | Prop::Rotate
+            | Prop::Scale
+            | Prop::TransformOrigin
+    )
+}
+/// `prop` `scalar` of the way between the strings `a` and `b`
+/// (`zgx::css_transform::interpolate_property`); none where either isn't
+/// one of its values.
+#[cold]
+#[inline(never)]
+fn css_between(prop: Prop, a: &Value, b: &Value, scalar: Option<&Signal<f32>>) -> Option<Lit> {
+    let (Value::Str(a), Value::Str(b)) = (a, b) else {
+        return None;
+    };
+    let t = scalar?.get();
+    zgx::css_transform::interpolate_property(prop.name(), a, b, t)
+        .map(|parts| Lit::Transform(Arc::new(parts)))
+}
+/// `a` `t` of the way to `b` as `prop` takes them: a CSS transform's
+/// strings as CSS interpolates them, anything else as `mixed`.
+#[cfg(feature = "native")]
+pub(crate) fn mixed_style(prop: Prop, a: &Lit, b: &Lit, t: f32) -> Option<Lit> {
+    if is_css_transform(prop)
+        && let (Lit::Str(a), Lit::Str(b)) = (a, b)
+        && let Some(parts) = zgx::css_transform::interpolate_property(prop.name(), a, b, t)
+    {
+        return Some(Lit::Transform(Arc::new(parts)));
+    }
+    mixed(a, b, t)
 }
 /// A textarea's code editor props (`highlight`, `decorations`,
 /// `current_line`, `tab`) as its editor takes them.
@@ -8573,7 +8617,7 @@ fn resolve(source: &Owned, ty: Ty, scalar: Option<&Signal<f32>>, vm: &Vm) -> Opt
         Owned::Map(spec) => mapped(spec, ty),
         // A colour or a number (most computed styles): read from what the
         // function returned as it is, without making a `Value` of it first.
-        Owned::Computed(f, cache) if matches!(ty, Ty::Color | Ty::Num) => {
+        Owned::Computed(f, cache) if matches!(ty, Ty::Color | Ty::Num | Ty::NumOrCss) => {
             // Copy short hex keys or parse other colours before leaving the call guard.
             let result = if matches!(ty, Ty::Color) {
                 vm.guard(vm.budget, || {
@@ -10845,7 +10889,8 @@ pub(crate) fn apply_all<S: Styled>(mut s: S, lits: &[(Prop, Lit)]) -> S {
 /// this, is 632 bytes copied twice.
 pub(crate) fn apply_in(styles: &mut Styles, lits: &[(Prop, Lit)]) {
     for (prop, lit) in lits {
-        if !is_transform(*prop) {
+        // (A transform's CSS text, `rotate = "x 45deg"`, is a style's own.)
+        if !is_transform(*prop) || matches!(lit, Lit::Str(_)) {
             apply(&mut *styles, *prop, lit);
         }
     }
@@ -11256,6 +11301,26 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             "continuous" => zgx::decoration::CornerCurve::Continuous,
             _ => zgx::decoration::CornerCurve::Circular,
         }),
+        // CSS's `backface-visibility`: "hidden", nothing of it shows once
+        // its tilt turns it to face away.
+        (BackfaceVisibility, Lit::Str(v)) => s.backface_hidden(&**v == "hidden"),
+        // CSS's `perspective` property and `perspective-origin`.
+        (ChildPerspective, Lit::Num(v)) => s.child_perspective(*v),
+        (PerspectiveOrigin, Lit::Pair(x, y)) => s.perspective_origin(*x, *y),
+        // CSS's `transform-style`: "preserve-3d" keeps the children in 3D.
+        (TransformStyle, Lit::Str(v)) => s.preserve_3d(&**v == "preserve-3d"),
+        // CSS's `transform` ("translate(10px, 50%) rotate(15deg)"), its
+        // origin ("left 20px"), and the individual `translate`, `rotate` and
+        // `scale` as text ("x 45deg", "1 2").
+        (CssTransform, Lit::Str(css)) => s.css_transform(css),
+        (TransformOrigin, Lit::Str(css)) => s.css_transform_origin(css),
+        (CssTranslate, Lit::Str(css)) => s.css_translate(css),
+        (Rotate, Lit::Str(css)) => s.css_rotate(css),
+        (Scale, Lit::Str(css)) => s.css_scale(css),
+        // Between two of their strings (`ui.tween` from one to another).
+        (CssTransform | TransformOrigin | CssTranslate | Rotate | Scale, Lit::Transform(parts)) => {
+            s.css_transform_parts(parts)
+        }
         // `{ top, right, bottom, left }`; 0 keeps an edge sharp.
         (FadeSides, Lit::Corners(c)) => {
             s.fade_sides(c.top_left, c.top_right, c.bottom_right, c.bottom_left)

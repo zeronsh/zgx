@@ -50,3 +50,38 @@ pub fn lines(full: &str, on: impl Fn(&str) -> bool) -> Vec<(String, bool)> {
     assert!(open.is_empty(), "an --@if with no --@end");
     out
 }
+
+/// The features `on` says are off that `full` marks parts of, and those
+/// parts: each run of whole lines a build without them leaves out (marks
+/// taken away), as a types file a build with them all holds it.
+pub fn unbuilt(full: &str, on: impl Fn(&str) -> bool) -> (Vec<String>, Vec<String>) {
+    let mut missing: Vec<String> = Vec::new();
+    for line in full.lines() {
+        let feature = match line.trim().strip_prefix("--@if ") {
+            Some(feature) => Some(feature.trim()),
+            None => line
+                .rsplit_once(" --@")
+                .map(|(_, feature)| feature)
+                .filter(|feature| !feature.contains(' ') && !feature.is_empty()),
+        };
+        if let Some(feature) = feature
+            && !on(feature)
+            && !missing.iter().any(|known| known == feature)
+        {
+            missing.push(feature.to_owned());
+        }
+    }
+    let mut runs = Vec::new();
+    let mut run = String::new();
+    for (line, kept) in lines(full, on) {
+        match kept {
+            false => run.push_str(&line),
+            true if !run.is_empty() => runs.push(std::mem::take(&mut run)),
+            true => {}
+        }
+    }
+    if !run.is_empty() {
+        runs.push(run);
+    }
+    (missing, runs)
+}

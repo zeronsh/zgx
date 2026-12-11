@@ -631,6 +631,167 @@ fn image_rendering_reaches_the_scene() {
     assert_eq!(scene.image_rendering(smooth), ImageRendering::Auto);
 }
 
+/// `backface_visibility = "hidden"` reaches the scene, so a face turned
+/// away takes no pointer; "visible" and unsaid show the back.
+#[test]
+fn backface_visibility_reaches_the_scene() {
+    let mut h = Harness::inline(
+        r##"return ui.overlay { w = 100, h = 100,
+            ui.div { id = "hidden", w = 100, h = 100, bg = "#000", rotate_y = 180, backface_visibility = "hidden" },
+            ui.div { id = "visible", w = 100, h = 100, backface_visibility = "visible" },
+            ui.div { id = "unsaid", w = 100, h = 100 } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["hidden", "visible", "unsaid"].map(|id| h.find(id).unwrap());
+    let scene = h.ui.scene.borrow();
+    assert_eq!(
+        ids.map(|id| scene.backface_hidden(id)),
+        [true, false, false]
+    );
+}
+
+/// `child_perspective` and `perspective_origin` take CSS's `perspective`
+/// and `perspective-origin` (fractions of the box), seen by its children.
+/// Following a state, the distance changes with it.
+#[test]
+fn child_perspective_reaches_the_scene() {
+    let mut h = Harness::inline(
+        r##"local d = ui.state("d", 300)
+        return ui.row { id = "row", w = 200, h = 80, child_perspective = d, perspective_origin = { 1, 0.5 },
+            ui.div { id = "card", w = 40, h = 40, rotate_y = 1.4 },
+            ui.button { id = "near", on_click = function() d:set(120) end } }"##,
+    );
+    h.ui.prepare_frame();
+    let row = h.find("row").unwrap();
+    assert_eq!(
+        h.ui.scene.borrow().child_perspective(row),
+        Some((300., (1., 0.5)))
+    );
+    h.click("near");
+    h.ui.prepare_frame();
+    assert_eq!(
+        h.ui.scene.borrow().child_perspective(row),
+        Some((120., (1., 0.5)))
+    );
+}
+
+/// `transform_style = "preserve-3d"` keeps a box's children in 3D (CSS's
+/// `transform-style`); "flat", or none, draws them on it.
+#[test]
+fn transform_style_reaches_the_scene() {
+    let mut h = Harness::inline(
+        r##"local style = ui.state("style", "preserve-3d")
+        return ui.column {
+            ui.div { id = "kept", w = 40, h = 40, rotate_y = 0.5, transform_style = style,
+                ui.div { w = 20, h = 20, rotate_y = 0.5 } },
+            ui.div { id = "flat", w = 40, h = 40, transform_style = "flat" },
+            ui.button { id = "flatten", on_click = function() style:set("flat") end } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["kept", "flat"].map(|id| h.find(id).unwrap());
+    assert_eq!(
+        ids.map(|id| h.ui.scene.borrow().preserves_3d(id)),
+        [true, false]
+    );
+    h.click("flatten");
+    h.ui.prepare_frame();
+    assert!(!h.ui.scene.borrow().preserves_3d(ids[0]));
+}
+
+/// CSS's `transform`, `transform_origin`, `translate`, and `rotate` and
+/// `scale` given as CSS's text, reach the scene: one flat and the same at
+/// any size as the node's own turn and move, one a percentage makes at the
+/// box's size. A number for `rotate` stays degrees; following a state, the
+/// text changes with it.
+#[test]
+fn css_transforms_reach_the_scene() {
+    let mut h = Harness::inline(
+        r##"local t = ui.state("t", "translate(10px, 5px) rotate(90deg)")
+        return ui.column {
+            ui.div { id = "flat", w = 100, h = 50, transform = t },
+            ui.div { id = "sized", w = 100, h = 50, transform = "translate(50%, 0)",
+                transform_origin = "left top" },
+            ui.div { id = "parts", w = 100, h = 50, translate = "10px 0", rotate = "z 90deg",
+                scale = "2 1" },
+            ui.div { id = "degrees", w = 100, h = 50, rotate = 90 },
+            ui.button { id = "move", on_click = function() t:set("translateX(30%)") end } }"##,
+    );
+    h.ui.prepare_frame();
+    let [flat, sized, parts, degrees] =
+        ["flat", "sized", "parts", "degrees"].map(|id| h.find(id).unwrap());
+    {
+        let scene = h.ui.scene.borrow();
+        let quarter = std::f32::consts::FRAC_PI_2;
+        assert!((scene.local_transform(flat).rotate - quarter).abs() < 1e-5);
+        assert_eq!(
+            (scene.transform(flat).x, scene.transform(flat).y),
+            (10., 5.)
+        );
+        assert!(scene.css_transform(flat).is_none());
+        assert!(scene.css_transform(sized).is_some());
+        let local = scene.local_transform(parts);
+        assert!((local.rotate - quarter).abs() < 1e-5);
+        assert!((local.scale.0 - 2.).abs() < 1e-5 && (local.scale.1 - 1.).abs() < 1e-5);
+        assert_eq!(scene.transform(parts).x, 10.);
+        assert!((scene.local_transform(degrees).rotate - quarter).abs() < 1e-5);
+    }
+    h.click("move");
+    h.ui.prepare_frame();
+    let scene = h.ui.scene.borrow();
+    assert!(scene.css_transform(flat).is_some());
+    assert_eq!(scene.local_transform(flat).rotate, 0.);
+}
+
+/// A CSS transform tweened from one string to another interpolates as CSS
+/// does: a whole turn turns through half of one (function by function, not
+/// a flip at halfway nor the matrices' way, which is none), the individual
+/// `translate` moves through the points between, and lists that differ end
+/// where they go.
+#[test]
+fn css_transforms_tween_as_css_interpolates_them() {
+    let mut h = Harness::inline(
+        r##"local on = ui.state("on", false)
+        local tween = function(from, to)
+            return ui.tween(on, { duration = 100, ease = "linear", from = from, to = to })
+        end
+        return ui.column {
+            ui.button { id = "go", w = 20, h = 20, on_click = ui.toggle(on) },
+            ui.div { id = "turn", w = 100, h = 50, transform = tween("rotate(0deg)", "rotate(360deg)") },
+            ui.div { id = "move", w = 100, h = 50, translate = tween("0px 0px", "40px 0px") },
+            ui.div { id = "other", w = 100, h = 50,
+                transform = tween("translateX(10px)", "scale(2) rotate(90deg)") } }"##,
+    );
+    h.ui.prepare_frame();
+    let [turn, moved, other] = ["turn", "move", "other"].map(|id| h.find(id).unwrap());
+    h.click("go");
+    let mut seen = Vec::new();
+    while h.clock.wants_frame() {
+        h.frame();
+        let scene = h.ui.scene.borrow();
+        seen.push((scene.local_transform(turn).rotate, scene.transform(moved).x));
+        assert!(seen.len() < 60, "the tween never settled");
+    }
+    assert!(
+        seen.iter().any(|(r, _)| r.abs() > 2.5),
+        "turns through half a turn: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|(_, x)| *x > 5. && *x < 35.),
+        "moves through the points between: {seen:?}"
+    );
+    let scene = h.ui.scene.borrow();
+    assert_eq!(scene.transform(moved).x, 40.);
+    let local = scene.local_transform(other);
+    assert!(
+        (local.rotate - std::f32::consts::FRAC_PI_2).abs() < 1e-4,
+        "{local:?}"
+    );
+    assert!(
+        (local.scale.0 - 2.).abs() < 1e-4 && (local.scale.1 - 2.).abs() < 1e-4,
+        "{local:?}"
+    );
+}
+
 /// So on a `ui.image`: the node drawing its picture samples it nearest,
 /// whatever wraps it (a `fallback`'s switch).
 #[test]

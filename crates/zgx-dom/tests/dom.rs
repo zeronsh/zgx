@@ -143,6 +143,271 @@ fn an_image_fits_and_samples_as_its_styles_say() {
     );
 }
 
+/// A tilt in perspective, a skew and a scale map as zgx maps them: the
+/// computed transform is that of CSS written in zgx's order (perspective,
+/// the tilt, rotate, skew, scale). A back hidden is CSS's
+/// `backface-visibility: hidden`, so a face turned away takes no pointer.
+#[wasm_bindgen_test]
+fn tilts_and_hidden_backs_map_to_css() {
+    let runtime = Runtime::new();
+    // Alone at the top of the page, for `elementFromPoint`.
+    let host = super::new_host(true);
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .child(
+                column()
+                    .w(100.)
+                    .h(100.)
+                    .perspective(400.)
+                    .rotate_x(0.3)
+                    .rotate_y(0.5)
+                    .rotate(0.2)
+                    .skew(0.3, 0.)
+                    .scale_xy(2., 1.),
+            )
+            .child(
+                column()
+                    .w(100.)
+                    .h(100.)
+                    .bg(Color(255, 0, 0, 255))
+                    .rotate_y(std::f32::consts::PI)
+                    .backface_hidden(true),
+            ),
+    );
+    let view = first(&host);
+    let (tilted, turned) = (
+        view.children().item(0).unwrap(),
+        view.children().item(1).unwrap(),
+    );
+    let document = web_sys::window().unwrap().document().unwrap();
+    let written = document.create_element("div").unwrap();
+    written
+        .set_attribute(
+            "style",
+            "transform: perspective(400px) rotateX(0.3rad) rotateY(0.5rad) rotate(0.2rad) \
+             skew(0.3rad, 0rad) scale(2, 1)",
+        )
+        .unwrap();
+    host.append_child(&written).unwrap();
+    let computed = |element: &web_sys::Element, property: &str| {
+        let style = web_sys::window()
+            .unwrap()
+            .get_computed_style(element)
+            .unwrap()
+            .unwrap();
+        style.get_property_value(property).unwrap()
+    };
+    assert!(computed(&tilted, "transform").starts_with("matrix3d("));
+    assert_eq!(
+        computed(&tilted, "transform"),
+        computed(&written, "transform")
+    );
+    assert_eq!(computed(&turned, "backface-visibility"), "hidden");
+    let centre = |element: &web_sys::Element| {
+        let rect = element.get_bounding_client_rect();
+        document.element_from_point(
+            (rect.x() + rect.width() / 2.) as f32,
+            (rect.y() + rect.height() / 2.) as f32,
+        )
+    };
+    // Turned away, its back hidden: the pointer goes past it, to what is
+    // under it (shown, the same turn would take it: the tilted box does).
+    assert!(centre(&tilted).is_some_and(|hit| hit == tilted));
+    let hit = centre(&turned);
+    assert!(hit.is_some() && hit != Some(turned.clone()), "{hit:?}");
+    written.remove();
+}
+
+/// CSS's `transform`, `transform-origin` and the individual `translate`,
+/// `rotate` and `scale` reach the browser as written: their computed values
+/// are those of the same CSS on an element beside them, one flat and one
+/// made at the box's size alike.
+#[wasm_bindgen_test]
+fn css_transforms_map_to_css() {
+    use zgx::compose::prelude::*;
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        div()
+            .child(
+                div()
+                    .size(100., 50.)
+                    .css_transform("translate(10px, 5px) rotate(30deg) skewX(10deg)"),
+            )
+            .child(
+                div()
+                    .size(100., 50.)
+                    .css_transform("translate(50%, 0) perspective(200px) rotateY(40deg)")
+                    .css_transform_origin("left 20px")
+                    .css_translate("5px 10%")
+                    .css_rotate("x 15deg")
+                    .css_scale("1.5 0.5"),
+            ),
+    );
+    let view = first(&host);
+    let document = web_sys::window().unwrap().document().unwrap();
+    let computed = |element: &web_sys::Element, property: &str| {
+        let style = web_sys::window()
+            .unwrap()
+            .get_computed_style(element)
+            .unwrap()
+            .unwrap();
+        style.get_property_value(property).unwrap()
+    };
+    let written = [
+        "width: 100px; height: 50px; transform: translate(10px, 5px) rotate(30deg) skewX(10deg)",
+        "width: 100px; height: 50px; transform: translate(50%, 0) perspective(200px) \
+         rotateY(40deg); transform-origin: left 20px; translate: 5px 10%; rotate: x 15deg; \
+         scale: 1.5 0.5",
+    ];
+    for (i, css) in written.iter().enumerate() {
+        let element = document.create_element("div").unwrap();
+        element.set_attribute("style", css).unwrap();
+        host.append_child(&element).unwrap();
+        let ours = view.children().item(i as u32).unwrap();
+        for property in [
+            "transform",
+            "transform-origin",
+            "translate",
+            "rotate",
+            "scale",
+        ] {
+            assert_eq!(
+                computed(&ours, property),
+                computed(&element, property),
+                "{i}: {property}"
+            );
+        }
+        element.remove();
+    }
+}
+
+/// Transforms interpolated as CSS interpolates them: each pair halfway, as
+/// zgx makes it (`css_transform::interpolate_property`), computes to what
+/// the browser's own animation of the pair shows halfway, function by
+/// function where the lists match, as matrices where they don't, and a
+/// length between points and a percentage as their sum. (Lists whose
+/// matrix part has a percentage wait for the box's size, which CSS's text
+/// can't say: a page gets the nearer, `TransformBlend::nearer`.)
+#[wasm_bindgen_test]
+fn interpolated_transforms_are_the_browsers() {
+    use zgx::compose::prelude::*;
+    use zgx::css_transform::interpolate_property;
+    let pairs = [
+        (
+            "transform",
+            "translate(10px) rotate(0deg)",
+            "translate(30px) scale(2)",
+        ),
+        ("transform", "rotate(0deg)", "rotate(270deg)"),
+        (
+            "transform",
+            "none",
+            "translate(40px) scale(3) rotate(90deg)",
+        ),
+        ("transform", "rotateX(90deg)", "rotateY(90deg)"),
+        ("transform", "skew(10deg) scale(2)", "scale(3) skew(30deg)"),
+        (
+            "transform",
+            "perspective(100px) rotateY(0deg)",
+            "perspective(400px) rotateY(60deg)",
+        ),
+        ("translate", "10px", "50% 20px"),
+        ("rotate", "x 90deg", "y 90deg"),
+        ("scale", "none", "3 2"),
+    ];
+    let runtime = Runtime::new();
+    let host = host();
+    let mut root = div();
+    for (property, from, to) in pairs {
+        let parts = interpolate_property(property, from, to, 0.5).unwrap();
+        root = root.child(div().size(100., 50.).css_transform_parts(&parts));
+    }
+    let _mounted = zgx_dom::mount(&runtime, &host, root);
+    let view = first(&host);
+    let document = web_sys::window().unwrap().document().unwrap();
+    let style = document.create_element("style").unwrap();
+    let mut sheet = String::new();
+    for (i, (property, from, to)) in pairs.iter().enumerate() {
+        sheet.push_str(&format!(
+            "@keyframes pair{i} {{ from {{ {property}: {from} }} to {{ {property}: {to} }} }}\n"
+        ));
+    }
+    style.set_text_content(Some(&sheet));
+    host.append_child(&style).unwrap();
+    let computed = |element: &web_sys::Element, property: &str| {
+        let style = web_sys::window()
+            .unwrap()
+            .get_computed_style(element)
+            .unwrap()
+            .unwrap();
+        style.get_property_value(property).unwrap()
+    };
+    // The numbers in a computed value, to a thousandth.
+    let numbers = |css: &str| -> Vec<f64> {
+        css.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == 'e'))
+            .filter_map(|n| n.parse::<f64>().ok())
+            .collect()
+    };
+    for (i, (property, from, to)) in pairs.iter().enumerate() {
+        let element = document.create_element("div").unwrap();
+        element
+            .set_attribute(
+                "style",
+                &format!("width: 100px; height: 50px; animation: pair{i} 1s linear -0.5s paused"),
+            )
+            .unwrap();
+        host.append_child(&element).unwrap();
+        let ours = view.children().item(i as u32).unwrap();
+        let (a, b) = (computed(&ours, property), computed(&element, property));
+        let (na, nb) = (numbers(&a), numbers(&b));
+        assert!(
+            na.len() == nb.len() && na.iter().zip(&nb).all(|(x, y)| (x - y).abs() < 1e-3),
+            "{property}: {from} to {to}: ours {a}, the browser's {b}"
+        );
+        element.remove();
+    }
+    style.remove();
+}
+
+/// A parent's perspective and its 3D reach the browser as Chrome reads
+/// them: `perspective`, `perspective-origin` (the origin in pixels of the
+/// box, as computed) and `transform-style`.
+#[wasm_bindgen_test]
+fn a_parents_perspective_maps_to_css() {
+    use zgx::compose::prelude::*;
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        div()
+            .size(200., 100.)
+            .child_perspective(300.)
+            .perspective_origin(1., 0.25)
+            .preserve_3d(true)
+            .child(div().size(40., 40.).rotate_y(0.5)),
+    );
+    let style = web_sys::window()
+        .unwrap()
+        .get_computed_style(&first(&host))
+        .unwrap()
+        .unwrap();
+    assert_eq!(style.get_property_value("perspective").unwrap(), "300px");
+    assert_eq!(
+        style.get_property_value("transform-style").unwrap(),
+        "preserve-3d"
+    );
+    assert_eq!(
+        style.get_property_value("perspective-origin").unwrap(),
+        "200px 25px"
+    );
+}
+
 #[wasm_bindgen_test]
 fn clicks_reach_handlers_through_the_root() {
     let runtime = Runtime::new();

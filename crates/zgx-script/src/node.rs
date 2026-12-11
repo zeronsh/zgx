@@ -2443,6 +2443,10 @@ pub(crate) enum Lit {
     /// A theme token's colour `t` of the way to another colour or token:
     /// a tween between theme colours, resolved when the node styles.
     Mix(zgx::theme::TokenId, zgx::theme::Themed<Color>, f32),
+    /// A CSS transform property's value between two (`transform`,
+    /// `translate`, `rotate`, `scale`, `transform_origin` tweened from one
+    /// string to another), as CSS interpolates it.
+    Transform(Arc<zgx::css_transform::CssTransform>),
 }
 
 #[derive(Clone)]
@@ -2597,6 +2601,8 @@ pub(crate) enum Ty {
     Corners,
     /// Wrapping: a boolean, or `"balance"`.
     Wrap,
+    /// A number, or CSS's text (`rotate = "x 45deg"`, `scale = "1 2"`).
+    NumOrCss,
     /// Background layers (`bg_layers`): a list of tables, each a
     /// `gradient` or a `bg_image` with its `bg_clip`, `bg_size`...
     Layers,
@@ -2617,7 +2623,10 @@ macro_rules! props {
             }
             /// Numbers, lengths and colors interpolate; the rest switch.
             pub(crate) fn animatable(self) -> bool {
-                matches!(self.ty(), Ty::Num | Ty::Color | Ty::Pair | Ty::Len | Ty::Tracks)
+                matches!(
+                    self.ty(),
+                    Ty::Num | Ty::NumOrCss | Ty::Color | Ty::Pair | Ty::Len | Ty::Tracks
+                )
             }
             pub fn ty(self) -> Ty {
                 match self { $(Prop::$variant => Ty::$ty),* }
@@ -2695,8 +2704,8 @@ props! {
     // Transforms: after layout, about `origin` (fractions of the node).
     // Together, so that `is_transform` is one range.
     "x" => X: Num, "y" => Y: Num,
-    "scale" => Scale: Num, "scale_x" => ScaleX: Num, "scale_y" => ScaleY: Num,
-    "rotate" => Rotate: Num, "skew" => Skew: Num, "skew_x" => SkewX: Num, "skew_y" => SkewY: Num,
+    "scale" => Scale: NumOrCss, "scale_x" => ScaleX: Num, "scale_y" => ScaleY: Num,
+    "rotate" => Rotate: NumOrCss, "skew" => Skew: Num, "skew_x" => SkewX: Num, "skew_y" => SkewY: Num,
     "rotate_x" => RotateX: Num, "rotate_y" => RotateY: Num, "perspective" => Perspective: Num,
     "origin" => Origin: Pair,
     // After the transforms, so that the props before keep their numbers
@@ -2712,6 +2721,14 @@ props! {
     "border_image_width" => BorderImageWidth: Str, "border_image_repeat" => BorderImageRepeat: Str,
     "mask_image" => MaskImage: Str, "mask_size" => MaskSize: Str,
     "mask_position" => MaskPosition: Str, "mask_repeat" => MaskRepeat: Str,
+    "backface_visibility" => BackfaceVisibility: Str,
+    "child_perspective" => ChildPerspective: Num,
+    "perspective_origin" => PerspectiveOrigin: Pair,
+    "transform_style" => TransformStyle: Str,
+    // CSS's `transform`, `transform-origin` and `translate`, as written.
+    "transform" => CssTransform: Str,
+    "transform_origin" => TransformOrigin: Str,
+    "translate" => CssTranslate: Str,
 }
 
 /// Per-script data the `ui` library reads.
@@ -3918,7 +3935,10 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
     if let Value::Str(s) = value
         && let Some(name) = s.strip_prefix('$')
         && !name.is_empty()
-        && matches!(ty, Ty::Color | Ty::Num | Ty::Len | Ty::Shadow | Ty::Str)
+        && matches!(
+            ty,
+            Ty::Color | Ty::Num | Ty::NumOrCss | Ty::Len | Ty::Shadow | Ty::Str
+        )
     {
         return Some(Lit::Token(zgx::theme::token(name)));
     }
@@ -3931,6 +3951,9 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
         // `wrap = "balance"`: wrapped, its lines balanced.
         (Ty::Wrap, Value::Str(s)) if &**s == "balance" => Lit::Str(s.clone()),
         (Ty::Wrap, v) => Lit::Bool(v.truthy()),
+        // `rotate = "x 45deg"`: CSS's, as `transform`'s.
+        (Ty::NumOrCss, Value::Str(s)) => Lit::Str(s.clone()),
+        (Ty::NumOrCss, v) => Lit::Num(v.as_f64()? as f32),
         // An SVG's `tint`: the text colour the node inherits (see `lower`).
         (Ty::Color, Value::Str(s)) if s.eq_ignore_ascii_case("currentcolor") => Lit::Str(s.clone()),
         (Ty::Color, v) => Lit::Color(color_of(v)?),
@@ -4087,7 +4110,7 @@ fn source_linted(
             Ok(Source::Anim(ud.borrow::<AnimUd>()?.0.clone()))
         }
         mlua::Value::UserData(ud) if ud.is::<MapUd>() => match ty {
-            Ty::Num | Ty::Len => Ok(Source::Map(ud.borrow::<MapUd>()?.0.clone())),
+            Ty::Num | Ty::NumOrCss | Ty::Len => Ok(Source::Map(ud.borrow::<MapUd>()?.0.clone())),
             _ => Err(mlua::Error::runtime(format!(
                 "`{name}` doesn't take a number: ui.map gives one"
             ))),
@@ -5400,13 +5423,13 @@ fn fill_from(
                     .filter(|s| !s.starts_with('$'))
                     .and_then(parse_color)
                     .map(Lit::Color),
-                ty @ (Ty::Num | Ty::Len | Ty::Pair) => value.get::<StackNumber>()?.0.map(|n| {
-                    match ty {
-                        Ty::Num => Lit::Num(n as f32),
+                ty @ (Ty::Num | Ty::NumOrCss | Ty::Len | Ty::Pair) => {
+                    value.get::<StackNumber>()?.0.map(|n| match ty {
+                        Ty::Num | Ty::NumOrCss => Lit::Num(n as f32),
                         Ty::Len => Lit::Len(Length::Px(n as f32)),
                         _ => Lit::Pair(n as f32, n as f32),
-                    }
-                }),
+                    })
+                }
                 _ => None,
             };
             let source = match written {

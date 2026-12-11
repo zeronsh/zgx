@@ -442,6 +442,49 @@ fn a_tilt_in_perspective_shows_the_nearer_side_larger() {
     }
 }
 
+/// A tilted layer's edges cover each pixel they cross as far as the box
+/// reaches into it, as Skia covers a quad's edges (by the pixel centre's
+/// distance from the edge, in device pixels, plus half): the far side's
+/// as the near side's, in perspective or not. Its texels' own filtering
+/// covered them otherwise (the far edge a third of what it reaches).
+#[test]
+fn a_tilted_layers_edges_cover_pixels_as_far_as_they_reach() {
+    let _gpu_fixture = gpu_fixture();
+    for direct in [true, false] {
+        for perspective in [300., 0.] {
+            let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+            gpu.set_direct_metal(direct);
+            let mut scene = scene();
+            let root = scene.root();
+            let card = rect(&mut scene, root, 50., 50., (100., 100.), RED);
+            render(&mut gpu, &mut scene);
+            let tilt = LocalTransform {
+                rotate_y: 40f32.to_radians(),
+                perspective,
+                ..LocalTransform::IDENTITY
+            };
+            scene.set_local_transform(card, tilt);
+            let (_, p) = render(&mut gpu, &mut scene);
+            // Turned about its vertical axis, its sides stay upright: on
+            // the middle row, each crosses one pixel.
+            let matrix = tilt.projective(Rect::new(50., 50., 100., 100.));
+            let (left, _) = matrix.point(50., 100.);
+            let (right, _) = matrix.point(150., 100.);
+            for (x, cover) in [
+                (left.floor(), 1. - left.fract()),
+                (right.floor(), right.fract()),
+            ] {
+                let alpha = pixel(&p, x as u32, 100)[3];
+                let expected = cover * 255.;
+                assert!(
+                    (f32::from(alpha) - expected).abs() <= 8.,
+                    "direct {direct}, perspective {perspective}: pixel {x} {alpha}, not {expected}"
+                );
+            }
+        }
+    }
+}
+
 /// A `size` × `size` window, cleared to transparent, at device scale 1.
 fn window(size: u32) -> (GpuRenderer, Scene) {
     let gpu = GpuRenderer::new(size, size).unwrap();
@@ -1001,5 +1044,167 @@ fn layers_not_drawn_give_way_to_a_moving_layer_and_its_new_text() {
         let ink = p.chunks(4).filter(|c| c[0] > 160).count();
         assert_eq!(ink > 200, frame >= 10, "frame {frame}: {ink} pixels of ink");
         assert_eq!(gpu.debug_cache_stats().layers_coarser, 0, "frame {frame}");
+    }
+}
+
+/// A card's two faces back to back, each with its back hidden, as CSS's
+/// `backface-visibility: hidden`: the one facing the eye shows and takes the
+/// pointer, the one turned away shows nothing of itself or what it holds;
+/// turned half a turn more, the other. Without it, a face turned away
+/// shows, mirrored, as Chrome's does.
+#[test]
+fn a_face_turned_away_with_its_back_hidden_shows_nothing() {
+    let _gpu_fixture = gpu_fixture();
+    for direct in [true, false] {
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.set_direct_metal(direct);
+        let mut scene = scene();
+        let root = scene.root();
+        // Each face a box holding its colour, so what it holds goes with it.
+        let face = |scene: &mut Scene, color| {
+            let face = scene.append(
+                root,
+                NodeKind::Container(Layout::Overlay),
+                fixed(100., 100.),
+            );
+            scene.set_transform(face, Transform { x: 50., y: 50. });
+            scene.append(face, NodeKind::Rect(color), fixed(100., 100.));
+            face
+        };
+        let front = face(&mut scene, RED);
+        let back = face(&mut scene, BLUE);
+        let turned = |turns: f32| LocalTransform {
+            rotate_y: turns * std::f32::consts::PI,
+            perspective: 400.,
+            ..LocalTransform::IDENTITY
+        };
+        scene.set_backface_hidden(front, true);
+        scene.set_backface_hidden(back, true);
+        scene.set_local_transform(front, turned(0.));
+        scene.set_local_transform(back, turned(1.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 100), [255, 0, 0, 255], "direct {direct}");
+        assert_eq!(pixel(&p, 60, 60), [255, 0, 0, 255], "direct {direct}");
+        let hit = scene.hit_test(100., 100.);
+        assert!(hit == Some(front) || scene.ancestors(hit.unwrap()).any(|a| a == front));
+        // Half a turn more: the back faces the eye.
+        scene.set_local_transform(front, turned(1.));
+        scene.set_local_transform(back, turned(2.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 100), [0, 0, 255, 255], "direct {direct}");
+        assert_eq!(pixel(&p, 60, 60), [0, 0, 255, 255], "direct {direct}");
+        let hit = scene.hit_test(100., 100.);
+        assert!(hit == Some(back) || scene.ancestors(hit.unwrap()).any(|a| a == back));
+        // The back alone, turned away: nothing there, nor a hit.
+        scene.set_local_transform(back, turned(1.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 100), [0; 4], "direct {direct}");
+        let hit = scene.hit_test(100., 100.);
+        assert!(hit.is_none_or(|hit| hit == root), "{hit:?}");
+        // Its back shown (CSS's default): there, mirrored.
+        scene.set_backface_hidden(back, false);
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 100), [0, 0, 255, 255], "direct {direct}");
+    }
+}
+
+/// A card turned past a quarter about its vertical axis, seen from its
+/// parent's perspective (CSS's `perspective` on the parent): its plane runs
+/// back behind the eye at the window's origin, though the card itself is
+/// in front, so its divisor's constant is negative. It shows where Chrome
+/// puts it (its corners worked out in 4×4 matrices), its near side the
+/// taller; with its back hidden it still shows (its face is to the eye),
+/// and turned the other way it shows nothing and isn't hit.
+#[test]
+fn a_child_turned_past_a_quarter_shows_where_its_parents_eye_sees_it() {
+    let _gpu_fixture = gpu_fixture();
+    for direct in [true, false] {
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.set_direct_metal(direct);
+        let mut scene = scene();
+        let root = scene.root();
+        // Seen from 100 points in front of (200, 100).
+        scene.set_child_perspective(root, Some((100., (1., 0.5))));
+        let card = rect(&mut scene, root, 100., 70., (60., 60.), RED);
+        let turned = |degrees: f32| LocalTransform {
+            rotate_y: degrees.to_radians(),
+            ..LocalTransform::IDENTITY
+        };
+        scene.set_local_transform(card, turned(100.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        // Corners (108.0, 57.4), (141.9, 76.8), (141.9, 123.2), (108.0, 142.6).
+        assert_eq!(pixel(&p, 125, 100), [255, 0, 0, 255], "direct {direct}");
+        assert_eq!(pixel(&p, 105, 100), [0; 4], "direct {direct}");
+        assert_eq!(pixel(&p, 145, 100), [0; 4], "direct {direct}");
+        let (near, far) = (column(&p, 110), column(&p, 140));
+        assert!(
+            (80..=86).contains(&near) && (44..=50).contains(&far),
+            "direct {direct}: {near} {far}"
+        );
+        assert_eq!(scene.hit_test(125., 100.), Some(card));
+
+        scene.set_backface_hidden(card, true);
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(
+            pixel(&p, 125, 100),
+            [255, 0, 0, 255],
+            "its face is to the eye"
+        );
+        // Turned the other way, its back is: nothing of it shows or hits.
+        scene.set_local_transform(card, turned(-100.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert!((0..SIZE).all(|x| column(&p, x) == 0), "direct {direct}");
+        assert_ne!(scene.hit_test(125., 100.), Some(card));
+        // Shown again as it turns back.
+        scene.set_backface_hidden(card, false);
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert!(column(&p, 125) > 40, "direct {direct}");
+    }
+}
+
+/// Two faces back to back in a box keeping them in 3D (`set_preserve_3d`),
+/// each hiding its back: turned a little, the front shows; turned past a
+/// quarter, the back, as a card flips. Neither is drawn flat on the box,
+/// where both would face the eye.
+#[test]
+fn faces_kept_in_3d_show_one_at_a_time_as_their_box_turns() {
+    let _gpu_fixture = gpu_fixture();
+    for direct in [true, false] {
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.set_direct_metal(direct);
+        let mut scene = scene();
+        let root = scene.root();
+        scene.set_child_perspective(root, Some((300., (0.5, 0.5))));
+        let card = scene.append(root, NodeKind::Container(Layout::Overlay), fixed(100., 80.));
+        scene.set_transform(card, Transform { x: 50., y: 60. });
+        scene.set_preserve_3d(card, true);
+        let front = rect(&mut scene, card, 0., 0., (100., 80.), RED);
+        let back = rect(&mut scene, card, 0., 0., (100., 80.), BLUE);
+        scene.set_local_transform(
+            back,
+            LocalTransform {
+                rotate_y: std::f32::consts::PI,
+                ..LocalTransform::IDENTITY
+            },
+        );
+        scene.set_backface_hidden(front, true);
+        scene.set_backface_hidden(back, true);
+        for (degrees, shown, hit) in [(20f32, RED, front), (160., BLUE, back)] {
+            scene.set_local_transform(
+                card,
+                LocalTransform {
+                    rotate_y: degrees.to_radians(),
+                    ..LocalTransform::IDENTITY
+                },
+            );
+            let (_, p) = render(&mut gpu, &mut scene);
+            let Color(r, g, b, a) = shown;
+            assert_eq!(
+                pixel(&p, 100, 100),
+                [r, g, b, a],
+                "direct {direct}, {degrees}"
+            );
+            assert_eq!(scene.hit_test(100., 100.), Some(hit), "{degrees}");
+        }
     }
 }
