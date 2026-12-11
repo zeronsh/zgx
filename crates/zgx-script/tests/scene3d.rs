@@ -194,6 +194,61 @@ fn a_drag_orbits_and_clicks_nothing() {
     assert_eq!(h.text("clicked"), "none");
 }
 
+/// An orbiting scene whose camera reads state (a zoom's field of view).
+const ZOOMED: &str = r##"
+local fov = ui.state("fov", 40)
+local clicked = ui.state("clicked", "none")
+return ui.column {
+    ui.button { id = "zoom", w = 40, h = 20, on_click = function() fov:set(20) end, "zoom" },
+    ui.button { id = "clear", w = 40, h = 20, on_click = function() clicked:set("none") end, "clear" },
+    ui.text { id = "clicked", "{clicked}" },
+    ui.scene3d {
+        id = "scene",
+        w = 200,
+        h = 200,
+        orbit = true,
+        camera = { position = { 0, 0, 4 }, fov = function() return fov:get() end },
+        ui.mesh {
+            geometry = "box",
+            on_click = function(hit) clicked:set(string.format("%.2f", hit.distance)) end,
+        },
+    },
+}
+"##;
+
+/// What a press at `(x, y)` of the scene hit: its distance, or "none".
+fn hit_at(h: &mut Harness, at: (f32, f32)) -> String {
+    h.click("clear");
+    press(h, "scene", at, 0.);
+    h.text("clicked")
+}
+
+#[test]
+fn an_orbiting_scenes_lens_follows_its_state_and_the_orbit_stays() {
+    let mut h = Harness::inline(ZOOMED);
+    assert_eq!(h.error(), None);
+    h.frame();
+    assert_eq!(hit_at(&mut h, (100., 100.)), "3.50");
+    // Right of the box at 40 degrees.
+    assert_eq!(hit_at(&mut h, (150., 100.)), "none");
+    // Turned by a key, the camera sees one of the box's edges nearer.
+    press(&mut h, "scene", (5., 5.), 0.);
+    h.ui.dispatch(zgx::input::InputEvent::KeyDown {
+        key: zgx::input::Key::ArrowRight,
+        modifiers: zgx::input::Modifiers::default(),
+        repeat: false,
+    });
+    h.frames(2);
+    let turned = hit_at(&mut h, (100., 100.));
+    assert!(turned != "3.50" && turned != "none", "{turned}");
+    // A new lens: the orbit stays where the key put it, and the box fills
+    // more of the view.
+    h.click("zoom");
+    h.frame();
+    assert_eq!(hit_at(&mut h, (100., 100.)), turned);
+    assert_ne!(hit_at(&mut h, (150., 100.)), "none");
+}
+
 #[test]
 fn a_click_on_a_mesh_in_a_group_reaches_the_group() {
     let mut h = Harness::inline(PICKED);

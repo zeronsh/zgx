@@ -8,6 +8,7 @@
 //!
 //! ```text
 //! ui.checkbox        checkbox                 the Odin proc (any file of bindings/odin/zgx)
+//! ui.tween           tween eased              Odin's procs for it, where it takes another shape too
 //! ui.module          luau-only: <why>         an exception, with its reason
 //! rust:zgx::...      not-for-apps: <why>      an exception, with its reason
 //! ```
@@ -354,7 +355,7 @@ fn odin_names() -> BTreeSet<String> {
 
 #[derive(Debug)]
 enum Says {
-    Odin(String),
+    Odin(Vec<String>),
     Missing,
     Exception,
 }
@@ -393,8 +394,11 @@ fn manifest(problems: &mut Vec<String>) -> BTreeMap<String, (String, Says)> {
                     problems.push(format!("{at}: {item}'s exception gives no reason"));
                 }
                 Says::Exception
-            } else if says.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                Says::Odin(says.to_string())
+            } else if says
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ')
+            {
+                Says::Odin(says.split_whitespace().map(str::to_string).collect())
             } else {
                 problems.push(format!(
                     "{at}: `{says}` is no Odin proc, `missing` or exception"
@@ -431,8 +435,10 @@ fn odin_has_everything_or_says_why_not() {
             problems.push(format!("{at}: {item} is no longer in Luau's or Rust's API"));
         }
         match says {
-            Says::Odin(name) if !odin.contains(name) => {
-                problems.push(format!("{at}: {item}'s Odin `{name}` doesn't exist"));
+            Says::Odin(names) => {
+                for name in names.iter().filter(|name| !odin.contains(*name)) {
+                    problems.push(format!("{at}: {item}'s Odin `{name}` doesn't exist"));
+                }
             }
             Says::Missing => problems.push(format!(
                 "{at}: {item} is `missing`: give it its Odin proc, or an exception with its reason"
