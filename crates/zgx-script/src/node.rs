@@ -3627,6 +3627,21 @@ fn layer_lit(table: &Value) -> Option<LayerLit> {
         },
     })
 }
+/// `lit` for `bg_layers` (a list of tables, `layer_lit` each) and
+/// `border_image` (`source_lit`): out of `lit`, which every prop of every
+/// node goes through.
+#[cold]
+#[inline(never)]
+fn rare_lit(value: &Value, ty: Ty) -> Option<Lit> {
+    match (ty, value) {
+        (Ty::Source, v) => source_lit(v),
+        (Ty::Layers, Value::List(items)) => {
+            let layers = items.iter().map(layer_lit).collect::<Option<Vec<_>>>()?;
+            Some(Lit::Gradient(Arc::new(GradientLit::Layers(layers.into()))))
+        }
+        _ => None,
+    }
+}
 /// A `border_image`: a path, a bitmap or a linear gradient, as one layer.
 #[cold]
 #[inline(never)]
@@ -3770,14 +3785,6 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
                 stops.into(),
             )))
         }
-        (Ty::Source, v) => source_lit(v)?,
-        (Ty::Layers, Value::List(items)) => Lit::Gradient(Arc::new(GradientLit::Layers(
-            items
-                .iter()
-                .map(layer_lit)
-                .collect::<Option<Vec<_>>>()?
-                .into(),
-        ))),
         (Ty::Corners, Value::List(r)) if r.len() == 4 => Lit::Corners(Corners {
             top_left: r[0].as_f64()? as f32,
             top_right: r[1].as_f64()? as f32,
@@ -3790,6 +3797,10 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
             bottom_right: num(v, "br"),
             bottom_left: num(v, "bl"),
         }),
+        // A background's layers and a border image, out of line: named, for
+        // the match on `ty` to take them as any other (a default arm for
+        // them tested every prop's type against the last).
+        (Ty::Layers | Ty::Source, _) => return rare_lit(value, ty),
         _ => return None,
     })
 }
