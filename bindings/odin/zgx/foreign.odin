@@ -861,6 +861,7 @@ foreign lib {
 	zgx_video_waveform :: proc(sound: rawptr, seconds, span: f64, out: [^]f32, count: uint) ---
 	zgx_video_mix :: proc(clips: [^]Raw_Audio_Clip, count: uint, fps: f64, frames: u64) -> rawptr ---
 	zgx_video_write_wav :: proc(path: Raw_Str, samples: [^]f32, len: uint, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_wav_bytes :: proc(samples: [^]f32, len: uint, f: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
 	zgx_video_captions :: proc(text: Raw_Str, f: proc "c" (data, user: rawptr, start, end: f64, at: [^]u8, len: uint), data, user: rawptr) -> uint ---
 	zgx_video_ease :: proc(ease: u32, x: f64) -> f64 ---
 	zgx_video_interpolate :: proc(x: f64, input, output: [^]f64, count: uint, ease: u32, own: proc "c" (data: rawptr, x: f64) -> f64, data: rawptr, clamp: bool) -> f64 ---

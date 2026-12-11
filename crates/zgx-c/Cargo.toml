@@ -79,6 +79,9 @@ zgx-desktop = { path = "../zgx-desktop" }
 zgx-terminal = { path = "../zgx-terminal" }
 # Text measured with no window (`zgx_headless_*`, for tests).
 zgx-gpu = { path = "../zgx-gpu", default-features = false }
+# Videos drawn and written (`src/embed/video/desktop.rs`), with `video`:
+# a page has no GPU to draw them with.
+zgx-video = { path = "../zgx-video", default-features = false, features = ["render"], optional = true }
 # `zgx_fetch`'s transport (zgx-run's, built as this crate's own): HTTP and
 # HTTPS, TLS by rustls with Mozilla's roots. `~3.5` as zgx-run's.
 ureq = { version = "~3.5", default-features = false, features = ["rustls", "gzip"], optional = true }
