@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use zgx::compose::prelude::*;
 use zgx_script::native::{RawNode, RawProp, RawTree, extra, kind, tag};
-use zgx_script::{Composition, Placement, Value};
+use zgx_script::{Composition, Value, composition::Place};
 
 struct Counting;
 static LIVE: AtomicIsize = AtomicIsize::new(0);
@@ -106,14 +106,14 @@ fn contributing_and_taking_back_returns_to_the_baseline() {
         let owner = composition.owner(name);
         let held = Dropped(freed.clone());
         owner
-            .contribute("#save", Placement::After, 0, move || {
+            .contribute("#save", Place::After, move || {
                 let _ = &held;
                 text("Added")
             })
             .unwrap();
         let held = Dropped(freed.clone());
         owner
-            .filter("#title", "text", 0, move |_| {
+            .filter("#title", "text", move |_| {
                 let _ = &held;
                 Value::Str("Loud".into())
             })

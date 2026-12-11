@@ -544,7 +544,9 @@ pub struct FontStyle {
     pub underline: Option<TextUnderline>,
 }
 /// An underline under text, `offset` logical pixels below the baseline
-/// (CSS `text-underline-offset`; unset, a tenth of the font size).
+/// (CSS `text-underline-offset`; unset, as CSS's `auto`: a device pixel, or
+/// half the line's thickness where that is more). It is as thick as CSS's
+/// `auto`, a tenth of the font size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TextUnderline(Option<u32>);
 impl TextUnderline {

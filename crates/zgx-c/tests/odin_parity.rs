@@ -75,7 +75,9 @@ fn luau() -> BTreeSet<String> {
             within = Some(name);
         } else if let Some(name) = head("export type ")
             // `StyleProps` is the property table's, read from it (`styles`).
-            && (name == "State" || (name.ends_with("Props") && name != "StyleProps"))
+            && (name == "State"
+                || COMPOSITION_TABLES.contains(&name.as_str())
+                || (name.ends_with("Props") && name != "StyleProps"))
             && line.ends_with('{')
         {
             within = Some(name);
@@ -84,10 +86,23 @@ fn luau() -> BTreeSet<String> {
     items
 }
 
+/// What `ui.contribute` and `ui.filter` take: composition's tables, each
+/// field an item (`HookFilter.text`).
+const COMPOSITION_TABLES: &[&str] = &["HookContribution", "HookFilter"];
+
 /// Names a Rust item list declares at its top level, not hidden:
 /// `pub fn|struct|enum|trait|type|const|mod name` and what `pub use` brings.
 fn rust_items(src: &str) -> BTreeSet<String> {
-    let mut items = BTreeSet::new();
+    rust_items_hidden_too(src)
+        .into_iter()
+        .filter(|(_, hidden)| !hidden)
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// [`rust_items`], each with whether it is hidden.
+fn rust_items_hidden_too(src: &str) -> BTreeMap<String, bool> {
+    let mut items = BTreeMap::new();
     let mut hidden = false;
     let mut lines = src.lines();
     while let Some(line) = lines.next() {
@@ -107,9 +122,6 @@ fn rust_items(src: &str) -> BTreeSet<String> {
                     None => break,
                 }
             }
-            if was_hidden {
-                continue;
-            }
             let whole = whole.trim_end_matches(';');
             let names = match (whole.find('{'), whole.rfind('}')) {
                 (Some(open), Some(close)) => whole[open + 1..close].to_string(),
@@ -120,7 +132,7 @@ fn rust_items(src: &str) -> BTreeSet<String> {
                 let name = name.rsplit(" as ").next().unwrap_or(name);
                 let name = name.rsplit("::").next().unwrap_or(name).trim();
                 if !name.is_empty() && name != "self" {
-                    items.insert(name.to_string());
+                    items.insert(name.to_string(), was_hidden);
                 }
             }
             continue;
@@ -142,8 +154,8 @@ fn rust_items(src: &str) -> BTreeSet<String> {
                     .chars()
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                     .collect();
-                if !was_hidden && !name.is_empty() {
-                    items.insert(name);
+                if !name.is_empty() {
+                    items.insert(name, was_hidden);
                 }
                 break;
             }
@@ -154,12 +166,25 @@ fn rust_items(src: &str) -> BTreeSet<String> {
 
 /// `impl View { pub fn … }`'s methods in `src`, not hidden.
 fn view_methods(src: &str, into: &mut BTreeSet<String>) {
+    let mut all = BTreeMap::new();
+    methods(src, "View", &mut all);
+    into.extend(all.into_iter().filter(|(_, h)| !h).map(|(m, _)| m));
+}
+
+/// `impl <ty> { pub fn … }`'s methods in `src` (`impl<…> <ty>` and
+/// `impl <ty><'_>` too), each with whether it is hidden.
+fn methods(src: &str, ty: &str, into: &mut BTreeMap<String, bool>) {
     let mut depth = 0usize;
     let mut in_view = false;
     let mut hidden = false;
+    let (plain, lent) = (format!("impl {ty} {{"), format!("impl {ty}<'_> {{"));
     for line in src.lines() {
-        if depth == 0 && line.starts_with("impl") && line.trim_end().ends_with(" View {") {
-            in_view = line.starts_with("impl View {") || line.starts_with("impl<");
+        if depth == 0 && line.starts_with("impl") && line.trim_end().ends_with(&format!(" {ty} {{"))
+        {
+            in_view = line.starts_with(&plain) || line.starts_with("impl<");
+        }
+        if depth == 0 && line.starts_with(&lent) {
+            in_view = true;
         }
         if in_view && depth == 1 {
             let t = line.trim_start();
@@ -170,9 +195,7 @@ fn view_methods(src: &str, into: &mut BTreeSet<String>) {
                     .chars()
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                     .collect();
-                if !std::mem::take(&mut hidden) {
-                    into.insert(name);
-                }
+                into.insert(name, std::mem::take(&mut hidden));
             } else if !(t.starts_with("#[") || t.starts_with("///") || t.is_empty()) {
                 hidden = false;
             }
@@ -232,6 +255,60 @@ fn rust() -> BTreeSet<String> {
         let src = read(&format!("crates/{krate}/src/lib.rs"));
         for item in rust_items(&src) {
             items.insert(format!("rust:{}::{item}", krate.replace('-', "_")));
+        }
+    }
+    items
+}
+
+/// zgx's composition items, hidden until it is published: held in step
+/// all the same (`composition`).
+const HIDDEN_COMPOSITION: &[&str] = &[
+    "rust:zgx::compose::ViewTargets",
+    "rust:zgx::compose::portable",
+    "rust:zgx::compose::portable_adopting",
+    "rust:View::class",
+    "rust:View::hook",
+    "rust:View::label",
+    "rust:View::targets",
+    "rust:View::untargeted",
+];
+
+/// Composition's Rust API, hidden or not until it is published: every item
+/// of zgx-script's `composition.rs` (`rust:zgx_script::composition::Owner`), the
+/// methods of its types (`rust:Owner::filter_text`), and zgx's
+/// [`HIDDEN_COMPOSITION`], each of which must still be there.
+fn composition(problems: &mut Vec<String>) -> BTreeSet<String> {
+    let src = read("crates/zgx-script/src/composition.rs");
+    let mut items: BTreeSet<String> = rust_items_hidden_too(&src)
+        .into_keys()
+        .map(|item| format!("rust:zgx_script::composition::{item}"))
+        .collect();
+    for ty in ["Owner", "Ranked", "Composition"] {
+        let mut all = BTreeMap::new();
+        methods(&src, ty, &mut all);
+        items.extend(all.into_keys().map(|m| format!("rust:{ty}::{m}")));
+    }
+    let mut zgx = BTreeSet::new();
+    let src_dir = root().join("crates/zgx/src");
+    for entry in std::fs::read_dir(&src_dir).expect("zgx's sources") {
+        let file = entry.unwrap().path();
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        if !(name == "compose.rs" || name.starts_with("compose_")) {
+            continue;
+        }
+        let src = std::fs::read_to_string(&file).unwrap();
+        for item in rust_items_hidden_too(&src).into_keys() {
+            zgx.insert(format!("rust:zgx::compose::{item}"));
+        }
+        let mut all = BTreeMap::new();
+        methods(&src, "View", &mut all);
+        zgx.extend(all.into_keys().map(|m| format!("rust:View::{m}")));
+    }
+    for item in HIDDEN_COMPOSITION {
+        if zgx.contains(*item) {
+            items.insert(item.to_string());
+        } else {
+            problems.push(format!("HIDDEN_COMPOSITION's {item} is no longer in zgx"));
         }
     }
     items
@@ -341,6 +418,7 @@ fn odin_has_everything_or_says_why_not() {
     items.extend(styles());
     items.extend(value_types());
     items.extend(rust());
+    items.extend(composition(&mut problems));
 
     let mut unlisted = Vec::new();
     for item in &items {

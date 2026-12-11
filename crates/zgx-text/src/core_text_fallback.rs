@@ -1,6 +1,8 @@
 //! The face macOS draws a character in that a run's face lacks, as Chrome
 //! asks Core Text for it (Blink's `font_cache_mac.mm`,
-//! `GetAlternateFontPlatformData`): system-ui at the size and weight, Core
+//! `PlatformFallbackFontForCharacter`): the run's own face at the size and
+//! weight (system-ui's, or a named or web font's, whose cascades differ:
+//! a web font's `▾` is Lucida Grande's, system-ui's SF's), Core
 //! Text's substitute for the character (`CTFontCreateForString`), then the
 //! substitute's family again at the weight Blink gives Core Text, which is
 //! where `.PingFang UI SC`'s Display face and `.CJK Symbols Fallback SC`'s
@@ -27,6 +29,7 @@ unsafe extern "C" {
     static kCFTypeDictionaryKeyCallBacks: c_void;
     static kCFTypeDictionaryValueCallBacks: c_void;
     fn CFRelease(object: CFTypeRef);
+    fn CFRetain(object: CFTypeRef) -> CFTypeRef;
     fn CFGetTypeID(object: CFTypeRef) -> usize;
     fn CFNumberGetTypeID() -> usize;
     fn CFDictionaryGetTypeID() -> usize;
@@ -57,6 +60,14 @@ unsafe extern "C" {
     ) -> CFTypeRef;
     fn CFStringGetCString(string: CFTypeRef, buffer: *mut u8, size: isize, encoding: u32) -> bool;
     fn CFCharacterSetIsLongCharacterMember(set: CFTypeRef, character: u32) -> bool;
+    fn CFDataCreate(allocator: CFTypeRef, bytes: *const u8, length: isize) -> CFTypeRef;
+    fn CFStringCreateWithBytes(
+        allocator: CFTypeRef,
+        bytes: *const u8,
+        length: isize,
+        encoding: u32,
+        external: bool,
+    ) -> CFTypeRef;
     fn CFURLGetFileSystemRepresentation(
         url: CFTypeRef,
         resolve: bool,
@@ -83,6 +94,8 @@ unsafe extern "C" {
         attributes: CFTypeRef,
     ) -> CFTypeRef;
     fn CTFontCreateForString(font: CFTypeRef, string: CFTypeRef, range: CFRange) -> CFTypeRef;
+    fn CTFontCreateWithName(name: CFTypeRef, size: f64, matrix: *const c_void) -> CFTypeRef;
+    fn CTFontManagerCreateFontDescriptorsFromData(data: CFTypeRef) -> CFTypeRef;
     fn CTFontCreateWithFontDescriptor(
         descriptor: CFTypeRef,
         size: f64,
@@ -208,30 +221,41 @@ fn weight_trait(font: CFTypeRef) -> Option<f64> {
     read_f64(unsafe { CFDictionaryGetValue(traits.0, kCTFontWeightTrait) })
 }
 
-/// Core Text's font for `c` in system-ui at `weight` and `size`, as Blink
-/// picks it, and `c` as UTF-16.
-fn fallback_font(c: char, weight: u16, size: f64) -> Option<(Owned, Vec<u16>)> {
+/// The face of a run that lacks a character, in its font system's database
+/// (`cosmic_text::PlatformFallbackFn`).
+type Base<'a> = (&'a cosmic_text::fontdb::Database, cosmic_text::fontdb::ID);
+
+/// Core Text's font for `c` in the run's face `base` (none: system-ui) at
+/// `weight` and `size`, as Blink picks it, and `c` as UTF-16.
+fn fallback_font(c: char, weight: u16, size: f64, base: Option<Base>) -> Option<(Owned, Vec<u16>)> {
     // SAFETY: Core Text and Core Foundation calls on objects made here,
     // each released once (`Owned`), null results checked.
     unsafe {
-        // system-ui at the weight (Blink's `MatchSystemUIFont`): its wght
-        // axis, which SF has.
-        let ui = Owned::new(CTFontCreateUIFontForLanguage(
-            UI_FONT_SYSTEM,
-            size,
-            std::ptr::null(),
-        ))?;
+        // The run's face, else system-ui (Blink's `MatchSystemUIFont`), at
+        // the weight: its wght axis, which SF has.
+        let face = match base.and_then(|(db, id)| run_font(db, id, size)) {
+            Some(face) => face,
+            None => Owned::new(CTFontCreateUIFontForLanguage(
+                UI_FONT_SYSTEM,
+                size,
+                std::ptr::null(),
+            ))?,
+        };
         let tag = number_i32(WGHT)?;
         let value = number_f64(f64::from(weight))?;
         let axes = dictionary(&[(tag.0, value.0)])?;
         let attributes = dictionary(&[(kCTFontVariationAttribute, axes.0)])?;
         let descriptor = Owned::new(CTFontDescriptorCreateWithAttributes(attributes.0))?;
-        let base = Owned::new(CTFontCreateCopyWithAttributes(
-            ui.0,
-            size,
-            std::ptr::null(),
-            descriptor.0,
-        ))?;
+        let base = if has_axis(face.0, WGHT) {
+            Owned::new(CTFontCreateCopyWithAttributes(
+                face.0,
+                size,
+                std::ptr::null(),
+                descriptor.0,
+            ))?
+        } else {
+            face
+        };
         // Core Text's substitute for the character.
         let mut units = [0u16; 2];
         let units = c.encode_utf16(&mut units).to_vec();
@@ -282,6 +306,119 @@ fn fallback_font(c: char, weight: u16, size: f64) -> Option<(Owned, Vec<u16>)> {
         let holds = Owned::new(CTFontCopyCharacterSet(best.0))
             .is_some_and(|set| CFCharacterSetIsLongCharacterMember(set.0, u32::from(c)));
         Some((if differs && holds { best } else { substitute }, units))
+    }
+}
+
+/// A font's file, if it has one.
+fn file_of(font: CFTypeRef) -> Option<std::path::PathBuf> {
+    // SAFETY: a live font's URL attribute, read into a buffer of its length.
+    unsafe {
+        let url = Owned::new(CTFontCopyAttribute(font, kCTFontURLAttribute))?;
+        let mut buffer = [0u8; 1024];
+        if !CFURLGetFileSystemRepresentation(
+            url.0,
+            true,
+            buffer.as_mut_ptr(),
+            buffer.len() as isize,
+        ) {
+            return None;
+        }
+        let end = buffer.iter().position(|&b| b == 0)?;
+        Some(std::path::PathBuf::from(
+            String::from_utf8_lossy(&buffer[..end]).into_owned(),
+        ))
+    }
+}
+
+/// system-ui's file (SF's), which a run in it falls back from as system-ui.
+static SYSTEM_UI_FILE: std::sync::LazyLock<Option<std::path::PathBuf>> =
+    std::sync::LazyLock::new(|| {
+        // SAFETY: a font made here, released once.
+        let ui = Owned::new(unsafe {
+            CTFontCreateUIFontForLanguage(UI_FONT_SYSTEM, 12., std::ptr::null())
+        })?;
+        file_of(ui.0)
+    });
+
+/// A face made from its bytes: its PostScript name, index and length.
+type MadeKey = (String, u32, usize);
+
+thread_local! {
+    /// The Core Text descriptors of faces made from their bytes (an app's
+    /// own fonts), by `MadeKey`: a few an app.
+    static MADE: std::cell::RefCell<Vec<(MadeKey, Owned)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The run's face `id` in `db` as Core Text has it at `size`, to fall back
+/// from as Blink does: none for system-ui's (asked for as system-ui), an
+/// installed face by its name, an app's own from its bytes.
+fn run_font(
+    db: &cosmic_text::fontdb::Database,
+    id: cosmic_text::fontdb::ID,
+    size: f64,
+) -> Option<Owned> {
+    let info = db.face(id)?;
+    let file = match &info.source {
+        cosmic_text::fontdb::Source::File(path)
+        | cosmic_text::fontdb::Source::SharedFile(path, _) => Some(path.as_path()),
+        cosmic_text::fontdb::Source::Binary(_) => None,
+    };
+    if file.is_some() && file == SYSTEM_UI_FILE.as_deref() {
+        return None;
+    }
+    let name = &info.post_script_name;
+    // SAFETY: Core Text and Core Foundation calls on objects made here,
+    // each released once (`Owned`), null results checked; the face's bytes
+    // copied into a CFData while lent.
+    unsafe {
+        if let Some(file) = file {
+            let cf_name = Owned::new(CFStringCreateWithBytes(
+                std::ptr::null(),
+                name.as_ptr(),
+                name.len() as isize,
+                UTF8,
+                false,
+            ))?;
+            let font = Owned::new(CTFontCreateWithName(cf_name.0, size, std::ptr::null()));
+            if let Some(font) = font.filter(|font| file_of(font.0).as_deref() == Some(file)) {
+                return Some(font);
+            }
+        }
+        let made = |descriptor: &Owned| {
+            Owned::new(CTFontCreateWithFontDescriptor(
+                descriptor.0,
+                size,
+                std::ptr::null(),
+            ))
+        };
+        MADE.with_borrow_mut(|kept| {
+            db.with_face_data(id, |data, index| {
+                let key = (name.clone(), index, data.len());
+                if let Some((_, descriptor)) = kept.iter().find(|(known, _)| *known == key) {
+                    return made(descriptor);
+                }
+                let bytes = Owned::new(CFDataCreate(
+                    std::ptr::null(),
+                    data.as_ptr(),
+                    data.len() as isize,
+                ))?;
+                let all = Owned::new(CTFontManagerCreateFontDescriptorsFromData(bytes.0))?;
+                if !is(all.0, CFArrayGetTypeID()) || CFArrayGetCount(all.0) <= index as isize {
+                    return None;
+                }
+                let descriptor = CFArrayGetValueAtIndex(all.0, index as isize);
+                // (Got from the array: retained to be kept past it.)
+                let descriptor = Owned::new(CFRetain(descriptor))?;
+                let font = made(&descriptor);
+                if kept.len() == 8 {
+                    kept.remove(0);
+                }
+                kept.push((key, descriptor));
+                font
+            })
+            .flatten()
+        })
     }
 }
 
@@ -354,29 +491,13 @@ impl Drop for Pool {
 /// The face Core Text, as Chrome asks it, draws `c` in at `weight` and
 /// `size` (pixels; 0 for 12), for cosmic-text's fallback
 /// (`FontSystem::set_platform_fallback`).
-pub(crate) fn face(c: char, weight: u16, size: u16) -> Option<PlatformFace> {
+pub(crate) fn face(c: char, weight: u16, size: u16, base: Option<Base>) -> Option<PlatformFace> {
     let _pool = Pool::push();
     let size = if size == 0 { 12. } else { f64::from(size) };
-    let (font, _) = fallback_font(c, weight, size)?;
-    // SAFETY: the font's name and file, read once each.
-    let (name, path) = unsafe {
-        let name = Owned::new(CTFontCopyPostScriptName(font.0))?;
-        let url = Owned::new(CTFontCopyAttribute(font.0, kCTFontURLAttribute))?;
-        let mut buffer = [0u8; 1024];
-        if !CFURLGetFileSystemRepresentation(
-            url.0,
-            true,
-            buffer.as_mut_ptr(),
-            buffer.len() as isize,
-        ) {
-            return None;
-        }
-        let end = buffer.iter().position(|&b| b == 0)?;
-        (
-            string(name.0)?,
-            std::path::PathBuf::from(String::from_utf8_lossy(&buffer[..end]).into_owned()),
-        )
-    };
+    let (font, _) = fallback_font(c, weight, size, base)?;
+    // SAFETY: the font's name, read once.
+    let name = string(unsafe { Owned::new(CTFontCopyPostScriptName(font.0))? }.0)?;
+    let path = file_of(font.0)?;
     let wght = wght(font.0).map_or(weight, |w| w.round().clamp(1., 1000.) as u16);
     // `ZGX_LOG_FACES=1`: each character's face as it is first asked for
     // (once a character, weight and size: cosmic-text keeps the answer).
@@ -394,12 +515,25 @@ pub(crate) fn face(c: char, weight: u16, size: u16) -> Option<PlatformFace> {
     })
 }
 
-/// Core Text's own measure of `c` in the face it falls back to at `weight`
-/// and `size`: that face's PostScript name and the character's advance in
-/// pixels, tracking included. For tests, against what zgx shapes.
+/// Core Text's own measure of `c` in the face it falls back to from
+/// system-ui at `weight` and `size`: that face's PostScript name and the
+/// character's advance in pixels, tracking included. For tests, against
+/// what zgx shapes.
 #[doc(hidden)]
 pub fn core_text_advance(c: char, weight: u16, size: f32) -> Option<(String, f64)> {
-    let (font, units) = fallback_font(c, weight, f64::from(size))?;
+    core_text_advance_from(c, weight, size, None)
+}
+
+/// `core_text_advance` from the run's face `base` (none: system-ui).
+#[doc(hidden)]
+pub fn core_text_advance_from(
+    c: char,
+    weight: u16,
+    size: f32,
+    base: Option<(&cosmic_text::fontdb::Database, cosmic_text::fontdb::ID)>,
+) -> Option<(String, f64)> {
+    let _pool = Pool::push();
+    let (font, units) = fallback_font(c, weight, f64::from(size), base)?;
     // Blink's last step (`FontPlatformDataFromCTFont`): the face's optical
     // size is the text's, which Core Text clamps to the axis; its other
     // axes as they are.

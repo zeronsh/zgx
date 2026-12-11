@@ -312,7 +312,7 @@ pub(crate) struct Platform {
     /// How many of its faces for a word's characters the search under way
     /// has given (`FontFallbackIter::next_platform`).
     pub(crate) next: usize,
-    faces: HashMap<(char, u16, u16), Option<(fontdb::ID, u16)>>,
+    faces: HashMap<(char, u16, u16, Option<fontdb::ID>), Option<(fontdb::ID, u16)>>,
 }
 
 /// zgx patch: a face the platform's fallback picked (`set_platform_fallback`).
@@ -328,9 +328,13 @@ pub struct PlatformFace {
 }
 
 /// zgx patch: a platform's fallback: the face for a character at a weight
-/// and size (pixels), if it has one.
+/// and size (pixels), if it has one, starting from the face the run lacks
+/// it in (in its database), if the run has one: Blink asks Core Text from
+/// the run's own font (`font_data_to_substitute`), whose cascade differs
+/// from the system font's (a web font's `▾` is Lucida Grande's, not SF's).
 #[cfg(feature = "std")]
-pub type PlatformFallbackFn = dyn Fn(char, u16, u16) -> Option<PlatformFace> + Send + Sync;
+pub type PlatformFallbackFn =
+    dyn Fn(char, u16, u16, Option<(&fontdb::Database, fontdb::ID)>) -> Option<PlatformFace> + Send + Sync;
 
 impl fmt::Debug for FontSystem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -685,11 +689,17 @@ impl FontSystem {
     }
 
     /// zgx patch: the face the platform's fallback gives `c` at `weight` and
-    /// `size` (pixels), loaded into the database if it isn't, and the weight
-    /// to instance it at; asked once each.
+    /// `size` (pixels), from the run's face `base`, loaded into the database
+    /// if it isn't, and the weight to instance it at; asked once each.
     #[cfg(feature = "std")]
-    pub(crate) fn platform_face(&mut self, c: char, weight: u16, size: u16) -> Option<(fontdb::ID, u16)> {
-        if let Some(known) = self.platform.as_ref()?.faces.get(&(c, weight, size)) {
+    pub(crate) fn platform_face(
+        &mut self,
+        c: char,
+        weight: u16,
+        size: u16,
+        base: Option<fontdb::ID>,
+    ) -> Option<(fontdb::ID, u16)> {
+        if let Some(known) = self.platform.as_ref()?.faces.get(&(c, weight, size, base)) {
             return *known;
         }
         // (Out while the database may load a file, then back.)
@@ -706,11 +716,11 @@ impl FontSystem {
             (holds == Some(1)).then_some((id, weight))
         });
         if standard.is_some() {
-            platform.faces.insert((c, weight, size), standard);
+            platform.faces.insert((c, weight, size, base), standard);
             self.platform = Some(platform);
             return standard;
         }
-        let found = (platform.fallback)(c, weight, size).and_then(|face| {
+        let found = (platform.fallback)(c, weight, size, base.map(|id| (&self.db, id))).and_then(|face| {
             // By its name; a variable face's named instance (Core Text's
             // `.CJKSymbolsFallbackSC-Medium`) by the face it instances, in
             // the same file, named alike up to the style
@@ -739,7 +749,7 @@ impl FontSystem {
             })?;
             Some((id, face.weight))
         });
-        platform.faces.insert((c, weight, size), found);
+        platform.faces.insert((c, weight, size, base), found);
         self.platform = Some(platform);
         found
     }

@@ -12,7 +12,8 @@ mod core_text_fallback;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use core_text_fallback::{
-    core_text_advance, install_chrome_core_text_fallback, install_core_text_fallback,
+    core_text_advance, core_text_advance_from, install_chrome_core_text_fallback,
+    install_core_text_fallback,
 };
 #[cfg(target_os = "linux")]
 mod autohint_styles;

@@ -74,14 +74,27 @@ fn faded(b:vec4<f32>, f:vec4<f32>, p:vec2<f32>)->f32 {
  // from the index's bits: a runtime index into a local array makes Metal
  // reserve per-thread scratch memory for every thread the GPU can run.
  let corner=vec2(f32(i&1u),f32(i>>1u));
- let p=v.rect.xy+corner*v.rect.zw;
+ var p=v.rect.xy+corner*v.rect.zw;
+ // A box shaded by its distance (`shape.w`), not transformed, whose outer
+ // edge lies between device pixels (moved a fraction, or in a layer whose
+ // texels fall between its points): out to the pixel it touches, which its
+ // distance covers in part, as Skia's coverage does. Its quad ended where
+ // the box does, and the far side's partial pixel, its centre past that,
+ // was never drawn. Its texture, if any, keeps its place.
+ var along=corner;
+ if v.options.z<0.5 && v.shape.w>0.5 {
+   let s=viewport.z;
+   let out=select(select(p,ceil(p*s-1e-3)/s,p==v.fade.xy+v.fade.zw),floor(p*s+1e-3)/s,p==v.fade.xy);
+   along=select(corner,(out-v.rect.xy)/v.rect.zw,out!=p);
+   p=out;
+ }
  var position=p;
  if v.options.z>0.5 {position=vec2(dot(v.shape.xy,p)+v.border.x,dot(v.shape.zw,p)+v.border.y);}
  // In perspective (`options.z` 2) the corner divides by w, which the GPU
  // does after interpolating, so `uv` and `point` stay true across the quad.
  var w=1.;
  if v.options.z>1.5 {w=max(dot(v.border.zw,p)+1.,1e-4);}
- return Out(vec4(position.x/viewport.x*2.-w,w-position.y/viewport.y*2.,0.,w),v.uv.xy+corner*v.uv.zw,v.color,p,v.fade,v.options,v.shape,v.border,v.mask);
+ return Out(vec4(position.x/viewport.x*2.-w,w-position.y/viewport.y*2.,0.,w),v.uv.xy+along*v.uv.zw,v.color,p,v.fade,v.options,v.shape,v.border,v.mask);
 }
 // A box shadow's share outside its box, as CSS paints outer shadows
 // (one less the box's antialiased cover): `uv` holds the shadow's offset,
@@ -94,7 +107,7 @@ fn shadow_outside(v:Out)->f32 {
  let radii=select(vec4(v.shape.x),v.border-vec4(spread),v.border>vec4f());
  return 1.-rounded(box,radii,0.,v.point);
 }
-fn shade(input:Out)->vec4<f32> { return shade_texel(input,vec4f(),false); }
+fn shade(input:Out)->vec4<f32> { return shade_texel(input,vec4f(),false,true); }
 // Where `at` (a pixel's centre, device pixels) lies from the middle of
 // `box` (logical), in logical units: the box's middle on a 64th of a device
 // pixel, so a box moved by whole pixels gives what it gave.
@@ -102,8 +115,9 @@ fn centred(at:vec2<f32>, box:vec4<f32>)->vec2<f32> {
  return (at-round((box.xy+box.zw*.5)*viewport.z*64.)/64.)/viewport.z;
 }
 // `shade` with the texel `given` when `has_texel` (image_effects.wgsl's,
-// which works it out), rather than sampled at `uv`.
-fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
+// which works it out), rather than sampled at `uv`; a shadow's corner tiles
+// when `tiles` (`fs_plain` reads none).
+fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool, tiles:bool)->vec4<f32> {
  // Where the pixel is, in logical units: from its own position, so a quad
  // drawn in pieces (`push_panel`) shades every pixel as the whole would. A
  // transformed quad keeps its interpolated, untransformed position.
@@ -131,7 +145,7 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
    // whole cover. Only for a box wide and tall enough that no farther side
    // or other corner reaches into a tile (`decoration::shadow_tile_side`);
    // `decoration::shadow_tiled` reads the same.
-   if v.shape.y>0. && v.shape.z>0. && v.shape.w<1.5 {color.a*=shadow_outside(v)*dot(textureSampleLevel(atlas,tex_sampler,(vec2(f32(right),f32(bottom))*(v.shape.y+1.)+saturate((vec2(radius+4.*v.shape.z)-q)/(radius+8.*v.shape.z))*v.shape.y-v.options.xy)/vec2<f32>(textureDimensions(atlas)),0.).ag,vec2(.99610895,.0038910506));} else {
+   if tiles && v.shape.y>0. && v.shape.z>0. && v.shape.w<1.5 {color.a*=shadow_outside(v)*dot(textureSampleLevel(atlas,tex_sampler,(vec2(f32(right),f32(bottom))*(v.shape.y+1.)+saturate((vec2(radius+4.*v.shape.z)-q)/(radius+8.*v.shape.z))*v.shape.y-v.options.xy)/vec2<f32>(textureDimensions(atlas)),0.).ag,vec2(.99610895,.0038910506));} else {
    let outside=max(q,vec2f());
    let reach=length(outside);
    let distance=reach+min(max(q.x,q.y),0.)-radius;
@@ -139,7 +153,11 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
    // fine derivatives estimate, the same at every pixel (they difference
    // with the neighbour in the pixel's 2×2 block, so a corner moved by an
    // odd number of pixels shaded otherwise, and a scroll's copy of it
-   // differed from it drawn where it went).
+   // differed from it drawn where it went). A ramp (`aa`, below) spans
+   // them, at least half a logical pixel up to 2x and one device pixel
+   // past it, as Skia's coverage: half a logical pixel on a 3x screen, or
+   // in a layer magnified past 2x, spread an edge on whole pixels over a
+   // pixel and a half.
    let gradient=select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.);
    let slope=gradient/viewport.z;
    if v.shape.y<0. {
@@ -155,8 +173,13 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
      let inside=length(max(iq,vec2f()))+min(max(iq.x,iq.y),0.)-inner_radius;
      // Its slopes (above), each pixel's own: Direct3D's `fwidth` is
      // coarse, one per 2×2 block, and softened rounded rings (a pixel 1.4 px
-     // inside a 4 px border came out 94% covered).
-     let aa=max(slope.x+slope.y,0.5);
+     // inside a 4 px border came out 94% covered). Their sum is a device
+     // pixel or more (the gradient a unit vector): half a logical pixel or
+     // more up to 2x, so no floor (as `CALayer`'s, a pixel across its
+     // gradient). Every expression here costs each module compiled with
+     // draw.wgsl naga's time: a floor of min(0.5, 1/scale) cost 0.5% of a
+     // frame with layer effects.
+     let aa=slope.x+slope.y;
      let hollow=select(0.,saturate(0.5-inside/aa),box.z>0.&&box.w>0.);
      color.a*=max(saturate(0.5-distance/aa)-hollow,0.);
    } else if v.shape.z>0. {
@@ -176,7 +199,7 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
    // `fwidth` (the slopes' sum) adds both axes' there when the pixel's 2×2
    // block reaches outside (a corner at an odd pixel), and shaded 3/4 what
    // the basic shader draws whole, so a box's pixels hung on its batch.
-   else {let dx=slope.x;let dy=slope.y;let aa=max(select(dx+dy,max(dx,dy),radius<=0.),0.5);let outer=saturate(0.5-distance/aa);let inner=saturate(0.5-(distance+v.shape.y)/aa);let ba=v.border.a*(outer-inner);let fa=color.a*(outer-ba);let alpha=ba+fa;let rgb=select(vec3f(),(v.border.rgb*ba+color.rgb*fa)/max(alpha,0.00001),alpha>0.);color=vec4(rgb,alpha);}
+   else {let dx=slope.x;let dy=slope.y;let aa=max(select(dx+dy,max(dx,dy),radius<=0.),min(0.5,1./viewport.z));let outer=saturate(0.5-distance/aa);let inner=saturate(0.5-(distance+v.shape.y)/aa);let ba=v.border.a*(outer-inner);let fa=color.a*(outer-ba);let alpha=ba+fa;let rgb=select(vec3f(),(v.border.rgb*ba+color.rgb*fa)/max(alpha,0.00001),alpha>0.);color=vec4(rgb,alpha);}
    }
  }
 
@@ -185,7 +208,7 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
  // scales alpha, rather than divided by it and multiplied back.
  var premultiplied=false; var rgb=vec3f(); var scale=1.;
  if v.options.y>0.5 {
-   var tex=given; if !has_texel {tex=textureSample(atlas,tex_sampler,v.uv);}
+   var tex=given; if !has_texel {tex=textureSampleBias(atlas,tex_sampler,v.uv,-.5);}
    if v.options.y>1.5 {premultiplied=true; rgb=color.rgb*tex.rgb*color.a; color.a=color.a*tex.a;}
    else {color=vec4(color.rgb*tex.rgb,color.a*firm(tex.a,firmness(v.options.y,color.rgb)));}
  }
@@ -194,9 +217,18 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
  if v.mask.x>.5 {let k=region(v.mask.x,v.position.xy); color.a*=k; scale*=k;}
  return tinted(v.mask.x,select(vec4(color.rgb*color.a,color.a),vec4(rgb*scale,color.a),premultiplied));
 }
-@fragment fn fs(v:Out)->@location(0) vec4<f32> { return shade(v); }
 // Single-pass presentation: the same colour to the retained target and the drawable.
 struct Both { @location(0) retained:vec4<f32>, @location(1) drawable:vec4<f32> }
+// The quad pipelines' own stages from here: the modules built on this one
+// (shader fills, layer shaders, polylines, image effects) leave them out
+// (`DRAW_SHARED`), as naga would parse them in each.
+@fragment fn fs(v:Out)->@location(0) vec4<f32> { return shade(v); }
+// `fs` but a box shadow's corner tiles, which it reads as blurred as the
+// shadow's sigma (`tiles` false: the compiler leaves their code out). Code a
+// fragment shader holds slows every pixel it shades, taken or not (the
+// tiles' cost every full quad 2 to 4% of the GPU's time): `Shading::Plain`
+// draws with this, a tiled shadow's quads with `fs` (`Shading::Full`).
+@fragment fn fs_plain(v:Out)->@location(0) vec4<f32> { return shade_texel(v,vec4f(),false,false); }
 @fragment fn fs_both(v:Out)->Both { let c=shade(v); return Both(c,c); }
 // Plain quads (no corners, borders, shadows, fades, regions or transforms):
 // most text and backgrounds. A software rasterizer runs a fragment shader on
@@ -213,7 +245,7 @@ struct Basic { @builtin(position) position:vec4<f32>, @location(0) uv:vec2<f32>,
 // Straight samples: colour.rgb * tex.rgb * (colour.a * tex.a). Premultiplied
 // ones already carry tex.a in tex.rgb: colour.rgb * tex.rgb * colour.a.
 fn basic(v:Basic)->vec4<f32> {
- if v.texture>0.5 {let tex=textureSample(atlas,tex_sampler,v.uv); let a=v.color.a*firm(tex.a,v.firmness); return vec4(v.color.rgb*tex.rgb*select(a,v.color.a,v.texture>1.5),a);}
+ if v.texture>0.5 {let tex=textureSampleBias(atlas,tex_sampler,v.uv,-.5); let a=v.color.a*firm(tex.a,v.firmness); return vec4(v.color.rgb*tex.rgb*select(a,v.color.a,v.texture>1.5),a);}
  return vec4(v.color.rgb*v.color.a,v.color.a);
 }
 @fragment fn fs_basic(v:Basic)->@location(0) vec4<f32> { return basic(v); }

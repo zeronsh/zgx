@@ -27,6 +27,12 @@ use zgx::scene::{BoxShadow, Color, Insets, Transform};
 use zgx::widgets::Ui;
 use zgx_gpu::GpuRenderer;
 
+#[path = "chrome_parity/borders.rs"]
+mod borders;
+#[path = "chrome_parity/clips.rs"]
+mod clips;
+#[path = "chrome_parity/filters.rs"]
+mod filters;
 #[path = "chrome_parity/text_breadth.rs"]
 mod text_breadth;
 
@@ -40,6 +46,11 @@ const PAPER: Color = Color(255, 255, 255, 255);
 const NIGHT: Color = Color(17, 24, 39, 255);
 const PANGRAM: &str = "Sphinx of black quartz, judge my vow 4,096";
 const PARAGRAPH: &str = "Retained views lay out once and repaint only what changed, so an idle window does no work at all while it waits.";
+
+#[path = "chrome_parity/outlines.rs"]
+mod outlines;
+#[path = "chrome_parity/shadows.rs"]
+mod shadows;
 
 struct Scene {
     name: &'static str,
@@ -263,7 +274,7 @@ fn scenes() -> Vec<Scene> {
     let red = Color(220, 38, 38, 255);
     let green = Color(22, 163, 74, 255);
     let clear_red = Color(220, 38, 38, 0);
-    let mut all = vec![
+    vec![
         scene(
             "rects_fractional",
             "shapes",
@@ -804,9 +815,15 @@ fn scenes() -> Vec<Scene> {
             }
             chips_scene
         },
-    ];
-    all.extend(text_breadth::scenes());
-    all
+    ]
+    .into_iter()
+    .chain(borders::scenes())
+    .chain(shadows::scenes())
+    .chain(outlines::scenes())
+    .chain(filters::scenes())
+    .chain(clips::scenes())
+    .chain(text_breadth::scenes())
+    .collect()
 }
 
 /// Opened at `#geometry`, a page writes where Chrome laid out each element

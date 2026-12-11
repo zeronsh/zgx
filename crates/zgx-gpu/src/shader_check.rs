@@ -11,7 +11,7 @@
 //! A yes that was wrong would show when the shader is first drawn and no
 //! sooner: whatever draws it (wgpu, Metal, Direct3D 11) validates the whole
 //! module again, off the frame, before it builds anything of it
-//! (`fill_validates`). One that isn't valid never reaches the driver: its fill
+//! (`validated_module`). One that isn't valid never reaches the driver: its fill
 //! draws plain, its layer as painted, and the script isn't told.
 use std::{collections::HashSet, sync::OnceLock};
 use wgpu::naga;
@@ -77,15 +77,23 @@ impl Part {
     }
 }
 
-/// draw.wgsl and blend.wgsl, so.
+/// draw.wgsl as the modules built on it take it (`crate::DRAW_SHARED`) and
+/// blend.wgsl, so.
 pub(crate) fn parts() -> &'static [Part; 2] {
     static PARTS: OnceLock<[Part; 2]> = OnceLock::new();
     PARTS.get_or_init(|| {
         [
-            Part::of(include_str!("draw.wgsl")),
+            Part::of(draw_shared()),
             Part::of(include_str!("blend.wgsl")),
         ]
     })
+}
+
+/// draw.wgsl, comments kept, up to the quad pipelines' own stages.
+fn draw_shared() -> &'static str {
+    let draw = include_str!("draw.wgsl");
+    draw.find(crate::wgsl::QUADS_OWN)
+        .map_or(draw, |at| &draw[..at])
 }
 
 /// `source` with each comment a space. None where one doesn't end (a nested
@@ -269,25 +277,17 @@ mod tests {
             assert!(draw.text.contains(kept), "{kept}");
         }
         assert!(blend.text.contains("var zgx_behind"));
-        for function in [
-            "shade",
-            "shade_texel",
-            "rounded",
-            "region",
-            "vs",
-            "fs",
-            "basic",
-            "fs_both",
-        ] {
+        for function in ["shade", "shade_texel", "rounded", "region", "vs"] {
             assert!(draw.functions.contains(function), "{function}");
+        }
+        // The quad pipelines' own stages aren't in the modules built on it.
+        for function in ["fs", "fs_plain", "fs_both", "basic", "vs_basic"] {
+            assert!(!draw.functions.contains(function), "{function}");
         }
         for function in ["zgx_blend", "zgx_beneath", "zgx_lum"] {
             assert!(blend.functions.contains(function), "{function}");
         }
-        for (part, whole) in [
-            (draw, include_str!("draw.wgsl")),
-            (blend, include_str!("blend.wgsl")),
-        ] {
+        for (part, whole) in [(draw, draw_shared()), (blend, include_str!("blend.wgsl"))] {
             assert!(!part.text.contains("@fragment") && !part.text.contains("//"));
             // Every function of the text, by a search of its own.
             let found = without_comments(whole).unwrap().matches("fn ").count();
@@ -372,11 +372,8 @@ mod tests {
                 "an entry point's name",
                 fill("fn vs()->f32 { return 1.; }", ""),
             ),
-            ("an entry point's name", fill("const fs=1.;", "")),
-            (
-                "an entry point's name",
-                fill("struct fs_both { a:f32 }", ""),
-            ),
+            ("an entry point's name", fill("const vs=1.;", "")),
+            ("an entry point's name", fill("struct vs { a:f32 }", "")),
             // A binding the renderer's functions use and these don't.
             (
                 "a binding of the renderer's",

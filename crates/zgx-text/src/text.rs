@@ -1533,7 +1533,7 @@ impl CpuTextRaster {
                 }
             }
         }
-        (images, rich_decorations(&buffer, rich, &mut self.fonts))
+        (images, rich_decorations(&buffer, rich, &mut self.fonts, 1.))
     }
     /// Rasterize `text` at `size` in `font`, laid out in `width` by `height`:
     /// each glyph's position and image.
@@ -3820,31 +3820,73 @@ pub fn run_at(rich: &zgx::rich_text::RichText, index: usize) -> usize {
     runs.partition_point(|run| run.range.end <= index)
         .min(runs.len().saturating_sub(1))
 }
+/// A decoration line's thickness in device pixels at `scale`, as Blink
+/// resolves it (`TextDecorationThickness::Resolve`, at least a pixel:
+/// `TextDecorationInfo::ComputeThickness`): `None`, CSS's `auto`, a tenth of
+/// the font size; a length, rounded to whole pixels.
+fn line_thickness(thickness: Option<f32>, font_size: f32, scale: f32) -> f32 {
+    match thickness {
+        None => font_size * scale / 10.,
+        Some(points) => round_px(points * scale),
+    }
+    .max(1.)
+}
+/// How far below the baseline, in device pixels, an underline `thick`
+/// device pixels thick starts (Blink's `ComputeUnderlineOffsetAuto`):
+/// unset, a gap of a pixel, or half its thickness where that is more; a
+/// set offset rounded, with no gap.
+fn underline_below(offset: Option<f32>, thick: f32, scale: f32) -> f32 {
+    match offset {
+        None => (thick / 2.).ceil().max(1.),
+        Some(points) => round_px(points * scale),
+    }
+}
+/// A line's box in points from `top` and `thick`, both in device pixels at
+/// `scale`, on whole rows as Blink fills it (`SnapYAxis`): its top on the
+/// nearest pixel, its thickness rounded down, a pixel at least.
+fn line_rows(left: f32, width: f32, top: f32, thick: f32, scale: f32) -> Rect {
+    Rect::new(
+        left,
+        floor_px(top + 0.5) / scale,
+        width,
+        floor_px(thick).max(1.) / scale,
+    )
+}
 /// A plain text node's underline (`FontStyle::underline`): a line under
-/// each laid-out line's glyphs, drawn in the text's colour.
+/// each laid-out line's glyphs, drawn in the text's colour, where CSS's
+/// `text-decoration: underline` draws it at `scale`: as thick as `auto`
+/// and below each line's baseline as glyphs are drawn on it
+/// (`Baselines`).
 pub fn plain_underlines<'a>(
-    runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
+    mut runs: impl StrutRuns<'a>,
     font_size: f32,
     underline: zgx::text_layout::TextUnderline,
+    scale: f32,
 ) -> Vec<RichDecoration> {
-    let below = underline.offset().unwrap_or(font_size * 0.1);
-    runs.filter_map(|line| {
+    let thick = line_thickness(None, font_size, scale);
+    let below = underline_below(underline.offset(), thick, scale);
+    let mut baselines = Baselines::default();
+    let mut out = Vec::new();
+    while let Some(line) = runs.next() {
+        let baseline = baselines.of(&line, &runs, scale);
         let (left, right) = line
             .glyphs
             .iter()
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, r), g| {
                 (l.min(g.x), r.max(g.x + g.w))
             });
-        (right > left).then(|| RichDecoration {
-            bounds: Rect::new(left, line.line_y + below, right - left, 1.),
-            color: zgx::scene::Color(255, 255, 255, 255),
-            background: false,
-            radius: 0.,
-            run: 0,
-            strike: false,
-        })
-    })
-    .collect()
+        if right > left {
+            out.push(RichDecoration {
+                bounds: line_rows(left, right - left, baseline + below, thick, scale),
+                color: zgx::scene::Color(255, 255, 255, 255),
+                background: false,
+                radius: 0.,
+                run: 0,
+                strike: false,
+            });
+        }
+    }
+    out
 }
 /// The background `output` has for the run before `index` that a wash of
 /// `run`'s (`bounds`, `color`, `radius`) joins: on its line, touching it,
@@ -3909,18 +3951,31 @@ pub fn rich_decorations(
     buffer: &Buffer,
     rich: &zgx::rich_text::RichText,
     fonts: &mut FontSystem,
+    scale: f32,
 ) -> Vec<RichDecoration> {
-    rich_decorations_in(buffer.layout_runs(), &line_starts(buffer), rich, fonts)
+    rich_decorations_in(
+        buffer.layout_runs(),
+        &line_starts(buffer),
+        rich,
+        fonts,
+        scale,
+    )
 }
 /// `rich_decorations` over any laid-out runs, given where each line starts.
 pub fn rich_decorations_in<'a>(
-    runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
+    mut runs: impl StrutRuns<'a>,
     starts: &[usize],
     rich: &zgx::rich_text::RichText,
     fonts: &mut FontSystem,
+    scale: f32,
 ) -> Vec<RichDecoration> {
     let mut output = Vec::new();
-    for line in runs {
+    let mut baselines = Baselines::default();
+    while let Some(line) = runs.next() {
+        // Lines go under and through glyphs as they are drawn: from the
+        // line's baseline on its whole device pixel, worked out for a line
+        // that has one.
+        let mut drawn = None;
         let start = starts[line.line_i];
         for (index, run) in rich.runs().iter().enumerate() {
             if run.background.is_none() && run.underline.is_none() && run.strikethrough.is_none() {
@@ -4014,21 +4069,32 @@ pub fn rich_decorations_in<'a>(
                 } else {
                     (left, right)
                 };
-                for (decoration, y, strike) in [
-                    (
-                        run.underline,
-                        line.line_y
-                            + run
-                                .underline
-                                .and_then(|d| d.offset_px())
-                                .unwrap_or(run.font_size * 0.1),
-                        false,
-                    ),
-                    (run.strikethrough, line.line_y - run.font_size * 0.3, true),
-                ] {
+                for (decoration, strike) in [(run.underline, false), (run.strikethrough, true)] {
                     if let Some(style) = decoration {
+                        let baseline =
+                            *drawn.get_or_insert_with(|| baselines.of(&line, &runs, scale));
+                        let thick = line_thickness(Some(style.thickness()), run.font_size, scale);
+                        // An underline below the baseline (Blink's
+                        // `ComputeUnderlineOffsetAuto`); a line-through
+                        // centred two thirds down the font's ascent, in whole
+                        // pixels (`ComputeLineThroughLineData`).
+                        let top = if strike {
+                            let ascent = glyphs
+                                .clone()
+                                .next()
+                                .and_then(|g| {
+                                    let font = fonts.get_font(g.font_id, g.font_weight)?;
+                                    let m = font.metrics();
+                                    Some(m.ascent / f32::from(m.units_per_em.max(1)))
+                                })
+                                .unwrap_or(0.9);
+                            let ascent = round_px(ascent * run.font_size * scale);
+                            baseline - ascent / 3. - thick / 2.
+                        } else {
+                            baseline + underline_below(style.offset_px(), thick, scale)
+                        };
                         output.push(RichDecoration {
-                            bounds: Rect::new(left, y, right - left, style.thickness()),
+                            bounds: line_rows(left, right - left, top, thick, scale),
                             color: style.color.unwrap_or(run.color),
                             background: false,
                             radius: 0.,
@@ -4117,7 +4183,7 @@ mod wash_tests {
     fn washes(rich: &RichText) -> Vec<Rect> {
         let mut fonts = FontSystem::new();
         let buffer = rich_buffer(&mut fonts, rich, Some(600.), None);
-        rich_decorations(&buffer, rich, &mut fonts)
+        rich_decorations(&buffer, rich, &mut fonts, 1.)
             .into_iter()
             .filter(|d| d.background)
             .map(|d| d.bounds)
@@ -4149,7 +4215,7 @@ mod wash_tests {
             .unwrap();
             let mut fonts = FontSystem::new();
             let buffer = rich_buffer(&mut fonts, &rich, Some(600.), None);
-            rich_decorations(&buffer, &rich, &mut fonts)
+            rich_decorations(&buffer, &rich, &mut fonts, 1.)
                 .into_iter()
                 .filter(|d| !d.background && d.run == 1)
                 .map(|d| d.bounds.x)
@@ -4280,7 +4346,7 @@ mod wash_tests {
             let buffer = rich_buffer(fonts, &rich, None, None);
             let run = buffer.layout_runs().next().unwrap();
             let g = run.glyphs.iter().find(|g| g.start == 2).unwrap();
-            let ul = rich_decorations(&buffer, &rich, fonts)
+            let ul = rich_decorations(&buffer, &rich, fonts, 1.)
                 .into_iter()
                 .find(|d| !d.background && d.run == 1)
                 .unwrap();
