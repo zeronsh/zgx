@@ -120,13 +120,19 @@ a_command_palette_lists_its_commands_while_open :: proc(t: ^testing.T) {
 	open := ui.state(false)
 	ui.mount(h, ui.command_palette({
 		open = open,
-		commands = {{id = "new", title = "New File", keys = "cmd+n"}, {id = "close", title = "Close Window", detail = "Window"}},
+		commands = {{id = "new", title = "New File", keys = "cmd+n"}, {id = "close", title = "Close Window", detail = "Window"}, {id = "untitled"}},
 		on_run = run_command,
 	}))
 	testing.expect(t, !ui.has_text(h, "New File"))
 	ui.set(open, true)
 	testing.expect(t, ui.has_text(h, "New File"))
 	testing.expect(t, ui.has_text(h, "Close Window"))
+	// Keys as this platform writes them, an id for a missing title.
+	shown := ui.shortcut_text("cmd+n")
+	defer delete(shown)
+	testing.expect(t, shown != "cmd+n" && ui.has_text(h, shown))
+	testing.expect(t, !ui.has_text(h, "cmd+n"))
+	testing.expect(t, ui.has_text(h, "untitled"))
 	testing.expect(t, ui.click(h, "Close Window"))
 	testing.expect_value(t, ran_command, "close")
 	testing.expect(t, !ui.get(open))
@@ -175,6 +181,30 @@ an_editor_undoes_and_holds_atoms :: proc(t: ^testing.T) {
 
 saved: bool
 save_it :: proc() {saved = true}
+
+@(test)
+a_commands_key_follows_its_state :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"x"}))
+	key := ui.state("cmd+k")
+	testing.expect(t, ui.command({id = "search", title = "Search", key = key, run = save_it}))
+	owner, ok := ui.shortcut_owner("cmd+k")
+	defer delete(owner)
+	testing.expect(t, ok && owner == "search")
+	// Rebound by the person: the command holds its new key, not the old.
+	ui.set(key, "cmd+shift+f")
+	now, held := ui.shortcut_owner("cmd+shift+f")
+	defer delete(now)
+	testing.expect(t, held && now == "search")
+	_, still := ui.shortcut_owner("cmd+k")
+	testing.expect(t, !still)
+	// Removed, it follows the state no more.
+	testing.expect(t, ui.remove_command("search"))
+	ui.set(key, "cmd+j")
+	_, back := ui.shortcut_owner("cmd+j")
+	testing.expect(t, !back)
+}
 
 @(test)
 the_apps_commands_run_and_show_in_a_palette :: proc(t: ^testing.T) {

@@ -726,19 +726,32 @@ app_menu_bar :: proc(args: []Arg = nil) -> Node {return host_view("zgx.app_menu_
 //
 //	ui.command({id = "settings", title = "Settings…", key = "cmd+,", run = open_settings})
 Command :: struct {
-	id, title, menu, key: string,
-	separator, reserved:  bool,
-	run:                  proc(),
+	id, title, menu:     string,
+	// Its shortcut ("cmd+k"), or a state holding it: the menus rebind as it
+	// changes (a shortcut the person set in the app's settings).
+	key:                 union {
+		string,
+		Str,
+	},
+	separator, reserved: bool,
+	run:                 proc(),
 }
 @(private)
 Raw_App_Command :: struct {
 	id, title, menu, key: Raw_Str,
 	flags:                u32,
+	key_state:            rawptr,
 }
 // Adds `c` (in place of one with its id); not ok without an app or a
 // headless interface.
 command :: proc(c: Command) -> bool {
-	raw := Raw_App_Command{raw_str(c.id), raw_str(c.title), raw_str(c.menu), raw_str(c.key), u32(c.separator) | u32(c.reserved) << 1}
+	raw := Raw_App_Command{raw_str(c.id), raw_str(c.title), raw_str(c.menu), {}, u32(c.separator) | u32(c.reserved) << 1, nil}
+	switch k in c.key {
+	case string:
+		raw.key = raw_str(k)
+	case Str:
+		raw.key_state = rawptr(k)
+	}
 	run: proc "c" (data, user: rawptr) = call_plain if c.run != nil else nil
 	return zgx_command_add(&raw, run, rawptr(c.run), nil, nil)
 }

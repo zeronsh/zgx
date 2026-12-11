@@ -510,6 +510,43 @@ call_payload_end :: proc "c" (data, _: rawptr, payload: u64, at: ^Raw_Drag) -> b
 	return true
 }
 @(private)
+call_payload_data :: proc "c" (data, user: rawptr, payload: u64, _: ^Raw_Drag) -> bool {
+	context = handler_context
+	(cast(proc(_: u64, _: rawptr))data)(payload, user)
+	return true
+}
+@(private)
+call_payload_bool_data :: proc "c" (data, user: rawptr, payload: u64, _: ^Raw_Drag) -> bool {
+	context = handler_context
+	return (cast(proc(_: u64, _: rawptr) -> bool)data)(payload, user)
+}
+@(private)
+call_payload_end_data :: proc "c" (data, user: rawptr, payload: u64, at: ^Raw_Drag) -> bool {
+	context = handler_context
+	(cast(proc(_: u64, _: bool, _: rawptr))data)(payload, at.dropped, user)
+	return true
+}
+@(private)
+call_files_data :: proc "c" (data, user: rawptr, paths: Raw_Str_Array, count: uint, at: ^Raw_Drag) -> bool {
+	context = handler_context
+	picked := make([]string, count, context.temp_allocator)
+	for i in 0 ..< int(count) {
+		picked[i] = string(paths[i].at[:paths[i].len])
+	}
+	(cast(proc(_: []string, _: Drag, _: rawptr))data)(picked, at^, user)
+	return true
+}
+@(private)
+call_preview_data :: proc "c" (data, user: rawptr, value: u64, out: ^Raw_Tree) {
+	context = handler_context
+	Preview :: struct {
+		f:    proc(payload: int, data: rawptr) -> Node,
+		data: rawptr,
+	}
+	p := Preview{cast(proc(payload: int, data: rawptr) -> Node)data, user}
+	row_tree(proc(r: Row) -> Node {p := cast(^Preview)r.data;return p.f(r.index, p.data)}, {index = int(i64(value)), data = &p}, out)
+}
+@(private)
 call_files :: proc "c" (data, _: rawptr, paths: Raw_Str_Array, count: uint, at: ^Raw_Drag) -> bool {
 	context = handler_context
 	picked := make([]string, count, context.temp_allocator)
@@ -528,7 +565,11 @@ on_drag_data :: proc(f: proc(data: rawptr) -> (payload: u64, ok: bool), data: ra
 	return drag_prop(in_events(EXTRA_ON_DRAG), rawptr(call_drag_data), rawptr(f), data)
 }
 // What follows the pointer while it drags, made for its payload.
-drag_preview :: proc(f: proc(payload: int) -> Node) -> Prop {return drag_prop(in_events(EXTRA_DRAG_PREVIEW), rawptr(call_case), rawptr(f))}
+drag_preview :: proc {drag_preview_plain, drag_preview_data}
+drag_preview_plain :: proc(f: proc(payload: int) -> Node) -> Prop {return drag_prop(in_events(EXTRA_DRAG_PREVIEW), rawptr(call_case), rawptr(f))}
+drag_preview_data :: proc(f: proc(payload: int, data: rawptr) -> Node, data: rawptr) -> Prop {
+	return drag_prop(in_events(EXTRA_DRAG_PREVIEW), rawptr(call_preview_data), rawptr(f), data)
+}
 // The preview's point `x`, `y` (fractions of its size: 0.5, 0 its top
 // middle) goes `drag_preview_offset` points from the pointer.
 drag_preview_anchor :: proc(x, y: f32) -> Prop {return pair_prop(in_events(EXTRA_DRAG_PREVIEW_ANCHOR), x, y)}
@@ -538,12 +579,24 @@ pair_prop :: proc(prop: u16, x, y: f32) -> Prop {
 	return {prop = prop, tag = TAG_NUM, a = transmute(u64)f64(x), b = transmute(u64)f64(y)}
 }
 // The drag from it ended: dropped on a destination, or not.
-on_drag_end :: proc(f: proc(payload: u64, dropped: bool)) -> Prop {return drag_prop(in_events(EXTRA_ON_DRAG_END), rawptr(call_payload_end), rawptr(f))}
+on_drag_end :: proc {on_drag_end_plain, on_drag_end_data}
+on_drag_end_plain :: proc(f: proc(payload: u64, dropped: bool)) -> Prop {return drag_prop(in_events(EXTRA_ON_DRAG_END), rawptr(call_payload_end), rawptr(f))}
+on_drag_end_data :: proc(f: proc(payload: u64, dropped: bool, data: rawptr), data: rawptr) -> Prop {
+	return drag_prop(in_events(EXTRA_ON_DRAG_END), rawptr(call_payload_end_data), rawptr(f), data)
+}
 // Released outside every window of the app (macOS): a tab torn off.
-on_drag_outside :: proc(f: proc(payload: u64, at: Drag)) -> Prop {return drag_prop(in_events(EXTRA_ON_DRAG_OUTSIDE), rawptr(call_payload_at), rawptr(f))}
+on_drag_outside :: proc {on_drag_outside_plain, on_drag_outside_data}
+on_drag_outside_plain :: proc(f: proc(payload: u64, at: Drag)) -> Prop {return drag_prop(in_events(EXTRA_ON_DRAG_OUTSIDE), rawptr(call_payload_at), rawptr(f))}
+on_drag_outside_data :: proc(f: proc(payload: u64, at: Drag, data: rawptr), data: rawptr) -> Prop {
+	return drag_prop(in_events(EXTRA_ON_DRAG_OUTSIDE), rawptr(call_payload_at_data), rawptr(f), data)
+}
 // As the drag starts: true moves its window with the pointer instead of
 // showing a preview (macOS), as a window's only tab does.
-drag_moves_window :: proc(f: proc(payload: u64) -> bool) -> Prop {return drag_prop(in_events(EXTRA_DRAG_MOVES_WINDOW), rawptr(call_payload_bool), rawptr(f))}
+drag_moves_window :: proc {drag_moves_window_plain, drag_moves_window_data}
+drag_moves_window_plain :: proc(f: proc(payload: u64) -> bool) -> Prop {return drag_prop(in_events(EXTRA_DRAG_MOVES_WINDOW), rawptr(call_payload_bool), rawptr(f))}
+drag_moves_window_data :: proc(f: proc(payload: u64, data: rawptr) -> bool, data: rawptr) -> Prop {
+	return drag_prop(in_events(EXTRA_DRAG_MOVES_WINDOW), rawptr(call_payload_bool_data), rawptr(f), data)
+}
 // What a drag from it carries to other apps as it leaves the window
 // (macOS: Finder, Mail or a browser take it; `on_drag_end` hears whether
 // one did): `f` lists it with `export_text`, `export_url`, `export_file`
@@ -551,13 +604,22 @@ drag_moves_window :: proc(f: proc(payload: u64) -> bool) -> Prop {return drag_pr
 //
 //	ui.drag_export(proc(payload: u64, out: ui.Drag_Export) {ui.export_file(out, paths[payload])})
 Drag_Export :: distinct rawptr
-drag_export :: proc(f: proc(payload: u64, out: Drag_Export)) -> Prop {
+drag_export :: proc {drag_export_plain, drag_export_data}
+drag_export_plain :: proc(f: proc(payload: u64, out: Drag_Export)) -> Prop {
 	return drag_prop(in_events(EXTRA_DRAG_EXPORT), rawptr(call_export), rawptr(f))
+}
+drag_export_data :: proc(f: proc(payload: u64, out: Drag_Export, data: rawptr), data: rawptr) -> Prop {
+	return drag_prop(in_events(EXTRA_DRAG_EXPORT), rawptr(call_export_data), rawptr(f), data)
 }
 @(private)
 call_export :: proc "c" (data, _: rawptr, payload: u64, out: rawptr) {
 	context = handler_context
 	(cast(proc(_: u64, _: Drag_Export))data)(payload, Drag_Export(out))
+}
+@(private)
+call_export_data :: proc "c" (data, user: rawptr, payload: u64, out: rawptr) {
+	context = handler_context
+	(cast(proc(_: u64, _: Drag_Export, _: rawptr))data)(payload, Drag_Export(out), user)
 }
 export_text :: proc(out: Drag_Export, text: string) {zgx_drag_export_item(rawptr(out), 0, raw_str(text))}
 export_url :: proc(out: Drag_Export, url: string) {zgx_drag_export_item(rawptr(out), 1, raw_str(url))}
@@ -568,7 +630,11 @@ export_image :: proc(out: Drag_Export, bytes: []u8) {
 	zgx_drag_export_item(rawptr(out), 3, {at = raw_data(bytes), len = uint(len(bytes))})
 }
 // Whether it takes a payload coming over it (without it, every one).
-drop_when :: proc(f: proc(payload: u64) -> bool) -> Prop {return drag_prop(in_events(EXTRA_DROP_WHEN), rawptr(call_payload_bool), rawptr(f))}
+drop_when :: proc {drop_when_plain, drop_when_data}
+drop_when_plain :: proc(f: proc(payload: u64) -> bool) -> Prop {return drag_prop(in_events(EXTRA_DROP_WHEN), rawptr(call_payload_bool), rawptr(f))}
+drop_when_data :: proc(f: proc(payload: u64, data: rawptr) -> bool, data: rawptr) -> Prop {
+	return drag_prop(in_events(EXTRA_DROP_WHEN), rawptr(call_payload_bool_data), rawptr(f), data)
+}
 // A drag it takes moves over it.
 on_drag_over :: proc {on_drag_over_plain, on_drag_over_data}
 on_drag_over_plain :: proc(f: proc(payload: u64, at: Drag)) -> Prop {return drag_prop(in_events(EXTRA_ON_DRAG_OVER), rawptr(call_payload_at), rawptr(f))}
@@ -576,7 +642,11 @@ on_drag_over_data :: proc(f: proc(payload: u64, at: Drag, data: rawptr), data: r
 	return drag_prop(in_events(EXTRA_ON_DRAG_OVER), rawptr(call_payload_at_data), rawptr(f), data)
 }
 // The drag left it.
-on_drag_leave :: proc(f: proc(payload: u64)) -> Prop {return drag_prop(in_events(EXTRA_ON_DRAG_LEAVE), rawptr(call_payload), rawptr(f))}
+on_drag_leave :: proc {on_drag_leave_plain, on_drag_leave_data}
+on_drag_leave_plain :: proc(f: proc(payload: u64)) -> Prop {return drag_prop(in_events(EXTRA_ON_DRAG_LEAVE), rawptr(call_payload), rawptr(f))}
+on_drag_leave_data :: proc(f: proc(payload: u64, data: rawptr), data: rawptr) -> Prop {
+	return drag_prop(in_events(EXTRA_ON_DRAG_LEAVE), rawptr(call_payload_data), rawptr(f), data)
+}
 // A drag it takes is released over it.
 on_drop :: proc {on_drop_plain, on_drop_data}
 on_drop_plain :: proc(f: proc(payload: u64, at: Drag)) -> Prop {return drag_prop(in_events(EXTRA_ON_DROP), rawptr(call_payload_at), rawptr(f))}
@@ -585,9 +655,17 @@ on_drop_data :: proc(f: proc(payload: u64, at: Drag, data: rawptr), data: rawptr
 }
 // Spring-loading: a drag it takes rested on it (or Space was pressed):
 // open what it stands for; false says it didn't.
-on_drag_spring :: proc(f: proc(payload: u64) -> bool) -> Prop {return drag_prop(in_events(EXTRA_ON_DRAG_SPRING), rawptr(call_payload_bool), rawptr(f))}
+on_drag_spring :: proc {on_drag_spring_plain, on_drag_spring_data}
+on_drag_spring_plain :: proc(f: proc(payload: u64) -> bool) -> Prop {return drag_prop(in_events(EXTRA_ON_DRAG_SPRING), rawptr(call_payload_bool), rawptr(f))}
+on_drag_spring_data :: proc(f: proc(payload: u64, data: rawptr) -> bool, data: rawptr) -> Prop {
+	return drag_prop(in_events(EXTRA_ON_DRAG_SPRING), rawptr(call_payload_bool_data), rawptr(f), data)
+}
 // Files from another app dropped on it: their paths, lent for the call.
-on_file_drop :: proc(f: proc(paths: []string, at: Drag)) -> Prop {return drag_prop(in_events(EXTRA_ON_FILE_DROP), rawptr(call_files), rawptr(f))}
+on_file_drop :: proc {on_file_drop_plain, on_file_drop_data}
+on_file_drop_plain :: proc(f: proc(paths: []string, at: Drag)) -> Prop {return drag_prop(in_events(EXTRA_ON_FILE_DROP), rawptr(call_files), rawptr(f))}
+on_file_drop_data :: proc(f: proc(paths: []string, at: Drag, data: rawptr), data: rawptr) -> Prop {
+	return drag_prop(in_events(EXTRA_ON_FILE_DROP), rawptr(call_files_data), rawptr(f), data)
+}
 // Files from another app came over it (`.On` held) or left.
 on_file_hover :: proc {on_file_hover_plain, on_file_hover_data}
 on_file_hover_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(in_events(EXTRA_ON_FILE_HOVER), h)}
