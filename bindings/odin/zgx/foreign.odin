@@ -11,11 +11,14 @@ package zgx
 ZGX_SHARED :: #config(ZGX_SHARED, false)
 
 // The platform names opm and the release archives use.
-PLATFORM_OS :: "macos" when ODIN_OS == .Darwin else "windows" when ODIN_OS == .Windows else "freebsd" when ODIN_OS == .FreeBSD else "linux"
-PLATFORM_ARCH :: "arm64" when ODIN_ARCH == .arm64 else "amd64"
+PLATFORM_OS :: "js" when ODIN_OS == .JS else "macos" when ODIN_OS == .Darwin else "windows" when ODIN_OS == .Windows else "freebsd" when ODIN_OS == .FreeBSD else "linux"
+PLATFORM_ARCH :: "wasm32" when ODIN_ARCH == .wasm32 else "arm64" when ODIN_ARCH == .arm64 else "amd64"
 PLATFORM :: PLATFORM_OS + "-" + PLATFORM_ARCH
 
-LIB_FILE :: "libzgx_c.dylib" when ZGX_SHARED && ODIN_OS == .Darwin else "zgx_c.dll.lib" when ZGX_SHARED && ODIN_OS == .Windows else "libzgx_c.so" when ZGX_SHARED else "zgx_c.lib" when ODIN_OS == .Windows else "libzgx_c.a"
+// In a browser (`-target:js_wasm32`, `bindings/odin/web`) the library is an
+// archive named as an object: Odin gives wasm-ld an object to link, where
+// a library's name becomes the module its functions are imported from.
+LIB_FILE :: "libzgx_c.o" when ODIN_OS == .JS else "libzgx_c.dylib" when ZGX_SHARED && ODIN_OS == .Darwin else "zgx_c.dll.lib" when ZGX_SHARED && ODIN_OS == .Windows else "libzgx_c.so" when ZGX_SHARED else "zgx_c.lib" when ODIN_OS == .Windows else "libzgx_c.a"
 ZGX_LIB :: #config(ZGX_LIB, "foreign:zgx/" + PLATFORM + ("/shared/" when ZGX_SHARED else "/static/") + LIB_FILE)
 
 // Whether the static library links the C++ runtime, as `build.sh` marks
@@ -31,7 +34,14 @@ when !#exists(ZGX_LIB) {
 	#panic("zgx: no " + ZGX_LIB + "; put a release's files in a folder and pass -collection:foreign=<folder> (bindings/odin/README.md)")
 }
 
-when ZGX_SHARED {
+when ODIN_OS == .JS {
+	// Linked at the app's own link, never whole: what it calls and what
+	// that needs. A warning fails it: a function two of them define with
+	// different signatures (compiler_builtins' and Odin's f16 helpers, if
+	// both were linked) would trap where it's called.
+	@(extra_linker_flags = "--fatal-warnings")
+	foreign import lib {ZGX_LIB}
+} else when ZGX_SHARED {
 	foreign import lib {ZGX_LIB}
 } else when ODIN_OS == .Darwin {
 	// What the Rust library links (`--print native-static-libs`). Dead
@@ -156,11 +166,15 @@ Raw_Recipe :: struct {
 	props_len:  uint,
 	options:    [4]u16,
 }
-#assert(size_of(Raw_Layer) == 28)
-#assert(size_of(Raw_Recipe) == 40)
-#assert(size_of(Raw_Node) == 20)
-#assert(size_of(Raw_Prop) == 32)
-#assert(size_of(Raw_Tree) == 48)
+// The sizes zgx-c asserts of its own, on 64-bit targets (wasm32's
+// pointers and `uint`s are half as wide, laid out by the same C rules).
+when size_of(rawptr) == 8 {
+	#assert(size_of(Raw_Layer) == 28)
+	#assert(size_of(Raw_Recipe) == 40)
+	#assert(size_of(Raw_Node) == 20)
+	#assert(size_of(Raw_Prop) == 32)
+	#assert(size_of(Raw_Tree) == 48)
+}
 
 Raw_View :: distinct rawptr
 Raw_Runtime :: distinct rawptr

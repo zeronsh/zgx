@@ -12,9 +12,14 @@
 #   ZGX_C_PROFILE=dist bindings/odin/build.sh --archive <out>
 #     # also writes <out>/zgx-foreign-<platform>.tar.gz (.zip on Windows),
 #     # with the licences of everything the library holds
+#
+#   WASI_SDK=<wasi-sdk> bindings/odin/build.sh --web [out]
+#     # `<out>/zgx/js-wasm32/`, for apps built for a page
+#     # (`bindings/odin/web/build.sh`, docs/odin.md's "In a browser")
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-archive=
+archive= web=
+[ "${1:-}" = --web ] && { web=1; shift; }
 [ "${1:-}" = --archive ] && { archive=1; shift; }
 out=${1:-"$here/zgx/foreign"}
 root="$here/../.."
@@ -28,6 +33,32 @@ profile=${ZGX_C_PROFILE:-release}
 # Opus beside WAV, 3D scenes, and video. `ZGX_C_FEATURES=` (empty) builds the
 # library without.
 features=${ZGX_C_FEATURES-audio,audio-vorbis,audio-mp3,audio-opus,scene3d,video}
+
+# For a page (wasm32): zgx-dom draws the app in it. The script engine's C++
+# is built with wasi-sdk (zgx-dom's luau-env.sh), and the C++ library it
+# calls is added to the archive, so an app's link needs nothing else. The
+# archive is named as an object (foreign.odin says why), and `exports` names
+# what wasm-bindgen's glue calls, for the app's link to keep.
+if [ -n "$web" ]; then
+	[ -z "$archive" ] || { echo "build.sh: --web makes no archive yet" >&2; exit 2; }
+	: "${WASI_SDK:?set WASI_SDK to a wasi-sdk (34 or later) to build for a page}"
+	. "$root/crates/zgx-dom/luau-env.sh"
+	# A debug script engine is too slow for a page: `dev` is the browser
+	# tests' profile (optimized, no LTO), sharing their crates.
+	[ "$profile" = dev ] && profile=wasm-test
+	cargo rustc --profile "$profile" --locked -p zgx-c --lib --crate-type staticlib \
+		--target wasm32-unknown-unknown --manifest-path "$root/Cargo.toml"
+	dir="$out/zgx/js-wasm32"
+	rm -rf "$dir"
+	mkdir -p "$dir/static"
+	cp "$target/wasm32-unknown-unknown/$profile/libzgx_c.a" "$dir/static/libzgx_c.o"
+	"$WASI_SDK/bin/llvm-ar" qL "$dir/static/libzgx_c.o" \
+		"$WASI_SDK/share/wasi-sysroot/lib/wasm32-wasip1/eh/libc++.a"
+	"$WASI_SDK/bin/llvm-nm" --defined-only -j "$dir/static/libzgx_c.o" 2>/dev/null |
+		grep -E '^(__wbindgen_|__externref_)' | sort -u | sed 's/^/--export-if-defined=/' >"$dir/static/exports"
+	echo "$dir"
+	exit 0
+fi
 
 # The platform names opm and foreign.odin use.
 case "$(uname -s)" in
