@@ -758,11 +758,28 @@ impl<'a> FontFallbackIter<'a> {
         while self.common_i < common_families.len() {
             let common_family = common_families[self.common_i];
             self.common_i += 1;
-            for m_key in font_match_keys_iter(any_weight) {
-                if self.face_contains_family(m_key.id, common_family) {
-                    if let Some(font) = self.font_system.get_font_at(m_key.id, self.ideal_weight, self.optical) {
-                        return Some(font);
-                    }
+            // zgx: the family's faces, found once (`FontSystem::common_faces`):
+            // each key's face looked for among them, not its names compared.
+            let keys = self.font_match_keys;
+            let mut from = 0;
+            loop {
+                let faces = self.font_system.common_faces(self.common_i - 1, common_family);
+                let found = match faces.is_empty() {
+                    true => None,
+                    false => keys[from..]
+                        .iter()
+                        .position(|m_key| {
+                            (m_key.font_weight_diff == 0 || m_key.variable_weight_match || any_weight)
+                                && faces.contains(&m_key.id)
+                        })
+                        .map(|at| from + at),
+                };
+                let Some(at) = found else {
+                    break;
+                };
+                from = at + 1;
+                if let Some(font) = self.font_system.get_font_at(keys[at].id, self.ideal_weight, self.optical) {
+                    return Some(font);
                 }
             }
             log::debug!("failed to find family '{common_family}'");

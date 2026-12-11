@@ -245,6 +245,11 @@ pub struct FontSystem {
     /// zgx patch: the faces `query_face` found, by family, weight and style.
     face_queries: Vec<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<fontdb::ID>)>,
 
+    /// zgx patch: each common fallback family's faces, by its place in the
+    /// list, with its name (`common_faces`): found once, not by comparing
+    /// every face's names with it on each fallback word.
+    common_faces: Vec<Option<(Box<str>, Box<[fontdb::ID]>)>>,
+
     /// zgx patch: the faces spans in fallback families take their ascent
     /// and descent from (`strut_index`), never forgotten: spans keep their
     /// indices.
@@ -504,6 +509,7 @@ impl FontSystem {
             first_font: Vec::new(),
             first_fallback: Vec::new(),
             face_queries: Vec::new(),
+            common_faces: Vec::new(),
             struts: Vec::new(),
             line_faces: Vec::new(),
             line_pitches: Vec::new(),
@@ -656,6 +662,7 @@ impl FontSystem {
         self.first_font.clear();
         self.first_fallback.clear();
         self.face_queries.clear();
+        self.common_faces.clear();
         self.line_faces.clear();
         self.line_pitches.clear();
         self.line_pitch_keys.clear();
@@ -814,6 +821,25 @@ impl FontSystem {
     }
 
     /// Consume this [`FontSystem`] and return the locale and database.
+    /// zgx patch: the faces of `family`, the `at`th common fallback family:
+    /// found by name once (`common_faces`), then by its place.
+    pub(crate) fn common_faces(&mut self, at: usize, family: &str) -> &[fontdb::ID] {
+        if self.common_faces.len() <= at {
+            self.common_faces.resize(at + 1, None);
+        }
+        let db = &self.db;
+        let slot = &mut self.common_faces[at];
+        if slot.as_ref().is_none_or(|(name, _)| **name != *family) {
+            let faces = db
+                .faces()
+                .filter(|face| face.families.iter().any(|(name, _)| name == family))
+                .map(|face| face.id)
+                .collect();
+            *slot = Some((family.into(), faces));
+        }
+        &slot.as_ref().expect("found").1
+    }
+
     pub fn into_locale_and_db(self) -> (String, fontdb::Database) {
         (self.locale, self.db)
     }
