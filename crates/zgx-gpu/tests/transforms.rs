@@ -1245,3 +1245,61 @@ fn faces_kept_in_3d_show_one_at_a_time_as_their_box_turns() {
         }
     }
 }
+
+/// A layer shown smaller, still, rasterizes at the scale it shows at, its
+/// texels on the window's pixels, as Chrome draws it: a box whose edges
+/// land on whole pixels keeps them hard, though the layer's corner lands
+/// on a half pixel (0.55 about the centre: 22.5). Rasterized at the √2
+/// step below (0.5) and sampled up, or half a texel off, they smear.
+#[test]
+fn a_still_shrunk_layer_keeps_its_edges_hard() {
+    let _gpu_fixture = gpu_fixture();
+    for (scale, (from, to)) in [(0.55, (28, 72)), (0.7, (22, 78)), (0.9, (14, 86))] {
+        let (mut gpu, mut scene) = window(SIZE);
+        let root = scene.root();
+        let stage = scene.append(
+            root,
+            NodeKind::Container(Layout::Overlay),
+            fixed(100., 100.),
+        );
+        rect(&mut scene, stage, 10., 10., (80., 80.), RED);
+        scene.set_local_transform(stage, scaled(scale));
+        let (_, p) = render(&mut gpu, &mut scene);
+        let a = alphas(&p);
+        let row: Vec<u8> = (from - 3..to + 3)
+            .map(|x| a[(50 * SIZE + x) as usize])
+            .collect();
+        assert_eq!(partial(&a), 0, "scale {scale}: {row:?}");
+        let covered = a.iter().filter(|a| **a >= 231).count();
+        assert_eq!(
+            covered,
+            ((to - from) * (to - from)) as usize,
+            "scale {scale}"
+        );
+    }
+}
+
+/// Shrinking, a layer keeps to √2 steps, drawn once per step it crosses;
+/// held still, it is drawn once more at its scale exactly, then kept.
+#[test]
+fn a_shrinking_layer_keeps_to_steps_until_it_holds() {
+    let _gpu_fixture = gpu_fixture();
+    let (mut gpu, mut scene) = window(SIZE);
+    let root = scene.root();
+    let stage = scene.append(
+        root,
+        NodeKind::Container(Layout::Overlay),
+        fixed(100., 100.),
+    );
+    rect(&mut scene, stage, 10., 10., (80., 80.), RED);
+    let tick = rect(&mut scene, root, 150., 150., (1., 1.), Color(0, 0, 0, 0));
+    // (scale, repaints): the first at its scale; then moving, its step's
+    // raster (0.707), kept while it moves within it.
+    for (scale, repaints) in [(0.7, 1), (0.69, 1), (0.68, 0), (0.66, 0)] {
+        scene.set_local_transform(stage, scaled(scale));
+        let (stats, _) = render(&mut gpu, &mut scene);
+        assert_eq!(stats.layer_repaints, repaints, "scale {scale}");
+    }
+    assert_eq!(hold(&mut gpu, &mut scene, tick).layer_repaints, 1);
+    assert_eq!(hold(&mut gpu, &mut scene, tick).layer_repaints, 0);
+}

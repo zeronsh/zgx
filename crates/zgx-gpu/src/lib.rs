@@ -2923,6 +2923,11 @@ pub(crate) const SUPERSAMPLED: f32 = 2.;
 /// (`SQRT_2.powi(2)` is a ULP under 2, and a layer magnified 2 times then
 /// read its texels a hair from their centres, which some GPUs' sampling
 /// rounds into the next texel).
+/// A still, shrunk layer's raster scale: its own, no smaller than the
+/// steps go (`RASTER_STEPS`).
+fn shrunk_scale(magnification: f32) -> f32 {
+    magnification.max(step_scale(*RASTER_STEPS.start()))
+}
 fn step_scale(step: i32) -> f32 {
     let twos = 2_f32.powi(step.div_euclid(2));
     match step.rem_euclid(2) {
@@ -8909,7 +8914,11 @@ impl GpuRenderer {
         let zoom = scene.zoom(id);
         let magnification = magnified * local.magnification() * zoom;
         let magnifying = magnification > 1. && magnification.is_finite();
+        // Shown smaller, planned: at its scale exactly and on its target's
+        // pixels while still (`prepare_layer_planned`).
+        let shrinking = magnification < 1. && magnification > 0.;
         if !magnifying
+            && !shrinking
             && let Some(cache) = self.layers.get_mut(&id)
             && !cache.placement().cropped
             && cache.placement().seen.grids.is_none()
@@ -9009,6 +9018,10 @@ impl GpuRenderer {
         // there, rather than a smaller raster stretched soft. Smaller, it
         // keeps to steps: sampled down, a near scale shows as sharp.
         let magnifying = magnification > 1. && magnification.is_finite();
+        // Smaller, as Chrome draws it too while still: at the scale it
+        // shows at, on its target's pixels, rather than a step's raster
+        // sampled down by up to a sixth, soft. Moving, it keeps to steps.
+        let shrinking = magnification < 1. && magnification > 0. && !exact;
         // Moving (scaled, moved or turned since the frame before, or what
         // holds it was), it keeps the raster it has while that is fine
         // enough, and its texels where they were: its content drawn again
@@ -9027,6 +9040,7 @@ impl GpuRenderer {
         // when it was, or placed the frame before. Any other is planned as
         // a layer always was, at no cost of this.
         let placing_read = magnifying
+            || shrinking
             || cropped
             || cached.is_some_and(|cache| cache.placement().seen.grids.is_some());
         let (placed, moving, kept, seen) = match placing_read {
@@ -9034,7 +9048,7 @@ impl GpuRenderer {
                 placing,
                 cached,
                 magnification,
-                magnifying || cropped,
+                magnifying || shrinking || cropped,
                 serial,
             ),
             false => {
@@ -9060,6 +9074,7 @@ impl GpuRenderer {
             }
         };
         let mut step = raster_step(magnification, current);
+        let shrunk = shrinking && !moving;
         let mut factor = match (exact || magnifying) && magnification != 1. {
             true if exact || !moving => magnification,
             true => match kept {
@@ -9074,6 +9089,7 @@ impl GpuRenderer {
                 // Else the next √2 step at or above it: room to grow into.
                 _ => step_scale((2. * magnification.log2() - 1e-3).ceil() as i32),
             },
+            false if shrunk => shrunk_scale(magnification),
             false => step_scale(step),
         };
         if magnifying && !exact {
@@ -9098,7 +9114,8 @@ impl GpuRenderer {
         let frame = self.layer_frame;
         // Still and at its scale, its texels on its target's pixels: drawn
         // again if they moved off them (it moved, and stopped).
-        let aligned_scale = (magnifying && !exact && !moving).then_some(self.scale * factor);
+        let aligned_scale =
+            ((magnifying || shrunk) && !exact && !moving).then_some(self.scale * factor);
         let off_pixels = |cache: &LayerCache| {
             let Some(grid) =
                 aligned_scale.and_then(|scale| placed.and_then(|placed| placed.aligned(scale)))
@@ -9191,7 +9208,7 @@ impl GpuRenderer {
         }
         let fits = |factor: f32| fits(factor, area);
         // Too large at the scale it shows at: the finest step that fits.
-        let at_scale = (exact || magnifying) && fits(factor);
+        let at_scale = (exact || magnifying || shrunk) && fits(factor);
         let exact = exact && at_scale;
         let mut coarser = false;
         if !at_scale {
