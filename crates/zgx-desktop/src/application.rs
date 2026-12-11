@@ -1538,6 +1538,33 @@ fn armed_trim(
 ) -> Option<(std::time::Instant, TrimStage)> {
     (trim_at.is_none() || stage == TrimStage::Rest).then_some((now + TRIM_DELAY, TrimStage::Trim))
 }
+/// What the rest trim of pictures gives back at `now`
+/// (`Host::release_images_at`): nothing while a scroll runs (by input, or a
+/// list's offset animated: rows built ahead ask for their pictures' pixels
+/// again once these go); kept files' decoded copies once it stops, drawing
+/// or not (an animated page); and the textures of pictures far from the
+/// window only once no frame was drawn for `TRIM_DELAY` either (a scroll
+/// view an animation scrolls keeps drawing from them).
+fn images_release(
+    now: std::time::Instant,
+    scrolling: bool,
+    drawn_at: Option<std::time::Instant>,
+) -> ImagesRelease {
+    if scrolling {
+        ImagesRelease::Wait
+    } else if drawn_at.is_some_and(|at| now < at + TRIM_DELAY) {
+        ImagesRelease::Decoded
+    } else {
+        ImagesRelease::All
+    }
+}
+/// What `images_release` gives back.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ImagesRelease {
+    Wait,
+    Decoded,
+    All,
+}
 /// What a window's next trim is for (`Host::trim_at`): the trim of what
 /// animation alone used, or what goes later at rest (`Rest`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2416,8 +2443,14 @@ struct Host {
     /// before then (see `GpuRenderer::trim`).
     trim_at: Option<std::time::Instant>,
     /// When kept images' decoded pixels go, `TRIM_DELAY` past the last
-    /// upload, whether or not the window keeps presenting (an animated page).
+    /// upload, whether or not the window keeps presenting (an animated page),
+    /// and the textures of pictures far from the window once it rests too
+    /// (`images_release`).
     release_images_at: Option<std::time::Instant>,
+    /// When a frame was last presented, on every platform (`images_release`).
+    drawn_at: Option<std::time::Instant>,
+    /// `Ui::lists_moved` as the images' rest trim last looked.
+    lists_moved_seen: u64,
     /// When lists let go of rows kept out of view, `KEPT_REST` past the
     /// last frame presented.
     release_rows_at: Option<std::time::Instant>,
@@ -2890,6 +2923,8 @@ impl Host {
             queue_rested: None,
             lone_wake: None,
             release_images_at: None,
+            drawn_at: None,
+            lists_moved_seen: 0,
             release_rows_at: None,
             frame_save_at: None,
             startup_trim: StartupTrim::Pending,
@@ -4005,6 +4040,7 @@ impl Host {
                     self.present_ready = false;
                     let now = std::time::Instant::now();
                     self.trim_at = Some(now + TRIM_DELAY);
+                    self.drawn_at = Some(now);
                     self.release_rows_at = Some(now + zgx::spare::KEPT_REST);
                     if renderer.take_images_uploaded() {
                         self.release_images_at = Some(now + TRIM_DELAY);
@@ -7544,11 +7580,16 @@ impl Host {
         let idle_now = std::time::Instant::now();
         let scrolling_now = self.scroll_live(idle_now);
         if self.release_images_at.is_some_and(|at| idle_now >= at) {
-            if scrolling_now {
-                self.release_images_at = Some(idle_now + TRIM_DELAY);
-            } else {
-                self.release_images_at = None;
+            // A list whose offset an animation moves scrolls too, though
+            // no input does: it moved since the last look.
+            let moved = self.context.ui.lists_moved();
+            let list_moved = std::mem::replace(&mut self.lists_moved_seen, moved) != moved;
+            let release = images_release(idle_now, scrolling_now || list_moved, self.drawn_at);
+            if release != ImagesRelease::Wait {
                 zgx::image::release_decoded();
+            }
+            if release == ImagesRelease::All {
+                self.release_images_at = None;
                 // And their textures, but for those within a screen of
                 // the window: what a scroll resumed comes to first.
                 if let Some(renderer) = &mut self.renderer {
@@ -7556,6 +7597,8 @@ impl Host {
                     let screen = scene.bounds(scene.root());
                     renderer.trim_images(&scene, screen.width.max(screen.height));
                 }
+            } else {
+                self.release_images_at = Some(idle_now + TRIM_DELAY);
             }
         }
         if self.release_rows_at.is_some_and(|at| idle_now >= at) {
@@ -11143,6 +11186,26 @@ mod tests {
             armed_trim(Some(now + ms(20_000)), TrimStage::Rest, now),
             Some((now + TRIM_DELAY, TrimStage::Trim))
         );
+    }
+    #[test]
+    fn pictures_textures_wait_for_the_window_to_stop_drawing() {
+        use super::{ImagesRelease, TRIM_DELAY, images_release};
+        let now = std::time::Instant::now();
+        let ms = std::time::Duration::from_millis;
+        // A scroll, by input or a list's offset animated: nothing yet.
+        assert_eq!(images_release(now, true, None), ImagesRelease::Wait);
+        // An animated page, drawing a frame ago: the decoded copies go,
+        // the textures it draws from stay.
+        assert_eq!(
+            images_release(now + ms(8), false, Some(now)),
+            ImagesRelease::Decoded
+        );
+        // Resting since: textures far from the window go too.
+        assert_eq!(
+            images_release(now + TRIM_DELAY, false, Some(now)),
+            ImagesRelease::All
+        );
+        assert_eq!(images_release(now, false, None), ImagesRelease::All);
     }
     #[test]
     fn idle_trim_defers_while_scrolling_or_repeatedly_animating() {

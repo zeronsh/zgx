@@ -112,8 +112,8 @@ fn textures_hold_as_much_as_decoded_copies_may() {
             for child in scene.children(column).to_vec() {
                 scene.remove(child);
             }
-            for i in top..(top + 2).min(100) {
-                scene.append(column, photos[i].clone(), photo_style());
+            for photo in photos.iter().skip(top).take(2) {
+                scene.append(column, photo.clone(), photo_style());
             }
             let damage = scene.flush().damage;
             gpu.render(scene, &damage).unwrap().image_uploads
