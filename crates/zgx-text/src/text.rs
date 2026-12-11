@@ -1813,6 +1813,67 @@ mod visual_line_tests {
         assert!(shaped.hit_test(0., 0.).is_some());
     }
 
+    /// A word no line holds whole, after one that fills the line: it starts
+    /// the next line and breaks there with hyphens, as Chrome's `hyphens:
+    /// auto` does, not between its letters.
+    #[cfg(feature = "hyphens")]
+    #[test]
+    fn a_word_wider_than_the_line_hyphenates_from_the_next() {
+        use zgx::text_layout::{FontFeatures, FontStyle};
+        let mut fonts = crate::font_cache::system_fonts();
+        let text = "understanding incomprehensibilities";
+        let hyphenated = FontStyle {
+            features: FontFeatures::default().with_hyphens(true),
+            ..FontStyle::default()
+        };
+        // The line holds "understanding" and 4px: no syllable and hyphen.
+        let first = ShapedText::with_font(&mut fonts, "understanding", 18., None, &hyphenated);
+        let width = first.buffer.layout_runs().next().unwrap().line_w + 4.;
+        let shaped = ShapedText::with_font(&mut fonts, text, 18., Some(width), &hyphenated);
+        let rows: Vec<Vec<(usize, usize)>> = (shaped.buffer.layout_runs())
+            .map(|run| run.glyphs.iter().map(|g| (g.start, g.end)).collect())
+            .collect();
+        assert!(rows.len() > 2, "{rows:?}");
+        // "understanding" alone, then each line but the last ends with a
+        // hyphen.
+        assert!(rows[0].iter().all(|g| g.1 <= 14), "{rows:?}");
+        for row in &rows[1..rows.len() - 1] {
+            assert!(row.last().is_some_and(|(s, e)| s == e), "{rows:?}");
+        }
+        assert_eq!(rows.last().unwrap().last().unwrap().1, text.len());
+    }
+
+    /// A paragraph's last word breaks with a hyphen only where no line holds
+    /// it, as Chrome's: one that fits the next line goes there whole, and the
+    /// same word with another after it breaks.
+    #[cfg(feature = "hyphens")]
+    #[test]
+    fn a_paragraphs_last_word_hyphenates_only_when_no_line_holds_it() {
+        use zgx::text_layout::{FontFeatures, FontStyle};
+        let mut fonts = crate::font_cache::system_fonts();
+        let hyphenated = FontStyle {
+            features: FontFeatures::default().with_hyphens(true),
+            ..FontStyle::default()
+        };
+        let first = ShapedText::with_font(&mut fonts, "unrecognizable.", 18., None, &hyphenated);
+        let width = first.buffer.layout_runs().next().unwrap().line_w + 4.;
+        let mut rows = |text: &str| -> Vec<Vec<(usize, usize)>> {
+            let shaped = ShapedText::with_font(&mut fonts, text, 18., Some(width), &hyphenated);
+            (shaped.buffer.layout_runs())
+                .map(|run| run.glyphs.iter().map(|g| (g.start, g.end)).collect())
+                .collect()
+        };
+        let hyphen = |rows: &[Vec<(usize, usize)>]| {
+            (rows.iter()).any(|row| row.iter().any(|(start, end)| start == end))
+        };
+        for last in ["go unrecognizable", "go unrecognizable. "] {
+            let rows = rows(last);
+            assert!(!hyphen(&rows) && rows.len() == 2, "{last:?}: {rows:?}");
+        }
+        let rows = rows("go unrecognizable go");
+        assert!(hyphen(&rows), "{rows:?}");
+    }
+
     /// A word that fills the line, then spaces: they hang past its end, as
     /// AppKit's text views hang them, and the caret after them stays at the
     /// line's end (it went to the text's start once the second space had no
