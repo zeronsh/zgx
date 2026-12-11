@@ -5468,6 +5468,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "zgx-aaa"
+version = "0.2.1"
+dependencies = [
+ "core_maths",
+ "png 0.18.1",
+ "serde_json",
+ "svgtypes",
+ "tiny-skia",
+]
+
+[[package]]
 name = "zgx-alacritty-terminal"
 version = "0.26.8"
 dependencies = [
