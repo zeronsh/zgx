@@ -10928,6 +10928,21 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             Some(over) => s.bg_origin(over),
             None => s,
         },
+        // CSS's syntax: "cover", "40px 20px", "50% auto".
+        (BgSize, Lit::Str(css)) => match zgx::decoration::BackgroundSize::parse(css) {
+            Some(size) => s.bg_size(size),
+            None => s,
+        },
+        // CSS's syntax: "center", "right 10px bottom 20%", "25% 75%".
+        (BgPosition, Lit::Str(css)) => match zgx::decoration::BackgroundPosition::parse(css) {
+            Some(at) => s.bg_position(at),
+            None => s,
+        },
+        // CSS's syntax: "repeat-x", "space", "round no-repeat".
+        (BgRepeat, Lit::Str(css)) => match zgx::decoration::BackgroundRepeat::parse(css) {
+            Some(repeat) => s.bg_repeat(repeat),
+            None => s,
+        },
         (CornerCurve, Lit::Str(name)) => s.corner_curve(match &**name {
             "continuous" => zgx::decoration::CornerCurve::Continuous,
             _ => zgx::decoration::CornerCurve::Circular,

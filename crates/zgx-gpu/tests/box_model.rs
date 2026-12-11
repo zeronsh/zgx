@@ -214,7 +214,8 @@ fn a_gradient_spans_the_padding_box() {
             ..Default::default()
         };
         // As styles lay it (`bg_gradient` on a bordered box).
-        quad.decoration = zgx::decoration::css_layers(&quad, None, None, Insets::default());
+        quad.decoration =
+            zgx::decoration::css_layers(&quad, &Default::default(), Insets::default());
         assert!(quad.decoration.is_some(), "laid as CSS's");
         scene.append(
             scene.root(),
@@ -273,8 +274,12 @@ fn a_background_takes_its_clip_and_origin() {
                 })),
                 ..Default::default()
             };
-            quad.decoration =
-                zgx::decoration::css_layers(&quad, clip, origin, Insets::all(padding));
+            let css = zgx::decoration::CssBackground {
+                clip,
+                origin,
+                ..Default::default()
+            };
+            quad.decoration = zgx::decoration::css_layers(&quad, &css, Insets::all(padding));
             assert!(quad.decoration.is_some(), "laid as CSS's");
             scene.append(
                 scene.root(),
@@ -336,6 +341,94 @@ fn a_background_takes_its_clip_and_origin() {
         b > 150 && r < 105,
         "in the padding above, the tile above's end: {r} {b}"
     );
+}
+/// A background's tiles sized, placed and repeated as CSS's
+/// `background-size`, `background-position` and `background-repeat` lay
+/// them: a gradient's in a corner, an image's spaced to the edges, and
+/// rounded to a whole number, kept in proportion.
+#[test]
+fn a_background_lies_in_sized_placed_repeated_tiles() {
+    use zgx::decoration::{
+        Background, BackgroundPosition, BackgroundRepeat, BackgroundSize, CssBackground,
+    };
+    let _gpu_fixture = gpu_fixture();
+    let draw = |background: Background, (size, position, repeat): (&str, &str, &str)| {
+        let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+        let mut quad = QuadStyle {
+            fill: color(DARK),
+            decoration: Some(Arc::new(Decoration {
+                background: Some(background),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let css = CssBackground {
+            size: BackgroundSize::parse(size),
+            position: BackgroundPosition::parse(position),
+            repeat: BackgroundRepeat::parse(repeat),
+            ..Default::default()
+        };
+        quad.decoration = zgx::decoration::css_layers(&quad, &css, Insets::default());
+        scene.append(
+            scene.root(),
+            NodeKind::Quad(quad),
+            Style {
+                margin: Insets {
+                    left: 50.,
+                    top: 50.,
+                    ..Default::default()
+                },
+                ..fixed(100., 100.)
+            },
+        );
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        render(&mut gpu, &mut scene)
+    };
+    // The box is (50, 50) to (150, 150). A red gradient, 20 points square,
+    // once in the bottom right corner.
+    let red = Background::Linear {
+        angle: 0.,
+        stops: Arc::from([0., 1.].map(|offset| zgx::canvas::GradientStop {
+            offset,
+            color: color(RED),
+        })),
+    };
+    let p = draw(red, ("20px 20px", "right bottom", "no-repeat"));
+    assert_eq!(pixel(&p, 140, 140), RED, "in the corner");
+    assert_eq!(pixel(&p, 125, 140), DARK, "left of it");
+    assert_eq!(pixel(&p, 140, 125), DARK, "above it");
+    // A blue image 30 points square: three fit across, spread out to the
+    // edges five points apart (0, 35, 70), once down, in the middle (35 to
+    // 65).
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let image = Arc::new(zgx::image::ImageData::new(30, 30, BLUE.repeat(900)).unwrap());
+    let p = draw(
+        Background::Image {
+            image: image.clone(),
+            fit: zgx::style::ObjectFit::None,
+        },
+        ("auto", "center", "space no-repeat"),
+    );
+    for x in [60, 100, 140] {
+        assert_eq!(pixel(&p, x, 100), BLUE, "a tile at {x}");
+    }
+    for x in [82, 117] {
+        assert_eq!(pixel(&p, x, 100), DARK, "a gap at {x}");
+    }
+    assert_eq!(pixel(&p, 100, 70), DARK, "once down");
+    // Rounded across to three 33.3 points wide, and down in proportion:
+    // 33.3 to 66.7 in the middle, not 35 to 65.
+    let p = draw(
+        Background::Image {
+            image,
+            fit: zgx::style::ObjectFit::None,
+        },
+        ("auto", "center", "round no-repeat"),
+    );
+    assert_eq!(pixel(&p, 100, 84), BLUE, "the rounded tile's top");
+    assert_eq!(pixel(&p, 100, 115), BLUE, "its bottom");
+    assert_eq!(pixel(&p, 100, 81), DARK, "above it");
+    assert_eq!(pixel(&p, 51, 100), BLUE, "tiles out to the edge");
 }
 
 /// A blurred inset shadow: darkest at the box's edge, half its colour on the

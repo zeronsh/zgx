@@ -2416,6 +2416,7 @@ props! {
     "filter" => Filter: Str,
     "clip_path" => ClipPath: Str,
     "bg_clip" => BgClip: Str, "bg_origin" => BgOrigin: Str,
+    "bg_size" => BgSize: Str, "bg_position" => BgPosition: Str, "bg_repeat" => BgRepeat: Str,
 }
 
 /// Per-script data the `ui` library reads.

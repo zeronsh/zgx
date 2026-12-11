@@ -716,6 +716,57 @@ fn a_box_takes_its_background_boxes() {
     assert!(laid[2].is_none(), "unset: CSS's defaults, a plain fill");
 }
 
+/// `bg_size`, `bg_position` and `bg_repeat` read CSS's syntax and lay a
+/// gradient's tiles; a value CSS wouldn't take leaves CSS's default.
+#[test]
+fn a_box_lays_its_background_tiles() {
+    use zgx::decoration::{
+        Background, BackgroundPosition, BackgroundRepeat, BackgroundSize, LayerLength, Repeat,
+    };
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.div { id = "tiled", w = 40, h = 40, gradient = { "#f00", "#00f" },
+                bg_size = "10px 50%", bg_position = "right 4px bottom", bg_repeat = "space" },
+            ui.div { id = "odd", w = 40, h = 40, gradient = { "#f00", "#00f" },
+                bg_size = "10px", bg_position = "sideways", bg_repeat = "tile" } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["tiled", "odd"].map(|id| h.find(id).unwrap());
+    let scene = h.ui.scene.borrow();
+    let layer = |id| match scene.kind(id) {
+        zgx::scene::NodeKind::Quad(q) | zgx::scene::NodeKind::Panel { quad: q, .. } => {
+            match &q.decoration.as_ref().unwrap().background {
+                Some(Background::Layers(layers)) => layers.layers[0].clone(),
+                other => panic!("{other:?}"),
+            }
+        }
+        other => panic!("{other:?}"),
+    };
+    let tiled = layer(ids[0]);
+    assert_eq!(
+        tiled.size,
+        BackgroundSize::Sized(LayerLength::Points(10.), LayerLength::Fraction(0.5))
+    );
+    assert_eq!(
+        Some(tiled.position),
+        BackgroundPosition::parse("right 4px bottom")
+    );
+    assert_eq!(
+        tiled.repeat,
+        BackgroundRepeat {
+            x: Repeat::Space,
+            y: Repeat::Space
+        }
+    );
+    let odd = layer(ids[1]);
+    assert_eq!(
+        odd.size,
+        BackgroundSize::Sized(LayerLength::Points(10.), LayerLength::Auto)
+    );
+    assert_eq!(odd.position, BackgroundPosition::default());
+    assert_eq!(odd.repeat, BackgroundRepeat::default());
+}
+
 /// `border_style = "dotted"` dots the border and `"dashed"` dashes it, as
 /// CSS's; `outline_style` and `outline_dash` break the outline.
 #[test]
