@@ -160,6 +160,11 @@ pub struct ShapeBuffer {
     /// zgx: whether the run `shape_run` is shaping is text past ASCII, for
     /// its family's strut (`family_strut`): false outside it.
     family: bool,
+
+    /// zgx: whether the line being shaped is a paragraph whose base level
+    /// is right to left (`FontFeatures::RTL`): false outside
+    /// `BufferLine::shape`.
+    pub(crate) rtl: bool,
 }
 
 impl ShapeBuffer {
@@ -2451,7 +2456,7 @@ impl ShapeLine {
         let simple = line
             .bytes()
             .all(|b| b.is_ascii() && !matches!(b, b'\n' | b'\r' | 0x1C..=0x1E));
-        if simple {
+        if simple && !font_system.shape_buffer.rtl {
             self.build_spans(font_system, line, attrs_list, shaping, tab_width, None);
         } else {
             self.build_mixed(font_system, line, attrs_list, shaping, tab_width);
@@ -2470,6 +2475,9 @@ impl ShapeLine {
         shaping: Shaping,
         tab_width: u16,
     ) {
+        if font_system.shape_buffer.rtl {
+            return self.build_rtl(font_system, line, attrs_list, shaping, tab_width);
+        }
         match line_kind(attrs_list, line) {
             LineKind::Hinted => self.build_hinted(font_system, line, attrs_list, shaping, tab_width),
             LineKind::LeftToRight => {
@@ -2480,6 +2488,23 @@ impl ShapeLine {
                 self.build_spans(font_system, line, attrs_list, shaping, tab_width, Some(bidi));
             }
         }
+    }
+
+    /// zgx: `build` for a paragraph whose base level is right to left
+    /// (`FontFeatures::RTL`), whatever its first strong character: the
+    /// bidi analysis at that level, so English in it ends at its left.
+    #[cold]
+    #[inline(never)]
+    fn build_rtl(
+        &mut self,
+        font_system: &mut FontSystem,
+        line: &str,
+        attrs_list: &AttrsList,
+        shaping: Shaping,
+        tab_width: u16,
+    ) {
+        let bidi = unicode_bidi::BidiInfo::new(line, Some(unicode_bidi::Level::rtl()));
+        self.build_spans(font_system, line, attrs_list, shaping, tab_width, Some(bidi));
     }
 
     /// zgx: `build`'s spans and their tab stops, by `bidi`'s levels, or as
@@ -3487,6 +3512,42 @@ impl ShapeLine {
         line.hyphen_at = Some(at);
     }
 
+    /// zgx: where a word that doesn't fit after `used` breaks with a hyphen:
+    /// `Some(false)` on this line, `Some(true)` from the next's start (a
+    /// word no line holds whole, after others), `None` not at all. As
+    /// Chrome's, a paragraph's last word breaks only where no line holds it.
+    #[cold]
+    #[allow(clippy::too_many_arguments)]
+    fn hyphen_at(
+        &self,
+        points: &[u16],
+        span_index: usize,
+        i: usize,
+        used: f32,
+        width: f32,
+        hyphen_w: f32,
+        font_size: f32,
+    ) -> Option<bool> {
+        if points.is_empty() {
+            return None;
+        }
+        let word = &self.spans[span_index].words[i];
+        let wide = word.width(font_size) > width;
+        let last = || {
+            (self.spans[span_index].words[i + 1..].iter())
+                .chain(self.spans[span_index + 1..].iter().flat_map(|s| s.words.iter()))
+                .all(|w| w.blank)
+        };
+        let fits = |room: f32| self.hyphen_split(word, points, 0, room, font_size).is_some();
+        if (!last() || (wide && used == 0.)) && fits(width - used - hyphen_w) {
+            Some(false)
+        } else if wide && used > 0. && fits(width - hyphen_w) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
     /// zgx: where `word`, from glyph `from`, breaks with a hyphen so that the
     /// part and the hyphen fit in `room`: the glyph it breaks before, and the
     /// part's width.
@@ -3813,7 +3874,6 @@ impl ShapeLine {
                 let hyphens = hyphenation
                     .as_deref()
                     .filter(|_| matches!(ellipsize, Ellipsize::None));
-                let hyphenating = hyphens.is_some();
                 let hyphen_w = hyphens.map_or(0., |h| h.width(font_size));
                 let points = |span: usize, word: usize| hyphens.map_or(&[][..], |h| h.points(span, word));
                 'outer: for (span_index, span) in self.spans.iter().enumerate() {
@@ -4026,23 +4086,53 @@ impl ShapeLine {
                                     width_before_last_blank = word_range_width;
                                 }
                                 word_range_width += word_width;
-                            } else if hyphenating
-                                && !points(span_index, i).is_empty()
-                                && self
-                                    .hyphen_split(
-                                        word,
-                                        points(span_index, i),
-                                        0,
-                                        width_opt.unwrap_or(f32::INFINITY)
-                                            - (current_visual_line.w + word_range_width)
-                                            - hyphen_w,
-                                        font_size,
-                                    )
-                                    .is_some()
-                            {
+                            } else if let Some(fresh) = hyphens.and_then(|_| {
+                                self.hyphen_at(
+                                    points(span_index, i),
+                                    span_index,
+                                    i,
+                                    current_visual_line.w + word_range_width,
+                                    width_opt.unwrap_or(f32::INFINITY),
+                                    hyphen_w,
+                                    font_size,
+                                )
+                            }) {
                                 // zgx: the word breaks with a hyphen where a part fits,
                                 // again on each line while the rest doesn't.
                                 let width = width_opt.unwrap_or(f32::INFINITY);
+                                if fresh {
+                                    // No part fits here: the line ends before the word,
+                                    // as a word wrapped whole ends it (without a blank
+                                    // before the word).
+                                    if word_range_width > 0. && i > 0 && span.words[i - 1].blank {
+                                        number_of_blanks = number_of_blanks.saturating_sub(1);
+                                        self.add_to_visual_line(
+                                            &mut current_visual_line,
+                                            span_index,
+                                            fitting_start,
+                                            WordGlyphPos::new(i - 1, 0),
+                                            width_before_last_blank,
+                                            number_of_blanks,
+                                        );
+                                    } else if word_range_width > 0. {
+                                        self.add_to_visual_line(
+                                            &mut current_visual_line,
+                                            span_index,
+                                            fitting_start,
+                                            WordGlyphPos::new(i, 0),
+                                            word_range_width,
+                                            number_of_blanks,
+                                        );
+                                    }
+                                    visual_lines.push(current_visual_line);
+                                    current_visual_line =
+                                        cached_visual_lines.pop().unwrap_or_default();
+                                    number_of_blanks = 0;
+                                    word_range_width = 0.;
+                                    fitting_start = WordGlyphPos::new(i, 0);
+                                    total_line_count += 1;
+                                    total_line_height += line_height;
+                                }
                                 let mut from = 0;
                                 let mut rest = word_width;
                                 while let Some((split, part)) = self.hyphen_split(

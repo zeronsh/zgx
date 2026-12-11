@@ -420,10 +420,11 @@ pub(crate) fn alignment(font: &zgx::text_layout::FontStyle) -> Option<cosmic_tex
         zgx::text_layout::TextAlign::Start => return None,
         zgx::text_layout::TextAlign::Left => cosmic_text::Align::Left,
         zgx::text_layout::TextAlign::Center => cosmic_text::Align::Center,
-        // The scene makes `End` its side for the line's direction.
-        zgx::text_layout::TextAlign::Right | zgx::text_layout::TextAlign::End => {
-            cosmic_text::Align::Right
-        }
+        zgx::text_layout::TextAlign::Right => cosmic_text::Align::Right,
+        // The scene makes a plain text's `End` its side for its direction;
+        // a paragraph's runs keep it, their line's end (its left, right to
+        // left), as cosmic-text's `End` is.
+        zgx::text_layout::TextAlign::End => cosmic_text::Align::End,
         zgx::text_layout::TextAlign::Justify => cosmic_text::Align::Justified,
     })
 }
@@ -535,6 +536,20 @@ pub fn set_buffer_text(
     } else {
         let spans = fallback_spans(fonts, text, font, base.clone());
         buffer.set_rich_text(spans, &base, Shaping::Advanced, alignment(font));
+    }
+    // A buffer wraps as cosmic-text's default (`wrap`'s for text breaking
+    // its words) until any text keeps its words whole.
+    if zgx::text_layout::FontFeatures::words_kept_anywhere() {
+        buffer.set_wrap(wrap(font));
+    }
+}
+/// How `font`'s lines wrap: between words, and a word too wide for any
+/// line between its graphemes, unless it keeps its words whole (CSS's
+/// `overflow-wrap: normal`, `FontFeatures::keep_words`).
+pub(crate) fn wrap(font: &zgx::text_layout::FontStyle) -> cosmic_text::Wrap {
+    match font.features.keep_words() {
+        true => cosmic_text::Wrap::Word,
+        false => cosmic_text::Wrap::WordOrGlyph,
     }
 }
 /// A caret position in shaped text.
@@ -1703,6 +1718,67 @@ mod visual_line_tests {
         assert!(shaped.hit_test(0., 0.).is_some());
     }
 
+    /// A word no line holds whole, after one that fills the line: it starts
+    /// the next line and breaks there with hyphens, as Chrome's `hyphens:
+    /// auto` does, not between its letters.
+    #[cfg(feature = "hyphens")]
+    #[test]
+    fn a_word_wider_than_the_line_hyphenates_from_the_next() {
+        use zgx::text_layout::{FontFeatures, FontStyle};
+        let mut fonts = crate::font_cache::system_fonts();
+        let text = "understanding incomprehensibilities";
+        let hyphenated = FontStyle {
+            features: FontFeatures::default().with_hyphens(true),
+            ..FontStyle::default()
+        };
+        // The line holds "understanding" and 4px: no syllable and hyphen.
+        let first = ShapedText::with_font(&mut fonts, "understanding", 18., None, &hyphenated);
+        let width = first.buffer.layout_runs().next().unwrap().line_w + 4.;
+        let shaped = ShapedText::with_font(&mut fonts, text, 18., Some(width), &hyphenated);
+        let rows: Vec<Vec<(usize, usize)>> = (shaped.buffer.layout_runs())
+            .map(|run| run.glyphs.iter().map(|g| (g.start, g.end)).collect())
+            .collect();
+        assert!(rows.len() > 2, "{rows:?}");
+        // "understanding" alone, then each line but the last ends with a
+        // hyphen.
+        assert!(rows[0].iter().all(|g| g.1 <= 14), "{rows:?}");
+        for row in &rows[1..rows.len() - 1] {
+            assert!(row.last().is_some_and(|(s, e)| s == e), "{rows:?}");
+        }
+        assert_eq!(rows.last().unwrap().last().unwrap().1, text.len());
+    }
+
+    /// A paragraph's last word breaks with a hyphen only where no line holds
+    /// it, as Chrome's: one that fits the next line goes there whole, and the
+    /// same word with another after it breaks.
+    #[cfg(feature = "hyphens")]
+    #[test]
+    fn a_paragraphs_last_word_hyphenates_only_when_no_line_holds_it() {
+        use zgx::text_layout::{FontFeatures, FontStyle};
+        let mut fonts = crate::font_cache::system_fonts();
+        let hyphenated = FontStyle {
+            features: FontFeatures::default().with_hyphens(true),
+            ..FontStyle::default()
+        };
+        let first = ShapedText::with_font(&mut fonts, "unrecognizable.", 18., None, &hyphenated);
+        let width = first.buffer.layout_runs().next().unwrap().line_w + 4.;
+        let mut rows = |text: &str| -> Vec<Vec<(usize, usize)>> {
+            let shaped = ShapedText::with_font(&mut fonts, text, 18., Some(width), &hyphenated);
+            (shaped.buffer.layout_runs())
+                .map(|run| run.glyphs.iter().map(|g| (g.start, g.end)).collect())
+                .collect()
+        };
+        let hyphen = |rows: &[Vec<(usize, usize)>]| {
+            (rows.iter()).any(|row| row.iter().any(|(start, end)| start == end))
+        };
+        for last in ["go unrecognizable", "go unrecognizable. "] {
+            let rows = rows(last);
+            assert!(!hyphen(&rows) && rows.len() == 2, "{last:?}: {rows:?}");
+        }
+        let rows = rows("go unrecognizable go");
+        assert!(hyphen(&rows), "{rows:?}");
+    }
+
     /// A word that fills the line, then spaces: they hang past its end, as
     /// AppKit's text views hang them, and the caret after them stays at the
     /// line's end (it went to the text's start once the second space had no
@@ -2843,6 +2919,7 @@ fn rich_buffer_built<const BOX_SPANS: bool>(
         Shaping::Advanced,
         alignment(base.map_or(&default_font, |run| &run.font)),
     );
+    buffer.set_wrap(wrap(base.map_or(&default_font, |run| &run.font)));
     if boxes.is_some() {
         buffer.find_inline_boxes();
     }

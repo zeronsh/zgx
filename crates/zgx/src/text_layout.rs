@@ -223,6 +223,12 @@ type PlaceWords = fn(&str, f32, f32, f32, &mut dyn FnMut(Range<usize>, Rect)) ->
 /// `*b"liga"`; the last occurrence of a tag wins. Sorted storage gives equivalent
 /// declarations identical font-cache keys. Unsupported tags are ignored by fonts.
 type FeatureSettings = std::sync::Arc<[([u8; 4], u32)]>;
+/// zgx's own tags that any features made so far hold, of those paint and
+/// layout ask of every text (`FontFeatures::made`): a bit each, set as the
+/// settings are made (rarely: as styles change, not per frame) and never
+/// cleared. A process whose text has none asks this byte, not each text's
+/// settings.
+static MADE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// OpenType feature settings, canonical: each tag once, sorted. Empty
 /// uses the font's defaults.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -248,8 +254,33 @@ impl FontFeatures {
         if canonical.is_empty() {
             Self::default()
         } else {
-            Self(Some(canonical.into_iter().collect::<Vec<_>>().into()))
+            Self::noted(canonical.into_iter().collect::<Vec<_>>())
         }
+    }
+    /// Features of `settings` (sorted, each tag once), their tags of zgx's
+    /// that paint and layout ask noted in `MADE`.
+    fn noted(settings: Vec<([u8; 4], u32)>) -> Self {
+        let made = settings
+            .iter()
+            .fold(0, |made, (tag, _)| made | Self::made_bit(*tag));
+        if made != 0 {
+            MADE.fetch_or(made, std::sync::atomic::Ordering::Relaxed);
+        }
+        Self(Some(settings.into()))
+    }
+    /// `MADE`'s bit for `tag`, 0 for a tag not there.
+    fn made_bit(tag: [u8; 4]) -> u8 {
+        match tag {
+            Self::KEEP_WORDS => 1,
+            Self::RTL => 2,
+            _ => 0,
+        }
+    }
+    /// Whether any features made so far hold `tag` (one of `made_bit`'s):
+    /// if not, none of these do.
+    #[inline(always)]
+    fn made(tag: [u8; 4]) -> bool {
+        MADE.load(std::sync::atomic::Ordering::Relaxed) & Self::made_bit(tag) != 0
     }
     /// The settings, sorted by tag.
     pub fn settings(&self) -> &[([u8; 4], u32)] {
@@ -267,7 +298,36 @@ impl FontFeatures {
             Ok(at) => settings[at].1 = value,
             Err(at) => settings.insert(at, (tag, value)),
         }
-        Self(Some(settings.into()))
+        Self::noted(settings)
+    }
+    /// The value of one of zgx's own tags (`_` and three letters), if set.
+    /// The settings are sorted, so zgx's tags lie together: after any
+    /// beginning with a capital or a digit (vendors' own), before the
+    /// lowercase ones (registered features). Only their first bytes are
+    /// read until then: one for most text that has features at all (the
+    /// terminal's ligatures off), as a text's paint and layout ask per item.
+    #[inline]
+    fn own(&self, tag: [u8; 4]) -> Option<u32> {
+        let settings = self.0.as_deref()?;
+        match settings.first() {
+            Some((first, _)) if first[0] <= b'_' => Self::own_in(settings, tag),
+            _ => None,
+        }
+    }
+    /// `own`'s search, past its first tag: out of line, for the text whose
+    /// features hold zgx's tags or vendors' (few), apart from what paint and
+    /// layout ask of every text.
+    #[inline(never)]
+    fn own_in(settings: &[([u8; 4], u32)], tag: [u8; 4]) -> Option<u32> {
+        for &(at, value) in settings {
+            if at[0] > b'_' {
+                return None;
+            }
+            if at == tag {
+                return Some(value);
+            }
+        }
+        None
     }
     /// zgx's own tag for hyphenation (`_hyp`: no font's feature can have it,
     /// registered tags being lowercase letters and digits and font vendors'
@@ -280,9 +340,7 @@ impl FontFeatures {
     pub const HYPHENS: [u8; 4] = *b"_hyp";
     /// Whether words break at their hyphenation points (`HYPHENS`).
     pub fn hyphens(&self) -> bool {
-        self.settings()
-            .iter()
-            .any(|(tag, value)| *tag == Self::HYPHENS && *value != 0)
+        self.own(Self::HYPHENS).is_some_and(|value| value != 0)
     }
     /// These features, with words breaking at their hyphenation points or not.
     pub fn with_hyphens(&self, hyphens: bool) -> Self {
@@ -293,6 +351,64 @@ impl FontFeatures {
         let others = others.filter(|(tag, _)| *tag != Self::HYPHENS);
         Self::settled(others.chain(hyphens.then_some((Self::HYPHENS, 1))))
     }
+    /// zgx's own tag (`_kpw`, never given to a font, as `HYPHENS`): lines
+    /// break only between words, and a word wider than its line runs out of
+    /// it, as CSS's `overflow-wrap: normal`. Without it such a word breaks
+    /// between its graphemes (`overflow-wrap: anywhere`). In the features,
+    /// not a field of `FontStyle`, so text without it (most) compares,
+    /// copies and builds as it did.
+    #[doc(hidden)]
+    pub const KEEP_WORDS: [u8; 4] = *b"_kpw";
+    /// Whether lines keep words whole (`KEEP_WORDS`).
+    #[doc(hidden)]
+    #[inline]
+    pub fn keep_words(&self) -> bool {
+        Self::made(Self::KEEP_WORDS) && self.own(Self::KEEP_WORDS).is_some_and(|value| value != 0)
+    }
+    /// Whether any text could keep its words whole (`keep_words`): false
+    /// until features holding `KEEP_WORDS` are made. For a loop over many
+    /// texts to ask once.
+    #[doc(hidden)]
+    #[inline]
+    pub fn words_kept_anywhere() -> bool {
+        Self::made(Self::KEEP_WORDS)
+    }
+    /// These features, keeping words whole or not (`KEEP_WORDS`).
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn with_keep_words(&self, keep: bool) -> Self {
+        if self.keep_words() == keep {
+            return self.clone();
+        }
+        let others = self.settings().iter().copied();
+        let others = others.filter(|(tag, _)| *tag != Self::KEEP_WORDS);
+        Self::settled(others.chain(keep.then_some((Self::KEEP_WORDS, 1))))
+    }
+    /// zgx's own tag (`_rtl`, never given to a font, as `HYPHENS`): a text's
+    /// paragraphs run right to left (CSS's `direction: rtl`), the bidi
+    /// algorithm's base level. The scene sets it from its node's direction
+    /// (`Scene::set_font`): in the features, not a field of `FontStyle`, so
+    /// text left to right (most) compares, copies and builds as it did.
+    #[doc(hidden)]
+    pub const RTL: [u8; 4] = *b"_rtl";
+    /// Whether these say paragraphs run right to left (`RTL`).
+    #[doc(hidden)]
+    pub fn rtl(&self) -> bool {
+        Self::made(Self::RTL) && self.own(Self::RTL).is_some_and(|value| value != 0)
+    }
+    /// These features, with paragraphs right to left or not (`RTL`).
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn with_rtl(&self, rtl: bool) -> Self {
+        if self.rtl() == rtl {
+            return self.clone();
+        }
+        let others = self.settings().iter().copied();
+        let others = others.filter(|(tag, _)| *tag != Self::RTL);
+        Self::settled(others.chain(rtl.then_some((Self::RTL, 1))))
+    }
     /// zgx's own tag for the language a text's Han characters are in
     /// (`_han`, never given to a font, as `HYPHENS`): its `lang`'s
     /// (`Styled::lang`), which the shaper takes their fallback fonts by.
@@ -301,10 +417,7 @@ impl FontFeatures {
     pub const HAN: [u8; 4] = *b"_han";
     /// What these say of Han characters' language (`HAN`): 0 for nothing.
     pub fn han(&self) -> u32 {
-        self.settings()
-            .iter()
-            .find(|(tag, _)| *tag == Self::HAN)
-            .map_or(0, |(_, value)| *value)
+        self.own(Self::HAN).unwrap_or(0)
     }
     /// These features, saying Han characters are in `han`'s language (0:
     /// saying nothing).
@@ -322,9 +435,7 @@ impl FontFeatures {
     const INHERITS: [u8; 4] = *b"_inh";
     /// Whether these go over the inherited features (`INHERITS`).
     pub(crate) fn inherits(&self) -> bool {
-        self.settings()
-            .iter()
-            .any(|(tag, _)| *tag == Self::INHERITS)
+        self.own(Self::INHERITS).is_some()
     }
     /// A style's features saying only that Han characters are in `han`'s
     /// language, over the inherited ones (`Styled::lang`).
@@ -352,9 +463,7 @@ impl FontFeatures {
     const INHERITED: [u8; 4] = *b"_hin";
     /// Whether their language is inherited (`INHERITED`), not their own.
     pub(crate) fn inherited_han(&self) -> bool {
-        self.settings()
-            .iter()
-            .any(|(tag, _)| *tag == Self::INHERITED)
+        self.own(Self::INHERITED).is_some()
     }
     /// These, their language `han` inherited (`INHERITED`), or saying none
     /// with 0.
