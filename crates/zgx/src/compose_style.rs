@@ -1383,7 +1383,6 @@ pub(crate) fn mount_style_with_intrinsic(
             || resolved.overflow().italic.is_none()
             || resolved.line_height.is_none()
             || resolved.rare().letter_spacing.is_none()
-            || resolved.rare().keep_words.is_none()
             || resolved.rare().underline.is_none()
             || resolved.rare().underline_offset.is_none();
         let parent_version = inherited.version();
@@ -1448,10 +1447,6 @@ pub(crate) fn mount_style_with_intrinsic(
                         .letter_spacing
                         .unwrap_or(parent.font.letter_spacing),
                     masked: false,
-                    keep_words: resolved
-                        .rare()
-                        .keep_words
-                        .unwrap_or(parent.font.keep_words),
                     underline: {
                         let rare = resolved.rare();
                         let offset = rare

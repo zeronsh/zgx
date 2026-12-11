@@ -204,7 +204,6 @@ const RANGES_KEPT: usize = 2048;
 pub(super) fn qualifies(font: &FontStyle) -> bool {
     font.fallbacks.is_empty()
         && !font.masked
-        && !font.keep_words
         && font.letter_spacing == zgx::text_layout::LetterSpacing::ZERO
         // Justified lines widen at their blanks: laid out by the buffer.
         && font.align != zgx::text_layout::TextAlign::Justify
@@ -212,7 +211,7 @@ pub(super) fn qualifies(font: &FontStyle) -> bool {
             .features
             .settings()
             .iter()
-            .any(|(tag, _)| *tag == FontFeatures::HYPHENS)
+            .any(|(tag, _)| [FontFeatures::HYPHENS, FontFeatures::KEEP_WORDS].contains(tag))
 }
 
 impl WordCache {

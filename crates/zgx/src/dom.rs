@@ -2696,11 +2696,12 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
     {
         let _ = write!(css, "letter-spacing:{}px;", num(spacing.pixels()));
     }
-    if let Some(keep) = r.keep_words {
-        css.push_str(if keep {
-            "overflow-wrap:normal;"
-        } else {
-            "overflow-wrap:anywhere;"
+    // Whether lines keep words whole (`FontFeatures::KEEP_WORDS`): features
+    // set replace the inherited ones in zgx, so they say theirs.
+    if let Some(features) = r.font_features.as_ref().filter(|f| !f.inherits()) {
+        css.push_str(match features.keep_words() {
+            true => "overflow-wrap:normal;",
+            false => "overflow-wrap:anywhere;",
         });
     }
     if r.underline == Some(true) {

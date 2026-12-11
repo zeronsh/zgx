@@ -293,6 +293,33 @@ impl FontFeatures {
         let others = others.filter(|(tag, _)| *tag != Self::HYPHENS);
         Self::settled(others.chain(hyphens.then_some((Self::HYPHENS, 1))))
     }
+    /// zgx's own tag (`_kpw`, never given to a font, as `HYPHENS`): lines
+    /// break only between words, and a word wider than its line runs out of
+    /// it, as CSS's `overflow-wrap: normal`. Without it such a word breaks
+    /// between its graphemes (`overflow-wrap: anywhere`). In the features,
+    /// not a field of `FontStyle`, so text without it (most) compares,
+    /// copies and builds as it did.
+    #[doc(hidden)]
+    pub const KEEP_WORDS: [u8; 4] = *b"_kpw";
+    /// Whether lines keep words whole (`KEEP_WORDS`).
+    #[doc(hidden)]
+    pub fn keep_words(&self) -> bool {
+        self.0.as_deref().is_some_and(|settings| {
+            (settings.iter()).any(|(tag, value)| *tag == Self::KEEP_WORDS && *value != 0)
+        })
+    }
+    /// These features, keeping words whole or not (`KEEP_WORDS`).
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn with_keep_words(&self, keep: bool) -> Self {
+        if self.keep_words() == keep {
+            return self.clone();
+        }
+        let others = self.settings().iter().copied();
+        let others = others.filter(|(tag, _)| *tag != Self::KEEP_WORDS);
+        Self::settled(others.chain(keep.then_some((Self::KEEP_WORDS, 1))))
+    }
     /// zgx's own tag for the language a text's Han characters are in
     /// (`_han`, never given to a font, as `HYPHENS`): its `lang`'s
     /// (`Styled::lang`), which the shaper takes their fallback fonts by.
@@ -540,11 +567,6 @@ pub struct FontStyle {
     /// Shown masked, a bullet per character (a password field's text). Set
     /// by an editor on its own text; never inherited.
     pub masked: bool,
-    /// CSS's `overflow-wrap: normal`: lines break only between words, and a
-    /// word wider than its line runs out of it. Unset, such a word breaks
-    /// between its graphemes (`overflow-wrap: anywhere`). Inherited.
-    #[doc(hidden)]
-    pub keep_words: bool,
     /// Underlined (CSS `text-decoration: underline`): inherited.
     pub underline: Option<TextUnderline>,
 }
@@ -579,7 +601,6 @@ impl Default for FontStyle {
                 EMPTY.get_or_init(|| std::sync::Arc::from([])).clone()
             },
             masked: false,
-            keep_words: false,
             underline: None,
         }
     }

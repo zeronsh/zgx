@@ -2132,7 +2132,7 @@ fn shadow_hole_radius(own: [f32; 4], corners: [f32; 4]) -> f32 {
         .filter(|(_, shadow)| *shadow <= 0.)
         .fold(0., |most, (own, _)| most.max(*own))
 }
-/// A text keeping its words whole's own clip (`FontStyle::keep_words`): a
+/// A text keeping its words whole's own clip (`FontFeatures::keep_words`): a
 /// word wider than its line runs out of its box's sides, as CSS's
 /// `overflow-wrap: normal` lets it, within `clip` (its ancestors'); its box
 /// still cuts above and below. (The scene's ink of it holds its lines as
@@ -11084,7 +11084,7 @@ impl GpuRenderer {
                 {
                     let clip = item.clip.unwrap_or(viewport);
                     let mut own = clip.intersection(item.bounds).unwrap_or_default();
-                    if item.font.keep_words {
+                    if item.font.features.keep_words() {
                         own = overflowing_words(clip, item.bounds);
                     }
                     match scene.has_text_shadows() {

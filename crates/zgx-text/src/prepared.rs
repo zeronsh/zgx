@@ -2059,7 +2059,11 @@ impl TextCache {
             }
             // Text that keeps its words whole is measured by cosmic-text's
             // line breaking, as it is laid out.
-            let compact = match key.spans.iter().any(|(_, font, ..)| font.keep_words) {
+            let compact = match key
+                .spans
+                .iter()
+                .any(|(_, font, ..)| font.features.keep_words())
+            {
                 true => None,
                 false => Compact::of(&lines, metrics.font_size, &mut self.slab),
             };

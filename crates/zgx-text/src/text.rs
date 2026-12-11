@@ -540,9 +540,9 @@ pub fn set_buffer_text(
 }
 /// How `font`'s lines wrap: between words, and a word too wide for any
 /// line between its graphemes, unless it keeps its words whole (CSS's
-/// `overflow-wrap: normal`, `FontStyle::keep_words`).
+/// `overflow-wrap: normal`, `FontFeatures::keep_words`).
 pub(crate) fn wrap(font: &zgx::text_layout::FontStyle) -> cosmic_text::Wrap {
-    match font.keep_words {
+    match font.features.keep_words() {
         true => cosmic_text::Wrap::Word,
         false => cosmic_text::Wrap::WordOrGlyph,
     }

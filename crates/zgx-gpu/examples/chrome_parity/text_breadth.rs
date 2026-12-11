@@ -7,7 +7,7 @@
 //! scenes compare that).
 use super::*;
 use zgx::scene::Direction;
-use zgx::text_layout::{FontFamily, TextAlign};
+use zgx::text_layout::{FontFamily, FontFeatures, TextAlign};
 
 /// How a run of text is set, in both.
 #[derive(Clone, Copy)]
@@ -140,7 +140,7 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
         style.push_str(";white-space:pre-wrap");
     }
     if block.keep_words {
-        v = v.keep_words(true);
+        v = v.font_features(FontFeatures::default().with_keep_words(true));
         style.push_str(";overflow-wrap:normal");
     }
     if let Some(opacity) = block.opacity {

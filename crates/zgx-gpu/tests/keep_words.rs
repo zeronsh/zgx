@@ -1,9 +1,9 @@
-//! Text that keeps its words whole (`FontStyle::keep_words`, CSS's
+//! Text that keeps its words whole (`FontFeatures::keep_words`, CSS's
 //! `overflow-wrap: normal`) breaks only between words: a word wider than
 //! its line runs out of it, as Chrome draws it. zgx broke it between its
 //! graphemes, as it still does by default (`overflow-wrap: anywhere`).
 use std::sync::Arc;
-use zgx::text_layout::{FontFamily, FontStyle};
+use zgx::text_layout::{FontFamily, FontFeatures, FontStyle};
 use zgx_gpu::{GpuRenderer, text::FontData};
 
 const GEIST: &[u8] = include_bytes!("fonts/GeistVariable-subset.ttf");
@@ -21,7 +21,7 @@ fn a_word_wider_than_its_line_runs_out_of_it_whole() {
     for keep_words in [true, false] {
         let font = FontStyle {
             family: FontFamily::Named("Geist".into()),
-            keep_words,
+            features: FontFeatures::default().with_keep_words(keep_words),
             ..Default::default()
         };
         let (places, ..) =
@@ -68,7 +68,7 @@ fn a_kept_word_draws_past_its_box() {
                 .top(4.)
                 .w(60.)
                 .text_wrap(true)
-                .keep_words(true)
+                .font_features(FontFeatures::default().with_keep_words(true))
                 .text_size(16.)
                 .text_color(Color(0, 0, 0, 255)),
         ),
