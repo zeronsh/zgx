@@ -48,7 +48,7 @@ An SVG, from a file or from markup, drawn as vectors at every scale; `tint` reco
 | --- | --- | --- | --- |
 | `src` | `Reactive<string>` | `src` or `code` | a path; a state or function swaps it, and may return `"code:" .. markup` |
 | `code` | `string` | | SVG markup |
-| `tint` | `Reactive<Color>` | none | every painted pixel in this color, keeping its alpha (a state or function re-tints); `"currentColor"` takes the text color the node inherits, as CSS's does, so an icon follows its button's `color` and `hover` color |
+| `tint` | `Reactive<Color>` | none | every painted pixel in this color, keeping its alpha (a state or function re-tints); `"currentColor"` takes the text color the node inherits, as CSS's does, so an icon follows its button's `color` and `hover` color; an SVG that names `currentColor` paints it there and keeps its other colors (a two-tone icon), any other is painted in it whole |
 | `label` | `string` | `""` | its accessible name |
 | `w`, `h` | `Length` | the SVG's size | |
 
