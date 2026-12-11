@@ -64,12 +64,33 @@ use swash::zeno::{Placement, Vector, Verb};
 /// an image) and its rows top-down.
 #[doc(hidden)]
 pub fn skia_glyph_mask(points: &[Vector], verbs: &[Verb], offset: Vector) -> (Placement, Vec<u8>) {
-    // Sized for the glyph: no regrowth (an implicit move after a close is
-    // rare and grows them).
-    let mut path = Path {
-        pts: Vec::with_capacity(points.len() + 1),
-        verbs: Vec::with_capacity(verbs.len() + 1),
-    };
+    with_scratch(|scratch| {
+        // The path in the scratch's vectors, given back after: sized for the
+        // glyph, no regrowth (an implicit move after a close is rare and
+        // grows them).
+        let mut path = Path {
+            pts: core::mem::take(&mut scratch.pts),
+            verbs: core::mem::take(&mut scratch.verbs),
+        };
+        path.pts.clear();
+        path.verbs.clear();
+        path.pts.reserve(points.len() + 1);
+        path.verbs.reserve(verbs.len() + 1);
+        let mask = glyph_mask(&mut path, scratch, points, verbs, offset);
+        (scratch.pts, scratch.verbs) = (path.pts, path.verbs);
+        scratch.trim();
+        mask
+    })
+}
+
+/// `skia_glyph_mask` into `path` (empty), with `scratch`'s other vectors.
+fn glyph_mask(
+    path: &mut Path,
+    scratch: &mut Scratch,
+    points: &[Vector],
+    verbs: &[Verb],
+    offset: Vector,
+) -> (Placement, Vec<u8>) {
     let mut at = 0;
     // Skia's path: y down (fontations' pen negates y), then the subpixel
     // offset (`SkPath::makeOffset`), down for a positive y here.
@@ -150,14 +171,13 @@ pub fn skia_glyph_mask(points: &[Vector], verbs: &[Verb], offset: Vector) -> (Pl
         p.x += tx;
         p.y += ty;
     }
-    let mut data = vec![0; (width * height) as usize];
-    let raw = Raw::new(&path, Rect {
+    let raw = Raw::new(path, Rect {
         l: bounds.l + tx,
         t: bounds.t + ty,
         r: bounds.r + tx,
         b: bounds.b + ty,
     });
-    anti_fill_path(&raw, &mut data, width, height);
+    let data = anti_fill_path(&raw, scratch, width, height);
     let placement = Placement {
         left: ir.l,
         top: -ir.t,
@@ -165,6 +185,55 @@ pub fn skia_glyph_mask(points: &[Vector], verbs: &[Verb], offset: Vector) -> (Pl
         height: height as u32,
     };
     (placement, data)
+}
+
+/// What a glyph's fill needs beside its mask, kept from glyph to glyph on a
+/// thread (`with_scratch`): its path, its edges, the order they were sorted
+/// in and a row of runs.
+#[derive(Default)]
+struct Scratch {
+    pts: Vec<P>,
+    verbs: Vec<PVerb>,
+    edges: Vec<Edge>,
+    list: Vec<u32>,
+    row: Vec<u8>,
+}
+
+impl Scratch {
+    /// Bytes kept past a glyph that needed more (a huge one's), let go.
+    const KEPT: usize = 64 << 10;
+
+    fn trim(&mut self) {
+        let bytes = self.pts.capacity() * core::mem::size_of::<P>()
+            + self.verbs.capacity()
+            + self.edges.capacity() * core::mem::size_of::<Edge>()
+            + self.list.capacity() * 4
+            + self.row.capacity();
+        if bytes > Self::KEPT {
+            *self = Scratch::default();
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    static SCRATCH: core::cell::RefCell<Scratch> = core::cell::RefCell::new(Scratch::default());
+}
+
+/// `f` with this thread's `Scratch` (a fresh one without `std`, or when
+/// it's in use).
+fn with_scratch<R>(f: impl FnOnce(&mut Scratch) -> R) -> R {
+    #[cfg(feature = "std")]
+    {
+        SCRATCH.with(|scratch| match scratch.try_borrow_mut() {
+            Ok(mut scratch) => f(&mut scratch),
+            Err(_) => f(&mut Scratch::default()),
+        })
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        f(&mut Scratch::default())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1484,10 +1553,15 @@ const HEAD: u32 = 0;
 const TAIL: u32 = 1;
 
 impl Edges {
-    fn build(raw: &Raw) -> Self {
+    /// `raw`'s edges, in `e` and `list` (a scratch's, cleared).
+    fn build(raw: &Raw, mut e: Vec<Edge>, mut list: Vec<u32>) -> Self {
+        e.clear();
+        list.clear();
+        e.reserve(raw.pts.len() + 2);
+        list.reserve(raw.pts.len());
         let mut edges = Edges {
-            e: Vec::with_capacity(raw.pts.len() + 2),
-            list: Vec::with_capacity(raw.pts.len()),
+            e,
+            list,
             can_cull_to_the_right: !raw.convex,
         };
         edges.e.push(Edge::ZERO);
@@ -1665,6 +1739,7 @@ impl Edges {
         head.dy = MAX_S32;
         head.upper_x = MIN_S32;
         self.e[first as usize].prev = HEAD;
+        self.list = list;
         let tail = &mut self.e[TAIL as usize];
         tail.prev = last;
         tail.next = NONE;
@@ -2232,39 +2307,68 @@ fn mask_blit_v(m: &mut MaskRows, x: i32, y: i32, height: i32, alpha: u8) {
 // ---------------------------------------------------------------------------
 // The fill (SkScan_AAAPath).
 
-fn anti_fill_path(raw: &Raw, px: &mut [u8], w: i32, h: i32) {
+/// The glyph's mask, `w` by `h`, `raw` filled into it.
+fn anti_fill_path(raw: &Raw, scratch: &mut Scratch, w: i32, h: i32) -> Vec<u8> {
     let ir = raw.bounds.round_out();
     let clip = IRect { l: 0, t: 0, r: w, b: h };
+    let n = (w * h) as usize;
     if ir.is_empty() {
-        return;
+        return vec![0; n];
     }
-    let mut dev = Device { px, w, h };
     if MaskRows::can_handle(&ir) {
-        if try_blit_fat_anti_rect(&mut dev, raw, &clip) {
-            return;
+        // The mask additive blitter's rows over the image's own: the image
+        // with a byte of slack at either end, which `finish` would copy
+        // row by row onto the clear image, moved down one instead.
+        let mut data = vec![0; n + 2];
+        if try_blit_fat_anti_rect(&mut Device { px: &mut data[..n], w, h }, raw, &clip) {
+            data.truncate(n);
+            return data;
         }
+        let whole = ir == clip;
         let rows = MaskRows {
-            storage: vec![0; (ir.width() * ir.height() + 2) as usize],
+            storage: match whole {
+                true => data,
+                false => vec![0; (ir.width() * ir.height() + 2) as usize],
+            },
             left: ir.l,
             top: ir.t,
             width: ir.width(),
             height: ir.height(),
         };
         let mut blitter = Blitter {
-            dev,
+            dev: Device { px: &mut [], w: 0, h: 0 },
             mode: Mode::Mask(rows),
         };
-        aaa_fill_path(raw, &clip, &mut blitter, ir.t, ir.b);
-        blitter.finish();
+        aaa_fill_path(raw, scratch, &clip, &mut blitter, ir.t, ir.b);
+        let Mode::Mask(rows) = blitter.mode else {
+            return vec![0; n];
+        };
+        if whole {
+            let mut data = rows.storage;
+            data.copy_within(1..n + 1, 0);
+            data.truncate(n);
+            return data;
+        }
+        let mut data = vec![0; n];
+        Blitter {
+            dev: Device { px: &mut data, w, h },
+            mode: Mode::Mask(rows),
+        }
+        .finish();
+        data
     } else {
+        let mut data = vec![0; n];
         let sect = IRect {
             l: ir.l.max(clip.l),
             t: ir.t.max(clip.t),
             r: ir.r.min(clip.r),
             b: ir.b.min(clip.b),
         };
+        let mut row = core::mem::take(&mut scratch.row);
+        row.clear();
+        row.resize(sect.width().max(0) as usize, 0);
         let runs = Runs {
-            row: vec![0; sect.width().max(0) as usize],
+            row,
             curr_y: sect.t - 1,
             left: sect.l,
             width: sect.width(),
@@ -2272,11 +2376,15 @@ fn anti_fill_path(raw: &Raw, px: &mut [u8], w: i32, h: i32) {
             safe: !raw.convex,
         };
         let mut blitter = Blitter {
-            dev,
+            dev: Device { px: &mut data, w, h },
             mode: Mode::Runs(runs),
         };
-        aaa_fill_path(raw, &clip, &mut blitter, ir.t, ir.b);
-        blitter.finish();
+        aaa_fill_path(raw, scratch, &clip, &mut blitter, ir.t, ir.b);
+        blitter.flush();
+        if let Mode::Runs(runs) = blitter.mode {
+            scratch.row = runs.row;
+        }
+        data
     }
 }
 
@@ -2300,8 +2408,15 @@ fn try_blit_fat_anti_rect(dev: &mut Device, raw: &Raw, clip: &IRect) -> bool {
     true
 }
 
-fn aaa_fill_path(raw: &Raw, clip: &IRect, blitter: &mut Blitter, start_y: i32, stop_y: i32) {
-    let mut edges = Edges::build(raw);
+fn aaa_fill_path(raw: &Raw, scratch: &mut Scratch, clip: &IRect, blitter: &mut Blitter, start_y: i32, stop_y: i32) {
+    let e = core::mem::take(&mut scratch.edges);
+    let list = core::mem::take(&mut scratch.list);
+    let mut edges = Edges::build(raw, e, list);
+    fill_edges(raw, &mut edges, clip, blitter, start_y, stop_y);
+    (scratch.edges, scratch.list) = (edges.e, edges.list);
+}
+
+fn fill_edges(raw: &Raw, edges: &mut Edges, clip: &IRect, blitter: &mut Blitter, start_y: i32, stop_y: i32) {
     let count = edges.list.len();
     if count == 0 {
         return;
@@ -2315,10 +2430,10 @@ fn aaa_fill_path(raw: &Raw, clip: &IRect, blitter: &mut Blitter, start_y: i32, s
         right_bound = right_bound.min(int_to_fixed(ir.r));
     }
     if raw.convex && count >= 2 {
-        walk_convex_edges(&mut edges, blitter, stop_y, left_bound, right_bound);
+        walk_convex_edges(edges, blitter, stop_y, left_bound, right_bound);
     } else {
         let skip_intersect = raw.pts.len() > ((stop_y - start_y) * 2) as usize;
-        walk_edges(&mut edges, blitter, start_y, stop_y, left_bound, right_bound, skip_intersect);
+        walk_edges(edges, blitter, start_y, stop_y, left_bound, right_bound, skip_intersect);
     }
 }
 
