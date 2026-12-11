@@ -78,7 +78,7 @@ ui.button                                 button
 ui.call                                   luau-only: a script calling its Rust host for a result; an Odin app is its own host and calls its procs.
 ui.call_sync                              luau-only: a script calling its Rust host now; an Odin app is its own host and calls its procs.
 ui.column                                 column
-ui.component                              luau-only: Luau needs it to make an instance per use; an Odin proc returning a Node already is one.
+ui.component                              luau-only: Luau needs it to make an instance per use; an Odin proc returning a Node is one wherever it is built (component, a row, a branch), and what its build makes with use_state, use_effect and use_computed is the instance's.
 ui.computed                               computed
 ui.contribute                             contribute
 ui.div                                    div

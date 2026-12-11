@@ -106,4 +106,4 @@ ui.sorted                         luau-only: zgx's Rust API has no sorted state 
 ui.task                           odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 ui.try                            luau-only: catches an error a script raised; Rust and Odin return failures as values beside the result, so there is nothing to catch
 ui.use_context                    use_context
-ui.use_state                      state
+ui.use_state                      use_state

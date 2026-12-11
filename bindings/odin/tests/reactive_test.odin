@@ -351,3 +351,81 @@ rows_read_what_the_nodes_above_their_builder_provided :: proc(t: ^testing.T) {
 	testing.expect(t, ui.has_text(h, "switch 2: dark"))
 	testing.expect(t, ui.has_text(h, "hidden: dark"))
 }
+
+// What a branch's build owns (`use_*`), and what it saw of `scoped_tick`.
+@(thread_local)
+scoped_runs: int
+@(thread_local)
+scoped_tick: ui.Int
+Branch_Seen :: struct {
+	runs: int,
+}
+scoped_branch :: proc() -> ui.Node {
+	seen := ui.use_new(Branch_Seen)
+	ui.use_effect(proc(s: ^Branch_Seen) {
+		ui.get(scoped_tick)
+		s.runs += 1
+		scoped_runs += 1
+	}, seen)
+	doubled := ui.use_computed(proc() -> int {return 2 * ui.get(scoped_tick)})
+	return ui.text({"doubled ", doubled})
+}
+
+@(test)
+what_a_build_owns_goes_with_what_it_built :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	scoped_runs = 0
+	scoped_tick = ui.state(0)
+	open := ui.state(true)
+	ui.mount(h, ui.column({ui.show(open, scoped_branch)}))
+	testing.expect_value(t, scoped_runs, 1)
+	ui.set(scoped_tick, 1)
+	testing.expect_value(t, scoped_runs, 2)
+	testing.expect(t, ui.has_text(h, "doubled 2"))
+	// Gone, its effect stops.
+	ui.set(open, false)
+	testing.expect(t, !ui.has_text(h, "doubled 2"))
+	ui.set(scoped_tick, 2)
+	testing.expect_value(t, scoped_runs, 2)
+	// Shown again: a build of its own, made anew.
+	ui.set(open, true)
+	testing.expect_value(t, scoped_runs, 3)
+	testing.expect(t, ui.has_text(h, "doubled 4"))
+	ui.set(scoped_tick, 3)
+	testing.expect_value(t, scoped_runs, 4)
+	// Made outside a build, the app's: it runs on.
+	outside := ui.use_effect(proc() {
+		ui.get(scoped_tick)
+		scoped_runs += 10
+	})
+	defer ui.release_effect(outside)
+	ui.set(open, false)
+	ui.set(scoped_tick, 4)
+	testing.expect_value(t, scoped_runs, 24)
+}
+
+bump :: proc(n: ui.Int) {ui.add(n, 1)}
+counted_row :: proc(r: ui.Row) -> ui.Node {
+	n := ui.use_state(0)
+	return ui.row({
+		ui.button({ui.on_click(bump, n), fmt.tprintf("row %d", r.index)}),
+		ui.text({fmt.tprintf("count %d: ", r.index), n}),
+	})
+}
+
+@(test)
+each_row_keeps_a_state_of_its_own :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	shown := ui.state(true)
+	ui.mount(h, ui.column({ui.show(shown, proc() -> ui.Node {return ui.each({count = 2, row = counted_row})})}))
+	testing.expect(t, ui.click(h, "row 1"))
+	testing.expect(t, ui.click(h, "row 1"))
+	testing.expect(t, ui.has_text(h, "count 0: 0"))
+	testing.expect(t, ui.has_text(h, "count 1: 2"))
+	// Made again, its rows are new.
+	ui.set(shown, false)
+	ui.set(shown, true)
+	testing.expect(t, ui.has_text(h, "count 1: 0"))
+}

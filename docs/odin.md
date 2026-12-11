@@ -161,6 +161,14 @@ What's the same:
   `ui.effect`, `ui.batch`, `ui.after`, `ui.every`. A state given to an
   element *is* its binding: `ui.text({"Clicked ", count, " times"})`
   updates as `count` changes, with no proc run, as a Luau template does.
+- **What a build owns.** `ui.use_state`, `ui.use_effect`, `ui.use_computed`
+  and `ui.use_new(T)` (a `T` on the heap) made in a component's build, a
+  row's, or what `show`, `switch_view` and `tabs` build, are that
+  instance's, as Luau's `ui.use_state` is: each row's own, and let go as
+  what the build made goes (an effect stops, memory is freed). A row
+  scrolled out of a list and back is made anew. `ui.state`, `ui.effect`
+  and `ui.computed` are the app's wherever they are made, until
+  `ui.release_state`, `ui.release_effect` or `ui.release_computed`.
 - **Lists.** `ui.list({count = n, row = row_proc, key = key_proc})` is
   Luau's virtual list: rows are made as they come into view, keyed rows
   keep their elements as their items move. `ui.each` builds every row, for
