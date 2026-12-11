@@ -1092,7 +1092,15 @@ enum Format {
 }
 /// `image` as `format`'s file, by zgx-decode's encoders: the same bytes
 /// on the desktop and in a page.
-fn encode(image: &zgx::image::ImageData, format: Format) -> Result<Vec<u8>, String> {
+fn encode(
+    // Unread by a build with none of them.
+    #[cfg_attr(
+        not(any(feature = "png", feature = "jpeg", feature = "webp")),
+        expect(unused_variables)
+    )]
+    image: &zgx::image::ImageData,
+    format: Format,
+) -> Result<Vec<u8>, String> {
     #[allow(unused_variables)]
     let without = |what: &str| -> Result<Vec<u8>, String> {
         Err(format!("zgx-script is built without `{what}`"))
