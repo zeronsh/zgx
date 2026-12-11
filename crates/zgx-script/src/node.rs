@@ -2415,6 +2415,8 @@ props! {
     // (the C interface's, Odin's `Style`).
     "filter" => Filter: Str,
     "clip_path" => ClipPath: Str,
+    "mask_image" => MaskImage: Str, "mask_size" => MaskSize: Str,
+    "mask_position" => MaskPosition: Str, "mask_repeat" => MaskRepeat: Str,
 }
 
 /// Per-script data the `ui` library reads.

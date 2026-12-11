@@ -166,7 +166,7 @@ fn color_value(Color(r, g, b, a): Color) -> String {
 }
 /// `text` split at `on` outside parentheses, each part trimmed (runs of
 /// spaces, for `' '`, one break).
-fn split_top(text: &str, on: char) -> Vec<&str> {
+pub(crate) fn split_top(text: &str, on: char) -> Vec<&str> {
     let mut parts = Vec::new();
     let (mut depth, mut start) = (0usize, 0);
     for (i, ch) in text.char_indices() {
