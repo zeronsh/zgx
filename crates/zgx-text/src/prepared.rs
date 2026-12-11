@@ -419,11 +419,10 @@ struct Compact {
     lines: smallvec::SmallVec<[(Range<u32>, Option<f32>); 1]>,
 }
 impl Compact {
-    /// `chunk`'s top bits: whether its words' line heights are not yet
-    /// compared (none set: as a compact is made), all one, or differ.
+    /// `chunk`'s top bits: whether its words set one line height
+    /// (`ONE_HEIGHT`, found as it is made), or differ (none set).
     const HEIGHTS: u32 = 3 << 30;
     const ONE_HEIGHT: u32 = 1 << 30;
-    const HEIGHTS_DIFFER: u32 = 2 << 30;
     /// Its chunk of the cache's `Slab`.
     #[inline(always)]
     fn chunk(&self) -> usize {
@@ -436,25 +435,23 @@ impl Compact {
     }
     /// The line height all of its `words` set, where they set the same
     /// (None in it: none sets one, or there are no words), as its first
-    /// word sets it: breaking looks at no word for a line's height. Compared
-    /// as it is first measured, not as it is made: a text drawn from its
-    /// glyphs is never broken here.
-    fn one_height(&mut self, words: &[Packed]) -> Option<Option<f32>> {
-        if self.chunk & Self::HEIGHTS == 0 {
-            // Compared as bits, every word: no branch a word.
-            let differ = words.first().map_or(0, |first| {
-                words
-                    .iter()
-                    .fold(0, |differ, word| differ | (word[2] ^ first[2]))
-            });
-            self.chunk |= match differ {
-                0 => Self::ONE_HEIGHT,
-                _ => Self::HEIGHTS_DIFFER,
-            };
-        }
-        match self.chunk & Self::HEIGHTS == Self::ONE_HEIGHT {
+    /// word sets it: breaking looks at no word for a line's height. Found as
+    /// it is made, its words' heights compared as they are packed (`heights`):
+    /// measuring reads a bit.
+    #[inline(always)]
+    fn one_height(&self, words: &[Packed]) -> Option<Option<f32>> {
+        match self.chunk & Self::ONE_HEIGHT != 0 {
             true => Some(words.first().and_then(|first| Word::of(first).line_height)),
             false => None,
+        }
+    }
+    /// `ONE_HEIGHT` where the packed heights folded into `any` (every bit
+    /// any sets) and `all` (every bit all set) are one.
+    #[inline(always)]
+    fn heights(any: u32, all: u32) -> u32 {
+        match any == all {
+            true => Self::ONE_HEIGHT,
+            false => 0,
         }
     }
     /// The measurements of shaped `lines`, or None where arithmetic over them
@@ -504,6 +501,8 @@ impl Compact {
             lines: smallvec::SmallVec::with_capacity(lines.len()),
         };
         let (mut word_at, mut glyph_at) = (0, 0);
+        // Its words' packed heights, folded as they are packed (`heights`).
+        let (mut any, mut all) = (0_u32, u32::MAX);
         // Written in turn (not indexed): a pointer steps a word, wherever
         // this is inlined, with no register held for a word's stride.
         let (mut packed, mut advances) = (packed.iter_mut(), advances.iter_mut());
@@ -531,13 +530,16 @@ impl Compact {
                             *advances.next()? = glyph.width(font_size).to_bits();
                             glyph_at += 1;
                         }
-                        *packed.next()? = Word {
+                        let word = Word {
                             width: word.width(font_size),
                             blank: word.blank,
                             glyphs,
                             line_height,
                         }
                         .pack();
+                        any |= word[2];
+                        all &= word[2];
+                        *packed.next()? = word;
                         word_at += 1;
                     }
                     compact.spans.push(first..word_at as u32);
@@ -554,6 +556,7 @@ impl Compact {
             slab.unmake(index, end);
             return None;
         }
+        compact.chunk |= Self::heights(any, if words == 0 { 0 } else { all });
         Some(compact)
     }
     /// `of` for a paragraph laid out from its words (`words::Words`): one
@@ -622,6 +625,21 @@ impl Compact {
         let (packed, advances) = chunk.data[end..].split_at_mut(3 * words);
         let (packed, _) = packed.as_chunks_mut::<3>();
         let mut glyph_at = first;
+        // Its words' packed heights (`heights`): those taken, as the
+        // compact they were taken from found them, from its first word's
+        // (they are its first), not looked at again.
+        let (mut any, mut all) = match taken {
+            Some(_) => {
+                let (grew, _) = grew.expect("taken from it");
+                let first = packed[0][2];
+                match grew.chunk & Self::ONE_HEIGHT != 0 {
+                    true => (first, first),
+                    // Differing: no word folded in makes them one.
+                    false => (u32::MAX, 0),
+                }
+            }
+            None => (0, if words == 0 { 0 } else { u32::MAX }),
+        };
         for (packed, (_, word)) in packed[skip..].iter_mut().zip(&plain.words[skip..]) {
             let first = glyph_at as u32;
             for glyph in &word.glyphs {
@@ -639,9 +657,20 @@ impl Compact {
                     .map(|metrics| metrics.line_height),
             }
             .pack();
+            any |= packed[2];
+            all &= packed[2];
         }
+        debug_assert_eq!(
+            Self::heights(any, all),
+            match packed.first() {
+                Some(first) if packed.iter().all(|word| word[2] == first[2]) => Self::ONE_HEIGHT,
+                Some(_) => 0,
+                None => Self::ONE_HEIGHT,
+            },
+            "heights folded as packed"
+        );
         Self {
-            chunk: index as u32,
+            chunk: index as u32 | Self::heights(any, all),
             start: start as u32,
             end: (start + length) as u32,
             words: words as u32,
@@ -666,7 +695,7 @@ impl Compact {
     /// The size cosmic-text's word-or-glyph wrapping gives these lines at
     /// `width`: the widest line, and the sum of line heights. This follows
     /// its congruent-direction branch step by step.
-    fn size(&mut self, slab: &Slab, width: Option<f32>, line_height: f32) -> (f32, f32) {
+    fn size(&self, slab: &Slab, width: Option<f32>, line_height: f32) -> (f32, f32) {
         let (all_words, glyphs) = slab.of(self);
         let one = self.one_height(all_words);
         let limit = crate::text::wrap_width(width).unwrap_or(f32::INFINITY);
@@ -753,12 +782,7 @@ impl Compact {
     /// `size`, with the widths it holds for: its size, and the width up to
     /// which (from its widest line's) its lines break as they do here, or 0
     /// if it does not know one (`TextCache::measure_plain_reach`).
-    fn size_reach(
-        &mut self,
-        slab: &Slab,
-        width: Option<f32>,
-        line_height: f32,
-    ) -> ((f32, f32), f32) {
+    fn size_reach(&self, slab: &Slab, width: Option<f32>, line_height: f32) -> ((f32, f32), f32) {
         let (all_words, glyphs) = slab.of(self);
         let one = self.one_height(all_words);
         let limit = crate::text::wrap_width(width).unwrap_or(f32::INFINITY);
@@ -1235,7 +1259,7 @@ impl Entry {
         if let Some((_, size)) = self.sizes.iter().find(|(w, _)| *w == width) {
             return *size;
         }
-        let size = match (&mut self.compact, &mut self.words) {
+        let size = match (&self.compact, &mut self.words) {
             (Some(compact), _) => compact.size(slab, width, self.metrics.line_height),
             // A stream's paragraph, grown from its last state: measured
             // from its words, from the lines its new words can change.
@@ -1619,7 +1643,7 @@ impl TextCache {
             self.evict(hash);
             return (size, 0.);
         }
-        let reach = match (&mut entry.compact, &mut entry.words) {
+        let reach = match (&entry.compact, &mut entry.words) {
             (Some(compact), _) => compact.size_reach(&self.slab, width, entry.metrics.line_height),
             // A stream's paragraph (`Entry::size`).
             (None, Some(words)) => words.measure(width, entry.metrics.line_height),
@@ -3412,11 +3436,10 @@ mod tests {
         for (hash, one) in hashes {
             let entry = cache.entries.get_mut(&hash).expect("prepared");
             let line_height = entry.metrics.line_height;
-            let compact = entry.compact.as_mut().expect("measured by arithmetic");
-            assert_eq!(compact.chunk & Compact::HEIGHTS, 0, "{hash}: as made");
+            let compact = entry.compact.as_ref().expect("measured by arithmetic");
             // The same words, each looked at for its line's height.
-            let mut looking = Compact {
-                chunk: compact.chunk() as u32 | Compact::HEIGHTS_DIFFER,
+            let looking = Compact {
+                chunk: compact.chunk() as u32,
                 start: compact.start,
                 end: compact.end,
                 words: compact.words,
@@ -3426,9 +3449,9 @@ mod tests {
             let slab = &cache.slab;
             let widest = compact.size(slab, None, line_height).0;
             assert_eq!(
-                compact.chunk & Compact::HEIGHTS == Compact::ONE_HEIGHT,
+                compact.chunk & Compact::ONE_HEIGHT != 0,
                 one,
-                "{hash}"
+                "{hash}: as made"
             );
             for step in 0..=40 {
                 let width = Some(widest * step as f32 / 40.);
