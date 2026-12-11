@@ -166,14 +166,22 @@ Raw_Recipe :: struct {
 	props_len:  uint,
 	options:    [4]u16,
 }
-// The sizes zgx-c asserts of its own, on 64-bit targets (wasm32's
-// pointers and `uint`s are half as wide, laid out by the same C rules).
+// The sizes zgx asserts of its own (zgx-script's native.rs), on 64-bit
+// targets and on wasm32 (a page's), where pointers and `uint`s are half
+// as wide.
 when size_of(rawptr) == 8 {
 	#assert(size_of(Raw_Layer) == 28)
 	#assert(size_of(Raw_Recipe) == 40)
 	#assert(size_of(Raw_Node) == 20)
 	#assert(size_of(Raw_Prop) == 32)
 	#assert(size_of(Raw_Tree) == 48)
+} else {
+	#assert(size_of(rawptr) == 4)
+	#assert(size_of(Raw_Layer) == 28)
+	#assert(size_of(Raw_Recipe) == 24)
+	#assert(size_of(Raw_Node) == 20)
+	#assert(size_of(Raw_Prop) == 32)
+	#assert(size_of(Raw_Tree) == 24)
 }
 
 Raw_View :: distinct rawptr

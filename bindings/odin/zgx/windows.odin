@@ -435,12 +435,18 @@ Raw_Window_Options :: struct {
 	flags, titlebar, glass, tabbing:             u32,
 	visible:                                     rawptr,
 }
-// The sizes zgx-c asserts of its own, on 64-bit targets (wasm32's
-// pointers and `uint`s are half as wide, laid out by the same C rules).
+// The sizes zgx-c asserts of its own (windows.rs), on 64-bit targets and
+// on wasm32 (a page's), where pointers and `uint`s are half as wide.
 when size_of(rawptr) == 8 {
 	#assert(size_of(Raw_Window_Options) == 184)
 	#assert(size_of(Raw_Menu_Entry) == 96)
 	#assert(size_of(Raw_Display) == 64)
+	#assert(size_of(Raw_Window_Info) == 32)
+} else {
+	#assert(size_of(rawptr) == 4)
+	#assert(size_of(Raw_Window_Options) == 144)
+	#assert(size_of(Raw_Menu_Entry) == 52)
+	#assert(size_of(Raw_Display) == 56)
 	#assert(size_of(Raw_Window_Info) == 32)
 }
 
