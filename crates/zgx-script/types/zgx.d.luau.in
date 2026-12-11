@@ -4406,6 +4406,12 @@ declare ui: {
 	-- What `build` makes of the value, entering and exiting as it changes;
 	-- nil shows nothing. The value is `any`, as `each`'s item is.
 	presence: (value: string | Readable<unknown> | (() -> unknown), build: (value: any) -> Node, opts: PresenceOptions?) -> Node,
+	-- `node`, moved with its nodes and state rather than built again when
+	-- a rebuild takes it out and mounts the same `key` elsewhere before the
+	-- next frame (a wrapper coming or going around it, a panel moving to
+	-- another column); a key not mounted again by then goes as any removal
+	-- does. One mount per key at a time.
+	portable: (key: string, node: Node) -> Node,
 	-- Where scripts' contributions to `name` go: an extension point.
 	-- Deprecated: a named element is one already (`ui.column { id =
 	-- "sidebar" }`, which `ui.contribute { target = "#sidebar", append =

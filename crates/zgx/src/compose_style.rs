@@ -192,6 +192,32 @@ pub(crate) struct Variants {
     /// them.
     pub reactive: Option<InteractionStyles>,
 }
+/// A view's own interaction styles, the four its builder calls set. A
+/// widget's defaults are added as it mounts, and styles that change
+/// (`View::reactive_interaction`) are rare and kept in its `Rare`: a view
+/// moves whole through every builder call and level of mounting, and all
+/// of `Variants` inline took it past 512 bytes, a copy's step.
+#[derive(Default)]
+pub(crate) struct ViewVariants {
+    pub(crate) hover: Option<Box<Styles>>,
+    pub(crate) active: Option<Box<Styles>>,
+    pub(crate) focus: Option<Box<Styles>>,
+    pub(crate) disabled: Option<Box<Styles>>,
+}
+impl ViewVariants {
+    /// Its variants, taken out of it, with the changing styles `rare`
+    /// holds; a widget's defaults are added as it mounts.
+    pub(crate) fn take(&mut self, rare: Option<&mut crate::compose::Rare>) -> Variants {
+        Variants {
+            hover: self.hover.take(),
+            active: self.active.take(),
+            focus: self.focus.take(),
+            disabled: self.disabled.take(),
+            defaults: [None; 3],
+            reactive: rare.and_then(|r| r.reactive_interaction.take()),
+        }
+    }
+}
 /// What a box laid out as its child with nothing to style passes on: the
 /// typography around it (`mount_style_with_intrinsic`), its own work kept
 /// off the path every other node's mount takes.
@@ -755,7 +781,7 @@ pub(crate) type DynamicStyle = Box<dyn FnMut(&mut Option<Styles>)>;
 pub(crate) fn mount_style_with_intrinsic(
     ui: &mut Ui,
     node: NodeId,
-    base: Styles,
+    mut base: Styles,
     inherited: Signal<Typography>,
     mut dynamic: Option<DynamicStyle>,
     variants: Variants,
@@ -798,7 +824,6 @@ pub(crate) fn mount_style_with_intrinsic(
             ),
         );
     }
-    let mut base = base;
     let mut reactive = variants.reactive;
     // A node setting no typography (nor through a variant or a dynamic
     // style) shows its parent's: it passes that signal on, not a copy.

@@ -3831,6 +3831,7 @@ fn kind_view(
         }
         Kind::WebView(spec) => web_view_of(spec, vm, low),
         Kind::Host(name) => crate::host_views::view(name),
+        Kind::Portable { key, child } => zgx::compose::portable(key.clone(), shown(child, low)),
         Kind::Terminal(term) => zgx::terminal::terminal(term),
         #[cfg(feature = "scene3d")]
         Kind::Scene3d(spec) => crate::scene3d::lower(spec, vm, &low.assets, need(&mut cx)),
@@ -9020,6 +9021,7 @@ fn node_text(node: &Node, vm: &Vm) -> String {
     match &node.kind {
         Kind::Text(text) => return render_text(text, vm),
         Kind::Rich(spans) => return spans.iter().map(|s| render_text(&s.text, vm)).collect(),
+        Kind::Portable { child, .. } => return node_text(child, vm),
         Kind::Show {
             when,
             then,

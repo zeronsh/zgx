@@ -33,13 +33,16 @@
 pub const BUILD_REV: &str = env!("ZGX_BUILD_REV");
 
 mod actions;
-mod composition;
+/// Composition: native owners adding at the app's elements. Its `Place`
+/// is here alone (`zgx_script::Place` is a store's).
+#[doc(hidden)]
+pub mod composition;
 mod gc_paths;
 mod points;
 mod registry;
 mod script_only;
 #[doc(hidden)]
-pub use composition::{ComposeError, Composition, Owner, Placement};
+pub use composition::{ComposeError, Composition, Owner, Ranked, StyleValue};
 pub use gc_paths::{GcFound, GcHolder, GcQuery};
 #[doc(hidden)]
 mod anim;
@@ -2310,7 +2313,8 @@ pub struct ContributionReport {
     /// Its target, as a selector reads it: `#save`, `hook:toolbar.save`.
     pub target: String,
     /// What it does there: "before", "after", "replace", "prepend",
-    /// "append", "remove" or "filter"; or
+    /// "append", "remove", "wrap" (the element inside what it makes) or
+    /// "filter"; or
     /// "shortcut", a command's shortcut dropped
     /// (`ScriptHost::dropped_shortcuts`), its target the command's id.
     pub place: &'static str,
@@ -5559,6 +5563,7 @@ impl ScriptHost {
         lazy.ui(&["host_view"], node::install_host_view);
         lazy.ui(&["frames"], frames::install);
         lazy.ui(&["map"], node::install_map);
+        lazy.ui(&["portable"], node::install_portable);
         #[cfg(feature = "scene3d")]
         lazy.ui(
             &["scene3d", "mesh", "light", "group", "model"],
