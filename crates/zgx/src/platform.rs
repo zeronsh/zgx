@@ -316,6 +316,7 @@ pub trait Platform {
     /// The bytes of `path`, a file the user picked, where the platform
     /// keeps files itself (a page, which has no disk to reach): None
     /// where files are on disk, for the caller to read them there.
+    #[doc(hidden)]
     fn read_file(&self, path: &std::path::Path) -> Option<Pending<Result<Vec<u8>, String>>> {
         let _ = path;
         None
@@ -323,6 +324,7 @@ pub trait Platform {
     /// `bytes` written to `path`, a file the user picked (onto its end
     /// with `append`), where the platform keeps files itself: None where
     /// files are on disk, for the caller to write them there.
+    #[doc(hidden)]
     fn write_file(
         &self,
         path: &std::path::Path,
@@ -334,6 +336,7 @@ pub trait Platform {
     }
     /// The size in bytes of `path` if the platform keeps it itself (as
     /// `read_file` and `write_file` reach it); None for a file on disk.
+    #[doc(hidden)]
     fn file_size(&self, path: &std::path::Path) -> Option<u64> {
         let _ = path;
         None
