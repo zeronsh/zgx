@@ -3151,7 +3151,14 @@ fn check_intersection_fwd<S: Store>(e: &Edges<S>, i: u32, next_y: Fixed, next_ne
     }
 }
 
-fn insert_new_edges<S: Store>(e: &mut Edges<S>, mut new_edge: u32, y: Fixed, next_next_y: &mut Fixed) {
+/// `next_next_y` as the new edges leave it.
+fn insert_new_edges<S: Store>(e: &mut Edges<S>, new_edge: u32, y: Fixed, mut next_next_y: Fixed) -> Fixed {
+    insert_new_edges_into(e, new_edge, y, &mut next_next_y);
+    next_next_y
+}
+
+#[inline(always)]
+fn insert_new_edges_into<S: Store>(e: &mut Edges<S>, mut new_edge: u32, y: Fixed, next_next_y: &mut Fixed) {
     if e.e[new_edge].upper_y > y {
         update_next_next_y(e.e[new_edge].upper_y, y, next_next_y);
         return;
@@ -3357,7 +3364,7 @@ fn walk_edges<S: Store, B: Additive>(
         if y >= int_to_fixed(stop_y) {
             break;
         }
-        insert_new_edges(e, curr_e, y, &mut next_next_y);
+        next_next_y = insert_new_edges(e, curr_e, y, next_next_y);
     }
 }
 
