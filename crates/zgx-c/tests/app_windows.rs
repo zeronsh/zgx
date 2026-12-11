@@ -1,6 +1,7 @@
 //! An app's windows through the C interface, as an Odin app opens them: one
 //! opened, one declared (open while its state is), one for each item of a
-//! list, and the app's own window's states. macOS, offscreen (an app runs
+//! list (counted, or a list state's words), and the app's own window's
+//! states. macOS, offscreen (an app runs
 //! on the main thread, one a process, and `ZGX_OFFSCREEN` is read once);
 //! elsewhere it passes without running.
 fn main() {
@@ -15,7 +16,12 @@ mod mac {
         ffi::c_void,
         sync::atomic::{AtomicU64, Ordering},
     };
-    use zgx_c::{platform::RawStr, reactive::zgx_timer_new, windows::*, *};
+    use zgx_c::{
+        platform::RawStr,
+        reactive::{zgx_list_new, zgx_list_set, zgx_timer_new},
+        windows::*,
+        *,
+    };
 
     fn s(text: &'static str) -> RawStr {
         RawStr {
@@ -85,6 +91,8 @@ mod mac {
     static DECLARED: AtomicU64 = AtomicU64::new(0);
     static ITEM_10: AtomicU64 = AtomicU64::new(0);
     static ITEM_20: AtomicU64 = AtomicU64::new(0);
+    static ITEM_30: AtomicU64 = AtomicU64::new(0);
+    static ITEM_40: AtomicU64 = AtomicU64::new(0);
     static FREED: AtomicU64 = AtomicU64::new(0);
     static PASSED: AtomicU64 = AtomicU64::new(0);
 
@@ -126,7 +134,9 @@ mod mac {
     ) -> *mut zgx::compose::View {
         match key {
             10 => ITEM_10.store(w, Ordering::SeqCst),
-            _ => ITEM_20.store(w, Ordering::SeqCst),
+            20 => ITEM_20.store(w, Ordering::SeqCst),
+            30 => ITEM_30.store(w, Ordering::SeqCst),
+            _ => ITEM_40.store(w, Ordering::SeqCst),
         }
         view("item")
     }
@@ -134,6 +144,7 @@ mod mac {
     struct Test {
         open: *const c_void,
         count: *const c_void,
+        list: *const c_void,
         step: Cell<u32>,
         ticks: Cell<u32>,
     }
@@ -155,7 +166,7 @@ mod mac {
         // SAFETY: live states of the test's.
         unsafe {
             match t.step.get() {
-                0 if open(&SECOND) && open(&ITEM_10) && open(&ITEM_20) => {
+                0 if open(&SECOND) && open(&ITEM_10) && open(&ITEM_20) && open(&ITEM_30) => {
                     assert_eq!(DECLARED.load(Ordering::SeqCst), 0, "declared closed");
                     zgx_state_bool_set(t.open, true);
                 }
@@ -163,8 +174,16 @@ mod mac {
                     zgx_state_bool_set(t.open, false);
                     // The second item goes: its window closes.
                     zgx_state_int_set(t.count, 1);
+                    // A word set in another's place, the list as long:
+                    // its window closes, the new word's opens.
+                    assert!(zgx_list_set(t.list, 0, 40));
                 }
-                2 if !open(&DECLARED) && !open(&ITEM_20) && open(&ITEM_10) => {
+                2 if !open(&DECLARED)
+                    && !open(&ITEM_20)
+                    && open(&ITEM_10)
+                    && !open(&ITEM_30)
+                    && open(&ITEM_40) =>
+                {
                     let main = zgx_window_main();
                     assert_ne!(main, 0);
                     assert!(!zgx_window_bool(main, 0).is_null(), "active");
@@ -226,8 +245,16 @@ mod mac {
                 data: std::ptr::null_mut(),
                 user: std::ptr::null_mut(),
                 free: None,
+                list: std::ptr::null(),
             };
             assert_ne!(zgx_windows_follow(&items), 0);
+            t.list = zgx_list_new(runtime, [30u64].as_ptr(), 1);
+            let listed = RawItemWindows {
+                count: std::ptr::null(),
+                list: t.list,
+                ..items
+            };
+            assert_ne!(zgx_windows_follow(&listed), 0);
             // The app's menus, as an Odin app sets them.
             let entries = [RawMenuEntry {
                 kind: 0,
@@ -265,6 +292,7 @@ mod mac {
         let mut test = Test {
             open: std::ptr::null(),
             count: std::ptr::null(),
+            list: std::ptr::null(),
             step: Cell::new(0),
             ticks: Cell::new(0),
         };

@@ -115,6 +115,9 @@ typedef struct zgx_item_windows {
     zgx_item_closed closed;
     void *data, *user;
     zgx_free free;
+    /* A list state: a window per word, keyed by it, following every change,
+     * in place of count and keys (null: count). */
+    const void *list;
 } zgx_item_windows;
 uint64_t zgx_windows_follow(const zgx_item_windows *items);
 
