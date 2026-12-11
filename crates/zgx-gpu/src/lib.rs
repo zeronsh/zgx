@@ -10516,6 +10516,51 @@ impl GpuRenderer {
         self.start_fill(shader);
         self.prepare_fill(shader)
     }
+    /// A gradient along one axis (`axis_gradient`) as a quad of the built-in
+    /// linear fill (`linear_shader`) and its shading: its colour worked out
+    /// per pixel and dithered as Skia's (`zgx_dither`), as Chrome draws it,
+    /// where a ramp's texels round it a level off every other pixel. `None`
+    /// where the fill can't take it (more than three stops, inset shadows,
+    /// which draw with another pipeline) or isn't compiled yet: the ramp
+    /// draws it.
+    #[cold]
+    #[inline(never)]
+    fn axis_fill(
+        &mut self,
+        clips: &mut Vec<Region>,
+        style: &zgx::scene::QuadStyle,
+        bounds: Rect,
+        fade: [f32; 4],
+        opacity: f32,
+        edge_fade: f32,
+    ) -> Option<(Quad, Shading)> {
+        let detail = style.decoration.as_deref()?;
+        if detail
+            .inset_shadows
+            .as_deref()
+            .is_some_and(|s| !s.is_empty())
+        {
+            return None;
+        }
+        let params = axis_fill_params(style, bounds)?;
+        let shader = linear_shader();
+        if !self.prepare_fill(&shader) {
+            return None;
+        }
+        let uniforms = Region::uniforms(zgx::decoration::ShaderUniforms { time: 0., params });
+        let record = region_index(clips, Some(uniforms));
+        let quad = Quad {
+            rect: fade,
+            uv: [0.; 4],
+            color: [1., 1., 1., opacity],
+            fade,
+            options: [edge_fade, 0., 0., 1.],
+            shape: [0., 0., 0., 1.],
+            border: decoration::shadow_corners(style, bounds.width, bounds.height, 0.),
+            mask: [0., record, 0., 0.],
+        };
+        Some((quad, Shading::Fill(shader.id())))
+    }
     /// Start compiling `shader`'s fill off the frame, if not yet.
     #[cold]
     fn start_fill(&mut self, shader: &Arc<zgx::decoration::FillShader>) {
@@ -10527,7 +10572,8 @@ impl GpuRenderer {
         let backend = self.info.backend;
         // An app's own shader (not the built-in radial one): on Direct3D 12
         // with FXC its fragment stage compiles in a process of its own.
-        let apps = shader.source() != zgx::decoration::radial_shader().source();
+        let apps = shader.source() != zgx::decoration::radial_shader().source()
+            && shader.source() != linear_shader().source();
         let slot = compile::start(self.waits_for_shaders(), move || {
             Self::app_built(
                 &device,
@@ -12963,43 +13009,53 @@ impl GpuRenderer {
                                 if let Some(old) = self.node_images.remove(&item.id) {
                                     self.images.remove(&old);
                                 }
-                                let ramp = match get_in::<MODE, _, _>(&mut self.ramps, &key) {
-                                    Some(ramp) => ramp.clone(),
-                                    None => {
-                                        let ramp = Arc::new(ramp_image(&key)?);
-                                        self.ramps.insert(key.clone(), ramp.clone());
-                                        ramp
+                                // Dithered as Chrome's, computed per pixel (a
+                                // fill, `axis_fill`), where it can be; else
+                                // the ramp.
+                                if let Some((quad, shading)) = self
+                                    .axis_fill(&mut clips, style, bounds, fade, opacity, edge_fade)
+                                {
+                                    quads.push(quad);
+                                    fill_shading = Some(shading);
+                                } else {
+                                    let ramp = match get_in::<MODE, _, _>(&mut self.ramps, &key) {
+                                        Some(ramp) => ramp.clone(),
+                                        None => {
+                                            let ramp = Arc::new(ramp_image(&key)?);
+                                            self.ramps.insert(key.clone(), ramp.clone());
+                                            ramp
+                                        }
+                                    };
+                                    if !self.images.contains_key(&ramp.id()) {
+                                        self.upload_image(&ramp)?;
+                                        stats.image_uploads += 1;
                                     }
-                                };
-                                if !self.images.contains_key(&ramp.id()) {
-                                    self.upload_image(&ramp)?;
-                                    stats.image_uploads += 1;
-                                }
-                                insert_in::<MODE, _, _>(&mut self.node_ramps, item.id, key);
-                                canvas_image = Some(ramp.id());
-                                quads.push(Quad {
-                                    rect: fade,
-                                    uv,
-                                    color: [1., 1., 1., opacity],
-                                    fade,
-                                    options: [edge_fade, 2., 0., 1.],
-                                    shape: [0., 0., 0., 1.],
-                                    border: decoration::shadow_corners(
+                                    insert_in::<MODE, _, _>(&mut self.node_ramps, item.id, key);
+                                    canvas_image = Some(ramp.id());
+                                    quads.push(Quad {
+                                        rect: fade,
+                                        uv,
+                                        color: [1., 1., 1., opacity],
+                                        fade,
+                                        options: [edge_fade, 2., 0., 1.],
+                                        shape: [0., 0., 0., 1.],
+                                        border: decoration::shadow_corners(
+                                            style,
+                                            bounds.width,
+                                            bounds.height,
+                                            0.,
+                                        ),
+                                        mask: NO_MASK,
+                                    });
+                                    polylines |= push_insets(
+                                        &mut quads,
+                                        &mut points,
                                         style,
-                                        bounds.width,
-                                        bounds.height,
-                                        0.,
-                                    ),
-                                    mask: NO_MASK,
-                                });
-                                polylines |= push_insets(
-                                    &mut quads,
-                                    &mut points,
-                                    style,
-                                    bounds,
-                                    opacity,
-                                    edge_fade,
-                                );
+                                        bounds,
+                                        opacity,
+                                        edge_fade,
+                                    );
+                                }
                                 if ring && !later {
                                     quads.push(ring_quad(style, bounds, opacity, edge_fade));
                                 }
@@ -13043,30 +13099,47 @@ impl GpuRenderer {
                                 let before = self.canvases.rasterizations();
                                 let (width, height, scale) =
                                     (bounds.width, bounds.height, self.scale);
+                                // Where its gradients' dither starts, against
+                                // its raster: the page's pixels, or its own
+                                // (`decoration::dither_origin`).
+                                let origin = match decoration::dither_origin(&drawn, width, height)
+                                {
+                                    Some((x, y)) => {
+                                        (-(x * scale).round() as i32, -(y * scale).round() as i32)
+                                    }
+                                    None => (
+                                        (bounds.x * scale).round() as i32,
+                                        (bounds.y * scale).round() as i32,
+                                    ),
+                                };
                                 let id = match continuous {
                                     false => self.canvas_texture(item.id, &mut stats, |cache| {
-                                        cache.get_decoration_on(
-                                            item.id,
-                                            &drawn,
-                                            None,
-                                            width,
-                                            height,
-                                            scale,
-                                            Some(scene),
-                                        )
-                                    })?,
-                                    true => {
-                                        let curve = scene.corner_curve(item.id);
-                                        self.canvas_texture(item.id, &mut stats, |cache| {
+                                        canvas::placed_at(origin, || {
                                             cache.get_decoration_on(
                                                 item.id,
                                                 &drawn,
-                                                Some(curve),
+                                                None,
                                                 width,
                                                 height,
                                                 scale,
                                                 Some(scene),
                                             )
+                                        })
+                                    })?,
+                                    true => {
+                                        let curve = scene.corner_curve(item.id);
+                                        self.canvas_texture(item.id, &mut stats, |cache| {
+                                            canvas::placed_at(origin, || {
+                                                cache.get_decoration_on(
+                                                    item.id,
+                                                    &drawn,
+                                                    Some(curve),
+                                                    width,
+                                                    height,
+                                                    scale,
+                                                    Some(scene),
+                                                )
+                                            })
                                         })?
                                     }
                                 };
@@ -22081,7 +22154,11 @@ pub(crate) fn single_use_module(
 /// A shader fill's module: the quad shader (draw.wgsl), the `FillInput` its
 /// `fill` takes, the user's source and the fragment entry `zgx_fill`, which
 /// shades a quad carrying uniforms (`mask.y`: their record in the region
-/// table, plus one) with `fill`'s colour and the rest as `shade` does.
+/// table, plus one) with `fill`'s colour and the rest as `shade` does (a box
+/// shadow's, its sigma in `shape.z`, holds its spread in `mask.y`).
+/// `zgx_dither` dithers a premultiplied colour at the pixel being filled as
+/// Skia dithers gradients (`canvas::dither`): the built-in radial
+/// gradient's (`zgx::decoration::radial_shader`).
 pub(crate) fn fill_source(user: &str) -> String {
     fill_source_of(DRAW_SHARED, user)
 }
@@ -22089,10 +22166,18 @@ pub(crate) fn fill_source(user: &str) -> String {
 /// (`shader_check`).
 pub(crate) fn fill_source_of(draw: &str, user: &str) -> String {
     format!(
-        "{}\nstruct FillInput {{ p:vec2<f32>, size:vec2<f32>, time:f32, scale:f32, params:array<vec4<f32>,4> }}\n{user}\n{}",
+        "{}\nstruct FillInput {{ p:vec2<f32>, size:vec2<f32>, time:f32, scale:f32, params:array<vec4<f32>,4> }}\n{}\n{user}\n{}",
         draw,
+        "var<private> zgx_pixel:vec2<u32>;
+fn zgx_dither(c:vec4<f32>)->vec4<f32> {
+ let x=zgx_pixel.x&7u; let y=zgx_pixel.y&7u;
+ let m=((y&1u)<<5u)|((x&1u)<<4u)|((y&2u)<<2u)|((x&2u)<<1u)|((y&4u)>>1u)|((x&4u)>>2u);
+ let d=(floor((f32(m)/64.+1./128.)*255.+.5)/255.-.5)/255.;
+ return vec4(clamp(c.rgb+d,vec3(0.),vec3(c.a)),c.a);
+}",
         "@fragment fn zgx_fill(input:Out)->@location(0) vec4<f32> {
- if input.mask.y<.5 {return shade(input);}
+ if input.mask.y<.5||input.shape.z>0. {return shade(input);}
+ zgx_pixel=vec2<u32>(input.position.xy);
  let u=regions[u32(input.mask.y)-1u]; var v=input;
  let point=select(v.position.xy/viewport.z,v.point,v.options.z>0.5);
  let c=fill(FillInput(point-v.fade.xy,v.fade.zw,u.round0.x,viewport.z,array<vec4<f32>,4>(u.radii0,u.round1,u.radii1,u.fade_box)));
@@ -22416,8 +22501,86 @@ fn axis_gradient(style: &zgx::scene::QuadStyle, bounds: Rect) -> Option<(RampKey
         .collect();
     Some((RampKey { vertical, stops }, uv))
 }
+/// The built-in fill a gradient along one axis draws with (`axis_fill`):
+/// `params[0]` where offset 0 lies along its axis and how far on 1 lies, in
+/// points from the box's top left, whether that axis runs down, and where its
+/// middle stop lies; `params[1..4]` its three colours, mixed premultiplied
+/// and dithered (`zgx_dither`) as Chrome's are. One for a thread: its
+/// pipeline is made once.
+fn linear_shader() -> Arc<zgx::decoration::FillShader> {
+    thread_local! {
+        static SHADER: Arc<zgx::decoration::FillShader> = zgx::decoration::FillShader::new(
+            "fn fill(input: FillInput) -> vec4<f32> {
+    let g = input.params[0];
+    let t = clamp((select(input.p.x, input.p.y, g.z > 0.5) - g.x) / g.y, 0.0, 1.0);
+    let a = vec4(input.params[1].rgb * input.params[1].a, input.params[1].a);
+    let b = vec4(input.params[2].rgb * input.params[2].a, input.params[2].a);
+    let c = vec4(input.params[3].rgb * input.params[3].a, input.params[3].a);
+    let m = select(
+        mix(b, c, (t - g.w) / max(1.0 - g.w, 0.00001)),
+        mix(a, b, t / max(g.w, 0.00001)),
+        t < g.w,
+    );
+    let d = zgx_dither(m);
+    return vec4(d.rgb / max(d.a, 0.00001), d.a);
+}",
+            None,
+        );
+    }
+    SHADER.with(Arc::clone)
+}
+/// `linear_shader`'s parameters for `style`'s gradient along one axis of
+/// `bounds` (`axis_gradient`): its line from its first stop to its last, so
+/// the colour holds past each as CSS pads it, and its two or three stops.
+fn axis_fill_params(style: &zgx::scene::QuadStyle, bounds: Rect) -> Option<[[f32; 4]; 4]> {
+    use zgx::{canvas::Point, decoration::Background};
+    let (w, h) = (bounds.width, bounds.height);
+    let (start, end, stops) = match style.decoration.as_deref()?.background.as_ref()? {
+        Background::Linear { angle, stops } => {
+            // As `axis_gradient` places them.
+            let (sin, cos) = angle.sin_cos();
+            let half = (w * cos.abs() + h * sin.abs()) * 0.5;
+            (
+                Point::new(w * 0.5 - cos * half, h * 0.5 - sin * half),
+                Point::new(w * 0.5 + cos * half, h * 0.5 + sin * half),
+                stops,
+            )
+        }
+        Background::Brush(zgx::canvas::Brush::Linear { start, end, stops }) => {
+            (*start, *end, stops)
+        }
+        _ => return None,
+    };
+    let vertical = (start.x - end.x).abs() <= 1e-3;
+    let (from, to) = match vertical {
+        true => (start.y, end.y),
+        false => (start.x, end.x),
+    };
+    let (first, middle, last) = match &stops[..] {
+        [a, b] => (a, a, b),
+        [a, b, c] => (a, b, c),
+        _ => return None,
+    };
+    let reach = last.offset - first.offset;
+    if reach.is_nan() || reach <= 1e-4 {
+        return None;
+    }
+    let span = to - from;
+    let color = |c: zgx::scene::Color| [c.0, c.1, c.2, c.3].map(|v| f32::from(v) / 255.);
+    Some([
+        [
+            from + first.offset * span,
+            reach * span,
+            if vertical { 1. } else { 0. },
+            (middle.offset - first.offset) / reach,
+        ],
+        color(first.color),
+        color(middle.color),
+        color(last.color),
+    ])
+}
 /// A ramp's texels: the stops interpolated with premultiplied alpha (as
-/// CSS gradients are, and rasters, see `canvas::premultiplied_stops`),
+/// CSS gradients are, and rasters, see `canvas::ramp`),
 /// padded with the end colours.
 fn ramp_image(key: &RampKey) -> Result<zgx::image::ImageData, GpuError> {
     let stops: Vec<(f32, [f32; 4])> = key
