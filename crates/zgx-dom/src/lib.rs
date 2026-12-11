@@ -41,6 +41,8 @@ mod template;
 pub use canvas::picture;
 #[doc(hidden)]
 pub use idle::{trim_armed, trims};
+#[doc(hidden)]
+pub use mount::show_menu;
 pub use mount::{Mounted, flush, live_nodes, mount, mount_in_body};
 #[doc(hidden)]
 pub use tasks::{frame_asked, timer_armed};

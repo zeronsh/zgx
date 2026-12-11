@@ -764,9 +764,10 @@ set_menus :: proc(menus: []App_Menu) -> (ok: bool, why: string) {
 	return ok, into.text
 }
 // `entries` as a native pop-up menu at `x`, `y` (points from the top left
-// of the window's content; macOS, elsewhere nothing): a chosen item's
-// action goes to `on_menu_action`'s handler, and the press that opened it
-// ends as it closes. Not ok without the window (headless).
+// of the window's content; macOS, elsewhere nothing; in a page, a menu in
+// the page, standard items left out): a chosen item's action goes to
+// `on_menu_action`'s handler, and the press that opened it ends as it
+// closes. Not ok without the window (headless).
 show_context_menu :: proc(entries: []Menu_Entry, x, y: f64, w: Window_Id = 0) -> bool {
 	raw := raw_menu({entries = entries})
 	return zgx_window_context_menu(win_of(w), &raw, x, y)

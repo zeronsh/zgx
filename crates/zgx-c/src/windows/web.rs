@@ -134,18 +134,97 @@ pub extern "C" fn zgx_window_set_frame_rate(_: WindowId, _: f64) {}
 #[unsafe(no_mangle)]
 pub extern "C" fn zgx_window_do(_: WindowId, _: u32) {}
 
-/// Shows no menu: false (a page has no native pop-up menus).
+/// `menu`'s entries as a menu in the page at `x`, `y` (CSS pixels from the
+/// page's top left, as the window's content is there): zgx-dom's, as a
+/// secondary click opens a view's, a desktop's pop-up menu in a page. A
+/// chosen item's action goes where the desktop's goes (a command it names,
+/// else the menu action handler, `zgx_on_menu_action`). Standard items
+/// (undo, copy, ...) are left out: the browser's own menu has them. False
+/// with no entries to show or before the page's view is mounted.
 ///
 /// # Safety
 /// As the desktop's.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_window_context_menu(
-    _: WindowId,
-    _: *const RawMenu,
-    _: f64,
-    _: f64,
+    id: WindowId,
+    menu: *const RawMenu,
+    x: f64,
+    y: f64,
 ) -> bool {
-    false
+    let id = if id == 0 { MAIN.with(Cell::get) } else { id };
+    let Some(runtime) = WINDOWS.with(|w| w.borrow().get(&id).map(|r| r.runtime.clone())) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    let entries = unsafe { menu_views(&*menu, &runtime) };
+    zgx_dom::show_menu(entries, x as f32, y as f32)
+}
+
+/// `raw`'s entries as menu items, submenus and separators.
+///
+/// # Safety
+/// `raw`'s texts and entries are as long as they say.
+unsafe fn menu_views(raw: &RawMenu, runtime: &Runtime) -> Vec<zgx::compose::View> {
+    use zgx::{compose, style::Styled};
+    let entries = match raw.entries_len {
+        0 => &[][..],
+        // SAFETY: the caller's.
+        n => unsafe { std::slice::from_raw_parts(raw.entries, n) },
+    };
+    // SAFETY: the caller's, each below.
+    entries
+        .iter()
+        .filter_map(|e| {
+            Some(match e.kind {
+                0 => {
+                    let action = unsafe { owned(e.action) };
+                    let keys = unsafe { owned(e.keys) };
+                    let mut item = compose::menu_item(unsafe { owned(e.label) })
+                        .disabled(e.flags & 1 != 0)
+                        .on_click(move || chosen(&action));
+                    if e.flags & 2 != 0 {
+                        item = item.menu_checked(e.flags & 4 != 0);
+                    }
+                    if !keys.is_empty() {
+                        item = item.shortcut(shown_keys(&keys));
+                    }
+                    item
+                }
+                1 => compose::submenu(unsafe { owned(e.submenu.label) }, runtime.signal(false))
+                    .children(unsafe { menu_views(&e.submenu, runtime) }),
+                // A rule between groups, as the editor's menu draws one.
+                2 => compose::div()
+                    .h(1.)
+                    .my(4.)
+                    .mx(8.)
+                    .bg(zgx::theme::tok::BORDER_STRONG),
+                _ => return None,
+            })
+        })
+        .collect()
+}
+
+/// An item chosen: the command its action names, else the menu action
+/// handler, as a desktop's menu runs it.
+fn chosen(action: &str) {
+    if commands::run(action) {
+        return;
+    }
+    if let Some((f, data, user)) = MENU_ACTION.with(Cell::get) {
+        // SAFETY: the function given with its words, live until another is.
+        unsafe { f(data, user, action.as_ptr(), action.len()) }
+    }
+}
+
+/// "cmd+shift+n" as a menu shows it: "Cmd+Shift+N".
+fn shown_keys(keys: &str) -> String {
+    let word = |part: &str| {
+        let mut chars = part.chars();
+        chars.next().map_or_else(String::new, |first| {
+            first.to_uppercase().chain(chars).collect()
+        })
+    };
+    keys.split('+').map(word).collect::<Vec<_>>().join("+")
 }
 
 /// Hooks nothing: false, and `free` called at once (a page is never asked
