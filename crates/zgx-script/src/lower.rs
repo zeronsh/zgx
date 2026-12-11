@@ -10995,7 +10995,8 @@ fn font_family(name: &str) -> FontFamily {
 
 /// `"ss01 cv02=3 liga=0"`: OpenType features, as CSS's
 /// `font-feature-settings`, a tag on or `tag=value`; `hyphens` breaks words
-/// at their hyphenation points (`FontFeatures::with_hyphens`). What isn't a
+/// at their hyphenation points (`FontFeatures::with_hyphens`), `keep-words`
+/// keeps them whole (`FontFeatures::with_keep_words`). What isn't a
 /// four-letter tag with a number is left out, as CSS drops a declaration it
 /// can't read.
 fn font_features(text: &str) -> zgx::text_layout::FontFeatures {
@@ -11003,6 +11004,7 @@ fn font_features(text: &str) -> zgx::text_layout::FontFeatures {
         let (tag, value) = setting.split_once('=').unwrap_or((setting, "1"));
         let tag = match tag {
             "hyphens" => zgx::text_layout::FontFeatures::HYPHENS,
+            "keep-words" => zgx::text_layout::FontFeatures::KEEP_WORDS,
             tag => tag.as_bytes().try_into().ok()?,
         };
         Some((tag, value.parse().ok()?))
