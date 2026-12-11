@@ -18,13 +18,19 @@
 //! and, for text, each line's baseline and each character's left edge (by
 //! its index in the text). Each page, opened at `#geometry`, writes the same
 //! from Chrome's layout; `run.py` compares the two.
+//!
+//! zgx-dom's `dom_parity` example includes this file for its scenes (`view`),
+//! on wasm32, where the renderer and the commands are left out.
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use zgx::canvas::GradientStop;
 use zgx::compose::prelude::*;
 use zgx::decoration::Corners;
 use zgx::scene::{BoxShadow, Color, Insets, Transform};
+#[cfg(not(target_arch = "wasm32"))]
 use zgx::widgets::Ui;
+#[cfg(not(target_arch = "wasm32"))]
 use zgx_gpu::GpuRenderer;
 
 #[path = "chrome_parity/borders.rs"]
@@ -878,6 +884,7 @@ fn page(scene: &Scene, font: &str) -> String {
 /// Where zgx laid out scene `name`'s elements `ids`, as JSON, in device
 /// pixels: see the module's comment. Baselines are where the renderer draws
 /// them: each text laid out again in `fonts` as it is drawn.
+#[cfg(not(target_arch = "wasm32"))]
 fn geometry(
     name: &str,
     ids: &[String],
@@ -967,6 +974,7 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn render(dir: &std::path::Path, scale: f32) {
     std::fs::create_dir_all(dir).unwrap();
     let font = base64(GEIST);
@@ -1042,6 +1050,7 @@ fn render(dir: &std::path::Path, scale: f32) {
     std::fs::write(dir.join("scenes.tsv"), index).unwrap();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Tally {
     sum: f64,
@@ -1051,6 +1060,7 @@ struct Tally {
     edge_sum: f64,
     edge_channels: f64,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Tally {
     fn add(&mut self, o: &Tally) {
         self.sum += o.sum;
@@ -1071,6 +1081,7 @@ impl Tally {
 }
 
 /// How `a` differs from `b` (the reference, whose changes mark edges), RGB.
+#[cfg(not(target_arch = "wasm32"))]
 fn compare(a: &image::RgbaImage, b: &image::RgbaImage) -> Tally {
     let (w, h) = b.dimensions();
     assert_eq!(a.dimensions(), (w, h), "pictures of different sizes");
@@ -1112,6 +1123,7 @@ fn compare(a: &image::RgbaImage, b: &image::RgbaImage) -> Tally {
     t
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn diff(dir: &std::path::Path, scale: &str, a: &str, b: &str) {
     let index = std::fs::read_to_string(dir.join("scenes.tsv")).unwrap();
     let mut by_category: BTreeMap<String, Tally> = BTreeMap::new();
@@ -1141,6 +1153,7 @@ fn diff(dir: &std::path::Path, scale: &str, a: &str, b: &str) {
     println!("{:<22} {:<10} {}", "", "all", all.row());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     // macOS thickens text by its colour as AppKit draws it (font smoothing,
     // `text::smoothing`), and keeps that weight on purpose: Chrome draws
@@ -1160,4 +1173,14 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+/// Scene `name`'s view, for zgx-dom's `dom_parity` example, which mounts
+/// the same scenes as DOM.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn view(name: &str) -> Option<View> {
+    scenes()
+        .into_iter()
+        .find(|scene| scene.name == name)
+        .map(|scene| scene.view)
 }

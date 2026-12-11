@@ -110,6 +110,60 @@ fn styles_become_shared_classes_and_css() {
     assert_eq!(row_style.get_property_value("padding-top").unwrap(), "4px");
 }
 
+/// zgx's gradient angle is radians clockwise from left to right; CSS's is
+/// degrees clockwise from the top, so a quarter turn apart.
+#[wasm_bindgen_test]
+fn gradient_angles_point_where_zgx_draws_them() {
+    use zgx::canvas::GradientStop;
+    let runtime = Runtime::new();
+    let host = host();
+    let stops = || {
+        vec![
+            GradientStop {
+                offset: 0.,
+                color: Color(255, 0, 0, 255),
+            },
+            GradientStop {
+                offset: 1.,
+                color: Color(0, 0, 255, 255),
+            },
+        ]
+    };
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .child(column().w(40.).h(10.).bg_gradient(0., stops()))
+            .child(
+                column()
+                    .w(40.)
+                    .h(10.)
+                    .bg_gradient(std::f32::consts::FRAC_PI_2, stops()),
+            ),
+    );
+    let view = first(&host);
+    let image = |index| {
+        web_sys::window()
+            .unwrap()
+            .get_computed_style(&view.children().item(index).unwrap())
+            .unwrap()
+            .unwrap()
+            .get_property_value("background-image")
+            .unwrap()
+    };
+    // Left to right, then top to bottom.
+    assert!(
+        image(0).starts_with("linear-gradient(90deg,"),
+        "{}",
+        image(0)
+    );
+    assert!(
+        image(1).starts_with("linear-gradient(rgb(255, 0, 0)"),
+        "{}",
+        image(1)
+    );
+}
+
 #[wasm_bindgen_test]
 fn clicks_reach_handlers_through_the_root() {
     let runtime = Runtime::new();
