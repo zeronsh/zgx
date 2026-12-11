@@ -42,6 +42,11 @@ pub enum Shaping {
     /// script, the font used needs it, and/or multiple fonts in your system
     /// may be needed to display all of the glyphs.
     Advanced,
+    /// zgx patch: `Advanced`, past the shape run cache: for a caller that
+    /// keeps what it shapes (zgx's word cache), which a copy in the run
+    /// cache would hold twice.
+    #[doc(hidden)]
+    Unkept,
 }
 
 impl Shaping {
@@ -70,6 +75,15 @@ impl Shaping {
             ),
             #[cfg(feature = "shape-run-cache")]
             Self::Advanced => shape_run_cached(
+                glyphs,
+                font_system,
+                line,
+                attrs_list,
+                start_run,
+                end_run,
+                span_rtl,
+            ),
+            Self::Unkept => shape_run(
                 glyphs,
                 font_system,
                 line,
@@ -1482,20 +1496,15 @@ impl ShapeWord {
     }
 
     /// zgx patch: `new` for a word of a left-to-right line (`plain_words`),
-    /// shaped alone: all of `word`, its glyphs' ranges from its start.
+    /// shaped alone: all of `word`, its glyphs' ranges from its start. Not
+    /// looked up in the run cache or kept there (`Shaping::Unkept`): its
+    /// caller keeps it.
     pub fn plain(
         font_system: &mut FontSystem,
         word: &str,
         attrs_list: &AttrsList,
         blank: bool,
     ) -> Self {
-        // The run key's attributes are found again for this list, as a line
-        // finds them (`build_spans`): the last list's address could be this
-        // one's, its attributes another's.
-        #[cfg(feature = "shape-run-cache")]
-        {
-            font_system.shape_buffer.run_key_line = 0;
-        }
         Self::new(
             font_system,
             word,
@@ -1503,7 +1512,7 @@ impl ShapeWord {
             0..word.len(),
             unicode_bidi::Level::ltr(),
             blank,
-            Shaping::Advanced,
+            Shaping::Unkept,
         )
     }
 

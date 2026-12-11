@@ -1922,6 +1922,12 @@ impl TextCache {
     pub fn bytes(&self) -> (usize, usize) {
         (self.shaped_bytes, self.compact_bytes)
     }
+    /// Plain text's words shaped and kept (`words::WordCache`): how many,
+    /// and their estimated bytes.
+    #[doc(hidden)]
+    pub fn words_held(&self) -> (usize, usize) {
+        self.words.held()
+    }
     /// Run `change` on an entry, keeping the compact byte count.
     fn update<R>(&mut self, hash: u64, change: impl FnOnce(&mut Entry) -> R) -> R {
         let entry = self.entries.get_mut(&hash).expect("prepared");
@@ -4314,6 +4320,64 @@ mod tests {
         drop(held);
         cache.sweep();
         assert_eq!(cache.len(), 0);
+    }
+
+    /// A word is shaped once and kept once: in the word cache, not in
+    /// cosmic-text's run cache too, as a line shaped through it shapes it.
+    #[test]
+    fn words_are_kept_once_past_the_run_cache() {
+        let mut fonts = FontSystem::new();
+        let mut cache = TextCache::default();
+        let font = FontStyle::default();
+        let text: Arc<str> = "Shaped once, kept once: every word here".into();
+        let measured = cache.measure_plain(&mut fonts, &text, 14., &font, Some(120.));
+        assert_eq!(fonts.shape_run_cache.len(), 0);
+        let shaped = ShapedText::with_font(&mut fonts, text.clone(), 14., Some(120.), &font);
+        assert!(fonts.shape_run_cache.len() > 5);
+        assert_eq!(measured, shaped.size());
+    }
+
+    /// Past its budget the word cache drops the words no text holds, not
+    /// all: a held word stays shared, and what it keeps stays bounded.
+    #[test]
+    fn words_past_the_budget_keep_those_held() {
+        let mut fonts = FontSystem::new();
+        let font = FontStyle::default();
+        let mut cache = words::WordCache::default();
+        let mut spare = Vec::new();
+        let mut words = |cache: &mut words::WordCache, text: &str| {
+            let runs = [words::Run {
+                end: text.len(),
+                font: &font,
+                size: 14.,
+                span: None,
+            }];
+            cache
+                .words(&mut fonts, text, &runs, &font, 14., &mut spare, None)
+                .map(|(words, _)| words)
+                .unwrap()
+        };
+        let held = words(&mut cache, "kept words");
+        // Long words, each new: a few hundred fill its budget.
+        let mut seed = 1_u64;
+        let mut most = 0;
+        for _ in 0..1200 {
+            let word: String = (0..60)
+                .map(|_| {
+                    seed = seed
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    (b'a' + (seed >> 33) as u8 % 26) as char
+                })
+                .collect();
+            drop(words(&mut cache, &word));
+            most = most.max(cache.len());
+        }
+        assert!(most < 1200, "it dropped words: at most {most}");
+        let again = words(&mut cache, "kept words");
+        for ((_, was), (_, is)) in held.words.iter().zip(&again.words) {
+            assert!(Arc::ptr_eq(was, is), "a held word stays shared");
+        }
     }
 
     /// A text's words laid out take room for the lines they make, no more:
