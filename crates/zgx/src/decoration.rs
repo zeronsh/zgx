@@ -209,15 +209,31 @@ pub struct LayerStyle {
 /// `list` (CSS's lists of layers, `Styled::bg_layers`) replaces its
 /// gradient or image: each layer takes CSS's defaults for what neither it
 /// nor `css` sets, and the colour the last one's clip.
+///
+/// `border_image` (`Styled::border_image`) draws its border, whatever lies
+/// under it (but for a brush or a shader: those keep their border).
 #[doc(hidden)]
 #[inline(never)]
 pub fn css_layers(
     quad: &crate::scene::QuadStyle,
     css: &CssBackground,
     list: Option<&[LayerStyle]>,
+    border_image: Option<BorderImage>,
     padding: Insets,
 ) -> Option<Arc<Decoration>> {
     let detail = quad.decoration.as_deref()?;
+    let imaged = border_image.is_some();
+    let laid = |layers, clip| {
+        Some(Arc::new(Decoration {
+            background: Some(Background::Layers(Arc::new(BackgroundLayers {
+                layers,
+                clip,
+                padding,
+                border_image,
+            }))),
+            ..detail.clone()
+        }))
+    };
     if let Some(list) = list {
         let layers: Vec<BackgroundLayer> = list
             .iter()
@@ -236,14 +252,7 @@ pub fn css_layers(
         let clip = layers
             .last()
             .map_or(css.clip.unwrap_or(BackgroundBox::Border), |last| last.clip);
-        return Some(Arc::new(Decoration {
-            background: Some(Background::Layers(Arc::new(BackgroundLayers {
-                layers,
-                clip,
-                padding,
-            }))),
-            ..detail.clone()
-        }));
+        return laid(layers, clip);
     }
     let (clip, origin) = (
         css.clip.unwrap_or(BackgroundBox::Border),
@@ -251,12 +260,13 @@ pub fn css_layers(
     );
     let layers = match &detail.background {
         // Its colour alone: as plain unless cut inside the border.
-        None if clip != BackgroundBox::Border => vec![],
+        None if clip != BackgroundBox::Border || imaged => vec![],
         Some(Background::Linear { angle, stops })
             if clip != BackgroundBox::Border
                 || origin != BackgroundBox::Padding
                 || css.tiled()
-                || quad.layout_border() != Insets::default() =>
+                || quad.layout_border() != Insets::default()
+                || imaged =>
         {
             vec![BackgroundLayer {
                 paint: LayerPaint::Linear {
@@ -271,7 +281,7 @@ pub fn css_layers(
             }]
         }
         Some(Background::Image { image, fit })
-            if css.clip.is_some() || css.origin.is_some() || css.tiled() =>
+            if css.clip.is_some() || css.origin.is_some() || css.tiled() || imaged =>
         {
             let fitted = match fit {
                 crate::style::ObjectFit::Fill => {
@@ -297,14 +307,7 @@ pub fn css_layers(
         }
         _ => return None,
     };
-    Some(Arc::new(Decoration {
-        background: Some(Background::Layers(Arc::new(BackgroundLayers {
-            layers,
-            clip,
-            padding,
-        }))),
-        ..detail.clone()
-    }))
+    laid(layers, clip)
 }
 /// A box's backgrounds as CSS lays them: its colour (the box's `fill`) cut to
 /// `clip`, and over it each layer, the first on top, each laid over its
@@ -318,6 +321,8 @@ pub struct BackgroundLayers {
     pub clip: BackgroundBox,
     /// Its padding, where the content box lies inside the padding box.
     pub padding: Insets,
+    /// What draws its border in place of the border's colour, if anything.
+    pub border_image: Option<BorderImage>,
 }
 /// One background layer (`BackgroundLayers`).
 #[doc(hidden)]
@@ -711,6 +716,283 @@ impl BackgroundBox {
             Self::Padding => "padding-box",
             Self::Content => "content-box",
         }
+    }
+}
+/// A box's border drawn from an image (CSS's `border-image`): `paint` cut in
+/// nine by `slice`, its corners drawn in the corners of the border, its
+/// edges along the sides (as `repeat` says) and its middle, if `slice`
+/// fills, over the box inside them. It takes the border's place (its
+/// colour and style aren't drawn); the border's widths still lay the box
+/// out. Not cut by the box's rounded corners, as CSS's isn't.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct BorderImage {
+    /// What it is cut from: an image, or a gradient the size of the box
+    /// (CSS's `border-image-source`).
+    pub paint: LayerPaint,
+    /// Where it is cut (`border-image-slice`).
+    pub slice: BorderImageSlice,
+    /// How wide its pieces lie in the box (`border-image-width`).
+    pub width: BorderImageWidth,
+    /// How its edges and middle fill their sides (`border-image-repeat`).
+    pub repeat: BorderImageRepeat,
+}
+/// What a box's styles say of its border image beyond its paint, each CSS's
+/// property of the name (`None`: CSS's default).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CssBorderImage {
+    /// `border-image-slice` (CSS's: `100%`).
+    pub slice: Option<BorderImageSlice>,
+    /// `border-image-width` (CSS's: `1`, the border's widths).
+    pub width: Option<BorderImageWidth>,
+    /// `border-image-repeat` (CSS's: `stretch`).
+    pub repeat: Option<BorderImageRepeat>,
+}
+impl CssBorderImage {
+    /// `paint` as a border image laid as it says.
+    pub fn with(self, paint: LayerPaint) -> BorderImage {
+        BorderImage {
+            paint,
+            slice: self.slice.unwrap_or_default(),
+            width: self.width.unwrap_or_default(),
+            repeat: self.repeat.unwrap_or_default(),
+        }
+    }
+}
+/// One inset of a border image's cuts (`BorderImageSlice`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SliceLength {
+    /// The image's pixels (a gradient's points).
+    Pixels(f32),
+    /// A fraction of the image's side (CSS's percentage over 100).
+    Fraction(f32),
+}
+impl SliceLength {
+    fn css(self, out: &mut String) {
+        use std::fmt::Write as _;
+        let _ = match self {
+            Self::Pixels(v) => write!(out, "{v}"),
+            Self::Fraction(v) => write!(out, "{}%", v * 100.),
+        };
+    }
+}
+/// Where a border image is cut (CSS's `border-image-slice`): insets from
+/// its top, right, bottom and left edges, and whether its middle is drawn
+/// (`fill`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BorderImageSlice {
+    /// Top, right, bottom and left.
+    pub sides: [SliceLength; 4],
+    /// Whether the middle is drawn too.
+    pub fill: bool,
+}
+impl Default for BorderImageSlice {
+    fn default() -> Self {
+        Self {
+            sides: [SliceLength::Fraction(1.); 4],
+            fill: false,
+        }
+    }
+}
+/// One to four values (top, right, bottom, left, as CSS's box sides
+/// repeat them).
+fn four<T: Copy>(values: &[T]) -> Option<[T; 4]> {
+    Some(match *values {
+        [a] => [a; 4],
+        [a, b] => [a, b, a, b],
+        [a, b, c] => [a, b, c, b],
+        [a, b, c, d] => [a, b, c, d],
+        _ => return None,
+    })
+}
+impl BorderImageSlice {
+    /// From CSS's syntax: one to four numbers (the image's pixels) or
+    /// percentages, and `fill` before or after them.
+    pub fn parse(css: &str) -> Option<Self> {
+        let mut tokens: Vec<&str> = css.split_whitespace().collect();
+        let fill = match (tokens.first(), tokens.last()) {
+            (Some(&"fill"), _) => {
+                tokens.remove(0);
+                true
+            }
+            (_, Some(&"fill")) => {
+                tokens.pop();
+                true
+            }
+            _ => false,
+        };
+        let mut sides = Vec::new();
+        for token in tokens {
+            let side = match token.strip_suffix('%') {
+                Some(digits) => SliceLength::Fraction(digits.parse::<f32>().ok()? / 100.),
+                None => SliceLength::Pixels(token.parse().ok()?),
+            };
+            match side {
+                SliceLength::Pixels(v) | SliceLength::Fraction(v)
+                    if !(v.is_finite() && v >= 0.) =>
+                {
+                    return None;
+                }
+                _ => sides.push(side),
+            }
+        }
+        Some(Self {
+            sides: four(&sides)?,
+            fill,
+        })
+    }
+    /// CSS's syntax for it.
+    pub fn css(self) -> String {
+        let mut out = String::new();
+        for (i, side) in self.sides.into_iter().enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            side.css(&mut out);
+        }
+        if self.fill {
+            out.push_str(" fill");
+        }
+        out
+    }
+}
+/// One side of a border image's width (`BorderImageWidth`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ImageWidth {
+    /// That many times the border's width on that side.
+    Border(f32),
+    /// Points.
+    Points(f32),
+    /// A fraction of the box's side (its width for left and right, its
+    /// height for top and bottom).
+    Fraction(f32),
+    /// Its slice's own size.
+    Auto,
+}
+impl ImageWidth {
+    fn parse(token: &str) -> Option<Self> {
+        if token == "auto" {
+            return Some(Self::Auto);
+        }
+        let (digits, make): (&str, fn(f32) -> Self) = match token {
+            t if t.ends_with('%') => (&t[..t.len() - 1], |v| Self::Fraction(v / 100.)),
+            t if t.ends_with("px") => (&t[..t.len() - 2], Self::Points),
+            t => (t, Self::Border),
+        };
+        let value: f32 = digits.parse().ok()?;
+        (value.is_finite() && value >= 0.).then(|| make(value))
+    }
+    fn css(self, out: &mut String) {
+        use std::fmt::Write as _;
+        let _ = match self {
+            Self::Border(v) => write!(out, "{v}"),
+            Self::Points(v) => write!(out, "{v}px"),
+            Self::Fraction(v) => write!(out, "{}%", v * 100.),
+            Self::Auto => write!(out, "auto"),
+        };
+    }
+}
+/// How wide a border image's pieces lie in the box (CSS's
+/// `border-image-width`): its top, right, bottom and left.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BorderImageWidth {
+    /// Top, right, bottom and left.
+    pub sides: [ImageWidth; 4],
+}
+impl Default for BorderImageWidth {
+    fn default() -> Self {
+        Self {
+            sides: [ImageWidth::Border(1.); 4],
+        }
+    }
+}
+impl BorderImageWidth {
+    /// From CSS's syntax: one to four of a number (times the border's
+    /// width), `12px`, `10%` or `auto`.
+    pub fn parse(css: &str) -> Option<Self> {
+        let sides: Option<Vec<ImageWidth>> =
+            css.split_whitespace().map(ImageWidth::parse).collect();
+        Some(Self {
+            sides: four(&sides?)?,
+        })
+    }
+    /// CSS's syntax for it.
+    pub fn css(self) -> String {
+        let mut out = String::new();
+        for (i, side) in self.sides.into_iter().enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            side.css(&mut out);
+        }
+        out
+    }
+}
+/// How a border image's edge fills its side (`BorderImageRepeat`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EdgeRepeat {
+    /// Stretched along the side (`stretch`).
+    #[default]
+    Stretch,
+    /// Tiled out from the middle of the side (`repeat`).
+    Repeat,
+    /// Tiled, stretched to a whole number of tiles (`round`).
+    Round,
+    /// Tiled, as many as fit whole, the room left spread between them
+    /// (`space`).
+    Space,
+}
+impl EdgeRepeat {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "stretch" => Self::Stretch,
+            "repeat" => Self::Repeat,
+            "round" => Self::Round,
+            "space" => Self::Space,
+            _ => return None,
+        })
+    }
+    fn css(self) -> &'static str {
+        match self {
+            Self::Stretch => "stretch",
+            Self::Repeat => "repeat",
+            Self::Round => "round",
+            Self::Space => "space",
+        }
+    }
+}
+/// How a border image's edges and middle fill their sides (CSS's
+/// `border-image-repeat`): `x` along the top and bottom, `y` down the left
+/// and right.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BorderImageRepeat {
+    /// Across.
+    pub x: EdgeRepeat,
+    /// Down.
+    pub y: EdgeRepeat,
+}
+impl BorderImageRepeat {
+    /// From CSS's syntax: one or two of `stretch`, `repeat`, `round` and
+    /// `space` (across, then down).
+    pub fn parse(css: &str) -> Option<Self> {
+        let tokens: Vec<&str> = css.split_whitespace().collect();
+        let (x, y) = match tokens[..] {
+            [both] => (EdgeRepeat::parse(both)?, EdgeRepeat::parse(both)?),
+            [x, y] => (EdgeRepeat::parse(x)?, EdgeRepeat::parse(y)?),
+            _ => return None,
+        };
+        Some(Self { x, y })
+    }
+    /// CSS's syntax for it.
+    pub fn css(self) -> String {
+        format!("{} {}", self.x.css(), self.y.css())
     }
 }
 /// A fill written as a WGSL function the GPU runs for every pixel of a box:

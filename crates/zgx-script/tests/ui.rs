@@ -856,6 +856,52 @@ fn a_box_lays_its_background_layers() {
     assert_eq!(laid.clip, BackgroundBox::Padding, "the last one's clip");
 }
 
+/// `border_image` draws a box's border from a gradient (or an image) cut
+/// as `border_image_slice`, `_width` and `_repeat` say; a path not loaded
+/// leaves the border as it is.
+#[test]
+fn a_box_draws_its_border_image() {
+    use zgx::decoration::{
+        Background, BorderImageRepeat, BorderImageSlice, BorderImageWidth, LayerPaint,
+    };
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.div { id = "framed", w = 40, h = 40, border = 8,
+                border_image = { angle = 90, stops = { "#f00", "#00f" } },
+                border_image_slice = "25% fill", border_image_width = "1 12px",
+                border_image_repeat = "round space" },
+            ui.div { id = "missing", w = 40, h = 40, border = 8, border_color = "#000",
+                border_image = "missing.png" } }"##,
+    );
+    h.ui.prepare_frame();
+    let (framed, missing) = (h.find("framed").unwrap(), h.find("missing").unwrap());
+    let scene = h.ui.scene.borrow();
+    let decoration = |id| match scene.kind(id) {
+        zgx::scene::NodeKind::Quad(q) | zgx::scene::NodeKind::Panel { quad: q, .. } => {
+            q.decoration.clone()
+        }
+        other => panic!("{other:?}"),
+    };
+    let laid = match &decoration(framed).unwrap().background {
+        Some(Background::Layers(layers)) => layers.clone(),
+        other => panic!("{other:?}"),
+    };
+    let image = laid.border_image.as_ref().expect("its border image");
+    assert!(matches!(image.paint, LayerPaint::Linear { .. }));
+    assert_eq!(image.slice, BorderImageSlice::parse("25% fill").unwrap());
+    assert_eq!(image.width, BorderImageWidth::parse("1 12px").unwrap());
+    assert_eq!(
+        image.repeat,
+        BorderImageRepeat::parse("round space").unwrap()
+    );
+    assert!(laid.layers.is_empty(), "no background of its own");
+    let plain = decoration(missing).map(|d| d.background.clone());
+    assert!(
+        !matches!(plain, Some(Some(Background::Layers(_)))),
+        "an image not loaded leaves its border: {plain:?}"
+    );
+}
+
 /// `border_style = "dotted"` dots the border and `"dashed"` dashes it, as
 /// CSS's; `outline_style` and `outline_dash` break the outline.
 #[test]

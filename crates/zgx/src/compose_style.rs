@@ -95,12 +95,15 @@ impl Typography {
 /// out of line, as few styles have any.
 #[inline(never)]
 fn lays_as_css(cold: &crate::style::ColdStyles) -> bool {
-    cold.background != Default::default() || cold.background_layers.is_some()
+    cold.background != Default::default()
+        || cold.background_layers.is_some()
+        || cold.border_image.is_some()
 }
 /// `quad`'s decoration laid as CSS lays its background (`css_layers`) if it
 /// needs to be: a gradient, or what `cold` sets (`bg_clip`, `bg_size`,
-/// `bg_layers`...), the content box inside `style`'s padding. Out of line,
-/// as few boxes have either: others keep their decoration as it is.
+/// `bg_layers`, `border_image`...), the content box inside `style`'s
+/// padding. Out of line, as few boxes have either: others keep their
+/// decoration as it is.
 #[cold]
 #[inline(never)]
 fn relaid(
@@ -119,6 +122,10 @@ fn relaid(
     }
     let css = &cold.map_or_else(Default::default, |cold| cold.background);
     let list = cold.and_then(|cold| cold.background_layers.as_deref());
+    let border_image = cold.and_then(|cold| {
+        let paint = cold.border_image.clone()?;
+        Some(cold.border_image_css.with(paint))
+    });
     let content = std::iter::once(css)
         .chain(list.into_iter().flatten().map(|layer| &layer.css))
         .any(|css| {
@@ -137,7 +144,7 @@ fn relaid(
     if plain {
         quad.decoration = Some(Default::default());
     }
-    quad.decoration = match crate::decoration::css_layers(quad, css, list, padding) {
+    quad.decoration = match crate::decoration::css_layers(quad, css, list, border_image, padding) {
         Some(laid) => Some(laid),
         None => quad.decoration.take().filter(|_| !plain),
     };

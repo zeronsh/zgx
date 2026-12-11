@@ -183,6 +183,13 @@ struct Zoom {
     /// drawing changing every frame still shows anew as each lands.
     change: bool,
 }
+/// A raster's side `points` long at `scale`: its device pixels, rounded up.
+/// A whole number a hair over (f32's error in a box snapped to pixels:
+/// 44.800003 points at 1.25x are 56.000004) is that number, not one pixel
+/// more, which the raster drawn over the box would be squeezed out of.
+fn device_pixels(points: f32, scale: f32) -> f32 {
+    (points * scale - 1e-3).ceil()
+}
 impl Zoom {
     /// `canvas`'s raster under `view` in a `width` by `height` box at
     /// `scale`, made off the frame from `due` on (in its own rasterizer, in
@@ -196,8 +203,8 @@ impl Zoom {
         fonts: CanvasFonts,
     ) -> Self {
         let size = [
-            (width * scale).ceil() as i32,
-            (height * scale).ceil() as i32,
+            device_pixels(width, scale) as i32,
+            device_pixels(height, scale) as i32,
         ];
         let done: Arc<Mutex<Option<Made>>> = Arc::default();
         let cancel: Arc<std::sync::atomic::AtomicBool> = Arc::default();
@@ -1173,8 +1180,8 @@ impl CanvasCache {
             ));
         }
         let size = [
-            (width * scale).ceil() as i32,
-            (height * scale).ceil() as i32,
+            device_pixels(width, scale) as i32,
+            device_pixels(height, scale) as i32,
         ];
         self.clock = self.clock.wrapping_add(1);
         if !wait {
@@ -2762,8 +2769,8 @@ fn paint_up_to(
             "invalid canvas dimensions or command count".into(),
         ));
     }
-    let w = (width * scale).ceil() as u32;
-    let h = (height * scale).ceil() as u32;
+    let w = device_pixels(width, scale) as u32;
+    let h = device_pixels(height, scale) as u32;
     if w == 0
         || h == 0
         || (u64::from(w) * u64::from(h))

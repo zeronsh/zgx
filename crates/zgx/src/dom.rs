@@ -2795,6 +2795,43 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if let Some(layers) = &cold.background_layers {
             layers_css(css, layers, background);
         }
+        if let Some(paint) = &cold.border_image {
+            border_image_css(css, cold.border_image_css.with(paint.clone()));
+        }
+    }
+}
+
+/// `border_image` as CSS's `border-image-*` (after the `border` shorthand,
+/// which resets them). An image is `none`, as a background layer's is.
+#[cold]
+fn border_image_css(css: &mut String, image: crate::decoration::BorderImage) {
+    let _ = write!(
+        css,
+        "border-image-source:{};border-image-slice:{};border-image-width:{};border-image-repeat:{};",
+        paint_css(&image.paint),
+        image.slice.css(),
+        image.width.css(),
+        image.repeat.css()
+    );
+}
+
+/// A layer's paint as CSS's `<image>`: a gradient, or `none` for an image
+/// (the DOM draws no `bg_image` yet).
+fn paint_css(paint: &crate::decoration::LayerPaint) -> String {
+    match paint {
+        // zgx's angle is clockwise from +x; CSS's from up.
+        crate::decoration::LayerPaint::Linear { angle, stops } => {
+            let stops: Vec<String> = stops
+                .iter()
+                .map(|stop| format!("{} {}%", color_value(stop.color), num(stop.offset * 100.)))
+                .collect();
+            format!(
+                "linear-gradient({}deg,{})",
+                num(angle.to_degrees() + 90.),
+                stops.join(",")
+            )
+        }
+        crate::decoration::LayerPaint::Image(_) => "none".into(),
     }
 }
 
@@ -2806,7 +2843,7 @@ fn layers_css(
     layers: &[crate::decoration::LayerStyle],
     box_wide: &crate::decoration::CssBackground,
 ) {
-    use crate::decoration::{BackgroundBox, LayerPaint};
+    use crate::decoration::BackgroundBox;
     let list = |css: &mut String,
                 name: &str,
                 value: &dyn Fn(&crate::decoration::CssBackground) -> String| {
@@ -2816,24 +2853,7 @@ fn layers_css(
             .collect();
         let _ = write!(css, "{name}:{};", values.join(","));
     };
-    let images: Vec<String> = layers
-        .iter()
-        .map(|layer| match &layer.paint {
-            // zgx's angle is clockwise from +x; CSS's from up.
-            LayerPaint::Linear { angle, stops } => {
-                let stops: Vec<String> = stops
-                    .iter()
-                    .map(|stop| format!("{} {}%", color_value(stop.color), num(stop.offset * 100.)))
-                    .collect();
-                format!(
-                    "linear-gradient({}deg,{})",
-                    num(angle.to_degrees() + 90.),
-                    stops.join(",")
-                )
-            }
-            LayerPaint::Image(_) => "none".into(),
-        })
-        .collect();
+    let images: Vec<String> = layers.iter().map(|layer| paint_css(&layer.paint)).collect();
     let _ = write!(css, "background-image:{};", images.join(","));
     list(css, "background-clip", &|own| {
         own.clip.unwrap_or(BackgroundBox::Border).css().into()
