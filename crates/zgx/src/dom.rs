@@ -2720,9 +2720,17 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
     {
         let _ = write!(css, "letter-spacing:{}px;", num(spacing.pixels()));
     }
-    // Whether lines keep words whole (`FontFeatures::KEEP_WORDS`): features
-    // set replace the inherited ones in zgx, so they say theirs.
+    // A text's case (`FontFeatures::TEXT_TRANSFORM`) and whether its lines
+    // keep words whole (`KEEP_WORDS`): features set replace the inherited
+    // ones in zgx, so they say theirs.
     if let Some(features) = r.font_features.as_ref().filter(|f| !f.inherits()) {
+        use crate::text_layout::TextTransform;
+        css.push_str(match features.text_transform() {
+            TextTransform::None => "text-transform:none;",
+            TextTransform::Uppercase => "text-transform:uppercase;",
+            TextTransform::Lowercase => "text-transform:lowercase;",
+            TextTransform::Capitalize => "text-transform:capitalize;",
+        });
         css.push_str(match features.keep_words() {
             true => "overflow-wrap:normal;",
             false => "overflow-wrap:anywhere;",

@@ -1760,6 +1760,65 @@ mod visual_line_tests {
     use super::*;
     use zgx::text_layout::{TextAffinity, TextLayout, TextPosition};
 
+    /// Text in another case (CSS's `text-transform`) draws that case's
+    /// glyphs, as Chrome does, each keeping its own character's place in
+    /// the text: carets and selections are the text's.
+    #[test]
+    fn a_text_in_another_case_draws_its_glyphs_and_keeps_its_characters() {
+        use zgx::text_layout::{FontFeatures, FontStyle, TextTransform};
+        let mut fonts = crate::font_cache::system_fonts();
+        let cased = |transform| FontStyle {
+            features: FontFeatures::default().with_text_transform(transform),
+            ..FontStyle::default()
+        };
+        let glyphs = |text: &str, font: &FontStyle, fonts: &mut FontSystem| {
+            let shaped = ShapedText::with_font(fonts, text, 18., None, font);
+            let runs = shaped.buffer.layout_runs();
+            (runs.flat_map(|run| run.glyphs.iter().map(|g| (g.glyph_id, g.start, g.end))))
+                .collect::<Vec<_>>()
+        };
+        let ids = |g: &[(u16, usize, usize)]| g.iter().map(|g| g.0).collect::<Vec<_>>();
+        let plain = FontStyle::default();
+        for (transform, text, drawn) in [
+            (TextTransform::Uppercase, "hello, world", "HELLO, WORLD"),
+            (TextTransform::Lowercase, "Hello, WORLD", "hello, world"),
+            (
+                TextTransform::Capitalize,
+                "it's a foo-bar (test) 3rd \u{e9}t\u{e9} a.b x_y \u{df}a \u{1c9}ubav",
+                "It's A Foo-Bar (Test) 3rd \u{c9}t\u{e9} A.B X_y \u{df}a \u{1c8}ubav",
+            ),
+        ] {
+            let cased = glyphs(text, &cased(transform), &mut fonts);
+            assert_eq!(
+                ids(&cased),
+                ids(&glyphs(drawn, &plain, &mut fonts)),
+                "{transform:?}"
+            );
+            // Its own characters, not the case's.
+            assert_eq!(cased.last().map(|g| g.2), Some(text.len()), "{transform:?}");
+        }
+        // A capital of two letters (`ß`, `SS`): both at its byte.
+        let upper = glyphs("stra\u{df}e", &cased(TextTransform::Uppercase), &mut fonts);
+        assert_eq!(ids(&upper), ids(&glyphs("STRASSE", &plain, &mut fonts)));
+        let at: Vec<_> = upper.iter().map(|g| (g.1, g.2)).collect();
+        assert_eq!(at, [(0, 1), (1, 2), (2, 3), (3, 4), (4, 6), (4, 6), (6, 7)]);
+        // A word's last sigma, small, is final.
+        let lower = glyphs(
+            "\u{39f}\u{394}\u{39f}\u{3a3} \u{3a3}\u{39f}",
+            &cased(TextTransform::Lowercase),
+            &mut fonts,
+        );
+        let drawn = glyphs(
+            "\u{3bf}\u{3b4}\u{3bf}\u{3c2} \u{3c3}\u{3bf}",
+            &plain,
+            &mut fonts,
+        );
+        assert_eq!(ids(&lower), ids(&drawn));
+        // Plain text is as it was.
+        let none = glyphs("hello", &cased(TextTransform::None), &mut fonts);
+        assert_eq!(ids(&none), ids(&glyphs("hello", &plain, &mut fonts)));
+    }
+
     /// With hyphenation, words break inside at their points, a hyphen
     /// (holding no text) ending the line; without, at their ends.
     #[cfg(feature = "hyphens")]

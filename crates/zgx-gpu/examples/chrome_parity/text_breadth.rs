@@ -7,7 +7,7 @@
 //! scenes compare that).
 use super::*;
 use zgx::scene::Direction;
-use zgx::text_layout::{FontFamily, FontFeatures, TextAlign};
+use zgx::text_layout::{FontFamily, FontFeatures, TextAlign, TextTransform};
 
 /// How a run of text is set, in both.
 #[derive(Clone, Copy)]
@@ -65,6 +65,8 @@ struct Block {
     /// Words kept whole (`overflow-wrap: normal`, CSS's default): zgx's
     /// own breaks a word too wide for any line.
     keep_words: bool,
+    /// The case its letters are drawn in (`text-transform`).
+    transform: Option<TextTransform>,
     opacity: Option<f32>,
     /// Families tried, in order, for what the face lacks, before the
     /// platform's own fallback.
@@ -136,6 +138,12 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
     if block.keep_words {
         v = v.font_features(FontFeatures::default().with_keep_words(true));
         style.push_str(";overflow-wrap:normal");
+    }
+    if let Some(transform) = block.transform {
+        v = v.font_features(FontFeatures::default().with_text_transform(transform));
+        // CSS's word is the variant's (`Uppercase`: `uppercase`).
+        let name = format!("{transform:?}").to_lowercase();
+        let _ = write!(style, ";text-transform:{name}");
     }
     if let Some(opacity) = block.opacity {
         v = v.opacity(opacity);
@@ -550,6 +558,34 @@ pub(super) fn scenes() -> Vec<Scene> {
                     ),
                 ],
             )
+        },
+        {
+            // Each case in Geist (left) and the system font (right): a
+            // capital of two letters (`ß`), words after punctuation, a
+            // hyphen, an apostrophe and a digit, and in the system font a
+            // word's last sigma (Chrome draws Greek in Geist from Times, as
+            // `text_scripts_mixed` notes). Each ends with a stop: Chrome
+            // capitalizes an absolute block's first word only after a
+            // block ending in one, its text read on from the last.
+            const CASED: &str = "it's a foo-bar (test) of 3rd stra\u{df}e \u{e9}t\u{e9}.";
+            const GREEK: &str =
+                "it's a foo-bar (test) of 3rd stra\u{df}e \u{39f}\u{394}\u{39f}\u{3a3}.";
+            let rows = [
+                TextTransform::Uppercase,
+                TextTransform::Lowercase,
+                TextTransform::Capitalize,
+            ];
+            let mut items = Vec::new();
+            for (k, transform) in rows.into_iter().enumerate() {
+                let block = Block {
+                    transform: Some(transform),
+                    ..Block::default()
+                };
+                let y = 8. + 46. * k as f32;
+                items.push(set(10., y, 200., CASED, geist(13., 400), block));
+                items.push(set(220., y, 200., GREEK, system(13., 400), block));
+            }
+            scene("text_transform", "text", (430., 146.), PAPER, items)
         },
         scene(
             "text_justify",
