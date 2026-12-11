@@ -442,6 +442,49 @@ fn a_tilt_in_perspective_shows_the_nearer_side_larger() {
     }
 }
 
+/// A tilted layer's edges cover each pixel they cross as far as the box
+/// reaches into it, as Skia covers a quad's edges (by the pixel centre's
+/// distance from the edge, in device pixels, plus half): the far side's
+/// as the near side's, in perspective or not. Its texels' own filtering
+/// covered them otherwise (the far edge a third of what it reaches).
+#[test]
+fn a_tilted_layers_edges_cover_pixels_as_far_as_they_reach() {
+    let _gpu_fixture = gpu_fixture();
+    for direct in [true, false] {
+        for perspective in [300., 0.] {
+            let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+            gpu.set_direct_metal(direct);
+            let mut scene = scene();
+            let root = scene.root();
+            let card = rect(&mut scene, root, 50., 50., (100., 100.), RED);
+            render(&mut gpu, &mut scene);
+            let tilt = LocalTransform {
+                rotate_y: 40f32.to_radians(),
+                perspective,
+                ..LocalTransform::IDENTITY
+            };
+            scene.set_local_transform(card, tilt);
+            let (_, p) = render(&mut gpu, &mut scene);
+            // Turned about its vertical axis, its sides stay upright: on
+            // the middle row, each crosses one pixel.
+            let matrix = tilt.projective(Rect::new(50., 50., 100., 100.));
+            let (left, _) = matrix.point(50., 100.);
+            let (right, _) = matrix.point(150., 100.);
+            for (x, cover) in [
+                (left.floor(), 1. - left.fract()),
+                (right.floor(), right.fract()),
+            ] {
+                let alpha = pixel(&p, x as u32, 100)[3];
+                let expected = cover * 255.;
+                assert!(
+                    (f32::from(alpha) - expected).abs() <= 8.,
+                    "direct {direct}, perspective {perspective}: pixel {x} {alpha}, not {expected}"
+                );
+            }
+        }
+    }
+}
+
 /// A `size` × `size` window, cleared to transparent, at device scale 1.
 fn window(size: u32) -> (GpuRenderer, Scene) {
     let gpu = GpuRenderer::new(size, size).unwrap();

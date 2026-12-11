@@ -4729,6 +4729,53 @@ fn quad_rect(quad: &Quad) -> Rect {
     let [tx, ty, ..] = quad.border;
     zgx::affine::Affine { a, b, c, d, tx, ty }.bounds(rect)
 }
+/// Each transformed layer's composite among `draws` (one quad from its own
+/// texture, drawn plainly: no effect slot, layer shader or blend, no edge
+/// fade; neither rasterized finer, `options.y` 3, nor zoomed texel for
+/// pixel, `exact`): drawn with its edges covered as Skia covers a quad's,
+/// through the image effects' pipeline (`image_effects.wgsl`'s
+/// `perspective_edges`), as a layer in perspective (`options.z` 2; `w` 1
+/// where it isn't), what it painted (from the target's `origin`) in
+/// `fade`. Whether any is.
+#[cold]
+#[inline(never)]
+fn edge_layers(
+    draws: &mut [Draw],
+    quads: &mut [Quad],
+    layers: &FxHashMap<NodeId, LayerCache>,
+    (x, y): (f32, f32),
+) -> bool {
+    let mut any = false;
+    for draw in draws {
+        let (Shading::Full, TextureSource::Layer(id)) = (draw.shading, draw.source) else {
+            continue;
+        };
+        let Some(layer) = layers.get(&id) else {
+            continue;
+        };
+        if draw.end != draw.start + 1 {
+            continue;
+        }
+        let quad = &mut quads[draw.start as usize];
+        let [fade, texture, transformed, _] = quad.options;
+        if transformed < 0.5
+            || texture != 2.
+            || fade > 0.
+            || quad.mask[1] != 0.
+            || quad.mask[2] != 0.
+            || (layer.exact && transformed < 1.5)
+        {
+            continue;
+        }
+        let c = layer.content;
+        quad.fade = [c.x - x, c.y - y, c.width, c.height];
+        quad.options[1] = 3.;
+        quad.options[2] = 2.;
+        draw.shading = Shading::ImageEffect;
+        any = true;
+    }
+    any
+}
 /// A layer's quad in perspective (`options.z` 2): where its corners land
 /// once divided by their `w` (`draw.wgsl`'s `vs`), as the GPU puts them,
 /// not `quad_rect`'s (the map before that divide), which the hot paths
@@ -13375,6 +13422,13 @@ impl GpuRenderer {
             }
             ends.push(draws.len());
             phase += 1;
+        }
+        // Transformed layers' edges, covered as Skia covers a quad's: out
+        // of the walk, which compiles as it did.
+        if scene.any_transformed()
+            && edge_layers(&mut draws, &mut quads, &self.layers, self.layer_origin)
+        {
+            self.prepare_image_effects();
         }
         // The bands' draws apart from the frame's.
         if let Some(&last) = ends.last() {
