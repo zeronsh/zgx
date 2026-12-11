@@ -1954,7 +1954,7 @@ fn styled_glyphs<'a, const FINE: bool>(
             // Each glyph in its subpixel place at every scale, as Chrome's
             // text is on macOS (by quarters), Linux (as fontconfig hints by
             // default) and Windows (DirectWrite's, by sixths).
-            let p = glyph.physical((0., 0.), scale);
+            let p = glyph.physical_at(scale);
             let run_index = style(run.line_i, glyph);
             let key = p.cache_key;
             // macOS: hinted at 1x only, as Core Text draws (`hinted_at`).

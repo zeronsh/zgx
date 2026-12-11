@@ -53,6 +53,8 @@ mod letter_spacing_fallback;
 mod line_mark_selection;
 #[path = "../low_density_text.rs"]
 mod low_density_text;
+#[path = "../physical_at.rs"]
+mod physical_at;
 #[path = "../rtl_editors.rs"]
 mod rtl_editors;
 #[path = "../span_box.rs"]
