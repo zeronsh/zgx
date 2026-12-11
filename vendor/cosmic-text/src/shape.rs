@@ -1309,8 +1309,9 @@ fn override_fake_italic(
     if !font.italic_or_oblique && (attrs.style == Style::Italic || attrs.style == Style::Oblique) {
         flags |= CacheKeyFlags::FAKE_ITALIC;
     }
-    // zgx: and bold (`fake_bold`).
-    if fake_bold(attrs.weight.0, font.weight, own) {
+    // zgx: and bold (`fake_bold`), looked at past the face's least weight
+    // that may be (`Font::bold_from`).
+    if attrs.weight.0 >= font.bold_from && fake_bold(attrs.weight.0, font.weight, own) {
         flags |= CacheKeyFlags::FAKE_BOLD;
     }
     flags
@@ -1325,7 +1326,8 @@ fn override_fake_italic(
 /// so 600 of a regular stays regular; a fallback's at 600 or more when
 /// fontconfig's face isn't bold, under `FC_WEIGHT_BOLD` (700)
 /// (`PlatformFallbackFontForCharacter`, font_cache_linux.cc).
-#[inline]
+#[cold]
+#[inline(never)]
 fn fake_bold(weight: u16, face: u16, own: bool) -> bool {
     if cfg!(any(target_vendor = "apple", windows)) {
         weight > 500 && face < 600
@@ -1333,6 +1335,18 @@ fn fake_bold(weight: u16, face: u16, own: bool) -> bool {
         weight > face + 200
     } else {
         weight >= 600 && face < 700
+    }
+}
+
+/// zgx: the least weight asked of a face instanced at `face` that
+/// `fake_bold` may embolden, its family's own face or a fallback's
+/// (`Font::bold_from`).
+pub(crate) fn bold_from(face: u16) -> u16 {
+    if cfg!(any(target_vendor = "apple", windows)) {
+        if face < 600 { 501 } else { u16::MAX }
+    } else {
+        let fallback = if face < 700 { 600 } else { u16::MAX };
+        fallback.min(face.saturating_add(201))
     }
 }
 

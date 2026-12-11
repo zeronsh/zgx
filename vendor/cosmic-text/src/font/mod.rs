@@ -60,6 +60,10 @@ pub struct Font {
     /// than it is emboldened by Blink's rules (`fake_bold`, shape.rs:
     /// `CacheKeyFlags::FAKE_BOLD`).
     pub(crate) weight: u16,
+    /// zgx: the least weight asked of it that may be emboldened, by either
+    /// of the platform's rules (`fake_bold`, shape.rs): text asking less (most
+    /// text, regular of a regular) is shaped with one comparison.
+    pub(crate) bold_from: u16,
     /// zgx: whether it has an optical size axis (`opsz`).
     optical: bool,
     /// zgx: whether its advances follow the size by a tracking table
@@ -376,6 +380,7 @@ impl Font {
             data: FontData::new(Blob::new(data), info.index),
             italic_or_oblique: info.style == Style::Italic || info.style == Style::Oblique,
             weight: instanced,
+            bold_from: crate::shape::bold_from(instanced),
         })
     }
 }
