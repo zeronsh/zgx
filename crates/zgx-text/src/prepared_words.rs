@@ -207,13 +207,14 @@ pub(super) fn qualifies(font: &FontStyle) -> bool {
         && font.letter_spacing == zgx::text_layout::LetterSpacing::ZERO
         // Justified lines widen at their blanks: laid out by the buffer.
         && font.align != zgx::text_layout::TextAlign::Justify
-        // A paragraph right to left is laid out by the buffer.
-        && !font.rtl
+        // A paragraph right to left (`RTL`) is laid out by the buffer.
         && !font
             .features
             .settings()
             .iter()
-            .any(|(tag, _)| [FontFeatures::HYPHENS, FontFeatures::KEEP_WORDS].contains(tag))
+            .any(|(tag, _)| {
+                [FontFeatures::HYPHENS, FontFeatures::KEEP_WORDS, FontFeatures::RTL].contains(tag)
+            })
 }
 
 impl WordCache {

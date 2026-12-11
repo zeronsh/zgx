@@ -2390,7 +2390,6 @@ impl TextCache {
                 cosmic_text::Shaping::Advanced,
             );
             line.set_align(crate::text::alignment(font));
-            line.set_rtl(font.rtl);
             buffer.lines.push(line);
         }
         let metrics = buffer.metrics();
@@ -2404,6 +2403,8 @@ impl TextCache {
                     .filter_map(|recent| Some((*recent, self.entries.get(recent)?)))
                     .filter(|(_, entry)| entry.metrics == metrics)
                     .filter_map(|(hash, entry)| {
+                        // A line's base level (`FontFeatures::RTL`) is in
+                        // its attributes' features.
                         let shared = entry
                             .lines
                             .as_ref()?
@@ -2414,7 +2415,6 @@ impl TextCache {
                                     && old.ending() == new.ending()
                                     && old.attrs_list() == new.attrs_list()
                                     && old.align() == new.align()
-                                    && old.rtl() == new.rtl()
                             })
                             .count();
                         (shared > 0).then_some((shared, hash))
