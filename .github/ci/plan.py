@@ -187,7 +187,7 @@ CRATE_JOBS = {
     "crates/zgx-3d": WORKSPACE + ("linux-gpu", "linux-probes", "perf"),
     "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-probes", "linux-odin", "perf"),
     "crates/zgx-c": WORKSPACE + ("linux-odin", "perf"),
-    "crates/zgx-components": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-components": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
     "crates/zgx-desktop": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-dom": WORKSPACE + ("linux-wasm",),
     "crates/zgx-fx": WORKSPACE + ("linux-gpu", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
