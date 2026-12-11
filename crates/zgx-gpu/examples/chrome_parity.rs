@@ -38,10 +38,10 @@ mod borders;
 mod clips;
 #[path = "chrome_parity/filters.rs"]
 mod filters;
-#[path = "chrome_parity/text_breadth.rs"]
-mod text_breadth;
 #[path = "chrome_parity/groups.rs"]
 mod groups;
+#[path = "chrome_parity/text_breadth.rs"]
+mod text_breadth;
 
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
 /// Geist's regular alone, renamed (`Geist Single`, its ASCII): a family of one
