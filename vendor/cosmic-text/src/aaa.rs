@@ -2168,7 +2168,8 @@ impl MaskRows {
 
 /// `RunBasedAdditiveBlitter` (and the safe one, for paths not convex): a
 /// row's alpha, flushed to the device when the row changes.
-struct Runs {
+struct Runs<'a> {
+    dev: Device<'a>,
     row: Vec<u8>,
     curr_y: i32,
     left: i32,
@@ -2177,172 +2178,224 @@ struct Runs {
     safe: bool,
 }
 
-enum Mode {
-    Mask(MaskRows),
-    Runs(Runs),
+/// The additive blitter the fill draws with: the mask's (`MaskRows`) or the
+/// runs' (`Runs`), each with its real blitter (`getRealBlitter`), the fill
+/// compiled for each.
+trait Additive {
+    /// `MaskAdditiveBlitter`.
+    const MASK: bool;
+
+    /// Flushed if `y` and `next_y` are in different rows (runs only).
+    fn flush_if_y_changed(&mut self, y: Fixed, next_y: Fixed);
+
+    /// `blitAntiH(x, y, alpha)`.
+    fn add1(&mut self, x: i32, y: i32, alpha: u8);
+
+    /// `blitAntiH(x, y, width, alpha)`.
+    fn add_n(&mut self, x: i32, y: i32, width: i32, alpha: u8);
+
+    /// `blitAntiH(x, y, antialias, len)` (runs only).
+    fn add_row(&mut self, x: i32, y: i32, alphas: &[u8]);
+
+    /// `getRealBlitter()->blitV`.
+    fn real_blit_v(&mut self, x: i32, y: i32, height: i32, alpha: u8);
+
+    /// `getRealBlitter()->blitAntiRect`.
+    fn real_blit_anti_rect(&mut self, x: i32, y: i32, width: i32, height: i32, left: u8, right: u8);
+
+    /// The mask row's pixel (`maskRow[x]`; the mask's only).
+    fn mask_px(&mut self, x: i32, y: i32) -> Option<&mut u8>;
+
+    /// The mask's bytes for `x..x + len` in row `y`, and how many of the
+    /// run's first it has none for (the mask's only).
+    fn mask_span(&mut self, x: i32, y: i32, len: usize) -> (&mut [u8], usize);
+
+    /// The device's `blend` (the runs' only).
+    fn dev_blend(&mut self, x: i32, y: i32, aa: u8);
+
+    /// The device's `blit_h` (the runs' only).
+    fn dev_blit_h(&mut self, x: i32, y: i32, width: i32);
+
+    /// `alphas` blended over the device from `x` in row `y` (the runs' only).
+    fn dev_blend_row(&mut self, x: i32, y: i32, alphas: &[u8]);
 }
 
-struct Blitter<'a> {
-    dev: Device<'a>,
-    mode: Mode,
-}
+impl Additive for MaskRows {
+    const MASK: bool = true;
 
-impl Blitter<'_> {
-    fn uses_mask(&self) -> bool {
-        matches!(self.mode, Mode::Mask(_))
+    #[inline]
+    fn flush_if_y_changed(&mut self, _: Fixed, _: Fixed) {}
+
+    #[inline]
+    fn add1(&mut self, x: i32, y: i32, alpha: u8) {
+        if let Some(a) = self.at(x, y) {
+            add_alpha(a, alpha);
+        }
     }
 
+    #[inline]
+    fn add_n(&mut self, x: i32, y: i32, width: i32, alpha: u8) {
+        for a in self.span(x, y, width.max(0) as usize).0 {
+            add_alpha(a, alpha);
+        }
+    }
+
+    fn add_row(&mut self, _: i32, _: i32, _: &[u8]) {}
+
+    fn real_blit_v(&mut self, x: i32, y: i32, height: i32, alpha: u8) {
+        mask_blit_v(self, x, y, height, alpha);
+    }
+
+    fn real_blit_anti_rect(&mut self, x: i32, y: i32, width: i32, height: i32, left: u8, right: u8) {
+        mask_blit_v(self, x, y, height, left);
+        mask_blit_v(self, x + 1 + width, y, height, right);
+        for j in 0..height {
+            self.span(x + 1, y + j, width.max(0) as usize).0.fill(0xFF);
+        }
+    }
+
+    #[inline]
+    fn mask_px(&mut self, x: i32, y: i32) -> Option<&mut u8> {
+        self.at(x, y)
+    }
+
+    #[inline]
+    fn mask_span(&mut self, x: i32, y: i32, len: usize) -> (&mut [u8], usize) {
+        self.span(x, y, len)
+    }
+
+    fn dev_blend(&mut self, _: i32, _: i32, _: u8) {}
+
+    fn dev_blit_h(&mut self, _: i32, _: i32, _: i32) {}
+
+    fn dev_blend_row(&mut self, _: i32, _: i32, _: &[u8]) {}
+}
+
+impl Runs<'_> {
     fn flush(&mut self) {
-        if let Mode::Runs(runs) = &mut self.mode {
-            if runs.curr_y >= runs.top {
-                let (px, skip) = self.dev.span(runs.left, runs.curr_y, runs.row.len());
-                for (d, &a) in px.iter_mut().zip(&runs.row[skip.min(runs.row.len())..]) {
-                    blend(d, snap_alpha(a));
-                }
-                runs.row.fill(0);
-                runs.curr_y = runs.top - 1;
+        if self.curr_y >= self.top {
+            let (px, skip) = self.dev.span(self.left, self.curr_y, self.row.len());
+            for (d, &a) in px.iter_mut().zip(&self.row[skip.min(self.row.len())..]) {
+                blend(d, snap_alpha(a));
             }
+            self.row.fill(0);
+            self.curr_y = self.top - 1;
         }
     }
 
     #[inline]
     fn check_y(&mut self, y: i32) {
-        if let Mode::Runs(runs) = &self.mode {
-            if y != runs.curr_y {
-                self.flush();
-                if let Mode::Runs(runs) = &mut self.mode {
-                    runs.curr_y = y;
-                }
-            }
+        if y != self.curr_y {
+            self.flush();
+            self.curr_y = y;
         }
     }
+}
+
+impl Additive for Runs<'_> {
+    const MASK: bool = false;
 
     #[inline]
     fn flush_if_y_changed(&mut self, y: Fixed, next_y: Fixed) {
-        if matches!(self.mode, Mode::Runs(_)) && floor_to_int(y) != floor_to_int(next_y) {
+        if floor_to_int(y) != floor_to_int(next_y) {
             self.flush();
         }
     }
 
-    /// The additive blitter's `blitAntiH(x, y, alpha)`.
     fn add1(&mut self, x: i32, y: i32, alpha: u8) {
-        match &mut self.mode {
-            Mode::Mask(m) => {
-                if let Some(a) = m.at(x, y) {
-                    add_alpha(a, alpha);
-                }
-            }
-            Mode::Runs(_) => {
-                self.check_y(y);
-                let Mode::Runs(r) = &mut self.mode else { return };
-                let x = x - r.left;
-                if x >= 0 && x < r.width {
-                    let a = &mut r.row[x as usize];
-                    if r.safe {
-                        safely_add_alpha(a, alpha);
-                    } else {
-                        add_alpha(a, alpha);
-                    }
-                }
+        self.check_y(y);
+        let x = x - self.left;
+        if x >= 0 && x < self.width {
+            let a = &mut self.row[x as usize];
+            if self.safe {
+                safely_add_alpha(a, alpha);
+            } else {
+                add_alpha(a, alpha);
             }
         }
     }
 
-    /// The additive blitter's `blitAntiH(x, y, width, alpha)`.
     fn add_n(&mut self, x: i32, y: i32, width: i32, alpha: u8) {
-        match &mut self.mode {
-            Mode::Mask(m) => {
-                for a in m.span(x, y, width.max(0) as usize).0 {
-                    add_alpha(a, alpha);
-                }
-            }
-            Mode::Runs(_) => {
-                self.check_y(y);
-                let Mode::Runs(r) = &mut self.mode else { return };
-                let (mut x, mut width) = (x - r.left, width);
-                if x < 0 {
-                    width += x;
-                    x = 0;
-                }
-                width = width.min(r.width - x);
-                if width <= 0 {
-                    return;
-                }
-                let row = &mut r.row[x as usize..(x + width) as usize];
-                if r.safe {
-                    row.iter_mut().for_each(|a| safely_add_alpha(a, alpha));
-                } else {
-                    row.iter_mut().for_each(|a| add_alpha(a, alpha));
-                }
-            }
+        self.check_y(y);
+        let (mut x, mut width) = (x - self.left, width);
+        if x < 0 {
+            width += x;
+            x = 0;
+        }
+        width = width.min(self.width - x);
+        if width <= 0 {
+            return;
+        }
+        let row = &mut self.row[x as usize..(x + width) as usize];
+        if self.safe {
+            row.iter_mut().for_each(|a| safely_add_alpha(a, alpha));
+        } else {
+            row.iter_mut().for_each(|a| add_alpha(a, alpha));
         }
     }
 
-    /// The additive blitter's `blitAntiH(x, y, antialias, len)` (runs only).
     fn add_row(&mut self, x: i32, y: i32, alphas: &[u8]) {
         self.check_y(y);
-        let Mode::Runs(r) = &mut self.mode else { return };
-        let (mut x, mut alphas) = (x - r.left, alphas);
+        let (mut x, mut alphas) = (x - self.left, alphas);
         if x < 0 {
             alphas = alphas.get((-x) as usize..).unwrap_or(&[]);
             x = 0;
         }
-        let len = (alphas.len() as i32).min(r.width - x);
+        let len = (alphas.len() as i32).min(self.width - x);
         if len <= 0 {
             return;
         }
-        let row = r.row[x as usize..(x + len) as usize].iter_mut().zip(alphas);
-        if r.safe {
+        let row = self.row[x as usize..(x + len) as usize].iter_mut().zip(alphas);
+        if self.safe {
             row.for_each(|(a, &d)| safely_add_alpha(a, d));
         } else {
             row.for_each(|(a, &d)| add_alpha(a, d));
         }
     }
 
-    /// `getRealBlitter()->blitV`: the mask's, or the device's.
     fn real_blit_v(&mut self, x: i32, y: i32, height: i32, alpha: u8) {
-        match &mut self.mode {
-            Mode::Mask(m) => mask_blit_v(m, x, y, height, alpha),
-            Mode::Runs(_) => self.dev.blit_v(x, y, height, alpha),
-        }
+        self.dev.blit_v(x, y, height, alpha);
     }
 
-    /// `getRealBlitter()->blitAntiRect`.
     fn real_blit_anti_rect(&mut self, x: i32, y: i32, width: i32, height: i32, left: u8, right: u8) {
-        match &mut self.mode {
-            Mode::Mask(m) => {
-                mask_blit_v(m, x, y, height, left);
-                mask_blit_v(m, x + 1 + width, y, height, right);
-                for j in 0..height {
-                    m.span(x + 1, y + j, width.max(0) as usize).0.fill(0xFF);
-                }
-            }
-            Mode::Runs(_) => self.dev.blit_anti_rect(x, y, width, height, left, right),
-        }
+        self.dev.blit_anti_rect(x, y, width, height, left, right);
     }
 
-    /// The mask row's pixel (`maskRow[x]`).
     #[inline]
-    fn mask_px(&mut self, x: i32, y: i32) -> Option<&mut u8> {
-        match &mut self.mode {
-            Mode::Mask(m) => m.at(x, y),
-            Mode::Runs(_) => None,
-        }
+    fn mask_px(&mut self, _: i32, _: i32) -> Option<&mut u8> {
+        None
     }
 
-    fn finish(mut self) {
-        match &mut self.mode {
-            Mode::Mask(m) => {
-                // `blitMask` over the image, still clear when a mask is
-                // used: `div255(0 * (255 - a) + a * 255)` is `a`.
-                for y in m.top..m.top + m.height {
-                    let (px, skip) = self.dev.span(m.left, y, m.width as usize);
-                    let (row, _) = m.span(m.left + skip as i32, y, px.len());
-                    px[..row.len()].copy_from_slice(row);
-                }
-            }
-            Mode::Runs(_) => self.flush(),
+    #[inline]
+    fn mask_span(&mut self, _: i32, _: i32, _: usize) -> (&mut [u8], usize) {
+        (&mut [], 0)
+    }
+
+    #[inline]
+    fn dev_blend(&mut self, x: i32, y: i32, aa: u8) {
+        self.dev.blend(x, y, aa);
+    }
+
+    #[inline]
+    fn dev_blit_h(&mut self, x: i32, y: i32, width: i32) {
+        self.dev.blit_h(x, y, width);
+    }
+
+    fn dev_blend_row(&mut self, x: i32, y: i32, alphas: &[u8]) {
+        let (px, skip) = self.dev.span(x, y, alphas.len());
+        for (d, &aa) in px.iter_mut().zip(&alphas[skip..]) {
+            blend(d, aa);
         }
+    }
+}
+
+/// `blitMask` of the mask over the device, still clear when a mask is used:
+/// `div255(0 * (255 - a) + a * 255)` is `a`.
+fn mask_onto(m: &mut MaskRows, dev: &mut Device) {
+    for y in m.top..m.top + m.height {
+        let (px, skip) = dev.span(m.left, y, m.width as usize);
+        let (row, _) = m.span(m.left + skip as i32, y, px.len());
+        px[..row.len()].copy_from_slice(row);
     }
 }
 
@@ -2378,7 +2431,7 @@ fn anti_fill_path(raw: &Raw, scratch: &mut Scratch, w: i32, h: i32) -> Vec<u8> {
             return data;
         }
         let whole = ir == clip;
-        let rows = MaskRows {
+        let mut rows = MaskRows {
             storage: match whole {
                 true => data,
                 false => vec![0; (ir.width() * ir.height() + 2) as usize],
@@ -2388,14 +2441,7 @@ fn anti_fill_path(raw: &Raw, scratch: &mut Scratch, w: i32, h: i32) -> Vec<u8> {
             width: ir.width(),
             height: ir.height(),
         };
-        let mut blitter = Blitter {
-            dev: Device { px: &mut [], w: 0, h: 0 },
-            mode: Mode::Mask(rows),
-        };
-        aaa_fill_path(raw, scratch, &clip, &mut blitter, ir.t, ir.b);
-        let Mode::Mask(rows) = blitter.mode else {
-            return vec![0; n];
-        };
+        aaa_fill_path(raw, scratch, &clip, &mut rows, ir.t, ir.b);
         if whole {
             let mut data = rows.storage;
             data.copy_within(1..n + 1, 0);
@@ -2403,11 +2449,7 @@ fn anti_fill_path(raw: &Raw, scratch: &mut Scratch, w: i32, h: i32) -> Vec<u8> {
             return data;
         }
         let mut data = vec![0; n];
-        Blitter {
-            dev: Device { px: &mut data, w, h },
-            mode: Mode::Mask(rows),
-        }
-        .finish();
+        mask_onto(&mut rows, &mut Device { px: &mut data, w, h });
         data
     } else {
         let mut data = vec![0; n];
@@ -2420,7 +2462,8 @@ fn anti_fill_path(raw: &Raw, scratch: &mut Scratch, w: i32, h: i32) -> Vec<u8> {
         let mut row = core::mem::take(&mut scratch.row);
         row.clear();
         row.resize(sect.width().max(0) as usize, 0);
-        let runs = Runs {
+        let mut runs = Runs {
+            dev: Device { px: &mut data, w, h },
             row,
             curr_y: sect.t - 1,
             left: sect.l,
@@ -2428,15 +2471,9 @@ fn anti_fill_path(raw: &Raw, scratch: &mut Scratch, w: i32, h: i32) -> Vec<u8> {
             top: sect.t,
             safe: !raw.convex,
         };
-        let mut blitter = Blitter {
-            dev: Device { px: &mut data, w, h },
-            mode: Mode::Runs(runs),
-        };
-        aaa_fill_path(raw, scratch, &clip, &mut blitter, ir.t, ir.b);
-        blitter.flush();
-        if let Mode::Runs(runs) = blitter.mode {
-            scratch.row = runs.row;
-        }
+        aaa_fill_path(raw, scratch, &clip, &mut runs, ir.t, ir.b);
+        runs.flush();
+        scratch.row = runs.row;
         data
     }
 }
@@ -2461,7 +2498,7 @@ fn try_blit_fat_anti_rect(dev: &mut Device, raw: &Raw, clip: &IRect) -> bool {
     true
 }
 
-fn aaa_fill_path(raw: &Raw, scratch: &mut Scratch, clip: &IRect, blitter: &mut Blitter, start_y: i32, stop_y: i32) {
+fn aaa_fill_path<B: Additive>(raw: &Raw, scratch: &mut Scratch, clip: &IRect, blitter: &mut B, start_y: i32, stop_y: i32) {
     let e = core::mem::take(&mut scratch.edges);
     let list = core::mem::take(&mut scratch.list);
     let mut built = Builder::build(raw, e, list);
@@ -2481,7 +2518,14 @@ fn aaa_fill_path(raw: &Raw, scratch: &mut Scratch, clip: &IRect, blitter: &mut B
     (scratch.edges, scratch.list) = (built.e, list);
 }
 
-fn fill_edges<S: Store>(raw: &Raw, edges: &mut Edges<S>, clip: &IRect, blitter: &mut Blitter, start_y: i32, stop_y: i32) {
+fn fill_edges<S: Store, B: Additive>(
+    raw: &Raw,
+    edges: &mut Edges<S>,
+    clip: &IRect,
+    blitter: &mut B,
+    start_y: i32,
+    stop_y: i32,
+) {
     let count = edges.list.len();
     if count == 0 {
         return;
@@ -2489,7 +2533,7 @@ fn fill_edges<S: Store>(raw: &Raw, edges: &mut Edges<S>, clip: &IRect, blitter: 
     edges.link();
     let mut left_bound = int_to_fixed(clip.l);
     let mut right_bound = int_to_fixed(clip.r);
-    if blitter.uses_mask() {
+    if B::MASK {
         let ir = raw.bounds.round_out();
         left_bound = left_bound.max(int_to_fixed(ir.l));
         right_bound = right_bound.min(int_to_fixed(ir.r));
@@ -2578,8 +2622,8 @@ fn compute_alpha_below_line(alphas: &mut [u8], l: Fixed, r: Fixed, dy: Fixed, fu
 }
 
 #[allow(clippy::too_many_arguments)]
-fn blit_single_alpha(b: &mut Blitter, y: i32, x: i32, alpha: u8, full: u8, mask: bool, no_real: bool) {
-    if mask {
+fn blit_single_alpha<B: Additive>(b: &mut B, y: i32, x: i32, alpha: u8, full: u8, no_real: bool) {
+    if B::MASK {
         if let Some(a) = b.mask_px(x, y) {
             if full == 0xFF && !no_real {
                 *a = alpha;
@@ -2595,8 +2639,8 @@ fn blit_single_alpha(b: &mut Blitter, y: i32, x: i32, alpha: u8, full: u8, mask:
 }
 
 #[allow(clippy::too_many_arguments)]
-fn blit_two_alphas(b: &mut Blitter, y: i32, x: i32, a1: u8, a2: u8, full: u8, mask: bool, no_real: bool) {
-    if mask {
+fn blit_two_alphas<B: Additive>(b: &mut B, y: i32, x: i32, a1: u8, a2: u8, full: u8, no_real: bool) {
+    if B::MASK {
         if let Some(a) = b.mask_px(x, y) {
             safely_add_alpha(a, a1);
         }
@@ -2604,31 +2648,29 @@ fn blit_two_alphas(b: &mut Blitter, y: i32, x: i32, a1: u8, a2: u8, full: u8, ma
             safely_add_alpha(a, a2);
         }
     } else if full == 0xFF && !no_real {
-        b.dev.blend(x, y, a1);
-        b.dev.blend(x + 1, y, a2);
+        b.dev_blend(x, y, a1);
+        b.dev_blend(x + 1, y, a2);
     } else {
         b.add1(x, y, a1);
         b.add1(x + 1, y, a2);
     }
 }
 
-fn blit_full_alpha(b: &mut Blitter, y: i32, x: i32, len: i32, full: u8, mask: bool, no_real: bool) {
-    if mask {
-        if let Mode::Mask(m) = &mut b.mode {
-            for a in m.span(x, y, len.max(0) as usize).0 {
-                safely_add_alpha(a, full);
-            }
+fn blit_full_alpha<B: Additive>(b: &mut B, y: i32, x: i32, len: i32, full: u8, no_real: bool) {
+    if B::MASK {
+        for a in b.mask_span(x, y, len.max(0) as usize).0 {
+            safely_add_alpha(a, full);
         }
     } else if full == 0xFF && !no_real {
-        b.dev.blit_h(x, y, len);
+        b.dev_blit_h(x, y, len);
     } else {
         b.add_n(x, y, len, full);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn blit_aaa_trapezoid_row(
-    b: &mut Blitter,
+fn blit_aaa_trapezoid_row<B: Additive>(
+    b: &mut B,
     y: i32,
     ul: Fixed,
     ur: Fixed,
@@ -2637,7 +2679,6 @@ fn blit_aaa_trapezoid_row(
     l_dy: Fixed,
     r_dy: Fixed,
     full: u8,
-    mask: bool,
     no_real: bool,
 ) {
     let l = floor_to_int(ul);
@@ -2645,7 +2686,7 @@ fn blit_aaa_trapezoid_row(
     let len = r - l;
     if len == 1 {
         let alpha = trapezoid_to_alpha(ur - ul, lr - ll);
-        blit_single_alpha(b, y, l, alpha, full, mask, no_real);
+        blit_single_alpha(b, y, l, alpha, full, no_real);
         return;
     }
     if len <= 0 {
@@ -2702,26 +2743,21 @@ fn blit_aaa_trapezoid_row(
     }
 
     let alphas = &alphas[..len as usize];
-    if mask {
-        if let Mode::Mask(m) = &mut b.mode {
-            let (px, skip) = m.span(l, y, alphas.len());
-            for (a, &d) in px.iter_mut().zip(&alphas[skip..]) {
-                safely_add_alpha(a, d);
-            }
+    if B::MASK {
+        let (px, skip) = b.mask_span(l, y, alphas.len());
+        for (a, &d) in px.iter_mut().zip(&alphas[skip..]) {
+            safely_add_alpha(a, d);
         }
     } else if full == 0xFF && !no_real {
-        let (px, skip) = b.dev.span(l, y, alphas.len());
-        for (d, &aa) in px.iter_mut().zip(&alphas[skip..]) {
-            blend(d, aa);
-        }
+        b.dev_blend_row(l, y, alphas);
     } else {
         b.add_row(l, y, alphas);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn blit_trapezoid_row(
-    b: &mut Blitter,
+fn blit_trapezoid_row<B: Additive>(
+    b: &mut B,
     y: i32,
     mut ul: Fixed,
     mut ur: Fixed,
@@ -2730,7 +2766,6 @@ fn blit_trapezoid_row(
     l_dy: Fixed,
     r_dy: Fixed,
     full: u8,
-    mask: bool,
     no_real: bool,
 ) {
     if ul > ur {
@@ -2756,15 +2791,15 @@ fn blit_trapezoid_row(
             let len = ceil_to_int(join_left - ul);
             if len == 1 {
                 let alpha = trapezoid_to_alpha(join_left - ul, join_left - ll);
-                blit_single_alpha(b, y, ul >> 16, alpha, full, mask, no_real);
+                blit_single_alpha(b, y, ul >> 16, alpha, full, no_real);
             } else if len == 2 {
                 let first = join_left - FIXED1 - ul;
                 let second = ll - ul - first;
                 let a1 = partial_triangle_to_alpha(first, l_dy);
                 let a2 = (full as i32 - partial_triangle_to_alpha(second, l_dy) as i32) as u8;
-                blit_two_alphas(b, y, ul >> 16, a1, a2, full, mask, no_real);
+                blit_two_alphas(b, y, ul >> 16, a1, a2, full, no_real);
             } else {
-                blit_aaa_trapezoid_row(b, y, ul, join_left, ll, join_left, l_dy, MAX_S32, full, mask, no_real);
+                blit_aaa_trapezoid_row(b, y, ul, join_left, ll, join_left, l_dy, MAX_S32, full, no_real);
             }
         }
         if join_left < join_rite {
@@ -2774,7 +2809,6 @@ fn blit_trapezoid_row(
                 floor_to_int(join_left),
                 floor_to_int(join_rite - join_left),
                 full,
-                mask,
                 no_real,
             );
         }
@@ -2782,19 +2816,19 @@ fn blit_trapezoid_row(
             let len = ceil_to_int(lr - join_rite);
             if len == 1 {
                 let alpha = trapezoid_to_alpha(ur - join_rite, lr - join_rite);
-                blit_single_alpha(b, y, join_rite >> 16, alpha, full, mask, no_real);
+                blit_single_alpha(b, y, join_rite >> 16, alpha, full, no_real);
             } else if len == 2 {
                 let first = join_rite + FIXED1 - ur;
                 let second = lr - ur - first;
                 let a1 = (full as i32 - partial_triangle_to_alpha(first, r_dy) as i32) as u8;
                 let a2 = partial_triangle_to_alpha(second, r_dy);
-                blit_two_alphas(b, y, join_rite >> 16, a1, a2, full, mask, no_real);
+                blit_two_alphas(b, y, join_rite >> 16, a1, a2, full, no_real);
             } else {
-                blit_aaa_trapezoid_row(b, y, join_rite, ur, join_rite, lr, MAX_S32, r_dy, full, mask, no_real);
+                blit_aaa_trapezoid_row(b, y, join_rite, ur, join_rite, lr, MAX_S32, r_dy, full, no_real);
             }
         }
     } else {
-        blit_aaa_trapezoid_row(b, y, ul, ur, ll, lr, l_dy, r_dy, full, mask, no_real);
+        blit_aaa_trapezoid_row(b, y, ul, ur, ll, lr, l_dy, r_dy, full, no_real);
     }
 }
 
@@ -2835,8 +2869,7 @@ fn is_smooth_enough<S: Store>(e: &Edges<S>, left: u32, rite: u32, mut curr: u32,
     is_smooth_enough2(e, left, curr) && is_smooth_enough2(e, rite, next_curr)
 }
 
-fn walk_convex_edges<S: Store>(e: &mut Edges<S>, b: &mut Blitter, stop_y: i32, left_bound: Fixed, rite_bound: Fixed) {
-    let mask = b.uses_mask();
+fn walk_convex_edges<S: Store, B: Additive>(e: &mut Edges<S>, b: &mut B, stop_y: i32, left_bound: Fixed, rite_bound: Fixed) {
     let mut left_e = e.e[HEAD].next;
     let mut rite_e = e.e[left_e].next;
     let mut curr_e = e.e[rite_e].next;
@@ -2980,7 +3013,6 @@ fn walk_convex_edges<S: Store>(e: &mut Edges<S>, b: &mut Blitter, stop_y: i32, l
                         l_dy,
                         r_dy,
                         partial_alpha_fixed(0xFF, d_y),
-                        mask,
                         false,
                     );
                     b.flush_if_y_changed(y, next_y);
@@ -3003,7 +3035,6 @@ fn walk_convex_edges<S: Store>(e: &mut Edges<S>, b: &mut Blitter, stop_y: i32, l
                         l_dy,
                         r_dy,
                         0xFF,
-                        mask,
                         false,
                     );
                     b.flush_if_y_changed(y, next_y);
@@ -3025,7 +3056,6 @@ fn walk_convex_edges<S: Store>(e: &mut Edges<S>, b: &mut Blitter, stop_y: i32, l
                 l_dy,
                 r_dy,
                 partial_alpha_fixed(0xFF, d_y),
-                mask,
                 false,
             );
             b.flush_if_y_changed(y, local_bot);
@@ -3125,16 +3155,15 @@ fn edges_too_close_rite(prev_rite: i32, ul: Fixed, ll: Fixed) -> bool {
     prev_rite > floor_to_int(ul) || prev_rite > floor_to_int(ll)
 }
 
-fn walk_edges<S: Store>(
+fn walk_edges<S: Store, B: Additive>(
     e: &mut Edges<S>,
-    b: &mut Blitter,
+    b: &mut B,
     start_y: i32,
     stop_y: i32,
     left_clip: Fixed,
     right_clip: Fixed,
     skip_intersect: bool,
 ) {
-    let mask = b.uses_mask();
     macro_rules! ed {
         ($i:expr) => {
             e.e[$i]
@@ -3204,7 +3233,6 @@ fn walk_edges<S: Store>(
                     left_dy,
                     r_dy,
                     full,
-                    mask,
                     no_real || too_close,
                 );
                 prev_rite = ceil_to_int(rite.max(ed!(curr_e).x));
@@ -3267,7 +3295,6 @@ fn walk_edges<S: Store>(
                 left_dy,
                 0,
                 full,
-                mask,
                 no_real || too_close,
             );
         }
