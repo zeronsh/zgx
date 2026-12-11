@@ -863,6 +863,10 @@ pub(crate) struct LayerStyles {
     pub(crate) text: Option<crate::decoration::Gradient>,
     /// `Styled::drop_shadow`.
     pub(crate) drop_shadow: Option<crate::scene::DropShadow>,
+    /// `Styled::css_filter`, as given (the DOM writes it).
+    pub(crate) css_filter: Option<crate::decoration::CssFilter>,
+    /// `Styled::css_clip_path`.
+    pub(crate) clip_path: Option<crate::decoration::CssClipPath>,
 }
 impl ColdStyles {
     /// What paints it as a layer, to set one.
@@ -880,6 +884,15 @@ impl ColdStyles {
     /// `Styled::drop_shadow`.
     pub(crate) fn drop_shadow(&self) -> Option<crate::scene::DropShadow> {
         self.layers.as_ref()?.drop_shadow
+    }
+    /// `Styled::css_filter`.
+    #[cfg(feature = "dom")]
+    pub(crate) fn css_filter(&self) -> Option<&crate::decoration::CssFilter> {
+        self.layers.as_ref()?.css_filter.as_ref()
+    }
+    /// `Styled::css_clip_path`.
+    pub(crate) fn clip_path(&self) -> Option<&crate::decoration::CssClipPath> {
+        self.layers.as_ref()?.clip_path.as_ref()
     }
 }
 /// How an image sits in its box: `Styled::object_fit` and `object_position`.
@@ -2691,7 +2704,8 @@ pub trait Styled: Sized {
         self
     }
     /// How far below the baseline an underline sits (CSS's
-    /// `text-underline-offset`; unset, a tenth of the font size). Inherited.
+    /// `text-underline-offset`; unset, as CSS's `auto`: a device pixel, or
+    /// half the line's thickness where that is more). Inherited.
     fn underline_offset(mut self, px: f32) -> Self {
         self.styles_mut().rare_mut().underline_offset = px.is_finite().then_some(px);
         self
@@ -2816,6 +2830,23 @@ pub trait Styled: Sized {
             .text = Some(gradient);
         self
     }
+    /// Clip the view and its subtree to CSS's `clip-path` (`CssClipPath::
+    /// parse`): an `inset()`, `circle()`, `ellipse()`, `polygon()` or
+    /// `path()` in its border, padding or content box, or that box alone
+    /// with its rounded corners. Its edges are antialiased as Chrome's are:
+    /// the subtree paints once into a cached layer, shown through a mask of
+    /// the shape's coverage made at the box's size and the display's scale
+    /// (again as either changes). In place of a `mask` or `mask_gradient`.
+    #[doc(hidden)]
+    fn css_clip_path(mut self, clip: crate::decoration::CssClipPath) -> Self {
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .layers_mut()
+            .clip_path = Some(clip);
+        self
+    }
     /// Mix the view with what lies beneath it by `mode`, as CSS
     /// `mix-blend-mode` (see `crate::scene::BlendMode`): its subtree paints
     /// once into a cached layer that blends with the backdrop as it
@@ -2882,6 +2913,56 @@ pub trait Styled: Sized {
     /// CSS `filter: invert()`, `amount` from 0 to 1 (see `hue_rotate`).
     fn invert(self, amount: f32) -> Self {
         self.color_filter(crate::scene::invert_matrix(amount))
+    }
+    /// CSS's `filter` (`CssFilter::parse`): its functions in order, each
+    /// colour step clamped to 0 to 1 as CSS's are. Brightness, contrast and
+    /// saturate alone, in that order, apply as their own styles do, with no
+    /// layer; other colour steps (up to eight), `opacity()` or a
+    /// `drop-shadow()` composite the subtree through a layer shader, taking
+    /// the place of a `layer_shader`. `blur()` is `filter_blur`, and the
+    /// first `drop-shadow()` is `drop_shadow`, its colour through the steps
+    /// after it.
+    #[doc(hidden)]
+    fn css_filter(mut self, filter: crate::decoration::CssFilter) -> Self {
+        let plan = filter.plan();
+        if plan.blur > 0. {
+            self = self.filter_blur(plan.blur);
+        }
+        if let Some(shadow) = plan.shadow {
+            let (o, blur, color) = (shadow.offset, shadow.blur, shadow.color);
+            self = self.drop_shadow(o.x, o.y, blur, color);
+        }
+        match plan.colors {
+            crate::css_filter::FilterColors::None => {}
+            crate::css_filter::FilterColors::Effects {
+                brightness,
+                contrast,
+                saturate,
+            } => {
+                for (value, set) in [
+                    (brightness, Self::brightness as fn(Self, f32) -> Self),
+                    (contrast, Self::contrast),
+                    (saturate, Self::saturate),
+                ] {
+                    if value != 1. {
+                        self = set(self, value);
+                    }
+                }
+            }
+            crate::css_filter::FilterColors::Chain(params) => {
+                let rare = self.styles_mut().rare_mut();
+                rare.cold.get_or_insert_default().layer_uniforms =
+                    Some(crate::decoration::ShaderUniforms { time: 0., params });
+                rare.layer_shader = Some(Some(crate::css_filter::filter_shader()));
+            }
+        }
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .layers_mut()
+            .css_filter = Some(filter);
+        self
     }
     #[doc(hidden)]
     fn color_filter(mut self, matrix: crate::scene::ColorMatrix) -> Self {

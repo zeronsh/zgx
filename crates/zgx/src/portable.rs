@@ -24,8 +24,11 @@ pub(crate) struct State {
     /// Each portable's root, and its keys: one held directly in another
     /// (nothing between) shares its root, and both keys name it.
     pub(crate) roots: NodeMap<smallvec::SmallVec<[Rc<str>; 1]>>,
-    /// Each key's root, mounted or parked.
-    pub(crate) keys: HashMap<Rc<str>, NodeId>,
+    /// Each key's root, mounted or parked. Not std's `RandomState`: every
+    /// `Ui` makes one of these, and each `RandomState` made moves the seed
+    /// of every one the thread makes after it, so an app's own maps (an
+    /// editor's line cache) collided otherwise than before portables.
+    pub(crate) keys: HashMap<Rc<str>, NodeId, rustc_hash::FxBuildHasher>,
     /// The roots parked: out of the tree, waiting to be mounted again.
     pub(crate) parked: Vec<NodeId>,
     /// Roots moved from where they were mounted to a new mount of their key

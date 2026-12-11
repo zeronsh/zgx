@@ -181,6 +181,27 @@ fn fractional_scrolling_moves_content_by_whole_device_pixels() {
     assert_eq!(top - ui.scene.borrow().bounds(row).y, moved.round());
 }
 
+#[test]
+fn a_view_mounted_scrolled_starts_where_its_state_says() {
+    // As a page's `scrollTop` set before it shows: held, and past its end,
+    // at its end, once its content is laid out.
+    for (start, shown) in [(60., 60.), (1000., 400.)] {
+        let mut ui = Ui::new(500., 300.);
+        let offset = ui.signal(start);
+        let view = ui.mount(
+            scroll(offset.clone())
+                .w(200.)
+                .h(100.)
+                .child(div().id("row").h(500.)),
+        );
+        ui.prepare_frame();
+        let row = view.find("row").unwrap();
+        let top = ui.scene.borrow().bounds(view.node()).y;
+        assert_eq!(offset.get(), shown, "from {start}");
+        assert_eq!(top - ui.scene.borrow().bounds(row).y, shown, "from {start}");
+    }
+}
+
 /// How far a row moved in a scroll view shown at `start`, scrolled to `raw`,
 /// then shown at `end`.
 fn shown_after_scale_change(start: f32, end: f32, raw: f32) -> f32 {
