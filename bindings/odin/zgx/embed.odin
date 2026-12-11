@@ -307,6 +307,8 @@ release_web :: proc(w: Web) {zgx_web_release(rawptr(w))}
 
 // What a `webview` shows: `web`, at `src` (followed while it changes) or
 // showing `html` (relative URLs against `base_url`); neither: as it is.
+// Without `web`, a page of its own, made as it mounts and closed as it goes
+// (as Luau's `ui.webview` without `web`).
 Web_View :: struct {
 	web:      Web,
 	src:      Str,
@@ -314,13 +316,17 @@ Web_View :: struct {
 	base_url: string,
 }
 webview :: proc(v: Web_View, args: []Arg = nil) -> Node {
-	own: [2]Raw_Prop
+	own: [3]Raw_Prop
 	own[0] = {prop = EXTRA_WEB, tag = TAG_INDEX, a = u64(uintptr(zgx_web_view(rawptr(v.web))))}
 	n := 1
 	if v.src != nil {
 		own[n] = state_prop(EXTRA_WEB_SRC, TAG_STATE_STR, rawptr(v.src));n += 1
-	} else if v.html != "" {
+	} else if v.html != "" && v.web != nil {
 		zgx_web_send(rawptr(v.web), 1, raw_str(v.html), raw_str(v.base_url))
+	} else if v.html != "" {
+		// Its own page's (none given): shown as it is made.
+		own[n] = string_prop(EXTRA_WEB_HTML, v.html);n += 1
+		own[n] = string_prop(EXTRA_WEB_BASE_URL, v.base_url);n += 1
 	}
 	return node(KIND_WEB_VIEW, args, own[:n])
 }

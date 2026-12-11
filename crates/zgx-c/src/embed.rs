@@ -869,12 +869,15 @@ pub unsafe extern "C" fn zgx_web_release(w: *const c_void) {
 }
 
 /// The web view a page is, for a tree's web view node (`a` of its `WEB`
-/// property).
+/// property); null for none (the node then makes a page of its own).
 ///
 /// # Safety
-/// `w` is a live page.
+/// `w` is a live page, or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_web_view(w: *const c_void) -> *const c_void {
+    if w.is_null() {
+        return std::ptr::null();
+    }
     // SAFETY: the caller's.
     (&unsafe { web(w) }.web as *const WebView).cast()
 }

@@ -73,7 +73,8 @@ void zgx_term_processes_pushed(bool pushed);
 void zgx_term_processes_changed(void);
 
 /* Web views: a page (zgx_web_new) shown by a tree's web view node (its WEB
- * property's `a` zgx_web_view's, WEB_SRC its URL), read and told as a
+ * property's `a` zgx_web_view's, WEB_SRC its URL; with none, a page of its
+ * own, at WEB_SRC or showing WEB_HTML against WEB_BASE_URL), read and told as a
  * terminal is. Options: `profile` empty (the app's store), "ephemeral" or a
  * name; `user_agent` empty for the platform's; inspectable, messages,
  * new_windows, accelerated each 0 default, 1 off, 2 on; engine 0 the
