@@ -1,7 +1,8 @@
 //! CSS's `transform` as one string (each function, in 2D and 3D),
 //! `transform-origin` with keywords and lengths, and the individual
 //! `translate`, `rotate` and `scale` (`css_transform` and the like),
-//! against Chrome's.
+//! against Chrome's; and each interpolated between two values, against
+//! Chrome's animation of them paused there.
 use super::{PAPER, Scene, css, placed, scene};
 use zgx::compose::prelude::*;
 use zgx::scene::Color;
@@ -23,6 +24,8 @@ struct Moved {
     translate: Option<&'static str>,
     rotate: Option<&'static str>,
     scale: Option<&'static str>,
+    /// A property, `t` of the way between two of its values.
+    between: Option<(&'static str, &'static str, &'static str, f32)>,
 }
 fn transform(css: &'static str) -> Moved {
     Moved {
@@ -63,6 +66,15 @@ fn cell(index: usize, moved: Moved) -> (View, String) {
         boxed = boxed.css_scale(sc);
         style.push_str(&format!(";scale:{sc}"));
     }
+    let mut sheet = String::new();
+    if let Some((property, from, to, t)) = moved.between {
+        let parts = zgx::css_transform::interpolate_property(property, from, to, t).unwrap();
+        boxed = boxed.css_transform_parts(&parts);
+        style.push_str(&format!(";animation:between{index} 1s linear -{t}s paused"));
+        sheet = format!(
+            "<style>@keyframes between{index} {{ from {{ {property}:{from} }} to {{ {property}:{to} }} }}</style>"
+        );
+    }
     let mut inner = String::new();
     for row in QUARTERS.chunks(2) {
         let mut line = div().w(60.).h(20.).flex_row();
@@ -82,7 +94,7 @@ fn cell(index: usize, moved: Moved) -> (View, String) {
     (
         v.bg(GROUND).child(boxed),
         format!(
-            "<div style=\"{s}background:{}\"><div style=\"{style}\">{inner}</div></div>",
+            "<div style=\"{s}background:{}\">{sheet}<div style=\"{style}\">{inner}</div></div>",
             css(GROUND)
         ),
     )
@@ -108,7 +120,63 @@ pub(super) fn scenes() -> Vec<Scene> {
         origin: Some(o),
         ..Moved::default()
     };
+    let between = |property, from, to, t| Moved {
+        between: Some((property, from, to, t)),
+        ..Moved::default()
+    };
     vec![
+        grid(
+            "css_transform_between",
+            vec![
+                between(
+                    "transform",
+                    "translate(10px) rotate(0deg)",
+                    "translate(-10px) scale(0.6)",
+                    0.5,
+                ),
+                between("transform", "rotate(0deg)", "rotate(270deg)", 0.5),
+                between(
+                    "transform",
+                    "none",
+                    "translate(10px, 5px) scale(0.7) rotate(90deg)",
+                    0.5,
+                ),
+                between("transform", "rotateX(60deg)", "rotateY(60deg)", 0.5),
+                between(
+                    "transform",
+                    "skew(10deg) scale(0.8)",
+                    "scale(1.1) skew(-20deg)",
+                    0.4,
+                ),
+                between(
+                    "transform",
+                    "perspective(200px) rotateY(0deg)",
+                    "perspective(400px) rotateY(50deg)",
+                    0.5,
+                ),
+                // A matrix part with a percentage: made at the box's size.
+                between(
+                    "transform",
+                    "translate(10px, 20%)",
+                    "rotate(45deg) translate(50%)",
+                    0.5,
+                ),
+                between("translate", "10px", "-20% 8px", 0.5),
+                between("rotate", "x 70deg", "y 70deg", 0.5),
+                between("scale", "none", "0.6 1.2", 0.3),
+                Moved {
+                    transform: Some("rotate(30deg)"),
+                    between: Some(("transform-origin", "left top", "right bottom", 0.5)),
+                    ..Moved::default()
+                },
+                between(
+                    "transform",
+                    "rotate(-30deg) scale(1.2)",
+                    "rotate(30deg) scale(0.8)",
+                    0.75,
+                ),
+            ],
+        ),
         grid(
             "css_transform_2d",
             vec![

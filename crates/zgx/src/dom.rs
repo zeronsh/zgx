@@ -2168,6 +2168,7 @@ fn css_transform_decls(css: &mut String, t: &crate::css_transform::CssTransform)
     let length = |l: CssLength| match l {
         CssLength::Px(v) => format!("{v}px"),
         CssLength::Percent(v) => format!("{v}%"),
+        CssLength::Sum(px, percent) => format!("calc({px}px + {percent}%)"),
     };
     let list = |values: &[f32]| {
         (values.iter())
@@ -2177,10 +2178,16 @@ fn css_transform_decls(css: &mut String, t: &crate::css_transform::CssTransform)
     };
     if let Some(functions) = &t.transform {
         css.push_str("transform:");
-        if functions.is_empty() {
+        // A blend that waits for the box's size: the list it is nearer
+        // (CSS can't say "between" for a size it doesn't know).
+        let mut all: Vec<F> = functions.to_vec();
+        if let Some(rest) = &t.rest {
+            all.extend(rest.nearer());
+        }
+        if all.is_empty() {
             css.push_str("none");
         }
-        for (i, function) in functions.iter().enumerate() {
+        for (i, function) in all.iter().enumerate() {
             if i > 0 {
                 css.push(' ');
             }

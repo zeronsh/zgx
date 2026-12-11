@@ -286,6 +286,94 @@ fn css_transforms_map_to_css() {
     }
 }
 
+/// Transforms interpolated as CSS interpolates them: each pair halfway, as
+/// zgx makes it (`css_transform::interpolate_property`), computes to what
+/// the browser's own animation of the pair shows halfway, function by
+/// function where the lists match, as matrices where they don't, and a
+/// length between points and a percentage as their sum. (Lists whose
+/// matrix part has a percentage wait for the box's size, which CSS's text
+/// can't say: a page gets the nearer, `TransformBlend::nearer`.)
+#[wasm_bindgen_test]
+fn interpolated_transforms_are_the_browsers() {
+    use zgx::compose::prelude::*;
+    use zgx::css_transform::interpolate_property;
+    let pairs = [
+        (
+            "transform",
+            "translate(10px) rotate(0deg)",
+            "translate(30px) scale(2)",
+        ),
+        ("transform", "rotate(0deg)", "rotate(270deg)"),
+        (
+            "transform",
+            "none",
+            "translate(40px) scale(3) rotate(90deg)",
+        ),
+        ("transform", "rotateX(90deg)", "rotateY(90deg)"),
+        ("transform", "skew(10deg) scale(2)", "scale(3) skew(30deg)"),
+        (
+            "transform",
+            "perspective(100px) rotateY(0deg)",
+            "perspective(400px) rotateY(60deg)",
+        ),
+        ("translate", "10px", "50% 20px"),
+        ("rotate", "x 90deg", "y 90deg"),
+        ("scale", "none", "3 2"),
+    ];
+    let runtime = Runtime::new();
+    let host = host();
+    let mut root = div();
+    for (property, from, to) in pairs {
+        let parts = interpolate_property(property, from, to, 0.5).unwrap();
+        root = root.child(div().size(100., 50.).css_transform_parts(&parts));
+    }
+    let _mounted = zgx_dom::mount(&runtime, &host, root);
+    let view = first(&host);
+    let document = web_sys::window().unwrap().document().unwrap();
+    let style = document.create_element("style").unwrap();
+    let mut sheet = String::new();
+    for (i, (property, from, to)) in pairs.iter().enumerate() {
+        sheet.push_str(&format!(
+            "@keyframes pair{i} {{ from {{ {property}: {from} }} to {{ {property}: {to} }} }}\n"
+        ));
+    }
+    style.set_text_content(Some(&sheet));
+    host.append_child(&style).unwrap();
+    let computed = |element: &web_sys::Element, property: &str| {
+        let style = web_sys::window()
+            .unwrap()
+            .get_computed_style(element)
+            .unwrap()
+            .unwrap();
+        style.get_property_value(property).unwrap()
+    };
+    // The numbers in a computed value, to a thousandth.
+    let numbers = |css: &str| -> Vec<f64> {
+        css.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == 'e'))
+            .filter_map(|n| n.parse::<f64>().ok())
+            .collect()
+    };
+    for (i, (property, from, to)) in pairs.iter().enumerate() {
+        let element = document.create_element("div").unwrap();
+        element
+            .set_attribute(
+                "style",
+                &format!("width: 100px; height: 50px; animation: pair{i} 1s linear -0.5s paused"),
+            )
+            .unwrap();
+        host.append_child(&element).unwrap();
+        let ours = view.children().item(i as u32).unwrap();
+        let (a, b) = (computed(&ours, property), computed(&element, property));
+        let (na, nb) = (numbers(&a), numbers(&b));
+        assert!(
+            na.len() == nb.len() && na.iter().zip(&nb).all(|(x, y)| (x - y).abs() < 1e-3),
+            "{property}: {from} to {to}: ours {a}, the browser's {b}"
+        );
+        element.remove();
+    }
+    style.remove();
+}
+
 /// A parent's perspective and its 3D reach the browser as Chrome reads
 /// them: `perspective`, `perspective-origin` (the origin in pixels of the
 /// box, as computed) and `transform-style`.

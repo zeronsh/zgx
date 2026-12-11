@@ -742,6 +742,56 @@ fn css_transforms_reach_the_scene() {
     assert_eq!(scene.local_transform(flat).rotate, 0.);
 }
 
+/// A CSS transform tweened from one string to another interpolates as CSS
+/// does: a whole turn turns through half of one (function by function, not
+/// a flip at halfway nor the matrices' way, which is none), the individual
+/// `translate` moves through the points between, and lists that differ end
+/// where they go.
+#[test]
+fn css_transforms_tween_as_css_interpolates_them() {
+    let mut h = Harness::inline(
+        r##"local on = ui.state("on", false)
+        local tween = function(from, to)
+            return ui.tween(on, { duration = 100, ease = "linear", from = from, to = to })
+        end
+        return ui.column {
+            ui.button { id = "go", w = 20, h = 20, on_click = ui.toggle(on) },
+            ui.div { id = "turn", w = 100, h = 50, transform = tween("rotate(0deg)", "rotate(360deg)") },
+            ui.div { id = "move", w = 100, h = 50, translate = tween("0px 0px", "40px 0px") },
+            ui.div { id = "other", w = 100, h = 50,
+                transform = tween("translateX(10px)", "scale(2) rotate(90deg)") } }"##,
+    );
+    h.ui.prepare_frame();
+    let [turn, moved, other] = ["turn", "move", "other"].map(|id| h.find(id).unwrap());
+    h.click("go");
+    let mut seen = Vec::new();
+    while h.clock.wants_frame() {
+        h.frame();
+        let scene = h.ui.scene.borrow();
+        seen.push((scene.local_transform(turn).rotate, scene.transform(moved).x));
+        assert!(seen.len() < 60, "the tween never settled");
+    }
+    assert!(
+        seen.iter().any(|(r, _)| r.abs() > 2.5),
+        "turns through half a turn: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|(_, x)| *x > 5. && *x < 35.),
+        "moves through the points between: {seen:?}"
+    );
+    let scene = h.ui.scene.borrow();
+    assert_eq!(scene.transform(moved).x, 40.);
+    let local = scene.local_transform(other);
+    assert!(
+        (local.rotate - std::f32::consts::FRAC_PI_2).abs() < 1e-4,
+        "{local:?}"
+    );
+    assert!(
+        (local.scale.0 - 2.).abs() < 1e-4 && (local.scale.1 - 2.).abs() < 1e-4,
+        "{local:?}"
+    );
+}
+
 /// So on a `ui.image`: the node drawing its picture samples it nearest,
 /// whatever wraps it (a `fallback`'s switch).
 #[test]

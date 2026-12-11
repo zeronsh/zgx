@@ -10,12 +10,19 @@
 //! that keeps the box flat is the box's own scale, rotation, skew and
 //! translation (`CssTransform::flat_parts`); any other is a 4×4 map, made
 //! at the box's size as it is laid out (`CssTransform::solid`).
+//!
+//! Two of them interpolate as CSS's transitions and animations interpolate
+//! them (`CssTransform::interpolate`, in `blend`).
 use std::sync::Arc;
+
+mod blend;
+pub use blend::{TransformBlend, interpolate_property};
 
 use crate::affine::{Affine, Solid};
 
-/// A length as CSS's transforms take it: points (`px`), or a percentage of
-/// the box's own size along its axis.
+/// A length as CSS's transforms take it: points (`px`), a percentage of the
+/// box's own size along its axis, or both (`calc(10px + 50%)`, as one
+/// interpolates to the other).
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CssLength {
@@ -23,16 +30,24 @@ pub enum CssLength {
     Px(f32),
     /// A percentage of the box's width or height.
     Percent(f32),
+    /// Points and a percentage.
+    Sum(f32, f32),
 }
 impl CssLength {
     fn resolve(self, of: f32) -> f64 {
-        match self {
-            Self::Px(px) => px as f64,
-            Self::Percent(percent) => (percent / 100. * of) as f64,
-        }
+        let (px, percent) = self.parts();
+        px as f64 + (percent / 100. * of) as f64
     }
     fn sized(self) -> bool {
-        matches!(self, Self::Percent(p) if p != 0.)
+        self.parts().1 != 0.
+    }
+    /// Its points and its percentage.
+    fn parts(self) -> (f32, f32) {
+        match self {
+            Self::Px(px) => (px, 0.),
+            Self::Percent(percent) => (0., percent),
+            Self::Sum(px, percent) => (px, percent),
+        }
     }
 }
 
@@ -94,6 +109,9 @@ impl TransformFunction {
 pub struct CssTransform {
     /// `transform`'s functions, left to right.
     pub transform: Option<Arc<[TransformFunction]>>,
+    /// What follows them in an interpolated list that depends on the box's
+    /// size (`TransformBlend`).
+    pub rest: Option<Arc<TransformBlend>>,
     /// `translate` (x, y, and z in points); `none` is no move.
     pub translate: Option<(CssLength, CssLength, f32)>,
     /// `rotate`: an axis and an angle (the z axis in the plane).
@@ -133,6 +151,7 @@ impl CssTransform {
     pub(crate) fn merge(&mut self, other: &Self) {
         if other.transform.is_some() {
             self.transform = other.transform.clone();
+            self.rest = other.rest.clone();
         }
         if other.translate.is_some() {
             self.translate = other.translate;
@@ -150,6 +169,7 @@ impl CssTransform {
     /// Whether it moves nothing at all.
     pub fn is_empty(&self) -> bool {
         self.transform.as_ref().is_none_or(|list| list.is_empty())
+            && self.rest.is_none()
             && self.translate.is_none()
             && self.rotate.is_none()
             && self.scale.is_none()
@@ -160,11 +180,14 @@ impl CssTransform {
         self.transform
             .as_ref()
             .is_some_and(|list| list.iter().any(|f| f.sized()))
+            || self.rest.as_ref().is_some_and(|rest| rest.sized())
             || self
                 .translate
                 .is_some_and(|(x, y, _)| x.sized() || y.sized())
             || self.origin.is_some_and(|(x, y, z)| {
-                matches!(x, CssLength::Px(_)) || matches!(y, CssLength::Px(_)) || z != 0.
+                !matches!(x, CssLength::Percent(_))
+                    || !matches!(y, CssLength::Percent(_))
+                    || z != 0.
             })
     }
     /// Its origin as fractions of the box (its centre unset), where it is
@@ -179,12 +202,10 @@ impl CssTransform {
     /// Translate, rotate, scale, then the list, without the origin: a map
     /// about the point it moves about.
     fn about_origin(&self, size: (f32, f32)) -> Solid {
-        let mut map = Solid::IDENTITY;
-        if let Some(list) = &self.transform {
-            for function in list.iter().rev() {
-                map = map.then(function.solid(size));
-            }
-        }
+        let mut map = match &self.transform {
+            Some(list) => blend::list_solid(list, self.rest.as_deref(), size),
+            None => Solid::IDENTITY,
+        };
         if let Some((x, y, z)) = self.scale {
             map = map.then(TransformFunction::Scale(x, y, z).solid(size));
         }

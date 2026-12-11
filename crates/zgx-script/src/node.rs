@@ -2443,6 +2443,10 @@ pub(crate) enum Lit {
     /// A theme token's colour `t` of the way to another colour or token:
     /// a tween between theme colours, resolved when the node styles.
     Mix(zgx::theme::TokenId, zgx::theme::Themed<Color>, f32),
+    /// A CSS transform property's value between two (`transform`,
+    /// `translate`, `rotate`, `scale`, `transform_origin` tweened from one
+    /// string to another), as CSS interpolates it.
+    Transform(Arc<zgx::css_transform::CssTransform>),
 }
 
 #[derive(Clone)]

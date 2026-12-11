@@ -4004,7 +4004,10 @@ pub trait Styled: Sized {
     #[inline(never)]
     fn css_transform(mut self, css: &str) -> Self {
         if let Some(list) = crate::css_transform::parse_transform(css) {
-            edit_css_transform(self.styles_mut(), |t| t.transform = Some(list));
+            edit_css_transform(self.styles_mut(), |t| {
+                t.transform = Some(list);
+                t.rest = None;
+            });
         }
         self
     }
@@ -4046,6 +4049,16 @@ pub trait Styled: Sized {
                 t.rotate = Some(rotate.unwrap_or((0., 0., 1., 0.)))
             });
         }
+        self
+    }
+    /// The CSS transform's properties `parts` sets (`Some`), as
+    /// `css_transform` and the others set them: what
+    /// `css_transform::interpolate_property` makes between two values.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    fn css_transform_parts(mut self, parts: &crate::css_transform::CssTransform) -> Self {
+        edit_css_transform(self.styles_mut(), |t| t.merge(parts));
         self
     }
     /// Scale it by CSS's `scale` property (`1.5`, `2 0.5`, `1 1 2`, `50%`;
