@@ -293,6 +293,59 @@ impl FontFeatures {
         let others = others.filter(|(tag, _)| *tag != Self::HYPHENS);
         Self::settled(others.chain(hyphens.then_some((Self::HYPHENS, 1))))
     }
+    /// zgx's own tag (`_kpw`, never given to a font, as `HYPHENS`): lines
+    /// break only between words, and a word wider than its line runs out of
+    /// it, as CSS's `overflow-wrap: normal`. Without it such a word breaks
+    /// between its graphemes (`overflow-wrap: anywhere`). In the features,
+    /// not a field of `FontStyle`, so text without it (most) compares,
+    /// copies and builds as it did.
+    #[doc(hidden)]
+    pub const KEEP_WORDS: [u8; 4] = *b"_kpw";
+    /// Whether lines keep words whole (`KEEP_WORDS`).
+    #[doc(hidden)]
+    pub fn keep_words(&self) -> bool {
+        self.0.as_deref().is_some_and(|settings| {
+            (settings.iter()).any(|(tag, value)| *tag == Self::KEEP_WORDS && *value != 0)
+        })
+    }
+    /// These features, keeping words whole or not (`KEEP_WORDS`).
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn with_keep_words(&self, keep: bool) -> Self {
+        if self.keep_words() == keep {
+            return self.clone();
+        }
+        let others = self.settings().iter().copied();
+        let others = others.filter(|(tag, _)| *tag != Self::KEEP_WORDS);
+        Self::settled(others.chain(keep.then_some((Self::KEEP_WORDS, 1))))
+    }
+    /// zgx's own tag (`_rtl`, never given to a font, as `HYPHENS`): a text's
+    /// paragraphs run right to left (CSS's `direction: rtl`), the bidi
+    /// algorithm's base level. The scene sets it from its node's direction
+    /// (`Scene::set_font`): in the features, not a field of `FontStyle`, so
+    /// text left to right (most) compares, copies and builds as it did.
+    #[doc(hidden)]
+    pub const RTL: [u8; 4] = *b"_rtl";
+    /// Whether these say paragraphs run right to left (`RTL`).
+    #[doc(hidden)]
+    pub fn rtl(&self) -> bool {
+        self.settings()
+            .iter()
+            .any(|(tag, value)| *tag == Self::RTL && *value != 0)
+    }
+    /// These features, with paragraphs right to left or not (`RTL`).
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn with_rtl(&self, rtl: bool) -> Self {
+        if self.rtl() == rtl {
+            return self.clone();
+        }
+        let others = self.settings().iter().copied();
+        let others = others.filter(|(tag, _)| *tag != Self::RTL);
+        Self::settled(others.chain(rtl.then_some((Self::RTL, 1))))
+    }
     /// zgx's own tag for the language a text's Han characters are in
     /// (`_han`, never given to a font, as `HYPHENS`): its `lang`'s
     /// (`Styled::lang`), which the shaper takes their fallback fonts by.
