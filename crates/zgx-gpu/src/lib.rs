@@ -11616,7 +11616,8 @@ impl GpuRenderer {
                                         .as_deref()
                                         .and_then(|d| d.background.as_ref())
                                     && let Some(quad) = background_quad(
-                                        image, *fit, style, bounds, opacity, edge_fade,
+                                        scene, item.id, image, *fit, style, bounds, opacity,
+                                        edge_fade,
                                     )
                                     && self.ensure_shown_image(
                                         item.id,
@@ -21348,7 +21349,50 @@ fn ramp_image(key: &RampKey) -> Result<zgx::image::ImageData, GpuError> {
     let (width, height) = if key.vertical { (1, RAMP) } else { (RAMP, 1) };
     zgx::image::ImageData::new(width, height, pixels).map_err(|e| GpuError(e.into()))
 }
+/// The box laid out at `layout` (`Scene::layout_bounds`), moved as the
+/// walk moved it to `bounds`: where the walk snapped it to whole device
+/// pixels at `pixels` (`Scene::snapped_bounds`), the box before that.
+fn laid_box(bounds: Rect, layout: Rect, pixels: f32) -> Rect {
+    let (left, top) = (on_pixel(layout.x, pixels), on_pixel(layout.y, pixels));
+    let (right, bottom) = (
+        on_pixel(layout.x + layout.width, pixels),
+        on_pixel(layout.y + layout.height, pixels),
+    );
+    // Snapped to `bounds`' size: moved by its translations since.
+    match right - left == bounds.width && bottom - top == bounds.height {
+        true => Rect::new(
+            bounds.x - left + layout.x,
+            bounds.y - top + layout.y,
+            layout.width,
+            layout.height,
+        ),
+        false => bounds,
+    }
+}
+/// `at` on its nearest device pixel at `pixels`, half a pixel going right
+/// or down, as Blink rounds an edge (`LayoutUnit::Round`); on its pixel
+/// already, as it is.
+fn on_pixel(at: f32, pixels: f32) -> f32 {
+    let pixel = (at * pixels + 0.5).floor();
+    match (at * pixels - pixel).abs() < 1e-3 {
+        true => at,
+        false => pixel / pixels,
+    }
+}
+/// Node `id`'s background `image`, fitted, in its box at `bounds` (as the
+/// walk painted it), as Blink places a background that doesn't repeat
+/// (`BackgroundImageGeometry::SetNoRepeatX`): its size from the painted
+/// box. Along a side it fits in, it is moved in from the box as laid out
+/// (by what's left of that box's length) and its edges then snapped to
+/// whole device pixels; along one it overflows, it lies under the painted
+/// box, cropped. Moved in from the
+/// painted box instead, a picture centred in a box 10 points in at 1.25x
+/// lay half a pixel off Chrome's, resampled.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn background_quad(
+    scene: &Scene,
+    id: NodeId,
     image: &zgx::image::ImageData,
     fit: zgx::style::ObjectFit,
     style: &zgx::scene::QuadStyle,
@@ -21374,12 +21418,26 @@ fn background_quad(
             (source_w * scale, source_h * scale)
         }
     };
-    let placed = Rect::new(
-        bounds.x + (bounds.width - width) / 2.,
-        bounds.y + (bounds.height - height) / 2.,
-        width,
-        height,
-    );
+    let pixels = scene.pixel_scale();
+    let laid = match pixels > 0. {
+        true => laid_box(bounds, scene.layout_bounds(id), pixels),
+        false => bounds,
+    };
+    // Along one side, from the painted box's start and length and the laid
+    // out box's: where it starts, and its length.
+    let side = |painted: (f32, f32), laid: (f32, f32), length: f32| {
+        let offset = (laid.1 - length) / 2.;
+        match offset > 0. && pixels > 0. {
+            true => {
+                let start = on_pixel(laid.0 + offset, pixels);
+                (start, on_pixel(laid.0 + offset + length, pixels) - start)
+            }
+            false => (painted.0 + (painted.1 - length) / 2., length),
+        }
+    };
+    let (x, width) = side((bounds.x, bounds.width), (laid.x, laid.width), width);
+    let (y, height) = side((bounds.y, bounds.height), (laid.y, laid.height), height);
+    let placed = Rect::new(x, y, width, height);
     let shown = placed.intersection(bounds)?;
     let fade = [bounds.x, bounds.y, bounds.width, bounds.height];
     Some(Quad {
