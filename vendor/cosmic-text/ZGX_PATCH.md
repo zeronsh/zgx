@@ -648,3 +648,15 @@ blends (`(d * (255 - a) + 255 * a + 255) >> 8`), where Chrome's A8 blitter
 divides by 255 exactly; the two differ only where a row writes a pixel
 twice. zgx-text's `skia_glyph_masks` pins six shapes to Skia's bytes. Other
 platforms keep zeno.
+
+The fill gives Skia's bytes but doesn't always follow the shape of Skia's
+code. A thread keeps a glyph's buffers (its path, edges and row of runs). A
+mask up to 32 pixels wide is filled in the image's own bytes. A glyph's
+edges, up to 256, sit in an array indexed by a byte, with a quad's state in
+a cubic's fields. The fill is compiled once for each blitter. SkTSort's
+insertion sorts are done by any stable sort, which gives the same order
+because theirs is stable. A row of runs blends without branches, and the
+bounds round out without libm. Against the port as first written, it gives
+the same bytes on 2.6 million masks (twelve faces, hinted and not, slanted,
+at six subpixel places, 4 to 424 px) for 19% fewer instructions at text
+sizes.

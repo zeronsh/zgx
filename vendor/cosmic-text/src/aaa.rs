@@ -56,6 +56,7 @@ use alloc::{vec, vec::Vec};
 #[cfg(feature = "no_std")]
 use core_maths::CoreFloat;
 
+use core::cmp::Ordering;
 use swash::zeno::{Placement, Vector, Verb};
 
 /// zgx: `points` and `verbs` (y up, as swash scales them) offset by
@@ -64,20 +65,121 @@ use swash::zeno::{Placement, Vector, Verb};
 /// an image) and its rows top-down.
 #[doc(hidden)]
 pub fn skia_glyph_mask(points: &[Vector], verbs: &[Verb], offset: Vector) -> (Placement, Vec<u8>) {
-    // Sized for the glyph: no regrowth (an implicit move after a close is
-    // rare and grows them).
-    let mut path = Path {
-        pts: Vec::with_capacity(points.len() + 1),
-        verbs: Vec::with_capacity(verbs.len() + 1),
-    };
-    let mut at = 0;
+    with_scratch(|scratch| {
+        // The path in the scratch's vectors, given back after: sized for the
+        // glyph, no regrowth (an implicit move after a close is rare and
+        // grows them).
+        let mut path = Path {
+            pts: core::mem::take(&mut scratch.pts),
+            verbs: core::mem::take(&mut scratch.verbs),
+        };
+        path.pts.clear();
+        path.verbs.clear();
+        path.pts.reserve(points.len() + 1);
+        path.verbs.reserve(verbs.len() + 1);
+        let mask = glyph_mask(&mut path, scratch, points, verbs, offset);
+        (scratch.pts, scratch.verbs) = (path.pts, path.verbs);
+        scratch.trim();
+        mask
+    })
+}
+
+/// `skia_glyph_mask` into `path` (empty), with `scratch`'s other vectors.
+fn glyph_mask(
+    path: &mut Path,
+    scratch: &mut Scratch,
+    points: &[Vector],
+    verbs: &[Verb],
+    offset: Vector,
+) -> (Placement, Vec<u8>) {
     // Skia's path: y down (fontations' pen negates y), then the subpixel
     // offset (`SkPath::makeOffset`), down for a positive y here.
-    let point = |i: usize| P {
-        x: points[i].x + offset.x,
-        y: -points[i].y + -offset.y,
+    let point = |v: &Vector| P {
+        x: v.x + offset.x,
+        y: -v.y + -offset.y,
     };
-    let mut open = false;
+    match simple_verbs(path, verbs) {
+        // Nearly every glyph's: its verbs, then its points in one go.
+        Some(n) if n <= points.len() => path.pts.extend(points[..n].iter().map(point)),
+        _ => {
+            path.verbs.clear();
+            any_path(path, points, verbs, point);
+        }
+    }
+    let empty = (
+        Placement {
+            left: 0,
+            top: 0,
+            width: 0,
+            height: 0,
+        },
+        Vec::new(),
+    );
+    // The glyph's bounds (`GenerateMetricsFromPath`): its points', rounded
+    // out.
+    let Some(bounds) = Rect::bounds(&path.pts) else {
+        return empty;
+    };
+    let ir = bounds.round_out();
+    let (width, height) = (ir.r - ir.l, ir.b - ir.t);
+    if width <= 0 || height <= 0 || width > u16::MAX as i32 || height > u16::MAX as i32 {
+        return empty;
+    }
+    // Drawn at the mask's origin (`GenerateImageFromPath`'s matrix).
+    let (tx, ty) = (-(ir.l as f32), -(ir.t as f32));
+    for p in &mut path.pts {
+        p.x += tx;
+        p.y += ty;
+    }
+    let raw = Raw::new(path, Rect {
+        l: bounds.l + tx,
+        t: bounds.t + ty,
+        r: bounds.r + tx,
+        b: bounds.b + ty,
+    });
+    let data = anti_fill_path(&raw, scratch, width, height);
+    let placement = Placement {
+        left: ir.l,
+        top: -ir.t,
+        width: width as u32,
+        height: height as u32,
+    };
+    (placement, data)
+}
+
+/// `verbs` into `path` if every contour opens with a move (no implicit
+/// one) and closes at most once: how many points they take.
+fn simple_verbs(path: &mut Path, verbs: &[Verb]) -> Option<usize> {
+    let (mut n, mut open) = (0, false);
+    for verb in verbs {
+        match verb {
+            Verb::MoveTo => {
+                open = true;
+                n += 1;
+            }
+            // `any_path` drops a close with nothing open.
+            Verb::Close if !open => return None,
+            Verb::Close => open = false,
+            _ if !open => return None,
+            Verb::LineTo => n += 1,
+            Verb::QuadTo => n += 2,
+            Verb::CurveTo => n += 3,
+        }
+    }
+    path.verbs.extend(verbs.iter().map(|verb| match verb {
+        Verb::MoveTo => PVerb::Move,
+        Verb::LineTo => PVerb::Line,
+        Verb::QuadTo => PVerb::Quad,
+        Verb::CurveTo => PVerb::Cubic,
+        Verb::Close => PVerb::Close,
+    }));
+    Some(n)
+}
+
+/// `points` and `verbs` into `path` as `SkPathBuilder` takes them, as far as
+/// there are points.
+fn any_path(path: &mut Path, points: &[Vector], verbs: &[Verb], point: impl Fn(&Vector) -> P + Copy) {
+    let (mut at, mut open) = (0, false);
     let mut last_move = 0;
     for verb in verbs {
         match verb {
@@ -86,7 +188,7 @@ pub fn skia_glyph_mask(points: &[Vector], verbs: &[Verb], offset: Vector) -> (Pl
                     break;
                 }
                 last_move = path.pts.len();
-                path.pts.push(point(at));
+                path.pts.push(point(&points[at]));
                 path.verbs.push(PVerb::Move);
                 at += 1;
                 open = true;
@@ -117,54 +219,61 @@ pub fn skia_glyph_mask(points: &[Vector], verbs: &[Verb], offset: Vector) -> (Pl
                     path.verbs.push(PVerb::Move);
                     open = true;
                 }
-                for _ in 0..n {
-                    path.pts.push(point(at));
-                    at += 1;
-                }
+                path.pts.extend(points[at..at + n].iter().map(point));
+                at += n;
                 path.verbs.push(v);
             }
         }
     }
-    let empty = (
-        Placement {
-            left: 0,
-            top: 0,
-            width: 0,
-            height: 0,
-        },
-        Vec::new(),
-    );
-    // The glyph's bounds (`GenerateMetricsFromPath`): its points', rounded
-    // out.
-    let Some(bounds) = Rect::bounds(&path.pts) else {
-        return empty;
-    };
-    let ir = bounds.round_out();
-    let (width, height) = (ir.r - ir.l, ir.b - ir.t);
-    if width <= 0 || height <= 0 || width > u16::MAX as i32 || height > u16::MAX as i32 {
-        return empty;
+}
+
+/// What a glyph's fill needs beside its mask, kept from glyph to glyph on a
+/// thread (`with_scratch`): its path, its edges, the order they were sorted
+/// in and a row of runs.
+#[derive(Default)]
+struct Scratch {
+    pts: Vec<P>,
+    verbs: Vec<PVerb>,
+    edges: Vec<Edge>,
+    list: Vec<u32>,
+    row: Vec<u8>,
+}
+
+impl Scratch {
+    /// Bytes kept past a glyph that needed more (a huge one's), let go.
+    const KEPT: usize = 64 << 10;
+
+    fn trim(&mut self) {
+        let bytes = self.pts.capacity() * core::mem::size_of::<P>()
+            + self.verbs.capacity()
+            + self.edges.capacity() * core::mem::size_of::<Edge>()
+            + self.list.capacity() * 4
+            + self.row.capacity();
+        if bytes > Self::KEPT {
+            *self = Scratch::default();
+        }
     }
-    // Drawn at the mask's origin (`GenerateImageFromPath`'s matrix).
-    let (tx, ty) = (-(ir.l as f32), -(ir.t as f32));
-    for p in &mut path.pts {
-        p.x += tx;
-        p.y += ty;
+}
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    static SCRATCH: core::cell::RefCell<Scratch> = core::cell::RefCell::new(Scratch::default());
+}
+
+/// `f` with this thread's `Scratch` (a fresh one without `std`, or when
+/// it's in use).
+fn with_scratch<R>(f: impl FnOnce(&mut Scratch) -> R) -> R {
+    #[cfg(feature = "std")]
+    {
+        SCRATCH.with(|scratch| match scratch.try_borrow_mut() {
+            Ok(mut scratch) => f(&mut scratch),
+            Err(_) => f(&mut Scratch::default()),
+        })
     }
-    let mut data = vec![0; (width * height) as usize];
-    let raw = Raw::new(&path, Rect {
-        l: bounds.l + tx,
-        t: bounds.t + ty,
-        r: bounds.r + tx,
-        b: bounds.b + ty,
-    });
-    anti_fill_path(&raw, &mut data, width, height);
-    let placement = Placement {
-        left: ir.l,
-        top: -ir.t,
-        width: width as u32,
-        height: height as u32,
-    };
-    (placement, data)
+    #[cfg(not(feature = "std"))]
+    {
+        f(&mut Scratch::default())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -236,8 +345,27 @@ impl IRect {
     }
 }
 
+/// `v.floor() as i32` without libm's `floorf` (baseline x86-64 has no
+/// instruction for it): the truncation, one less if that's above `v`.
+#[inline]
+fn floor_to_i32(v: f32) -> i32 {
+    let t = v as i32;
+    if t as f32 > v { t.saturating_sub(1) } else { t }
+}
+
+/// `v.ceil() as i32`, as `floor_to_i32`.
+#[inline]
+fn ceil_to_i32(v: f32) -> i32 {
+    let t = v as i32;
+    if (t as f32) < v { t.saturating_add(1) } else { t }
+}
+
 impl Rect {
-    /// `SkRect::Bounds`: none for no points or a point not finite.
+    /// `SkRect::Bounds`: none for no points or a point not finite. As
+    /// Skia finds it: a product of zero and every coordinate, a NaN once
+    /// one isn't finite, and the least and most by comparison (a zero's
+    /// sign aside, as `min` and `max` give them; only `round_out` reads
+    /// them).
     fn bounds(pts: &[P]) -> Option<Rect> {
         let first = *pts.first()?;
         let mut r = Rect {
@@ -246,24 +374,27 @@ impl Rect {
             r: first.x,
             b: first.y,
         };
+        let mut accum = 0.0_f32;
         for p in pts {
-            if !p.is_finite() {
-                return None;
-            }
-            r.l = r.l.min(p.x);
-            r.t = r.t.min(p.y);
-            r.r = r.r.max(p.x);
-            r.b = r.b.max(p.y);
+            accum *= p.x;
+            accum *= p.y;
+            r.l = if p.x < r.l { p.x } else { r.l };
+            r.t = if p.y < r.t { p.y } else { r.t };
+            r.r = if p.x > r.r { p.x } else { r.r };
+            r.b = if p.y > r.b { p.y } else { r.b };
+        }
+        if accum.is_nan() {
+            return None;
         }
         Some(r)
     }
 
     fn round_out(&self) -> IRect {
         IRect {
-            l: self.l.floor() as i32,
-            t: self.t.floor() as i32,
-            r: self.r.ceil() as i32,
-            b: self.b.ceil() as i32,
+            l: floor_to_i32(self.l),
+            t: floor_to_i32(self.t),
+            r: ceil_to_i32(self.r),
+            b: ceil_to_i32(self.b),
         }
     }
 
@@ -830,18 +961,10 @@ struct Edge {
     curve_count: i8,
     curve_shift: u8,
     winding: i8,
-    // Quadratic.
-    qx: Fixed,
-    qy: Fixed,
-    qdx: Fixed,
-    qdy: Fixed,
-    qddx: Fixed,
-    qddy: Fixed,
-    qlast_x: Fixed,
-    qlast_y: Fixed,
-    snapped_x: Fixed,
     snapped_y: Fixed,
-    // Cubic (and `snapped_y`).
+    // A curve's, cubic or quad (an edge is one or the other, so they share):
+    // a quad's fQx..fQLastY in the fields of the same names, its fSnappedX
+    // in `cdddx`.
     cx: Fixed,
     cy: Fixed,
     cdx: Fixed,
@@ -870,15 +993,6 @@ impl Edge {
         curve_count: 0,
         curve_shift: 0,
         winding: 1,
-        qx: 0,
-        qy: 0,
-        qdx: 0,
-        qdy: 0,
-        qddx: 0,
-        qddy: 0,
-        qlast_x: 0,
-        qlast_y: 0,
-        snapped_x: 0,
         snapped_y: 0,
         cx: 0,
         cy: 0,
@@ -949,6 +1063,7 @@ impl Edge {
         true
     }
 
+    #[inline(always)]
     fn update_line(&mut self, mut x0: Fixed, mut y0: Fixed, mut x1: Fixed, mut y1: Fixed, slope: Fixed) -> bool {
         if y0 > y1 {
             core::mem::swap(&mut x0, &mut x1);
@@ -1022,41 +1137,42 @@ impl Edge {
 
         let a = shl(x0.wrapping_sub(x1).wrapping_sub(x1).wrapping_add(x2), 9);
         let b = fdot6_to_fixed(x1.wrapping_sub(x0));
-        self.qx = fdot6_to_fixed(x0);
-        self.qdx = b.wrapping_add(a >> shift);
-        self.qddx = a >> (shift - 1);
+        self.cx = fdot6_to_fixed(x0);
+        self.cdx = b.wrapping_add(a >> shift);
+        self.cddx = a >> (shift - 1);
 
         let a = shl(y0.wrapping_sub(y1).wrapping_sub(y1).wrapping_add(y2), 9);
         let b = fdot6_to_fixed(y1.wrapping_sub(y0));
-        self.qy = fdot6_to_fixed(y0);
-        self.qdy = b.wrapping_add(a >> shift);
-        self.qddy = a >> (shift - 1);
+        self.cy = fdot6_to_fixed(y0);
+        self.cdy = b.wrapping_add(a >> shift);
+        self.cddy = a >> (shift - 1);
 
-        self.qlast_x = fdot6_to_fixed(x2);
-        self.qlast_y = fdot6_to_fixed(y2);
+        self.clast_x = fdot6_to_fixed(x2);
+        self.clast_y = fdot6_to_fixed(y2);
 
-        self.qx >>= ACCURACY;
-        self.qy >>= ACCURACY;
-        self.qdx >>= ACCURACY;
-        self.qdy >>= ACCURACY;
-        self.qddx >>= ACCURACY;
-        self.qddy >>= ACCURACY;
-        self.qlast_x >>= ACCURACY;
-        self.qlast_y >>= ACCURACY;
-        self.qy = snap_y(self.qy);
-        self.qlast_y = snap_y(self.qlast_y);
-        self.snapped_x = self.qx;
-        self.snapped_y = self.qy;
+        self.cx >>= ACCURACY;
+        self.cy >>= ACCURACY;
+        self.cdx >>= ACCURACY;
+        self.cdy >>= ACCURACY;
+        self.cddx >>= ACCURACY;
+        self.cddy >>= ACCURACY;
+        self.clast_x >>= ACCURACY;
+        self.clast_y >>= ACCURACY;
+        self.cy = snap_y(self.cy);
+        self.clast_y = snap_y(self.clast_y);
+        // The snapped x (`cdddx`, a quad's).
+        self.cdddx = self.cx;
+        self.snapped_y = self.cy;
         self.update_quadratic()
     }
 
     fn update_quadratic(&mut self) -> bool {
         let mut success = false;
         let mut count = self.curve_count as i32;
-        let mut oldx = self.qx;
-        let mut oldy = self.qy;
-        let mut dx = self.qdx;
-        let mut dy = self.qdy;
+        let mut oldx = self.cx;
+        let mut oldy = self.cy;
+        let mut dx = self.cdx;
+        let mut dy = self.cdy;
         let (mut newx, mut newy, mut new_snapped_x, mut new_snapped_y);
         let shift = self.curve_shift as i32;
         loop {
@@ -1068,38 +1184,38 @@ impl Edge {
                 if (dy >> shift).wrapping_abs() >= FIXED1 * 2 && ((dy.wrapping_abs() as i64) << 6) > dx.wrapping_abs() as i64 {
                     let diff_y = fixed_to_fdot6(newy.wrapping_sub(self.snapped_y));
                     slope = if diff_y != 0 {
-                        quick_div(fixed_to_fdot6(newx.wrapping_sub(self.snapped_x)), diff_y)
+                        quick_div(fixed_to_fdot6(newx.wrapping_sub(self.cdddx)), diff_y)
                     } else {
                         MAX_S32
                     };
-                    new_snapped_y = self.qlast_y.min(round_to_fixed(newy));
+                    new_snapped_y = self.clast_y.min(round_to_fixed(newy));
                     new_snapped_x = newx.wrapping_sub(fixed_mul(slope, newy.wrapping_sub(new_snapped_y)));
                 } else {
-                    new_snapped_y = self.qlast_y.min(snap_y(newy));
+                    new_snapped_y = self.clast_y.min(snap_y(newy));
                     new_snapped_x = newx;
                     let diff_y = fixed_to_fdot6(new_snapped_y.wrapping_sub(self.snapped_y));
                     slope = if diff_y != 0 {
-                        quick_div(fixed_to_fdot6(newx.wrapping_sub(self.snapped_x)), diff_y)
+                        quick_div(fixed_to_fdot6(newx.wrapping_sub(self.cdddx)), diff_y)
                     } else {
                         MAX_S32
                     };
                 }
-                dx = dx.wrapping_add(self.qddx);
-                dy = dy.wrapping_add(self.qddy);
+                dx = dx.wrapping_add(self.cddx);
+                dy = dy.wrapping_add(self.cddy);
             } else {
-                newx = self.qlast_x;
-                newy = self.qlast_y;
+                newx = self.clast_x;
+                newy = self.clast_y;
                 new_snapped_y = newy;
                 new_snapped_x = newx;
                 let diff_y = fixed_to_fdot6(newy.wrapping_sub(self.snapped_y));
                 slope = if diff_y != 0 {
-                    quick_div(fixed_to_fdot6(newx.wrapping_sub(self.snapped_x)), diff_y)
+                    quick_div(fixed_to_fdot6(newx.wrapping_sub(self.cdddx)), diff_y)
                 } else {
                     MAX_S32
                 };
             }
             if slope < MAX_S32 {
-                success = self.update_line(self.snapped_x, self.snapped_y, new_snapped_x, new_snapped_y, slope);
+                success = self.update_line(self.cdddx, self.snapped_y, new_snapped_x, new_snapped_y, slope);
             }
             oldx = newx;
             oldy = newy;
@@ -1107,11 +1223,11 @@ impl Edge {
                 break;
             }
         }
-        self.qx = newx;
-        self.qy = newy;
-        self.qdx = dx;
-        self.qdy = dy;
-        self.snapped_x = new_snapped_x;
+        self.cx = newx;
+        self.cy = newy;
+        self.cdx = dx;
+        self.cdy = dy;
+        self.cdddx = new_snapped_x;
         self.snapped_y = new_snapped_y;
         self.curve_count = count as i8;
         success
@@ -1474,8 +1590,11 @@ fn chop_cubic_at_y_extrema(src: &[P], dst: &mut [P; 10]) -> usize {
 // ---------------------------------------------------------------------------
 // The edge list (SkAnalyticEdgeBuilder), sorted (SkTQSort) and linked.
 
-struct Edges {
+/// The edges as built: `e[..n]`, the head and tail first, and `list` the
+/// indices of those kept.
+struct Builder {
     e: Vec<Edge>,
+    n: usize,
     list: Vec<u32>,
     can_cull_to_the_right: bool,
 }
@@ -1483,15 +1602,24 @@ struct Edges {
 const HEAD: u32 = 0;
 const TAIL: u32 = 1;
 
-impl Edges {
-    fn build(raw: &Raw) -> Self {
-        let mut edges = Edges {
-            e: Vec::with_capacity(raw.pts.len() + 2),
-            list: Vec::with_capacity(raw.pts.len()),
+impl Builder {
+    /// `raw`'s edges, in `e` and `list` (a scratch's, overwritten: `e` is
+    /// kept at least `SMALL` long, so that a glyph's edges fill an array).
+    fn build(raw: &Raw, mut e: Vec<Edge>, mut list: Vec<u32>) -> Self {
+        if e.len() < SMALL {
+            e.resize(SMALL, Edge::ZERO);
+        }
+        e.reserve((raw.pts.len() + 2).saturating_sub(e.len()));
+        list.clear();
+        list.reserve(raw.pts.len());
+        e[HEAD as usize] = Edge::ZERO;
+        e[TAIL as usize] = Edge::ZERO;
+        let mut edges = Builder {
+            e,
+            n: 2,
+            list,
             can_cull_to_the_right: !raw.convex,
         };
-        edges.e.push(Edge::ZERO);
-        edges.e.push(Edge::ZERO);
         // SkPathEdgeIter: every contour closed by a line.
         let pts = raw.pts;
         let mut at = 0usize;
@@ -1545,8 +1673,12 @@ impl Edges {
     }
 
     fn push(&mut self, edge: Edge) {
-        self.list.push(self.e.len() as u32);
-        self.e.push(edge);
+        self.list.push(self.n as u32);
+        match self.e.get_mut(self.n) {
+            Some(slot) => *slot = edge,
+            None => self.e.push(edge),
+        }
+        self.n += 1;
     }
 
     fn add_line(&mut self, p0: P, p1: P) {
@@ -1632,30 +1764,82 @@ impl Edges {
         }
         Combine::No
     }
+}
 
+/// The most edges kept in an array (`Small`), more than a glyph's nearly
+/// always.
+const SMALL: usize = 256;
+
+/// The edges, sorted and linked, as the walk takes them.
+struct Edges<S> {
+    e: S,
+    list: Vec<u32>,
+}
+
+/// A glyph's edges, `SMALL` at most: indexed by a byte, with no bounds check.
+struct Small<'a>(&'a mut [Edge; SMALL]);
+
+/// More edges.
+struct Big<'a>(&'a mut [Edge]);
+
+impl core::ops::Index<u32> for Small<'_> {
+    type Output = Edge;
+    #[inline(always)]
+    fn index(&self, i: u32) -> &Edge {
+        &self.0[i as u8 as usize]
+    }
+}
+
+impl core::ops::IndexMut<u32> for Small<'_> {
+    #[inline(always)]
+    fn index_mut(&mut self, i: u32) -> &mut Edge {
+        &mut self.0[i as u8 as usize]
+    }
+}
+
+impl core::ops::Index<u32> for Big<'_> {
+    type Output = Edge;
+    #[inline(always)]
+    fn index(&self, i: u32) -> &Edge {
+        &self.0[i as usize]
+    }
+}
+
+impl core::ops::IndexMut<u32> for Big<'_> {
+    #[inline(always)]
+    fn index_mut(&mut self, i: u32) -> &mut Edge {
+        &mut self.0[i as usize]
+    }
+}
+
+/// `Small` or `Big`.
+trait Store: core::ops::IndexMut<u32, Output = Edge> {}
+
+impl<T: core::ops::IndexMut<u32, Output = Edge>> Store for T {}
+
+impl<S: Store> Edges<S> {
     /// Sorted (`sort_edges`) and linked between the head and tail.
     fn link(&mut self) {
         let mut list = core::mem::take(&mut self.list);
         {
             let e = &self.e;
-            let less = |a: &u32, b: &u32| {
-                let (a, b) = (&e[*a as usize], &e[*b as usize]);
+            tq_sort(&mut list, &|&a: &u32, &b: &u32| {
+                let (a, b) = (&e[a], &e[b]);
                 if a.upper_y != b.upper_y {
-                    return a.upper_y < b.upper_y;
+                    return a.upper_y.cmp(&b.upper_y);
                 }
                 if a.x != b.x {
-                    return a.x < b.x;
+                    return a.x.cmp(&b.x);
                 }
-                a.dx < b.dx
-            };
-            tq_sort(&mut list, &less);
+                a.dx.cmp(&b.dx)
+            });
         }
-        for i in 1..list.len() {
-            self.e[list[i - 1] as usize].next = list[i];
-            self.e[list[i] as usize].prev = list[i - 1];
+        for pair in list.windows(2) {
+            self.e[pair[0]].next = pair[1];
+            self.e[pair[1]].prev = pair[0];
         }
         let (first, last) = (list[0], list[list.len() - 1]);
-        let head = &mut self.e[HEAD as usize];
+        let head = &mut self.e[HEAD];
         head.prev = NONE;
         head.next = first;
         head.upper_y = MIN_S32;
@@ -1664,8 +1848,9 @@ impl Edges {
         head.dx = 0;
         head.dy = MAX_S32;
         head.upper_x = MIN_S32;
-        self.e[first as usize].prev = HEAD;
-        let tail = &mut self.e[TAIL as usize];
+        self.e[first].prev = HEAD;
+        self.list = list;
+        let tail = &mut self.e[TAIL];
         tail.prev = last;
         tail.next = NONE;
         tail.upper_y = MAX_S32;
@@ -1674,40 +1859,40 @@ impl Edges {
         tail.dx = 0;
         tail.dy = MAX_S32;
         tail.upper_x = MAX_S32;
-        self.e[last as usize].next = TAIL;
+        self.e[last].next = TAIL;
     }
 
     #[inline]
     fn remove(&mut self, i: u32) {
-        let (p, n) = (self.e[i as usize].prev, self.e[i as usize].next);
-        self.e[p as usize].next = n;
-        self.e[n as usize].prev = p;
+        let (p, n) = (self.e[i].prev, self.e[i].next);
+        self.e[p].next = n;
+        self.e[n].prev = p;
     }
 
     #[inline]
     fn insert_after(&mut self, i: u32, after: u32) {
-        let n = self.e[after as usize].next;
-        self.e[i as usize].prev = after;
-        self.e[i as usize].next = n;
-        self.e[n as usize].prev = i;
-        self.e[after as usize].next = i;
+        let n = self.e[after].next;
+        self.e[i].prev = after;
+        self.e[i].next = n;
+        self.e[n].prev = i;
+        self.e[after].next = i;
     }
 
     fn backward_insert_based_on_x(&mut self, i: u32) {
-        let x = self.e[i as usize].x;
-        let mut prev = self.e[i as usize].prev;
-        while self.e[prev as usize].prev != NONE && self.e[prev as usize].x > x {
-            prev = self.e[prev as usize].prev;
+        let x = self.e[i].x;
+        let mut prev = self.e[i].prev;
+        while self.e[prev].prev != NONE && self.e[prev].x > x {
+            prev = self.e[prev].prev;
         }
-        if self.e[prev as usize].next != i {
+        if self.e[prev].next != i {
             self.remove(i);
             self.insert_after(i, prev);
         }
     }
 
     fn backward_insert_start(&self, mut prev: u32, x: Fixed) -> u32 {
-        while self.e[prev as usize].prev != NONE && self.e[prev as usize].x > x {
-            prev = self.e[prev as usize].prev;
+        while self.e[prev].prev != NONE && self.e[prev].x > x {
+            prev = self.e[prev].prev;
         }
         prev
     }
@@ -1720,60 +1905,48 @@ enum Combine {
     Total,
 }
 
-/// `SkTQSort`: Skia's introsort, so edges that compare equal keep its order.
-fn tq_sort(a: &mut [u32], less: &impl Fn(&u32, &u32) -> bool) {
+/// `SkTQSort`: Skia's introsort, so edges that compare equal keep its order
+/// (`cmp` a total order).
+fn tq_sort<T: Copy>(a: &mut [T], cmp: &impl Fn(&T, &T) -> Ordering) {
     let n = a.len();
     if n <= 1 {
         return;
     }
     let depth = 2 * (32 - ((n - 1) as u32 - 1).leading_zeros() as i32);
-    intro_sort(depth, a, less);
+    intro_sort(depth, a, cmp);
 }
 
-fn intro_sort(mut depth: i32, mut a: &mut [u32], less: &impl Fn(&u32, &u32) -> bool) {
+fn intro_sort<T: Copy>(mut depth: i32, mut a: &mut [T], cmp: &impl Fn(&T, &T) -> Ordering) {
     loop {
         if a.len() <= 32 {
-            insertion_sort(a, less);
+            insertion_sort(a, cmp);
             return;
         }
         if depth == 0 {
-            heap_sort(a, less);
+            heap_sort(a, cmp);
             return;
         }
         depth -= 1;
         let middle = (a.len() - 1) >> 1;
-        let pivot = partition(a, middle, less);
+        let pivot = partition(a, middle, cmp);
         let (left, right) = core::mem::take(&mut a).split_at_mut(pivot);
-        intro_sort(depth, left, less);
+        intro_sort(depth, left, cmp);
         a = &mut right[1..];
     }
 }
 
-fn insertion_sort(a: &mut [u32], less: &impl Fn(&u32, &u32) -> bool) {
-    for next in 1..a.len() {
-        if !less(&a[next], &a[next - 1]) {
-            continue;
-        }
-        let insert = a[next];
-        let mut hole = next;
-        loop {
-            a[hole] = a[hole - 1];
-            hole -= 1;
-            if !(0 < hole && less(&insert, &a[hole - 1])) {
-                break;
-            }
-        }
-        a[hole] = insert;
-    }
+/// `SkTInsertionSort`, which is stable: any stable sort's order.
+fn insertion_sort<T: Copy>(a: &mut [T], cmp: &impl Fn(&T, &T) -> Ordering) {
+    a.sort_by(cmp);
 }
 
-fn partition(a: &mut [u32], pivot: usize, less: &impl Fn(&u32, &u32) -> bool) -> usize {
+fn partition<T: Copy>(a: &mut [T], pivot: usize, cmp: &impl Fn(&T, &T) -> Ordering) -> usize {
     let right = a.len() - 1;
     let value = a[pivot];
     a.swap(pivot, right);
     let mut new_pivot = 0;
     for left in 0..right {
-        if less(&a[left], &value) {
+        if cmp(&a[left], &value).is_lt() {
             a.swap(left, new_pivot);
             new_pivot += 1;
         }
@@ -1782,29 +1955,29 @@ fn partition(a: &mut [u32], pivot: usize, less: &impl Fn(&u32, &u32) -> bool) ->
     new_pivot
 }
 
-fn heap_sort(a: &mut [u32], less: &impl Fn(&u32, &u32) -> bool) {
+fn heap_sort<T: Copy>(a: &mut [T], cmp: &impl Fn(&T, &T) -> Ordering) {
     let count = a.len();
     let mut i = count >> 1;
     while i > 0 {
-        sift_down(a, i, count, less);
+        sift_down(a, i, count, cmp);
         i -= 1;
     }
     let mut i = count - 1;
     while i > 0 {
         a.swap(0, i);
-        sift_up(a, 1, i, less);
+        sift_up(a, 1, i, cmp);
         i -= 1;
     }
 }
 
-fn sift_down(a: &mut [u32], mut root: usize, bottom: usize, less: &impl Fn(&u32, &u32) -> bool) {
+fn sift_down<T: Copy>(a: &mut [T], mut root: usize, bottom: usize, cmp: &impl Fn(&T, &T) -> Ordering) {
     let x = a[root - 1];
     let mut child = root << 1;
     while child <= bottom {
-        if child < bottom && less(&a[child - 1], &a[child]) {
+        if child < bottom && cmp(&a[child - 1], &a[child]).is_lt() {
             child += 1;
         }
-        if less(&x, &a[child - 1]) {
+        if cmp(&x, &a[child - 1]).is_lt() {
             a[root - 1] = a[child - 1];
             root = child;
             child = root << 1;
@@ -1815,12 +1988,12 @@ fn sift_down(a: &mut [u32], mut root: usize, bottom: usize, less: &impl Fn(&u32,
     a[root - 1] = x;
 }
 
-fn sift_up(a: &mut [u32], mut root: usize, bottom: usize, less: &impl Fn(&u32, &u32) -> bool) {
+fn sift_up<T: Copy>(a: &mut [T], mut root: usize, bottom: usize, cmp: &impl Fn(&T, &T) -> Ordering) {
     let x = a[root - 1];
     let start = root;
     let mut j = root << 1;
     while j <= bottom {
-        if j < bottom && less(&a[j - 1], &a[j]) {
+        if j < bottom && cmp(&a[j - 1], &a[j]).is_lt() {
             j += 1;
         }
         a[root - 1] = a[j - 1];
@@ -1829,7 +2002,7 @@ fn sift_up(a: &mut [u32], mut root: usize, bottom: usize, less: &impl Fn(&u32, &
     }
     j = root >> 1;
     while j >= start {
-        if less(&a[j - 1], &x) {
+        if cmp(&a[j - 1], &x).is_lt() {
             a[root - 1] = a[j - 1];
             root = j;
             j = root >> 1;
@@ -1874,6 +2047,13 @@ fn blend(d: &mut u8, aa: u8) {
         let src = div255(255 * aa as u32);
         *d = src.wrapping_add(div255((255 - src as u32) * *d as u32));
     }
+}
+
+/// `blend` without branches, so that a row's vectorize: the same bytes
+/// (`div255(255 * aa)` is `aa`, `aa` is 0xFF's, and `d` stays for 0).
+#[inline]
+fn blended(d: u8, aa: u8) -> u8 {
+    aa.wrapping_add(div255((255 - aa as u32) * d as u32))
 }
 
 #[inline]
@@ -2005,6 +2185,8 @@ struct MaskRows {
     top: i32,
     width: i32,
     height: i32,
+    /// The index of (0, 0)'s byte: `1 - top * width - left`.
+    origin: isize,
 }
 
 impl MaskRows {
@@ -2016,12 +2198,22 @@ impl MaskRows {
         width <= Self::MAX_WIDTH && ((width + 3) & !3) as i64 * r.height() as i64 <= Self::MAX_STORAGE
     }
 
+    fn new(storage: Vec<u8>, r: &IRect) -> Self {
+        MaskRows {
+            storage,
+            left: r.l,
+            top: r.t,
+            width: r.width(),
+            height: r.height(),
+            origin: 1 - r.t as isize * r.width() as isize - r.l as isize,
+        }
+    }
+
+    /// The byte of pixel (`x`, `y`), if there's one (a negative index, as a
+    /// `usize`, is past the end).
     #[inline]
     fn at(&mut self, x: i32, y: i32) -> Option<&mut u8> {
-        let i = 1 + (y - self.top) as isize * self.width as isize + (x - self.left) as isize;
-        if i < 0 {
-            return None;
-        }
+        let i = self.origin + y as isize * self.width as isize + x as isize;
         self.storage.get_mut(i as usize)
     }
 
@@ -2029,7 +2221,7 @@ impl MaskRows {
     /// run's first it gives none for.
     #[inline]
     fn span(&mut self, x: i32, y: i32, len: usize) -> (&mut [u8], usize) {
-        let i = 1 + (y - self.top) as isize * self.width as isize + (x - self.left) as isize;
+        let i = self.origin + y as isize * self.width as isize + x as isize;
         let (start, end) = (i.max(0), (i + len as isize).min(self.storage.len() as isize));
         if start >= end {
             return (&mut [], 0);
@@ -2040,7 +2232,8 @@ impl MaskRows {
 
 /// `RunBasedAdditiveBlitter` (and the safe one, for paths not convex): a
 /// row's alpha, flushed to the device when the row changes.
-struct Runs {
+struct Runs<'a> {
+    dev: Device<'a>,
     row: Vec<u8>,
     curr_y: i32,
     left: i32,
@@ -2049,172 +2242,224 @@ struct Runs {
     safe: bool,
 }
 
-enum Mode {
-    Mask(MaskRows),
-    Runs(Runs),
+/// The additive blitter the fill draws with: the mask's (`MaskRows`) or the
+/// runs' (`Runs`), each with its real blitter (`getRealBlitter`), the fill
+/// compiled for each.
+trait Additive {
+    /// `MaskAdditiveBlitter`.
+    const MASK: bool;
+
+    /// Flushed if `y` and `next_y` are in different rows (runs only).
+    fn flush_if_y_changed(&mut self, y: Fixed, next_y: Fixed);
+
+    /// `blitAntiH(x, y, alpha)`.
+    fn add1(&mut self, x: i32, y: i32, alpha: u8);
+
+    /// `blitAntiH(x, y, width, alpha)`.
+    fn add_n(&mut self, x: i32, y: i32, width: i32, alpha: u8);
+
+    /// `blitAntiH(x, y, antialias, len)` (runs only).
+    fn add_row(&mut self, x: i32, y: i32, alphas: &[u8]);
+
+    /// `getRealBlitter()->blitV`.
+    fn real_blit_v(&mut self, x: i32, y: i32, height: i32, alpha: u8);
+
+    /// `getRealBlitter()->blitAntiRect`.
+    fn real_blit_anti_rect(&mut self, x: i32, y: i32, width: i32, height: i32, left: u8, right: u8);
+
+    /// The mask row's pixel (`maskRow[x]`; the mask's only).
+    fn mask_px(&mut self, x: i32, y: i32) -> Option<&mut u8>;
+
+    /// The mask's bytes for `x..x + len` in row `y`, and how many of the
+    /// run's first it has none for (the mask's only).
+    fn mask_span(&mut self, x: i32, y: i32, len: usize) -> (&mut [u8], usize);
+
+    /// The device's `blend` (the runs' only).
+    fn dev_blend(&mut self, x: i32, y: i32, aa: u8);
+
+    /// The device's `blit_h` (the runs' only).
+    fn dev_blit_h(&mut self, x: i32, y: i32, width: i32);
+
+    /// `alphas` blended over the device from `x` in row `y` (the runs' only).
+    fn dev_blend_row(&mut self, x: i32, y: i32, alphas: &[u8]);
 }
 
-struct Blitter<'a> {
-    dev: Device<'a>,
-    mode: Mode,
-}
+impl Additive for MaskRows {
+    const MASK: bool = true;
 
-impl Blitter<'_> {
-    fn uses_mask(&self) -> bool {
-        matches!(self.mode, Mode::Mask(_))
+    #[inline]
+    fn flush_if_y_changed(&mut self, _: Fixed, _: Fixed) {}
+
+    #[inline]
+    fn add1(&mut self, x: i32, y: i32, alpha: u8) {
+        if let Some(a) = self.at(x, y) {
+            add_alpha(a, alpha);
+        }
     }
 
+    #[inline]
+    fn add_n(&mut self, x: i32, y: i32, width: i32, alpha: u8) {
+        for a in self.span(x, y, width.max(0) as usize).0 {
+            add_alpha(a, alpha);
+        }
+    }
+
+    fn add_row(&mut self, _: i32, _: i32, _: &[u8]) {}
+
+    fn real_blit_v(&mut self, x: i32, y: i32, height: i32, alpha: u8) {
+        mask_blit_v(self, x, y, height, alpha);
+    }
+
+    fn real_blit_anti_rect(&mut self, x: i32, y: i32, width: i32, height: i32, left: u8, right: u8) {
+        mask_blit_v(self, x, y, height, left);
+        mask_blit_v(self, x + 1 + width, y, height, right);
+        for j in 0..height {
+            self.span(x + 1, y + j, width.max(0) as usize).0.fill(0xFF);
+        }
+    }
+
+    #[inline]
+    fn mask_px(&mut self, x: i32, y: i32) -> Option<&mut u8> {
+        self.at(x, y)
+    }
+
+    #[inline]
+    fn mask_span(&mut self, x: i32, y: i32, len: usize) -> (&mut [u8], usize) {
+        self.span(x, y, len)
+    }
+
+    fn dev_blend(&mut self, _: i32, _: i32, _: u8) {}
+
+    fn dev_blit_h(&mut self, _: i32, _: i32, _: i32) {}
+
+    fn dev_blend_row(&mut self, _: i32, _: i32, _: &[u8]) {}
+}
+
+impl Runs<'_> {
     fn flush(&mut self) {
-        if let Mode::Runs(runs) = &mut self.mode {
-            if runs.curr_y >= runs.top {
-                let (px, skip) = self.dev.span(runs.left, runs.curr_y, runs.row.len());
-                for (d, &a) in px.iter_mut().zip(&runs.row[skip.min(runs.row.len())..]) {
-                    blend(d, snap_alpha(a));
-                }
-                runs.row.fill(0);
-                runs.curr_y = runs.top - 1;
+        if self.curr_y >= self.top {
+            let (px, skip) = self.dev.span(self.left, self.curr_y, self.row.len());
+            for (d, &a) in px.iter_mut().zip(&self.row[skip.min(self.row.len())..]) {
+                *d = blended(*d, snap_alpha(a));
             }
+            self.row.fill(0);
+            self.curr_y = self.top - 1;
         }
     }
 
     #[inline]
     fn check_y(&mut self, y: i32) {
-        if let Mode::Runs(runs) = &self.mode {
-            if y != runs.curr_y {
-                self.flush();
-                if let Mode::Runs(runs) = &mut self.mode {
-                    runs.curr_y = y;
-                }
-            }
+        if y != self.curr_y {
+            self.flush();
+            self.curr_y = y;
         }
     }
+}
+
+impl Additive for Runs<'_> {
+    const MASK: bool = false;
 
     #[inline]
     fn flush_if_y_changed(&mut self, y: Fixed, next_y: Fixed) {
-        if matches!(self.mode, Mode::Runs(_)) && floor_to_int(y) != floor_to_int(next_y) {
+        if floor_to_int(y) != floor_to_int(next_y) {
             self.flush();
         }
     }
 
-    /// The additive blitter's `blitAntiH(x, y, alpha)`.
     fn add1(&mut self, x: i32, y: i32, alpha: u8) {
-        match &mut self.mode {
-            Mode::Mask(m) => {
-                if let Some(a) = m.at(x, y) {
-                    add_alpha(a, alpha);
-                }
-            }
-            Mode::Runs(_) => {
-                self.check_y(y);
-                let Mode::Runs(r) = &mut self.mode else { return };
-                let x = x - r.left;
-                if x >= 0 && x < r.width {
-                    let a = &mut r.row[x as usize];
-                    if r.safe {
-                        safely_add_alpha(a, alpha);
-                    } else {
-                        add_alpha(a, alpha);
-                    }
-                }
+        self.check_y(y);
+        let x = x - self.left;
+        if x >= 0 && x < self.width {
+            let a = &mut self.row[x as usize];
+            if self.safe {
+                safely_add_alpha(a, alpha);
+            } else {
+                add_alpha(a, alpha);
             }
         }
     }
 
-    /// The additive blitter's `blitAntiH(x, y, width, alpha)`.
     fn add_n(&mut self, x: i32, y: i32, width: i32, alpha: u8) {
-        match &mut self.mode {
-            Mode::Mask(m) => {
-                for a in m.span(x, y, width.max(0) as usize).0 {
-                    add_alpha(a, alpha);
-                }
-            }
-            Mode::Runs(_) => {
-                self.check_y(y);
-                let Mode::Runs(r) = &mut self.mode else { return };
-                let (mut x, mut width) = (x - r.left, width);
-                if x < 0 {
-                    width += x;
-                    x = 0;
-                }
-                width = width.min(r.width - x);
-                if width <= 0 {
-                    return;
-                }
-                let row = &mut r.row[x as usize..(x + width) as usize];
-                if r.safe {
-                    row.iter_mut().for_each(|a| safely_add_alpha(a, alpha));
-                } else {
-                    row.iter_mut().for_each(|a| add_alpha(a, alpha));
-                }
-            }
+        self.check_y(y);
+        let (mut x, mut width) = (x - self.left, width);
+        if x < 0 {
+            width += x;
+            x = 0;
+        }
+        width = width.min(self.width - x);
+        if width <= 0 {
+            return;
+        }
+        let row = &mut self.row[x as usize..(x + width) as usize];
+        if self.safe {
+            row.iter_mut().for_each(|a| safely_add_alpha(a, alpha));
+        } else {
+            row.iter_mut().for_each(|a| add_alpha(a, alpha));
         }
     }
 
-    /// The additive blitter's `blitAntiH(x, y, antialias, len)` (runs only).
     fn add_row(&mut self, x: i32, y: i32, alphas: &[u8]) {
         self.check_y(y);
-        let Mode::Runs(r) = &mut self.mode else { return };
-        let (mut x, mut alphas) = (x - r.left, alphas);
+        let (mut x, mut alphas) = (x - self.left, alphas);
         if x < 0 {
             alphas = alphas.get((-x) as usize..).unwrap_or(&[]);
             x = 0;
         }
-        let len = (alphas.len() as i32).min(r.width - x);
+        let len = (alphas.len() as i32).min(self.width - x);
         if len <= 0 {
             return;
         }
-        let row = r.row[x as usize..(x + len) as usize].iter_mut().zip(alphas);
-        if r.safe {
+        let row = self.row[x as usize..(x + len) as usize].iter_mut().zip(alphas);
+        if self.safe {
             row.for_each(|(a, &d)| safely_add_alpha(a, d));
         } else {
             row.for_each(|(a, &d)| add_alpha(a, d));
         }
     }
 
-    /// `getRealBlitter()->blitV`: the mask's, or the device's.
     fn real_blit_v(&mut self, x: i32, y: i32, height: i32, alpha: u8) {
-        match &mut self.mode {
-            Mode::Mask(m) => mask_blit_v(m, x, y, height, alpha),
-            Mode::Runs(_) => self.dev.blit_v(x, y, height, alpha),
-        }
+        self.dev.blit_v(x, y, height, alpha);
     }
 
-    /// `getRealBlitter()->blitAntiRect`.
     fn real_blit_anti_rect(&mut self, x: i32, y: i32, width: i32, height: i32, left: u8, right: u8) {
-        match &mut self.mode {
-            Mode::Mask(m) => {
-                mask_blit_v(m, x, y, height, left);
-                mask_blit_v(m, x + 1 + width, y, height, right);
-                for j in 0..height {
-                    m.span(x + 1, y + j, width.max(0) as usize).0.fill(0xFF);
-                }
-            }
-            Mode::Runs(_) => self.dev.blit_anti_rect(x, y, width, height, left, right),
-        }
+        self.dev.blit_anti_rect(x, y, width, height, left, right);
     }
 
-    /// The mask row's pixel (`maskRow[x]`).
     #[inline]
-    fn mask_px(&mut self, x: i32, y: i32) -> Option<&mut u8> {
-        match &mut self.mode {
-            Mode::Mask(m) => m.at(x, y),
-            Mode::Runs(_) => None,
-        }
+    fn mask_px(&mut self, _: i32, _: i32) -> Option<&mut u8> {
+        None
     }
 
-    fn finish(mut self) {
-        match &mut self.mode {
-            Mode::Mask(m) => {
-                // `blitMask` over the image, still clear when a mask is
-                // used: `div255(0 * (255 - a) + a * 255)` is `a`.
-                for y in m.top..m.top + m.height {
-                    let (px, skip) = self.dev.span(m.left, y, m.width as usize);
-                    let (row, _) = m.span(m.left + skip as i32, y, px.len());
-                    px[..row.len()].copy_from_slice(row);
-                }
-            }
-            Mode::Runs(_) => self.flush(),
+    #[inline]
+    fn mask_span(&mut self, _: i32, _: i32, _: usize) -> (&mut [u8], usize) {
+        (&mut [], 0)
+    }
+
+    #[inline]
+    fn dev_blend(&mut self, x: i32, y: i32, aa: u8) {
+        self.dev.blend(x, y, aa);
+    }
+
+    #[inline]
+    fn dev_blit_h(&mut self, x: i32, y: i32, width: i32) {
+        self.dev.blit_h(x, y, width);
+    }
+
+    fn dev_blend_row(&mut self, x: i32, y: i32, alphas: &[u8]) {
+        let (px, skip) = self.dev.span(x, y, alphas.len());
+        for (d, &aa) in px.iter_mut().zip(&alphas[skip..]) {
+            *d = blended(*d, aa);
         }
+    }
+}
+
+/// `blitMask` of the mask over the device, still clear when a mask is used:
+/// `div255(0 * (255 - a) + a * 255)` is `a`.
+fn mask_onto(m: &mut MaskRows, dev: &mut Device) {
+    for y in m.top..m.top + m.height {
+        let (px, skip) = dev.span(m.left, y, m.width as usize);
+        let (row, _) = m.span(m.left + skip as i32, y, px.len());
+        px[..row.len()].copy_from_slice(row);
     }
 }
 
@@ -2232,51 +2477,63 @@ fn mask_blit_v(m: &mut MaskRows, x: i32, y: i32, height: i32, alpha: u8) {
 // ---------------------------------------------------------------------------
 // The fill (SkScan_AAAPath).
 
-fn anti_fill_path(raw: &Raw, px: &mut [u8], w: i32, h: i32) {
+/// The glyph's mask, `w` by `h`, `raw` filled into it.
+fn anti_fill_path(raw: &Raw, scratch: &mut Scratch, w: i32, h: i32) -> Vec<u8> {
     let ir = raw.bounds.round_out();
     let clip = IRect { l: 0, t: 0, r: w, b: h };
+    let n = (w * h) as usize;
     if ir.is_empty() {
-        return;
+        return vec![0; n];
     }
-    let mut dev = Device { px, w, h };
     if MaskRows::can_handle(&ir) {
-        if try_blit_fat_anti_rect(&mut dev, raw, &clip) {
-            return;
+        // The mask additive blitter's rows over the image's own: the image
+        // with a byte of slack at either end, which `finish` would copy
+        // row by row onto the clear image, moved down one instead.
+        let mut data = vec![0; n + 2];
+        if try_blit_fat_anti_rect(&mut Device { px: &mut data[..n], w, h }, raw, &clip) {
+            data.truncate(n);
+            return data;
         }
-        let rows = MaskRows {
-            storage: vec![0; (ir.width() * ir.height() + 2) as usize],
-            left: ir.l,
-            top: ir.t,
-            width: ir.width(),
-            height: ir.height(),
+        let whole = ir == clip;
+        let storage = match whole {
+            true => data,
+            false => vec![0; (ir.width() * ir.height() + 2) as usize],
         };
-        let mut blitter = Blitter {
-            dev,
-            mode: Mode::Mask(rows),
-        };
-        aaa_fill_path(raw, &clip, &mut blitter, ir.t, ir.b);
-        blitter.finish();
+        let mut rows = MaskRows::new(storage, &ir);
+        aaa_fill_path(raw, scratch, &clip, &mut rows, ir.t, ir.b);
+        if whole {
+            let mut data = rows.storage;
+            data.copy_within(1..n + 1, 0);
+            data.truncate(n);
+            return data;
+        }
+        let mut data = vec![0; n];
+        mask_onto(&mut rows, &mut Device { px: &mut data, w, h });
+        data
     } else {
+        let mut data = vec![0; n];
         let sect = IRect {
             l: ir.l.max(clip.l),
             t: ir.t.max(clip.t),
             r: ir.r.min(clip.r),
             b: ir.b.min(clip.b),
         };
-        let runs = Runs {
-            row: vec![0; sect.width().max(0) as usize],
+        let mut row = core::mem::take(&mut scratch.row);
+        row.clear();
+        row.resize(sect.width().max(0) as usize, 0);
+        let mut runs = Runs {
+            dev: Device { px: &mut data, w, h },
+            row,
             curr_y: sect.t - 1,
             left: sect.l,
             width: sect.width(),
             top: sect.t,
             safe: !raw.convex,
         };
-        let mut blitter = Blitter {
-            dev,
-            mode: Mode::Runs(runs),
-        };
-        aaa_fill_path(raw, &clip, &mut blitter, ir.t, ir.b);
-        blitter.finish();
+        aaa_fill_path(raw, scratch, &clip, &mut runs, ir.t, ir.b);
+        runs.flush();
+        scratch.row = runs.row;
+        data
     }
 }
 
@@ -2300,8 +2557,34 @@ fn try_blit_fat_anti_rect(dev: &mut Device, raw: &Raw, clip: &IRect) -> bool {
     true
 }
 
-fn aaa_fill_path(raw: &Raw, clip: &IRect, blitter: &mut Blitter, start_y: i32, stop_y: i32) {
-    let mut edges = Edges::build(raw);
+fn aaa_fill_path<B: Additive>(raw: &Raw, scratch: &mut Scratch, clip: &IRect, blitter: &mut B, start_y: i32, stop_y: i32) {
+    let e = core::mem::take(&mut scratch.edges);
+    let list = core::mem::take(&mut scratch.list);
+    let mut built = Builder::build(raw, e, list);
+    let (n, list) = (built.n, core::mem::take(&mut built.list));
+    let list = match built.e.first_chunk_mut::<SMALL>() {
+        Some(small) if n <= SMALL => {
+            let mut edges = Edges { e: Small(small), list };
+            fill_edges(raw, &mut edges, clip, blitter, start_y, stop_y);
+            edges.list
+        }
+        _ => {
+            let mut edges = Edges { e: Big(&mut built.e[..n]), list };
+            fill_edges(raw, &mut edges, clip, blitter, start_y, stop_y);
+            edges.list
+        }
+    };
+    (scratch.edges, scratch.list) = (built.e, list);
+}
+
+fn fill_edges<S: Store, B: Additive>(
+    raw: &Raw,
+    edges: &mut Edges<S>,
+    clip: &IRect,
+    blitter: &mut B,
+    start_y: i32,
+    stop_y: i32,
+) {
     let count = edges.list.len();
     if count == 0 {
         return;
@@ -2309,16 +2592,16 @@ fn aaa_fill_path(raw: &Raw, clip: &IRect, blitter: &mut Blitter, start_y: i32, s
     edges.link();
     let mut left_bound = int_to_fixed(clip.l);
     let mut right_bound = int_to_fixed(clip.r);
-    if blitter.uses_mask() {
+    if B::MASK {
         let ir = raw.bounds.round_out();
         left_bound = left_bound.max(int_to_fixed(ir.l));
         right_bound = right_bound.min(int_to_fixed(ir.r));
     }
     if raw.convex && count >= 2 {
-        walk_convex_edges(&mut edges, blitter, stop_y, left_bound, right_bound);
+        walk_convex_edges(edges, blitter, stop_y, left_bound, right_bound);
     } else {
         let skip_intersect = raw.pts.len() > ((stop_y - start_y) * 2) as usize;
-        walk_edges(&mut edges, blitter, start_y, stop_y, left_bound, right_bound, skip_intersect);
+        walk_edges(edges, blitter, start_y, stop_y, left_bound, right_bound, skip_intersect);
     }
 }
 
@@ -2398,8 +2681,8 @@ fn compute_alpha_below_line(alphas: &mut [u8], l: Fixed, r: Fixed, dy: Fixed, fu
 }
 
 #[allow(clippy::too_many_arguments)]
-fn blit_single_alpha(b: &mut Blitter, y: i32, x: i32, alpha: u8, full: u8, mask: bool, no_real: bool) {
-    if mask {
+fn blit_single_alpha<B: Additive>(b: &mut B, y: i32, x: i32, alpha: u8, full: u8, no_real: bool) {
+    if B::MASK {
         if let Some(a) = b.mask_px(x, y) {
             if full == 0xFF && !no_real {
                 *a = alpha;
@@ -2415,8 +2698,8 @@ fn blit_single_alpha(b: &mut Blitter, y: i32, x: i32, alpha: u8, full: u8, mask:
 }
 
 #[allow(clippy::too_many_arguments)]
-fn blit_two_alphas(b: &mut Blitter, y: i32, x: i32, a1: u8, a2: u8, full: u8, mask: bool, no_real: bool) {
-    if mask {
+fn blit_two_alphas<B: Additive>(b: &mut B, y: i32, x: i32, a1: u8, a2: u8, full: u8, no_real: bool) {
+    if B::MASK {
         if let Some(a) = b.mask_px(x, y) {
             safely_add_alpha(a, a1);
         }
@@ -2424,31 +2707,29 @@ fn blit_two_alphas(b: &mut Blitter, y: i32, x: i32, a1: u8, a2: u8, full: u8, ma
             safely_add_alpha(a, a2);
         }
     } else if full == 0xFF && !no_real {
-        b.dev.blend(x, y, a1);
-        b.dev.blend(x + 1, y, a2);
+        b.dev_blend(x, y, a1);
+        b.dev_blend(x + 1, y, a2);
     } else {
         b.add1(x, y, a1);
         b.add1(x + 1, y, a2);
     }
 }
 
-fn blit_full_alpha(b: &mut Blitter, y: i32, x: i32, len: i32, full: u8, mask: bool, no_real: bool) {
-    if mask {
-        if let Mode::Mask(m) = &mut b.mode {
-            for a in m.span(x, y, len.max(0) as usize).0 {
-                safely_add_alpha(a, full);
-            }
+fn blit_full_alpha<B: Additive>(b: &mut B, y: i32, x: i32, len: i32, full: u8, no_real: bool) {
+    if B::MASK {
+        for a in b.mask_span(x, y, len.max(0) as usize).0 {
+            safely_add_alpha(a, full);
         }
     } else if full == 0xFF && !no_real {
-        b.dev.blit_h(x, y, len);
+        b.dev_blit_h(x, y, len);
     } else {
         b.add_n(x, y, len, full);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn blit_aaa_trapezoid_row(
-    b: &mut Blitter,
+fn blit_aaa_trapezoid_row<B: Additive>(
+    b: &mut B,
     y: i32,
     ul: Fixed,
     ur: Fixed,
@@ -2457,7 +2738,6 @@ fn blit_aaa_trapezoid_row(
     l_dy: Fixed,
     r_dy: Fixed,
     full: u8,
-    mask: bool,
     no_real: bool,
 ) {
     let l = floor_to_int(ul);
@@ -2465,7 +2745,7 @@ fn blit_aaa_trapezoid_row(
     let len = r - l;
     if len == 1 {
         let alpha = trapezoid_to_alpha(ur - ul, lr - ll);
-        blit_single_alpha(b, y, l, alpha, full, mask, no_real);
+        blit_single_alpha(b, y, l, alpha, full, no_real);
         return;
     }
     if len <= 0 {
@@ -2522,26 +2802,22 @@ fn blit_aaa_trapezoid_row(
     }
 
     let alphas = &alphas[..len as usize];
-    if mask {
-        if let Mode::Mask(m) = &mut b.mode {
-            let (px, skip) = m.span(l, y, alphas.len());
-            for (a, &d) in px.iter_mut().zip(&alphas[skip..]) {
-                safely_add_alpha(a, d);
-            }
+    if B::MASK {
+        let (px, skip) = b.mask_span(l, y, alphas.len());
+        for (a, &d) in px.iter_mut().zip(&alphas[skip..]) {
+            safely_add_alpha(a, d);
         }
     } else if full == 0xFF && !no_real {
-        let (px, skip) = b.dev.span(l, y, alphas.len());
-        for (d, &aa) in px.iter_mut().zip(&alphas[skip..]) {
-            blend(d, aa);
-        }
+        b.dev_blend_row(l, y, alphas);
     } else {
         b.add_row(l, y, alphas);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn blit_trapezoid_row(
-    b: &mut Blitter,
+#[inline(always)]
+fn blit_trapezoid_row<B: Additive>(
+    b: &mut B,
     y: i32,
     mut ul: Fixed,
     mut ur: Fixed,
@@ -2550,7 +2826,6 @@ fn blit_trapezoid_row(
     l_dy: Fixed,
     r_dy: Fixed,
     full: u8,
-    mask: bool,
     no_real: bool,
 ) {
     if ul > ur {
@@ -2576,15 +2851,15 @@ fn blit_trapezoid_row(
             let len = ceil_to_int(join_left - ul);
             if len == 1 {
                 let alpha = trapezoid_to_alpha(join_left - ul, join_left - ll);
-                blit_single_alpha(b, y, ul >> 16, alpha, full, mask, no_real);
+                blit_single_alpha(b, y, ul >> 16, alpha, full, no_real);
             } else if len == 2 {
                 let first = join_left - FIXED1 - ul;
                 let second = ll - ul - first;
                 let a1 = partial_triangle_to_alpha(first, l_dy);
                 let a2 = (full as i32 - partial_triangle_to_alpha(second, l_dy) as i32) as u8;
-                blit_two_alphas(b, y, ul >> 16, a1, a2, full, mask, no_real);
+                blit_two_alphas(b, y, ul >> 16, a1, a2, full, no_real);
             } else {
-                blit_aaa_trapezoid_row(b, y, ul, join_left, ll, join_left, l_dy, MAX_S32, full, mask, no_real);
+                blit_aaa_trapezoid_row(b, y, ul, join_left, ll, join_left, l_dy, MAX_S32, full, no_real);
             }
         }
         if join_left < join_rite {
@@ -2594,7 +2869,6 @@ fn blit_trapezoid_row(
                 floor_to_int(join_left),
                 floor_to_int(join_rite - join_left),
                 full,
-                mask,
                 no_real,
             );
         }
@@ -2602,68 +2876,67 @@ fn blit_trapezoid_row(
             let len = ceil_to_int(lr - join_rite);
             if len == 1 {
                 let alpha = trapezoid_to_alpha(ur - join_rite, lr - join_rite);
-                blit_single_alpha(b, y, join_rite >> 16, alpha, full, mask, no_real);
+                blit_single_alpha(b, y, join_rite >> 16, alpha, full, no_real);
             } else if len == 2 {
                 let first = join_rite + FIXED1 - ur;
                 let second = lr - ur - first;
                 let a1 = (full as i32 - partial_triangle_to_alpha(first, r_dy) as i32) as u8;
                 let a2 = partial_triangle_to_alpha(second, r_dy);
-                blit_two_alphas(b, y, join_rite >> 16, a1, a2, full, mask, no_real);
+                blit_two_alphas(b, y, join_rite >> 16, a1, a2, full, no_real);
             } else {
-                blit_aaa_trapezoid_row(b, y, join_rite, ur, join_rite, lr, MAX_S32, r_dy, full, mask, no_real);
+                blit_aaa_trapezoid_row(b, y, join_rite, ur, join_rite, lr, MAX_S32, r_dy, full, no_real);
             }
         }
     } else {
-        blit_aaa_trapezoid_row(b, y, ul, ur, ll, lr, l_dy, r_dy, full, mask, no_real);
+        blit_aaa_trapezoid_row(b, y, ul, ur, ll, lr, l_dy, r_dy, full, no_real);
     }
 }
 
-fn is_smooth_enough2(e: &Edges, this: u32, next: u32) -> bool {
-    let t = &e.e[this as usize];
+fn is_smooth_enough2<S: Store>(e: &Edges<S>, this: u32, next: u32) -> bool {
+    let t = &e.e[this];
     if t.curve_count < 0 {
         let dd = t.curve_shift as i32;
         return (t.cdx.wrapping_abs() >> 1) >= (t.cddx.wrapping_abs() >> dd)
             && (t.cdy.wrapping_abs() >> 1) >= (t.cddy.wrapping_abs() >> dd)
             && (t.cdy.wrapping_sub(t.cddy >> dd) >> t.to_fixed_shift) >= FIXED1;
     } else if t.curve_count > 0 {
-        return (t.qdx.wrapping_abs() >> 1) >= t.qddx.wrapping_abs()
-            && (t.qdy.wrapping_abs() >> 1) >= t.qddy.wrapping_abs()
-            && (t.qdy.wrapping_sub(t.qddy) >> t.curve_shift) >= FIXED1;
+        return (t.cdx.wrapping_abs() >> 1) >= t.cddx.wrapping_abs()
+            && (t.cdy.wrapping_abs() >> 1) >= t.cddy.wrapping_abs()
+            && (t.cdy.wrapping_sub(t.cddy) >> t.curve_shift) >= FIXED1;
     }
-    let n = &e.e[next as usize];
+    let n = &e.e[next];
     sat_sub(n.dx, t.dx).wrapping_abs() <= FIXED1 && n.lower_y.wrapping_sub(n.upper_y) >= FIXED1
 }
 
-fn is_smooth_enough(e: &Edges, left: u32, rite: u32, mut curr: u32, stop_y: i32) -> bool {
+fn is_smooth_enough<S: Store>(e: &Edges<S>, left: u32, rite: u32, mut curr: u32, stop_y: i32) -> bool {
     let stop = shl(stop_y, 16);
-    if e.e[curr as usize].upper_y >= stop {
+    if e.e[curr].upper_y >= stop {
         return false;
     }
-    let (le, re) = (&e.e[left as usize], &e.e[rite as usize]);
+    let (le, re) = (&e.e[left], &e.e[rite]);
     if le.lower_y.wrapping_add(FIXED1) < re.lower_y {
         return is_smooth_enough2(e, left, curr);
     } else if le.lower_y > re.lower_y.wrapping_add(FIXED1) {
         return is_smooth_enough2(e, rite, curr);
     }
-    let mut next_curr = e.e[curr as usize].next;
-    if e.e[next_curr as usize].upper_y >= stop_y << 16 {
+    let mut next_curr = e.e[curr].next;
+    if e.e[next_curr].upper_y >= stop_y << 16 {
         return false;
     }
-    if e.e[next_curr as usize].upper_x < e.e[curr as usize].upper_x {
+    if e.e[next_curr].upper_x < e.e[curr].upper_x {
         core::mem::swap(&mut curr, &mut next_curr);
     }
     is_smooth_enough2(e, left, curr) && is_smooth_enough2(e, rite, next_curr)
 }
 
-fn walk_convex_edges(e: &mut Edges, b: &mut Blitter, stop_y: i32, left_bound: Fixed, rite_bound: Fixed) {
-    let mask = b.uses_mask();
-    let mut left_e = e.e[HEAD as usize].next;
-    let mut rite_e = e.e[left_e as usize].next;
-    let mut curr_e = e.e[rite_e as usize].next;
-    let mut y = e.e[left_e as usize].upper_y.max(e.e[rite_e as usize].upper_y);
+fn walk_convex_edges<S: Store, B: Additive>(e: &mut Edges<S>, b: &mut B, stop_y: i32, left_bound: Fixed, rite_bound: Fixed) {
+    let mut left_e = e.e[HEAD].next;
+    let mut rite_e = e.e[left_e].next;
+    let mut curr_e = e.e[rite_e].next;
+    let mut y = e.e[left_e].upper_y.max(e.e[rite_e].upper_y);
     macro_rules! ed {
         ($i:expr) => {
-            e.e[$i as usize]
+            e.e[$i]
         };
     }
     'walk: loop {
@@ -2800,7 +3073,6 @@ fn walk_convex_edges(e: &mut Edges, b: &mut Blitter, stop_y: i32, left_bound: Fi
                         l_dy,
                         r_dy,
                         partial_alpha_fixed(0xFF, d_y),
-                        mask,
                         false,
                     );
                     b.flush_if_y_changed(y, next_y);
@@ -2823,7 +3095,6 @@ fn walk_convex_edges(e: &mut Edges, b: &mut Blitter, stop_y: i32, left_bound: Fi
                         l_dy,
                         r_dy,
                         0xFF,
-                        mask,
                         false,
                     );
                     b.flush_if_y_changed(y, next_y);
@@ -2845,7 +3116,6 @@ fn walk_convex_edges(e: &mut Edges, b: &mut Blitter, stop_y: i32, left_bound: Fi
                 l_dy,
                 r_dy,
                 partial_alpha_fixed(0xFF, d_y),
-                mask,
                 false,
             );
             b.flush_if_y_changed(y, local_bot);
@@ -2870,48 +3140,55 @@ fn update_next_next_y(y: Fixed, next_y: Fixed, next_next_y: &mut Fixed) {
     }
 }
 
-fn check_intersection(e: &Edges, i: u32, next_y: Fixed, next_next_y: &mut Fixed) {
-    let edge = &e.e[i as usize];
-    let prev = &e.e[edge.prev as usize];
+fn check_intersection<S: Store>(e: &Edges<S>, i: u32, next_y: Fixed, next_next_y: &mut Fixed) {
+    let edge = &e.e[i];
+    let prev = &e.e[edge.prev];
     if prev.prev != NONE && prev.x.wrapping_add(prev.dx) > edge.x.wrapping_add(edge.dx) {
         *next_next_y = next_y + (FIXED1 >> ACCURACY);
     }
 }
 
-fn check_intersection_fwd(e: &Edges, i: u32, next_y: Fixed, next_next_y: &mut Fixed) {
-    let edge = &e.e[i as usize];
-    let next = &e.e[edge.next as usize];
+fn check_intersection_fwd<S: Store>(e: &Edges<S>, i: u32, next_y: Fixed, next_next_y: &mut Fixed) {
+    let edge = &e.e[i];
+    let next = &e.e[edge.next];
     if next.next != NONE && edge.x.wrapping_add(edge.dx) > next.x.wrapping_add(next.dx) {
         *next_next_y = next_y + (FIXED1 >> ACCURACY);
     }
 }
 
-fn insert_new_edges(e: &mut Edges, mut new_edge: u32, y: Fixed, next_next_y: &mut Fixed) {
-    if e.e[new_edge as usize].upper_y > y {
-        update_next_next_y(e.e[new_edge as usize].upper_y, y, next_next_y);
+/// `next_next_y` as the new edges leave it.
+fn insert_new_edges<S: Store>(e: &mut Edges<S>, new_edge: u32, y: Fixed, mut next_next_y: Fixed) -> Fixed {
+    insert_new_edges_into(e, new_edge, y, &mut next_next_y);
+    next_next_y
+}
+
+#[inline(always)]
+fn insert_new_edges_into<S: Store>(e: &mut Edges<S>, mut new_edge: u32, y: Fixed, next_next_y: &mut Fixed) {
+    if e.e[new_edge].upper_y > y {
+        update_next_next_y(e.e[new_edge].upper_y, y, next_next_y);
         return;
     }
-    let prev = e.e[new_edge as usize].prev;
-    if e.e[prev as usize].x <= e.e[new_edge as usize].x {
-        while e.e[new_edge as usize].upper_y <= y {
+    let prev = e.e[new_edge].prev;
+    if e.e[prev].x <= e.e[new_edge].x {
+        while e.e[new_edge].upper_y <= y {
             check_intersection(e, new_edge, y, next_next_y);
-            update_next_next_y(e.e[new_edge as usize].lower_y, y, next_next_y);
-            new_edge = e.e[new_edge as usize].next;
+            update_next_next_y(e.e[new_edge].lower_y, y, next_next_y);
+            new_edge = e.e[new_edge].next;
         }
-        update_next_next_y(e.e[new_edge as usize].upper_y, y, next_next_y);
+        update_next_next_y(e.e[new_edge].upper_y, y, next_next_y);
         return;
     }
-    let mut start = e.backward_insert_start(prev, e.e[new_edge as usize].x);
+    let mut start = e.backward_insert_start(prev, e.e[new_edge].x);
     loop {
-        let next = e.e[new_edge as usize].next;
+        let next = e.e[new_edge].next;
         let mut found = false;
         loop {
-            if e.e[start as usize].next == new_edge {
+            if e.e[start].next == new_edge {
                 found = true;
                 break;
             }
-            let after = e.e[start as usize].next;
-            if e.e[after as usize].x >= e.e[new_edge as usize].x {
+            let after = e.e[start].next;
+            if e.e[after].x >= e.e[new_edge].x {
                 break;
             }
             start = after;
@@ -2922,21 +3199,21 @@ fn insert_new_edges(e: &mut Edges, mut new_edge: u32, y: Fixed, next_next_y: &mu
         }
         check_intersection(e, new_edge, y, next_next_y);
         check_intersection_fwd(e, new_edge, y, next_next_y);
-        update_next_next_y(e.e[new_edge as usize].lower_y, y, next_next_y);
+        update_next_next_y(e.e[new_edge].lower_y, y, next_next_y);
         start = new_edge;
         new_edge = next;
-        if e.e[new_edge as usize].upper_y > y {
+        if e.e[new_edge].upper_y > y {
             break;
         }
     }
-    update_next_next_y(e.e[new_edge as usize].upper_y, y, next_next_y);
+    update_next_next_y(e.e[new_edge].upper_y, y, next_next_y);
 }
 
-fn edges_too_close(e: &Edges, prev: u32, next: u32, lower_y: Fixed) -> bool {
+fn edges_too_close<S: Store>(e: &Edges<S>, prev: u32, next: u32, lower_y: Fixed) -> bool {
     if prev == NONE || next == NONE {
         return false;
     }
-    let (p, n) = (&e.e[prev as usize], &e.e[next as usize]);
+    let (p, n) = (&e.e[prev], &e.e[next]);
     n.upper_y < lower_y && p.x.wrapping_add(FIXED1) >= n.x.wrapping_sub(n.dx.wrapping_abs())
 }
 
@@ -2945,19 +3222,18 @@ fn edges_too_close_rite(prev_rite: i32, ul: Fixed, ll: Fixed) -> bool {
     prev_rite > floor_to_int(ul) || prev_rite > floor_to_int(ll)
 }
 
-fn walk_edges(
-    e: &mut Edges,
-    b: &mut Blitter,
+fn walk_edges<S: Store, B: Additive>(
+    e: &mut Edges<S>,
+    b: &mut B,
     start_y: i32,
     stop_y: i32,
     left_clip: Fixed,
     right_clip: Fixed,
     skip_intersect: bool,
 ) {
-    let mask = b.uses_mask();
     macro_rules! ed {
         ($i:expr) => {
-            e.e[$i as usize]
+            e.e[$i]
         };
     }
     ed!(HEAD).x = left_clip;
@@ -2978,7 +3254,6 @@ fn walk_edges(
 
     loop {
         let mut w = 0i32;
-        let mut in_interval = false;
         let mut prev_x = ed!(HEAD).x;
         let mut next_y = next_next_y.min(ceil_to_fixed(y.wrapping_add(1)));
         let mut curr_e = ed!(HEAD).next;
@@ -2999,9 +3274,9 @@ fn walk_edges(
         let no_real = false;
 
         while ed!(curr_e).upper_y <= y {
+            let prev_in = w != 0;
             w += ed!(curr_e).winding as i32;
-            let prev_in = in_interval;
-            in_interval = w != 0;
+            let in_interval = w != 0;
             let is_left = in_interval && !prev_in;
             let is_rite = !in_interval && prev_in;
             if is_rite {
@@ -3024,7 +3299,6 @@ fn walk_edges(
                     left_dy,
                     r_dy,
                     full,
-                    mask,
                     no_real || too_close,
                 );
                 prev_rite = ceil_to_int(rite.max(ed!(curr_e).x));
@@ -3047,7 +3321,8 @@ fn walk_edges(
                         break;
                     }
                 } else if c.curve_count > 0 {
-                    c.snapped_x = c.x;
+                    // The quad's snapped x.
+                    c.cdddx = c.x;
                     c.snapped_y = c.y;
                     if !c.update_quadratic() {
                         break;
@@ -3074,7 +3349,7 @@ fn walk_edges(
             curr_e = next;
         }
 
-        if in_interval {
+        if w != 0 {
             let too_close = full == 0xFF && edges_too_close(e, ed!(left_e).prev, left_e, next_y);
             blit_trapezoid_row(
                 b,
@@ -3086,7 +3361,6 @@ fn walk_edges(
                 left_dy,
                 0,
                 full,
-                mask,
                 no_real || too_close,
             );
         }
@@ -3095,7 +3369,7 @@ fn walk_edges(
         if y >= int_to_fixed(stop_y) {
             break;
         }
-        insert_new_edges(e, curr_e, y, &mut next_next_y);
+        next_next_y = insert_new_edges(e, curr_e, y, next_next_y);
     }
 }
 
@@ -3105,6 +3379,36 @@ mod tests {
 
     fn v(x: f32, y: f32) -> Vector {
         Vector::new(x, y)
+    }
+
+    #[test]
+    fn floor_and_ceil_are_libms() {
+        let mut v = [
+            0.,
+            -0.,
+            0.5,
+            -0.5,
+            1.,
+            -1.,
+            2.5e9,
+            -2.5e9,
+            2_147_483_520.,
+            -2_147_483_648.,
+            -2_147_483_904.,
+            f32::MAX,
+            f32::MIN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            f32::EPSILON,
+            -f32::EPSILON,
+        ]
+        .to_vec();
+        v.extend((-4000..4000).map(|i| i as f32 * 0.37));
+        for v in v {
+            assert_eq!(floor_to_i32(v), v.floor() as i32, "floor {v}");
+            assert_eq!(ceil_to_i32(v), v.ceil() as i32, "ceil {v}");
+        }
     }
 
     #[test]
