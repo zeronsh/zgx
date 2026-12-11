@@ -456,9 +456,20 @@ fn atlas_uv(slot: u16, uv: [f32; 4]) -> [f32; 4] {
     ]
 }
 /// What textures of images no node shows may hold until the window goes idle:
-/// a few windows' worth of pictures to scroll back to.
+/// a few windows' worth of pictures to scroll back to, or as much as kept
+/// files' decoded copies may hold (`images_gone_bytes`).
 const IMAGES_GONE_BYTES: usize = 32 * 1024 * 1024;
 const IMAGES_GONE_COUNT: usize = 256;
+/// `IMAGES_GONE_BYTES`, or the decoded copies' budget once a host bounds it
+/// (`zgx::image::set_decoded_budget`): a list's rows scrolled past take their
+/// pictures out of the scene, and a scroll through more of them than 32 MiB
+/// holds came back to each to upload it again from its copy.
+fn images_gone_bytes() -> usize {
+    match zgx::image::decoded_budget() {
+        usize::MAX => IMAGES_GONE_BYTES,
+        decoded => IMAGES_GONE_BYTES.max(decoded),
+    }
+}
 /// An image's texture: its bind group, bytes, texture and the size it
 /// holds (`fitted_size`; (0, 0): all of it).
 type ImageTexture = (wgpu::BindGroup, usize, Option<wgpu::Texture>, (u32, u32));
@@ -8727,7 +8738,8 @@ impl GpuRenderer {
             .map(|entry| entry.1)
             .sum();
         let mut count = self.images_gone.len();
-        if bytes <= IMAGES_GONE_BYTES && count <= IMAGES_GONE_COUNT {
+        let bound = images_gone_bytes();
+        if bytes <= bound && count <= IMAGES_GONE_COUNT {
             return;
         }
         let mut gone: Vec<(u64, u64)> = (self.images_gone.iter())
@@ -8735,7 +8747,7 @@ impl GpuRenderer {
             .collect();
         gone.sort_unstable();
         for (_, id) in gone {
-            if bytes <= IMAGES_GONE_BYTES && count <= IMAGES_GONE_COUNT {
+            if bytes <= bound && count <= IMAGES_GONE_COUNT {
                 break;
             }
             if let Some(entry) = self.images.remove(&id) {
@@ -17053,8 +17065,17 @@ impl GpuRenderer {
     /// The bytes image textures may hold: four of this window's frames, and
     /// at least `IMAGE_TEXTURES`. With images held at the size they are
     /// drawn, what shows at once is bounded by the window, not the files.
+    /// And as much as kept files' decoded copies may hold, once a host bounds
+    /// them (`zgx::image::set_decoded_budget`): a scroll through more pictures
+    /// than four frames show draws them again from their textures, not
+    /// uploading each again from its copy. At rest the textures go back to
+    /// those near the window (`trim_images`), as the copies go.
     fn image_budget(&self) -> usize {
-        (self.width as usize * self.height as usize * 4 * 4).max(IMAGE_TEXTURES)
+        let frames = (self.width as usize * self.height as usize * 4 * 4).max(IMAGE_TEXTURES);
+        match zgx::image::decoded_budget() {
+            usize::MAX => frames,
+            decoded => frames.max(decoded),
+        }
     }
     /// Whether a frame's budget has anything to share (`images_to_share`).
     fn images_share(&mut self) {

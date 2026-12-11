@@ -86,6 +86,56 @@ fn a_long_page_of_photos_scrolls_down_and_back() {
     );
 }
 
+/// With kept files' decoded copies bounded (as a desktop host bounds them),
+/// textures may hold as much, those of rows scrolled past and taken out of
+/// the scene too: scrolling back through 100 photos (123 MB), as a list
+/// mounts only the rows in view, draws each from its texture, where 64 MiB
+/// of them, and 32 MiB of those gone, uploaded again.
+#[test]
+fn textures_hold_as_much_as_decoded_copies_may() {
+    let _alone = releases_decoded();
+    let photos: Vec<NodeKind> = (0..100).map(photo).collect();
+    let uploads_back = |decoded: Option<usize>| {
+        let before = zgx::image::decoded_budget();
+        if let Some(bytes) = decoded {
+            zgx::image::set_decoded_budget(bytes);
+        }
+        let mut scene = Scene::new(800., 600.);
+        let column = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Column),
+            Style::default(),
+        );
+        let mut gpu = GpuRenderer::new(800, 600).unwrap();
+        // The rows in view, alone: the photo at the top and the next.
+        let mut show = |scene: &mut Scene, top: usize| {
+            for child in scene.children(column).to_vec() {
+                scene.remove(child);
+            }
+            for i in top..(top + 2).min(100) {
+                scene.append(column, photos[i].clone(), photo_style());
+            }
+            let damage = scene.flush().damage;
+            gpu.render(scene, &damage).unwrap().image_uploads
+        };
+        for top in 0..100 {
+            show(&mut scene, top);
+        }
+        let back: usize = (0..99).rev().map(|top| show(&mut scene, top)).sum();
+        zgx::image::set_decoded_budget(before);
+        back
+    };
+    assert!(
+        uploads_back(None) > 0,
+        "unbounded copies: textures within 64 MiB"
+    );
+    assert_eq!(
+        uploads_back(Some(192 << 20)),
+        0,
+        "drawn again from their textures"
+    );
+}
+
 /// More than the budget drawn in one frame: nothing drawn there can go, so
 /// the last are drawn at a lower resolution, and none is left out, nor an
 /// issue raised. (Stacked, half transparent: each one shows.)
