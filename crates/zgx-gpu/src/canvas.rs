@@ -2407,8 +2407,9 @@ fn draw_label(
     let t = label.transform;
     // Turned, skewed or scaled unevenly and uncut: its glyphs' outlines
     // through the map, on the pixmap's pixels, as a window draws such text
-    // held still (`device_text`).
-    if clip.is_none() && !(t.b == 0. && t.c == 0. && t.a == t.d) {
+    // held still (`device_text`). Mirrored, its hinted glyphs flipped, as
+    // Skia draws them (`device_text::askew`).
+    if clip.is_none() && !(t.b == 0. && t.c == 0. && t.a.abs() == t.d.abs()) {
         draw_label_device(pixmap, label, at, text);
         return;
     }
@@ -2603,7 +2604,8 @@ fn draw_label_device(
         d.ky * t.c + d.sy * t.d,
     ];
     let matrix = map.map(|v| v / zoom);
-    let aligned = map[1] == 0. && map[2] == 0.;
+    // Lines kept level: its rows on whole pixels (`device_text`).
+    let aligned = map[1] == 0.;
     let point = |px: f32, py: f32| {
         let (u, v) = t.point(px, py);
         let mut p = sk::Point::from_xy(u, v);

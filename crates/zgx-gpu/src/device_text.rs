@@ -39,14 +39,27 @@ pub(crate) struct DeviceText {
 const MATRICES: usize = 1024;
 
 /// Whether `local` turns, skews or scales unevenly, flat (no tilt about an
-/// axis in the plane, no perspective): what device-space text is for.
+/// axis in the plane, no perspective): what device-space text is for. A
+/// mirror is even, however it is made (a scale of -1, or a half turn and
+/// the other axis's): Skia hints its glyphs at their scale and flips them,
+/// as the upright path draws them, not their outlines through the flip.
 pub(crate) fn askew(local: &zgx::scene::LocalTransform) -> bool {
     local.rotate_x == 0.
         && local.rotate_y == 0.
         && local.perspective == 0.
-        && (local.rotate.rem_euclid(std::f32::consts::TAU) != 0.
-            || local.skew != (0., 0.)
-            || local.scale.0 != local.scale.1)
+        && match local.rotate.rem_euclid(std::f32::consts::TAU) == 0. && local.skew == (0., 0.) {
+            true => local.scale.0.abs() != local.scale.1.abs(),
+            false => !mirrored(local),
+        }
+}
+/// Whether `local`'s map, turned or skewed, is a scale even in both axes
+/// but for their signs: a mirror, or a half turn.
+#[cold]
+#[inline(never)]
+fn mirrored(local: &zgx::scene::LocalTransform) -> bool {
+    let m = local.matrix(zgx::scene::Rect::new(0., 0., 0., 0.));
+    let near = 1e-5 * m.a.abs().max(m.d.abs());
+    m.b.abs() <= near && m.c.abs() <= near && (m.a.abs() - m.d.abs()).abs() <= near
 }
 
 impl GpuRenderer {
@@ -269,7 +282,9 @@ impl GpuRenderer {
         };
         let scale = self.scale;
         let linear = [map.a, map.b, map.c, map.d];
-        let aligned = map.b == 0. && map.c == 0.;
+        // Lines kept level (a mirror, an uneven scale, a shear across): its
+        // rows on whole pixels, as Skia's subpixel glyphs step across alone.
+        let aligned = map.b == 0.;
         let start = quads.len() as u32;
         let (fonts, cache) = (self.fonts.clone(), self.text_cache.clone());
         for text in texts.iter() {

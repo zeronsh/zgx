@@ -212,8 +212,8 @@ fn swash_image(
 /// `(x, y)`, y down, goes to `(a x + c y, b x + d y)`), then moved `offset`
 /// pixels (y down), as Skia draws a glyph under a transform in device
 /// space: its outline at the key's size taken through the matrix, and
-/// unhinted where that turns or skews it (Skia's `isAxisAligned`), and
-/// thickened as its `SMOOTHING` says. Its subpixel bins are the caller's,
+/// unhinted where that turns it or shears it down (hinted in y, Skia keeps
+/// a shear across hinted), and thickened as its `SMOOTHING` says. Its subpixel bins are the caller's,
 /// for keeping it; `offset` places it.
 fn swash_image_transformed(
     font_system: &mut FontSystem,
@@ -227,7 +227,11 @@ fn swash_image_transformed(
         .as_swash()
         .variations()
         .find_by_tag(swash::Tag::from_be_bytes(*b"wght"));
-    let aligned = (b == 0. && c == 0.) || (a == 0. && d == 0.);
+    // Hinted where the map keeps its lines level or turns them a quarter:
+    // Skia hints in y (light hinting, as Linux's fontconfig asks) and then
+    // takes the outline across, so a shear across keeps an upright glyph's
+    // rows; a turn or a shear down does not.
+    let aligned = b == 0. || (a == 0. && d == 0.);
     let mut scaler = context
         .builder(font.as_swash())
         .size(f32::from_bits(cache_key.font_size_bits))

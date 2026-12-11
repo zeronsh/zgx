@@ -153,6 +153,37 @@ fn an_unevenly_scaled_text_draws_its_glyphs_narrowed() {
     );
 }
 
+/// Mirrored, a text is its upright glyphs flipped, as Skia draws them
+/// (hinted at their scale, then flipped), not its outlines taken through
+/// the flip, unhinted: each row of pixels as inked as upright's, the line
+/// no lower.
+#[test]
+fn a_mirrored_text_is_its_upright_glyphs_flipped() {
+    // A scale of -1, and the same mirror as a half turn and a flip upside
+    // down (as a canvas's text mapped by a mirror arrives).
+    let half_turn = LocalTransform {
+        scale: (1., -1.),
+        ..turned(180.)
+    };
+    let flip = LocalTransform {
+        scale: (-1., 1.),
+        ..LocalTransform::IDENTITY
+    };
+    for mirror in [flip, half_turn] {
+        let mut card = Card::new(None);
+        let upright = card.frame();
+        let mirrored = card.turn(mirror);
+        let rows = |levels: &[u8]| -> Vec<u32> { levels.chunks(W as usize).map(ink).collect() };
+        let (a, b) = (rows(&upright), rows(&mirrored));
+        for (y, (a, b)) in a.iter().zip(&b).enumerate() {
+            assert!(
+                a.abs_diff(*b) <= a / 50 + 8,
+                "{mirror:?}, row {y}: upright {a}, mirrored {b}"
+            );
+        }
+    }
+}
+
 /// A box in the layer painted over its text keeps it hidden: the text
 /// stays in the layer, under the box, rather than drawn over it.
 #[test]
