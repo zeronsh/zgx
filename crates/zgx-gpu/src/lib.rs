@@ -2478,6 +2478,13 @@ struct LayerCache {
     /// says, and it can repaint just there. A frame damaging it without
     /// drawing it (hidden, culled) ends that.
     watched: Option<Rect>,
+    /// Moved off its target's pixels (a move by a fraction of one), its
+    /// texels kept as they were: drawn again on them once it rests
+    /// (`GpuRenderer::settle_damage`).
+    off_grid: bool,
+    /// Its rest asked for (`settle_damage`): asked once, so one that never
+    /// draws again (removed, hidden) leaves the window idle.
+    settle_asked: bool,
 }
 impl LayerCache {
     /// The bytes its content takes of its texture (`bytes`: all it holds).
@@ -2703,6 +2710,16 @@ impl Placed {
         let level = |v: f32| v.abs() <= scale * 1e-6;
         (near(grid.a) && near(grid.d) && level(grid.b) && level(grid.c)).then_some(grid)
     }
+}
+/// Whether a layer's texture at `bounds` lies off the pixels of a target
+/// whose pixels start at `origin`, at `scale` (moved by a fraction of one).
+#[inline(never)]
+fn off_target_grid(bounds: Rect, origin: (f32, f32), scale: f32) -> bool {
+    let off = |at: f32, from: f32| {
+        let at = (at - from) * scale;
+        (at - at.round()).abs() > 1e-3
+    };
+    off(bounds.x, origin.0) || off(bounds.y, origin.1)
 }
 /// Whether `inner` lies within `outer`.
 fn within(outer: Rect, inner: Rect) -> bool {
@@ -7197,6 +7214,30 @@ impl GpuRenderer {
         self.atlas_recycled_at = self.frame;
         true
     }
+    /// Whether a layer a move left off the window's pixels has not drawn
+    /// again on them since it stopped (`settle_damage`): one frame more,
+    /// when nothing else draws, then idle.
+    #[doc(hidden)]
+    pub fn wants_settle(&self) -> bool {
+        self.layers
+            .values()
+            .any(|cache| cache.off_grid && !cache.settle_asked && !cache.parked)
+    }
+    /// Where to damage a frame that changes nothing else so the layers a
+    /// move left off the window's pixels draw again on them, once: Chrome
+    /// rasterizes a layer again as its move ends. Each is asked once (one
+    /// that never draws again leaves the window idle).
+    #[doc(hidden)]
+    pub fn settle_damage(&mut self) -> Vec<Rect> {
+        self.layers
+            .values_mut()
+            .filter(|cache| cache.off_grid && !cache.settle_asked && !cache.parked)
+            .map(|cache| {
+                cache.settle_asked = true;
+                cache.watched.unwrap_or(cache.content)
+            })
+            .collect()
+    }
     /// What its caches hold now.
     pub fn debug_cache_stats(&self) -> DebugCacheStats {
         let vertex_buffers = self.mapped.as_ref().map_or(1, |ring| ring.borrow().len());
@@ -8578,8 +8619,11 @@ impl GpuRenderer {
                 true => magnification,
                 false => step_scale(step),
             };
-            if cache.step == step && cache.factor == factor.to_bits() {
-                let root = scene.bounds(id);
+            let root = scene.bounds(id);
+            let moved = cache.root_origin != (root.x, root.y);
+            // Off its target's pixels and now still: drawn again (planned).
+            if cache.step == step && cache.factor == factor.to_bits() && !(cache.off_grid && !moved)
+            {
                 let serial = scene.flush_serial();
                 let seen = &cache.placement().seen;
                 let before = match seen.frame == serial {
@@ -8605,6 +8649,13 @@ impl GpuRenderer {
                     Some(shown) => shown.window(cache.content),
                     None => None,
                 };
+                if moved {
+                    let on_target_grid =
+                        factor == 1. && self.scale == placing.scale && local.is_identity();
+                    cache.off_grid =
+                        on_target_grid && off_target_grid(cache.bounds, placing.origin, self.scale);
+                    cache.settle_asked = false;
+                }
                 stats.layer_cache_hits += 1;
                 return Ok(());
             }
@@ -8746,6 +8797,9 @@ impl GpuRenderer {
             .and_then(|placed| placed.visible)
             .filter(|_| !reaches_past(scene, id));
         let frame = self.layer_frame;
+        // At its target's scale and not turned: its texels on the target's
+        // pixels when drawn (`layer_pixel_grid`).
+        let on_target_grid = factor == 1. && self.scale == placing.scale && local.is_identity();
         // Still and at its scale, its texels on its target's pixels: drawn
         // again if they moved off them (it moved, and stopped).
         let aligned_scale = (magnifying && !exact && !moving).then_some(self.scale * factor);
@@ -8768,6 +8822,10 @@ impl GpuRenderer {
             && cache.step == step
             && cache.factor == factor.to_bits()
             && !off_pixels(cache)
+            // Moved off its target's pixels and now still: drawn again on
+            // them, once, as Chrome rasterizes a layer again as its move
+            // ends.
+            && !(cache.off_grid && cache.root_origin == (root.x, root.y))
             // Drawn in part: that part still holds all that shows.
             && (!cache.placement().cropped
                 || visible.is_some_and(|visible| {
@@ -8784,6 +8842,7 @@ impl GpuRenderer {
                         .is_none_or(|visible| within(moved(cache.bounds), visible))
                 }))
         {
+            let moved = cache.root_origin != (root.x, root.y);
             cache.bounds.x += root.x - cache.root_origin.0;
             cache.bounds.y += root.y - cache.root_origin.1;
             cache.content.x += root.x - cache.root_origin.0;
@@ -8794,6 +8853,13 @@ impl GpuRenderer {
             cache.used = frame;
             cache.parked = false;
             cache.watched = shown.and_then(|shown| shown.window(cache.content));
+            // Moving, its texels go with it as they are, on its target's
+            // pixels or off them (`layer_pixel_grid`).
+            if moved {
+                cache.off_grid =
+                    on_target_grid && off_target_grid(cache.bounds, placing.origin, self.scale);
+                cache.settle_asked = false;
+            }
             stats.layer_cache_hits += 1;
             return Ok(());
         }
@@ -8919,7 +8985,7 @@ impl GpuRenderer {
             // pixels (10 points at 1.25x) showed resampled half a pixel off,
             // its edges soft and a pixel wide (Chrome parity's
             // group_opacity, filter_blur).
-            (false, None) if factor == 1. && scale == placing.scale && local.is_identity() => {
+            (false, None) if on_target_grid => {
                 let on_target =
                     |edge: f32, from: f32| from + ((edge - from) * scale + 1e-3).floor() / scale;
                 (
@@ -9058,6 +9124,8 @@ impl GpuRenderer {
                     used: frame,
                     watched: window,
                     incomplete: std::mem::take(&mut self.layer_incomplete),
+                    off_grid: false,
+                    settle_asked: false,
                     ..cache
                 },
             );
@@ -9204,6 +9272,8 @@ impl GpuRenderer {
                 watched: window,
                 content,
                 incomplete: std::mem::take(&mut self.layer_incomplete),
+                off_grid: false,
+                settle_asked: false,
             },
         );
         if found > glyphs && !self.redrawing_glyphs.contains(&id) {
