@@ -2415,6 +2415,7 @@ props! {
     // (the C interface's, Odin's `Style`).
     "filter" => Filter: Str,
     "clip_path" => ClipPath: Str,
+    "backdrop_filter" => BackdropFilter: Str,
 }
 
 /// Per-script data the `ui` library reads.

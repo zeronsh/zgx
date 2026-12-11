@@ -781,6 +781,37 @@ fn filter_takes_css_filters() {
     assert_eq!(gray.uniforms.params[0], [3., 1., 0., 0.]);
 }
 
+/// `backdrop_filter` takes CSS's `backdrop-filter`: colour steps the
+/// backdrop-reading layer shader takes, `blur()` the backdrop blur.
+/// Following a state, it changes with it.
+#[test]
+fn backdrop_filter_takes_css_backdrop_filters() {
+    let mut h = Harness::inline(
+        r##"local f = ui.state("f", "grayscale(1)")
+        return ui.column {
+            ui.div { id = "glass", w = 40, h = 20, backdrop_filter = "blur(6px) invert(1)" },
+            ui.div { id = "followed", w = 40, h = 20, backdrop_filter = f },
+            ui.button { id = "swap", on_click = function() f:set("brightness(0.5)") end } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["glass", "followed"].map(|id| h.find(id).unwrap());
+    {
+        let scene = h.ui.scene.borrow();
+        assert_eq!(scene.effects(ids[0]).blur_radius, 6.);
+        let glass = scene.layer_shader(ids[0]).expect("its steps");
+        assert!(glass.reads_backdrop());
+        assert_eq!(glass.uniforms.params[0], [6., 1., 0., 0.]);
+        let gray = scene.layer_shader(ids[1]).expect("a grayscale step");
+        assert_eq!(gray.uniforms.params[0], [3., 1., 0., 0.]);
+    }
+    h.click("swap");
+    h.ui.prepare_frame();
+    let scene = h.ui.scene.borrow();
+    let dim = scene.layer_shader(ids[1]).expect("a brightness step");
+    assert!(dim.reads_backdrop());
+    assert_eq!(dim.uniforms.params[0], [1., 0.5, 0., 0.]);
+}
+
 /// `clip_path` takes CSS's `clip-path`: the box shows through a mask of
 /// its shape, made at the flush for its size; one zgx can't read is none.
 /// Following a state, it changes with it.

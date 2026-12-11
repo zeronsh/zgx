@@ -171,6 +171,7 @@ Style :: enum u16 {
 	Origin = 162,
 	Filter = 163,
 	Clip_Path = 164,
+	Backdrop_Filter = 165,
 }
 
 // A word a style takes (`ui.items(.Center)`), by its place.

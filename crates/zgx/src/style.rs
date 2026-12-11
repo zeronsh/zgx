@@ -867,6 +867,8 @@ pub(crate) struct LayerStyles {
     pub(crate) css_filter: Option<crate::decoration::CssFilter>,
     /// `Styled::css_clip_path`.
     pub(crate) clip_path: Option<crate::decoration::CssClipPath>,
+    /// `Styled::css_backdrop_filter`, as given (the DOM writes it).
+    pub(crate) backdrop_filter: Option<crate::decoration::CssFilter>,
 }
 impl ColdStyles {
     /// What paints it as a layer, to set one.
@@ -889,6 +891,11 @@ impl ColdStyles {
     #[cfg(feature = "dom")]
     pub(crate) fn css_filter(&self) -> Option<&crate::decoration::CssFilter> {
         self.layers.as_ref()?.css_filter.as_ref()
+    }
+    /// `Styled::css_backdrop_filter`.
+    #[cfg(feature = "dom")]
+    pub(crate) fn backdrop_filter(&self) -> Option<&crate::decoration::CssFilter> {
+        self.layers.as_ref()?.backdrop_filter.as_ref()
     }
     /// `Styled::css_clip_path`.
     pub(crate) fn clip_path(&self) -> Option<&crate::decoration::CssClipPath> {
@@ -2962,6 +2969,33 @@ pub trait Styled: Sized {
             .get_or_insert_default()
             .layers_mut()
             .css_filter = Some(filter);
+        self
+    }
+    /// CSS's `backdrop-filter` (`CssFilter::parse`): what lies behind the
+    /// view, inside its box and rounded corners, through the filter's
+    /// functions, under the view's own paint. `blur()` is `backdrop_blur`;
+    /// colour steps (up to eight) and `opacity()` composite the view through
+    /// a layer shader reading its backdrop, taking the place of a
+    /// `layer_shader` (and of `css_filter`'s); with a blur too, they apply
+    /// to what's behind unblurred. A `drop-shadow()` draws nothing.
+    #[doc(hidden)]
+    fn css_backdrop_filter(mut self, filter: crate::decoration::CssFilter) -> Self {
+        let (blur, colors) = crate::css_filter::backdrop_plan(&filter);
+        if blur > 0. {
+            self = self.blur(blur);
+        }
+        if let Some(params) = colors {
+            let rare = self.styles_mut().rare_mut();
+            rare.cold.get_or_insert_default().layer_uniforms =
+                Some(crate::decoration::ShaderUniforms { time: 0., params });
+            rare.layer_shader = Some(Some(crate::css_filter::backdrop_shader()));
+        }
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .layers_mut()
+            .backdrop_filter = Some(filter);
         self
     }
     #[doc(hidden)]

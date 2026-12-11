@@ -352,6 +352,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "bg_image",
             "blend",
             "clip_path",
+            "backdrop_filter",
             "border_style",
             "corner_curve",
             "cursor",

@@ -2495,7 +2495,10 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     } else if !filter.is_empty() {
         let _ = write!(css, "filter:{};", filter.trim_end());
     }
-    if let Some(blur) = o.blur.get() {
+    // CSS's own `backdrop-filter`, as given: what the blur was made from.
+    if let Some(given) = (s.rare.as_ref()).and_then(|r| r.cold.as_ref()?.backdrop_filter()) {
+        let _ = write!(css, "backdrop-filter:{};", given.css());
+    } else if let Some(blur) = o.blur.get() {
         let _ = write!(css, "backdrop-filter:blur({}px);", num(blur));
     }
     if let Some(options) = &s.layout_options {
