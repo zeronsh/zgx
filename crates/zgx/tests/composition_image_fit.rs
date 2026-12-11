@@ -164,8 +164,8 @@ fn fixed_fill_source_aspect_change_repaints_without_relayout_but_intrinsic_and_f
     let bounds = ui.scene.borrow().bounds(intrinsic.node());
     assert_eq!((bounds.width, bounds.height), (30., 50.));
 }
-/// A fitted picture's edges lie on whole device pixels in its box, as
-/// Chrome snaps an image's content rect: 48 by 32 contained in 80 by 60
+/// A fitted picture paints with its edges on whole device pixels, as
+/// Chrome snaps an image's content rect from where it lies: 48 by 32 contained in 80 by 60
 /// starts 3⅓ down and ends 56⅔, so at 1x it covers rows 3 to 57; at 2x,
 /// device rows 7 to 113.
 #[test]
@@ -179,9 +179,16 @@ fn a_fitted_picture_snaps_its_edges_to_device_pixels() {
                 .object_fit(ObjectFit::Contain),
         );
         ui.prepare_frame();
-        let viewport = ui.scene.borrow().children(view.node())[0];
-        let bitmap = ui.scene.borrow().children(viewport)[0];
-        let rect = ui.scene.borrow().bounds(bitmap);
+        let scene = ui.scene.borrow();
+        let viewport = scene.children(view.node())[0];
+        let bitmap = scene.children(viewport)[0];
+        // Laid out where it lies; the walk lands its edges on pixels.
+        let rect = scene
+            .layer_items(None)
+            .into_iter()
+            .find(|item| item.id == bitmap)
+            .unwrap()
+            .bounds;
         assert_eq!(
             (rect.x, rect.y, rect.width, rect.height),
             expected,

@@ -7151,6 +7151,55 @@ fn object_position_says_what_a_crop_keeps() {
     assert!(!near(end(5, 5), red), "nothing at the other side");
 }
 
+/// A fitted picture between device pixels lies on the ones Blink snaps its
+/// rect to, from where it lies, not from its box's snapped corner: at
+/// 1.25x, a picture 15 points into a box 10 points in starts at 31.25
+/// pixels, painted from 31 (it was painted from 32: 13, plus 18.75).
+#[test]
+fn a_fitted_picture_between_pixels_snaps_from_where_it_lies() {
+    use std::sync::Arc;
+    use zgx::{compose::prelude::*, image::ImageData, widgets::Ui};
+    let _gpu_fixture = gpu_fixture();
+    // 20 by 40: red over blue, 20 rows each.
+    let (red, blue) = ([230, 30, 40, 255], [30, 70, 220, 255]);
+    let pixels: Vec<u8> = (0..40)
+        .flat_map(|y| (0..20).flat_map(move |_| if y < 20 { red } else { blue }))
+        .collect();
+    let source = Arc::new(ImageData::new(20, 40, pixels).unwrap());
+    let scale = 1.25;
+    let side = (100. * scale) as u32;
+    let mut gpu = GpuRenderer::new(side, side).unwrap();
+    gpu.set_scale_factor(scale);
+    let mut ui = Ui::new(100., 100.);
+    ui.scene.borrow_mut().set_pixel_scale(scale);
+    ui.mount(
+        div().size(100., 100.).p(10.).bg(rgb(0xffffff)).child(
+            image_signal("Picture", move || source.clone())
+                .size(40., 70.)
+                .object_fit(ObjectFit::None),
+        ),
+    );
+    ui.prepare_frame();
+    ui.scene.borrow_mut().flush();
+    gpu.render(&ui.scene.borrow(), &[Rect::new(0., 0., 100., 100.)])
+        .unwrap();
+    let pixels = gpu.readback().unwrap();
+    // Down its middle (37 pixels across): white, red from row 31, then
+    // blue to row 80 (its bottom, 65 points, is 81.25), white from 81.
+    let column: Vec<[u8; 4]> = (0..side as usize)
+        .map(|y| {
+            pixels[(y * side as usize + 37) * 4..][..4]
+                .try_into()
+                .unwrap()
+        })
+        .collect();
+    let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 12);
+    let first = |color: [u8; 4]| column.iter().position(|&p| near(p, color));
+    let last = |color: [u8; 4]| column.iter().rposition(|&p| near(p, color));
+    assert_eq!(first(red), Some(31), "{:?}", &column[28..36]);
+    assert_eq!(last(blue), Some(80), "{:?}", &column[77..85]);
+}
+
 /// The report's first frame: a 300 by 420 card in a zoomed box, its tilt 26.3°
 /// and perspective 53.6, so its edge is 93 points toward an eye 53.6 away.
 /// Its parent's layer holds what can show, and the frame draws.
