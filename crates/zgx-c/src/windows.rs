@@ -471,6 +471,129 @@ pub extern "C" fn zgx_window_hold_frames(id: WindowId, ms: f64) {
     }
 }
 
+/// Window `id`'s find bar (Command-F, Control-F elsewhere), as an app's own
+/// menu drives it: `op` 0 opens it (false while find is off), 1 closes it,
+/// 2 finds the `len` bytes at `query`, 3 finds what is selected (false with
+/// nothing selected), 4 the next match and 5 the one before (wrapping), 6
+/// turns find on and 7 off (Command-F left to the app). False for a window
+/// that isn't open.
+///
+/// # Safety
+/// `query` is `len` bytes, live for the call (unread unless `op` is 2).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_window_find(
+    id: WindowId,
+    op: u32,
+    query: *const u8,
+    len: usize,
+) -> bool {
+    let Some(mut ui) = win(id).and_then(|w| w.ui.upgrade()) else {
+        return false;
+    };
+    match op {
+        0 => return ui.open_find(),
+        1 => ui.close_find(),
+        // SAFETY: the caller's.
+        2 => ui.find_text(unsafe { text(query, len) }.unwrap_or_default()),
+        3 => return ui.find_selection(),
+        4 => ui.find_next(),
+        5 => ui.find_previous(),
+        6 | 7 => ui.set_find_in_page(op == 6),
+        _ => return false,
+    }
+    true
+}
+
+/// What window `id`'s find bar shows (`Ui::find_status`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RawFindStatus {
+    /// The bar is open.
+    pub open: bool,
+    /// Every row of every list is counted.
+    pub done: bool,
+    /// The matches found so far.
+    pub count: u64,
+    /// The current match, from 0; -1 for none.
+    pub current: i64,
+}
+
+/// Window `id`'s find bar written to `out`, what it looks for lent to `f`
+/// (with `data` and `user`) for the call. False for a window that isn't open.
+///
+/// # Safety
+/// `out` is writable; `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_window_find_status(
+    id: WindowId,
+    out: *mut RawFindStatus,
+    f: crate::platform::TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    let Some(ui) = win(id).and_then(|w| w.ui.upgrade()) else {
+        return false;
+    };
+    let status = ui.find_status();
+    // SAFETY: the caller's.
+    unsafe {
+        *out = RawFindStatus {
+            open: status.open,
+            done: status.done,
+            count: status.count as u64,
+            current: status.current.map_or(-1, |at| at as i64),
+        };
+        f(data, user, status.query.as_ptr(), status.query.len());
+    }
+    true
+}
+
+/// Window `id`'s selected text (its selectable text's, not a field's), as
+/// a copy puts it on the clipboard: plain, or HTML with `html`, lent to `f`
+/// (with `data` and `user`) for the call. False, `f` not called, with
+/// nothing selected.
+///
+/// # Safety
+/// `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_window_selected_text(
+    id: WindowId,
+    html: bool,
+    f: crate::platform::TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    let Some(ui) = win(id).and_then(|w| w.ui.upgrade()) else {
+        return false;
+    };
+    if !ui.has_text_selection() {
+        return false;
+    }
+    let text = if html {
+        ui.selected_html()
+    } else {
+        ui.selected_text()
+    };
+    // SAFETY: the caller's.
+    unsafe { f(data, user, text.as_ptr(), text.len()) };
+    true
+}
+
+/// Clears window `id`'s text selection (`clear` false), or shows the
+/// platform's definition of its selected word over it (Look Up on macOS;
+/// false where the platform has none).
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_window_selection(id: WindowId, look_up: bool) -> bool {
+    let Some(ui) = win(id).and_then(|w| w.ui.upgrade()) else {
+        return false;
+    };
+    if !look_up {
+        ui.clear_text_selection();
+        return true;
+    }
+    zgx_script::native::areas::reactive::platform().is_some_and(|p| ui.look_up_selection(&p))
+}
+
 /// What a window is and does past its states: its bounds' place known, the
 /// display it is on (-1 unknown), its corner radius in points, and what
 /// the platform lets it do (`zgx_desktop::WindowCapabilities`).
@@ -711,7 +834,8 @@ pub extern "C" fn zgx_window_set_frame_rate(id: WindowId, hz: f64) {
 /// Window `id` does `what`: 0 asks to be the active window, 1 starts a
 /// native move (from a press on a custom title bar), 2 closes as if its
 /// close button were pressed (the app may refuse), 3 closes at once, 4
-/// reads its bounds and displays again.
+/// reads its bounds and displays again, 5 repaints all of it on its next
+/// frame.
 #[unsafe(no_mangle)]
 pub extern "C" fn zgx_window_do(id: WindowId, what: u32) {
     let Some(h) = handle(id) else {
@@ -723,8 +847,118 @@ pub extern "C" fn zgx_window_do(id: WindowId, what: u32) {
         2 => h.request_close(),
         3 => h.close(),
         4 => h.refresh_window_info(),
+        5 => h.request_redraw(),
         _ => {}
     }
+}
+
+/// Shows `menu`'s entries as a native pop-up menu at `x`, `y` (points from
+/// the top left of window `id`'s content; macOS, elsewhere nothing): a
+/// chosen item's action goes to the menu action handler
+/// (`zgx_on_menu_action`), and the press that opened it ends as it closes.
+/// False without the window.
+///
+/// # Safety
+/// `menu` is as [`zgx_set_menus`]' are, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_window_context_menu(
+    id: WindowId,
+    menu: *const RawMenu,
+    x: f64,
+    y: f64,
+) -> bool {
+    let Some(h) = handle(id) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    let entries = unsafe { self::menu(&*menu) }.entries;
+    h.show_context_menu(entries, x, y);
+    true
+}
+
+thread_local! {
+    /// The window whose content a build function is making (its context),
+    /// while it does: what `zgx_window_on_close_request` and
+    /// `zgx_window_on_closed` add to.
+    static BUILDING: Cell<*mut WindowContext> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+/// Makes `cx` the window being built (null: none) until the next call: the
+/// one before, to put back.
+pub(crate) fn set_building(cx: *mut WindowContext) -> *mut WindowContext {
+    BUILDING.replace(cx)
+}
+
+/// What a window asks as it's asked to close: true lets it.
+pub type CloseFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void) -> bool;
+
+/// Called while a window's content is built (its build function, or the
+/// app's first window's): `f` is asked as the window is asked to close
+/// (its close button, `zgx_window_do`'s 2, the app menu's Quit), false
+/// keeping it open, in place of one given before. `free`, if given, is
+/// called with `data` and `user` once the window has closed. False, and
+/// `free` called at once, outside a window's build.
+///
+/// # Safety
+/// `f` and `free` may be called with `data` and `user` until `free` has
+/// been.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_window_on_close_request(
+    f: CloseFn,
+    data: *mut c_void,
+    user: *mut c_void,
+    free: Option<Callback>,
+) -> bool {
+    let pack = Pack {
+        f,
+        data,
+        user,
+        free,
+    };
+    let cx = BUILDING.get();
+    if cx.is_null() {
+        return false;
+    }
+    // SAFETY: a window being built: its context lives through the build.
+    let cx = unsafe { &mut *cx };
+    // SAFETY: the caller's.
+    cx.on_close_requested(move || unsafe { (pack.f)(pack.data, pack.user) });
+    true
+}
+
+/// Called while a window's content is built: `f` runs once as the window
+/// closes, before its state goes (each given runs, in order), then `free`,
+/// if given. A session's end on macOS closes windows without asking: save
+/// here. False, and `free` called at once, outside a window's build.
+///
+/// # Safety
+/// `f` and `free` may be called with `data` and `user` until `free` has
+/// been.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_window_on_closed(
+    f: Callback,
+    data: *mut c_void,
+    user: *mut c_void,
+    free: Option<Callback>,
+) -> bool {
+    let pack = Pack {
+        f,
+        data,
+        user,
+        free,
+    };
+    let cx = BUILDING.get();
+    if cx.is_null() {
+        return false;
+    }
+    // SAFETY: a window being built: its context lives through the build.
+    let cx = unsafe { &mut *cx };
+    cx.on_closed(move || {
+        // SAFETY: the caller's.
+        unsafe { (pack.f)(pack.data, pack.user) };
+        drop(pack);
+    });
+    true
 }
 
 // Opening windows.
@@ -957,7 +1191,9 @@ fn setup(
             .effect(move || window.set_visible(visible.get()));
         cx.on_closed(move || drop(follow));
     }
+    let was = set_building(cx);
     let view = build(id);
+    set_building(was);
     let handle = cx.render(hosted(view));
     zgx_script::native::areas::text::mounted(handle);
 }

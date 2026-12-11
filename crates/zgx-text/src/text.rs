@@ -6,7 +6,11 @@ use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 /// says, exactly as CoreGraphics thickens macOS's own text (its outline
 /// dilated by `(0.0058 + 0.01 * level) * size` pixels, at most 0.3, read
 /// from CoreGraphics); Core Text's only for a face whose shapes swash can't
-/// draw (macOS 26's PingFang, `hvgl` only). Asked only on a glyph cache
+/// draw (macOS 26's PingFang, `hvgl` only). On Windows DirectWrite's, as
+/// Chrome asks it (`direct_write_glyphs`), swash's for a face it can't draw;
+/// a mask's coverage takes Chrome's text contrast for `SMOOTHING`'s level
+/// (`chrome_contrast`).
+/// Asked only on a glyph cache
 /// miss. None past `MAX_GLYPH_SIZE` pixels: its mask grows with the size
 /// squared, so a script's `size = 1e6` (or a canvas zoomed far in) would
 /// ask for more memory than there is.
@@ -31,7 +35,69 @@ pub fn glyph_image(
     if let Some(image) = crate::core_text_glyphs::glyph_image(fonts, key) {
         return Some(image);
     }
-    swash.get_image_uncached(fonts, key)
+    // On Windows, DirectWrite's, as Chrome draws it there
+    // (`direct_write_glyphs`), else swash's; either given Chrome's contrast.
+    #[cfg(target_os = "windows")]
+    let image = crate::direct_write_glyphs::glyph_image(fonts, key)
+        .or_else(|| swash.get_image_uncached(fonts, key));
+    #[cfg(not(target_os = "windows"))]
+    let image = swash.get_image_uncached(fonts, key);
+    #[cfg(target_os = "windows")]
+    let image = image.map(|mut image| {
+        let level = ((key.flags & cosmic_text::CacheKeyFlags::SMOOTHING).bits() >> 6) as u8;
+        if image.content == cosmic_text::SwashContent::Mask {
+            for a in &mut image.data {
+                *a = chrome_contrast(*a, level);
+            }
+        }
+        image
+    });
+    image
+}
+/// A glyph mask's coverage `a` as Chrome draws text on Windows, for
+/// `text::smoothing`'s `level`, the text's luminance class (0, black, to 7,
+/// white): Skia's preblend table for the class against its opposite ground
+/// (`SkMaskGamma`), sRGB gamma and contrast 1. Measured from Chrome's text
+/// over DirectWrite's own coverage: black text's mid coverage drawn lighter
+/// (a half-covered pixel 0.46), its nearly whole coverage firmer, and white
+/// text's coverage sRGB-encoded (a half-covered pixel 188), as the table
+/// says to a level; with contrast 0.5 dark text was 2 to 9 levels off.
+#[doc(hidden)]
+pub fn chrome_contrast(a: u8, level: u8) -> u8 {
+    static TABLES: std::sync::OnceLock<[[u8; 256]; 8]> = std::sync::OnceLock::new();
+    let tables = TABLES.get_or_init(|| {
+        let to_linear = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let from_linear = |l: f32| {
+            if l <= 0.0031308 {
+                l * 12.92
+            } else {
+                1.055 * l.powf(1. / 2.4) - 0.055
+            }
+        };
+        let mut tables = [[0_u8; 256]; 8];
+        for (i, table) in tables.iter_mut().enumerate() {
+            // The class's luminance, and the ground it is drawn against.
+            let src = i as f32 / 7.;
+            let dst = 1. - src;
+            let (lin_src, lin_dst) = (to_linear(src), to_linear(dst));
+            let contrast = lin_dst;
+            for (a, out) in table.iter_mut().enumerate() {
+                let raw = a as f32 / 255.;
+                let srca = raw + (1. - raw) * contrast * raw;
+                let lin_out = lin_src * srca + (1. - srca) * lin_dst;
+                let t = (from_linear(lin_out) - dst) / (src - dst);
+                *out = (t.clamp(0., 1.) * 255.).round() as u8;
+            }
+        }
+        tables
+    });
+    tables[usize::from(level.min(7))][usize::from(a)]
 }
 /// `glyph_image` of each of `keys`, in `images` by index: Core Text's
 /// drawn on the system's threads at once (a page's first frame draws a
@@ -62,10 +128,14 @@ pub fn glyph_images(
     images.extend(keys.iter().map(|&key| glyph_image(swash, fonts, key)));
 }
 /// How macOS's font smoothing thickens text of colour `color` (its alpha
-/// aside), for `smoothed`: 0 not at all (off macOS, and where the user
+/// aside), for `smoothed`: 0 not at all (on Linux, and where the user
 /// turned smoothing off), else 1 to 5, its luminance in the four steps Core
 /// Graphics takes, plus one. macOS thickens all text, light text most: a
 /// line of Geist at 2x gains 17% coverage in black and 30% in white.
+///
+/// On Windows, the contrast Chrome gives text of `color` (`chrome_contrast`):
+/// Skia's luminance class of it, 0 (black, as glyphs not keyed by a colour
+/// are drawn) to 7 (white, whose half-covered pixel draws at 188).
 #[doc(hidden)]
 pub fn smoothing(color: zgx::scene::Color) -> u8 {
     #[cfg(target_os = "macos")]
@@ -84,8 +154,19 @@ pub fn smoothing(color: zgx::scene::Color) -> u8 {
             0.2126 * linear(color.0) + 0.7152 * linear(color.1) + 0.0722 * linear(color.2);
         return 1 + (4. * luminance + 0.5).floor().clamp(0., 4.) as u8;
     }
-    let _ = color;
-    0
+    // As Skia buckets it (`SkScalerContext`'s `computeLuminance`, 3 bits).
+    #[cfg(target_os = "windows")]
+    let level = {
+        let luminance =
+            (u32::from(color.0) * 54 + u32::from(color.1) * 183 + u32::from(color.2) * 19) >> 8;
+        (luminance >> 5) as u8
+    };
+    #[cfg(not(target_os = "windows"))]
+    let level = {
+        let _ = color;
+        0
+    };
+    level
 }
 /// What `set_font_smoothing` was last given: 0 the system's, 1 on, 2 off.
 static FONT_SMOOTHING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -131,7 +212,7 @@ pub fn smoothed(key: cosmic_text::CacheKey, smoothing: u8) -> cosmic_text::Cache
     use cosmic_text::CacheKeyFlags;
     let mut key = key;
     key.flags = (key.flags - CacheKeyFlags::SMOOTHING)
-        | CacheKeyFlags::from_bits_retain(u32::from(smoothing.min(5)) << 6);
+        | CacheKeyFlags::from_bits_retain(u32::from(smoothing.min(7)) << 6);
     key
 }
 /// `key` for its glyph drawn at `scale` device pixels a point on macOS:

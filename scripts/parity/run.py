@@ -29,6 +29,7 @@ import argparse
 import html
 import json
 import os
+import pathlib
 import re
 import platform
 import subprocess
@@ -37,18 +38,20 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # GPU raster as Chrome draws on screen there: ANGLE on Metal on macOS, on GL
-# on Linux (Chrome's default there; headless falls back to software raster
-# without them).
+# on Linux, on Direct3D 11 on Windows (Chrome's defaults there; headless
+# falls back to software raster without them).
 GPU_FLAGS = {
     "Darwin": ["--use-angle=metal", "--enable-gpu-rasterization"],
     "Linux": ["--use-angle=gl", "--enable-gpu-rasterization", "--ignore-gpu-blocklist"],
+    "Windows": ["--use-angle=d3d11", "--enable-gpu-rasterization", "--ignore-gpu-blocklist"],
 }
 # Ubuntu's AppArmor leaves an unpacked Chrome no sandbox; it loads only the
 # pages this writes.
 # Greyscale text: Chrome antialiases text in LCD subpixels where fontconfig
 # says the screen's subpixel order (rgba), and zgx has no such mode; its
 # weight and contrast are compared with Chrome's greyscale.
-COMMON_FLAGS = {"Linux": ["--no-sandbox", "--disable-lcd-text"]}
+# Windows too: ClearType is Chrome's default there, and zgx has no subpixel mode.
+COMMON_FLAGS = {"Linux": ["--no-sandbox", "--disable-lcd-text"], "Windows": ["--disable-lcd-text"]}
 # fontconfig's hint styles, as Chrome's --font-render-hinting names them.
 HINT_STYLES = {"0": "none", "1": "slight", "2": "medium", "3": "full"}
 
@@ -85,7 +88,7 @@ def chrome_geometry(chrome, flags, page, width, height, scale):
             "--hide-scrollbars",
             "--virtual-time-budget=2000",
             *flags,
-            "file://" + page + "#geometry",
+            pathlib.Path(page).as_uri() + "#geometry",
         ],
         check=True,
         capture_output=True,
@@ -176,7 +179,7 @@ def main():
             os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target")),
             "debug",
             "examples",
-            "chrome_parity",
+            "chrome_parity" + (".exe" if platform.system() == "Windows" else ""),
         ),
     )
     parser.add_argument("--out", default=None, help="where the pictures go")
@@ -228,7 +231,7 @@ def main():
                         f"--user-data-dir={profile}",
                         *COMMON_FLAGS.get(platform.system(), []),
                         *flags,
-                        "file://" + os.path.join(out, f"{name}.html"),
+                        pathlib.Path(out, f"{name}.html").as_uri(),
                     ],
                     check=True,
                     stdout=subprocess.DEVNULL,
