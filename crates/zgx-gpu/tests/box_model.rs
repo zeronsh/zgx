@@ -383,3 +383,80 @@ fn a_sharp_shadow_covers_half_a_pixel_it_half_reaches() {
     assert_eq!(alpha(18, 70), 0);
     assert_eq!(alpha(121, 70), 0);
 }
+
+/// A box 100 points wide at (20, 20) of `fill`, rounded 20, casting
+/// `shadow`, on a clear page: its pixels' alpha.
+fn rounded_casting(fill: Color, shadow: BoxShadow) -> impl Fn(usize, usize) -> u8 {
+    let mut scene = Scene::new(140., 140.);
+    scene.append(
+        scene.root(),
+        NodeKind::Quad(QuadStyle {
+            fill,
+            radius: 20.,
+            shadow: Some(shadow),
+            ..Default::default()
+        }),
+        Style {
+            width: Some(100.),
+            height: Some(100.),
+            margin: Insets {
+                left: 20.,
+                top: 20.,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut gpu = GpuRenderer::new(140, 140).unwrap();
+    let damage = scene.flush().damage;
+    gpu.render(&scene, &damage).unwrap();
+    let pixels = gpu.readback().unwrap();
+    move |x, y| pixels[(y * 140 + x) * 4 + 3]
+}
+
+/// A sharp shadow round a box (a focus ring) is antialiased round its
+/// corners as Chrome's is, not cut on whole pixels: its outer arc (radius
+/// 26 about (40, 40)), past the box's edge, has pixels it covers in part.
+#[test]
+fn a_sharp_ring_shadow_is_antialiased_round_its_corners() {
+    let _gpu_fixture = gpu_fixture();
+    let alpha = rounded_casting(Color(255, 255, 255, 255), black(0., 0., 0., 6.));
+    let partial = (0..40)
+        .flat_map(|y| (0..40).map(move |x| (x, y)))
+        .filter(|&(x, y)| (x as f32 + 0.5 - 40.).hypot(y as f32 + 0.5 - 40.) > 23.)
+        .filter(|&(x, y)| (30..=225).contains(&alpha(x, y)))
+        .count();
+    assert!(partial >= 12, "{partial} pixels partly covered");
+    assert_eq!(alpha(16, 70), 255, "the ring along a side");
+    assert_eq!(alpha(13, 70), 0, "past it");
+}
+
+/// Under a box of an opaque colour, a shadow runs a pixel in under its
+/// edge, as Chrome's does, so the box's antialiased edge shows no seam of
+/// what's under both: inside the shadow's edge everything is covered (but
+/// for a little where the ring's inner ramp, wider across a diagonal than
+/// Skia's, meets the box's). A box of a translucent colour still shows none
+/// of the shadow through it.
+#[test]
+fn a_shadow_runs_under_an_opaque_box_edge() {
+    let _gpu_fixture = gpu_fixture();
+    // Within 24 of the corner's centre (40, 40): the box's edge (20) and
+    // the shadow's past it, a sharp one's and a blurred one's.
+    let covered = |alpha: &dyn Fn(usize, usize) -> u8| {
+        (0..40)
+            .flat_map(|y| (0..40).map(move |x| (x, y)))
+            .filter(|&(x, y)| (x as f32 + 0.5 - 40.).hypot(y as f32 + 0.5 - 40.) < 24.)
+            .map(|(x, y)| alpha(x, y))
+            .min()
+            .unwrap()
+    };
+    let opaque = Color(255, 255, 255, 255);
+    for shadow in [black(0., 0., 0., 6.), black(1., 1., 1., 12.)] {
+        let least = covered(&rounded_casting(opaque, shadow));
+        assert!(least >= 245, "{least}");
+    }
+    let faint = Color(255, 255, 255, 128);
+    let alpha = rounded_casting(faint, black(0., 0., 0., 6.));
+    assert!((126..=130).contains(&alpha(20, 70)), "{}", alpha(20, 70));
+    assert_eq!(alpha(19, 70), 255, "the shadow just outside");
+}
