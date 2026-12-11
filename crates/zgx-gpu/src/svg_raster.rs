@@ -396,6 +396,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_pattern_tile_is_drawn_whole_pixels_up_and_sampled_as_chrome_samples_it() {
+        // A 7.5 tile at 1.5x is 11.25 pixels: drawn at 12 (Skia's picture
+        // shader rounds up) and sampled down, its square's edges fall as
+        // headless Chrome's (Metal, GPU raster) do along the first row.
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 30"><pattern id="p" patternUnits="userSpaceOnUse" width="7.5" height="7.5"><rect width="3.75" height="3.75"/></pattern><rect width="30" height="30" fill="url(#p)"/></svg>"#;
+        let image = decode_svg(svg.as_bytes(), 45, 45).unwrap();
+        let row: Vec<u8> = image.pixels().as_chunks::<4>().0[45..90]
+            .iter()
+            .map(|p| p[3])
+            .collect();
+        let chrome = [
+            255, 255, 255, 255, 255, 161, 0, 0, 0, 0, 0, 195, 255, 255, 255, 255, 229, 0, 0, 0, 0,
+            0, 127, 255, 255, 255, 255, 255, 26, 0, 0, 0, 0, 60, 255, 255, 255, 255, 255, 94, 0, 0,
+            0, 0, 0,
+        ];
+        for (x, (&ours, chrome)) in row.iter().zip(chrome).enumerate() {
+            assert!(ours.abs_diff(chrome) <= 2, "x {x}: {row:?}");
+        }
+    }
+
     /// The raster's time against tiny-skia's, an icon set at its sizes:
     /// `cargo test -p zgx-gpu --release --lib svg_raster::tests::time -- --ignored --nocapture`.
     /// Alone in its process: it swaps the rasterizer every test shares.
