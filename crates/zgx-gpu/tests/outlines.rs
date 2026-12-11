@@ -144,6 +144,38 @@ fn outlines_ring_the_box_at_their_offset_without_layout() {
 }
 
 #[test]
+fn outlines_lie_on_whole_device_pixels_at_the_pixel_scale() {
+    let _gpu_fixture = gpu_fixture();
+    for (direct, mut gpu) in renderers() {
+        // As Chrome's: 1.5 wide and 2.5 out is 1 wide and 2 out, the ring
+        // the one column at 47, solid.
+        let mut scene = scene();
+        scene.set_pixel_scale(1.);
+        outlined(&mut scene, 0., 1.5, 2.5);
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 47, 100), WHITE, "direct {direct}");
+        assert_eq!(pixel(&p, 46, 100), CLEAR);
+        assert_eq!(pixel(&p, 48, 100), CLEAR);
+        assert_eq!(pixel(&p, 152, 100), WHITE);
+        // Under a pixel, a width and an offset are one: half a pixel wide,
+        // a third out, the column at 48.
+        let mut scene = self::scene();
+        scene.set_pixel_scale(1.);
+        outlined(&mut scene, 0., 0.5, 0.3);
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 48, 100), WHITE);
+        assert_eq!(pixel(&p, 49, 100), CLEAR);
+        // No pixel scale: as given, its edge partly covering a pixel.
+        let mut scene = self::scene();
+        outlined(&mut scene, 0., 1.5, 2.5);
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 46, 100), WHITE);
+        let edge = pixel(&p, 47, 100);
+        assert!(edge != WHITE && edge != CLEAR, "{edge:?}");
+    }
+}
+
+#[test]
 fn centred_and_inset_strokes_draw_over_content() {
     let _gpu_fixture = gpu_fixture();
     for (direct, mut gpu) in renderers() {

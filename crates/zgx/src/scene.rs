@@ -1451,15 +1451,37 @@ pub fn device_border_width(width: f32, scale: f32) -> f32 {
     };
     whole / scale
 }
+/// An outline on whole device pixels at `scale`, as Chrome holds one
+/// (`OutlineInfo`): its width as a border's (`device_border_width`), its
+/// offset under a device pixel one, any other cut toward none
+/// (`ConvertOutlineOffset`). Not finite, or no scale, as it is.
+fn device_outline(outline: Outline, scale: f32) -> Outline {
+    let offset = outline.offset * scale;
+    if !offset.is_finite() || scale <= 0. {
+        return outline;
+    }
+    // (A thousandth's slack for f32's rounding, as `device_border_width`'s.)
+    let whole = match offset.abs() {
+        0. => 0.,
+        under if under < 1. => offset.signum(),
+        over => (over + 1e-3).floor().copysign(offset),
+    };
+    Outline {
+        width: device_border_width(outline.width, scale),
+        offset: whole / scale,
+        ..outline
+    }
+}
 /// A box's border as it was given, where its kind holds it rounded to
 /// device pixels (`ColdMaps::authored_borders`): its width all round, and
 /// its decoration (per-side widths) with the one rounded from it at
 /// `scale`, which the same decoration given again at that scale takes
-/// rather than rounding anew.
+/// rather than rounding anew; and its outline (`device_outline`).
 #[derive(Clone)]
 struct AuthoredBorder {
     width: f32,
     scale: f32,
+    outline: Option<Outline>,
     decoration: Option<(
         Arc<crate::decoration::Decoration>,
         Arc<crate::decoration::Decoration>,
@@ -1502,13 +1524,19 @@ fn round_border(
             quad.decoration = Some(made);
         }
     }
-    (quad.border_width.to_bits() != width.to_bits() || decoration.is_some()).then_some(
-        AuthoredBorder {
+    let outline = quad.outline;
+    if let Some(given) = outline {
+        quad.outline = Some(device_outline(given, scale));
+    }
+    (quad.border_width.to_bits() != width.to_bits()
+        || decoration.is_some()
+        || quad.outline != outline)
+        .then_some(AuthoredBorder {
             width,
             scale,
+            outline,
             decoration,
-        },
-    )
+        })
 }
 impl QuadStyle {
     /// Its border's widths (top, right, bottom, left): per side from the
@@ -3047,13 +3075,14 @@ fn per_corner(kind: &NodeKind) -> bool {
         _ => false,
     }
 }
-/// Whether `kind` is a box with a border, which a pixel scale puts on
-/// device pixels (`Scene::round_appended`).
+/// Whether `kind` is a box with a border or an outline, which a pixel
+/// scale puts on device pixels (`Scene::round_appended`).
 #[inline(always)]
 fn bordered(kind: &NodeKind) -> bool {
     match kind {
         NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } => {
             quad.border_width > 0.
+                || quad.outline.is_some()
                 || quad
                     .decoration
                     .as_ref()
@@ -17467,6 +17496,7 @@ impl Scene {
         };
         if let Some(given) = &given {
             quad.border_width = given.width;
+            quad.outline = given.outline;
             if let Some((decoration, _)) = &given.decoration {
                 quad.decoration = Some(decoration.clone());
             }
@@ -17490,7 +17520,10 @@ impl Scene {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (a, b) => a.is_none() && b.is_none(),
         };
-        if was.border_width.to_bits() == quad.border_width.to_bits() && same_decoration {
+        if was.border_width.to_bits() == quad.border_width.to_bits()
+            && same_decoration
+            && was.outline == quad.outline
+        {
             return;
         }
         let relaid =
