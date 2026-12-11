@@ -134,6 +134,27 @@ fn a_box_laid_out_between_pixels_paints_its_edges_and_border_on_them() {
     }
 }
 
+/// At a fractional scale too, its 1 pt border is whole device pixels (one
+/// at 1.25, 1.5 and 1.75), its inner edge on one: the ring's widths, packed
+/// in 16ths of a point, came out a 64th of a pixel or so wide of it, a 2
+/// to 3% sliver of border in the fill's first row (or a border row 98%
+/// covered), where Chrome's is clean.
+#[test]
+fn a_border_at_a_fractional_scale_ends_on_a_device_pixel() {
+    let _gpu_fixture = gpu_fixture();
+    for scale in [1.25, 1.5, 1.75] {
+        for direct in [true, false] {
+            let (mut scene, _) = dialog(scale);
+            let (pixels, width) = draw(&mut scene, scale, direct);
+            assert_eq!(
+                blended(&pixels, width, scale),
+                0,
+                "scale {scale}, direct {direct}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_box_settled_after_an_open_animation_paints_on_pixels() {
     let _gpu_fixture = gpu_fixture();

@@ -147,7 +147,12 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
      // bottom, left) packed two to a lane in 16ths of a pixel; inside, the
      // box inset by them, its corners as much rounder as they are thinner.
      let a=u32(v.shape.x); let b=u32(v.shape.z);
-     let sides=vec4(f32(a&4095u),f32(a>>12u),f32(b&4095u),f32(b>>12u))/16.;
+     let packed=vec4(f32(a&4095u),f32(a>>12u),f32(b&4095u),f32(b>>12u))/16.;
+     // A side within the packing's rounding (a 32nd of a point) of whole
+     // device pixels is on them: a border's width is (`device_border_width`),
+     // which 16ths of a point don't hold at 1.25, 1.5 or 1.75.
+     let device=round(packed*viewport.z);
+     let sides=select(packed,device/viewport.z,abs(packed*viewport.z-device)<=vec4(viewport.z/32.));
      let across=select(sides.w,sides.y,right); let down=select(sides.x,sides.z,bottom);
      let box=vec4(v.fade.xy+sides.wx,max(v.fade.zw-sides.wx-sides.yz,vec2f()));
      let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*0.5);
