@@ -39,6 +39,19 @@ impl NodeId {
         self.index as usize
     }
 }
+/// A child of a line whose flexible lengths resolve out of line
+/// (`flex_rounds_clamped`): its factor, its base before its limits, the
+/// limits, its target and how far its limits moved it, and whether it is
+/// frozen.
+struct FlexItem {
+    factor: f32,
+    base: f32,
+    min: Option<f32>,
+    max: Option<f32>,
+    target: f32,
+    clamped: f32,
+    frozen: bool,
+}
 /// What measuring a container works in, per child, kept for the next one
 /// (`Scene::scratch`): laying out allocates none of it once warm.
 #[derive(Default)]
@@ -177,7 +190,6 @@ fn self_aligned(style: &Style) -> bool {
 /// Whether an absolute child without insets, aligned `across` in a parent
 /// of `justify`, lies at the parent's content box's top left
 /// (`static_place` there), in a row, a column or an overlay alike.
-#[inline]
 fn places_at_start(justify: Justify, across: Align) -> bool {
     let along = matches!(
         justify,
@@ -3956,6 +3968,8 @@ pub struct Scene {
     measure_depth: u32,
     /// Measures' working sets, one per level deep (`Scratch`).
     scratch: Vec<Scratch>,
+    /// The flex items of a line resolved out of line (`flex_rounds_clamped`).
+    flex_items: Vec<FlexItem>,
     /// Child placements of nodes freed, cleared, for nodes measured after
     /// them: a scrolled list's rows mount as others go, and take theirs
     /// rather than allocate (`recycle`, at most `RECYCLED`).
@@ -4369,6 +4383,7 @@ impl Scene {
             layout_pass: 0,
             measure_depth: 0,
             scratch: Vec::new(),
+            flex_items: Vec::new(),
             recycled_placements: Vec::new(),
             content_revision: 0,
             walk_hints: Default::default(),
@@ -14809,16 +14824,10 @@ impl Scene {
         } = rounds;
         let growing = remaining > 0.0;
         let main = |size: (f32, f32)| if horizontal { size.0 } else { size.1 };
-        struct Item {
-            factor: f32,
-            base: f32,
-            min: Option<f32>,
-            max: Option<f32>,
-            target: f32,
-            clamped: f32,
-            frozen: bool,
-        }
-        let mut items: smallvec::SmallVec<[Item; 16]> = smallvec::SmallVec::new();
+        // Kept on the scene between lines (a line measured in a child's
+        // own takes its own).
+        let mut items = std::mem::take(&mut self.flex_items);
+        items.clear();
         let mut margins = 0.0_f32;
         for (i, &child) in ids.iter().enumerate() {
             let s = &self.node(child).style;
@@ -14873,7 +14882,7 @@ impl Scene {
             let frozen = factor == 0.0
                 || (growing && base > hypothetical)
                 || (!growing && base < hypothetical);
-            items.push(Item {
+            items.push(FlexItem {
                 factor,
                 base,
                 min,
@@ -14884,7 +14893,7 @@ impl Scene {
             });
         }
         let room = limit - gaps - margins;
-        let free = |items: &[Item]| {
+        let free = |items: &[FlexItem]| {
             room - items
                 .iter()
                 .map(|it| if it.frozen { it.target } else { it.base })
@@ -14905,7 +14914,7 @@ impl Scene {
             if factors < 1.0 && (initial * factors).abs() < left.abs() {
                 left = initial * factors;
             }
-            let weight = |it: &Item| {
+            let weight = |it: &FlexItem| {
                 if growing {
                     it.factor
                 } else {
@@ -14957,6 +14966,7 @@ impl Scene {
             allocated[i] = true;
             (sizes[i], kept[i]) = self.measure_kept(child, asked[i]);
         }
+        self.flex_items = items;
     }
     /// `id`'s size along an axis (`horizontal`, or down) under `asked`, its
     /// own minimum and maximum there set aside: its flex base size, where
@@ -15304,6 +15314,7 @@ impl Scene {
                     // clips (a scroll container's is 0) or sets its own.
                     floors.clear();
                     floors.resize(ids.len(), None);
+                    let clamps = self.tree_node(id).flags & FLEX_CLAMPS != 0;
                     // One round: a round that stops no child is the
                     // last, and one that stops a child goes on out of line.
                     'round: {
@@ -15332,29 +15343,6 @@ impl Scene {
                         }));
                         let weight: f32 = weights.iter().sum();
                         if weight <= 0.0 {
-                            break 'round;
-                        }
-                        // A child with a limit or a factor under one (set as
-                        // styles change): CSS's resolution, out of line.
-                        if self.tree_node(id).flags & FLEX_CLAMPS != 0 {
-                            self.flex_rounds_clamped(
-                                FlexRounds {
-                                    id,
-                                    horizontal,
-                                    limit,
-                                    gaps,
-                                },
-                                &ids,
-                                &mut asked,
-                                &mut sizes,
-                                &mut kept,
-                                &mut allocated,
-                                &bases,
-                                &mut frozen,
-                                &mut floors,
-                                &mut weights,
-                                (0, remaining, weight),
-                            );
                             break 'round;
                         }
                         for (i, child) in ids.iter().enumerate() {
@@ -15398,10 +15386,14 @@ impl Scene {
                             } else {
                                 dimension(wanted, min, s.max_height)
                             };
-                            // Held at its automatic minimum: the shares are
-                            // worked out again, out of line, and each child
-                            // measured once.
-                            if (size - wanted).abs() > 0.001 {
+                            // A line with a limit or a factor under one (set
+                            // as styles change) resolves as CSS does, out of
+                            // line, as does one whose child is held here.
+                            if clamps || (size - wanted).abs() > 0.001 {
+                                // The others' shares this round are given
+                                // again: out of line, measured once, from
+                                // this child (held there, and marked shrunk,
+                                // as a round that stops it is).
                                 self.flex_rounds_clamped(
                                     FlexRounds {
                                         id,
