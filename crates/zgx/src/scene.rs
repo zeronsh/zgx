@@ -8157,6 +8157,12 @@ impl Scene {
         if font.line_height.is_normal() {
             font.line_height = crate::text_layout::LineHeight::normal_at(self.pixel_scale);
         }
+        // On macOS every text keeps the scale: its fallback faces are asked
+        // for at its size on the device (`FontStyle::device_scale`).
+        #[cfg(target_os = "macos")]
+        {
+            font.device_scale = crate::text_layout::DeviceScale::of(self.pixel_scale);
+        }
         if self.languages {
             font.features = self.language_features(id, &font.features);
         }
@@ -10161,6 +10167,12 @@ impl Scene {
                 if run.font.line_height.is_normal() {
                     changed |= run.font.line_height != line;
                     run.font.line_height = line;
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let device = crate::text_layout::DeviceScale::of(self.pixel_scale);
+                    changed |= run.font.device_scale != device;
+                    run.font.device_scale = device;
                 }
                 run
             })
@@ -17724,20 +17736,36 @@ impl Scene {
         // Normal lines round at the new scale (`set_font_adjusted`): each node's
         // is stored so, and text lays out again (a box only holds its font
         // for what it holds, as `set_font_text_shaper` relays text alone).
+        // On macOS every text's font keeps the scale too (its fallback faces
+        // are the device size's: `FontStyle::device_scale`), and lays out
+        // again with it, whatever its line height.
         let scaled = crate::text_layout::LineHeight::normal_at(scale);
+        #[cfg(target_os = "macos")]
+        let device = crate::text_layout::DeviceScale::of(scale);
+        let rescaled = |font: &crate::text_layout::FontStyle| {
+            #[cfg(target_os = "macos")]
+            if font.device_scale != device {
+                return true;
+            }
+            font.line_height.is_normal() && font.line_height != scaled
+        };
         let lines: Vec<NodeId> = self
             .ids()
-            .filter(|id| {
-                let line = self.node(*id).font.line_height;
-                line.is_normal() && line != scaled
-            })
+            .filter(|id| rescaled(&self.node(*id).font))
             .collect();
         for id in lines {
             let text = matches!(self.node(id).kind, NodeKind::Text { .. });
             if text {
                 self.damage_subtree(id);
             }
-            self.node_mut(id).font.line_height = scaled;
+            let font = &mut self.node_mut(id).font;
+            if font.line_height.is_normal() {
+                font.line_height = scaled;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                font.device_scale = device;
+            }
             if text {
                 self.invalidate(id, PAINT);
                 self.invalidate_layout(id);

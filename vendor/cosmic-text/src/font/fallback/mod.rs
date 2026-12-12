@@ -220,6 +220,10 @@ pub struct FontFallbackIter<'a> {
     ideal_weight: fontdb::Weight,
     /// zgx: the optical size fonts are instanced at (0: their default).
     optical: u16,
+    /// zgx: the size the platform's fallback is asked for faces at
+    /// (`Attrs::platform_size`; `optical` unless set).
+    #[cfg(target_os = "macos")]
+    platform_size: u16,
     /// zgx: where the last stage stands for this word: 0 not looked at,
     /// 1 looking at every face, 2 or more giving the faces it found before
     /// for the word's characters (`FontSystem::scanned`), the next being
@@ -266,9 +270,19 @@ impl<'a> FontFallbackIter<'a> {
             end: false,
             ideal_weight,
             optical,
+            #[cfg(target_os = "macos")]
+            platform_size: optical,
             last: 0,
             given: false,
         }
+    }
+
+    /// zgx: the platform's fallback asked for faces at `size` (pixels; 0:
+    /// the default), the text's size on the device (`Attrs::platform_size`).
+    #[cfg(target_os = "macos")]
+    pub fn platform_size(mut self, size: u16) -> Self {
+        self.platform_size = size;
+        self
     }
 
 
@@ -420,7 +434,10 @@ impl<'a> FontFallbackIter<'a> {
     #[cfg(feature = "std")]
     fn platform_face(&mut self, n: usize) -> Option<(fontdb::ID, u16)> {
         self.font_system.platform.as_ref()?;
+        #[cfg(not(target_os = "macos"))]
         let (weight, size) = (self.ideal_weight.0, self.optical);
+        #[cfg(target_os = "macos")]
+        let (weight, size) = (self.ideal_weight.0, self.platform_size);
         // The run's own face, which the platform's search starts from
         // (`PlatformFallbackFn`): the one its family's query picked, first;
         // none for a family not installed (whose first key is any face).

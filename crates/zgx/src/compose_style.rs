@@ -1539,6 +1539,9 @@ pub(crate) fn mount_style_with_intrinsic(
                             .unwrap_or(parent.font.underline.is_some())
                             .then(|| crate::text_layout::TextUnderline::new(offset))
                     },
+                    // The scene gives it its own (`Scene::set_font`).
+                    #[cfg(target_os = "macos")]
+                    device_scale: crate::text_layout::DeviceScale::ONE,
                 },
             }
         };

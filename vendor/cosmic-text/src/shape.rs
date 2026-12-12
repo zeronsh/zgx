@@ -912,7 +912,7 @@ fn shape_run(
     let own = kept.is_some();
 
     let default_families = [&attrs.family];
-    let mut font_iter = FontFallbackIter::new(
+    let font_iter = FontFallbackIter::new(
         font_system,
         &fonts,
         &default_families,
@@ -921,6 +921,10 @@ fn shape_run(
         attrs.weight,
         attrs.optical,
     );
+    // zgx: the platform asked at the text's size on the device.
+    #[cfg(target_os = "macos")]
+    let font_iter = font_iter.platform_size(attrs.fallback_size());
+    let mut font_iter = font_iter;
 
     // zgx patch: whether the search has given its first face. Monospace's
     // gives its family's face whatever the word, but weighs every
@@ -2282,7 +2286,7 @@ impl ShapeSpan {
                         let fonts = font_system.get_font_matches(&attrs);
                         let default_families = [&attrs.family];
 
-                        let mut font_iter = FontFallbackIter::new(
+                        let font_iter = FontFallbackIter::new(
                             font_system,
                             &fonts,
                             &default_families,
@@ -2291,6 +2295,9 @@ impl ShapeSpan {
                             attrs.weight,
                             attrs.optical,
                         );
+                        #[cfg(target_os = "macos")]
+                        let font_iter = font_iter.platform_size(attrs.fallback_size());
+                        let mut font_iter = font_iter;
 
                         if let Some(font) = font_iter.next() {
                             let mut glyphs = Vec::new();

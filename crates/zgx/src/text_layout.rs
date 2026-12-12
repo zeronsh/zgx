@@ -542,6 +542,43 @@ pub struct FontStyle {
     pub masked: bool,
     /// Underlined (CSS `text-decoration: underline`): inherited.
     pub underline: Option<TextUnderline>,
+    /// The device pixels a point the text is shown at, which the scene
+    /// gives each text from its pixel scale (`Scene::set_pixel_scale`):
+    /// the platform's fallback is asked for a face at the text's size on
+    /// the device, as Chrome, laying out in device pixels, asks Core Text.
+    #[cfg(target_os = "macos")]
+    #[doc(hidden)]
+    pub device_scale: DeviceScale,
+}
+/// The device pixels a point text is shown at (`FontStyle::device_scale`),
+/// in 64ths; 0 at 1x (and where none is known), so a scale of 1 is the
+/// default's.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DeviceScale(u16);
+#[cfg(target_os = "macos")]
+impl DeviceScale {
+    /// 1x.
+    pub const ONE: Self = Self(0);
+    /// `scale` device pixels a point; 1x for one that isn't a positive
+    /// finite number.
+    pub fn of(scale: f32) -> Self {
+        if !scale.is_finite() || scale <= 0. {
+            return Self::ONE;
+        }
+        match (scale * 64.).round().clamp(1., f32::from(u16::MAX)) as u16 {
+            64 => Self::ONE,
+            sixty_fourths => Self(sixty_fourths),
+        }
+    }
+    /// Its device pixels a point.
+    pub fn get(self) -> f32 {
+        match self.0 {
+            0 => 1.,
+            sixty_fourths => f32::from(sixty_fourths) / 64.,
+        }
+    }
 }
 /// An underline under text, `offset` logical pixels below the baseline
 /// (CSS `text-underline-offset`; unset, as CSS's `auto`: a device pixel, or
@@ -577,6 +614,8 @@ impl Default for FontStyle {
             },
             masked: false,
             underline: None,
+            #[cfg(target_os = "macos")]
+            device_scale: DeviceScale::ONE,
         }
     }
 }

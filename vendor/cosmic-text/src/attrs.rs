@@ -475,6 +475,12 @@ pub struct Attrs<'a> {
     /// `opsz` axis), in pixels: CSS's `font-optical-sizing: auto` sets it to
     /// the font size. 0 leaves the font's default.
     pub optical: u16,
+    /// zgx: the size (pixels) the platform's fallback is asked for a face
+    /// at (`FontSystem::set_platform_fallback`): the text's size on the
+    /// device, where Core Text gives a size its own face (PingFang's
+    /// Display cut from 20 px). 0: `optical`.
+    #[cfg(target_os = "macos")]
+    pub platform_size: u16,
     /// zgx: shown masked, a bullet for each character (a password), each
     /// bullet keeping its character's place in the text.
     pub masked: bool,
@@ -499,6 +505,8 @@ impl<'a> Attrs<'a> {
             letter_spacing_opt: None,
             padding_opt: None,
             optical: 0,
+            #[cfg(target_os = "macos")]
+            platform_size: 0,
             masked: false,
             font_features: FontFeatures::new(),
             text_decoration: TextDecoration::new(),
@@ -580,6 +588,26 @@ impl<'a> Attrs<'a> {
     pub const fn optical(mut self, optical: u16) -> Self {
         self.optical = optical;
         self
+    }
+
+    /// zgx: set the size the platform's fallback is asked for faces at
+    /// (pixels; 0 for `optical`)
+    #[cfg(target_os = "macos")]
+    pub const fn platform_size(mut self, size: u16) -> Self {
+        self.platform_size = size;
+        self
+    }
+
+    /// zgx: the size the platform's fallback is asked for faces at
+    /// (`platform_size`, else `optical`)
+    #[cfg(target_os = "macos")]
+    #[inline]
+    pub(crate) const fn fallback_size(&self) -> u16 {
+        if self.platform_size != 0 {
+            self.platform_size
+        } else {
+            self.optical
+        }
     }
 
     /// zgx: set the span's inline padding (in EM)
@@ -752,6 +780,8 @@ pub struct AttrsOwned {
     pub letter_spacing_opt: Option<LetterSpacing>,
     pub padding_opt: Option<LetterSpacing>,
     pub optical: u16,
+    #[cfg(target_os = "macos")]
+    pub platform_size: u16,
     pub masked: bool,
     pub font_features: FontFeatures,
     pub text_decoration: TextDecoration,
@@ -771,6 +801,8 @@ impl AttrsOwned {
             letter_spacing_opt: attrs.letter_spacing_opt,
             padding_opt: attrs.padding_opt,
             optical: attrs.optical,
+            #[cfg(target_os = "macos")]
+            platform_size: attrs.platform_size,
             masked: attrs.masked,
             font_features: attrs.font_features.clone(),
             text_decoration: attrs.text_decoration,
@@ -790,6 +822,8 @@ impl AttrsOwned {
             letter_spacing_opt: self.letter_spacing_opt,
             padding_opt: self.padding_opt,
             optical: self.optical,
+            #[cfg(target_os = "macos")]
+            platform_size: self.platform_size,
             masked: self.masked,
             font_features: self.font_features.clone(),
             text_decoration: self.text_decoration,
