@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 
 ENTRY = "Hello world. Second sentence here."
 TEXT_VIEW = "First line of text.\nSecond line, which is a little longer than the first.\nThird."
@@ -351,6 +352,21 @@ def survey(args):
         def key(*keys):
             return lambda: subprocess.run(["xdotool", "key", "--delay", "60", *keys], check=True)
 
+        def extents(node):
+            """Where `node` is on the screen. GTK4 on X11 doesn't know where
+            its window is: its screen extents are 0, 0, and a click there
+            lands on the root window, which takes its focus. Its window
+            extents are right, so those, from where the window is."""
+            if args.app != "gtk4":
+                return Atspi.Component.get_extents(node, Atspi.CoordType.SCREEN)
+            box = Atspi.Component.get_extents(node, Atspi.CoordType.WINDOW)
+            window = subprocess.run(["xdotool", "search", "--sync", "--onlyvisible", "--pid", str(app.pid), "--name", "GTK4 text survey"],
+                                    capture_output=True, text=True, check=True).stdout.split()[0]
+            # The window's own corner: xdotool's is its frame's, above the title bar.
+            info = subprocess.run(["xwininfo", "-id", window], capture_output=True, text=True, check=True).stdout
+            at = dict(re.findall(r"Absolute upper-left ([XY]):\s+(-?\d+)", info))
+            return types.SimpleNamespace(x=box.x + int(at["X"]), y=box.y + int(at["Y"]), width=box.width, height=box.height)
+
         def text_node(name):
             node = find(name)
             if "Text" in node.get_interfaces():
@@ -363,7 +379,7 @@ def survey(args):
             except AssertionError:
                 result["fields"][name] = dict(missing=[(n.get_role_name(), n.get_name(), d) for n, d in tree()])
                 continue
-            box = Atspi.Component.get_extents(node, Atspi.CoordType.SCREEN)
+            box = extents(node)
             x, y = box.x + box.width // 2, box.y + min(box.height // 2, 14)
             steps = [step("click", lambda: subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True))]
             keys = [("ctrl+Home",), ("Right",), ("Right",), ("ctrl+Right",), ("ctrl+Right",), ("shift+Right",), ("shift+Right",),
@@ -410,7 +426,9 @@ def survey(args):
                 settle(.4, 2)
                 battery["set_caret_7_caret"] = attempt(lambda: Atspi.Text.get_caret_offset(target))
                 battery["set_selection"] = attempt(lambda: Atspi.Text.set_selection(target, 0, 2, 5))
-                battery["add_selection"] = attempt(lambda: Atspi.Text.add_selection(target, 2, 5))
+                # GTK4's text view (4.22) crashes on AddSelection (SIGSEGV).
+                battery["add_selection"] = (attempt(lambda: Atspi.Text.add_selection(target, 2, 5))
+                                            if args.app != "gtk4" or name != "Survey text view" else "crashes GTK4")
                 settle(.4, 2)
                 battery["selections_after"] = attempt(lambda: [(r.start_offset, r.end_offset) for r in
                                                                (Atspi.Text.get_selection(target, i) for i in range(Atspi.Text.get_n_selections(target)))])
@@ -449,7 +467,7 @@ def survey(args):
         except AssertionError:
             (out / "survey.json").write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n")
             raise
-        box = Atspi.Component.get_extents(password, Atspi.CoordType.SCREEN)
+        box = extents(password)
         subprocess.run(["xdotool", "mousemove", str(box.x + 20), str(box.y + box.height // 2), "click", "1"], check=True)
         settle()
         for index in range(14):
@@ -457,7 +475,8 @@ def survey(args):
             node = focused()
             entry["node"] = info(node) if node is not None else None
             result["tab"].append(entry)
-            if node is not None and node.get_role_name() in ("check box", "radio button", "toggle button", "switch"):
+            # Not a toggle button: GTK4's drop-down is one, and Space opens it.
+            if node is not None and node.get_role_name() in ("check box", "radio button", "switch"):
                 result["tab"].append(step("space on " + describe(node), key("space")))
             if node is not None and node.get_role_name() in ("slider", "spin button"):
                 result["tab"].append(step("Right on " + describe(node), key("Right")))
@@ -506,6 +525,26 @@ def compare(zgx, gtk):
         rg = sorted((r["type"], tuple(r["targets"])) for r in g.get("relations", []))
         if rz != rg:
             print(f"   relations: zgx {rz}  gtk4 {rg}")
+    # The keys: per field and key, what was told (each event's kind, and
+    # where a caret moved or text changed) and where the caret and selection
+    # ended, where zgx's differ from GTK4's.
+    def told(step):
+        return [e["type"].removeprefix("object:") + (f" {e['detail1']}" if "caret" in e["type"] or "text-changed" in e["type"] else "")
+                for e in step["events"]]
+    for name in FIELDS:
+        zs, gs = (survey["fields"].get(name, {}).get("steps", []) for survey in (zgx, gtk))
+        print(f"\n== keys in {name}")
+        for a, b in zip(zs, gs):
+            if a["step"] != b["step"]:
+                print(f"   steps differ from {a['step']!r} (zgx) and {b['step']!r} (gtk4)")
+                break
+            if told(a) != told(b) or (a.get("caret"), a.get("selections")) != (b.get("caret"), b.get("selections")):
+                print(f"   {a['step']}: zgx {told(a)} caret {a.get('caret')} {a.get('selections')}")
+                print(f"   {' ' * len(a['step'])}  gtk4 {told(b)} caret {b.get('caret')} {b.get('selections')}")
+    # Tab from the password field: the controls in the order focus reached them.
+    print("\n== Tab from the password field")
+    for survey, who in ((zgx, "zgx"), (gtk, "gtk4")):
+        print(f"   {who}: " + ", ".join(t["focused"] or "none" for t in survey["tab"] if t["step"].startswith("Tab ")))
 
 
 def main():
