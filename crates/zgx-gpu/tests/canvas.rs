@@ -104,6 +104,36 @@ fn paths_gradients_patterns_retain_pixels_and_restore_damage() {
         assert_eq!(gpu.debug_cache_stats().canvas_raster_bytes, 0);
     }
 }
+/// A circle's edge is covered by the area inside it, as Chrome's GPU raster
+/// covers one, not on quarter pixels: along its top, where the circle is
+/// all but flat, within a level of its area (4×4 samples were off by 17,
+/// 191 where 208 is inside).
+#[test]
+fn a_circles_edge_is_covered_by_its_area() {
+    let mut canvas = Canvas::new();
+    canvas.fill(
+        Path::ellipse(Rect::new(0., 0., 110., 110.)).unwrap(),
+        Color(255, 255, 255, 255),
+    );
+    let image = zgx_gpu::canvas::rasterize(&canvas, 110., 110., 1.).unwrap();
+    let alpha = |x: usize, y: usize| image.pixels()[4 * (y * 110 + x) + 3];
+    // The share of each pixel inside the circle, sampled 128 by 128.
+    let inside = [208u8, 226, 240, 250];
+    for (x, want) in (50..54).zip(inside) {
+        let got = alpha(x, 0);
+        assert!(
+            got.abs_diff(want) <= 1,
+            "({x}, 0): {got} where {want} is inside"
+        );
+        // Round the circle, the same.
+        assert!(alpha(0, x).abs_diff(want) <= 1, "(0, {x})");
+        assert!(
+            alpha(109, 109 - x).abs_diff(want) <= 1,
+            "(109, {})",
+            109 - x
+        );
+    }
+}
 #[test]
 fn bounded_raster_rejects_invalid_geometry_and_preserves_alpha() {
     let mut canvas = Canvas::new();

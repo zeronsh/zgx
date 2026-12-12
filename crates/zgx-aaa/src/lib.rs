@@ -2,16 +2,20 @@
 //!
 //! A path's coverage as Chrome rasters it. `fill` is Skia's analytic
 //! anti-aliased fill (`SkScan_AAAPath`), ported: each pixel's coverage worked
-//! out from the area of the path over it. `fill_msaa4` and `stroke_msaa4` are
-//! Chrome's GPU raster: 4x multisampled, each curve flattened and each stroke
-//! tessellated as Skia's GPU backends do. `no_std`; with `std`, a thread
-//! keeps its edge lists from fill to fill.
+//! out from the area of the path over it. `fill_area` covers each pixel by
+//! the path's exact area over it, as Chrome's GPU raster covers a rounded box
+//! or an oval (font-rs's accumulation, edges where they are, not on quarter
+//! pixels). `fill_msaa4` and `stroke_msaa4` are Chrome's GPU raster: 4x
+//! multisampled, each curve flattened and each stroke tessellated as Skia's
+//! GPU backends do. `no_std`; with `std`, a thread keeps its edge lists and
+//! cells from fill to fill.
 #![no_std]
 #![doc(hidden)]
 extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+mod area;
 mod msaa;
 mod raster;
 mod stroke;
@@ -63,6 +67,24 @@ pub struct Mask {
 #[doc(hidden)]
 pub fn fill(points: &[[f32; 2]], verbs: &[Verb], rule: FillRule, clip: Option<[i32; 4]>) -> Mask {
     raster::fill(points, verbs, rule, clip)
+}
+
+/// `points` and `verbs` (device pixels, y down) filled by `rule`, each
+/// pixel's coverage the area of the path over it (its curves flattened to
+/// within a 400th of a pixel): as Chrome's GPU raster covers a rounded
+/// box or a circle analytically, where `fill` (Skia's CPU fill) puts edges
+/// on quarter pixels. Over the path's bounds rounded out, cut to `clip`
+/// (left, top, right, bottom) if given, only the pixels within it worked
+/// out. Where contours cross within a pixel, its winding is their areas
+/// summed, folded by `rule`.
+#[doc(hidden)]
+pub fn fill_area(
+    points: &[[f32; 2]],
+    verbs: &[Verb],
+    rule: FillRule,
+    clip: Option<[i32; 4]>,
+) -> Mask {
+    area::fill_area(points, verbs, rule, clip)
 }
 
 /// Which GPU raster `fill_msaa4` and `stroke_msaa4` follow: Chrome's on
