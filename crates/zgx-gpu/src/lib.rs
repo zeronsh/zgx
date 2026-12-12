@@ -12809,7 +12809,7 @@ impl GpuRenderer {
                                         &mut stats,
                                     ),
                                 };
-                                let mut quad = Quad {
+                                let quad = Quad {
                                     rect: [outer.x, outer.y, outer.width, outer.height],
                                     // Where its box is, to paint only outside it
                                     // (draw.wgsl's shadow): its offset here, its
@@ -12825,13 +12825,12 @@ impl GpuRenderer {
                                     border: corners,
                                     mask: [0., spread, 0., 0.],
                                 };
-                                chrome_shadow(
-                                    &mut quad,
-                                    style,
-                                    shadow,
-                                    item.effects.opacity,
-                                    curved,
-                                );
+                                let quad = match curved {
+                                    true => quad,
+                                    false => {
+                                        chrome_shadow(quad, style, shadow, item.effects.opacity)
+                                    }
+                                };
                                 let hole = own.iter().copied().fold(0., f32::max);
                                 // (Continuous corners' shadows paint under their
                                 // box too: drawn whole.)
@@ -24307,12 +24306,11 @@ fn push_shadow(
 /// (A rounded one moved keeps the blur.)
 #[inline(never)]
 fn chrome_shadow(
-    quad: &mut Quad,
+    mut quad: Quad,
     style: &zgx::scene::QuadStyle,
     shadow: &zgx::scene::BoxShadow,
     opacity: f32,
-    curved: bool,
-) {
+) -> Quad {
     let background = match style
         .decoration
         .as_deref()
@@ -24322,7 +24320,7 @@ fn chrome_shadow(
         _ => style.fill,
     };
     // (Not under a box faded by its opacity, which shows what's under it.)
-    let inset = match background.3 == 255 && opacity >= 1. && !curved {
+    let inset = match background.3 == 255 && opacity >= 1. {
         true => 1.,
         false => 0.,
     };
@@ -24330,7 +24328,7 @@ fn chrome_shadow(
     // (A blur of NaN is none, as the shadow's sigma takes it.)
     let still = shadow.offset.x == 0. && shadow.offset.y == 0.;
     let square = quad.border.iter().all(|r| *r <= 0.) && quad.shape[0] <= 0.;
-    if shadow.blur_radius.max(0.) == 0. && !curved && (still || square) {
+    if shadow.blur_radius.max(0.) == 0. && (still || square) {
         let [x, y, width, height] = quad.fade;
         // The hole: its box (the shadow's, moved back and shrunk by the
         // spread), less the inset.
@@ -24362,11 +24360,12 @@ fn chrome_shadow(
                 1.,
             ];
             quad.mask = NO_MASK;
-            return;
+            return quad;
         }
     }
     quad.mask[1] = spread + inset;
     quad.shape[0] = (quad.shape[0] - inset).max(0.);
+    quad
 }
 /// `push_shadow` for a box large enough to have an interior to leave out.
 #[inline(never)]
