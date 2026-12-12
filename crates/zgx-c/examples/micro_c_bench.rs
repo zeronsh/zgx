@@ -192,7 +192,9 @@ fn state(ui: &mut zgx::widgets::Ui) -> Scene {
     (Box::new(()), step)
 }
 
-/// What the fixed list's rows read: their scratch tree and style indices.
+/// What the fixed list's rows read: their scratch tree and style indices;
+/// in `vscroll-derived`, the state their labels read and the label last
+/// written, lent to zgx as an Odin text proc's is.
 struct Rows {
     tree: Tree,
     w_full: u16,
@@ -201,16 +203,29 @@ struct Rows {
     items: u16,
     bg: u16,
     center: u32,
+    mark: *const c_void,
+    label: String,
 }
 /// Row `index` of the fixed list, as an Odin row proc writes it.
 unsafe extern "C" fn fixed_row(data: *mut c_void, _: *mut c_void, index: u64, out: *mut RawTree) {
     // SAFETY: the bench's `Rows`, alive while the list is.
     let rows = unsafe { &mut *data.cast::<Rows>() };
     let index = index as usize;
+    let derived = !rows.mark.is_null();
     let t = &mut rows.tree;
     t.clear();
-    t.str(extra::TEXT, fixed_label(index));
-    let label = t.element(kind::TEXT, &[], &[]);
+    let label = if derived {
+        // The label as a text proc: the bench's `Rows`, and the row's index.
+        let given = RawProp {
+            b: data as u64,
+            c: index as u64,
+            ..prop(extra::TEXT, tag::FN, 0, derived_text as *const () as u64)
+        };
+        t.element(kind::TEXT, &[given], &[])
+    } else {
+        t.str(extra::TEXT, fixed_label(index));
+        t.element(kind::TEXT, &[], &[])
+    };
     t.element(
         kind::ROW,
         &[
@@ -226,7 +241,44 @@ unsafe extern "C" fn fixed_row(data: *mut c_void, _: *mut c_void, index: u64, ou
     unsafe { *out = t.raw() };
 }
 
+/// Row `user`'s label in `vscroll-derived`, as an Odin text proc writes
+/// it: formatted, copied into a buffer of its own and lent to zgx.
+unsafe extern "C" fn derived_text(data: *mut c_void, user: *mut c_void, out: *mut RawProp) {
+    // SAFETY: the bench's `Rows`, alive while the list is.
+    let rows = unsafe { &mut *data.cast::<Rows>() };
+    // SAFETY: a live state.
+    let mark = unsafe { zgx_c::zgx_state_int_get(rows.mark) };
+    // Formatted into a buffer kept between calls, as `fmt.tprintf` writes
+    // to the temporary arena (no allocation of its own) and the bindings
+    // copy it into theirs.
+    rows.label.clear();
+    micro_harness::write_derived_label(&mut rows.label, user as usize, mark);
+    // SAFETY: zgx's to write.
+    unsafe {
+        *out = RawProp {
+            b: rows.label.len() as u64,
+            ..prop(extra::TEXT, tag::STR, 0, rows.label.as_ptr() as u64)
+        }
+    };
+}
+
+fn derived_list(ui: &mut zgx::widgets::Ui) -> Scene {
+    // SAFETY: the window's runtime, live while it runs.
+    let mark = unsafe { zgx_c::zgx_state_int_new(&ui.runtime, 0) };
+    let (rows, mut scroll) = list_of_rows(ui, mark);
+    let step: Box<dyn FnMut(usize)> = Box::new(move |op| {
+        scroll(op);
+        // SAFETY: held for the bench's life.
+        unsafe { zgx_c::zgx_state_int_set(mark, op as i64 + 1) };
+    });
+    (rows, step)
+}
+
 fn fixed_list(ui: &mut zgx::widgets::Ui) -> Scene {
+    list_of_rows(ui, std::ptr::null())
+}
+
+fn list_of_rows(ui: &mut zgx::widgets::Ui, mark: *const c_void) -> Scene {
     // SAFETY: the window's runtime, live while it runs.
     let offset = unsafe { zgx_c::zgx_state_f32_new(&ui.runtime, 0.) };
     let center = zgx_c::WORDS
@@ -241,6 +293,8 @@ fn fixed_list(ui: &mut zgx::widgets::Ui) -> Scene {
         items: style("items"),
         bg: style("bg"),
         center,
+        mark,
+        label: String::new(),
     });
     let data: *mut Rows = &mut *rows;
     let mut t = Tree::new();
@@ -406,7 +460,10 @@ fn main() {
             "state" => state(ui),
             "vscroll-fixed" => fixed_list(ui),
             "vscroll-variable" => measured_list(ui),
-            other => panic!("SCENE {other}: state, vscroll-fixed or vscroll-variable (zgx-c)"),
+            "vscroll-derived" => derived_list(ui),
+            other => panic!(
+                "SCENE {other}: state, vscroll-fixed, vscroll-variable or vscroll-derived (zgx-c)"
+            ),
         }),
     );
 }
