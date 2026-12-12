@@ -104,6 +104,12 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
             let _ = write!(family, ",'{name}'");
         }
     }
+    // zgx's named family falls back to the system's, as zgx-dom writes it
+    // (`family_css`): with no generic, Chrome would fall back to its
+    // standard font (Times) first.
+    if face.family.is_some() {
+        family.push_str(",system-ui,sans-serif");
+    }
     let mut style = format!(
         "position:absolute;left:{x}px;top:{y}px;width:{w}px;font:{}{} {}px/{}px {family};color:{}",
         if face.italic { "italic " } else { "" },
