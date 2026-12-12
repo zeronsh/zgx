@@ -3414,10 +3414,16 @@ mod tests {
 
     /// A compact's size: an entry holds one, and the cache moves entries,
     /// inline up to a size and by a call to `memcpy` past it. A field added
-    /// changes this only where it must: say so, measured.
+    /// changes this only where it must: say so, measured. It is its four
+    /// `u32`s and its two `SmallVec`s, as built: 72 bytes, or 64 where
+    /// smallvec's `union` feature is on (zgx-gpu turns it on, so a test run
+    /// with it unifies to that).
     #[test]
     fn a_compact_is_no_larger() {
-        assert_eq!(size_of::<Compact>(), 72);
+        let spans = size_of::<smallvec::SmallVec<[Range<u32>; 1]>>();
+        let lines = size_of::<smallvec::SmallVec<[(Range<u32>, Option<f32>); 1]>>();
+        assert_eq!(size_of::<Compact>(), 4 * size_of::<u32>() + spans + lines);
+        assert!(size_of::<Compact>() <= 72, "{}", size_of::<Compact>());
     }
     /// Where every word of a text sets one line height, its broken lines
     /// take that one without looking at their words: the size looking at
