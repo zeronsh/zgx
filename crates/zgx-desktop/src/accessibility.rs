@@ -5314,6 +5314,29 @@ mod vocabulary_tests {
         assert_eq!(find(&nodes, accesskit::Role::Label).len(), 1);
     }
 
+    /// A heading reads as text, as a browser's does: AccessKit's text
+    /// ranges over its runs, which every adapter reads (AT-SPI's Text,
+    /// macOS's characters and strings, UIA's TextPattern), not its name
+    /// alone.
+    #[test]
+    fn a_heading_reads_as_text_to_every_platform() {
+        let mut ui = Ui::new(400., 300.);
+        ui.mount(column().child(text("Inbox").heading(1)));
+        ui.prepare_frame();
+        let mut adapter = AccessibilityTree::new();
+        let update = adapter.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "T", 1.);
+        let tree = accesskit_consumer::Tree::new(update, true);
+        fn heading<'a>(node: accesskit_consumer::Node<'a>) -> Option<accesskit_consumer::Node<'a>> {
+            if node.role() == accesskit::Role::Heading {
+                return Some(node);
+            }
+            node.children().find_map(heading)
+        }
+        let heading = heading(tree.state().root()).expect("a heading");
+        assert!(heading.supports_text_ranges());
+        assert_eq!(heading.document_range().text(), "Inbox");
+    }
+
     #[test]
     fn a_heading_holding_text_is_named_by_it_and_reads_it_once() {
         // As markdown's headings are built: a box of styled runs.
