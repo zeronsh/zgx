@@ -6,9 +6,13 @@
 //! there, and its theme (`Net/ThemeName`), dark where XFCE's dark themes
 //! are: on XFCE the settings portal, where one runs, answers with GNOME's
 //! defaults, not the person's settings. Read with the system's other
-//! settings (`system_colors::sync`): at startup and as a window is
-//! activated, which is where a change made in the settings app arrives.
-use std::sync::atomic::{AtomicBool, Ordering};
+//! settings (`system_colors::sync`): at startup, as a window is activated,
+//! and as the manager changes them (`watch`: a setting changed in XFCE's or
+//! GNOME's settings app, xsettingsd reloaded), as GTK follows them.
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use x11rb::{
     connection::Connection, protocol::xproto::ConnectionExt as _, rust_connection::RustConnection,
 };
@@ -21,6 +25,131 @@ static ON_X11: AtomicBool = AtomicBool::new(false);
 /// demand.
 pub(crate) fn enable() {
     ON_X11.store(true, Ordering::Relaxed);
+}
+
+/// Follows the session's settings manager until dropped.
+pub(crate) struct Watcher {
+    connection: Arc<RustConnection>,
+    /// A window of the watcher's own: a message to it ends the watch.
+    wake: u32,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        use x11rb::protocol::xproto::{ClientMessageEvent, EventMask};
+        let wake = ClientMessageEvent::new(32, self.wake, x11rb::NONE, [0u32; 5]);
+        let _ = self
+            .connection
+            .send_event(false, self.wake, EventMask::NO_EVENT, wake);
+        let _ = self.connection.flush();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+/// Follow the settings manager: `changed` runs (on the watcher's thread)
+/// whenever its settings change, or a manager starts or goes, as GTK hears
+/// them: a `PropertyNotify` of `_XSETTINGS_SETTINGS` on the manager's
+/// window, a `MANAGER` message on the root for a new one, the old one's
+/// window destroyed. On a connection of its own, asleep until one comes.
+/// None without an X server.
+pub(crate) fn watch(changed: impl Fn() + Send + 'static) -> Option<Watcher> {
+    use x11rb::protocol::{
+        Event,
+        xproto::{ChangeWindowAttributesAux, CreateWindowAux, EventMask, WindowClass},
+    };
+    let (connection, screen) = x11rb::connect(None).ok()?;
+    let connection = Arc::new(connection);
+    let root = connection.setup().roots.get(screen)?.root;
+    let atom = |name: &str| {
+        Some(
+            connection
+                .intern_atom(false, name.as_bytes())
+                .ok()?
+                .reply()
+                .ok()?
+                .atom,
+        )
+    };
+    let selection = atom(&format!("_XSETTINGS_S{screen}"))?;
+    let property = atom("_XSETTINGS_SETTINGS")?;
+    let manager = atom("MANAGER")?;
+    let wake = connection.generate_id().ok()?;
+    connection
+        .create_window(
+            0,
+            wake,
+            root,
+            -1,
+            -1,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_ONLY,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .ok()?;
+    // A new manager announces itself to the root's structure listeners.
+    connection
+        .change_window_attributes(
+            root,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
+        )
+        .ok()?;
+    let follow = {
+        let connection = connection.clone();
+        move || {
+            let owner = connection
+                .get_selection_owner(selection)
+                .ok()
+                .and_then(|owner| owner.reply().ok())
+                .map_or(x11rb::NONE, |reply| reply.owner);
+            if owner != x11rb::NONE {
+                let _ = connection.change_window_attributes(
+                    owner,
+                    &ChangeWindowAttributesAux::new()
+                        .event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY),
+                );
+            }
+            let _ = connection.flush();
+            owner
+        }
+    };
+    let mut owner = follow();
+    let watched = connection.clone();
+    let worker = std::thread::Builder::new()
+        .name("zgx-xsettings".into())
+        .spawn(move || {
+            while let Ok(event) = watched.wait_for_event() {
+                match event {
+                    Event::ClientMessage(message) if message.window == wake => return,
+                    Event::PropertyNotify(notify)
+                        if notify.window == owner && notify.atom == property =>
+                    {
+                        changed()
+                    }
+                    Event::ClientMessage(message)
+                        if message.type_ == manager && message.data.as_data32()[1] == selection =>
+                    {
+                        owner = follow();
+                        changed();
+                    }
+                    Event::DestroyNotify(destroyed) if destroyed.window == owner => {
+                        owner = follow();
+                        changed();
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .ok()?;
+    Some(Watcher {
+        connection,
+        wake,
+        worker: Some(worker),
+    })
 }
 
 /// The settings zgx takes from XSETTINGS.
@@ -54,6 +183,11 @@ pub(crate) struct Settings {
     /// multiplies its text size (`text-scaling-factor`). The window's scale
     /// takes it (winit's `desktop_scale`, as Chrome's).
     pub font_dpi: Option<u32>,
+    /// `Gtk/EnableAnimations`: GNOME's and XFCE's animations on or off.
+    pub animations: Option<bool>,
+    /// `Net/DoubleClickDistance`: how far, in pixels, a second press may land
+    /// from the first and still double-click.
+    pub double_click_distance: Option<u32>,
 }
 
 /// The settings the session's manager publishes now: none off X11, or with
@@ -188,6 +322,8 @@ fn parse(data: &[u8]) -> Settings {
                     b"Net/CursorBlinkTime" => settings.cursor_blink_time = positive,
                     b"Gtk/CursorBlinkTimeout" => settings.cursor_blink_timeout = positive,
                     b"Xft/DPI" => settings.font_dpi = positive,
+                    b"Gtk/EnableAnimations" => settings.animations = Some(value != 0),
+                    b"Net/DoubleClickDistance" => settings.double_click_distance = positive,
                     _ => {}
                 }
             }
@@ -287,6 +423,8 @@ mod tests {
                     ("Gtk/FontName", Value::Str("Noto Sans Bold 10")),
                     ("Gtk/TitlebarDoubleClick", Value::Str("minimize")),
                     ("Net/DoubleClickTime", Value::Int(650)),
+                    ("Net/DoubleClickDistance", Value::Int(9)),
+                    ("Gtk/EnableAnimations", Value::Int(0)),
                     ("Xft/DPI", Value::Int(98_304)),
                     ("Net/DndDragThreshold", Value::Int(14)),
                     ("Gtk/OverlayScrolling", Value::Int(0)),
@@ -310,6 +448,8 @@ mod tests {
                     cursor_blink_time: Some(1000),
                     cursor_blink_timeout: Some(7),
                     font_dpi: Some(98_304),
+                    animations: Some(false),
+                    double_click_distance: Some(9),
                 },
                 "big endian: {big}"
             );

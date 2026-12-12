@@ -79,7 +79,11 @@ fn tokens() -> Vec<(TokenId, TokenInput)> {
         } else {
             Vec::new()
         };
-        if settings.reduced_motion {
+        if linux_reduced_motion(
+            settings.reduced_motion,
+            crate::x11_settings::current().animations,
+            settings.animations,
+        ) {
             tokens.extend(still());
         }
         // GNOME's colours for menus, focus and scrollbars, under high
@@ -347,7 +351,11 @@ fn preferences() -> SystemPreferences {
     {
         let settings = crate::linux_appearance::current();
         SystemPreferences {
-            reduced_motion: settings.reduced_motion,
+            reduced_motion: linux_reduced_motion(
+                settings.reduced_motion,
+                crate::x11_settings::current().animations,
+                settings.animations,
+            ),
             increased_contrast: settings.contrast,
             // On X11 with no compositor, nothing shows through a window.
             reduced_transparency: !crate::x11_settings::composited(),
@@ -554,6 +562,8 @@ pub(crate) fn sync(ui: &zgx::widgets::Ui) {
     #[cfg(target_os = "linux")]
     {
         let x11 = crate::x11_settings::current();
+        let area = linux_double_click_area(x11.double_click_distance);
+        ui.input.set_double_click_area(area, area);
         if let Some(ms) = x11.double_click {
             ui.input
                 .set_double_click_time(std::time::Duration::from_millis(ms.into()));
@@ -582,6 +592,29 @@ pub(crate) fn sync(ui: &zgx::widgets::Ui) {
         crate::linux_appearance::current().text_scale,
         crate::x11_settings::current().font_dpi,
     ));
+}
+
+/// Whether motion is reduced on Linux: the accessibility setting
+/// (`reduced-motion`), or the desktop's animations turned off, as XSETTINGS
+/// say on X11 (`Gtk/EnableAnimations`, which GTK takes there), else as
+/// GNOME's `enable-animations` says. Turning animations on leaves the
+/// accessibility setting standing.
+#[cfg(any(target_os = "linux", test))]
+fn linux_reduced_motion(
+    accessibility: bool,
+    x11_animations: Option<bool>,
+    animations: Option<bool>,
+) -> bool {
+    accessibility || !x11_animations.or(animations).unwrap_or(true)
+}
+
+/// The double-click box on Linux, in points: a second press within
+/// `Net/DoubleClickDistance` (XSETTINGS, X11) of the first, else within 5,
+/// GTK's `gtk-double-click-distance` default, which GTK takes on Wayland and
+/// Qt by default too.
+#[cfg(any(target_os = "linux", test))]
+fn linux_double_click_area(x11_distance: Option<u32>) -> f32 {
+    2. * x11_distance.unwrap_or(5) as f32
 }
 
 /// The factor text takes from GNOME's text size (`text-scaling-factor`,
@@ -1085,5 +1118,21 @@ mod blink_tests {
         // GNOME's X11 session: Xft/DPI (120 here) holds it, and the window's
         // scale with it.
         assert_eq!(super::linux_text_scale(Some(1.25), Some(122_880)), 1.);
+    }
+
+    #[test]
+    fn animations_off_reduce_motion_and_on_leave_the_accessibility_setting() {
+        assert!(!super::linux_reduced_motion(false, None, None));
+        assert!(super::linux_reduced_motion(false, None, Some(false)));
+        assert!(super::linux_reduced_motion(true, None, Some(true)));
+        // X11: XSETTINGS over the portal's GNOME setting.
+        assert!(super::linux_reduced_motion(false, Some(false), Some(true)));
+        assert!(!super::linux_reduced_motion(false, Some(true), Some(false)));
+    }
+
+    #[test]
+    fn double_click_box_is_gtks() {
+        assert_eq!(super::linux_double_click_area(None), 10.);
+        assert_eq!(super::linux_double_click_area(Some(9)), 18.);
     }
 }
