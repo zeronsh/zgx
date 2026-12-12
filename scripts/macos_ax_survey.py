@@ -13,8 +13,18 @@ reads each window through the AX API (scripts/macos_ax_survey/ax_survey.swift):
 every element's attributes, parameterized attributes and actions, each
 text's lines, selection, style runs and bounds, and the notifications a
 few steps raise, done through accessibility as VoiceOver does them (focus,
-a selection, an edit, a press, an increment). Writes appkit.json and
-zgx.json, and prints, control by control, where they differ.
+a selection, an edit, a press, an increment). Then, each app launched again,
+real keys in the entry, text view and password field (arrows, Option by
+word, Command to a line's or the text's ends, Shift selecting, a character
+typed and deleted, Command+A), with the focus, selection and notifications
+after each, and the focus after each Tab from the password field. Writes
+appkit.json and zgx.json, and prints, control by control and key by key,
+where they differ.
+
+With `--on-ci` (only where CI=true: CI's macOS runner, no one at it), no
+idle check, and the Tab walk runs twice, with macOS's keyboard navigation
+off (AppleKeyboardUIMode 0, the default: Tab goes between text fields and
+lists) and on (2), the setting written before each app is launched.
 
 With `--check`, zgx's window alone, each check asserting what AppKit's
 control gives (exit 1 on a failure):
@@ -60,6 +70,7 @@ Needs this terminal to be allowed to control the computer; exits 2 if not.
 """
 import argparse
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -70,7 +81,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 NAMES = [
     "Survey entry", "Survey text view", "Survey password", "Survey button", "Survey check",
     "Survey scale", "Survey spin", "One", "Two", "Survey drop down", "Survey combo",
-    "Survey progress", "Survey", "Plain bold and struck end",
+    "Survey progress", "Survey", "Plain bold and struck end", "Survey tabs", "Tab one", "Tab two",
 ]
 # Attributes whose values differ by app or place, not by kind.
 NOISY = {"AXPosition", "AXSize", "AXFrame", "AXWindow", "AXTopLevelUIElement", "AXParent",
@@ -104,14 +115,17 @@ def may_show_windows():
     return time.time() - idle * 60 <= until + 1, idle
 
 
-def survey(binary, args, tool):
+ON_CI = False
+
+
+def survey(binary, args, tool, mode="survey"):
     shown, idle = may_show_windows()
-    if not shown:
+    if not shown and not ON_CI:
         sys.exit(f"the Mac has been idle {idle:.0f} min, not 20: windows would take a user's focus")
     app = subprocess.Popen([str(binary), *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         time.sleep(2)
-        run = subprocess.run([str(tool), str(app.pid)], capture_output=True, text=True, timeout=180)
+        run = subprocess.run([str(tool), str(app.pid), mode], capture_output=True, text=True, timeout=300)
         if run.returncode == 3:
             sys.exit(2)
         if run.returncode != 0:
@@ -181,6 +195,32 @@ def compare(appkit, zgx):
                 print(f"     {who} (value after {s.get('value after')!r}):")
                 for h in s.get("heard", []):
                     print(f"       {h['notification']} {h['element']} {h.get('value')!r} {h.get('selection')} {json.dumps(h.get('info'), sort_keys=True)}")
+    compare_keys(appkit, zgx)
+
+
+def told(step):
+    return [h["notification"] + " @" + h["element"] for h in step.get("heard", [])]
+
+
+def compare_keys(appkit, zgx):
+    """Key by key in each field: the notifications told, the focus and its
+    selection after, where zgx's differ from AppKit's."""
+    for name, a in (appkit.get("keys") or {}).items():
+        z = (zgx.get("keys") or {}).get(name, {})
+        print(f"\n== keys in {name}")
+        if a.get("error") or z.get("error"):
+            print(f"   appkit {a.get('error')}  zgx {z.get('error')}")
+            continue
+        for sa, sz in zip(a["steps"], z.get("steps", [])):
+            if told(sa) != told(sz) or sa.get("selection") != sz.get("selection") or sa.get("focused") != sz.get("focused"):
+                print(f"   {sa['step']}: appkit {told(sa)} at {sa.get('focused')} {sa.get('selection')}")
+                print(f"   {' ' * len(sa['step'])}  zgx    {told(sz)} at {sz.get('focused')} {sz.get('selection')}")
+        print(f"   value after: appkit {a.get('value after')!r}  zgx {z.get('value after')!r}")
+    for mode in sorted(appkit.get("tabs") or {}):
+        print(f"\n== Tab from the password field, keyboard navigation {mode}")
+        for who, report in (("appkit", appkit), ("zgx", zgx)):
+            walk = (report.get("tabs") or {}).get(mode, [])
+            print(f"   {who}: " + ", ".join(str(t.get("focused")) for t in walk))
 
 
 def check_stepper(zgx):
@@ -457,9 +497,14 @@ def main():
     parser.add_argument("--output", type=pathlib.Path, required=True)
     parser.add_argument("--check", action="append", choices=sorted(CHECKS),
                         help="zgx alone, asserting this check (repeatable)")
+    parser.add_argument("--on-ci", action="store_true", help="on CI's macOS runner: no idle check, both Tab modes")
     args = parser.parse_args()
+    global ON_CI
+    if args.on_ci and os.environ.get("CI") != "true":
+        sys.exit("--on-ci is for CI's runner (CI=true): it changes the keyboard navigation setting")
+    ON_CI = args.on_ci
     shown, idle = may_show_windows()
-    if not shown:
+    if not shown and not ON_CI:
         sys.exit(f"the Mac has been idle {idle:.0f} min, not 20: windows would take a user's focus")
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -468,6 +513,15 @@ def main():
             subprocess.run(["swiftc", "-O", str(HERE / "macos_ax_survey" / source), "-o", str(out)], check=True)
         appkit = None if args.check else survey(reference, ["60"], tool)
         zgx = survey(args.zgx, [], tool)
+        for report, binary, extra in ((appkit, reference, ["60"]), (zgx, args.zgx, [])):
+            if report is None:
+                continue
+            report["keys"] = survey(binary, extra, tool, "keys")["keys"]
+            report["tabs"] = {}
+            for keyboard in ((0, 2) if ON_CI else (None,)):
+                if keyboard is not None:
+                    subprocess.run(["defaults", "write", "-g", "AppleKeyboardUIMode", "-int", str(keyboard)], check=True)
+                report["tabs"][str(keyboard if keyboard is not None else "as set")] = survey(binary, extra, tool, "tabs")["tabs"]
     for name, report in (("appkit", appkit), ("zgx", zgx)):
         if report is not None:
             (args.output / f"{name}.json").write_text(json.dumps(report, indent=1, sort_keys=True))

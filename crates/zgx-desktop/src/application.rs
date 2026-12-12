@@ -4636,10 +4636,17 @@ impl Host {
         }
         match request.action {
             accesskit::Action::Focus => {
-                self.context
-                    .ui
-                    .input
-                    .focus(&self.context.ui.scene, Some(node));
+                let (input, scene) = (&self.context.ui.input, &self.context.ui.scene);
+                // An assistive technology moving focus into a single-line
+                // field selects its text where the platform's own fields do
+                // (AppKit's for VoiceOver, GTK's for Orca), as Tab does; not
+                // on Windows, where UI Automation's SetFocus on a Win32 or
+                // WPF edit leaves its caret.
+                if cfg!(target_os = "windows") {
+                    input.focus(scene, Some(node));
+                } else {
+                    input.navigate_focus(scene, Some(node));
+                }
             }
             accesskit::Action::ScrollIntoView => {
                 match request.data {
@@ -5304,6 +5311,7 @@ impl Host {
         }
         crate::system_colors::sync(&self.context.ui);
         crate::scrollers::sync(&self.context.ui);
+        crate::keyboard_access::sync(&self.context.ui);
         // A trackpad pushed past an edge stretches it, as AppKit's views do.
         self.context
             .ui
@@ -6736,6 +6744,7 @@ impl Host {
                 // The user may have changed the accent while it was at the back.
                 crate::system_colors::sync(&self.context.ui);
                 crate::scrollers::sync(&self.context.ui);
+                crate::keyboard_access::sync(&self.context.ui);
                 zgx_gpu::present_log::log(|| "window-focus true".into());
                 // AppKit may have reset the cursor while another app had it.
                 self.native_cursor = None;

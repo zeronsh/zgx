@@ -5,20 +5,26 @@
 // bounds through the parameterized attributes VoiceOver reads; then the
 // notifications each of a few steps raises (focus, a selection, an edit,
 // a press, an increment), done through accessibility as VoiceOver does
-// them. Sends no input events.
+// them, and the echo of a few keys typed. With `keys`, real keys in each
+// field instead (arrows, by word and line, selecting, typing, deleting),
+// with the focused element, its selection and the notifications after each;
+// with `tabs`, the focus after each Tab from the password field. Keys are
+// posted to the app's process alone.
 //
 //     swiftc -O scripts/macos_ax_survey/ax_survey.swift -o /tmp/ax_survey
-//     /tmp/ax_survey <pid>
+//     /tmp/ax_survey <pid> [survey|keys|tabs]
 //
 // Exits 3 when this process may not use other apps' accessibility.
 import AppKit
 import ApplicationServices
 
 let arguments = CommandLine.arguments
-guard arguments.count == 2, let pid = pid_t(arguments[1]) else {
-    FileHandle.standardError.write("usage: ax_survey <pid>\n".data(using: .utf8)!)
+guard (2...3).contains(arguments.count), let pid = pid_t(arguments[1]) else {
+    FileHandle.standardError.write("usage: ax_survey <pid> [survey|keys|tabs]\n".data(using: .utf8)!)
     exit(2)
 }
+let mode = arguments.count == 3 ? arguments[2] : "survey"
+guard ["survey", "keys", "tabs"].contains(mode) else { exit(2) }
 guard AXIsProcessTrusted() else { exit(3) }
 let app = AXUIElementCreateApplication(pid)
 AXUIElementSetMessagingTimeout(app, 5)
@@ -251,6 +257,26 @@ func perform(_ action: String) -> (AXUIElement) -> AXError {
     { AXUIElementPerformAction($0, action as CFString) }
 }
 
+// Keys, as a user's reach the app: posted to its process alone. When the
+// last went is reported, so the next run's idle check can tell them from a
+// user's (they reset HIDIdleTime).
+var ownInputUntil = 0.0
+func key(_ code: CGKeyCode, _ text: String?, _ flags: CGEventFlags = []) {
+    // Arrows carry the numeric pad and function flags, as a keyboard's do.
+    let arrow: CGEventFlags = (123...126).contains(code) ? [.maskNumericPad, .maskSecondaryFn] : []
+    for down in [true, false] {
+        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
+        event.flags = flags.union(arrow)
+        if let text {
+            let units = Array(text.utf16)
+            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        }
+        event.postToPid(pid)
+    }
+    ownInputUntil = Date().timeIntervalSince1970
+}
+
+func surveySteps() {
 step("focus the entry", "Survey entry", set(kAXFocusedAttribute, kCFBooleanTrue))
 step("select the entry's first word", "Survey entry", set("AXSelectedTextRange", range(0, 5)))
 step("set the entry's value", "Survey entry",
@@ -332,21 +358,7 @@ closeMenu("close the drop-down", "Survey drop down")
 
 // Typing, as a user's keys reach a field: what each key's echo tells
 // (AXValueChanged's userInfo: AXTextEditType typing, the text it inserted
-// or deleted), which VoiceOver speaks. The keys go to this app's process
-// alone; when the last went is reported, so the next run's idle check can
-// tell them from a user's (they reset HIDIdleTime).
-var ownInputUntil = 0.0
-func key(_ code: CGKeyCode, _ text: String?) {
-    for down in [true, false] {
-        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
-        if let text {
-            let units = Array(text.utf16)
-            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-        }
-        event.postToPid(pid)
-    }
-    ownInputUntil = Date().timeIntervalSince1970
-}
+// or deleted), which VoiceOver speaks.
 func typed(_ name: String, _ target: String, _ keys: [(CGKeyCode, String?)]) {
     guard let element = byName[target] else {
         steps.append(["step": name, "error": "no element named \(target)"])
@@ -370,11 +382,121 @@ func typed(_ name: String, _ target: String, _ keys: [(CGKeyCode, String?)]) {
 // Virtual key codes: 0 is A, 11 B, 51 Delete (backspace).
 typed("type into the entry", "Survey entry", [(0, "a"), (11, "b"), (51, nil)])
 typed("type into the password", "Survey password", [(0, "a"), (51, nil)])
+}
+
+// The focused element: its name, and its selection if it has one.
+func focusedNow() -> [String: Any] {
+    guard let focused = attribute(app, kAXFocusedUIElementAttribute) else { return ["focused": NSNull()] }
+    let element = focused as! AXUIElement
+    var out: [String: Any] = ["focused": label(element)]
+    if let range = attribute(element, "AXSelectedTextRange") { out["selection"] = describe(range) }
+    return out
+}
+// Runs the loop until no notification comes for `quiet` s, or `limit` s.
+func settle(quiet: Double = 0.3, limit: Double = 2) {
+    let end = Date().addingTimeInterval(limit)
+    var last = (count: heard.count, at: Date())
+    while Date() < end {
+        pump(0.05)
+        if heard.count != last.count {
+            last = (heard.count, Date())
+        } else if Date().timeIntervalSince(last.at) > quiet {
+            break
+        }
+    }
+}
+
+// Virtual key codes: 123 left, 124 right, 125 down, 126 up, 48 Tab, 49
+// space, 51 Delete, 18 the 1 key ("!" with Shift).
+let keyCodes: [String: CGKeyCode] = ["left": 123, "right": 124, "down": 125, "up": 126, "tab": 48, "space": 49,
+                                     "delete": 51]
+/// A key by its name: "shift+opt+right", "cmd+a", "type !".
+func press(_ name: String) {
+    if name.hasPrefix("type ") {
+        let text = String(name.dropFirst(5))
+        key(text == "!" ? 18 : 0, text, text == "!" ? .maskShift : [])
+        return
+    }
+    var flags: CGEventFlags = []
+    let parts = name.split(separator: "+").map(String.init)
+    for modifier in parts.dropLast() {
+        flags.insert(["cmd": .maskCommand, "opt": .maskAlternate, "shift": .maskShift,
+                      "ctrl": .maskControl][modifier]!)
+    }
+    let last = parts.last!
+    if let code = keyCodes[last] {
+        key(code, nil, flags)
+    } else {
+        key(0, last, flags)  // "a": the A key
+    }
+}
+func keyStep(_ name: String) -> [String: Any] {
+    heard.removeAll()
+    press(name)
+    settle()
+    var out = focusedNow()
+    out["step"] = name
+    out["heard"] = heard
+    return out
+}
+
+// Real keys in each field, as the Windows survey presses them, in macOS's
+// bindings: by word with Option, to a line's end with Command+Right, the
+// text's start and end with Command+Up and Down.
+func keySteps() -> [String: Any] {
+    var fields: [String: Any] = [:]
+    for name in ["Survey entry", "Survey text view", "Survey password"] {
+        guard let element = byName[name] else {
+            fields[name] = ["error": "no element named \(name)"]
+            continue
+        }
+        heard.removeAll()
+        let result = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        settle()
+        var focus = focusedNow()
+        focus["step"] = "focus"
+        focus["result"] = result.rawValue
+        focus["heard"] = heard
+        var steps: [[String: Any]] = [focus]
+        var keys = ["cmd+up", "right", "right", "opt+right", "opt+right", "shift+right", "shift+right",
+                    "shift+opt+right", "left", "cmd+right", "type !", "delete"]
+        if name == "Survey text view" {
+            keys += ["cmd+up", "down", "down", "up", "shift+down", "cmd+right", "cmd+down", "cmd+up"]
+        }
+        keys += ["cmd+a", "left"]
+        for k in keys { steps.append(keyStep(k)) }
+        fields[name] = ["steps": steps, "value after": describe(attribute(element, kAXValueAttribute))]
+    }
+    return fields
+}
+
+// Tab from the password field: where the focus goes, 14 times.
+func tabSteps() -> [[String: Any]] {
+    guard let password = byName["Survey password"] else { return [["error": "no password field"]] }
+    _ = AXUIElementSetAttributeValue(password, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    settle()
+    var walk: [[String: Any]] = [focusedNow()]
+    for _ in 0..<14 {
+        var out = keyStep("tab")
+        out.removeValue(forKey: "heard")
+        walk.append(out)
+    }
+    return walk
+}
+
+var keysReport: [String: Any] = [:]
+var tabsReport: [[String: Any]] = []
+switch mode {
+case "keys": keysReport = keySteps()
+case "tabs": tabsReport = tabSteps()
+default: surveySteps()
+}
 
 let report: [String: Any] = [
-    "own input until": ownInputUntil,
-    "elements": elements, "steps": steps, "registered": registered,
+    "own input until": ownInputUntil, "mode": mode,
+    "elements": mode == "survey" ? elements : [], "steps": steps, "registered": registered,
     "focused": describe(attribute(app, kAXFocusedUIElementAttribute)),
+    "keys": keysReport, "tabs": tabsReport,
 ]
 let data = try! JSONSerialization.data(withJSONObject: report, options: [.sortedKeys, .prettyPrinted])
 FileHandle.standardOutput.write(data)

@@ -80,6 +80,7 @@ pub mod file_dialog;
 /// IBus over D-Bus on X11 (`ibus::choose`), the vendored winit opening no XIM.
 #[cfg(all(target_os = "linux", zgx_winit_patched))]
 mod ibus;
+mod keyboard_access;
 #[cfg(target_os = "linux")]
 mod linux_dbus;
 #[cfg(target_os = "linux")]
