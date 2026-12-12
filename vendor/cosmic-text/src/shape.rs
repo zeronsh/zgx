@@ -1884,17 +1884,25 @@ pub fn ascii_breaks(before: u8, after: u8) -> bool {
     }
 }
 
-/// zgx: whether Blink keeps a line whole between `before`, ASCII
-/// punctuation, and `after`, where UAX #14 may break: `after` printable ASCII
-/// too and `ascii_breaks` saying no. Only after punctuation do the two
-/// differ (between printable ASCII characters; DEL, a control character,
-/// aside), so a break loop asks it where it already reads a punctuation
-/// mark before its break, and a break after a space or a letter costs
-/// nothing more.
+/// zgx: whether Blink keeps a line whole between `before` and `after`,
+/// printable ASCII each, where UAX #14 may break: `ascii_breaks` says no.
+/// The two differ only past punctuation (DEL, a control character, aside):
+/// between two marks, read here, out of line (where a break loop already
+/// leaves its fast path), or a letter or digit after '!', '/', '|' or '}'
+/// (`ascii_keeps_word`).
 #[cold]
 #[inline(never)]
 pub fn ascii_keeps_after(before: u8, after: char) -> bool {
     matches!(after, '!'..='\x7f') && !ascii_breaks(before, after as u8)
+}
+
+/// zgx: whether Blink keeps `before`, punctuation, with `after`, not
+/// punctuation, where UAX #14 breaks: a letter or digit after '!', '/', '|'
+/// or '}' (a URL's path, "a!b"). Every other pair of a mark and what isn't
+/// one breaks, or doesn't, in both.
+#[inline(always)]
+pub fn ascii_keeps_word(before: char, after: char) -> bool {
+    matches!(before, '!' | '/' | '|' | '}') && after.is_ascii_alphanumeric()
 }
 
 /// zgx patch: `plain_words` for a line `plain_line` accepted: its words,
@@ -1907,12 +1915,14 @@ pub fn line_words(line: &str, mut word: impl FnMut(Range<usize>, bool)) -> bool 
             let after = line[end_lb..].chars().next();
             if let (Some(a), Some(b)) = (before, after) {
                 if a.is_ascii_punctuation() {
-                    // zgx: no break where Chrome's has none.
-                    if ascii_keeps_after(a as u8, b) {
-                        continue;
-                    }
+                    // Two marks: shaping's path, which may keep them as one
+                    // (`ascii_keeps_after`, a ligature).
                     if b.is_ascii_punctuation() {
                         return false;
+                    }
+                    // zgx: no break where Chrome's has none.
+                    if ascii_keeps_word(a, b) {
+                        continue;
                     }
                 }
             }
@@ -2052,12 +2062,16 @@ impl ShapeSpan {
                 let post_char = span[end_lb..].chars().next();
 
                 if let (Some(c1), Some(c2)) = (pre_char, post_char) {
-                    // zgx: no break where Chrome's has none (`ascii_keeps_after`).
-                    if c1.is_ascii_punctuation() && ascii_keeps_after(c1 as u8, c2) {
+                    // zgx: no break where Chrome's has none (`ascii_keeps_word`,
+                    // and between two marks `ascii_keeps_after`).
+                    if c1.is_ascii_punctuation() && ascii_keeps_word(c1, c2) {
                         continue;
                     }
                     // Only probe if both are punctuation (optimization for coding ligatures)
                     if c1.is_ascii_punctuation() && c2.is_ascii_punctuation() {
+                        if ascii_keeps_after(c1 as u8, c2) {
+                            continue;
+                        }
                         let probe_text = format!("{}{}", c1, c2);
                         let attrs = attrs_list.get_span(start_idx + end_lb);
                         let fonts = font_system.get_font_matches(&attrs);

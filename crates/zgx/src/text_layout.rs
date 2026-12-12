@@ -2385,26 +2385,30 @@ pub fn ascii_breaks(before: u8, after: u8) -> bool {
         _ => matches!(after, b'(' | b'<' | b'[' | b'{'),
     }
 }
-/// Whether Chrome keeps `text` whole at byte `at`, where UAX #14 may break:
-/// after ASCII punctuation, before printable ASCII `ascii_breaks` doesn't
-/// break before. Only after punctuation do the two differ (between printable
-/// ASCII characters; DEL, a control character, aside): a break after a space
-/// or a letter is one byte read and one compare.
+/// Whether Chrome keeps `text` whole at byte `at`, where UAX #14 may break.
+/// The two differ, between printable ASCII characters, only past
+/// punctuation (DEL, a control character, aside): a letter or digit after
+/// '!', '/', '|' or '}', or between two marks as `ascii_breaks` says (out of
+/// line). A break after a space or a letter is one byte read and a compare.
 #[inline]
 fn ascii_keeps(text: &str, at: usize) -> bool {
     let bytes = text.as_bytes();
     match (at.checked_sub(1).and_then(|i| bytes.get(i)), bytes.get(at)) {
         (Some(&before), Some(&after)) if before.is_ascii_punctuation() => {
-            ascii_keeps_after(before, after)
+            if after.is_ascii_punctuation() {
+                ascii_keeps_marks(before, after)
+            } else {
+                matches!(before, b'!' | b'/' | b'|' | b'}') && after.is_ascii_alphanumeric()
+            }
         }
         _ => false,
     }
 }
-/// `ascii_keeps` past ASCII punctuation `before`.
+/// `ascii_keeps` between two punctuation marks.
 #[cold]
 #[inline(never)]
-fn ascii_keeps_after(before: u8, after: u8) -> bool {
-    (b'!'..=0x7F).contains(&after) && !ascii_breaks(before, after)
+fn ascii_keeps_marks(before: u8, after: u8) -> bool {
+    !ascii_breaks(before, after)
 }
 /// A text's width as Blink lays it out: its shaped width up to the next
 /// 64th of a pixel (`LayoutUnit::FromFloatCeil`, as `ShapeResult::
