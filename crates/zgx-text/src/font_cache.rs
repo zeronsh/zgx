@@ -207,7 +207,7 @@ fn cached_system_fonts() -> FontSystem {
     }
     let mut fonts = FontSystem::new();
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
-    let fallback = fontconfig_families(&mut fonts);
+    let fallback = common_list(fontconfig_families(&mut fonts));
     #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "android")))))]
     let fallback = Vec::new();
     let bytes = encode(&mut fonts, &environment(), &fallback);
@@ -594,99 +594,180 @@ fn fontconfig_order<'a>(
     order
 }
 
-/// A character's fallback through the system's families (fontconfig's order,
-/// `fallback_families`) before cosmic-text's common ones; per script,
-/// cosmic-text's lists as they are (Han's by language).
-struct SystemFallback {
-    common: &'static [&'static str],
+/// The common fallback list of a system falling back through `families`
+/// (fontconfig's order, `fallback_families`): them, then cosmic-text's
+/// common families not among them; none without families. Made as the
+/// cache is written, which keeps it whole for a launch to read.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+fn common_list(families: Vec<String>) -> Vec<String> {
+    use cosmic_text::Fallback;
+    let mut list = families;
+    if list.is_empty() {
+        return list;
+    }
+    for family in cosmic_text::PlatformFallback.common_fallback() {
+        if !list.iter().any(|kept| kept == family) {
+            list.push((*family).to_owned());
+        }
+    }
+    list
 }
 
-impl cosmic_text::Fallback for SystemFallback {
-    fn common_fallback(&self) -> &[&'static str] {
-        self.common
-    }
-    fn forbidden_fallback(&self) -> &[&'static str] {
-        cosmic_text::PlatformFallback.forbidden_fallback()
-    }
-    fn script_fallback(&self, script: unicode_script::Script, locale: &str) -> &[&'static str] {
-        cosmic_text::PlatformFallback.script_fallback(script, locale)
-    }
-    /// Family before weight, as fontconfig sorts: WenQuanYi Zen Hei (its
-    /// one face medium) draws a regular CJK character ahead of Droid Sans
-    /// Fallback's regular face, as in Chrome.
-    fn common_at_any_weight(&self) -> bool {
-        true
-    }
-}
+/// A character's fallback through the system's common list (`common_list`,
+/// kept by `system_list`); per script, cosmic-text's lists as they are (Han's
+/// by language). Of no size: a system made with it allocates nothing more.
+struct SystemFallback;
 
-/// `fonts` falling back through `families` first (`SystemFallback`), where
-/// there are any: a system made again with them. A cache read makes its
-/// system with them once (`with_fallback`).
+/// As `SystemFallback`, through another list (kept by `interned_list`), as
+/// a test's system falls back.
+struct ListFallback(&'static [&'static str]);
+
+macro_rules! common_fallback {
+    ($fallback:ty, $common:expr) => {
+        impl cosmic_text::Fallback for $fallback {
+            fn common_fallback(&self) -> &[&'static str] {
+                let common: fn(&Self) -> &'static [&'static str] = $common;
+                common(self)
+            }
+            fn forbidden_fallback(&self) -> &[&'static str] {
+                cosmic_text::PlatformFallback.forbidden_fallback()
+            }
+            fn script_fallback(
+                &self,
+                script: unicode_script::Script,
+                locale: &str,
+            ) -> &[&'static str] {
+                cosmic_text::PlatformFallback.script_fallback(script, locale)
+            }
+            /// Family before weight, as fontconfig sorts: WenQuanYi Zen Hei
+            /// (its one face medium) draws a regular CJK character ahead of
+            /// Droid Sans Fallback's regular face, as in Chrome.
+            fn common_at_any_weight(&self) -> bool {
+                true
+            }
+        }
+    };
+}
+common_fallback!(SystemFallback, |_| system_list().unwrap_or_default());
+common_fallback!(ListFallback, |fallback| fallback.0);
+
+/// `fonts` falling back through common list `families` (`common_list`)
+/// where there is one: a system made again with it. A cache read makes its
+/// system with it once (`with_fallback`).
 fn falling_back<'a>(
-    fonts: FontSystem,
+    mut fonts: FontSystem,
     families: impl Iterator<Item = &'a str> + Clone,
 ) -> FontSystem {
-    let Some(fallback) = system_fallback(families) else {
+    if families.clone().next().is_none() {
         return fonts;
-    };
-    let mut fonts = fonts;
+    }
     let locale = fonts.locale().to_owned();
     let db = std::mem::take(fonts.db_mut());
-    FontSystem::new_with_locale_and_db_and_fallback(locale, db, fallback)
+    match keep_system_list(families.clone()) {
+        true => FontSystem::new_with_locale_and_db_and_fallback(locale, db, SystemFallback),
+        false => {
+            let fallback = ListFallback(interned_list(families));
+            FontSystem::new_with_locale_and_db_and_fallback(locale, db, fallback)
+        }
+    }
 }
 
-/// A font system of `db`, falling back through `families` first where there
-/// are any (`SystemFallback`), made once.
+/// A font system of `db`, falling back through common list `families`
+/// (`common_list`) where there is one, made once.
 fn with_fallback<'a>(
     db: fontdb::Database,
     families: impl Iterator<Item = &'a str> + Clone,
 ) -> FontSystem {
-    match system_fallback(families) {
-        Some(fallback) => FontSystem::new_with_db_and_fallback(db, fallback),
-        None => FontSystem::new_with_db(db),
+    if families.clone().next().is_none() {
+        return FontSystem::new_with_db(db);
+    }
+    match keep_system_list(families.clone()) {
+        true => FontSystem::new_with_db_and_fallback(db, SystemFallback),
+        false => FontSystem::new_with_db_and_fallback(db, ListFallback(interned_list(families))),
     }
 }
 
-/// `SystemFallback` through `families`, then cosmic-text's common families
-/// not among them; `None` with no families.
-fn system_fallback<'a>(families: impl Iterator<Item = &'a str> + Clone) -> Option<SystemFallback> {
-    use cosmic_text::Fallback;
-    families.clone().next()?;
-    let platform = cosmic_text::PlatformFallback.common_fallback();
-    let common = interned_list(families.chain(platform.iter().copied()));
-    Some(SystemFallback { common })
+/// The most names, and bytes of them, the system's list keeps in static
+/// storage (`keep_system_list`): fontconfig's sans-serif order and
+/// cosmic-text's names come to about 20 and 300.
+const LIST_NAMES: usize = 48;
+const LIST_BYTES: usize = 1024;
+
+/// The system's common list, as `keep_system_list` kept it.
+struct KeptList {
+    bytes: [u8; LIST_BYTES],
+    ends: [u16; LIST_NAMES],
+    len: usize,
+}
+static KEPT_LIST: std::sync::OnceLock<Option<KeptList>> = std::sync::OnceLock::new();
+static SYSTEM_LIST: std::sync::OnceLock<([&'static str; LIST_NAMES], usize)> =
+    std::sync::OnceLock::new();
+
+/// Whether the system's common list (`system_list`) is `families`, kept
+/// for the process the first time one is asked for, where it fits: in
+/// static storage, as the fallback lists name families as `&'static str`.
+/// No allocation: setup's moved glibc's heap enough to slow the later
+/// allocations of small scenes.
+fn keep_system_list<'a>(families: impl Iterator<Item = &'a str> + Clone) -> bool {
+    let kept = KEPT_LIST.get_or_init(|| {
+        let mut kept = KeptList {
+            bytes: [0; LIST_BYTES],
+            ends: [0; LIST_NAMES],
+            len: 0,
+        };
+        let mut end = 0;
+        for family in families.clone() {
+            let bytes = family.as_bytes();
+            if kept.len == LIST_NAMES || end + bytes.len() > LIST_BYTES {
+                return None;
+            }
+            kept.bytes[end..end + bytes.len()].copy_from_slice(bytes);
+            end += bytes.len();
+            kept.ends[kept.len] = end as u16;
+            kept.len += 1;
+        }
+        Some(kept)
+    });
+    let Some(kept) = kept else {
+        return false;
+    };
+    let (names, len) = SYSTEM_LIST.get_or_init(|| {
+        let mut names = [""; LIST_NAMES];
+        let mut start = 0;
+        for (name, &end) in names.iter_mut().zip(&kept.ends[..kept.len]) {
+            // Whole names were copied: each is UTF-8.
+            *name = std::str::from_utf8(&kept.bytes[start..end as usize]).unwrap_or_default();
+            start = end as usize;
+        }
+        (names, kept.len)
+    });
+    names[..*len].iter().copied().eq(families)
 }
 
-/// `families` with repeats left out, kept for the process: the fallback
-/// lists name families as `&'static str`. Each list once, however many font
-/// systems are made, its names in one block: a few allocations at setup, not
-/// one a family (they moved glibc's heap enough to slow later allocations).
+/// The system's common list, once kept (`keep_system_list`).
+fn system_list() -> Option<&'static [&'static str]> {
+    SYSTEM_LIST.get().map(|(names, len)| &names[..*len])
+}
+
+/// `families` kept for the process, as a list other than the system's is
+/// (`ListFallback`): each list once, however many font systems are made,
+/// its names in one block.
 fn interned_list<'a>(families: impl Iterator<Item = &'a str> + Clone) -> &'static [&'static str] {
     static LISTS: std::sync::Mutex<Vec<&'static [&'static str]>> =
         std::sync::Mutex::new(Vec::new());
-    let unique = families
-        .clone()
-        .enumerate()
-        .filter(move |&(at, family)| !families.clone().take(at).any(|before| before == family))
-        .map(|(_, family)| family);
     let mut lists = LISTS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(kept) = lists
         .iter()
-        .find(|kept| kept.iter().copied().eq(unique.clone()))
+        .find(|kept| kept.iter().copied().eq(families.clone()))
     {
         return kept;
     }
-    let bytes = unique.clone().map(str::len).sum();
-    let mut block = String::with_capacity(bytes);
-    for family in unique.clone() {
-        block.push_str(family);
-    }
-    let block: &'static str = Box::leak(block.into_boxed_str());
-    let mut list = Vec::with_capacity(unique.clone().count());
+    let block: &'static str = Box::leak(families.clone().collect::<String>().into_boxed_str());
+    let mut list = Vec::new();
     let mut at = 0;
-    for family in unique {
+    for family in families {
         list.push(&block[at..at + family.len()]);
         at += family.len();
     }
@@ -876,15 +957,22 @@ fn decode(bytes: &[u8], env: &Environment) -> Option<(FontSystem, Stamps)> {
     }
     // As the load that wrote it chose them (on Linux, fontconfig's aliases).
     let generic: Vec<&str> = GENERIC.iter().map(|_| input.str()).collect::<Option<_>>()?;
-    let fallback = (0..input.u32()?)
-        .map(|_| input.str())
-        .collect::<Option<Vec<&str>>>()?;
+    // Read where they are, by `Names`: no list made of them.
+    let left = input.u32()?;
+    let fallback = Names {
+        input: Reader(input.0),
+        left,
+    };
+    // (Read past by length: `Names` checks each as it is read.)
+    for _ in 0..left {
+        input.skip_str()?;
+    }
     if !input.0.is_empty() {
         return None;
     }
     // Set once cosmic-text has set its own (`new_with_db`), which replaced
     // them: every launch from the cache had Open Sans for sans-serif.
-    let mut fonts = with_fallback(db, fallback.iter().copied());
+    let mut fonts = with_fallback(db, fallback);
     let db = fonts.db_mut();
     db.set_serif_family(generic[0]);
     db.set_sans_serif_family(generic[1]);
@@ -940,7 +1028,22 @@ impl Writer {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Reader<'a>(&'a [u8]);
+
+/// The `left` names `input` reads next, as `Reader::str` reads them.
+#[derive(Clone)]
+struct Names<'a> {
+    input: Reader<'a>,
+    left: u32,
+}
+impl<'a> Iterator for Names<'a> {
+    type Item = &'a str;
+    fn next(&mut self) -> Option<&'a str> {
+        self.left = self.left.checked_sub(1)?;
+        self.input.str()
+    }
+}
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let (head, rest) = self.0.split_at_checked(n)?;
@@ -962,6 +1065,11 @@ impl<'a> Reader<'a> {
     fn str(&mut self) -> Option<&'a str> {
         let len = self.u32()? as usize;
         std::str::from_utf8(self.take(len)?).ok()
+    }
+    /// Past a `str`, unread.
+    fn skip_str(&mut self) -> Option<()> {
+        let len = self.u32()? as usize;
+        self.take(len).map(drop)
     }
     fn option_str(&mut self) -> Option<Option<&'a str>> {
         match self.u8()? {
