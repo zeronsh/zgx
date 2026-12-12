@@ -11327,6 +11327,12 @@ fn mount_slider(
         NodeKind::Rect(typography.with_untracked(|t| t.color_in(None))),
         Style::default(),
     );
+    // Their translations place them, as a range input lays its parts out:
+    // each edge on its nearest device pixel, as Chrome's (and moving one
+    // needs no layout).
+    for part in [rail, fill, thumb] {
+        ui.scene.borrow_mut().set_placed_by_translation(part, true);
+    }
     let thumb_theme = theme.clone();
     // The rail and fill follow the theme: the effect reads their tokens.
     {
