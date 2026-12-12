@@ -27,7 +27,7 @@ rustc-hash = "2.1"
 # Where autohinted faces' glyph styles are kept between launches
 # (autohint_styles.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
-swash = { package = "zgx-swash", version = "0.2.12", path = "../../vendor/swash", default-features = false }
+swash = { package = "zgx-swash", version = "0.2.13", path = "../../vendor/swash", default-features = false }
 
 # fontconfig's configuration, read as fontdb reads it, for what the system
 # font cache watches (font_cache.rs); fontdb's own, already in the tree.
