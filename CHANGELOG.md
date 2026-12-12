@@ -2,6 +2,10 @@
 
 zgx is on crates.io from 0.1.0 (`zgx = "0.3"`); this lists what changed for apps, newest first.
 
+## Unreleased
+
+- **A long column moving behind a clip damages only the rows in view** (zgx): a column moved by a transform (an animated `y`) had every row walked twice a frame to find what to repaint, at its old place and its new, though the clip showed a dozen. The walk now passes by a child whose ink the paint walks kept and that misses the clip, and finds the rows in view of a long column by their order, as painting does. The damage is the same to the bit. A 260-row column animated across a window on an M5 runs 42% fewer instructions a frame (3.05 to 1.76 M), and its CPU goes from 5.6% to 4.8% of a core.
+
 ## 0.3.0 (2026-12-11)
 
 A breaking release for apps that load scripts beside their root: zgx has no plugins any more, and every script is equal. What changes is under "Migrating from 0.2.1", each with what to write instead. Every 0.2.1 template and example that loaded on 0.2.1 loads on it but the two `plugins` templates, whose zgx.json says `plugins` where it now says `scripts` (`scripts/previous_scripts_allowed.txt`). Text, borders, corners and shadows draw nearer Chrome's: check screenshots compared pixel for pixel against "Changed: what to check in an existing app".
