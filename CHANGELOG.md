@@ -6,6 +6,7 @@ zgx is on crates.io from 0.1.0 (`zgx = "0.3"`); this lists what changed for apps
 
 - **Live scrolls on macOS show each frame as soon as AppKit does** (zgx-gpu): a wheel, trackpad or fling scroll presents through tiles again, not `CAMetalLayer` drawables. Measured on screen against an NSScrollView (`scripts/macos_scroll_probe.py`, M5 at 120 Hz), input to present is 13.5 ms with tiles, 13.9 for AppKit and 25.8 with drawables, which stood two frames queued in the window server. `ZGX_SCROLL_DRAWABLES=1` still selects drawables.
 - **Live scrolls on a 120 Hz Mac miss no refreshes** (zgx-desktop): a scroll's frame hands over 5 ms before its refresh above 60 Hz, not 2. At 2 ms it sat on the window server's latch, and in a 10 s scroll about 40 frames showed a refresh late or not at all (AppKit: 18). At 5 ms none do, and input to present is 10.5 ms (AppKit: 14.4).
+- **Animations on a 120 Hz Mac miss no refreshes** (zgx-desktop): an animation's frames keep to the refresh grid above 60 Hz, handed over 5 ms before their refresh. Handed over as soon as ready, 1.6 ms before it, they sat on the window server's latch: a 10 s animation of a list's offset missed 43 refreshes and one of a transform 57 (AppKit's animator 2, Core Animation 49). Now 2 and 0, and each frame shows its moment as evenly as AppKit's.
 
 ## 0.3.0 (2026-12-11)
 

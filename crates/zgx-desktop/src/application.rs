@@ -1692,11 +1692,16 @@ enum Pace {
     /// A live scroll's or input's: no later cadence, and ready past its
     /// point it hands over at once.
     Live,
+    /// The display link's (an animation at full rate), above 60 Hz: as
+    /// `Steady`'s, its point `Latch::FAST_LEAD` before the refresh.
+    Paced,
 }
-/// The pace of a frame made now: `live` input, `notched` (`hands_over_live`).
+/// The pace of a frame made now: `live` input, `notched` (`hands_over_live`),
+/// `paced` by the display link (`takes_grid`).
 #[cfg(target_os = "macos")]
-fn pace_of(live: bool, notched: bool) -> Pace {
+fn pace_of(live: bool, notched: bool, paced: bool) -> Pace {
     match (live, hands_over_live(live, notched)) {
+        (false, _) if paced => Pace::Paced,
         (false, _) => Pace::Steady,
         (true, true) => Pace::Live,
         (true, false) => Pace::Notch,
@@ -1803,6 +1808,16 @@ fn sync_caret(
 }
 
 /// (see `ALIGN_EARLY`).
+/// Whether a steady frame keeps to the refresh grid (`Latch`). One the
+/// display link paces (an animation at full rate) does above 60 Hz
+/// (`Pace::Paced`): it starts about 4 ms before a refresh, and handed over
+/// as soon as ready, 1.6 ms before it (`align_wait`), each frame landed on
+/// one side of the window server's latch or the other. At 60 Hz it still
+/// goes when ready.
+#[cfg(target_os = "macos")]
+fn takes_grid(link_paced: bool, period: std::time::Duration) -> bool {
+    !link_paced || period < crate::scroll_resample::SLOW_REFRESH
+}
 #[cfg(any(target_os = "macos", test))]
 fn align_wait(
     left: std::time::Duration,
@@ -1932,19 +1947,28 @@ impl Latch {
     /// intervals late, p99 28 ms); at 2 ms none (p99 21 ms), lighter windows
     /// alike or better. Closer than 2 ms gained nothing.
     const LEAD: std::time::Duration = std::time::Duration::from_micros(2000);
-    /// How long before a refresh a live scroll's frame presents above 60 Hz.
-    /// At `LEAD` frames of a 120 Hz display (M5, macOS 26) handed over on
-    /// the window server's latch: one composite shown 2 ms after, the next
-    /// 6.5, and each switch between them a refresh missed or a frame never
-    /// shown, 40 in a 10 s scroll (4 rounds, `scripts/macos_scroll_probe.py`)
-    /// against AppKit's 18. At 3.5 and 4 ms 3, at 5 ms none, input to
-    /// present 13.7 → 10.5 ms (AppKit's 14.4), the window server's CPU the
-    /// same. A frame not ready by then hands over at once, as before.
-    const LIVE_LEAD: std::time::Duration = std::time::Duration::from_micros(5000);
+    /// How long before a refresh a live scroll's or an animation's frame
+    /// presents above 60 Hz. At `LEAD` frames of a 120 Hz display (M5,
+    /// macOS 26) handed over on the window server's latch: one composite
+    /// shown 2 ms after, the next 6.5, and each switch between them a
+    /// refresh missed or a frame never shown, 40 in a 10 s scroll (4 rounds,
+    /// `scripts/macos_scroll_probe.py`) against AppKit's 18. At 3.5 and 4 ms
+    /// 3, at 5 ms none, input to present 13.7 → 10.5 ms (AppKit's 14.4), the
+    /// window server's CPU the same. A live frame not ready by then hands
+    /// over at once, as before. An animation's frames (`Pace::Paced`; an
+    /// animated list offset and a moving column, 10 s each, 5 rounds) missed
+    /// 82 and 58 refreshes handed over when ready (`align_wait`), 77 at
+    /// `LEAD`, 13 and 8 at 3.5 ms, 6 and 4 at 5 ms, against AppKit's 1 and
+    /// Core Animation's 11: starting at the link's tick, about 4 ms before a
+    /// refresh, they now always show on the refresh after. Other steady
+    /// frames keep to `LEAD`: started at a refresh, a stream of 3.5 ms
+    /// frames would otherwise show every other refresh.
+    const FAST_LEAD: std::time::Duration = std::time::Duration::from_micros(5000);
     /// How long before a refresh of `period` a frame at `pace` presents.
     fn lead(period: std::time::Duration, pace: Pace) -> std::time::Duration {
-        match pace == Pace::Live && period < crate::scroll_resample::SLOW_REFRESH {
-            true => Self::LIVE_LEAD,
+        let fast = matches!(pace, Pace::Live | Pace::Paced);
+        match fast && period < crate::scroll_resample::SLOW_REFRESH {
+            true => Self::FAST_LEAD,
             false => Self::LEAD,
         }
     }
@@ -2009,7 +2033,8 @@ impl Latch {
             .checked_sub(std::mem::take(&mut self.held))
             .unwrap_or(now);
         let lead = Self::lead(period, pace);
-        let (mut at, early, kept) = self.choose(ready, origin, period, pace != Pace::Steady, lead);
+        let keeps_cadence = matches!(pace, Pace::Steady | Pace::Paced);
+        let (mut at, early, kept) = self.choose(ready, origin, period, !keeps_cadence, lead);
         let chosen = at;
         while at < now {
             at += period;
@@ -2137,9 +2162,10 @@ impl Latch {
         now: std::time::Instant,
         origin: std::time::Instant,
         period: std::time::Duration,
+        pace: Pace,
     ) -> std::time::Instant {
         let ready = now + self.work;
-        let (point, _, _) = self.choose(ready, origin, period, false, Self::LEAD);
+        let (point, _, _) = self.choose(ready, origin, period, false, Self::lead(period, pace));
         self.room = point
             .saturating_duration_since(ready)
             .saturating_sub(Self::KEEP);
@@ -3720,7 +3746,10 @@ impl Host {
                 if let Some((origin, period)) =
                     self.refresh_grid().filter(|_| !started_late && !live)
                 {
-                    let at = self.latch.hold(std::time::Instant::now(), origin, period);
+                    let pace = pace_of(false, false, self.link_paced);
+                    let at = self
+                        .latch
+                        .hold(std::time::Instant::now(), origin, period, pace);
                     let _wait = zgx::profile::span(zgx::profile::Phase::Wait);
                     sleep_until(at);
                     self.latch.rendering(std::time::Instant::now());
@@ -3893,6 +3922,7 @@ impl Host {
                 let pace = pace_of(
                     self.input_live(std::time::Instant::now()),
                     self.scroll.notched(),
+                    self.link_paced,
                 );
                 // A frame that presents itself (a live scroll's drawable,
                 // `GpuRenderer::set_scrolling`) shows once the GPU is done
@@ -7907,7 +7937,7 @@ impl Host {
     /// or more away from that, runs again miss. Each frame keeps the last one's cadence (whole
     /// refreshes after it) while that stays ahead, so one ready near a point
     /// does not alternate between it and the next. Frames the link paces
-    /// start at a refresh and are left alone.
+    /// keep to it above 60 Hz (`takes_grid`).
     #[cfg(target_os = "macos")]
     fn refresh_grid(&mut self) -> Option<(std::time::Instant, std::time::Duration)> {
         let now = std::time::Instant::now();
@@ -7930,8 +7960,9 @@ impl Host {
         let refresh = self
             .display_link
             .as_ref()
-            .filter(|_| steady && !self.link_paced)
-            .and_then(|link| link.refresh_phase(crate::frame_source::VSYNC_RESYNC * 3));
+            .filter(|_| steady)
+            .and_then(|link| link.refresh_phase(crate::frame_source::VSYNC_RESYNC * 3))
+            .filter(|&(_, period)| takes_grid(self.link_paced, period));
         let Some((phase, period)) = refresh else {
             self.latch = Latch::default();
             return None;
@@ -11876,9 +11907,12 @@ mod tests {
         let ms = |v: f64| Duration::from_secs_f64(v / 1e3);
         let origin = Instant::now();
         let point = (period - Latch::LEAD).as_secs_f64() * 1e3;
-        assert_eq!(pace_of(false, true), Pace::Steady);
-        assert_eq!(pace_of(true, true), Pace::Notch);
-        assert_eq!(pace_of(true, false), Pace::Live);
+        assert_eq!(pace_of(false, true, false), Pace::Steady);
+        assert_eq!(pace_of(true, true, false), Pace::Notch);
+        assert_eq!(pace_of(true, false, false), Pace::Live);
+        // An animation's frame is the link's; input it answers comes first.
+        assert_eq!(pace_of(false, false, true), Pace::Paced);
+        assert_eq!(pace_of(true, false, true), Pace::Live);
         // A frame ready just after its point sets a later cadence.
         let late = || {
             let mut latch = Latch::default();
@@ -11910,13 +11944,13 @@ mod tests {
         );
         assert!(second > after, "not at once");
     }
-    /// Above 60 Hz a live scroll's frame hands over `LIVE_LEAD` (5 ms)
-    /// before its refresh, clear of the window server's latch; one ready
-    /// later hands over at once. A notch's, a steady frame's and any at 60 Hz
-    /// keep to `LEAD`.
+    /// Above 60 Hz a live scroll's frame and an animation's (the display
+    /// link's) hand over `FAST_LEAD` (5 ms) before their refresh, clear of
+    /// the window server's latch; a live one ready later hands over at once.
+    /// A notch's, another steady frame's and any at 60 Hz keep to `LEAD`.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_live_scroll_above_60_hz_hands_over_well_before_its_refresh() {
+    fn frames_above_60_hz_hand_over_well_before_their_refresh() {
         use std::time::{Duration, Instant};
         let ms = |v: f64| Duration::from_secs_f64(v / 1e3);
         let origin = Instant::now();
@@ -11924,12 +11958,14 @@ mod tests {
         let fast = Duration::from_nanos(8_333_333);
         let refresh = origin + fast * 11;
         let ready = origin + fast * 10 + ms(1.5);
-        let live = Latch::default().decide_for(ready, origin, fast, Pace::Live);
-        assert!(
-            near(live, refresh - Latch::LIVE_LEAD),
-            "{:?}",
-            refresh - live
-        );
+        for pace in [Pace::Live, Pace::Paced] {
+            let at = Latch::default().decide_for(ready, origin, fast, pace);
+            assert!(
+                near(at, refresh - Latch::FAST_LEAD),
+                "{pace:?}: {:?}",
+                refresh - at
+            );
+        }
         for pace in [Pace::Notch, Pace::Steady] {
             let at = Latch::default().decide_for(ready, origin, fast, pace);
             assert!(
@@ -11944,11 +11980,31 @@ mod tests {
             Latch::default().decide_for(late, origin, fast, Pace::Live),
             late
         );
-        // At 60 Hz the live point is `LEAD`'s.
+        // An animation's frame ready past its point keeps to the next.
+        let paced = Latch::default().decide_for(late, origin, fast, Pace::Paced);
+        assert!(near(paced, refresh + fast - Latch::FAST_LEAD));
+        // At 60 Hz every point is `LEAD`'s.
         let slow = Duration::from_micros(16_667);
         let ready = origin + slow * 10 + ms(2.);
-        let at = Latch::default().decide_for(ready, origin, slow, Pace::Live);
-        assert!(near(at, origin + slow * 11 - Latch::LEAD));
+        for pace in [Pace::Live, Pace::Paced] {
+            let at = Latch::default().decide_for(ready, origin, slow, pace);
+            assert!(near(at, origin + slow * 11 - Latch::LEAD), "{pace:?}");
+        }
+    }
+    /// An animation's frames (the display link's) keep to the refresh grid
+    /// above 60 Hz and at 60 Hz still hand over when ready; the app's own
+    /// frames keep to it at any rate.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn link_paced_frames_keep_to_the_grid_above_60_hz() {
+        use std::time::Duration;
+        let (fast, slow) = (
+            Duration::from_nanos(8_333_333),
+            Duration::from_micros(16_667),
+        );
+        assert!(takes_grid(true, fast));
+        assert!(!takes_grid(true, slow));
+        assert!(takes_grid(false, fast) && takes_grid(false, slow));
     }
     #[cfg(target_os = "macos")]
     #[test]
@@ -11996,7 +12052,7 @@ mod tests {
         // later: about 3 ms to spare before its point, less `KEEP`.
         let mut frame = |i: u32, gpu: f64| {
             let could = origin + period * (10 + 2 * i) + ms(1.);
-            let start = latch.hold(could, origin, period);
+            let start = latch.hold(could, origin, period, Pace::Steady);
             latch.rendering(start);
             let at = latch.decide(start + ms(0.5), origin, period, false);
             latch.ran(ms(gpu));
