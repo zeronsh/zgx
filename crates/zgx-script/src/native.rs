@@ -30,7 +30,7 @@ use zgx::{
     layout::Length,
     reactive::Signal,
     scene::Color,
-    style::Styled,
+    style::{Styled, Styles},
     theme::TokenId,
     widgets::EditorValue,
 };
@@ -109,7 +109,25 @@ pub mod flag {
     /// It has an area's property (`extra::AREA..`): read by its area
     /// (`areas::apply`). A node without one reads none of them.
     pub const AREA: u16 = 4;
+    /// It is given a style made once (`extra::STYLE`). A node without it
+    /// looks for none.
+    pub const MADE: u16 = 8;
 }
+/// Starts `view` from the style made once its node is given
+/// (`extra::STYLE`): out of line, so a node without one (`flag::MADE`)
+/// builds as it did.
+///
+/// # Safety
+/// The style is one `zgx_style_new` made, live while the tree builds.
+#[inline(never)]
+unsafe fn start_from_made(view: &mut View, own: &[RawProp]) {
+    if let Some(p) = own.iter().find(|p| p.prop == extra::STYLE && p.a != 0) {
+        // SAFETY: the caller's.
+        view.styles_mut()
+            .clone_from(unsafe { &*(p.a as usize as *const Styles) });
+    }
+}
+
 /// When a style applies (`RawProp::slot`): zgx's interaction styles.
 pub mod slot {
     pub const OWN: u8 = 0;
@@ -294,6 +312,11 @@ pub mod extra {
     /// ([`super::flag::STYLED`]), as one given a style's state (`tag::STATE_*`
     /// on a style) is.
     pub const FOLLOW: u16 = 0xF016;
+    /// A style made once (`zgx_style_new`: the [`zgx::style::Styles`] its
+    /// properties gave a node of the same kind), the node's own styles from
+    /// the start; its other properties apply over it, wherever it is
+    /// listed. Its node is [`super::flag::MADE`].
+    pub const STYLE: u16 = 0xF017;
     /// The first area's first property: area `n`'s are `0xF000 + n * 0x100..`
     /// (`areas`).
     pub const AREA: u16 = 0xF100;
@@ -781,6 +804,24 @@ struct Copied {
     props: Box<[RawProp]>,
     kids: Box<[u32]>,
     _text: Box<[u8]>,
+    /// Whether a node is given a style made once (`flag::MADE`), held while
+    /// it is kept.
+    made: bool,
+}
+impl Drop for Copied {
+    fn drop(&mut self) {
+        if !self.made {
+            return;
+        }
+        for p in self
+            .props
+            .iter()
+            .filter(|p| p.prop == extra::STYLE && p.a != 0)
+        {
+            // SAFETY: counted once more as it was copied (`of`).
+            unsafe { std::sync::Arc::decrement_strong_count(p.a as usize as *const Styles) };
+        }
+    }
 }
 impl Copied {
     /// # Safety
@@ -813,11 +854,21 @@ impl Copied {
             let start = at.next().unwrap_or(0);
             p.a = text[start..].as_ptr() as u64;
         }
+        // Its styles made once, held while it is kept (`zgx_style_free`
+        // may come before it builds again).
+        let made = nodes.iter().any(|n| n.flags & flag::MADE != 0);
+        if made {
+            for p in props.iter().filter(|p| p.prop == extra::STYLE && p.a != 0) {
+                // SAFETY: the caller's: a style `zgx_style_new` made, live.
+                unsafe { std::sync::Arc::increment_strong_count(p.a as usize as *const Styles) };
+            }
+        }
         Copied {
             nodes: nodes.into(),
             props,
             kids: kids.into(),
             _text: text,
+            made,
         }
     }
     /// Its `on_cleanup` calls (function, data, user).
@@ -930,6 +981,11 @@ impl Plain<'_> {
             // SAFETY: the caller's.
             _ => return unsafe { self.rare(at) },
         };
+        // A style made once: its styles, before its own apply over them.
+        if raw.flags & flag::MADE != 0 {
+            // SAFETY: the caller's.
+            unsafe { start_from_made(&mut view, own) };
+        }
         if raw.flags & flag::STYLED != 0 {
             // SAFETY: the caller's.
             view = unsafe { styled(view, own) };
@@ -1123,6 +1179,11 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         },
         _ => column(),
     };
+    // A style made once: its own styles, before the rest apply over it.
+    if raw.flags & flag::MADE != 0 {
+        // SAFETY: the caller's.
+        unsafe { start_from_made(&mut view, own) };
+    }
     if raw.flags & flag::STYLED != 0 {
         // SAFETY: the caller's.
         view = unsafe { styled(view, own) };

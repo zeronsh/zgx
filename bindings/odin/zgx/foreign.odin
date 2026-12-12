@@ -190,6 +190,8 @@ foreign lib {
 	zgx_abi :: proc() -> u32 ---
 	zgx_view_build :: proc(tree: ^Raw_Tree) -> Raw_View ---
 	zgx_view_free :: proc(view: Raw_View) ---
+	zgx_style_new :: proc(kind: u16, props: [^]Raw_Prop, len: uint) -> rawptr ---
+	zgx_style_free :: proc(style: rawptr) ---
 
 	zgx_state_int_new :: proc(runtime: Raw_Runtime, value: i64) -> rawptr ---
 	zgx_state_int_get :: proc(state: rawptr) -> i64 ---

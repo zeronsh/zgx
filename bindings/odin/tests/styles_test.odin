@@ -271,3 +271,30 @@ sizes_take_css_math_and_margins_auto :: proc(t: ^testing.T) {
 	testing.expectf(t, balanced[3] > 20 && balanced[3] == greedy[3], "balanced %v, greedy %v", balanced, greedy)
 	testing.expect(t, ui.has_text(h, "listed") && ui.has_text(h, "normal"))
 }
+
+// A style made once is where the elements given it start, their own styles
+// applied over it wherever they are listed; one let go of while a kept
+// tree holds it lives on.
+@(test)
+a_style_made_once_is_where_its_elements_start :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	row_look := ui.style_of(.Row, ui.w(120), ui.h(30), ui.px(4))
+	text_look := ui.style_of(.Text, ui.w(200))
+	ui.mount(h, ui.column({
+		ui.row({row_look, ui.text({"plain row"})}),
+		ui.row({ui.h(50), row_look, ui.text({"taller row"})}),
+		ui.text({text_look, "wide text"}),
+	}))
+	ui.style_free(row_look)
+	ui.style_free(text_look)
+	r, ok := ui.headless_bounds(h, "plain row", 1)
+	testing.expect(t, ok)
+	testing.expect_value(t, r[2], 120)
+	testing.expect_value(t, r[3], 30)
+	r, _ = ui.headless_bounds(h, "taller row", 1)
+	testing.expect_value(t, r[2], 120)
+	testing.expect_value(t, r[3], 50)
+	r, _ = ui.headless_bounds(h, "wide text", 0)
+	testing.expect_value(t, r[2], 200)
+}
