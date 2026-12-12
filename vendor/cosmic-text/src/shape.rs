@@ -1401,6 +1401,50 @@ fn shape_run_cached(
     font_system.shape_buffer.run_key = Some(key);
 }
 
+/// zgx: what a word's bytes hold, read in one pass (`WORD_BYTES`, or'd):
+/// anything past ASCII or a control character but a tab (`WORD_ODD`: not
+/// the simple ASCII path), or a mark after which Blink keeps a line whole
+/// where UAX #14 breaks, '!', '/', '|' or '}' (`WORD_PIECES`: `piece_end`).
+const WORD_ODD: u8 = 1;
+const WORD_PIECES: u8 = 2;
+static WORD_BYTES: [u8; 256] = {
+    let mut bytes = [0; 256];
+    let mut b = 0;
+    while b < 256 {
+        bytes[b] = match b as u8 {
+            b'\t' => 0,
+            0x80..=0xFF | 0..=0x1F | 0x7F => WORD_ODD,
+            b'!' | b'/' | b'|' | b'}' => WORD_PIECES,
+            _ => 0,
+        };
+        b += 1;
+    }
+    bytes
+};
+
+/// zgx: where the piece of ASCII `word` from byte `from` ends: at a break
+/// UAX #14 has and Blink doesn't (`unicode_linebreak::pieces`), or its end.
+/// Inside a word of printable ASCII, past those between two marks (shaped
+/// whole, as a ligature, "!=", may take both), these are all after '!',
+/// '|' or '}' before a letter or digit, and after '/' before a letter.
+#[doc(hidden)]
+#[cold]
+#[inline(never)]
+pub fn piece_end(word: &str, from: usize) -> usize {
+    let bytes = word.as_bytes();
+    for at in from + 1..bytes.len() {
+        let (before, after) = (bytes[at - 1], bytes[at]);
+        if match before {
+            b'!' | b'|' | b'}' => after.is_ascii_alphanumeric(),
+            b'/' => after.is_ascii_alphabetic(),
+            _ => false,
+        } {
+            return at;
+        }
+    }
+    bytes.len()
+}
+
 /// zgx patch: a word that is one run with no spans (`ShapeWord::plain`),
 /// apart from `Shaping::run`, which every word of a buffer's lines takes:
 /// looked up in the run cache, where a buffer may have shaped it (an
@@ -1654,7 +1698,8 @@ fn override_fake_italic(
     font: &Font,
     attrs: &Attrs,
 ) -> CacheKeyFlags {
-    let mut flags = cache_key_flags;
+    // zgx: with its face's (`CacheKeyFlags::SYSTEM_FACE`).
+    let mut flags = cache_key_flags | font.face_flags;
     if !font.italic_or_oblique && (attrs.style == Style::Italic || attrs.style == Style::Oblique) {
         flags |= CacheKeyFlags::FAKE_ITALIC;
     }
@@ -1866,7 +1911,12 @@ impl ShapeWord {
         // the word no inline box. Otherwise as a line's word is, the run
         // key's attributes found again for this list (`build_spans`): the
         // last list's address could be this one's, its attributes another's.
-        if !attrs_list.spans.is_empty() || word.contains('\u{FFFC}') {
+        // A word Blink keeps whole where UAX #14 breaks (a path) as a line's
+        // is shaped too, in its pieces (`build`), for the glyphs it has there.
+        if !attrs_list.spans.is_empty()
+            || word.contains('\u{FFFC}')
+            || word.bytes().any(|b| WORD_BYTES[b as usize] & WORD_PIECES != 0)
+        {
             #[cfg(feature = "shape-run-cache")]
             {
                 font_system.shape_buffer.run_key_line = 0;
@@ -1916,8 +1966,9 @@ impl ShapeWord {
         let span_rtl = level.is_rtl();
 
         // Fast path optimization: For simple ASCII words, skip expensive grapheme iteration
-        let is_simple_ascii =
-            word.is_ascii() && !word.chars().any(|c| c.is_ascii_control() && c != '\t');
+        // (zgx: and whether it may be shaped in pieces: `WORD_BYTES`)
+        let bytes = word.bytes().fold(0, |held, b| held | WORD_BYTES[b as usize]);
+        let is_simple_ascii = bytes & WORD_ODD == 0;
 
         // zgx patch: no spans, no attributes to compare. (A word in an inline
         // box over text of its own, an editor atom shown as a picture, has
@@ -1931,15 +1982,33 @@ impl ShapeWord {
             }) && !(font_system.shape_buffer.boxes
                 && in_text_box(line, attrs_list, &word_range))
         }) {
-            shaping.run(
-                &mut glyphs,
-                font_system,
-                line,
-                attrs_list,
-                word_range.start,
-                word_range.end,
-                span_rtl,
-            );
+            // zgx: a word Blink keeps whole where UAX #14 breaks (a path)
+            // shaped in UAX #14's pieces, as each was a word: what the shape
+            // cache holds ("src/", "lib/").
+            let mut start = word_range.start;
+            loop {
+                let end = match bytes & WORD_PIECES != 0 {
+                    true => {
+                        // Room for the word's glyphs at once, not a piece's.
+                        glyphs.reserve(word_range.end - start);
+                        word_range.start + piece_end(word, start - word_range.start)
+                    }
+                    false => word_range.end,
+                };
+                shaping.run(
+                    &mut glyphs,
+                    font_system,
+                    line,
+                    attrs_list,
+                    start,
+                    end,
+                    span_rtl,
+                );
+                if end == word_range.end {
+                    break;
+                }
+                start = end;
+            }
         } else if font_system.shape_buffer.boxes
             && (word.contains('\u{FFFC}') || in_text_box(line, attrs_list, &word_range))
         {

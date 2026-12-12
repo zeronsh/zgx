@@ -642,3 +642,35 @@ the weight it is instanced at.
 A tab goes to the next stop at least half a zero's advance past where it
 starts, as Blink's does (a nearer stop is skipped), and a tracked face's
 stops are measured in its untracked space, as Chrome's tab size is.
+
+## Lines break between ASCII characters as Blink's do (zgx-cosmic-text 0.20.1)
+
+cosmic-text breaks lines with `zgx-unicode-linebreak`, whose tables give
+Blink's breaks between two printable ASCII characters (`FillAscii`): a URL
+kept whole after its '/', "a!b" one word. Its word loops (`line_words`,
+`ShapeSpan::build`) are as before.
+
+A word Blink keeps whole where UAX #14 breaks it ("crates/zgx/src") is shaped
+in UAX #14's pieces, each through the shape-run cache as when each was a word
+of its own ("crates/", "zgx/"), not whole: a path new to the cache is most
+often pieces it holds, and the glyphs are the ones they were. `ShapeWord::
+build`'s one pass over a word's bytes (`WORD_BYTES`, in place of
+`is_ascii` and a pass for control characters, cheaper than the two) says
+whether it holds '!', '/', '|' or '}'; only such a word asks `piece_end`
+where its pieces end (after '!', '|' or '}' before a letter or digit, or '/'
+before a letter; two marks shaped whole, as a ligature, "!=", may take
+both), and its pieces are shaped in a loop at the one call site, room for
+its glyphs reserved at once.
+
+## A glyph's face marked the system's (zgx-cosmic-text 0.20.1)
+
+Shaping gives each glyph whose face came from a file (a system font,
+`fontdb::Source::File` or `SharedFile`) `CacheKeyFlags::SYSTEM_FACE`, one
+flag a face (`Font::face_flags`), none to a face from bytes (an app's
+font). Chrome on Linux asks fontconfig the render style of a system font,
+which places its glyphs within the pixel at a device scale above 1, and a
+descent rounded down there lends the ascent a pixel (Blink's
+`FontMetrics::AscentDescentWithHacks`); a web font takes the renderer's own
+style and keeps its rounding. zgx-text's `Baselines` reads the flag of a
+line's first glyph. Rasterizers ignore it; a face's glyphs all carry it or
+none do, so no glyph is drawn or kept twice for it.
