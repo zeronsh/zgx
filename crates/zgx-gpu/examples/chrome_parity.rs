@@ -51,6 +51,8 @@ mod groups;
 mod images;
 #[path = "chrome_parity/masks.rs"]
 mod masks;
+#[path = "chrome_parity/scaled.rs"]
+mod scaled;
 #[path = "chrome_parity/text_breadth.rs"]
 mod text_breadth;
 #[path = "chrome_parity/three_d.rs"]
@@ -1405,6 +1407,7 @@ fn scenes() -> Vec<Scene> {
     .chain(three_d::scenes())
     .chain(three_d::preserve_scenes())
     .chain(css_transforms::scenes())
+    .chain(scaled::scenes())
     .collect()
 }
 
