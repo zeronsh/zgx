@@ -4,7 +4,7 @@
 //! (`FIELD …`).
 //! Run: cargo run -p zgx-desktop --example atspi_text
 use std::time::Duration;
-use zgx::compose::prelude::*;
+use zgx::{compose::prelude::*, rich_text::Decoration};
 use zgx_components::{
     ComboItem, ComboboxOptions, SelectOption, StepperOptions, combobox, prelude::*,
 };
@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .window(WindowOptions {
             title: "zgx text survey".into(),
             width: 640.,
-            height: 680.,
+            height: 720.,
             ..Default::default()
         })
         .run(move |cx| {
@@ -45,6 +45,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .gap(8.)
                     .text_size(16.)
                     .child(text("Survey").heading(1))
+                    .child(
+                        rich_text()
+                            .child(text_span("Plain "))
+                            .child(text_span("bold").font_bold())
+                            .child(text_span(" and "))
+                            .child(text_span("struck").strikethrough(Decoration::new(1.)))
+                            .child(text_span(" end")),
+                    )
                     .child(text_input("Survey entry", entry).w(420.).h(36.).p(6.))
                     .child(text_area("Survey text view", view).w(420.).h(96.).p(6.))
                     .child(
