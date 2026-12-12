@@ -633,6 +633,8 @@ drawn stroked, as Skia synthesizes it (`SkScalerContextRec::
 useStrokeForFakeBold`): shaping sets `CacheKeyFlags::FAKE_BOLD`, and
 `LayoutGlyph::physical` the stroke's level for the text's size
 (`FAKE_BOLD_LEVEL`, `fake_bold_ratio`: 1/24 of the size at 9 px to 1/32 at
-36). swash emboldens by half the stroke on each side, centred, before any
-slant; advances stay the face's. A face's `bold` says whether it is bold at
+36). swash emboldens by half the stroke on each side, centred; advances stay
+the face's. A glyph both bold and slanted is slanted first, then emboldened
+(`slanted_bold`), as Skia strokes in the glyph's local space, its skew in it
+(`SkScalerContext::internalGetPath`). A face's `bold` says whether it is bold at
 the weight it is instanced at.
