@@ -55,7 +55,8 @@ pub(crate) fn encode(ops: &mut Ops, canvas: &zgx::canvas::Canvas) {
                 brush_words(ops, brush);
                 path_words(ops, path);
             }
-            Draw::Clip { path, rule } => {
+            // Canvas 2D has no group cut at once: a group is a clip there.
+            Draw::Clip { path, rule } | Draw::Group { path, rule } => {
                 ops.words.extend_from_slice(&[CLIP, rule_word(*rule)]);
                 path_words(ops, path);
             }
