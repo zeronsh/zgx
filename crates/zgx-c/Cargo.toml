@@ -42,7 +42,7 @@ audio-opus = ["zgx-audio/opus"]
 # 3D scenes (`zgx_scene_*`, kind `ZGX_KIND_SCENE3D`): meshes, lights, glTF
 # models and environments drawn by zgx-3d. Off by default, as in zgx-script:
 # it links the 3D renderer. The prebuilt library has it.
-scene3d = ["dep:zgx-3d", "zgx-script/scene3d", "zgx-script/gltf"]
+scene3d = ["dep:zgx-3d", "zgx-script/scene3d", "zgx-script/gltf", "zgx-dom/webgpu"]
 # Videos (`zgx_video_*`, `src/embed/video.rs`): compositions rendered to
 # files, stills, stages, films, an encoder, sounds for drawing, captions,
 # and a player. Off by default: it links zgx-video. The prebuilt library
@@ -57,8 +57,9 @@ zgx-script = { path = "../zgx-script", default-features = false, features = ["na
 zgx-fx = { path = "../zgx-fx" }
 # Dates and fuzzy matching outside a tree (`src/components.rs`).
 zgx-components = { path = "../zgx-components" }
-# The window an app runs in.
-zgx-desktop = { path = "../zgx-desktop" }
+# Pictures from their files' bytes (`zgx_decode_image`), on the desktop and
+# in a page alike: zgx-gpu's decoder.
+zgx-decode = { path = "../zgx-decode", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Sound: sounds, voices, buses and effects (`src/embed/audio.rs`); the
 # system's output only with `audio`. Binaural sound (`hrtf`) has no
 # dependencies of its own.
@@ -68,10 +69,19 @@ zgx-3d = { path = "../zgx-3d", features = ["gltf"], optional = true }
 # Videos (`src/embed/video.rs`), with `video`; its props are JSON.
 zgx-video = { path = "../zgx-video", default-features = false, optional = true }
 serde_json = { version = "1", optional = true }
+
+# The desktop's: windows, terminals, headless text and zgx-run's network
+# transports. In a browser (wasm32) zgx-dom hosts the app instead.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The window an app runs in.
+zgx-desktop = { path = "../zgx-desktop" }
 # Terminal sessions of the app's own, with no view (`zgx_session_*`).
 zgx-terminal = { path = "../zgx-terminal" }
 # Text measured with no window (`zgx_headless_*`, for tests).
 zgx-gpu = { path = "../zgx-gpu", default-features = false }
+# Videos drawn and written (`src/embed/video/desktop.rs`), with `video`:
+# a page has no GPU to draw them with.
+zgx-video = { path = "../zgx-video", default-features = false, features = ["render"], optional = true }
 # `zgx_fetch`'s transport (zgx-run's, built as this crate's own): HTTP and
 # HTTPS, TLS by rustls with Mozilla's roots. `~3.5` as zgx-run's.
 ureq = { version = "~3.5", default-features = false, features = ["rustls", "gzip"], optional = true }
@@ -81,6 +91,17 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 webpki-roots = { version = "1", optional = true }
 polling = { version = "3", optional = true }
+
+# In a browser: zgx-dom hosts the app (its views as the page's DOM), and
+# the page is its window (title, viewport).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+zgx-dom = { path = "../zgx-dom", default-features = false, features = ["luau"] }
+wasm-bindgen = "=0.2.127"
+# The page's clock (std has none in a browser).
+web-time = "1.1"
+web-sys = { version = "0.3.104", features = ["Document", "EventTarget", "Window"] }
+# The app's files `zgx.js` hands the page (`ui.i18n`'s folder).
+js-sys = "0.3.104"
 
 # An app on the main thread, offscreen (`ZGX_OFFSCREEN`, read once).
 [[test]]

@@ -111,6 +111,12 @@ pub trait Hooks {
     fn editor(&self) -> Option<Rc<dyn crate::widgets::TextEdits>> {
         None
     }
+    /// `compose::gpu_view` mounted here: `view` drawn in the node (a
+    /// `<canvas>` filling it), named `label`, its frames as it asks
+    /// (`GpuView::shown_in`). Nothing where the host draws none.
+    fn gpu_view(&self, label: &str, view: &crate::gpu_view::GpuView) {
+        let _ = (label, view);
+    }
 }
 
 /// A handle to a DOM node, for `on_mount`: its measurements from `hooks`,
