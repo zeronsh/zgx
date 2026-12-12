@@ -168,7 +168,7 @@ def wayland(args, results):
                 "zgx": ([str(args.binary.resolve()), "--smoke-test"], "^zgx fractional probe$",
                         {"WINIT_UNIX_BACKEND": "wayland", "ZGX_PROBE_SECONDS": "60"}),
                 "chrome": ([args.chrome, "--ozone-platform=wayland", "--no-sandbox", "--disable-gpu",
-                            "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
+                            "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check", "--test-type",
                             "--password-store=basic", f"--user-data-dir={runtime}/chrome-profile",
                             f"--app=file://{page}"], "^chrome dpr=", {}),
                 "gtk4": (["python3", str(pathlib.Path(__file__).with_name("fractional_gtk4.py")), "60"],
@@ -183,6 +183,7 @@ def wayland(args, results):
                         capture_output=True).returncode:
                     results["wayland"][name] = {"skipped": "no GTK 4 introspection (gir1.2-gtk-4.0)"}
                     continue
+                ipc("focus", "output", next(iter(OUTPUTS)))
                 results["wayland"][name] = client_on_outputs(args, env, ipc, name, command, title, extra)
         finally:
             for process in reversed(procs):
@@ -274,7 +275,18 @@ def x11(args, results):
         ("xsettings Xft/DPI 120", {}, None, "Xft/DPI 122880\n"),
         ("GDK_SCALE=2", {"GDK_SCALE": "2"}, None, None),
         ("xsettings Gdk/WindowScalingFactor 2", {}, None, "Gdk/WindowScalingFactor 2\n"),
-    ]
+    ] + ([
+        ("GDK_SCALE=2 + xrdb Xft.dpi 120", {"GDK_SCALE": "2"}, "Xft.dpi: 120\n", None),
+        ("GDK_SCALE=2 + xsettings Xft/DPI 120", {"GDK_SCALE": "2"}, None, "Xft/DPI 122880\n"),
+        ("xsettings scaling 2 + Xft/DPI 192", {}, None, "Gdk/WindowScalingFactor 2\nXft/DPI 196608\n"),
+        ("xsettings scaling 2 + Xft/DPI 240", {}, None, "Gdk/WindowScalingFactor 2\nXft/DPI 245760\n"),
+        ("xsettings scaling 2 + xrdb Xft.dpi 192", {}, "Xft.dpi: 192\n", "Gdk/WindowScalingFactor 2\n"),
+        ("GDK_DPI_SCALE=1.25", {"GDK_DPI_SCALE": "1.25"}, None, None),
+        ("xrdb Xft.dpi 110", {}, "Xft.dpi: 110\n", None),
+        ("xrdb Xft.dpi 132", {}, "Xft.dpi: 132\n", None),
+        ("xsettings Xft/DPI 144", {}, None, "Xft/DPI 147456\n"),
+        ("xrdb Xft.dpi 100", {}, "Xft.dpi: 100\n", None),
+    ] if args.explore else [])
     for case, extra, resources, xsettings in cases:
         procs = []
         env = dict(os.environ)
@@ -322,7 +334,7 @@ def x11(args, results):
                     row["zgx"] = None
                 for name, command, title in (
                         ("chrome", [args.chrome, "--ozone-platform=x11", "--no-sandbox", "--disable-gpu",
-                                    "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
+                                    "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check", "--test-type",
                                     "--password-store=basic", f"--user-data-dir={runtime}/chrome-profile",
                                     f"--app=file://{page}"], r"chrome dpr=([\d.]+)"),
                         ("gtk4", ["python3", str(pathlib.Path(__file__).with_name("fractional_gtk4.py")), "20"],
@@ -361,13 +373,16 @@ def main():
     parser.add_argument("binary", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path, required=True)
     parser.add_argument("--chrome", default=shutil.which("google-chrome") or shutil.which("chrome"))
-    parser.add_argument("--explore", action="store_true", help="report only, assert nothing")
+    parser.add_argument("--explore", action="store_true", help="report only, assert nothing, more X11 cases")
+    parser.add_argument("--only", choices=("wayland", "x11"))
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     results = {"wayland": {}, "x11": {}}
     try:
-        wayland(args, results)
-        x11(args, results)
+        if args.only != "x11":
+            wayland(args, results)
+        if args.only != "wayland":
+            x11(args, results)
     finally:
         (args.output / "results.json").write_text(json.dumps(results, indent=1))
     for name, result in results["wayland"].items():
