@@ -319,6 +319,11 @@ fn swash_image_transformed(
         x: 0.,
         y: 0.,
     };
+    let offset = Vector::new(offset.0, -offset.1);
+    let bold = fake_bold(cache_key);
+    if bold > 0. && !scaler.has_color_outlines() && !scaler.has_color_bitmaps() {
+        return transformed_bold_image(&mut scaler, cache_key, bold, &transform, offset);
+    }
     if cache_key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
         transform = Transform::skew(Angle::from_degrees(14.0), Angle::from_degrees(0.0))
             .then(&transform);
@@ -329,11 +334,41 @@ fn swash_image_transformed(
         Source::Outline,
     ])
     .format(Format::Alpha)
-    .offset(Vector::new(offset.0, -offset.1))
+    .offset(offset)
     .transform(Some(transform))
     // Thickened in device space, as macOS's smoothing thickens it there.
     .dilate_box(smoothing_dilation(cache_key))
     .render(&mut scaler, cache_key.glyph_id)
+}
+
+/// zgx: `swash_image_transformed` for a synthetic bold glyph (`fake_bold`):
+/// grown, slanted first if it is italic too (`slanted_bold`), in its own
+/// space at the key's size, then taken through `matrix` (y up) and
+/// thickened as its `SMOOTHING` says. Skia strokes synthetic bold there,
+/// the path with only its point size applied, so the stroke is as wide
+/// under any transform (`SkScalerContext::internalGetPath`); `Render`
+/// grows an outline after the matrix would take it, and so drew none. Out
+/// of line: few glyphs are.
+#[cold]
+#[inline(never)]
+fn transformed_bold_image(
+    scaler: &mut swash::scale::Scaler<'_>,
+    cache_key: CacheKey,
+    bold: f32,
+    matrix: &Transform,
+    offset: Vector,
+) -> Option<SwashImage> {
+    let mut outline = scaler.scale_outline(cache_key.glyph_id)?;
+    if cache_key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+        slanted_bold(&mut outline, bold);
+    } else {
+        outline.embolden(bold, bold);
+        outline.transform(&Transform::translation(-bold, -bold));
+    }
+    outline.transform(matrix);
+    outline.dilate_box(smoothing_dilation(cache_key));
+    let mut scratch = swash::zeno::Scratch::new();
+    Some(Hinted::image(&mut scratch, (outline.points(), outline.verbs()), offset))
 }
 
 /// zgx: `(points, verbs)` at `offset` filled as Chrome's Skia fills a glyph's
