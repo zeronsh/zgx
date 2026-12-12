@@ -5272,3 +5272,46 @@ mod chrome_contrast_tables {
         );
     }
 }
+
+#[cfg(test)]
+mod skia_advance_tests {
+    use super::*;
+    use zgx::text_layout::{FontFamily, FontStyle};
+
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+
+    /// On macOS a glyph's advance is a whole 65536th of a pixel, toward
+    /// zero, as Chrome's are there (Blink truncates Skia's to HarfBuzz's
+    /// 16.16): Geist's S at 15 px, 640 units, is 9.5999908, not 9.6, and the
+    /// h of "Sph" sits at 18.374985, below the quarter pixel's edge Chrome
+    /// draws it under, not on it. Both placements, the buffer's and the
+    /// prepared words' (most plain text drawn), take them alike.
+    #[test]
+    fn a_glyphs_advance_is_a_whole_65536th_toward_zero() {
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        let style = FontStyle {
+            family: FontFamily::Named("Geist".into()),
+            ..Default::default()
+        };
+        let (p, h) = match cfg!(target_os = "macos") {
+            true => (629_145. / 65536., 1_204_223. / 65536.),
+            false => (15. * 0.64, 18.375),
+        };
+        let shaped = ShapedText::with_font(&mut fonts, "Sphinx", 15., None, &style);
+        let run = shaped.buffer.layout_runs().next().expect("a line");
+        let text: Arc<str> = "Sphinx".into();
+        let mut cache = crate::prepared::TextCache::default();
+        let laid = cache.layout_plain(&mut fonts, &text, 15., &style, None);
+        let prepared = laid.runs(None).next().expect("a line");
+        for (glyphs, of) in [
+            (run.glyphs, "the buffer"),
+            (prepared.glyphs, "prepared words"),
+        ] {
+            assert_eq!((glyphs[1].x, glyphs[2].x), (p, h), "{of}");
+        }
+    }
+}

@@ -1623,7 +1623,25 @@ impl ShapeGlyph {
     /// Get the width of the [`ShapeGlyph`] in pixels, either using the provided font size
     /// or the [`ShapeGlyph::metrics_opt`] override.
     pub fn width(&self, font_size: f32) -> f32 {
-        self.metrics_opt.map_or(font_size, |x| x.font_size) * self.x_advance
+        skia_advance(self.metrics_opt.map_or(font_size, |x| x.font_size) * self.x_advance)
+    }
+}
+
+/// zgx: an advance of `px` pixels as Chrome takes it on macOS: Blink turns
+/// Skia's advances into HarfBuzz's 16.16 positions by truncating them
+/// (`SkiaScalarToHarfBuzzPosition`, a float times 65536 cast to an int), so
+/// each is a whole 65536th of a pixel, toward zero. Glyphs then fall a hair
+/// short of where exact advances put them, and one whose place is a quarter
+/// pixel's edge (as 15 px Geist's often are) is drawn in the quarter below,
+/// as Chrome draws it. Every line placement takes its advances here
+/// (`layout_to_buffer`, zgx-text's prepared words).
+#[doc(hidden)]
+#[inline]
+pub fn skia_advance(px: f32) -> f32 {
+    if cfg!(target_os = "macos") {
+        (px * 65536.).trunc() / 65536.
+    } else {
+        px
     }
 }
 
@@ -4665,14 +4683,12 @@ impl ShapeLine {
                                 _ => font_size,
                             };
 
-                            let mut x_advance = glyph_font_size.mul_add(
-                                glyph.x_advance,
-                                if word.blank {
+                            let mut x_advance = skia_advance(glyph_font_size * glyph.x_advance)
+                                + if word.blank {
                                     justification_expansion
                                 } else {
                                     0.0
-                                },
-                            );
+                                };
                             if let Some(match_em_width) = match_mono_em_width {
                                 // Round to nearest monospace width
                                 x_advance = ((x_advance / match_em_width).round()) * match_em_width;

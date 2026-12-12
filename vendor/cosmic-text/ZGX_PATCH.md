@@ -628,3 +628,14 @@ Chrome's fallback on Linux through it, rank family before weight: a regular
 CJK character falls back to WenQuanYi Zen Hei, whose one face is medium,
 ahead of Droid Sans Fallback's regular. By default (`false`) a common
 family is taken only at the weight asked for, as before.
+
+## Advances as Chrome takes them on macOS (zgx-cosmic-text 0.20.1)
+
+`skia_advance`: on macOS a glyph's advance in pixels is truncated to a
+whole 65536th of a pixel, as Blink takes Skia's into HarfBuzz's 16.16
+positions (`SkiaScalarToHarfBuzzPosition`: a float times 65536 cast to an
+int). `layout_to_buffer` and `ShapeGlyph::width` take it, and so does
+zgx-text's own placement of prepared words. A glyph whose exact place is a
+quarter pixel's edge (15 px Geist's often are: 25 units is 0.375 px) then
+lies a hair under it and is drawn in the quarter below, as Chrome draws it.
+Elsewhere advances are as before.

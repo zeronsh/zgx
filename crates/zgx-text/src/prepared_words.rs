@@ -921,7 +921,7 @@ impl Words {
                 };
                 for glyph in included {
                     let glyph_font_size = glyph.metrics_opt.map_or(font_size, |m| m.font_size);
-                    let x_advance = glyph_font_size.mul_add(glyph.x_advance, 0.0);
+                    let x_advance = cosmic_text::skia_advance(glyph_font_size * glyph.x_advance);
                     let mut laid = glyph.laid(
                         glyph_font_size,
                         glyph.metrics_opt.map(|m| m.line_height),
