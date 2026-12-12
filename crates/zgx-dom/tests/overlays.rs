@@ -472,6 +472,39 @@ async fn a_prompt_is_a_dialog_answered_by_a_press_or_by_closing_it() {
     host.remove();
 }
 
+/// A prompt shows beside the latest view mounted, and once that view
+/// unmounts, beside the one mounted before it: it went beside the first
+/// view mounted, and nowhere once that one unmounted.
+#[wasm_bindgen_test]
+async fn a_prompt_shows_beside_the_latest_view_still_mounted() {
+    let runtime = Runtime::new();
+    let (first, latest) = (host(), super::new_host(false));
+    let earlier = zgx_dom::mount(&runtime, &first, column().child(text("First")));
+    let later = zgx_dom::mount(&runtime, &latest, column().child(text("Latest")));
+    let ask = || {
+        let shown = zgx_dom::show_prompt(
+            "Discard changes?".into(),
+            String::new(),
+            vec!["OK".into()],
+            0,
+            |_| {},
+        );
+        assert!(shown);
+        zgx_dom::flush();
+    };
+    ask();
+    let dialog = find(&latest, "dialog[open]");
+    assert!(first.query_selector("dialog").unwrap().is_none());
+    call(&dialog, "close");
+    until(|| !dialog.has_attribute("open")).await;
+    later.unmount();
+    ask();
+    find(&first, "dialog[open]");
+    earlier.unmount();
+    first.remove();
+    latest.remove();
+}
+
 fn pointer_at(target: &web_sys::Element, kind: &str, x: i32, y: i32) {
     let init = web_sys::PointerEventInit::new();
     init.set_bubbles(true);

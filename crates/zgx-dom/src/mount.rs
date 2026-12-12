@@ -529,10 +529,15 @@ impl Mounted {
     }
     fn remove(&mut self) {
         if let Some(block) = self.block.take() {
-            // Context menus mounted in it go with it.
-            if MENU_HOST.with(|host| host.get()) == Some(block.root) {
-                MENU_HOST.with(|host| host.set(None));
-                MENU_SCOPE.with(|scope| scope.borrow_mut().take());
+            // Overlays go beside the view mounted before it from now on;
+            // a context menu mounted in it goes with it.
+            let latest = OVERLAY_HOSTS.with(|hosts| {
+                let mut hosts = hosts.borrow_mut();
+                let latest = hosts.last().map(|(root, _)| *root) == Some(block.root);
+                hosts.retain(|(root, _)| *root != block.root);
+                latest
+            });
+            if latest {
                 drop(
                     CONTEXT_MENU
                         .with(|menu| menu.borrow_mut().take())
@@ -582,13 +587,9 @@ pub fn mount(runtime: &Runtime, parent: &web_sys::Element, view: View) -> Mounte
                 ops.op(&[ops::APPEND, root, child]);
                 ops.op(&[ops::APPEND, parent_id, root]);
             });
-            // Context menus mount beside the first view, in its typography.
-            MENU_HOST.with(|host| {
-                if host.get().is_none() {
-                    host.set(Some(root));
-                    MENU_SCOPE.with(|menu| *menu.borrow_mut() = Some(scope.clone()));
-                }
-            });
+            // Menus, prompts and panels mount beside the latest view, in
+            // its typography.
+            OVERLAY_HOSTS.with(|hosts| hosts.borrow_mut().push((root, scope.clone())));
             block
         })
     });
@@ -1489,11 +1490,20 @@ thread_local! {
     /// The context menu showing (or last shown): its block and the node
     /// holding it, replaced by the next.
     static CONTEXT_MENU: RefCell<Option<OpenMenu>> = const { RefCell::new(None) };
-    /// Where context menus mount: the first mounted view's root.
-    static MENU_HOST: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
-    /// That view's scope, which a menu opened by the app (`show_menu`)
-    /// mounts in.
-    static MENU_SCOPE: RefCell<Option<Scope>> = const { RefCell::new(None) };
+    /// The views mounted, the latest last: each one's root and scope.
+    /// Menus, prompts and panels the app opens mount beside the latest
+    /// still mounted, in its scope (an earlier one's host may since have
+    /// left the document).
+    static OVERLAY_HOSTS: RefCell<Vec<(u32, Scope)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Where an overlay mounts: the latest view still mounted, its scope and
+/// root. None before a view is mounted.
+fn overlay_host() -> Option<(Scope, u32)> {
+    OVERLAY_HOSTS.with(|hosts| {
+        let hosts = hosts.borrow();
+        hosts.last().map(|(root, scope)| (scope.clone(), *root))
+    })
 }
 
 /// A context menu's handler: on a secondary click its entries are built;
@@ -1549,7 +1559,7 @@ fn open_menu(
     if entries.is_empty() {
         return false;
     }
-    let Some(host) = MENU_HOST.with(|host| host.get()) else {
+    let Some((_, host)) = overlay_host() else {
         return false;
     };
     let runtime = scope.runtime().clone();
@@ -1586,7 +1596,7 @@ fn open_menu(
 /// entries, or before a view is mounted.
 #[doc(hidden)]
 pub fn show_menu(entries: Vec<View>, x: f32, y: f32) -> bool {
-    let Some(scope) = MENU_SCOPE.with(|scope| scope.borrow().clone()) else {
+    let Some((scope, _)) = overlay_host() else {
         return false;
     };
     // Applied as the frame's other writes are, after the handler that
@@ -1625,10 +1635,7 @@ pub fn show_prompt(
         style::Styled,
         theme::tok,
     };
-    let (Some(scope), Some(host)) = (
-        MENU_SCOPE.with(|scope| scope.borrow().clone()),
-        MENU_HOST.with(|host| host.get()),
-    ) else {
+    let Some((scope, host)) = overlay_host() else {
         return false;
     };
     PROMPTS.with(|prompts| {
@@ -1807,12 +1814,7 @@ pub fn show_panel(
     height: f32,
     content: impl FnOnce(&Panel) -> View,
 ) -> Option<Panel> {
-    let (Some(scope), Some(host)) = (
-        MENU_SCOPE.with(|scope| scope.borrow().clone()),
-        MENU_HOST.with(|host| host.get()),
-    ) else {
-        return None;
-    };
+    let (scope, host) = overlay_host()?;
     Some(open_panel(&scope, host, title, width, height, content))
 }
 
