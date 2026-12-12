@@ -548,7 +548,7 @@ is forgotten in `db_mut`. zgx-text's `line_pitch_is_the_fonts_own`,
 `line_pitch_on_macos_is_chromes` check them.
 
 
-## A line's strut (zgx-cosmic-text 0.19.16)
+## A line's strut (zgx-cosmic-text 0.20.0)
 
 `LayoutRunIter::last_strut`: the ascent, descent and line height of the text
 of the line `next` last gave, its own (`max_ascent`, `max_descent`, its
@@ -619,7 +619,7 @@ make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
 plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
 held 9 KB. `FontSystem::shape_plans_made` counts them for a test.
 
-## Linux glyph masks as Skia fills them (zgx-cosmic-text 0.19.17)
+## Linux glyph masks as Skia fills them (zgx-cosmic-text 0.20.1)
 
 On Linux (`unix`, not Apple, not Android) `Hinted::image` fills a glyph's
 outline with `aaa::skia_glyph_mask`, not zeno: Chrome's A8 glyph mask, byte

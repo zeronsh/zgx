@@ -2103,3 +2103,28 @@ fn a_size_read_before_layout_is_the_size_given() {
     let width = h.ui.scene.borrow().bounds(node).width;
     close(width, 120., "half way from 40");
 }
+
+#[test]
+fn a_state_with_nothing_yet_animates_from_zero_and_a_list_follows_it() {
+    // A state not given a value starts at 0, as anime.js's targets do: the
+    // list it scrolls moves frame by frame, not all at once as it ends.
+    let mut h = Harness::inline(
+        r##"local offset = ui.state("offset")
+        anime.animate(offset, { value = 960, duration = 1000, ease = "linear", modifier = anime.utils.round(0) })
+        return ui.column {
+            ui.text { id = "offset", function() return tostring(offset:get()) end },
+            ui.list { id = "list", w = 200, h = 200, count = 200, height = 20, offset = offset,
+                row = function(i) return ui.text { id = `row-{i}`, h = 20, tostring(i) } end },
+        }"##,
+    );
+    h.frame();
+    h.run_ms(500.);
+    assert_eq!(h.text("offset"), "480");
+    assert!(h.find("row-1").is_none(), "scrolled past the first row");
+    let list = h.bounds("list").y;
+    close(
+        h.bounds("row-25").y - list,
+        0.,
+        "row 25 at the top, 480 down",
+    );
+}

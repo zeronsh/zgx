@@ -5554,7 +5554,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-cosmic-text"
-version = "0.19.17"
+version = "0.20.1"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb",
@@ -5876,7 +5876,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-swash"
-version = "0.2.12"
+version = "0.2.13"
 dependencies = [
  "yazi",
  "zeno",
