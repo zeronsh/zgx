@@ -14,9 +14,10 @@
 //! In a page (`page`) its scripts and sounds are the app's files, and its
 //! player is a live preview. With `video-render` it draws frames through
 //! the browser's WebGPU at its turns: renders, stills (`export`), stages
-//! and films (`stage`), each told rather than waited for (`_then`). The
-//! encoder of files on the disk and a script followed as it's saved stay
-//! the desktop's (`desktop`).
+//! and films (`stage`), and the encoder's files (`export`), each told
+//! rather than waited for (`_then`). A script followed as it's saved is
+//! one watch on both (here): on the disk, or in a page its app files as
+//! `zgx serve` says they change.
 use crate::{
     bytes,
     platform::{RawStr, TextFn},
@@ -717,3 +718,150 @@ pub struct RawPlayerEvent {
 /// Hears a player's events, on the thread of the app showing it.
 pub type EventFn =
     unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, event: *const RawPlayerEvent);
+
+// Following a script as it's saved.
+
+/// A script followed as it's saved (zgx-video's `ScriptWatch`), until
+/// [`zgx_video_watch_release`].
+pub struct Watch {
+    watch: zgx_video::script::ScriptWatch,
+    stop: Rc<Stop>,
+}
+/// Whether a task is to end, and what wakes it to.
+#[derive(Default)]
+struct Stop {
+    stopped: std::cell::Cell<bool>,
+    waker: RefCell<Option<std::task::Waker>>,
+}
+/// `task`, until its stop says so: it ends then, letting what it holds go.
+struct Until<F> {
+    task: std::pin::Pin<Box<F>>,
+    stop: Rc<Stop>,
+}
+impl<F: std::future::Future<Output = ()>> std::future::Future for Until<F> {
+    type Output = ();
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.stop.stopped.get() {
+            return std::task::Poll::Ready(());
+        }
+        *self.stop.waker.borrow_mut() = Some(cx.waker().clone());
+        self.task.as_mut().poll(cx)
+    }
+}
+/// A watch's calls and words, and what lets them go (once, as the last
+/// holder drops).
+struct Words {
+    listed: crate::Callback,
+    failed: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+    free: Option<crate::Callback>,
+}
+impl Drop for Words {
+    fn drop(&mut self) {
+        if let Some(free) = self.free {
+            // SAFETY: the caller's: called once, as they are let go.
+            unsafe { free(self.data, self.user) }
+        }
+    }
+}
+
+/// Follows the script at `script` (a file, or a directory holding
+/// `video.luau`) as it's saved: it's loaded again, showing nothing, when a
+/// file of it changes, which the system says (nothing polls), on this
+/// thread's tasks (an app's, or a headless interface's once it mounts). In
+/// a page its files are the app's, followed as `zgx serve` says they change
+/// (and not at all, served otherwise).
+/// `listed` is told as each load lists its compositions
+/// (read them with `zgx_video_watch_compositions`), the first during this
+/// call; `failed` a load's error. Null, why to `error` and `free` called,
+/// if there's no script there.
+///
+/// # Safety
+/// `script` is live for the call; `listed`, `failed` and `error` may be
+/// called with `data` and `user` until `free` has been, which is after
+/// [`zgx_video_watch_release`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_watch_new(
+    script: RawStr,
+    listed: crate::Callback,
+    failed: Option<TextFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+    free: Option<crate::Callback>,
+) -> *mut Watch {
+    let words = Rc::new(Words {
+        listed,
+        failed,
+        data,
+        user,
+        free,
+    });
+    let (heard, said) = (words.clone(), words.clone());
+    // SAFETY: the caller's.
+    let script = unsafe { string(script) };
+    let made = script_at(&script).and_then(|script| {
+        zgx_video::script::ScriptWatch::of(
+            &script,
+            // SAFETY: the caller's.
+            move |_| unsafe { (heard.listed)(heard.data, heard.user) },
+            move |why| tell(said.failed, said.data, said.user, why),
+        )
+    });
+    match made {
+        Ok(watch) => {
+            // In a page, its files follow the page's as `zgx serve` says
+            // they change.
+            #[cfg(target_arch = "wasm32")]
+            zgx_dom::follow_app_files();
+            let stop = Rc::new(Stop::default());
+            zgx_script::native::areas::reactive::spawn(Until {
+                task: Box::pin(watch.follow()),
+                stop: stop.clone(),
+            });
+            Box::into_raw(Box::new(Watch { watch, stop }))
+        }
+        Err(why) => {
+            tell(error, data, user, &why);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// What the script last declared, each to `each`: how many.
+///
+/// # Safety
+/// `watch` is live; `each` is called during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_watch_compositions(
+    watch: *const Watch,
+    each: CompositionFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> usize {
+    // SAFETY: the caller's.
+    let list = unsafe { &*watch }.watch.compositions();
+    for c in &list {
+        tell_composition(each, data, user, c);
+    }
+    list.len()
+}
+
+/// Stops following, and lets the watch go (its `free` once its task has
+/// ended).
+///
+/// # Safety
+/// `watch` is live, and isn't used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_watch_release(watch: *mut Watch) {
+    // SAFETY: the caller's.
+    let watch = unsafe { Box::from_raw(watch) };
+    watch.stop.stopped.set(true);
+    if let Some(waker) = watch.stop.waker.take() {
+        waker.wake();
+    }
+}
