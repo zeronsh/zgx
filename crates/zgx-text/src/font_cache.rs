@@ -48,6 +48,10 @@ pub fn system_fonts() -> FontSystem {
     // (`core_text_fallback`).
     #[cfg(target_os = "macos")]
     crate::core_text_fallback::install_core_text_fallback(&mut fonts);
+    // A system family's face at a weight is DirectWrite's, as Chrome's is
+    // on Windows (`direct_write_faces`).
+    #[cfg(windows)]
+    crate::direct_write_faces::install_direct_write_faces(&mut fonts);
     #[cfg(feature = "hyphens")]
     fonts.set_hyphenator(Some(std::sync::Arc::new(hyphenation_points)));
     fonts
@@ -78,9 +82,11 @@ fn hyphenation_points(word: &str, locale: &str) -> Vec<usize> {
 /// The system's own faces for the generic families. cosmic-text names
 /// Linux's (Open Sans, Noto Sans Mono, DejaVu Serif), which Windows has
 /// none of, so sans-serif text took the first face of the fallback list and
-/// monospace any fixed-width face. Windows 11's interface face is Segoe UI
-/// Variable, whose optical size axis zgx sets from the text size as
-/// Windows does (its Small, Text and Display cuts).
+/// monospace any fixed-width face. Sans-serif's is Segoe UI, the face
+/// Chrome's `system-ui` is on Windows (the system's message font), in its
+/// static cuts, not Windows 11's Segoe UI Variable: its weights stop at
+/// 300 and 700, so text at 100 and 300 drew alike, and at 800 and 700, and
+/// its advances differ from the static faces' Chrome draws with.
 fn platform_families(fonts: &mut FontSystem) {
     #[cfg(windows)]
     {
@@ -91,7 +97,7 @@ fn platform_families(fonts: &mut FontSystem) {
                     .any(|face| face.families.iter().any(|(family, _)| family == name))
             })
         };
-        let sans = pick(&["Segoe UI Variable", "Segoe UI"]);
+        let sans = pick(&["Segoe UI"]);
         let mono = pick(&["Cascadia Mono", "Consolas"]);
         let serif = pick(&["Times New Roman"]);
         if let Some(sans) = sans {

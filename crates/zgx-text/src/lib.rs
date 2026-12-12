@@ -20,6 +20,8 @@ mod autohint_styles;
 #[cfg(target_os = "macos")]
 mod core_text_glyphs;
 #[cfg(windows)]
+mod direct_write_faces;
+#[cfg(windows)]
 mod direct_write_glyphs;
 #[doc(hidden)]
 pub mod font_cache;
@@ -35,6 +37,9 @@ pub use core_text_glyphs::{core_text_glyph, read_faces_whole};
 pub fn rest_core_text_glyphs() {
     core_text_glyphs::rest();
 }
+#[cfg(windows)]
+#[doc(hidden)]
+pub use direct_write_faces::install_direct_write_faces;
 #[cfg(windows)]
 #[doc(hidden)]
 pub use direct_write_glyphs::direct_write_glyph;

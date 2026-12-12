@@ -282,6 +282,11 @@ pub struct FontSystem {
     #[cfg(feature = "std")]
     pub(crate) platform: Option<Box<Platform>>,
 
+    /// zgx patch: the platform's own match of a family's face at a weight,
+    /// stretch and style (`set_face_match`), asked before fontdb's.
+    #[cfg(windows)]
+    face_match: Option<Box<FaceMatchFn>>,
+
     /// Scratch buffer for shaping and laying out.
     pub(crate) shape_buffer: ShapeBuffer,
 
@@ -339,6 +344,30 @@ pub struct PlatformFace {
 #[cfg(feature = "std")]
 pub type PlatformFallbackFn =
     dyn Fn(char, u16, u16, Option<(&fontdb::Database, fontdb::ID)>) -> Option<PlatformFace> + Send + Sync;
+
+/// zgx patch: a platform's match of a family's face (`set_face_match`): the
+/// face, in the database, the platform gives the family named at a weight,
+/// stretch and style; none for a family the platform doesn't have (an app's
+/// own), which fontdb's CSS matching then finds.
+#[cfg(windows)]
+pub type FaceMatchFn = dyn Fn(&fontdb::Database, &str, fontdb::Weight, fontdb::Stretch, fontdb::Style) -> Option<fontdb::ID>
+    + Send
+    + Sync;
+
+/// zgx patch: the face `query` (one family) matches: the platform's, where
+/// it has the family, else fontdb's.
+#[cfg(windows)]
+fn matched_face(
+    db: &fontdb::Database,
+    face_match: Option<&FaceMatchFn>,
+    query: &fontdb::Query<'_>,
+) -> Option<fontdb::ID> {
+    let platform = face_match.and_then(|face_match| {
+        let family = db.family_name(query.families.first()?);
+        face_match(db, family, query.weight, query.stretch, query.style)
+    });
+    platform.or_else(|| db.query(query))
+}
 
 impl fmt::Debug for FontSystem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -517,6 +546,8 @@ impl FontSystem {
             full_scans: 0,
             #[cfg(feature = "std")]
             platform: None,
+            #[cfg(windows)]
+            face_match: None,
             hyphenator: None,
             weight_axes: HashMap::default(),
             font_codepoint_support_info_cache: HashMap::default(),
@@ -722,6 +753,18 @@ impl FontSystem {
         });
     }
 
+    /// zgx patch: the platform's own match of a family's face at a weight,
+    /// stretch and style, asked before fontdb's CSS matching for each family
+    /// it has: Windows' DirectWrite, as Chrome asks it there (zgx-text
+    /// installs it), which gives Segoe UI's Semibold for weight 500 and its
+    /// Black for 800, where CSS's gives Regular and Bold. Faces found before
+    /// are forgotten.
+    #[cfg(windows)]
+    pub fn set_face_match(&mut self, face_match: Option<Box<FaceMatchFn>>) {
+        self.face_match = face_match;
+        self.db_mut();
+    }
+
     /// zgx patch: the face the platform's fallback gives `c` at `weight` and
     /// `size` (pixels), from the run's face `base`, loaded into the database
     /// if it isn't, and the weight to instance it at; asked once each.
@@ -813,12 +856,16 @@ impl FontSystem {
         {
             return *id;
         }
-        let id = self.db.query(&fontdb::Query {
+        let query = fontdb::Query {
             families: &[family],
             weight,
             style,
             ..Default::default()
-        });
+        };
+        #[cfg(windows)]
+        let id = matched_face(&self.db, self.face_match.as_deref(), &query);
+        #[cfg(not(windows))]
+        let id = self.db.query(&query);
         // An app's few text styles; more are asked for again.
         if self.face_queries.len() == 64 {
             self.face_queries.clear();
@@ -1207,7 +1254,11 @@ impl FontSystem {
                     style: attrs.style,
                 };
 
-                if let Some(id) = self.db.query(&query) {
+                #[cfg(windows)]
+                let found = matched_face(&self.db, self.face_match.as_deref(), &query);
+                #[cfg(not(windows))]
+                let found = self.db.query(&query);
+                if let Some(id) = found {
                     if let Some(i) = font_match_keys
                         .iter()
                         .enumerate()
