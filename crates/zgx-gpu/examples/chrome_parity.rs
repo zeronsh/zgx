@@ -1477,11 +1477,15 @@ fn geometry(
                 // Each grapheme's left edge, by where it starts in the text
                 // as the page counts (UTF-16 code units). `carets` holds its
                 // edges in logical order: right to left, its start is its
-                // right.
+                // right. Its end is its own where the direction changes after
+                // it (`ends`), the next caret then being the other run's.
                 use unicode_segmentation::UnicodeSegmentation;
                 let start = line.range.start;
                 for (k, (at, _)) in text[line.range.clone()].grapheme_indices(true).enumerate() {
-                    let (Some(&a), Some(&b)) = (line.carets.get(k), line.carets.get(k + 1)) else {
+                    let (Some(&a), Some(&b)) = (
+                        line.carets.get(k),
+                        line.ends.get(k).or(line.carets.get(k + 1)),
+                    ) else {
                         break;
                     };
                     let index = text[..start + at].encode_utf16().count();

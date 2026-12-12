@@ -2299,7 +2299,7 @@ impl TextLayout for InsetLayout {
         let across = self.across();
         for line in &mut lines {
             line.top += self.inset.above;
-            for x in &mut line.carets {
+            for x in line.carets.iter_mut().chain(&mut line.ends) {
                 *x += across;
             }
         }
