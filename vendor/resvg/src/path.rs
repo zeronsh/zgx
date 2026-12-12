@@ -42,6 +42,23 @@ pub fn fill_path(
         usvg::FillRule::EvenOdd => tiny_skia::FillRule::EvenOdd,
     };
 
+    let anti_alias = path.rendering_mode().use_shape_antialiasing();
+    // zgx: a gradient dithered as Chrome's, where the path covers.
+    if blend_mode == tiny_skia::BlendMode::SourceOver
+        && draw_dithered(
+            fill.paint(),
+            fill.opacity(),
+            path.data().bounds(),
+            transform,
+            anti_alias,
+            pixmap,
+            |into, shape, ts| into.fill_path(path.data(), shape, rule, ts, None),
+        )
+        .is_some()
+    {
+        return Some(());
+    }
+
     let pattern_pixmap;
     let mut paint = tiny_skia::Paint::default();
     match fill.paint() {
@@ -68,7 +85,7 @@ pub fn fill_path(
             );
         }
     }
-    paint.anti_alias = path.rendering_mode().use_shape_antialiasing();
+    paint.anti_alias = anti_alias;
     paint.blend_mode = blend_mode;
 
     pixmap.fill_path(path.data(), &paint, rule, transform, None);
@@ -83,6 +100,15 @@ fn stroke_path(
     pixmap: &mut tiny_skia::PixmapMut,
 ) -> Option<()> {
     let stroke = path.stroke()?;
+    let anti_alias = path.rendering_mode().use_shape_antialiasing();
+    // zgx: a gradient dithered as Chrome's, where the stroke covers. Not a
+    // non-scaling stroke's, whose paint moves with it.
+    if blend_mode == tiny_skia::BlendMode::SourceOver
+        && !stroke.is_non_scaling()
+        && dithered_stroke(path, stroke, transform, anti_alias, pixmap).is_some()
+    {
+        return Some(());
+    }
     let pattern_pixmap;
     let mut paint = tiny_skia::Paint::default();
     match stroke.paint() {
@@ -109,7 +135,7 @@ fn stroke_path(
             );
         }
     }
-    paint.anti_alias = path.rendering_mode().use_shape_antialiasing();
+    paint.anti_alias = anti_alias;
     paint.blend_mode = blend_mode;
 
     // zgx: `vector-effect: non-scaling-stroke`: stroked where the document's
@@ -199,6 +225,173 @@ fn convert_base_gradient(
     gradient: &usvg::BaseGradient,
     opacity: usvg::Opacity,
 ) -> Option<(tiny_skia::SpreadMode, Vec<tiny_skia::GradientStop>)> {
+    let (mode, points) = base_stops(gradient, opacity);
+    let points = points
+        .into_iter()
+        .map(|(offset, color)| tiny_skia::GradientStop::new(offset, color))
+        .collect();
+
+    Some((mode, points))
+}
+
+/// zgx: `stroke`, a gradient's, drawn dithered (`draw_dithered`) where
+/// tiny-skia's `stroke_path` covers: its outline made as that makes it
+/// (dashed, then stroked) and filled within its own bounds. A stroke thin
+/// enough to be a hairline there is drawn so, within the path's bounds and
+/// as far out as a join or a cap reaches. `None` where it isn't drawn so.
+fn dithered_stroke(
+    path: &usvg::Path,
+    stroke: &usvg::Stroke,
+    transform: tiny_skia::Transform,
+    anti_alias: bool,
+    pixmap: &mut tiny_skia::PixmapMut,
+) -> Option<()> {
+    if !matches!(
+        stroke.paint(),
+        usvg::Paint::LinearGradient(_) | usvg::Paint::RadialGradient(_)
+    ) || crate::dither::origin().is_none()
+    {
+        return None;
+    }
+    let lines = stroke.to_tiny_skia();
+    if hairline(lines.width, anti_alias, transform) {
+        let reach = lines.width / 2.
+            * match lines.line_join {
+                tiny_skia::LineJoin::Miter | tiny_skia::LineJoin::MiterClip => {
+                    lines.miter_limit.max(std::f32::consts::SQRT_2)
+                }
+                tiny_skia::LineJoin::Round | tiny_skia::LineJoin::Bevel => std::f32::consts::SQRT_2,
+            };
+        return draw_dithered(
+            stroke.paint(),
+            stroke.opacity(),
+            path.data().bounds().outset(reach, reach)?,
+            transform,
+            anti_alias,
+            pixmap,
+            |into, shape, ts| into.stroke_path(path.data(), shape, &lines, ts, None),
+        );
+    }
+    let scale = tiny_skia::PathStroker::compute_resolution_scale(&transform);
+    let dashed;
+    let source = match &lines.dash {
+        Some(dash) => {
+            dashed = path.data().dash(dash, scale)?;
+            &dashed
+        }
+        None => path.data(),
+    };
+    let outline = source.stroke(&lines, scale)?;
+    draw_dithered(
+        stroke.paint(),
+        stroke.opacity(),
+        outline.bounds(),
+        transform,
+        anti_alias,
+        pixmap,
+        |into, shape, ts| into.fill_path(&outline, shape, tiny_skia::FillRule::Winding, ts, None),
+    )
+}
+
+/// zgx: whether tiny-skia's `stroke_path` draws a stroke `width` wide under
+/// `transform` as a hairline (its `treat_as_hairline`).
+fn hairline(width: f32, anti_alias: bool, transform: tiny_skia::Transform) -> bool {
+    let fast_len = |x: f32, y: f32| {
+        let (x, y) = (x.abs(), y.abs());
+        let (long, short) = if x < y { (y, x) } else { (x, y) };
+        long + short * 0.5
+    };
+    width == 0.
+        || (anti_alias
+            && fast_len(transform.sx * width, transform.ky * width) <= 1.
+            && fast_len(transform.kx * width, transform.sy * width) <= 1.)
+}
+
+/// zgx: `paint`, a gradient, drawn over `pixmap` dithered as Chrome draws
+/// it, while gradients dither (`dither::origin`): `cover` draws the shape
+/// opaque (with `shape`, under the transform it is given) into a pixmap of
+/// the device pixels `bounds` (in the path's space, drawn under
+/// `transform`) reaches, and each pixel it covers is worked out and drawn
+/// as much as it covers it (`dither::draw`). `None` where it isn't drawn
+/// so (tiny-skia's shader draws it).
+fn draw_dithered(
+    paint: &usvg::Paint,
+    opacity: usvg::Opacity,
+    bounds: tiny_skia::Rect,
+    transform: tiny_skia::Transform,
+    anti_alias: bool,
+    pixmap: &mut tiny_skia::PixmapMut,
+    cover: impl FnOnce(&mut tiny_skia::PixmapMut, &tiny_skia::Paint, tiny_skia::Transform),
+) -> Option<()> {
+    let origin = crate::dither::origin()?;
+    let (base, geometry, placed): (&usvg::BaseGradient, _, _) = match paint {
+        usvg::Paint::LinearGradient(lg) => (
+            lg,
+            crate::dither::Geometry::Linear {
+                x1: lg.x1(),
+                y1: lg.y1(),
+                x2: lg.x2(),
+                y2: lg.y2(),
+            },
+            lg.transform(),
+        ),
+        usvg::Paint::RadialGradient(rg) => (
+            rg,
+            crate::dither::Geometry::Radial {
+                fx: rg.fx(),
+                fy: rg.fy(),
+                fr: rg.fr().get(),
+                cx: rg.cx(),
+                cy: rg.cy(),
+                r: rg.r().get(),
+            },
+            rg.transform(),
+        ),
+        _ => return None,
+    };
+    let to_gradient = transform.pre_concat(placed).invert()?;
+    let device = bounds.transform(transform)?;
+    // A pixel past its edges, for its anti-aliased ones.
+    let x0 = (device.left().floor() as i32 - 1).max(0);
+    let y0 = (device.top().floor() as i32 - 1).max(0);
+    let x1 = (device.right().ceil() as i32 + 1).min(pixmap.width() as i32);
+    let y1 = (device.bottom().ceil() as i32 + 1).min(pixmap.height() as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let (spread, stops) = base_stops(base, opacity);
+    let stops: Vec<(f32, [f32; 4])> = stops
+        .iter()
+        .map(|(offset, c)| (*offset, [c.red(), c.green(), c.blue(), c.alpha()]))
+        .collect();
+    let mut covered = tiny_skia::Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32)?;
+    let shape = tiny_skia::Paint {
+        anti_alias,
+        ..Default::default()
+    };
+    cover(
+        &mut covered.as_mut(),
+        &shape,
+        transform.post_translate(-x0 as f32, -y0 as f32),
+    );
+    crate::dither::draw(
+        &geometry,
+        &stops,
+        spread,
+        to_gradient,
+        (x0, y0),
+        &covered,
+        origin,
+        pixmap,
+    )
+}
+
+/// A gradient's spread and stops (offset, colour), its `opacity` taken in,
+/// and stops between them in sRGB where it mixes in linear RGB.
+fn base_stops(
+    gradient: &usvg::BaseGradient,
+    opacity: usvg::Opacity,
+) -> (tiny_skia::SpreadMode, Vec<(f32, tiny_skia::Color)>) {
     let mode = match gradient.spread_method() {
         usvg::SpreadMethod::Pad => tiny_skia::SpreadMode::Pad,
         usvg::SpreadMethod::Reflect => tiny_skia::SpreadMode::Reflect,
@@ -221,12 +414,7 @@ fn convert_base_gradient(
         points = linear_rgb_stops(&points);
     }
 
-    let points = points
-        .into_iter()
-        .map(|(offset, color)| tiny_skia::GradientStop::new(offset, color))
-        .collect();
-
-    Some((mode, points))
+    (mode, points)
 }
 
 fn linear_rgb_stops(stops: &[(f32, tiny_skia::Color)]) -> Vec<(f32, tiny_skia::Color)> {
@@ -324,7 +512,10 @@ fn render_pattern_pixmap(
         max_bbox: ctx.max_bbox,
         needed_bbox: tiny_skia::IntRect::from_xywh(0, 0, pixmap.width(), pixmap.height())?,
     };
-    crate::render::render_nodes(pattern.root(), &ctx, transform, &mut pixmap.as_mut());
+    // zgx: a tile's gradients undithered: its pixels aren't the page's.
+    crate::dither::with_origin(None, || {
+        crate::render::render_nodes(pattern.root(), &ctx, transform, &mut pixmap.as_mut())
+    });
 
     let mut ts = tiny_skia::Transform::default();
     ts = ts.pre_concat(pattern.transform());

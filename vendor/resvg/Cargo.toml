@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.89.0"
 name = "zgx-resvg"
-version = "0.51.0"
+version = "0.51.1"
 build = false
 exclude = ["tests"]
 autolib = false
@@ -112,6 +112,10 @@ version = "0.16.2"
 
 [dependencies.tiny-skia]
 version = "0.12.0"
+
+# zgx: dithered gradients worked out eight pixels at once.
+[dependencies.wide]
+version = "1.7.1"
 
 [dependencies.usvg]
 # zgx: the fork beside it.

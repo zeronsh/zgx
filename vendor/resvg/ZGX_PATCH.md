@@ -17,6 +17,10 @@ covered. resvg sampled it bicubically, and tiny-skia takes any translate for
 nearest-neighbour, snapping the phase to a whole pixel (14.4 mean off Chrome
 on that pane).
 
+A gradient: Chrome adds Skia's 8×8 ordered dither to each pixel's colour
+before it rounds, in phase with the page's pixels. tiny-skia's gradient
+shaders round undithered, a level off Chrome's at every other pixel.
+
 ## What changed
 
 `path.rs`: a stroke `usvg::Stroke::is_non_scaling` says is drawn by
@@ -33,5 +37,26 @@ lands on device pixels by a translate alone, at a fractional phase, its
 transform is scaled by one plus a millionth, which keeps tiny-skia filtering
 and moves no sample by a hundredth of a pixel. `svg_patterns`: 1.04, 1.85 and
 0.35 mean to 0.91, 0.94 and 0.33 at 1x, 1.5x and 2x.
+
+`dither.rs`, `path.rs`, `render.rs`, `lib.rs`, `Cargo.toml`: `render_dithered`
+draws as `render` does, but a linear or radial gradient filling or stroking a
+path is drawn by `dither::draw`. tiny-skia draws the shape opaque into a
+pixmap of its bounds (a stroke's outline made as its `stroke_path` makes it,
+dashed then stroked, a hairline drawn as one), and each pixel that covers is
+worked out at its centre, eight at a time (`wide`'s `f32x8`): its stops mixed
+unpremultiplied as tiny-skia's, Skia's two-point conical gradient for a
+radial one, premultiplied, dithered in phase with the page's pixel the
+pixmap starts on, rounded, and blended over what is there as tiny-skia's
+integer pipeline blends a shader's colour by coverage (a gradient of one
+colour draws tiny-skia's fill of it byte for byte, a hairline within a
+level). As fast as tiny-skia's
+shaders: an icon of a linear rect, a radial circle and a stroke, at 576
+pixels, 523 µs for tiny-skia's undithered and 533 µs dithered. A group's
+layer dithers from where it lies on the page; a pattern's tile, a
+non-scaling stroke and a layer its filters turn draw tiny-skia's undithered
+gradients. zgx-gpu dithers from the raster's own first pixel, so an SVG
+keeps one raster wherever it lies. `svg_linear`: 0.18, 0.17 and 0.16 mean
+to 0.10, 0.12 and 0.08 at 1x, 1.25x and 2x; `svg_radial`: 0.09, 0.11 and
+0.09 to 0.00, 0.07 and 0.01.
 
 zgx-gpu depends on it as `resvg = { package = "zgx-resvg", ... }`.
