@@ -36,3 +36,7 @@ windows = { version = "0.62", default-features = false, features = ["std", "Win3
 
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))'.dependencies]
 fontconfig-parser = { version = "0.5.8", default-features = false }
+
+[dev-dependencies]
+# zeno's raster, which Linux glyph masks are checked against.
+swash = { package = "zgx-swash", version = "0.2.13", path = "../../vendor/swash", default-features = false, features = ["std", "render"] }
