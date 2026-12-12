@@ -1483,6 +1483,119 @@ rate, intermittently, as a window started. The app is launched as a direct
 child from a temporary directory and sends no input. Passed on macOS 26 (M5,
 120 Hz), 2026-10-25: 113.7, 117.2 and 116.7 fps.
 
+## macOS scrolling on screen (against AppKit)
+
+`scripts/macos_scroll_probe.py` measures scrolling by what the screen shows,
+the same way for zgx and for AppKit. Each app shows 4,096 rows 40 points tall,
+and each row's index is written as 12 black or white cells at its left: zgx's
+`scripts/scroll_probe/stripes` and AppKit's `StripesRef.swift`, an
+NSTableView in an NSScrollView. Each app plays the same wheel tapes:
+`steady.tape` moves 8 points a refresh for 10 s, and `fling.tape` is three
+flings that end in a coast. zgx plays them through its window's input path
+(`zgx inspect replay`). AppKit gets them as continuous, phased scroll events
+posted to its own process through the window server, from a thread of their
+own, as a trackpad's events arrive. Posted in-process, AppKit's responsive
+scrolling took only the first event of a gesture.
+
+Two steady animations take no input, each moving the rows 9,600 points in
+10 s, linearly (`--tapes anim-scroll,anim-move`). `anim-scroll` animates the
+list's offset: zgx's `anime.animate` on its `offset` state
+(`scroll_probe/anim_scroll`), AppKit's clip view animator. `anim-move` moves a
+column of 260 rows by a transform: zgx's `anime.animate` on `y`
+(`scroll_probe/anim_move`), and for AppKit a Core Animation animation of a
+layer's position, which the render server plays without the app.
+
+`scripts/macos_scroll_probe.swift` captures the window with ScreenCaptureKit
+at 120 Hz in device pixels. In each frame it reads the row code at a quarter,
+a half and three quarters of the height, and from those it counts:
+
+- torn: the three heights disagree, so rows from two frames show at once;
+- backward: a stale frame;
+- missed refreshes: gaps over 1.5 refreshes within a gesture. A gap across
+  a step of a point or less doesn't count: that is a slow coast's own pace,
+  as zgx's and AppKit's coasts end a pixel or a point at a time;
+- present-to-present p50 and p99;
+- input to present: a frame's display time after the tape event that asked
+  for its position. The tape's start comes on the host clock, from the
+  replay's reply or the reference's output;
+- judder p50 and p99: how far each new position stands from a steady
+  motion's (a line fitted through them, the first and last half second left
+  out), in ms of that motion. A frame drawn for the wrong time, or shown late,
+  sits off the line.
+
+The runner alternates the apps over rounds and prints medians, with each
+run's CPU for the app and for the window server (`ps`, in % of a core). A
+run whose window another app covers (an overlay ordered front) is tried
+again 30 s later. The apps are `appkit`, `zgx` (as it ships), and
+`zgx-drawables` (live scrolls through drawables, `ZGX_SCROLL_DRAWABLES=1`).
+
+The probe takes the front, so it refuses to run unless the input has been idle
+for 20 minutes, and it fails a run if someone touches the machine during it.
+The system counts AppKit's posted events as input: they reset `HIDIdleTime`.
+The probe therefore treats input up to the end of a tape it posted as its own
+(`--own-input`, `ZGX_PROBE_OWN_INPUT_UNTIL`), so input during that tape goes
+unseen; any input after it fails the run. It needs Screen Recording and the
+right to post events, and it only checks for them.
+
+Run on macOS 26 (M5, 120 Hz) on 2026-12-11, medians of 3 alternated rounds
+(steady / fling, ms; misses counted as above, recounted from the same
+captures):
+
+| | missed | torn, stale | p2p p50 | p2p p99 | input to present p50 | p99 |
+| --- | --- | --- | --- | --- | --- | --- |
+| AppKit | 35 / 17 | 0 / 0 | 8.8 / 9.0 | 17.5 / 17.5 | 13.9 / 14.8 | 19.1 / 20.9 |
+| zgx (drawables) | 1 / 2 | 0 / 0 | 8.7 / 8.8 | 12.0 / 12.0 | 25.8 / 25.7 | 28.2 / 40.8 |
+| zgx, tiles | 40 / 11 | 0 / 0 | 8.8 / 8.9 | 14.4 / 14.4 | 13.5 / 17.4 | 17.2 / 22.8 |
+
+zgx's drawables miss the fewest refreshes but show each frame about a
+refresh and a half later. The present log (`ZGX_PRESENT_LOG=1`) shows why:
+a drawable is handed over about 1.5 ms after its refresh starts, but shown
+three refreshes after it. Two frames stand queued ahead of it in the
+window server; the frame itself is short. Tiles, like AppKit, show a frame
+sooner but miss more refreshes. Since then live scrolls take tiles by
+default: input to present is what a user feels.
+
+Tiles missed those refreshes on the window server's latch, not by being
+late. Lined up with the present log (`ZGX_PRESENT_LOG=1`), zgx handed each
+frame over within 0.4 ms of its point, 2 ms before the refresh. A frame that
+made a composite showed 2 ms later, one that didn't 6.5 ms later, and each
+switch between the two cost a refresh. A live scroll's frames above 60 Hz
+now hand over 5 ms ahead (`Latch::FAST_LEAD`). Over 4 alternated rounds
+(steady / fling, ms):
+
+| | missed | input to present p50 | p99 | window server CPU |
+| --- | --- | --- | --- | --- |
+| AppKit | 167 / 18.5 | 10.6 / 14.4 | 20.4 / 18.1 | 33.5% |
+| zgx, 2 ms | 112 / 18 | 18.1 / 14.6 | 22.5 / 18.1 | 26.1% |
+| zgx, 5 ms | 7.5 / 1.5 | 12.8 / 7.9 | 16.6 / 13.0 | 29.2% |
+
+That session was a noisy one (AppKit missed 167). In a sweep of the lead
+(2, 3.5, 4, 5 ms) on a quieter one, 5 ms missed none, against 39.5 at 2 ms
+and AppKit's 18.5.
+
+Steady animations missed refreshes the same way. An animation's frames are
+the display link's: each starts at the link's tick, about 4 ms before a
+refresh, and was handed over as soon as ready, about 1.6 ms before it
+(`align_wait`), on the window server's latch. Some runs missed few, others
+over a hundred. Above 60 Hz they now keep to the refresh grid too
+(`takes_grid`), 5 ms ahead (`Pace::Paced`), so each always shows on the
+refresh after its tick. A sweep over 5 rounds (missed, animated offset /
+moving column): 82 / 58 as they were, 77 / 77 on the grid at 2 ms, 13 / 8 at
+3.5 ms, 6 / 4 at 5 ms. Confirmed over 5 more rounds against AppKit, the build
+before (#3182) alternated with them (ms):
+
+| | missed | p2p p99 | judder p50 | judder p99 | window server CPU |
+| --- | --- | --- | --- | --- | --- |
+| AppKit (animator / Core Animation) | 2 / 49 | 12.1 / 15.3 | 1.7 / 1.6 | 4.9 / 5.3 | 29.5 / 41.9% |
+| zgx before | 43 / 57 | 14.5 / 14.5 | 2.6 / 2.7 | 4.7 / 4.9 | 31.0 / 32.0% |
+| zgx | 2 / 0 | 11.9 / 11.8 | 1.7 / 1.7 | 5.2 / 5.1 | 30.7 / 27.1% |
+
+The wheel tapes in the same rounds were unchanged: 0 / 0 missed (before 0 /
+1, AppKit 138 / 8). Other steady frames keep 2 ms: started at a refresh, a
+stream of 3.5 ms frames would show every other refresh at 5 ms. The 60 Hz
+point stays as it was; this Mac's displays (two Studio Display XDRs) run
+at 120 Hz, so it wasn't rechecked.
+
 ## A resting pointer over moving content
 
 A pointer resting over content that moves under it (a transcript following its
