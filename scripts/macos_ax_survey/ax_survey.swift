@@ -186,6 +186,8 @@ var heard: [[String: Any]] = []
 // The element the last AXMenuOpened came from, as VoiceOver takes the open
 // menu.
 var openedMenu: AXUIElement?
+// While typing, what the element tells as each notification arrives.
+var readOnNotice = false
 // With each notification's userInfo: what AppKit tells VoiceOver of an
 // edit or a selection move (AXTextStateChangeType, AXTextChangeValues,
 // AXTextSelectionDirection, AXTextSelectionGranularity).
@@ -194,6 +196,10 @@ let callback: AXObserverCallbackWithInfo = { _, element, notification, info, _ i
     var entry: [String: Any] = ["notification": notification as String, "element": label(element)]
     if let info = info as? [String: AnyObject], !info.isEmpty {
         entry["info"] = info.mapValues { describe($0) }
+    }
+    if readOnNotice {
+        entry["value"] = describe(attribute(element, kAXValueAttribute))
+        entry["selection"] = describe(attribute(element, "AXSelectedTextRange"))
     }
     heard.append(entry)
 }
@@ -323,7 +329,49 @@ closeMenu("close the entry's menu", "Survey entry")
 step("open the drop-down", "Survey drop down", perform(kAXPressAction))
 closeMenu("close the drop-down", "Survey drop down")
 
+// Typing, as a user's keys reach a field: what each key's echo tells
+// (AXValueChanged's userInfo: AXTextEditType typing, the text it inserted
+// or deleted), which VoiceOver speaks. The keys go to this app's process
+// alone; when the last went is reported, so the next run's idle check can
+// tell them from a user's (they reset HIDIdleTime).
+var ownInputUntil = 0.0
+func key(_ code: CGKeyCode, _ text: String?) {
+    for down in [true, false] {
+        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
+        if let text {
+            let units = Array(text.utf16)
+            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        }
+        event.postToPid(pid)
+    }
+    ownInputUntil = Date().timeIntervalSince1970
+}
+func typed(_ name: String, _ target: String, _ keys: [(CGKeyCode, String?)]) {
+    guard let element = byName[target] else {
+        steps.append(["step": name, "error": "no element named \(target)"])
+        return
+    }
+    _ = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    pump(0.5)
+    let count = (attribute(element, kAXValueAttribute) as? String)?.utf16.count ?? 0
+    _ = AXUIElementSetAttributeValue(element, "AXSelectedTextRange" as CFString, range(count, 0))
+    pump(0.3)
+    heard.removeAll()
+    readOnNotice = true
+    for (code, text) in keys {
+        key(code, text)
+        pump(0.2)
+    }
+    pump(0.8)
+    readOnNotice = false
+    steps.append(["step": name, "heard": heard, "value after": describe(attribute(element, kAXValueAttribute))])
+}
+// Virtual key codes: 0 is A, 11 B, 51 Delete (backspace).
+typed("type into the entry", "Survey entry", [(0, "a"), (11, "b"), (51, nil)])
+typed("type into the password", "Survey password", [(0, "a"), (51, nil)])
+
 let report: [String: Any] = [
+    "own input until": ownInputUntil,
     "elements": elements, "steps": steps, "registered": registered,
     "focused": describe(attribute(app, kAXFocusedUIElementAttribute)),
 ]

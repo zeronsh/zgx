@@ -303,7 +303,12 @@ impl TreeChangeHandler for EventGenerator {
             });
         }
         let new_value = new_wrapper.value();
-        if old_wrapper.value() != new_value {
+        if old_wrapper.value() != new_value && new_wrapper.supports_text_ranges() {
+            // zgx patch: a field whose own value changed with its runs is
+            // told of it once, as AppKit's field editor tells a key once
+            // (one AXValueChanged), not once for its runs and again for it.
+            self.insert_text_change_if_needed_parent(*new_node);
+        } else if old_wrapper.value() != new_value {
             if !new_node.is_focused() && new_value.is_some_and(|v| matches!(v, Value::State(_))) {
                 // Bool value changed event for the focused node must come last
                 // in order for VoiceOver to announce it. Otherwise, if we raise
@@ -323,8 +328,11 @@ impl TreeChangeHandler for EventGenerator {
                 });
             }
         }
+        // zgx patch: a secure field tells no selection's move, as an
+        // NSSecureTextField tells none: where its caret goes is no one's.
         if old_wrapper.supports_text_ranges()
             && new_wrapper.supports_text_ranges()
+            && new_node.role() != Role::PasswordInput
             && old_wrapper.raw_text_selection() != new_wrapper.raw_text_selection()
         {
             self.events.push(QueuedEvent::Generic {

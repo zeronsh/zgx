@@ -53,7 +53,9 @@ control gives (exit 1 on a failure):
             title alone).
 
 VoiceOver stays off. Both windows show on screen and take focus, so this
-refuses to run unless the Mac has been idle (HIDIdleTime) for 20 minutes.
+refuses to run unless the Mac has been idle (HIDIdleTime) for 20 minutes, or
+has had no input since this survey's own typing (which resets HIDIdleTime)
+ended in a run that began that way.
 Needs this terminal to be allowed to control the computer; exits 2 if not.
 """
 import argparse
@@ -83,7 +85,29 @@ def idle_minutes():
     return 0.
 
 
+# When this survey's own typing last reached the Mac (it resets HIDIdleTime
+# as a user's input would): input up to then is its own, so a run may follow
+# without another 20 minutes, unless someone has touched it since.
+OWN_INPUT = pathlib.Path(tempfile.gettempdir()) / "zgx_macos_ax_survey_own_input"
+
+
+def may_show_windows():
+    """Whether the Mac is idle: 20 minutes without input, or none since this
+    survey's own typing ended (a run 20 minutes idle began the chain)."""
+    idle = idle_minutes()
+    if idle >= 20:
+        return True, idle
+    try:
+        until = float(OWN_INPUT.read_text())
+    except (OSError, ValueError):
+        return False, idle
+    return time.time() - idle * 60 <= until + 1, idle
+
+
 def survey(binary, args, tool):
+    shown, idle = may_show_windows()
+    if not shown:
+        sys.exit(f"the Mac has been idle {idle:.0f} min, not 20: windows would take a user's focus")
     app = subprocess.Popen([str(binary), *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         time.sleep(2)
@@ -92,7 +116,10 @@ def survey(binary, args, tool):
             sys.exit(2)
         if run.returncode != 0:
             sys.exit(f"ax_survey failed on {binary}: {run.returncode} {run.stderr}")
-        return json.loads(run.stdout)
+        report = json.loads(run.stdout)
+        if report.get("own input until"):
+            OWN_INPUT.write_text(str(report["own input until"]))
+        return report
     finally:
         app.terminate()
         try:
@@ -148,6 +175,12 @@ def compare(appkit, zgx):
         hz = sorted({h["notification"] for h in z.get("heard", [])})
         flag = "" if ha == hz else "  <- differs"
         print(f"   {step['step']}: appkit {ha} result {step.get('result')} | zgx {hz} result {z.get('result')}{flag}")
+        if step["step"].startswith("type into"):
+            # What each key's echo tells, in order, as VoiceOver hears it.
+            for who, s in (("appkit", step), ("zgx", z)):
+                print(f"     {who} (value after {s.get('value after')!r}):")
+                for h in s.get("heard", []):
+                    print(f"       {h['notification']} {h['element']} {h.get('value')!r} {h.get('selection')} {json.dumps(h.get('info'), sort_keys=True)}")
 
 
 def check_stepper(zgx):
@@ -353,7 +386,27 @@ def check_values(zgx):
     return failures
 
 
-CHECKS = {"attributes": check_attributes, "font": check_font, "heading": check_heading, "menu": check_menu, "secure": check_secure, "stepper": check_stepper,
+def check_echo(zgx):
+    """Typed keys are told as AppKit's field editor tells them: each key one
+    AXValueChanged; in the entry one AXSelectedTextChanged with it, and none
+    in the password field (an NSSecureTextField tells no selection)."""
+    steps = {s["step"]: s for s in zgx["steps"]}
+    failures = []
+    for name, keys, selections, after in (
+        ("type into the entry", 3, 3, "Howdy world. Second sentence here!a"),
+        ("type into the password", 2, 0, None),
+    ):
+        step = steps.get(name, {})
+        heard = [h["notification"] for h in step.get("heard", [])]
+        told = (heard.count("AXValueChanged"), heard.count("AXSelectedTextChanged"))
+        if step.get("error") or told != (keys, selections):
+            failures.append(f"{name}: {keys} keys told {heard} {step.get('error') or ''}")
+        if after is not None and step.get("value after") != after:
+            failures.append(f"{name}: the value after is {step.get('value after')!r}")
+    return failures
+
+
+CHECKS = {"attributes": check_attributes, "echo": check_echo, "font": check_font, "heading": check_heading, "menu": check_menu, "secure": check_secure, "stepper": check_stepper,
           "text": check_text, "values": check_values}
 
 
@@ -364,8 +417,8 @@ def main():
     parser.add_argument("--check", action="append", choices=sorted(CHECKS),
                         help="zgx alone, asserting this check (repeatable)")
     args = parser.parse_args()
-    idle = idle_minutes()
-    if idle < 20:
+    shown, idle = may_show_windows()
+    if not shown:
         sys.exit(f"the Mac has been idle {idle:.0f} min, not 20: windows would take a user's focus")
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
