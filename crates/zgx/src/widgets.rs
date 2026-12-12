@@ -8646,13 +8646,20 @@ impl Ui {
                 }
                 drop(pool);
             }
+            // The bar centred on its place, as Blink's (`caret_left -=
+            // caret_width / 2`), no further back than the line's start;
+            // a gap's bar as it is placed.
+            let left = match gap_at {
+                Some(_) => cx,
+                None => (cx - caret_width / 2.).max(0.),
+            };
             s.set_transform(
                 caret,
                 Transform {
                     x: if draw_wrap.get() {
-                        cx.min((inner_width - caret_width).max(0.))
+                        left.min((inner_width - caret_width).max(0.))
                     } else {
-                        cx - scroll.0
+                        left - scroll.0
                     },
                     y: cy - scroll.1,
                 },
