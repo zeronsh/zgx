@@ -2920,8 +2920,8 @@ fn border_image_css(css: &mut String, image: crate::decoration::BorderImage) {
 }
 
 thread_local! {
-    /// The images CSS has named (`image_css`), and those the page is yet
-    /// to be given (`take_css_images`).
+    /// The images the page holds (`image_css`, until `forget_css_images`),
+    /// and those it is yet to be given (`take_css_images`).
     static CSS_IMAGES: RefCell<(std::collections::HashSet<u64>, Vec<std::sync::Arc<crate::image::ImageData>>)> =
         RefCell::default();
 }
@@ -2948,10 +2948,42 @@ pub fn css_image_property(id: u64) -> String {
     format!("--zgx-image-{id}")
 }
 
-/// The images CSS has named since this was last asked, each once ever:
-/// what the host sets `css_image_property` to.
+/// The images CSS has named since this was last asked, each once while
+/// the page holds it: what the host sets `css_image_property` to.
 pub fn take_css_images() -> Vec<std::sync::Arc<crate::image::ImageData>> {
     CSS_IMAGES.with(|images| std::mem::take(&mut images.borrow_mut().1))
+}
+
+/// Whether the page holds image `id` (named by CSS and not let go since).
+pub fn css_image_named(id: u64) -> bool {
+    CSS_IMAGES.with(|images| images.borrow().0.contains(&id))
+}
+
+/// How many images the page holds.
+pub fn css_images_named() -> usize {
+    CSS_IMAGES.with(|images| images.borrow().0.len())
+}
+
+/// The page let go of these images (nothing shown names them): CSS naming
+/// one again gives it again.
+pub fn forget_css_images(ids: impl IntoIterator<Item = u64>) {
+    CSS_IMAGES.with(|images| {
+        let named = &mut images.borrow_mut().0;
+        for id in ids {
+            named.remove(&id);
+        }
+    });
+}
+
+/// The images `css` names (`image_css`), by id.
+pub fn css_image_ids(css: &str) -> impl Iterator<Item = u64> + '_ {
+    css.match_indices("--zgx-image-").filter_map(|(at, name)| {
+        let digits = &css[at + name.len()..];
+        let end = digits
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(digits.len());
+        digits[..end].parse().ok()
+    })
 }
 
 /// A layer's paint as CSS's `<image>`: a gradient, or an image
@@ -3118,13 +3150,29 @@ fn gradient_css(gradient: &crate::decoration::Gradient) -> String {
     }
 }
 
-/// A brush as CSS's `<image>` over the box it fills, or `None` where CSS
-/// has no like of it (a linear gradient between points, whose line CSS
-/// places by the box's size, as it does stripes; a sheared ellipse). A radial brush's unit
-/// circle is placed by its transform, so its stops are along the radii
-/// that transform gives it; a conic brush's start is its transformed +x.
+/// A brush as CSS's background over the box it fills (its declarations),
+/// or `None` where CSS has no like of it (a sheared ellipse). A radial
+/// brush's unit circle is placed by its transform, so its stops are along
+/// the radii that transform gives it; a conic brush's start is its
+/// transformed +x. A linear one and stripes lie along a line CSS places by
+/// its image's size, which is the box's: each is drawn in a tile of its own,
+/// `TILE` square and placed in points, whose line is known without the box
+/// (no script, no containment, nothing measured), its stops at points along
+/// it.
 fn brush_css(brush: &crate::canvas::Brush) -> Option<String> {
     use crate::canvas::Brush;
+    // Wide enough for any box about the brush's start, and small enough
+    // for a stop's place along the line to keep a thousandth of a point.
+    const TILE: f64 = 32768.;
+    // `image` in a `TILE` tile centred on (`x`, `y`), the box's.
+    let tile = |image: String, (x, y): (f64, f64)| {
+        format!(
+            "background-image:{image};background-size:{t}px {t}px;background-position:{}px {}px;background-repeat:no-repeat;",
+            num((x - TILE / 2.) as f32),
+            num((y - TILE / 2.) as f32),
+            t = TILE,
+        )
+    };
     match brush {
         Brush::Radial { transform, stops } => {
             let t = **transform;
@@ -3133,7 +3181,7 @@ fn brush_css(brush: &crate::canvas::Brush) -> Option<String> {
                 return None;
             }
             Some(format!(
-                "radial-gradient({}px {}px at {}px {}px,{})",
+                "background-image:radial-gradient({}px {}px at {}px {}px,{});",
                 num(t.a.abs()),
                 num(t.d.abs()),
                 num(t.tx),
@@ -3144,14 +3192,77 @@ fn brush_css(brush: &crate::canvas::Brush) -> Option<String> {
         Brush::Conic { transform, stops } => {
             let t = **transform;
             Some(format!(
-                "conic-gradient(from {}deg at {}px {}px,{})",
+                "background-image:conic-gradient(from {}deg at {}px {}px,{});",
                 num(t.b.atan2(t.a).to_degrees() + 90.),
                 num(t.tx),
                 num(t.ty),
                 stops_css(stops.iter().copied(), 1.)
             ))
         }
-        Brush::Solid(_) | Brush::Linear { .. } | Brush::Slash { .. } => None,
+        // CSS's line runs through its tile's centre at its angle (0deg up,
+        // clockwise), as long as the tile's extent along it: centred on
+        // `start`, offset 0 lies half that along, and 1 the gradient's
+        // length further.
+        Brush::Linear { start, end, stops } => {
+            let (sx, sy) = (f64::from(start.x), f64::from(start.y));
+            let (dx, dy) = (f64::from(end.x) - sx, f64::from(end.y) - sy);
+            let length = dx.hypot(dy);
+            let (ux, uy) = (dx / length, dy / length);
+            let half = TILE * (ux.abs() + uy.abs()) / 2.;
+            let stops: Vec<String> = stops
+                .iter()
+                .map(|stop| {
+                    format!(
+                        "{} {}px",
+                        color_value(stop.color),
+                        num((half + f64::from(stop.offset) * length) as f32)
+                    )
+                })
+                .collect();
+            Some(tile(
+                format!(
+                    "linear-gradient({}deg,{})",
+                    num(ux.atan2(-uy).to_degrees() as f32),
+                    stops.join(",")
+                ),
+                (sx, sy),
+            ))
+        }
+        // Stripes where x + y, modulo `spacing`, is under `width`: along
+        // the 135deg line of a tile centred on the origin, x + y is √2
+        // times the distance from its middle, half the tile's diagonal.
+        // Each edge ramps over a device pixel, as a drawn edge is
+        // antialiased (a hard stop steps a whole pixel).
+        Brush::Slash {
+            background,
+            foreground,
+            spacing,
+            width,
+        } => {
+            let root2 = std::f64::consts::SQRT_2;
+            let at = TILE / root2;
+            let (period, stripe) = (f64::from(*spacing) / root2, f64::from(*width) / root2);
+            let (fg, bg) = (color_value(*foreground), color_value(*background));
+            let edge = |at: f64, sign: char| {
+                format!(
+                    "calc({}px {sign} var(--zgx-device-px,1px)/2)",
+                    num(at as f32)
+                )
+            };
+            let (start, end) = (at, at + stripe);
+            Some(tile(
+                format!(
+                    "repeating-linear-gradient(135deg,{bg} {},{fg} {},{fg} {},{bg} {},{bg} {})",
+                    edge(start, '-'),
+                    edge(start, '+'),
+                    edge(end, '-'),
+                    edge(end, '+'),
+                    edge(at + period, '-'),
+                ),
+                (0., 0.),
+            ))
+        }
+        Brush::Solid(_) => None,
     }
 }
 
@@ -3191,8 +3302,8 @@ fn background_css(
             color_decl(css, "background-color", *color);
         }
         Background::Brush(brush) => {
-            if let Some(image) = brush_css(brush) {
-                let _ = write!(css, "background-image:{image};");
+            if let Some(background) = brush_css(brush) {
+                css.push_str(&background);
             }
         }
         Background::Linear { angle, stops } => {

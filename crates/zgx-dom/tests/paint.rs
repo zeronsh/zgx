@@ -3,6 +3,7 @@
 //! and `svg` views.
 
 use std::sync::Arc;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
 use zgx::{
     affine::Affine,
@@ -261,4 +262,194 @@ fn current_color_icons_take_the_text_colour() {
         "{image}"
     );
     assert_eq!(style_of(&art, "mask-image"), "none");
+}
+
+async fn sleep(ms: i32) {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        web_sys::window()
+            .unwrap()
+            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms)
+            .unwrap();
+    });
+    wasm_bindgen_futures::JsFuture::from(promise).await.unwrap();
+}
+
+/// Until `done`, for up to two seconds.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        sleep(10).await;
+    }
+    panic!("{what}: never");
+}
+
+#[wasm_bindgen_test]
+async fn current_color_icons_repaint_as_their_colour_changes() {
+    let source = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><rect width="2" height="2" fill="currentColor"/></svg>"#;
+    let data = Arc::new(
+        SvgData::new(source.as_bytes().to_vec())
+            .unwrap()
+            .current_color(),
+    );
+    let plain = Arc::new(SvgData::new(source.as_bytes().to_vec()).unwrap());
+    let runtime = Runtime::new();
+    let host = super::new_host(false);
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .text_color(BLUE)
+            .child(svg("icon", data).w(20.).h(20.))
+            .child(svg("plain", plain).w(20.).h(20.)),
+    );
+    let view: web_sys::HtmlElement = host
+        .first_element_child()
+        .unwrap()
+        .first_element_child()
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    let art = view
+        .first_element_child()
+        .unwrap()
+        .first_element_child()
+        .unwrap();
+    let shows = |rgb: &'static str| {
+        let art = art.clone();
+        move || style_of(&art, "background-image").contains(rgb)
+    };
+    assert!(shows("rgb(0%2C%200%2C%20255)")());
+    // The colour it inherits changes (as a hover or a theme changes it).
+    view.style()
+        .set_property("color", "rgb(255, 0, 0)")
+        .unwrap();
+    until("red", shows("rgb(255%2C%200%2C%200)")).await;
+    // An ancestor's own transition: followed to its end.
+    view.style()
+        .set_property("transition", "color 120ms linear")
+        .unwrap();
+    view.style()
+        .set_property("color", "rgb(0, 128, 0)")
+        .unwrap();
+    until("green", shows("rgb(0%2C%20128%2C%200)")).await;
+    // Art without `currentColor` listens to nothing.
+    let other = view
+        .children()
+        .item(1)
+        .unwrap()
+        .first_element_child()
+        .unwrap();
+    assert_eq!(style_of(&other, "transition-duration"), "0s");
+}
+
+#[wasm_bindgen_test]
+fn a_thousand_images_unmounted_leave_nothing_held() {
+    let pixel = |k: u32| {
+        let k = (k % 251) as u8;
+        Arc::new(zgx::image::ImageData::new(1, 1, vec![k, 255 - k, 0, 255]).unwrap())
+    };
+    let images: Vec<_> = (0..1000).map(pixel).collect();
+    let boxed = |image: &Arc<zgx::image::ImageData>| {
+        column()
+            .w(4.)
+            .h(4.)
+            .bg_image(image.clone(), zgx::style::ObjectFit::Fill)
+    };
+    let root = web_sys::window()
+        .unwrap()
+        .document()
+        .unwrap()
+        .document_element()
+        .unwrap()
+        .dyn_into::<web_sys::HtmlElement>()
+        .unwrap();
+    let held = |image: &Arc<zgx::image::ImageData>| {
+        let property = zgx::compose::__dom::css_image_property(image.id());
+        !root
+            .style()
+            .get_property_value(&property)
+            .unwrap()
+            .is_empty()
+            && zgx::compose::__dom::css_image_named(image.id())
+    };
+    let nodes = zgx_dom::live_nodes();
+    let runtime = Runtime::new();
+    let host = super::new_host(false);
+    let mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column().children(images.iter().map(boxed).collect::<Vec<_>>()),
+    );
+    assert!(images.iter().all(held), "each image is on the page");
+    mounted.unmount();
+    let released = zgx_dom::release_unused_css_images();
+    assert!(released >= 1000, "{released} let go");
+    assert!(!images.iter().any(held), "no image is left on the page");
+    // Nor its pixels anywhere: the test holds the one reference left.
+    assert!(images.iter().all(|image| Arc::strong_count(image) == 1));
+    assert_eq!(zgx_dom::live_nodes(), nodes);
+    // Shown again: given again, whether its class is a recent look's or
+    // an older one's.
+    for image in [&images[999], &images[0]] {
+        let host = super::new_host(false);
+        let again = zgx_dom::mount(&runtime, &host, boxed(image));
+        assert!(held(image));
+        again.unmount();
+    }
+    zgx_dom::release_unused_css_images();
+    assert!(!images.iter().any(held));
+    assert!(images.iter().all(|image| Arc::strong_count(image) == 1));
+}
+
+#[wasm_bindgen_test]
+fn linear_brushes_and_stripes_lie_in_a_tile_placed_in_points() {
+    // From (10, 0) to (110, 0): a tile centred on the start, its line's
+    // middle there, so offset 0 lies half the tile along it.
+    let linear = Brush::linear(
+        zgx::canvas::Point::new(10., 0.),
+        zgx::canvas::Point::new(110., 0.),
+        stops(),
+    )
+    .unwrap();
+    let runtime = Runtime::new();
+    let host = super::new_host(false);
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .child(column().w(120.).h(20.).bg_fill(linear))
+            .child(column().w(120.).h(20.).bg_fill(Brush::Slash {
+                background: BLUE,
+                foreground: RED,
+                spacing: 10.,
+                width: 4.,
+            })),
+    );
+    let view = host
+        .first_element_child()
+        .unwrap()
+        .first_element_child()
+        .unwrap();
+    let boxed = view.children().item(0).unwrap();
+    assert_eq!(
+        style_of(&boxed, "background-image"),
+        "linear-gradient(90deg, rgb(255, 0, 0) 16384px, rgb(0, 0, 255) 16484px)"
+    );
+    assert_eq!(style_of(&boxed, "background-size"), "32768px 32768px");
+    assert_eq!(style_of(&boxed, "background-position"), "-16374px -16384px");
+    let striped = view.children().item(1).unwrap();
+    let image = style_of(&striped, "background-image");
+    assert!(
+        // Each edge a device pixel wide (Chrome prints six digits).
+        image.starts_with(
+            "repeating-linear-gradient(135deg, rgb(0, 0, 255) 23170px, rgb(255, 0, 0) 23171px"
+        ),
+        "{image}"
+    );
+    assert_eq!(
+        style_of(&striped, "background-position"),
+        "-16384px -16384px"
+    );
 }
