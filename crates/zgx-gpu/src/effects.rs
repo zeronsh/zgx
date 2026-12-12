@@ -641,6 +641,20 @@ impl GpuRenderer {
     }
     /// The slot `id` composites from for `purpose`, if drawn (or drawn this
     /// frame).
+    /// `id`'s drop shadow and its slot, if it has both: moved by whole
+    /// pixels of this target (`shadow_offset`). Out of line: a frame's
+    /// walk reaches it only for a layer, in a scene with drop shadows.
+    #[inline(never)]
+    pub(crate) fn cast_shadow(
+        &self,
+        scene: &zgx::scene::Scene,
+        id: NodeId,
+    ) -> Option<(zgx::scene::DropShadow, Slot)> {
+        let mut shadow = *scene.drop_shadow(id)?;
+        let slot = *self.effect_slot(id, Purpose::Shadow)?;
+        shadow.offset = crate::shadow_offset(shadow.offset, self.scale);
+        Some((shadow, slot))
+    }
     pub(crate) fn effect_slot(&self, id: NodeId, purpose: Purpose) -> Option<&Slot> {
         self.effects
             .as_ref()?

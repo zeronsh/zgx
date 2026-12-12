@@ -12372,10 +12372,7 @@ impl GpuRenderer {
                 }
                 // And its drop shadow, from its own slot.
                 let shadow = match item.isolated && scene.has_drop_shadows() {
-                    true => scene
-                        .drop_shadow(item.id)
-                        .copied()
-                        .zip(self.effect_slot(item.id, effects::Purpose::Shadow).copied()),
+                    true => self.cast_shadow(scene, item.id),
                     false => None,
                 };
                 if !damage.iter().any(|d| {
@@ -12394,8 +12391,8 @@ impl GpuRenderer {
                             };
                             let b = effect.map_or(b, |slot| b.expand(slot.spread));
                             let b = shadow.map_or(b, |(shadow, slot)| {
-                                let o = shadow_offset(shadow.offset, self.scale);
-                                let moved = Rect::new(b.x + o.0, b.y + o.1, b.width, b.height);
+                                let o = shadow.offset;
+                                let moved = Rect::new(b.x + o.x, b.y + o.y, b.width, b.height);
                                 b.union(moved.expand(slot.spread))
                             });
                             matrix.map_or(b, |matrix| matrix.bounds(b))
@@ -12520,10 +12517,10 @@ impl GpuRenderer {
                     let start = match (shadow, &self.effects) {
                         (Some((cast, slot)), Some(atlas)) => {
                             let layer_quad = quads.pop().expect("pushed above");
-                            let o = shadow_offset(cast.offset, self.scale);
+                            let o = cast.offset;
                             let moved = Rect::new(
-                                bounds.x + o.0,
-                                bounds.y + o.1,
+                                bounds.x + o.x,
+                                bounds.y + o.y,
                                 bounds.width,
                                 bounds.height,
                             );
@@ -22294,13 +22291,15 @@ fn round_box(clip: Option<zgx::scene::RoundRect>, scale: f32) -> ([f32; 4], [f32
 /// Where a drop shadow lies from what casts it, at `scale` pixels per
 /// point: on whole pixels, rounded down, as Chrome's is (2 points at 1.25x
 /// are 2 pixels, not 2.5; -3 are -4), rather than between them.
-#[inline(never)]
-fn shadow_offset(offset: zgx::scene::Transform, scale: f32) -> (f32, f32) {
+fn shadow_offset(offset: zgx::scene::Transform, scale: f32) -> zgx::scene::Transform {
     let on_pixels = |at: f32| match scale > 0. {
         true => (at * scale + 1e-3).floor() / scale,
         false => at,
     };
-    (on_pixels(offset.x), on_pixels(offset.y))
+    zgx::scene::Transform {
+        x: on_pixels(offset.x),
+        y: on_pixels(offset.y),
+    }
 }
 /// A layer's quad grown to hold `reach` too (its layer shader's bleed): its
 /// uv (origin and size) goes on past the layer's at the same rate.
