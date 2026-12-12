@@ -842,7 +842,25 @@ impl Scene {
         padding
     }
     pub(super) fn resolved_leaf_style(&self, id: NodeId, constraints: Constraints) -> Style {
-        let mut style = self.node(id).style.clone();
+        self.leaf_style_from(id, self.node(id).style.clone(), constraints)
+    }
+    /// `resolved_leaf_style` for a `FITS` node (`measure_fitting`): scroll
+    /// content that fits its viewport (`SCROLL_FITS`) takes its style
+    /// within the viewport's room first.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn fitting_leaf_style(&self, id: NodeId, constraints: Constraints) -> Style {
+        let node = self.node(id);
+        let mut style = node.style.clone();
+        if node.flags & SCROLL_COPY != 0 && node.boxed & SCROLL_FITS != 0 {
+            scroll_content_style(&mut style, &node.kind, constraints);
+        }
+        self.leaf_style_from(id, style, constraints)
+    }
+    /// `style`, `id`'s, with its limits and padding worked out against
+    /// `constraints`' bases (`resolved_leaf_style`).
+    #[inline(always)]
+    fn leaf_style_from(&self, id: NodeId, mut style: Style, constraints: Constraints) -> Style {
         let Some(options) = style.layout_options.as_deref() else {
             return style;
         };
@@ -1695,6 +1713,37 @@ impl Scene {
         }
     }
 }
+
+/// Scroll content's `style` within its viewport's room (`constraints`'
+/// bases, `relevant_to_in_place`): across, it fills the viewport unless
+/// it sizes itself; along the way it scrolls, it is at least as long as the
+/// viewport, as a CSS scroll container lays its content out in all of its
+/// box (what grows, an auto margin or `justify` fills a view its content
+/// doesn't). With no room given (`scroll_natural`), its content's size.
+#[cold]
+#[inline(never)]
+pub(super) fn scroll_content_style(style: &mut Style, kind: &NodeKind, constraints: Constraints) {
+    let horizontal = matches!(kind, NodeKind::Container(Layout::Row));
+    let (along, across) = match horizontal {
+        true => (constraints.percent_width, constraints.percent_height),
+        false => (constraints.percent_height, constraints.percent_width),
+    };
+    let (min, size, size_percent) = match horizontal {
+        true => (
+            &mut style.min_width,
+            &mut style.height,
+            style.height_percent,
+        ),
+        false => (&mut style.min_height, &mut style.width, style.width_percent),
+    };
+    if let Some(room) = along {
+        *min = Some(min.map_or(room, |own| own.max(room)));
+    }
+    if size.is_none() && size_percent.is_none() {
+        *size = across;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2168,6 +2168,10 @@ fn apply_rare(
     if crate::style::is_no_rare(rare) && !scene.is_special(node) {
         return;
     }
+    // A maximum, on what may grow: its line may lay it out last.
+    if rare.max_width.is_some() || rare.max_height.is_some() {
+        scene.note_deferring(node);
+    }
     let cold = rare.cold.as_deref();
     if cold.is_some() || scene.has_cold_styles(target) || scene.has_cold_styles(node) {
         let template = cold.and_then(|cold| cold.grid_template.as_ref());

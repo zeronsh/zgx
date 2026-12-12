@@ -183,7 +183,7 @@ fn preview(cx: &mut Context, path: &str) -> View {
         .bg(theme::GLASS)
         .font_family(theme::SANS)
         .text_color(TEXT)
-        .child(div().w_full().h(38.))
+        .child(div().w_full().h(38.).shrink_0())
         .child(
             scroll(offset)
                 .scrollbar(true)

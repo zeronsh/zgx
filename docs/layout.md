@@ -16,6 +16,8 @@ let hugging = column().items_start().child(button().child(text("Save")));
 
 **A child that shrinks stops at its content's narrowest, as CSS's `min-width: auto` does.** In a row too narrow for its children, a child gives way only down to its min-content width: the longest word of a text, an unwrappable label's whole width, a box's children's needs plus its padding. Its siblings shrink further. A child that clips (`scroll`, `overflow_hidden`) may shrink to nothing, as a CSS scroll container does, and so may a label that ends in an ellipsis (`truncate()`), as CSS's `text-overflow: ellipsis` needs `overflow: hidden`. A minimum the child sets is its own: `.min_w(0.)` (`min_w = 0`) lets a pane shrink past its content, as CSS needs `min-width: 0`. Columns do the same with heights.
 
+**A growing scroll view starts from its content's length, as CSS's does.** A `scroll` with `.grow()` (`grow = 1`) and no basis is `flex: 1 1 auto`: its basis is what it holds. Once that is longer than the column, the column is short of room and shrinks every child that may shrink, the scroll and also a header of `.h(52.)` beside it, down to its content (a header holding a 28-point button ends 28 tall), as Chrome does. `.shrink_0()` (`shrink = 0`) on what must keep its size holds it; `.flex_basis(0.)` (`basis = 0`) on the scroll, CSS's `flex: 1`, grows it from nothing instead. zgx lays the first out with less work. `zgx lint` flags a Luau scroll beside such a box (`scroll-basis`), and a debug build lints on every reload.
+
 ```rust
 use zgx::compose::prelude::*;
 // The empty box gives way; the title keeps its words whole.

@@ -71,12 +71,22 @@ caches as they were.
    no smaller than its padding and border, so a 2-high item with 10 of
    padding gives its row 20, as in CSS.
 
+9. In `src/compute/flexbox.rs`, an item's hypothetical cross size is the
+   line's where it stretches in a single line of definite cross size (the
+   container's inner size less its margins, clamped), as its flex basis
+   already was there, instead of measured with no cross size. Its line is
+   that size (step 15) and it is stretched to it (step 11) whatever it
+   holds, so measuring it at its content's size first was a second layout
+   of everything in it on every change, which Blink doesn't do: a split's
+   fixed pane, a scroll in it.
+
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
 layout, measures an automatic minimum only, collapses the gutter before an
 auto-fit grid's trailing collapsed tracks, lets a measure function size
-a leaf's whole box, and does not reuse
-constrained-axis cache entries for pinned dimensions (the zgx tests are
+a leaf's whole box, does not reuse constrained-axis cache entries for
+pinned dimensions, and takes a stretched item's line size as its
+hypothetical cross size (the zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
 `viewports_within.rs`, `grid_tracks.rs`'s
 `a_min_content_grid_track_sizes_its_row_to_the_wrapped_height` and
@@ -84,4 +94,5 @@ constrained-axis cache entries for pinned dimensions (the zgx tests are
 `layout_automatic_minimum.rs`'s
 `taffy_laid_out_rows_size_a_squeezed_wrapping_text_to_its_wrapped_height`,
 and `scene.rs`'s
-`a_flex_item_naming_its_minimum_is_not_laid_out_at_min_content`).
+`a_flex_item_naming_its_minimum_is_not_laid_out_at_min_content` and
+`a_stretched_item_in_a_taffy_line_of_fixed_height_is_laid_out_once`).

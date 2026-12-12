@@ -3885,7 +3885,7 @@ fn mount_ancestor_list(
     let size = crate::scene::Style {
         height: None,
         intrinsic_height: false,
-        ..scroll_default_size(false)
+        ..list_default_size()
     };
     let root = ui.container(parent, Layout::Overlay, size);
     ui.semantics
@@ -3893,12 +3893,14 @@ fn mount_ancestor_list(
         .set(root, SemanticNode::new(Role::ScrollView, ""));
     (root, region)
 }
-fn scroll_default_size(horizontal: bool) -> crate::scene::Style {
+/// A virtual list's size where nothing sizes it, 320 by 240: unlike a
+/// `scroll`, it is not as tall as what it holds, which would build every row.
+fn list_default_size() -> crate::scene::Style {
     crate::scene::Style {
         width: Some(320.),
-        height: (!horizontal).then_some(240.),
+        height: Some(240.),
         intrinsic_width: true,
-        intrinsic_height: !horizontal,
+        intrinsic_height: true,
         ..Default::default()
     }
 }
@@ -6581,6 +6583,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                             width,
                             structure: length as u64,
                             settled: false,
+                            revision: u64::from(row_height.to_bits()),
                             focus_goes: keyboard_navigation,
                         },
                         row_height,
@@ -9207,9 +9210,11 @@ fn open_element(
             let mut defaults = Styles::new().overflow_hidden();
             defaults.merge(&view.styles);
             view.styles = defaults;
-            // 320 by 240 unless something sizes it: a parent stretching it
-            // across, `grow`, or its own `w`/`h` (which then hold).
-            let root = ui.container(parent, Layout::Overlay, scroll_default_size(horizontal));
+            // As large as what it holds unless something sizes it, as a CSS
+            // scroll container is: a parent stretching it across, its own
+            // `w`/`h`, or a line it shrinks in (it clips, so its automatic
+            // minimum is 0, and a growing scroll in a column fits).
+            let root = ui.container(parent, Layout::Overlay, Default::default());
             let mut semantics = SemanticNode::new(Role::ScrollView, "");
             semantics.scroll_axis = Some(if horizontal {
                 crate::semantics::ScrollAxis::Horizontal
@@ -9253,8 +9258,8 @@ fn open_element(
                 region = Some(built);
                 root
             } else {
-                // As a scroll view: 320 by 240 unless something sizes it (a
-                // parent stretching it across, `grow`, its own `w`/`h`).
+                // 320 by 240 unless something sizes it (a parent stretching
+                // it across, `grow`, its own `w`/`h`): `list_default_size`.
                 let mut defaults = Styles::new().overflow_hidden();
                 defaults.merge(&view.styles);
                 view.styles = defaults;
@@ -9268,7 +9273,7 @@ fn open_element(
                     rare.as_deref().is_some_and(|r| r.overscroll_contain),
                     rare.as_deref_mut().and_then(|r| r.edges.take()),
                 ));
-                let root = ui.container(parent, Layout::Overlay, scroll_default_size(false));
+                let root = ui.container(parent, Layout::Overlay, list_default_size());
                 ui.semantics
                     .borrow_mut()
                     .set(root, SemanticNode::new(Role::ScrollView, ""));
@@ -9820,7 +9825,7 @@ fn open_element(
             },
             Default::default(),
         );
-        ui.scene.borrow_mut().set_scroll_copy(content, true);
+        ui.scene.borrow_mut().set_scroll_fits(root, content);
         scroll_layout_target.as_ref().unwrap().set(Some(content));
         (viewport, content)
     });
@@ -10077,6 +10082,7 @@ fn mount_flagged(
             },
             corrections: flags & AUTOCORRECT != 0,
         };
+        editor.set_corrected(asked.corrections);
         crate::editor_autocorrect::mount(ui, editor.clone(), platform, asked);
     }
     if flags & WINDOW_DRAG != 0 {
@@ -10777,18 +10783,17 @@ fn mount_scroll(
             true => scene.set_style(viewport, style),
             false => scene.set_style_within(viewport, style, root),
         }
+        // Across, what it holds fills the viewport; along the axis it
+        // scrolls, it is at least as long: the scene's, from the viewport's
+        // room (`scroll_content_style`), so an unsized scroll measures as
+        // large as what it holds, as a CSS scroll container does.
         let mut content_style = scene.style(content);
-        content_style.width = (!horizontal).then_some(width);
+        content_style.width = None;
         content_style.height = (horizontal && !fitted).then_some(height);
         content_style.height_percent = fitted.then_some(1.);
         content_style.flex_shrink = 0.;
-        // Along the axis it scrolls, what it holds is at least as long as
-        // the view, as a CSS scroll container lays its content out in all
-        // of its box: what grows, an auto margin or `justify` fills a view
-        // its content doesn't. (Its viewport's size is the view's, so this
-        // never sizes the view.)
-        content_style.min_width = horizontal.then_some(width);
-        content_style.min_height = (!horizontal).then_some(height);
+        content_style.min_width = None;
+        content_style.min_height = None;
         scene.set_style(content, content_style);
         let rtl = rtl_of(&scene);
         // Fitting (resized, or its content shrank), it can't scroll and
