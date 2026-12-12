@@ -974,10 +974,26 @@ fn decode(bytes: &[u8], env: &Environment) -> Option<(FontSystem, Stamps)> {
         input: Reader(input.0),
         left,
     };
-    // Each checked once here, as UTF-8: `Names` reads them again
-    // unchecked, as often as it is walked.
+    // Checked once here, as UTF-8: `Names` reads them again unchecked, as
+    // often as it is walked. All in one check where each is shorter than 128
+    // bytes: their lengths' bytes are then ASCII, so the names between are
+    // whole characters if the whole is.
+    let names = input.0;
+    let mut long = false;
     for _ in 0..left {
-        input.str()?;
+        let len = input.u32()?;
+        long |= len >= 128;
+        input.take(len as usize)?;
+    }
+    let names = Reader(&names[..names.len() - input.0.len()]);
+    match long {
+        false => std::str::from_utf8(names.0).map(drop).ok()?,
+        true => {
+            let mut names = names;
+            for _ in 0..left {
+                names.str()?;
+            }
+        }
     }
     if !input.0.is_empty() {
         return None;
@@ -1056,8 +1072,8 @@ impl<'a> Iterator for Names<'a> {
         self.left = self.left.checked_sub(1)?;
         let len = self.input.u32()? as usize;
         let bytes = self.input.take(len)?;
-        // SAFETY: `decode` read each of these names with `Reader::str`,
-        // which checked it is UTF-8, before making this.
+        // SAFETY: `decode` checked these names are UTF-8 before making
+        // this, together or each alone.
         Some(unsafe { std::str::from_utf8_unchecked(bytes) })
     }
 }
@@ -1455,6 +1471,27 @@ mod tests {
             "a week old is marked"
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// A cached fallback name that isn't UTF-8 is a cache not used: short
+    /// names checked together, or each alone with a long one among them.
+    #[test]
+    fn a_cached_fallback_name_not_utf8_is_not_used() {
+        let mut loaded = FontSystem::new();
+        let env = environment();
+        let lists = [
+            vec!["zgx Sans".to_owned()],
+            vec!["zgx Sans".to_owned(), "zgx ".repeat(40)],
+        ];
+        for list in lists {
+            let Some(mut bytes) = encode(&mut loaded, &env, &list) else {
+                return; // No system fonts cache on this platform.
+            };
+            assert!(decode(&bytes, &env).is_some(), "{list:?} decodes");
+            // The last name's last byte, never in UTF-8.
+            *bytes.last_mut().unwrap() = 0xFF;
+            assert!(decode(&bytes, &env).is_none(), "{list:?} not UTF-8 doesn't");
+        }
     }
 
     /// The cached database is the loaded one: the same faces, in the same
