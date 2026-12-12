@@ -14,6 +14,10 @@
 // API is `bindings/odin/parity/reactive.txt`'s.
 package zgx
 
+import "core:slice"
+
+import "core:strings"
+
 @(private)
 Raw_Tick :: #type proc "c" (data: rawptr, user: rawptr) -> bool
 
@@ -291,10 +295,69 @@ set_selection_bytes :: proc(r: Ref, anchor: int, focus := -1) -> bool {
 	f := anchor if focus < 0 else focus
 	return zgx_ref_set_selection(rawptr(r), u64(max(anchor, 0)), u64(max(f, 0)), true)
 }
+// An input's selected text, as its Copy puts it on the clipboard (empty in
+// a password field); not ok for other elements.
+copy_text :: proc(r: Ref, allocator := context.temp_allocator) -> (text: string, ok: bool) {
+	into := Read_Into{allocator = allocator}
+	ok = zgx_ref_copy(rawptr(r), false, read_into, &into, nil)
+	return into.text, ok
+}
+// The same, then deleted where the field is editable, as its Cut does.
+cut_text :: proc(r: Ref, allocator := context.temp_allocator) -> (text: string, ok: bool) {
+	into := Read_Into{allocator = allocator}
+	ok = zgx_ref_copy(rawptr(r), true, read_into, &into, nil)
+	return into.text, ok
+}
+// The box (x, y, width, height in the window's points) of each line an
+// input's text from `start` to `finish` (characters) runs on, in order: a
+// mention's chip wrapped across lines has one on each. Empty for other
+// elements.
+range_boxes :: proc(r: Ref, start, finish: int, allocator := context.temp_allocator) -> [][4]f32 {
+	s, f := u64(max(start, 0)), u64(max(finish, 0))
+	n := zgx_ref_range_boxes(rawptr(r), s, f, false, nil, 0)
+	if n == 0 {return nil}
+	out := make([][4]f32, n, allocator)
+	zgx_ref_range_boxes(rawptr(r), s, f, false, raw_data(out), n)
+	return out
+}
 // Replaces an input's selection with `text` as typing it would (one step
 // of undo): a search's Replace, a snippet. False for other elements.
 replace_selection :: proc(r: Ref, text: string) -> bool {
 	return zgx_ref_replace_selection(rawptr(r), raw_data(text), uint(len(text)))
+}
+// A caret move or a deletion `edit` runs, as its key does it (Luau's
+// `el:edit`).
+Edit :: enum u32 {
+	Left,
+	Right,
+	Word_Left,
+	Word_Right,
+	Line_Start,
+	Line_End,
+	Paragraph_Up,
+	Paragraph_Down,
+	Paragraph_Start_Up,
+	Paragraph_Start_Down,
+	Document_Start,
+	Document_End,
+	Backspace,
+	Delete_Word_Backward,
+	Delete_Forward,
+	Delete_Word_Forward,
+	Delete_To_Line_Start,
+	Delete_To_Line_End,
+	Transpose,
+}
+// Runs `e` on an input as its key would, a move extending the selection
+// with `extend` (one step of undo for a change): whether the selection or
+// the text changed. False for other elements, and for a change to a
+// read-only field.
+edit :: proc(r: Ref, e: Edit, extend := false) -> bool {return zgx_ref_edit(rawptr(r), u32(e), extend)}
+// Bounds an input's undo and redo stacks each to `entries` steps and
+// `bytes` of the text they keep: a long log's field that keeps little
+// history. False for other elements.
+set_history_limits :: proc(r: Ref, entries, bytes: int) -> bool {
+	return zgx_ref_history_limits(rawptr(r), u64(max(entries, 0)), u64(max(bytes, 0)))
 }
 // How far a scroll view or list is scrolled along its axis and how far it
 // can go, in points; `at_start`, `at_end` within half a point of either.
@@ -383,6 +446,125 @@ append_items :: proc(l: Items, words: ..u64) {
 	copy(all[len(now):], words)
 	replace_items(l, all)
 }
+
+// A list kept in order (Luau's `ui.sorted(list, { by, descending, filter
+// })`): `items` holds `source`'s words `keep` is true for (all, without
+// one), ordered by `less` (`descending`: last first), equal words in the
+// source's order. It follows the source and any state `less` or `keep`
+// reads, sorted again in compiled code; an `each` over it moves rows with
+// their words, keeping their views. `release_sorted` stops it.
+//
+//	by_price := ui.sorted_items(rows, proc(a, b: u64) -> bool {return prices[a] < prices[b]})
+//	ui.each({items = by_price.items, row = row})
+Sorted :: struct {
+	items:      Items,
+	source:     Items,
+	less:       proc(a, b: u64) -> bool,
+	keep:       proc(word: u64) -> bool,
+	descending: bool,
+	effect:     Effect,
+	shown:      [dynamic]u64,
+}
+sorted_items :: proc(source: Items, less: proc(a, b: u64) -> bool, keep: proc(word: u64) -> bool = nil, descending := false) -> ^Sorted {
+	s := new(Sorted)
+	s^ = {items = items_of(), source = source, less = less, keep = keep, descending = descending}
+	s.effect = effect(sort_again, s)
+	return s
+}
+@(private)
+sort_again :: proc(s: ^Sorted) {
+	words := read_items(s.source, context.temp_allocator)
+	n := 0
+	for w in words {
+		if s.keep == nil || s.keep(w) {
+			words[n] = w
+			n += 1
+		}
+	}
+	kept := words[:n]
+	// Last first, equal words still in the source's order: sorted
+	// reversed, and turned back.
+	if s.descending {slice.reverse(kept)}
+	slice.stable_sort_by(kept, s.less)
+	if s.descending {slice.reverse(kept)}
+	if slice.equal(kept, s.shown[:]) {return}
+	clear(&s.shown)
+	append(&s.shown, ..kept)
+	replace_items(s.items, kept)
+}
+release_sorted :: proc(s: ^Sorted) {
+	release_effect(s.effect)
+	release_items(s.items)
+	delete(s.shown)
+	free(s)
+}
+
+// What a component reads of its node, through a ref's first: Rust's
+// `NodeHandle`'s.
+
+// Whether `inner`'s first node lies inside `r`'s (a descendant, not the
+// node itself), in the same window.
+ref_holds :: proc(r, inner: Ref) -> bool {return zgx_ref_holds(rawptr(r), rawptr(inner))}
+// Whether a text field holds keyboard focus in `r`'s interface: a bare-key
+// shortcut (`j`, `k`) gives way to typing then.
+editing :: proc(r: Ref) -> bool {return zgx_ref_editing(rawptr(r))}
+// Whether assistive technology reads `r`'s interface now: in a computed
+// value or an effect, followed as a reader starts and stops (what only a
+// reader needs is made then).
+assistive_technology :: proc(r: Ref) -> bool {return zgx_ref_assistive(rawptr(r))}
+// The refresh period of the display `r`'s interface shows on, in
+// milliseconds (0 while none shows): how often what arrives from elsewhere
+// is worth reading for a frame.
+refresh_interval :: proc(r: Ref) -> f64 {return zgx_ref_refresh_ms(rawptr(r))}
+// Where the pointer last was over `r`'s window (where it stays while
+// locked), in points; not ok outside it.
+pointer_at :: proc(r: Ref) -> (at: [2]f32, ok: bool) {
+	ok = zgx_ref_pointer(rawptr(r), &at)
+	return
+}
+// Where `r`'s first element is laid out (x, y, width, height), followed:
+// a computed value or an effect reading it runs again after a layout moves
+// or resizes it (`ref_bounds` reads once). Not ok while none is mounted.
+layout_bounds :: proc(r: Ref) -> (rect: [4]f32, ok: bool) {
+	ok = zgx_ref_layout_bounds(rawptr(r), &rect)
+	return
+}
+// A number that changes when text's geometry may have (the window's scale
+// factor, the font backend), followed: what measures text by device pixels
+// measures again then. 0 while `r` holds no element.
+text_geometry :: proc(r: Ref) -> u64 {return zgx_ref_text_geometry(rawptr(r))}
+// `f` once after the next frame's layout, before it is drawn: where a
+// change just put things (`ref_bounds`). False if `r` holds no node.
+after_layout_plain :: proc(r: Ref, f: proc()) -> bool {return zgx_ref_after_layout(rawptr(r), call_plain, rawptr(f), nil)}
+after_layout_data :: proc(r: Ref, f: proc(data: ^$T), data: ^T) -> bool {
+	return zgx_ref_after_layout(rawptr(r), call_with, rawptr(f), data)
+}
+after_layout :: proc {
+	after_layout_plain,
+	after_layout_data,
+}
+// `f` after every layout pass that changes the layout (not frames that only
+// move, fade or scroll), until `r`'s first node is removed.
+on_layout_plain :: proc(r: Ref, f: proc()) -> bool {return zgx_ref_on_layout(rawptr(r), call_plain, rawptr(f), nil)}
+on_layout_data :: proc(r: Ref, f: proc(data: ^$T), data: ^T) -> bool {
+	return zgx_ref_on_layout(rawptr(r), call_with, rawptr(f), data)
+}
+on_layout :: proc {
+	on_layout_plain,
+	on_layout_data,
+}
+// Calls `f`, what it reads not followed by the computed value or effect
+// running it (a component built inside one).
+untracked_plain :: proc(f: proc()) {zgx_untracked(current_runtime, call_plain, rawptr(f), nil)}
+untracked_data :: proc(f: proc(data: ^$T), data: ^T) {zgx_untracked(current_runtime, call_with, rawptr(f), data)}
+untracked :: proc {
+	untracked_plain,
+	untracked_data,
+}
+// Runs what waits to follow the states set so far now, even inside a
+// `batch` (React's `flushSync`): for code about to read what an effect
+// writes.
+flush_sync :: proc() {zgx_settle(current_runtime)}
 
 // A state's value, not followed: a computed value or an effect reading it
 // isn't run again as it changes (Luau's `state:peek()`). For handlers, and
@@ -498,3 +680,355 @@ map_group :: proc(style: Style, tag: u8, source: rawptr, from, to: [2]Map_End, c
 	append(&b.staged, Raw_Prop{prop = EXTRA_MAP_TO, a = ends[2], b = ends[3]})
 	return {start, 2}
 }
+
+// Loads an interface shows as states (Luau's `ui.resource`): `load` runs
+// now, and again as a state it read changes (the record a page shows, a
+// search) or on `reload`. It starts the work (a fetch, a thread) and
+// answers later, on the interface's thread, through its `Load`:
+// `answer(l)` is true while that answer is still wanted (the newest load,
+// the resource not released), and the app then keeps what it brought in
+// its own states; `fail(l, why)` likewise. An earlier load answering after
+// a newer one is dropped.
+//
+//	people := ui.resource(proc(l: ui.Load) {
+//		// `id` read here: a new id loads again.
+//		start_fetch(ui.get(id), l)
+//	})
+//	// Later, as the fetch answers: if ui.answer(l) {ui.set(name, got)}
+//	ui.switch_view(people.status, status_view)
+Load_Status :: enum int {
+	// Until a load has answered, and again while a failed one is tried again.
+	Loading,
+	Ready,
+	Failed,
+}
+Resource :: struct {
+	// A load is under way.
+	loading: Bool,
+	// A `Load_Status`.
+	status:  Int,
+	// The last load's failure, or "".
+	error:   Str,
+	using loads: Loads,
+	load:        proc(l: Load),
+}
+// A load's answer to give: `answer` or `fail` it.
+Load :: struct {
+	id, generation: u64,
+}
+// What a resource or pages keep of their loads: which is the newest.
+Loads :: struct {
+	id, newest: u64,
+	trigger:    Int,
+	effect:     Effect,
+	owner:      rawptr,
+}
+@(private, thread_local)
+loading_now: map[u64]^Loads
+@(private, thread_local)
+loads_made: u64
+
+resource :: proc(load: proc(l: Load)) -> ^Resource {
+	r := new(Resource)
+	loads_made += 1
+	r^ = {loading = state(true), status = state(int(Load_Status.Loading)), error = state("")}
+	r.id, r.load, r.trigger, r.owner = loads_made, load, state(0), r
+	loading_now[r.id] = &r.loads
+	r.effect = effect(load_again, r)
+	return r
+}
+@(private)
+load_again :: proc(r: ^Resource) {
+	_ = get(r.trigger)
+	r.newest += 1
+	set(r.loading, true)
+	if peek(r.status) == int(Load_Status.Failed) {set(r.status, int(Load_Status.Loading))}
+	r.load({r.id, r.newest})
+}
+@(private)
+wanted :: proc(id, generation: u64) -> (rawptr, bool) {
+	at, live := loading_now[id]
+	if !live || at.newest != generation {return nil, false}
+	return at.owner, true
+}
+// The answer to `l` is still wanted: the resource is ready, and the app
+// keeps what it brought. False: drop it.
+answer_load :: proc(l: Load) -> bool {
+	at, ok := wanted(l.id, l.generation)
+	if !ok {return false}
+	r := (^Resource)(at)
+	set(r.loading, false)
+	set(r.status, int(Load_Status.Ready))
+	set(r.error, "")
+	return true
+}
+// `l` failed with `why`, told if it is still wanted.
+fail_load :: proc(l: Load, why: string) -> bool {
+	at, ok := wanted(l.id, l.generation)
+	if !ok {return false}
+	r := (^Resource)(at)
+	set(r.loading, false)
+	set(r.status, int(Load_Status.Failed))
+	set(r.error, why)
+	return true
+}
+// Loads again (a Retry button).
+reload_resource :: proc(r: ^Resource) {set(r.trigger, peek(r.trigger) + 1)}
+@(private)
+unregister_loads :: proc(id: u64) {
+	delete_key(&loading_now, id)
+	if len(loading_now) == 0 {
+		delete(loading_now)
+		loading_now = nil
+	}
+}
+// Stops it: an answer still out is dropped.
+release_resource :: proc(r: ^Resource) {
+	unregister_loads(r.id)
+	release_effect(r.effect)
+	free(r)
+}
+
+// A list loaded a page at a time (Luau's `ui.paged`): an inbox, a feed,
+// search results. `load(l, cursor)` asks for a page, "" the first and the
+// last page's `next` after it, and answers through `l`: `answer(l, words,
+// next)` adds its words to `items` (the first page's in place of what it
+// held), "" for `next` once it was the last. Keyed by what the first
+// page's `load` reads, as `resource` is: a change, or `reload_pages`, loads
+// again from the start, an answer to an earlier load dropped.
+Paged :: struct {
+	// The words of every page so far, in order.
+	items:   Items,
+	// A page is under way.
+	loading: Bool,
+	// A `Load_Status`: `Loading` until the first page answers.
+	status:  Int,
+	// The last page had no `next`: `more` asks nothing.
+	done:    Bool,
+	// The last load's failure, or "".
+	error:   Str,
+	using loads: Loads,
+	pages:       proc(l: Page_Load, cursor: string),
+	next:        string,
+}
+// A page's answer to give: `answer` or `fail` it.
+Page_Load :: struct {
+	id, generation: u64,
+	first:          bool,
+}
+paged :: proc(load: proc(l: Page_Load, cursor: string)) -> ^Paged {
+	p := new(Paged)
+	loads_made += 1
+	p^ = {items = items_of(), loading = state(true), status = state(int(Load_Status.Loading)), done = state(false), error = state(""), pages = load}
+	p.id, p.trigger, p.owner = loads_made, state(0), p
+	loading_now[p.id] = &p.loads
+	p.effect = effect(first_page, p)
+	return p
+}
+@(private)
+first_page :: proc(p: ^Paged) {
+	_ = get(p.trigger)
+	p.newest += 1
+	set(p.loading, true)
+	set(p.status, int(Load_Status.Loading))
+	p.pages({p.id, p.newest, true}, "")
+}
+// The next page: a list's `on_end`. Nothing while one loads or once `done`.
+more :: proc(p: ^Paged) {
+	if peek(p.loading) || peek(p.done) {return}
+	p.newest += 1
+	set(p.loading, true)
+	p.pages({p.id, p.newest, false}, p.next)
+}
+// The page `l` asked for: `words`, and the cursor after it ("" if it was
+// the last). False (nothing kept) if it is no longer wanted.
+answer_page :: proc(l: Page_Load, words: []u64, next: string) -> bool {
+	at, ok := wanted(l.id, l.generation)
+	if !ok {return false}
+	p := (^Paged)(at)
+	if l.first {replace_items(p.items, words)} else {append_items(p.items, ..words)}
+	delete(p.next)
+	p.next = strings.clone(next)
+	set(p.done, next == "")
+	set(p.loading, false)
+	set(p.status, int(Load_Status.Ready))
+	set(p.error, "")
+	return true
+}
+// The page `l` asked for failed with `why`.
+fail_page :: proc(l: Page_Load, why: string) -> bool {
+	at, ok := wanted(l.id, l.generation)
+	if !ok {return false}
+	p := (^Paged)(at)
+	set(p.loading, false)
+	if l.first {set(p.status, int(Load_Status.Failed))}
+	set(p.error, why)
+	return true
+}
+answer :: proc {
+	answer_load,
+	answer_page,
+}
+fail :: proc {
+	fail_load,
+	fail_page,
+}
+// Loads again from the first page.
+reload_pages :: proc(p: ^Paged) {set(p.trigger, peek(p.trigger) + 1)}
+reload :: proc {
+	reload_resource,
+	reload_pages,
+}
+release_paged :: proc(p: ^Paged) {
+	unregister_loads(p.id)
+	release_effect(p.effect)
+	release_items(p.items)
+	delete(p.next)
+	free(p)
+}
+
+// Optimistic writes (Luau's `ui.optimistic`, React's `useOptimistic`):
+// `optimistic(s, next)` writes `next` now, while a save is out; `settle(o,
+// kept)` as it answers. Kept, the write stays (and settles the older ones
+// still out); not, the state goes back to what it replaced, unless a newer
+// write shows, which then goes back, if it fails, to what this one
+// replaced.
+//
+//	o := ui.optimistic(liked, true)
+//	// As the save answers: ui.settle(o, response.ok)
+Optimistic :: struct {
+	state: rawptr,
+	token: u64,
+}
+@(private)
+Write_Before :: union {
+	i64,
+	f64,
+	bool,
+	string,
+}
+@(private)
+Written :: struct {
+	token:  u64,
+	before: Write_Before,
+}
+@(private, thread_local)
+writes_out: map[rawptr][dynamic]Written
+@(private, thread_local)
+writes_made: u64
+
+@(private)
+write_out :: proc(state: rawptr, before: Write_Before) -> Optimistic {
+	writes_made += 1
+	if state not_in writes_out {writes_out[state] = {}}
+	append(&writes_out[state], Written{writes_made, before})
+	return {state, writes_made}
+}
+optimistic_int :: proc(s: Int, next: int) -> Optimistic {
+	o := write_out(rawptr(s), i64(peek(s)))
+	set(s, next)
+	return o
+}
+optimistic_num :: proc(s: Num, next: f64) -> Optimistic {
+	o := write_out(rawptr(s), peek(s))
+	set(s, next)
+	return o
+}
+optimistic_bool :: proc(s: Bool, next: bool) -> Optimistic {
+	o := write_out(rawptr(s), peek(s))
+	set(s, next)
+	return o
+}
+optimistic_str :: proc(s: Str, next: string) -> Optimistic {
+	o := write_out(rawptr(s), strings.clone(peek(s)))
+	set(s, next)
+	return o
+}
+optimistic :: proc {
+	optimistic_int,
+	optimistic_num,
+	optimistic_bool,
+	optimistic_str,
+}
+@(private)
+let_go :: proc(h: Write_Before) {if text, ok := h.(string); ok {delete(text)}}
+// The save behind `o` answered: `kept`, or not (the write undone).
+settle :: proc(o: Optimistic, kept: bool) {
+	writes, ok := &writes_out[o.state]
+	if !ok {return}
+	i := -1
+	for w, at in writes {if w.token == o.token {i = at}}
+	if i < 0 {return}
+	if kept {
+		// It and every older write are settled: what one of those does
+		// after cannot put back over it.
+		for w in writes[:i + 1] {let_go(w.before)}
+		remove_range(writes, 0, i + 1)
+	} else {
+		before := writes[i].before
+		ordered_remove(writes, i)
+		if i == len(writes) {
+			// The newest failed: back to what it replaced.
+			switch v in before {
+			case i64:
+				zgx_state_int_set(o.state, v)
+			case f64:
+				zgx_state_num_set(o.state, v)
+			case bool:
+				zgx_state_bool_set(o.state, v)
+			case string:
+				zgx_state_str_set(o.state, raw_data(v), uint(len(v)))
+			}
+			let_go(before)
+		} else {
+			// An older one failed: the newer write showing stays, and goes
+			// back (if it fails) to what this one replaced.
+			let_go(writes[i].before)
+			writes[i].before = before
+		}
+	}
+	if len(writes) == 0 {
+		delete(writes^)
+		delete_key(&writes_out, o.state)
+		if len(writes_out) == 0 {
+			delete(writes_out)
+			writes_out = nil
+		}
+	}
+}
+
+// Persisted states (Luau's `ui.persist(key, initial)`): a state saved
+// across runs, each key one JSON file in the app's storage, read the first
+// time it is asked for (`initial` with none) and the same state after;
+// what it is set to is saved within 250 ms, off the interface's thread,
+// and at quit. `run` with an `application_id` stores them in the
+// platform's directory for its data; `persist_storage` says where
+// otherwise. Nil if `key` holds another type's state.
+//
+//	sidebar := ui.persist("sidebar_width", 240.0)
+persist_int :: proc(key: string, initial: int) -> Int {
+	return Int(zgx_persist_int(current_runtime, raw_data(key), uint(len(key)), i64(initial)))
+}
+persist_num :: proc(key: string, initial: f64) -> Num {
+	return Num(zgx_persist_num(current_runtime, raw_data(key), uint(len(key)), initial))
+}
+persist_bool :: proc(key: string, initial: bool) -> Bool {
+	return Bool(zgx_persist_bool(current_runtime, raw_data(key), uint(len(key)), initial))
+}
+persist_str :: proc(key: string, initial: string) -> Str {
+	return Str(zgx_persist_str(current_runtime, raw_data(key), uint(len(key)), raw_data(initial), uint(len(initial))))
+}
+persist :: proc {
+	persist_int,
+	persist_num,
+	persist_bool,
+	persist_str,
+}
+// Where persisted states are saved from now on: the platform's directory
+// for application `app_id`'s data, or `dir` itself. False for an id that
+// isn't one name.
+persist_storage :: proc(app_id := "", dir := "") -> bool {
+	return zgx_persist_storage(raw_data(app_id), uint(len(app_id)), raw_data(dir), uint(len(dir)))
+}
+// Saves what changed now, returning once it is on disk.
+save_persisted :: proc() {zgx_persist_save()}

@@ -196,6 +196,70 @@ return video.compositions {
 }
 `
 
+Watched :: struct {
+	changed: int,
+	ids:     [dynamic]string,
+}
+
+@(test)
+a_script_is_followed_and_its_entry_found :: proc(t: ^testing.T) {
+	// The thread's tasks, which a watch follows on: a mounted interface's.
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"watching"}))
+	dir := scratch("watched")
+	_ = os.make_directory(dir)
+	script := fmt.tprintf("%s/video.luau", dir)
+	defer {
+		os.remove(script)
+		os.remove(dir)
+	}
+	_ = os.write_entire_file(script, transmute([]u8)string(SCRIPT))
+	entry, err := ui.video_entry_of(dir)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, entry, script)
+	entry, err = ui.video_entry_of(script)
+	testing.expect_value(t, entry, script)
+	_, err = ui.video_entry_of(scratch("nowhere"))
+	testing.expect(t, err != "")
+
+	// Followed: its compositions listed as it loads, the first time before
+	// the watch returns.
+	seen := Watched {
+		ids = make([dynamic]string, context.temp_allocator),
+	}
+	w, werr := ui.video_script_watch(dir, proc(data: rawptr) {(^Watched)(data).changed += 1}, nil, &seen)
+	testing.expect_value(t, werr, "")
+	testing.expect(t, seen.changed >= 1)
+	n := ui.script_watch_compositions(w, proc(c: ui.Video_Composition_Info, data: rawptr) {
+		append(&(^Watched)(data).ids, strings.clone(c.id, context.temp_allocator))
+	}, &seen)
+	testing.expect_value(t, n, 2)
+	testing.expect(t, len(seen.ids) == 2 && seen.ids[0] == "Dot" && seen.ids[1] == "Other")
+	// Released: its following ends at the tasks' next turn.
+	ui.release_script_watch(w)
+	ui.wait(h, 0)
+	_, werr = ui.video_script_watch(scratch("nowhere"), proc(_: rawptr) {})
+	testing.expect(t, werr != "")
+}
+
+@(test)
+frames_are_straightened_and_sequences_told_from_files :: proc(t: ^testing.T) {
+	px := []u8{100, 50, 0, 128, 10, 20, 30, 255, 9, 9, 9, 0}
+	ui.straighten_pixels(px)
+	testing.expect_value(t, [12]u8{px[0], px[1], px[2], px[3], px[4], px[5], px[6], px[7], px[8], px[9], px[10], px[11]}, [12]u8{199, 100, 0, 128, 10, 20, 30, 255, 9, 9, 9, 0})
+	testing.expect(t, ui.video_is_sequence("out/%04d.png"))
+	testing.expect(t, ui.video_is_sequence("frames"))
+	testing.expect(t, ui.video_is_sequence("frames/"))
+	testing.expect(t, ui.video_is_sequence("dir.v2/frames"))
+	testing.expect(t, ui.video_is_sequence(".hidden"))
+	testing.expect(t, !ui.video_is_sequence("out.mp4"))
+	testing.expect(t, !ui.video_is_sequence("dir.v2/out.mp4"))
+	// Parts that aren't there: not joined (with ffmpeg or without), and why.
+	testing.expect(t, ui.concat_encoded({scratch("missing-part.mp4")}, scratch("joined.mp4"), .H264) != "")
+	testing.expect(t, !os.exists(scratch("joined.mp4")))
+}
+
 @(test)
 a_scripts_compositions_are_listed_stilled_and_filmed :: proc(t: ^testing.T) {
 	dir := scratch("script")

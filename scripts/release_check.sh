@@ -5,9 +5,10 @@
 #     scripts/release_check.sh [--allow-dirty]
 #
 # 1. The forks zgx publishes as its own crates (vendor/harfrust,
-#    skrifa, swash, cosmic-text, taffy, mlua, vte, alacritty-terminal, zune-jpeg, arboard
-#    as zgx-harfrust, zgx-cosmic-text, zgx-taffy, zgx-mlua, zgx-vte,
-#    zgx-alacritty-terminal, zgx-zune-jpeg, zgx-arboard) are each packaged and built from
+#    skrifa, swash, cosmic-text, taffy, mlua, vte, alacritty-terminal, zune-jpeg, arboard,
+#    usvg, resvg as zgx-harfrust, zgx-cosmic-text, zgx-taffy, zgx-mlua, zgx-vte,
+#    zgx-alacritty-terminal, zgx-zune-jpeg, zgx-arboard, zgx-usvg, zgx-resvg) are each
+#    packaged and built from
 #    their package, against crates.io and the forks they depend on
 #    (zgx-cosmic-text shapes with zgx-harfrust, zgx-alacritty-terminal
 #    parses with zgx-vte), given from vendor/.
@@ -55,7 +56,7 @@ cd "$(git rev-parse --show-toplevel)"
 # `--allow-dirty`: check uncommitted changes too (a release itself is clean).
 dirty=""
 if [ "${1:-}" = --allow-dirty ]; then dirty=--allow-dirty; fi
-forks="harfrust skrifa swash cosmic-text taffy mlua-sys mlua vte alacritty-terminal zune-jpeg arboard"
+forks="harfrust skrifa swash cosmic-text taffy mlua-sys mlua vte alacritty-terminal zune-jpeg arboard usvg resvg"
 # Where packages are unpacked, the forks' beside the workspace's (3 reads
 # them there).
 target="${CARGO_TARGET_DIR:-target}"
@@ -76,6 +77,7 @@ for fork in $forks; do
     if [ "$fork" = cosmic-text ]; then deps="harfrust skrifa swash"; fi
     if [ "$fork" = alacritty-terminal ]; then deps="vte"; fi
     if [ "$fork" = mlua ]; then deps="mlua-sys"; fi
+    if [ "$fork" = resvg ]; then deps="usvg"; fi
     given=""
     for dep in $deps; do
         given="$given --config patch.crates-io.zgx-$dep.path=\"vendor/$dep\""

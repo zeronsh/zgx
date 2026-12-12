@@ -1,0 +1,125 @@
+# zgx's engine around an app: its issues, frames, zoom, find in page and
+# caret, and the developer tools a window's host runs (inspector, profile,
+# trace, memory report).
+# One line per item: its Odin proc, or an exception with its reason
+# (crates/zgx-c/tests/odin_parity.rs).
+rust:zgx::caret_blink                       not-for-apps: the focused editor's caret blinking as the system's does, timed by the host from the system's settings (Ui::set_caret_blink); an Odin app's editors blink so with nothing asked
+rust:zgx::env                               not-for-apps: zgx's own ZGX_* variables, each read under its name from before the rename too; an app reads its own with core:os
+rust:zgx::find                              odin-core: find in page is the window's own (Command-F, Control-F elsewhere), an Odin app's as any; ui.find searches a text an app holds
+rust:zgx::frame                             timer
+rust:zgx::frame::Frame                      timer
+rust:zgx::frame::Frame::refresh_rate        Display_Info.refresh_hz
+rust:zgx::frame::FrameClock                 timer
+rust:zgx::frame::FrameClock::deliver        not-for-apps: the host's delivery of a tick per display refresh to what waits for one
+rust:zgx::frame::FrameClock::demanded_rate  not-for-apps: the rate the host is asked to tick at, from what waits
+rust:zgx::frame::FrameClock::last           timer
+rust:zgx::frame::FrameClock::max_rate       set_window_frame_rate
+rust:zgx::frame::FrameClock::new            not-for-apps: a window's frame clock, made by its host
+rust:zgx::frame::FrameClock::next           timer
+rust:zgx::frame::FrameClock::set_max_rate   set_window_frame_rate
+rust:zgx::frame::FrameClock::wants_frame    not-for-apps: whether the host should tick, as it decides to sleep
+rust:zgx::frame::NextFrame                  timer
+rust:zgx::frame::NextFrame::max_rate        set_window_frame_rate
+rust:zgx::frame::divisor                    not-for-apps: how many refreshes the host skips between ticks for a capped rate
+rust:zgx::idle                              not-for-apps: what frees memory once a window's frames stop, for zgx's and hosts' caches (a script host's garbage collection); an Odin app frees its own memory with its allocators when it chooses
+rust:zgx::inspect                           odin-core: the layout inspector is the window's, made and toggled by its host for every app, an Odin one's too (Command-Option-Shift-I, Control-Alt-Shift-I elsewhere, or ZGX_INSPECT=1)
+rust:zgx::issues                            on_issue
+rust:zgx::issues::IssueKind                 Issue_Kind
+rust:zgx::issues::IssueKind::name           Issue_Kind
+rust:zgx::issues::IssueListener             Issue_Listener
+rust:zgx::issues::on_issue                  on_issue
+rust:zgx::issues::on_issue_kind             on_issue
+rust:zgx::issues::report                    report_issue
+rust:zgx::issues::report_kind               report_issue
+rust:zgx::memory                            not-for-apps: zgx inspect memory's report, each of zgx's holders (scene, runtime, window, renderer) counting its bytes when asked; an Odin app's window reports as any
+rust:zgx::profile                           odin-core: ZGX_PROFILE=1 splits any window's frames by phase, an Odin app's too; the spans are the engine's own
+rust:zgx::spare                             not-for-apps: the host's use of the time a frame leaves over (a list's rows built ahead), and its tuning
+rust:zgx::switches                          not-for-apps: zgx's own switches between engine paths (partial repaint, scroll copy), for measuring them; never an app's
+rust:zgx::trace                             not-for-apps: the trace feature's record of why things ran, read by developer tools over a host (zgx inspect); absent from release builds
+rust:zgx::zoom                              window_zoom
+rust:zgx::zoom::LEVELS                      window_zoom
+rust:zgx::zoom::is_zoom_key                 window_zoomable
+
+rust:zgx::scene                             describe
+rust:zgx::scene::Align                          items
+rust:zgx::scene::BlendMode                      blend
+rust:zgx::scene::BlendMode::mix                 blend
+rust:zgx::scene::BlendMode::name                blend
+rust:zgx::scene::BlendMode::parse               blend
+rust:zgx::scene::BoxShadow                      shadow
+rust:zgx::scene::CanvasView                     canvas_view
+rust:zgx::scene::CanvasView::point              canvas_view
+rust:zgx::scene::ClipInset                      clip_inset
+rust:zgx::scene::ClipInset::apply               clip_inset
+rust:zgx::scene::ClipInset::px                  clip_inset
+rust:zgx::scene::Color                          Rgba
+rust:zgx::scene::ColorMatrix                    filter
+rust:zgx::scene::DefaultTextServices            not-for-apps: the text services a scene falls back on without a host's (a headless test's), which it installs itself
+rust:zgx::scene::Direction                      dir
+rust:zgx::scene::Direction::of_language         dir
+rust:zgx::scene::DropShadow                     drop_shadow
+rust:zgx::scene::Effects                        filter
+rust:zgx::scene::Effects::color_matrix          filter
+rust:zgx::scene::FadeMask                       fade
+rust:zgx::scene::Feather                        clip_feather
+rust:zgx::scene::Feather::new                   clip_feather
+rust:zgx::scene::Feather::points                clip_feather
+rust:zgx::scene::FrameReport                    not-for-apps: what a frame did (laid out, drew, idle), which the desktop host reads to sleep when nothing changes
+rust:zgx::scene::GridFill                       bg_grid
+rust:zgx::scene::GridFill::marks                bg_grid
+rust:zgx::scene::GridFill::spacing              bg_grid
+rust:zgx::scene::GridMark                       bg_grid
+rust:zgx::scene::HighlightPiece                 selectable
+rust:zgx::scene::HitTarget                      hit_target
+rust:zgx::scene::ImageMask                      mask
+rust:zgx::scene::Inherited                      not-for-apps: what a paint item took from its ancestors in the paint walk, which the renderer reads
+rust:zgx::scene::Insets                         p
+rust:zgx::scene::Insets::all                    p
+rust:zgx::scene::Justify                        justify
+rust:zgx::scene::LayerShader                    Layer_Shader
+rust:zgx::scene::LayerShader::has_inputs        layer_shader_with
+rust:zgx::scene::LayerShader::reads_backdrop    layer_shader
+rust:zgx::scene::Layout                         not-for-apps: a container's layout as the scene keeps it, which Odin's layout procs (row, column, grid, items, justify) set
+rust:zgx::scene::LocalTransform                 transformation
+rust:zgx::scene::LocalTransform::is_identity    transformation
+rust:zgx::scene::LocalTransform::magnification  transformation
+rust:zgx::scene::LocalTransform::matrix         transformation
+rust:zgx::scene::LocalTransform::projective     perspective
+rust:zgx::scene::NodeId                         Ref
+rust:zgx::scene::NodeId::number                 not-for-apps: a node's number in the scene, for logs and zgx's tests; apps name nodes by refs and ids
+rust:zgx::scene::NodeKind                       not-for-apps: what a node draws as the scene keeps it, made from an element's kind (text, image, canvas)
+rust:zgx::scene::Outline                        outline
+rust:zgx::scene::Outline::outer                 outline_offset
+rust:zgx::scene::Outline::visible               outline
+rust:zgx::scene::PaintExtras                    not-for-apps: what the scene hands the renderer to draw, from an element's styles
+rust:zgx::scene::PaintItem                      not-for-apps: what the scene hands the renderer to draw, from an element's styles
+rust:zgx::scene::PopupRole                      Popup_Kind
+rust:zgx::scene::QuadStyle                      not-for-apps: a box's paint as the scene hands it the renderer, from an element's bg, border, rounded and shadow
+rust:zgx::scene::Rect                           Rect
+rust:zgx::scene::Rect::expand                   odin-core: Odin's Rect is a plain struct an app grows and intersects itself
+rust:zgx::scene::Rect::intersection             odin-core: Odin's Rect is a plain struct an app grows and intersects itself
+rust:zgx::scene::Rect::intersects               odin-core: Odin's Rect is a plain struct an app grows and intersects itself
+rust:zgx::scene::Rect::new                      Rect
+rust:zgx::scene::Rect::union                    odin-core: Odin's Rect is a plain struct an app grows and intersects itself
+rust:zgx::scene::RoundRect                      rounded
+rust:zgx::scene::RoundedClip                    rounded
+rust:zgx::scene::Scene                          not-for-apps: the retained scene the engine builds from an app's elements and hands the renderer; apps reach its nodes through refs (ref_bounds, text_metrics, scroll_info, focus) and describe reads it headless
+rust:zgx::scene::ScrollMove                     not-for-apps: scrolled content moved whole, which the renderer copies rather than drawing again
+rust:zgx::scene::Style                          not-for-apps: a node's layout style as the scene keeps it, which Odin's size, spacing and flex procs set
+rust:zgx::scene::TextHighlight                  selection_color
+rust:zgx::scene::TextHighlight::glyph_color     selected_text_color
+rust:zgx::scene::TextHighlight::pieces          selection
+rust:zgx::scene::TextLeaf                       not-for-apps: the scene's laid-out text pieces, which the renderer draws
+rust:zgx::scene::TextLine                       not-for-apps: the scene's laid-out text pieces, which the renderer draws
+rust:zgx::scene::TextMark                       find_matches
+rust:zgx::scene::TextMeasurer                   not-for-apps: what measures text for the scene's layout, which the host's shaper gives it (measure_text measures with it)
+rust:zgx::scene::TextShadow                     text_shadow
+rust:zgx::scene::Transform                      transformation
+rust:zgx::scene::WalkItem                       not-for-apps: a step of a walk over the scene, for the renderer and zgx's inspector
+rust:zgx::scene::compose_color                  odin-core: two of Odin's filter procs given to one element, or to an element and its parent, compose as these do
+rust:zgx::scene::filter_spread                  not-for-apps: how far a blur spreads what it draws, which the renderer reads to size its layers
+rust:zgx::scene::hue_rotate_matrix              hue_rotate
+rust:zgx::scene::invert_matrix                  invert
+rust:zgx::scene::repaint                        not-for-apps: marks the scene to draw again, which it does itself as the states it reads change
+rust:zgx::scene::sepia_matrix                   sepia
+rust:zgx::scene::translate_items                not-for-apps: moves paint items into a layer's space, which the renderer does

@@ -15,7 +15,7 @@ HookContribution.wrap                       contribute_wrap
 HookFilter.class                            filter_text
 HookFilter.disabled                         filter_bool
 HookFilter.hidden                           filter_bool
-HookFilter.items                            luau-only: a list of Luau values passed through; Odin's lists hold a count and a row function, no values to filter
+HookFilter.items                            filter_items
 HookFilter.label                            filter_text
 HookFilter.on_aux_click                     filter_handler
 HookFilter.on_blur                          filter_handler

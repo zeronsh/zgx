@@ -16,14 +16,18 @@ use std::{
     rc::Rc,
     task::{Poll, Waker},
 };
-use zgx_script::{Body, Request, Response, TextStream, native::areas::reactive::spawn};
+use zgx_script::{
+    Body, Part, Request, Response, TextStream, Upload, native::areas::reactive::spawn, with_upload,
+};
 
 #[path = "../../../zgx-run/src/fetch.rs"]
 mod transport;
 
 /// A request: its URL; its method (empty: GET); its headers, `header_count`
-/// pairs of name and value in order; its body, if `has_body`. Each lent
-/// for the call.
+/// pairs of name and value in order; its body, if `has_body`, or a file
+/// sent as the body (its path; empty for none), or `part_count` fields of
+/// a form sent as `multipart/form-data`, the files read off the window's
+/// thread. Each lent for the call.
 #[repr(C)]
 pub struct RawRequest {
     pub url: RawStr,
@@ -32,6 +36,18 @@ pub struct RawRequest {
     pub header_count: usize,
     pub body: RawStr,
     pub has_body: bool,
+    pub file: RawStr,
+    pub parts: *const RawFormPart,
+    pub part_count: usize,
+}
+
+/// A field of a multipart form: its name, and its text, or the path of a
+/// file sent (`is_file`), its type the file's.
+#[repr(C)]
+pub struct RawFormPart {
+    pub name: RawStr,
+    pub value: RawStr,
+    pub is_file: bool,
 }
 
 /// An answer, lent for the call: its status (0: none came, `error` saying
@@ -133,11 +149,12 @@ fn tell(runtime: &Runtime, calls: RawFetchCalls, stream: &RefCell<TextStream>, t
     });
 }
 
-/// The request `request` describes, as zgx's transport takes it.
+/// The request `request` describes, as zgx's transport takes it, and the
+/// file or form its body is read from.
 ///
 /// # Safety
 /// As [`zgx_fetch`]'s.
-unsafe fn request_of(r: &RawRequest) -> Result<Request, String> {
+unsafe fn request_of(r: &RawRequest) -> Result<(Request, Option<Upload>), String> {
     // SAFETY: the caller's, as each below.
     let url = unsafe { text(r.url.at, r.url.len) }.ok_or("the URL isn't UTF-8")?;
     let method = match unsafe { text(r.method.at, r.method.len) } {
@@ -157,14 +174,44 @@ unsafe fn request_of(r: &RawRequest) -> Result<Request, String> {
             headers.push((name.to_owned(), value.to_owned()));
         }
     }
-    Ok(Request {
+    let upload = match (r.file.len, r.part_count) {
+        (0, 0) => None,
+        (_, 0) => Some(Upload::File(
+            unsafe { text(r.file.at, r.file.len) }
+                .ok_or("the file's path isn't UTF-8")?
+                .into(),
+        )),
+        (0, n) => {
+            let raw = unsafe { std::slice::from_raw_parts(r.parts, n) };
+            let mut parts = Vec::with_capacity(n);
+            for part in raw {
+                let name = unsafe { text(part.name.at, part.name.len) };
+                let value = unsafe { text(part.value.at, part.value.len) };
+                let (Some(name), Some(value)) = (name, value) else {
+                    return Err("a form's field isn't UTF-8".into());
+                };
+                let value = match part.is_file {
+                    true => Part::File(value.into()),
+                    false => Part::Text(value.to_owned()),
+                };
+                parts.push((name.to_owned(), value));
+            }
+            Some(Upload::Multipart(parts))
+        }
+        _ => return Err("a body is one of `body`, `file` and `multipart`".into()),
+    };
+    if upload.is_some() && r.has_body {
+        return Err("a body is one of `body`, `file` and `multipart`".into());
+    }
+    let request = Request {
         url: url.to_owned(),
         method: method.to_ascii_uppercase(),
         headers,
         body: r
             .has_body
             .then(|| unsafe { bytes(r.body.at, r.body.len) }.to_vec()),
-    })
+    };
+    Ok((request, upload))
 }
 
 /// Makes a request on the interface's tasks (once it shows), the window
@@ -212,9 +259,20 @@ pub unsafe extern "C" fn zgx_fetch(
     GOING.with(|g| g.borrow_mut().insert(id, going.clone()));
     spawn(async move {
         let result = match request {
-            Ok(request) => {
-                let total = request.body.as_ref().map_or(0, |b| b.len() as u64);
-                let result = until_cancelled(&going, transport::start(request, body.clone())).await;
+            Ok((request, upload)) => {
+                // A file's or a form's body read first, cancelled as the
+                // request is.
+                let total = Cell::new(0);
+                let fetching = async {
+                    let request = match upload {
+                        Some(upload) => with_upload(request, upload).await?,
+                        None => request,
+                    };
+                    total.set(request.body.as_ref().map_or(0, |b| b.len() as u64));
+                    transport::start(request, body.clone()).await
+                };
+                let result = until_cancelled(&going, fetching).await;
+                let total = total.get();
                 if result.is_ok() {
                     if streamed {
                         let rest = stream.borrow_mut().end();

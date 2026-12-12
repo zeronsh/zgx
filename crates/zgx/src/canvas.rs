@@ -556,8 +556,9 @@ impl Default for Stroke {
         }
     }
 }
-/// One canvas drawing command.
+/// One canvas drawing command. (More may come: match the ones you draw.)
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Draw {
     /// Clip later commands to `path` until the matching `Restore`.
     Clip {
@@ -612,6 +613,64 @@ pub enum Draw {
         /// How far it grows past the shape, or below 0 shrinks into it.
         spread: f32,
     },
+    /// `image` stretched to `tile` and repeated from it, across and down as
+    /// `repeat` says, over `area` (see [`Canvas::image_pattern`]).
+    #[doc(hidden)]
+    ImagePattern {
+        /// The picture, drawn still.
+        image: Arc<crate::image::ImageData>,
+        /// Where one copy of it lies.
+        tile: Rect,
+        /// Whether it repeats across, and down.
+        repeat: (bool, bool),
+        /// What it may cover: past the tile only where it repeats.
+        area: Rect,
+        /// How opaque it is, 0 to 1.
+        opacity: f32,
+    },
+}
+/// What `Draw::ImagePattern` covers: `area`, cut to `tile`'s column or row
+/// where it doesn't repeat that way; `None` if nothing.
+#[doc(hidden)]
+pub fn pattern_cover(tile: Rect, (across, down): (bool, bool), area: Rect) -> Option<Rect> {
+    let (x0, x1) = match across {
+        true => (area.x, area.x + area.width),
+        false => (
+            area.x.max(tile.x),
+            (area.x + area.width).min(tile.x + tile.width),
+        ),
+    };
+    let (y0, y1) = match down {
+        true => (area.y, area.y + area.height),
+        false => (
+            area.y.max(tile.y),
+            (area.y + area.height).min(tile.y + tile.height),
+        ),
+    };
+    (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+}
+/// The copies `Draw::ImagePattern` lays over `cover` (`pattern_cover`), for
+/// targets that draw them one by one; `None` if more than `most`.
+#[doc(hidden)]
+pub fn pattern_tiles(tile: Rect, cover: Rect, most: usize) -> Option<Vec<Rect>> {
+    let steps = |start: f32, size: f32, from: f32, to: f32| {
+        let low = ((from - start) / size).floor();
+        let high = ((to - start) / size).ceil();
+        (size > 0. && low.is_finite() && high.is_finite() && high - low <= most as f32)
+            .then(|| (low as i64..high as i64).map(move |k| start + k as f32 * size))
+    };
+    let columns: Vec<f32> = steps(tile.x, tile.width, cover.x, cover.x + cover.width)?.collect();
+    let rows = steps(tile.y, tile.height, cover.y, cover.y + cover.height)?;
+    let mut tiles = Vec::new();
+    for y in rows {
+        for &x in &columns {
+            if tiles.len() == most {
+                return None;
+            }
+            tiles.push(Rect::new(x, y, tile.width, tile.height));
+        }
+    }
+    Some(tiles)
 }
 /// Where a text's point falls across it (`Canvas::text`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -974,6 +1033,28 @@ impl Canvas {
             rect,
             fit,
             radius,
+            opacity,
+        });
+        self
+    }
+    /// Draw `image` stretched to `tile` and repeated from it, across where
+    /// `repeat.0` and down where `repeat.1`, over `area`, at `opacity`: a
+    /// repeating background, sampled as one pattern (no seams where copies
+    /// meet inside a pixel).
+    #[doc(hidden)]
+    pub fn image_pattern(
+        &mut self,
+        image: Arc<crate::image::ImageData>,
+        tile: Rect,
+        repeat: (bool, bool),
+        area: Rect,
+        opacity: f32,
+    ) -> &mut Self {
+        self.push(Draw::ImagePattern {
+            image,
+            tile,
+            repeat,
+            area,
             opacity,
         });
         self
@@ -1507,6 +1588,9 @@ fn command_bounds(command: &Draw) -> Option<Rect> {
             rect.width.abs(),
             rect.height.abs(),
         )),
+        Draw::ImagePattern {
+            tile, repeat, area, ..
+        } => pattern_cover(*tile, *repeat, *area),
         // A blur reaches about three sigmas.
         Draw::Shadow {
             path,
@@ -1955,5 +2039,29 @@ mod tests {
             plain.texts_last(),
             "an identity transform keeps the plain path"
         );
+    }
+
+    /// A repeating image covers its area where it repeats and its own
+    /// row or column where it doesn't, in copies counted out from its tile.
+    #[test]
+    fn an_image_pattern_covers_its_area_where_it_repeats() {
+        let tile = Rect::new(-5., 4., 10., 10.);
+        let area = Rect::new(0., 0., 25., 30.);
+        assert_eq!(pattern_cover(tile, (true, true), area), Some(area));
+        assert_eq!(
+            pattern_cover(tile, (true, false), area),
+            Some(Rect::new(0., 4., 25., 10.))
+        );
+        assert_eq!(
+            pattern_cover(tile, (false, false), area),
+            Some(Rect::new(0., 4., 5., 10.))
+        );
+        let outside = Rect::new(40., 4., 10., 10.);
+        assert_eq!(pattern_cover(outside, (false, true), area), None);
+        let row = pattern_tiles(tile, Rect::new(0., 4., 25., 10.), 64).unwrap();
+        let xs: Vec<f32> = row.iter().map(|r| r.x).collect();
+        assert_eq!(xs, [-5., 5., 15.]);
+        assert!(row.iter().all(|r| r.y == 4. && r.width == 10.));
+        assert_eq!(pattern_tiles(tile, area, 4), None, "past the most");
     }
 }

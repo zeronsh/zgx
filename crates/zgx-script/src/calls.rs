@@ -603,12 +603,14 @@ fn request(lua: &Lua, url: String, opts: Option<Table>) -> mlua::Result<Request>
     Ok(request)
 }
 /// What a request's body is read from: a file, or a form's fields.
-enum Upload {
+#[doc(hidden)]
+pub enum Upload {
     File(std::path::PathBuf),
     /// `multipart = { name = value }`: text, or a `File`, in name order.
     Multipart(Vec<(String, Part)>),
 }
-enum Part {
+#[doc(hidden)]
+pub enum Part {
     Text(String),
     File(std::path::PathBuf),
 }
@@ -742,6 +744,25 @@ fn read_upload(upload: Upload) -> impl Future<Output = Result<(Vec<u8>, String),
     })
 }
 
+/// `request` with `upload`'s body, read on a thread of its own, and its
+/// content type unless `request` names one; a GET becomes a POST.
+#[doc(hidden)]
+pub async fn with_upload(mut request: Request, upload: Upload) -> Result<Request, String> {
+    let (bytes, kind) = read_upload(upload).await?;
+    if !request
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+    {
+        request.headers.push(("content-type".into(), kind));
+    }
+    if request.method == "GET" {
+        request.method = "POST".into();
+    }
+    request.body = Some(bytes);
+    Ok(request)
+}
+
 /// A number different each call (a multipart boundary's).
 fn nonce() -> u64 {
     use std::hash::{BuildHasher, Hasher};
@@ -777,18 +798,7 @@ fn sending(
     }
     Ok(Box::pin(async move {
         if let Some(upload) = upload {
-            let (bytes, kind) = read_upload(upload).await?;
-            if !request
-                .headers
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-            {
-                request.headers.push(("content-type".into(), kind));
-            }
-            if request.method == "GET" {
-                request.method = "POST".into();
-            }
-            request.body = Some(bytes);
+            request = with_upload(request, upload).await?;
         }
         let total = request.body.as_ref().map_or(0, |b| b.len() as u64);
         let response = fetch(request, body.clone()).await?;

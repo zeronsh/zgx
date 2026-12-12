@@ -16,7 +16,9 @@ exclude = [
     "vendor/swash",
     "vendor/mlua",
     "vendor/mlua-sys",
+    "vendor/resvg",
     "vendor/taffy",
+    "vendor/usvg",
     "vendor/vte",
     "vendor/winit",
     "vendor/zune-jpeg",
@@ -25,7 +27,7 @@ resolver = "2"
 
 [workspace.package]
 # One version for every published crate (see docs/releasing.md).
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/zeronsh/zgx"

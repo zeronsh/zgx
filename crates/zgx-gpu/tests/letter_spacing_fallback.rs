@@ -47,7 +47,10 @@ fn a_legacy_shaper_spaces_and_wraps_as_the_gpu_shaper() {
                 let b = legacy.shape_text_with_font(text, size, width, &font);
                 let close = |p: f32, q: f32| (p - q).abs() < 0.01;
                 let (sa, sb) = (a.size(), b.size());
-                if !close(sa.0, sb.0) || !close(sa.1, sb.1) {
+                // The GPU shaper's width is rounded up to a 64th of a pixel,
+                // as Blink lays text out; the fallback's is its advances.
+                let width_close = (sa.0 - sb.0).abs() <= 1. / 64.;
+                if !width_close || !close(sa.1, sb.1) {
                     differences.push(format!("{text:?} {spacing} {width:?}: size {sa:?} {sb:?}"));
                 }
                 for (offset, _) in text.char_indices().chain([(text.len(), ' ')]) {

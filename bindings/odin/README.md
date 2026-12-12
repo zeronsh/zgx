@@ -247,7 +247,7 @@ release (`zgx/odin.toml` names them):
 
 ```toml
 [dependencies]
-zgx = { git = "https://github.com/zeronsh/zgx", subdir = "bindings/odin/zgx", version = "v0.2.1" }
+zgx = { git = "https://github.com/zeronsh/zgx", subdir = "bindings/odin/zgx", version = "v0.3.0" }
 ```
 
 A checkout is used in its place with `opm link zgx <zgx>/bindings/odin/zgx`
@@ -266,6 +266,9 @@ bindings/odin/build.sh
 odin run bindings/odin/examples/counter \
   -collection:lib=bindings/odin -collection:foreign=bindings/odin/zgx/foreign
 odin test bindings/odin/tests \
+  -collection:lib=bindings/odin -collection:foreign=bindings/odin/zgx/foreign
+# windows and embeds in a running app, offscreen
+bindings/odin/tests/app/run.sh target/odin-app-test \
   -collection:lib=bindings/odin -collection:foreign=bindings/odin/zgx/foreign
 ```
 
