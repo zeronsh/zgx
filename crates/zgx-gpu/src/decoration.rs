@@ -353,13 +353,13 @@ fn css_relief(
     let Some(ring) = bands(&[none, widths]) else {
         return;
     };
+    // A double's two lines, each a ring of its own: Blink fills each as a
+    // DRRect, which Chrome's raster covers by its area (`canvas::curved`).
     let lines = || {
-        bands(&[
-            none,
-            part(|w| (w / 3.).round()),
-            part(|w| (w * 2. / 3.).round()),
-            widths,
-        ])
+        [
+            bands(&[none, part(|w| (w / 3.).round())]),
+            bands(&[part(|w| (w * 2. / 3.).round()), widths]),
+        ]
     };
     let half = match radius.iter().all(|&(x, y)| x <= 0. && y <= 0.) {
         true => {
@@ -382,8 +382,8 @@ fn css_relief(
         return;
     }
     if drawn.clone().all(|w| side_style(w) == BorderStyle::Double) {
-        if let Some(lines) = lines() {
-            canvas.fill_rule(lines, color, FillRule::EvenOdd);
+        for line in lines().into_iter().flatten() {
+            canvas.fill_rule(line, color, FillRule::EvenOdd);
         }
         return;
     }
@@ -399,8 +399,8 @@ fn css_relief(
         canvas.clip(clip, FillRule::Winding);
         match side_style(w) {
             BorderStyle::Double => {
-                if let Some(lines) = lines() {
-                    canvas.fill_rule(lines, color, FillRule::EvenOdd);
+                for line in lines().into_iter().flatten() {
+                    canvas.fill_rule(line, color, FillRule::EvenOdd);
                 }
             }
             style @ (BorderStyle::Groove | BorderStyle::Ridge) => {

@@ -760,16 +760,20 @@ fn rasterize_region(
         (held, boxes)
     });
     let mut drawn = |[ax, ay, bx, by]: [i32; 4]| {
-        let transform = sk::Transform::from_translate(-ax as f32, -ay as f32).pre_concat(
-            sk::Transform::from_row(
-                view.scale * scale,
-                0.,
-                0.,
-                view.scale * scale,
-                view.x * scale,
-                view.y * scale,
-            ),
+        let unplaced = sk::Transform::from_row(
+            view.scale * scale,
+            0.,
+            0.,
+            view.scale * scale,
+            view.x * scale,
+            view.y * scale,
         );
+        let transform = sk::Transform::from_translate(-ax as f32, -ay as f32).pre_concat(unplaced);
+        let device = Device {
+            transform,
+            unplaced,
+            origin: (ax, ay),
+        };
         let (w, h) = ((bx - ax) as u32, (by - ay) as u32);
         let pixmap =
             sk::Pixmap::new(w, h).ok_or_else(|| GpuError("canvas allocation failed".into()))?;
@@ -777,7 +781,7 @@ fn rasterize_region(
             None => {
                 let (skip, _) = culled(canvas, &parts, &pixmap, transform);
                 let all = 0..canvas.commands().len();
-                straight(paint_range(canvas, all, &skip, pixmap, transform)?)
+                straight(paint_range(canvas, all, &skip, pixmap, device)?)
             }
             Some((held, boxes)) => {
                 let at = Placed {
@@ -785,6 +789,7 @@ fn rasterize_region(
                     scale,
                     origin: (ax, ay),
                     transform,
+                    unplaced,
                 };
                 straight(paint_with_text(
                     canvas,
@@ -1757,6 +1762,209 @@ fn conic_tile(
     }
     Ok(Some(((x0, y0), tile)))
 }
+/// Whether `path` is drawn by area (`fill_by_area`): one shape with curves
+/// (a rounded box, an oval) or a ring of two, which Chrome's GPU raster
+/// covers by their area (its rrect, oval and DRRect ops). Paths of more
+/// pieces (a side's dashes or dots) or straight edges stay sampled 4×4, as
+/// Chrome's path renderer samples them (a dash ending 0.57 into a pixel
+/// half covers it there).
+fn curved(path: &sk::Path) -> bool {
+    let (mut curves, mut contours) = (false, 0);
+    for segment in path.segments() {
+        match segment {
+            sk::PathSegment::MoveTo(_) => contours += 1,
+            sk::PathSegment::QuadTo(..) | sk::PathSegment::CubicTo(..) => curves = true,
+            _ => {}
+        }
+    }
+    curves && contours <= 2
+}
+/// `path` filled by `rule` with `paint` placed `at`, through `clip`, each
+/// pixel covered by the path's area over it (`zgx_aaa::fill_area`), as
+/// Chrome's GPU raster covers a rounded box or a circle, where tiny-skia's
+/// 4×4 supersampling puts an edge on a quarter pixel. `false`, drawing
+/// nothing, for a paint it leaves to tiny-skia: blended other than
+/// source-over, or not anti-aliased.
+fn fill_by_area(
+    pixmap: &mut sk::Pixmap,
+    path: &sk::Path,
+    paint: &sk::Paint,
+    rule: sk::FillRule,
+    at: Device,
+    clip: Option<&sk::Mask>,
+) -> bool {
+    if paint.blend_mode != sk::BlendMode::SourceOver || !paint.anti_alias {
+        return false;
+    }
+    let Some(device) = path.clone().transform(at.unplaced) else {
+        return false;
+    };
+    let (mut points, mut verbs) = (
+        Vec::with_capacity(device.points().len()),
+        Vec::with_capacity(device.len()),
+    );
+    for segment in device.segments() {
+        let (verb, at): (_, &[sk::Point]) = match segment {
+            sk::PathSegment::MoveTo(p) => (zgx_aaa::Verb::Move, &[p]),
+            sk::PathSegment::LineTo(p) => (zgx_aaa::Verb::Line, &[p]),
+            sk::PathSegment::QuadTo(c, p) => (zgx_aaa::Verb::Quad, &[c, p]),
+            sk::PathSegment::CubicTo(c1, c2, p) => (zgx_aaa::Verb::Cubic, &[c1, c2, p]),
+            sk::PathSegment::Close => (zgx_aaa::Verb::Close, &[]),
+        };
+        verbs.push(verb);
+        points.extend(at.iter().map(|p| [p.x, p.y]));
+    }
+    let (w, h) = (pixmap.width(), pixmap.height());
+    let rule = match rule {
+        sk::FillRule::Winding => zgx_aaa::FillRule::NonZero,
+        sk::FillRule::EvenOdd => zgx_aaa::FillRule::EvenOdd,
+    };
+    let (ox, oy) = at.origin;
+    let window = [
+        ox,
+        oy,
+        ox.saturating_add(w as i32),
+        oy.saturating_add(h as i32),
+    ];
+    let covered = zgx_aaa::fill_area(&points, &verbs, rule, Some(window));
+    if covered.data.is_empty() {
+        return true;
+    }
+    let (left, top) = ((covered.left - ox) as u32, (covered.top - oy) as u32);
+    // Its paint over the covered pixels: one colour, or its shader's
+    // pixels there.
+    let solid = match &paint.shader {
+        sk::Shader::SolidColor(c) => Some(c.premultiply().to_color_u8()),
+        _ => None,
+    };
+    let ink = match solid {
+        Some(_) => None,
+        None => {
+            let Some(mut ink) = sk::Pixmap::new(covered.width, covered.height) else {
+                return false;
+            };
+            let mut shifted = paint.clone();
+            shifted
+                .shader
+                .transform(at.transform.post_translate(-(left as f32), -(top as f32)));
+            let Some(whole) =
+                sk::Rect::from_xywh(0., 0., covered.width as f32, covered.height as f32)
+            else {
+                return false;
+            };
+            ink.fill_rect(whole, &shifted, sk::Transform::identity(), None);
+            Some(ink)
+        }
+    };
+    // Laid on source-over through the coverage (and `clip`), a row at a
+    // time: inside, an opaque paint's pixels are copied.
+    let ink = ink.as_ref().map(|ink| ink.data());
+    let solid = solid.map(|c| [c.red(), c.green(), c.blue(), c.alpha()]);
+    let clip = clip.map(|clip| clip.data());
+    let div = |v: u32| (v + 128 + ((v + 128) >> 8)) >> 8;
+    let (cw, stride) = (covered.width as usize, w as usize);
+    let pixels = pixmap.pixels_mut();
+    for (y, cover) in covered.data.chunks_exact(cw).enumerate() {
+        let at = (top as usize + y) * stride + left as usize;
+        let row = &mut pixels[at..at + cw];
+        let clip = clip.map(|clip| &clip[at..at + cw]);
+        let ink = ink.map(|ink| &ink[y * cw * 4..(y + 1) * cw * 4]);
+        let opaque = solid
+            .filter(|s| s[3] == 255 && clip.is_none())
+            .and_then(|[r, g, b, a]| sk::PremultipliedColorU8::from_rgba(r, g, b, a));
+        let mut x = 0;
+        while x < cw {
+            // Runs out of it, or (an opaque colour, unclipped) inside it.
+            let run = |from: usize, edge: u8| {
+                cover[from..]
+                    .iter()
+                    .position(|&c| c != edge)
+                    .unwrap_or(cw - from)
+            };
+            match (cover[x], opaque) {
+                (0, _) => {
+                    x += run(x, 0);
+                    continue;
+                }
+                (255, Some(s)) => {
+                    let n = run(x, 255);
+                    row[x..x + n].fill(s);
+                    x += n;
+                    continue;
+                }
+                _ => {}
+            }
+            let i = x;
+            x += 1;
+            let (c, d) = (cover[i], &mut row[i]);
+            let c = match clip {
+                Some(clip) => div(u32::from(c) * u32::from(clip[i])),
+                None => u32::from(c),
+            };
+            if c == 0 {
+                continue;
+            }
+            let s = match (solid, ink) {
+                (Some(s), _) => s,
+                (None, Some(ink)) => [ink[i * 4], ink[i * 4 + 1], ink[i * 4 + 2], ink[i * 4 + 3]],
+                (None, None) => unreachable!(),
+            };
+            let s = s.map(|v| {
+                if c == 255 {
+                    u32::from(v)
+                } else {
+                    div(u32::from(v) * c)
+                }
+            });
+            let keep = 255 - s[3];
+            let was = [d.red(), d.green(), d.blue(), d.alpha()];
+            let [r, g, b, a] =
+                std::array::from_fn(|k| (s[k] + div(u32::from(was[k]) * keep)).min(255) as u8);
+            if let Some(out) = sk::PremultipliedColorU8::from_rgba(r, g, b, a) {
+                *d = out;
+            }
+        }
+    }
+    true
+}
+/// `path` stroked by `stroke`, as `fill_by_area` fills: its outline worked
+/// out as tiny-skia's `stroke_path` works it out, then filled by area.
+/// `false`, drawing nothing, for a stroke tiny-skia draws as a hairline (a
+/// pixel across or thinner), a dashed one (Chrome's path renderer samples
+/// dashes and dots) or a paint `fill_by_area` leaves to it.
+fn stroke_by_area(
+    pixmap: &mut sk::Pixmap,
+    path: &sk::Path,
+    paint: &sk::Paint,
+    stroke: &sk::Stroke,
+    at: Device,
+    clip: Option<&sk::Mask>,
+) -> bool {
+    let transform = at.transform;
+    if paint.blend_mode != sk::BlendMode::SourceOver || !paint.anti_alias {
+        return false;
+    }
+    // tiny-skia's hairline test: the width's two axes under the transform
+    // (the longer plus half the shorter), both a pixel or less.
+    let across = |x: f32, y: f32| {
+        let (x, y) = (x.abs(), y.abs());
+        x.max(y) + x.min(y) / 2.
+    };
+    let width = stroke.width;
+    if across(transform.sx * width, transform.ky * width) <= 1.
+        && across(transform.kx * width, transform.sy * width) <= 1.
+    {
+        return false;
+    }
+    if stroke.dash.is_some() {
+        return false;
+    }
+    let res_scale = sk::PathStroker::compute_resolution_scale(&transform);
+    let Some(outline) = path.stroke(stroke, res_scale) else {
+        return true;
+    };
+    fill_by_area(pixmap, &outline, paint, sk::FillRule::Winding, at, clip)
+}
 fn point(point: Point) -> sk::Point {
     sk::Point::from_xy(point.x, point.y)
 }
@@ -2222,6 +2430,7 @@ pub fn picture_up_to(
                 scale,
                 origin: (0, 0),
                 transform,
+                unplaced: transform,
             };
             draw_label(&mut pixmap, &label, clip, &at, text);
         }
@@ -2244,6 +2453,29 @@ struct Placed {
     scale: f32,
     origin: (i32, i32),
     transform: sk::Transform,
+    /// `transform` but for `origin`'s move (`Device::unplaced`).
+    unplaced: sk::Transform,
+}
+/// Where a raster's commands land: `transform` to its pixels, which are
+/// `origin` (whole pixels) into a plane `unplaced` maps to. Edges filled by
+/// area (`fill_by_area`) are worked out in that plane, so each tile of a
+/// raster covers its pixels as the whole raster does, to the byte (moved
+/// into the tile's pixels, an edge's coordinates would round otherwise).
+#[derive(Clone, Copy)]
+struct Device {
+    transform: sk::Transform,
+    unplaced: sk::Transform,
+    origin: (i32, i32),
+}
+impl Device {
+    /// A raster whose pixels are its plane's.
+    fn whole(transform: sk::Transform) -> Self {
+        Device {
+            transform,
+            unplaced: transform,
+            origin: (0, 0),
+        }
+    }
 }
 /// `canvas`'s shapes and text in their layers (`Canvas::layers`), as
 /// `picture` draws them, into `pixmap` placed `at`: each text cut by its
@@ -2266,7 +2498,12 @@ fn paint_with_text(
     let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
     let (skip, skip_texts) = culled(canvas, parts, &pixmap, at.transform);
     for layer in &layers {
-        pixmap = paint_range(canvas, layer.commands.clone(), &skip, pixmap, at.transform)?;
+        let device = Device {
+            transform: at.transform,
+            unplaced: at.unplaced,
+            origin: at.origin,
+        };
+        pixmap = paint_range(canvas, layer.commands.clone(), &skip, pixmap, device)?;
         for index in layer.texts.clone() {
             if within(&skip_texts, index) {
                 continue;
@@ -2316,6 +2553,7 @@ fn draw_label(
         scale,
         origin,
         transform,
+        ..
     } = *at;
     let (x, y, size) = label.at;
     let zoom = scale * view.scale;
@@ -2751,7 +2989,13 @@ fn paint_into(
     pixmap: sk::Pixmap,
     transform: sk::Transform,
 ) -> Result<sk::Pixmap, GpuError> {
-    paint_range(canvas, 0..canvas.commands().len(), &[], pixmap, transform)
+    paint_range(
+        canvas,
+        0..canvas.commands().len(),
+        &[],
+        pixmap,
+        Device::whole(transform),
+    )
 }
 /// The parts of `canvas` (`Canvas::parts`) that can't reach `pixmap` under
 /// `transform`, by their bounds (`part_bounds`): their commands' and their
@@ -2794,7 +3038,7 @@ fn paint_range(
     range: std::ops::Range<usize>,
     skip: &[std::ops::Range<usize>],
     pixmap: sk::Pixmap,
-    transform: sk::Transform,
+    at: Device,
 ) -> Result<sk::Pixmap, GpuError> {
     let commands = canvas.commands();
     // `range`'s indices but those skipped.
@@ -2828,7 +3072,7 @@ fn paint_range(
     }
     let whole = range == (0..commands.len());
     let drawn = open.into_iter().chain(shown(range)).map(|at| &commands[at]);
-    paint_commands(drawn, whole, pixmap, transform)
+    paint_commands(drawn, whole, pixmap, at)
 }
 /// A clip open while drawing: one leaving nothing to draw, one leaving all
 /// the outer one did (covering the pixmap), or a mask.
@@ -2855,8 +3099,9 @@ fn paint_commands<'a>(
     commands: impl Iterator<Item = &'a Draw>,
     balanced: bool,
     mut pixmap: sk::Pixmap,
-    transform: sk::Transform,
+    at: Device,
 ) -> Result<sk::Pixmap, GpuError> {
+    let transform = at.transform;
     let (w, h) = (pixmap.width(), pixmap.height());
     // Clips' masks: BUDGET in all, or for a picture bigger than that (one
     // for a file, `picture_up_to`) twice its pixels' bytes.
@@ -3098,16 +3343,15 @@ fn paint_commands<'a>(
             }
         };
         match command {
-            Draw::Fill { rule, .. } => pixmap.fill_path(
-                &path,
-                &paint,
-                match rule {
+            Draw::Fill { rule, .. } => {
+                let rule = match rule {
                     FillRule::Winding => sk::FillRule::Winding,
                     FillRule::EvenOdd => sk::FillRule::EvenOdd,
-                },
-                transform,
-                mask,
-            ),
+                };
+                if !(curved(&path) && fill_by_area(&mut pixmap, &path, &paint, rule, at, mask)) {
+                    pixmap.fill_path(&path, &paint, rule, transform, mask);
+                }
+            }
             Draw::Stroke { style, .. } => {
                 if !style.width.is_finite()
                     || style.width <= 0.
@@ -3145,7 +3389,10 @@ fn paint_commands<'a>(
                     },
                     dash,
                 };
-                pixmap.stroke_path(&path, &paint, &stroke, transform, mask);
+                if !(curved(&path) && stroke_by_area(&mut pixmap, &path, &paint, &stroke, at, mask))
+                {
+                    pixmap.stroke_path(&path, &paint, &stroke, transform, mask);
+                }
             }
             _ => unreachable!(),
         }
