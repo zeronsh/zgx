@@ -2301,6 +2301,20 @@ fn align(align: Align) -> &'static str {
     }
 }
 
+/// `align`'s keywords for a grid item along its row (`justify-items`,
+/// `justify-self`): a grid's own `start` and `end`, which browsers keep as
+/// written, where the flex ones are flexbox's (Chrome 159 computes a grid
+/// item's `flex-end` as `flow-end`).
+fn self_align(align: Align) -> &'static str {
+    match align {
+        Align::Baseline => "baseline",
+        Align::Start => "start",
+        Align::Center => "center",
+        Align::End => "end",
+        Align::Stretch => "stretch",
+    }
+}
+
 fn justify(justify: Justify) -> &'static str {
     match justify {
         Justify::Start => "flex-start",
@@ -2667,10 +2681,10 @@ fn layout_css(o: &crate::layout::LayoutOptions, css: &mut String) {
         let _ = write!(css, "align-self:{};", align(a));
     }
     if let Some(a) = o.justify_items {
-        let _ = write!(css, "justify-items:{};", align(a));
+        let _ = write!(css, "justify-items:{};", self_align(a));
     }
     if let Some(a) = o.justify_self {
-        let _ = write!(css, "justify-self:{};", align(a));
+        let _ = write!(css, "justify-self:{};", self_align(a));
     }
     if let Some(a) = o.align_content {
         css.push_str(match a {
