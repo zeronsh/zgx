@@ -169,13 +169,12 @@ def chrome_geometry(chrome, flags, page, width, height, scale):
         shown = cdp.Page(chrome, flags, width, height, scale)
         try:
             shown.show(pathlib.Path(page).as_uri() + "#geometry", FAMILIES)
-            found = shown.evaluate(
-                "new Promise(done => { const read = () => { const pre ="
-                " document.getElementById('geometry'); pre ? done(pre.textContent)"
-                " : setTimeout(read, 20); }; read(); })"
-            )
+            # Read once the budget is spent, as --dump-dom reads it.
+            found = shown.evaluate("document.getElementById('geometry')?.textContent")
         finally:
             shown.close()
+        if found is None:
+            raise SystemExit(f"{page}: Chrome wrote no geometry")
         return json.loads(found)
     dom = subprocess.run(
         [

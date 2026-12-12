@@ -102,9 +102,18 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
         }
     }
     // A named family ends in a generic one, as a page's does: what it lacks
-    // is the browser's fallback from there.
+    // is the browser's fallback from there. On Linux first the system's
+    // face, as zgx-dom writes it (`dom.rs`) and zgx falls back: DejaVu Sans,
+    // Chrome's `system-ui` there, where its `sans-serif` is Arial (Liberation
+    // Sans) and draws emoji in colour where DejaVu's are black. On macOS
+    // `system-ui` is SF, where zgx's text falls back as Chrome's
+    // `sans-serif` (Helvetica) does (text_scripts_mixed 0.00 to 3.1).
     if face.family.is_some() {
-        family.push_str(",sans-serif");
+        family.push_str(if cfg!(target_os = "linux") {
+            ",system-ui,sans-serif"
+        } else {
+            ",sans-serif"
+        });
     }
     let mut style = format!(
         // zgx breaks a word too long for its line, as zgx-dom writes it.

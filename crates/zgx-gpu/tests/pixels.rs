@@ -6602,6 +6602,60 @@ fn lines_running_past_a_clip_share_a_draw() {
     );
 }
 
+/// Lines whose ink reaches past their box where the clip they share has its
+/// edge (Instrument Serif's "j", 1.6 device pixels left of its line; Segoe
+/// UI's "4" on Windows) share a draw too: the clip cuts that ink as each
+/// line's own would.
+#[test]
+fn lines_inked_past_their_box_at_the_clip_edge_share_a_draw() {
+    let _gpu_fixture = gpu_fixture();
+    use zgx::{compose::prelude::*, widgets::Ui};
+    const SERIF: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/InstrumentSerif-Regular.ttf");
+    let render = |own_boxes: bool| {
+        let mut gpu = GpuRenderer::new(600, 400).unwrap();
+        gpu.set_scale_factor(2.);
+        zgx_gpu::text::FontData::new(SERIF)
+            .unwrap()
+            .install(&mut gpu.text_system().borrow_mut());
+        let mut ui = Ui::new(300., 200.);
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        let line = |i: usize| {
+            let text = text(format!("j{i} MWMWMWMWMWMWMWMWMWMWMWMWMWMW"))
+                .font_family("Instrument Serif")
+                .text_size(13.)
+                .text_wrap(false)
+                .text_color(rgb(0x202020));
+            match own_boxes {
+                true => row().w(100.3).h(16.).overflow_hidden().child(text),
+                false => row().h(16.).child(text),
+            }
+        };
+        let lines = column()
+            .w(100.3)
+            .h(160.)
+            .overflow_hidden()
+            .children((0..10).map(line));
+        ui.mount(div().size(300., 200.).bg(rgb(0xffffff)).child(lines));
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        let draws = gpu.render(&ui.scene.borrow(), &damage).unwrap().draw_calls;
+        (draws, gpu.readback().unwrap())
+    };
+    let (draws, shared) = render(false);
+    assert!(draws <= 4, "{draws} draw calls");
+    let (_, own) = render(true);
+    let differing = shared
+        .chunks(4)
+        .zip(own.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        differing, 0,
+        "{differing} pixels differ from lines cut alone"
+    );
+}
+
 /// Opaque rounded and bordered panels draw a flat interior with the basic
 /// shader and only their edge bands with the full one: the same bytes as one
 /// quad, at fractional positions and sizes, per-corner radii and any scale.
