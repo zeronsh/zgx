@@ -535,7 +535,20 @@ impl<'a> FontFallbackIter<'a> {
     fn default_font_match_key(&self) -> Option<&FontMatchKey> {
         let default_family = self.default_families[self.default_i - 1];
         let default_family_name = self.font_system.db().family_name(default_family);
-        let in_family = |m_key: &&FontMatchKey| self.face_contains_family(m_key.id, default_family_name);
+        // zgx patch: where the face fontdb's query picked for the family is
+        // an app's (`query_app_first`), the family's faces are the app's
+        // alone, as CSS's `@font-face` family hides a local one: a system
+        // face of the weight asked for doesn't take its place.
+        let from_bytes = |id: fontdb::ID| {
+            (self.font_system.db().face(id))
+                .is_some_and(|face| matches!(face.source, fontdb::Source::Binary(_)))
+        };
+        let apps_only = self.font_match_keys.first().is_some_and(|m_key| {
+            m_key.query && from_bytes(m_key.id) && self.face_contains_family(m_key.id, default_family_name)
+        });
+        let in_family = |m_key: &&FontMatchKey| {
+            self.face_contains_family(m_key.id, default_family_name) && (!apps_only || from_bytes(m_key.id))
+        };
 
         self.font_match_keys
             .iter()
