@@ -2568,8 +2568,10 @@ struct SeenMaps {
     /// Parents seeing their children in perspective (`set_child_perspective`):
     /// its distance, and where it looks from, a fraction of the box.
     perspectives: NodeMap<Viewer>,
-    /// Parents keeping their children in 3D (`set_preserve_3d`).
-    preserved: NodeMap<()>,
+    /// Parents keeping their children in 3D (`set_preserve_3d`). Of `bool`
+    /// (each `true`), not `()`: a second caller of `NodeMap<()>`'s `insert`
+    /// took it out of `Ui::pend_label`, a call more on every label.
+    preserved: NodeMap<bool>,
     /// What `place_seen` last gave each node it sees (`Local::seen`).
     given: NodeMap<Seen>,
     /// Children of a parent keeping 3D, placed from the farthest (0) as
@@ -10351,7 +10353,7 @@ impl Scene {
         }
         let seen = (self.cold.get_or_insert_default().seen).get_or_insert_default();
         match preserve {
-            true => seen.preserved.insert(id, ()),
+            true => seen.preserved.insert(id, true),
             false => seen.preserved.remove(&id),
         };
         self.sync_cold(id);

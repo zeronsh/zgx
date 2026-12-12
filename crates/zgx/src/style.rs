@@ -804,16 +804,22 @@ impl TransformPatch {
 /// Properties few views set, kept apart and shared so that every `Styles`
 /// (a view's, its node's style effect's and that effect's memo) stays small:
 /// a `Styles` is copied and compared on every re-run.
-/// A parent's perspective on its children, and whether it keeps them in 3D
-/// (`ColdStyles::perspective`).
+/// What places a view in 3D: a parent's perspective on its children,
+/// whether it keeps them in 3D, whether its back shows, and its CSS
+/// transform (`ColdStyles::three_d`).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ChildPerspective {
+pub(crate) struct ThreeD {
     /// `Styled::child_perspective`.
     pub(crate) distance: Option<f32>,
     /// `Styled::perspective_origin`.
     pub(crate) origin: Option<(f32, f32)>,
     /// `Styled::preserve_3d`.
     pub(crate) preserve_3d: Option<bool>,
+    /// `Styled::backface_hidden`.
+    pub(crate) backface_hidden: Option<bool>,
+    /// `Styled::css_transform`, `css_transform_origin`, `css_translate`,
+    /// `css_rotate` and `css_scale`, each set or not.
+    pub(crate) css_transform: Option<std::sync::Arc<crate::css_transform::CssTransform>>,
 }
 /// The largest of what `RareStyles` holds, and what few of the styles that
 /// have one set: apart, so a node with a `min_width` doesn't carry a
@@ -856,15 +862,12 @@ pub(crate) struct ColdStyles {
     pub(crate) text_shadows: Option<std::sync::Arc<[crate::scene::TextShadow]>>,
     /// `Styled::image_rendering`.
     pub(crate) image_rendering: Option<crate::image::ImageRendering>,
-    /// `Styled::backface_hidden`.
-    pub(crate) backface_hidden: Option<bool>,
-    /// `Styled::css_transform`, `css_transform_origin`, `css_translate`,
-    /// `css_rotate` and `css_scale`, each set or not.
-    pub(crate) css_transform: Option<std::sync::Arc<crate::css_transform::CssTransform>>,
-    /// `Styled::child_perspective`, `perspective_origin` and `preserve_3d`. Behind a
-    /// pointer: inline, their 20 bytes would make every `ColdStyles` larger
-    /// to copy and compare.
-    pub(crate) perspective: Option<Box<ChildPerspective>>,
+    /// `Styled::child_perspective`, `perspective_origin`, `preserve_3d`,
+    /// `backface_hidden` and `css_transform`. Behind one pointer: inline,
+    /// they made every `ColdStyles` larger to copy and compare, and
+    /// allocated it a size class up (a library's rows mallocs: +110k
+    /// instructions in `library-scroll`).
+    pub(crate) three_d: Option<Box<ThreeD>>,
     /// `Styled::image_slice`. Behind a pointer: inline, its 36 bytes would
     /// make every `ColdStyles` larger to copy and compare, and allocate it
     /// a size class up, in apps without nine-slices.
@@ -1137,17 +1140,8 @@ impl RareStyles {
             if theirs.image_rendering.is_some() {
                 mine.image_rendering = theirs.image_rendering;
             }
-            if theirs.backface_hidden.is_some() {
-                mine.backface_hidden = theirs.backface_hidden;
-            }
-            if let Some(theirs) = &theirs.css_transform {
-                match &mut mine.css_transform {
-                    Some(mine) => std::sync::Arc::make_mut(mine).merge(theirs),
-                    None => mine.css_transform = Some(theirs.clone()),
-                }
-            }
-            if let Some(theirs) = theirs.perspective.as_deref() {
-                let mine = mine.perspective.get_or_insert_default();
+            if let Some(theirs) = theirs.three_d.as_deref() {
+                let mine = mine.three_d.get_or_insert_default();
                 if theirs.distance.is_some() {
                     mine.distance = theirs.distance;
                 }
@@ -1156,6 +1150,15 @@ impl RareStyles {
                 }
                 if theirs.preserve_3d.is_some() {
                     mine.preserve_3d = theirs.preserve_3d;
+                }
+                if theirs.backface_hidden.is_some() {
+                    mine.backface_hidden = theirs.backface_hidden;
+                }
+                if let Some(theirs) = &theirs.css_transform {
+                    match &mut mine.css_transform {
+                        Some(mine) => std::sync::Arc::make_mut(mine).merge(theirs),
+                        None => mine.css_transform = Some(theirs.clone()),
+                    }
                 }
             }
             if theirs.image_slice.is_some() {
@@ -1453,7 +1456,11 @@ impl Styles {
                 Some(own) => std::sync::Arc::make_mut(own).merge(rare),
                 None => self.fields_mut(bit::RARE).rare = Some(rare.clone()),
             }
-            css_transform = (rare.cold.as_ref()).is_some_and(|cold| cold.css_transform.is_some());
+            css_transform = (rare.cold.as_ref()).is_some_and(|cold| {
+                cold.three_d
+                    .as_ref()
+                    .is_some_and(|t| t.css_transform.is_some())
+            });
         }
         if other.paint_background.is_some() {
             self.fields_mut(bit::PAINT_BACKGROUND).paint_background =
@@ -2644,6 +2651,8 @@ pub trait Styled: Sized {
             .rare_mut()
             .cold
             .get_or_insert_default()
+            .three_d
+            .get_or_insert_default()
             .backface_hidden = Some(hidden);
         self
     }
@@ -2659,7 +2668,7 @@ pub trait Styled: Sized {
     #[inline(never)]
     fn child_perspective(mut self, distance: f32) -> Self {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
-        cold.perspective.get_or_insert_default().distance = Some(distance);
+        cold.three_d.get_or_insert_default().distance = Some(distance);
         self
     }
     /// Where `child_perspective` looks from, as fractions of this box ((0.5,
@@ -2669,7 +2678,7 @@ pub trait Styled: Sized {
     #[inline(never)]
     fn perspective_origin(mut self, x: f32, y: f32) -> Self {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
-        cold.perspective.get_or_insert_default().origin = Some((x, y));
+        cold.three_d.get_or_insert_default().origin = Some((x, y));
         self
     }
     /// Keep its children in 3D, as CSS's `transform-style: preserve-3d`:
@@ -2682,7 +2691,7 @@ pub trait Styled: Sized {
     #[inline(never)]
     fn preserve_3d(mut self, preserve: bool) -> Self {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
-        cold.perspective.get_or_insert_default().preserve_3d = Some(preserve);
+        cold.three_d.get_or_insert_default().preserve_3d = Some(preserve);
         self
     }
     /// Draw the outline solid, dashed or dotted (CSS `outline-style`; see
@@ -4084,7 +4093,7 @@ fn edit_css_transform(
 ) {
     let cold = styles.rare_mut().cold.get_or_insert_default();
     edit(std::sync::Arc::make_mut(
-        cold.css_transform.get_or_insert_default(),
+        (cold.three_d.get_or_insert_default().css_transform).get_or_insert_default(),
     ));
     lay_css_transform(styles);
 }
@@ -4097,7 +4106,7 @@ fn edit_css_transform(
 fn lay_css_transform(styles: &mut Styles) {
     let Some(css) = (styles.rare.as_ref())
         .and_then(|rare| rare.cold.as_ref())
-        .and_then(|cold| cold.css_transform.as_ref())
+        .and_then(|cold| cold.three_d.as_ref()?.css_transform.as_ref())
     else {
         return;
     };

@@ -2501,7 +2501,7 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     // css_transform`).
     let css_transform = (s.rare.as_deref())
         .and_then(|rare| rare.cold.as_deref())
-        .and_then(|cold| cold.css_transform.as_deref());
+        .and_then(|cold| cold.three_d.as_ref()?.css_transform.as_deref());
     if let Some(t) = s.transform
         && (t.x != 0. || t.y != 0.)
         && css_transform.is_none()
@@ -2908,13 +2908,14 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if let Some(paint) = &cold.border_image {
             border_image_css(css, cold.border_image_css.with(paint.clone()));
         }
-        if let Some(hidden) = cold.backface_hidden {
+        let three_d = cold.three_d.as_deref();
+        if let Some(hidden) = three_d.and_then(|t| t.backface_hidden) {
             css.push_str(match hidden {
                 true => "backface-visibility:hidden;",
                 false => "backface-visibility:visible;",
             });
         }
-        let perspective = cold.perspective.as_deref();
+        let perspective = three_d;
         if let Some(distance) = perspective.and_then(|p| p.distance) {
             match distance > 0. {
                 true => write!(css, "perspective:{}px;", num(distance)),

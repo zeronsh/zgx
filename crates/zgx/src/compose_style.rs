@@ -2142,6 +2142,38 @@ fn apply_resolved(
     }
     style
 }
+/// What places `node` in 3D (`ThreeD`), given to the scene: whether its
+/// back shows, its CSS transform where its local transform can't hold it,
+/// its perspective on its children and whether it keeps them in 3D.
+#[cold]
+#[inline(never)]
+fn apply_three_d(
+    scene: &mut crate::scene::Scene,
+    node: NodeId,
+    three_d: Option<&crate::style::ThreeD>,
+) {
+    scene.set_backface_hidden(
+        node,
+        three_d.and_then(|t| t.backface_hidden).unwrap_or(false),
+    );
+    // One its local transform can't hold, made at its size.
+    let css =
+        (three_d.and_then(|t| t.css_transform.as_ref())).filter(|css| css.flat_parts().is_none());
+    if css.is_some() || scene.has_css_transforms() {
+        scene.set_css_transform(node, css.cloned());
+    }
+    let perspective = three_d.and_then(|t| {
+        let origin = t.origin.unwrap_or((0.5, 0.5));
+        t.distance.map(|distance| (distance, origin))
+    });
+    if perspective.is_some() || scene.has_child_perspectives() {
+        scene.set_child_perspective(node, perspective);
+    }
+    let preserve = three_d.and_then(|t| t.preserve_3d);
+    if preserve.is_some() || scene.has_preserved_3d() {
+        scene.set_preserve_3d(node, preserve.unwrap_or(false));
+    }
+}
 /// What a style with rare properties sets as it's applied, or clears from
 /// `node` having lost them.
 #[inline(never)]
@@ -2174,8 +2206,11 @@ fn apply_rare(
         }
         scene.set_text_shadows(node, cold.and_then(|cold| cold.text_shadows.clone()));
         scene.set_drop_shadow(node, cold.and_then(|cold| cold.drop_shadow()));
-        scene.set_clip_path(node, cold.and_then(|cold| cold.clip_path()));
-        scene.set_css_mask(node, cold.and_then(|cold| cold.css_mask()));
+        // Both in the style's layers, which few styles have.
+        if cold.is_some_and(|cold| cold.layers.is_some()) || scene.holds_masks() {
+            scene.set_clip_path(node, cold.and_then(|cold| cold.clip_path()));
+            scene.set_css_mask(node, cold.and_then(|cold| cold.css_mask()));
+        }
         scene.set_image_slice(
             node,
             cold.and_then(|cold| cold.image_slice.as_deref().copied()),
@@ -2185,29 +2220,16 @@ fn apply_rare(
             cold.and_then(|cold| cold.image_rendering)
                 .unwrap_or_default(),
         );
-        scene.set_backface_hidden(
-            node,
-            cold.and_then(|cold| cold.backface_hidden).unwrap_or(false),
-        );
-        // One its local transform can't hold, made at its size: rare.
-        let css = (cold.and_then(|cold| cold.css_transform.as_ref()))
-            .filter(|css| css.flat_parts().is_none());
-        if css.is_some() || scene.has_css_transforms() {
-            scene.set_css_transform(node, css.cloned());
-        }
-        // Rare: nothing to do unless this style sets one or the scene holds
-        // one to take away.
-        let three_d = cold.and_then(|cold| cold.perspective.as_deref());
-        let perspective = three_d.and_then(|perspective| {
-            let origin = perspective.origin.unwrap_or((0.5, 0.5));
-            perspective.distance.map(|distance| (distance, origin))
-        });
-        if perspective.is_some() || scene.has_child_perspectives() {
-            scene.set_child_perspective(node, perspective);
-        }
-        let preserve = three_d.and_then(|three_d| three_d.preserve_3d);
-        if preserve.is_some() || scene.has_preserved_3d() {
-            scene.set_preserve_3d(node, preserve.unwrap_or(false));
+        // Rare: nothing to do unless this style places it in 3D or the
+        // scene holds something of that to take away.
+        let three_d = cold.and_then(|cold| cold.three_d.as_deref());
+        if three_d.is_some()
+            || scene.backface_hidden(node)
+            || scene.has_css_transforms()
+            || scene.has_child_perspectives()
+            || scene.has_preserved_3d()
+        {
+            apply_three_d(scene, node, three_d);
         }
         scene.set_outline_style(
             node,

@@ -57,6 +57,7 @@ pub(crate) struct Node {
     pub shaders: Option<Box<Shaders>>,
     /// `window_drag = true` (`WINDOW_DRAG`) and `focus_on_press = false`
     /// (`KEEPS_FOCUS`): rare, tested together where the node is styled.
+    /// Also `IN_PLACE`, and `MASKED` for a node with a `mask_image`.
     pub press_flags: u8,
     /// `selectable = true`: the pointer selects the text in it (`false`
     /// keeps a part of a selectable node out).
@@ -2216,6 +2217,24 @@ pub(crate) const KEEPS_FOCUS: u8 = 2;
 /// `Node::press_flags`: a node holding another in its place where scripts
 /// add (`lower::in_place`): never a target itself.
 pub(crate) const IN_PLACE: u8 = 4;
+/// `Node::press_flags`: it has a `mask_image` (`RARE_FIELDS`), read with
+/// its background image (`mark_masked`).
+pub(crate) const MASKED: u8 = 8;
+/// Marks `node` as having a `mask_image`: `MASKED`, and a `bg_image` of
+/// `false`, as background layers have, so that the one scan
+/// `lower::styled` makes for a background image finds its mask too.
+pub(crate) fn mark_masked(node: &mut Node) {
+    let marked = node.press_flags & MASKED != 0
+        || node
+            .rare
+            .as_deref()
+            .is_some_and(|rare| rare.bg_layers.is_some() || rare.border_image.is_some());
+    node.press_flags |= MASKED;
+    if !marked {
+        node.props
+            .push((Prop::BgImage, Source::Lit(Lit::Bool(false))));
+    }
+}
 
 /// A node's tooltip (`tooltip`, `tooltip_placement`).
 #[derive(Default, Clone)]
@@ -2393,6 +2412,13 @@ pub(crate) enum GradientLit {
     /// Background layers (`bg_layers`, `Ty::Layers`): here, not in a `Lit`
     /// of their own, for the same reason.
     Layers(Arc<[LayerLit]>),
+    /// A CSS transform property's value between two (`transform`,
+    /// `translate`, `rotate`, `scale`, `transform_origin` tweened from one
+    /// string to another), as CSS interpolates it: here, not in a `Lit` of
+    /// its own, for the same reason (as `Lit::Transform` it cost every
+    /// styled node a drop call per literal: +70k instructions in
+    /// `library-scroll`).
+    Transform(zgx::css_transform::CssTransform),
 }
 // By hand: a derived `eq` comparing layers inline grew `Lit`'s, which
 // styles compare on every node.
@@ -2402,6 +2428,7 @@ impl PartialEq for GradientLit {
             (GradientLit::Linear(a, s), GradientLit::Linear(b, t)) => a == b && s == t,
             (GradientLit::Radial(a), GradientLit::Radial(b)) => a == b,
             (GradientLit::Layers(a), GradientLit::Layers(b)) => layers_eq(a, b),
+            (GradientLit::Transform(a), GradientLit::Transform(b)) => a == b,
             _ => false,
         }
     }
@@ -2443,10 +2470,6 @@ pub(crate) enum Lit {
     /// A theme token's colour `t` of the way to another colour or token:
     /// a tween between theme colours, resolved when the node styles.
     Mix(zgx::theme::TokenId, zgx::theme::Themed<Color>, f32),
-    /// A CSS transform property's value between two (`transform`,
-    /// `translate`, `rotate`, `scale`, `transform_origin` tweened from one
-    /// string to another), as CSS interpolates it.
-    Transform(Arc<zgx::css_transform::CssTransform>),
 }
 
 #[derive(Clone)]
@@ -5310,9 +5333,10 @@ fn style_key(name: &str) -> Option<Prop> {
     // As `fill_from`'s walk would: widget fields are read by their widgets.
     Prop::parse(name).filter(|_| !WIDGET_FIELDS.contains(&name) && !RARE_FIELDS.contains(&name))
 }
-/// Style properties a node keeps in `NodeRare`, read by name (an atom of
-/// their own would put them in `props`).
-const RARE_FIELDS: &[&str] = &["bg_layers", "border_image"];
+/// Style properties a node keeps in `NodeRare`, or marks in `press_flags`
+/// (`MASKED`), read by name (an atom of their own would put them in
+/// `props` unmarked).
+const RARE_FIELDS: &[&str] = &["bg_layers", "border_image", "mask_image"];
 impl Prop {
     /// The property `style_key` gave a string as its atom.
     fn of_atom(atom: i32) -> Option<Prop> {
@@ -5955,7 +5979,8 @@ fn fill_from(
                     // background image finds them.
                     Prop::BgLayers | Prop::BorderImage => {
                         let marked = node.rare().bg_layers.is_some()
-                            || node.rare().border_image.is_some();
+                            || node.rare().border_image.is_some()
+                            || node.press_flags & MASKED != 0;
                         let rare = node.rare_mut();
                         match prop {
                             Prop::BgLayers => rare.bg_layers = Some(source),
@@ -5964,6 +5989,10 @@ fn fill_from(
                         if !marked {
                             node.props.push((Prop::BgImage, Source::Lit(Lit::Bool(false))));
                         }
+                    }
+                    Prop::MaskImage => {
+                        mark_masked(node);
+                        node.props.push((prop, source));
                     }
                     _ => node.props.push((prop, source)),
                 }

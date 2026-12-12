@@ -1302,6 +1302,77 @@ fn mask_image_takes_css_masks() {
     );
 }
 
+/// A `mask_image` a node's variants give it masks it as its own does,
+/// chosen once or by a state.
+#[test]
+fn a_variants_mask_image_masks_the_node() {
+    let mut h = Harness::inline(
+        r##"local masked = ui.variants {
+            base = { w = 40, h = 20, bg = "#fff" },
+            variants = { cut = {
+                half = { mask_image = "linear-gradient(to right, #000 50%, transparent 50%)" },
+                whole = {},
+            } },
+            defaults = { cut = "whole" },
+        }
+        local cut = ui.state("cut", "whole")
+        return ui.column {
+            ui.div { id = "fixed", variants = masked { cut = "half" } },
+            ui.div { id = "chosen", variants = masked { cut = cut } },
+            ui.div { id = "plain", variants = masked },
+            ui.button { id = "cut", on_click = function() cut:set("half") end } }"##,
+    );
+    assert!(h.error().is_none(), "{:?}", h.error());
+    h.ui.prepare_frame();
+    h.ui.scene.borrow_mut().flush();
+    let ids = ["fixed", "chosen", "plain"].map(|id| h.find(id).unwrap());
+    let alpha = |h: &Harness, id, x: usize| {
+        let scene = h.ui.scene.borrow();
+        let mask = scene.mask(id)?;
+        let w = mask.image.width() as usize;
+        Some(mask.image.pixels()[(10 * w + x) * 4 + 3])
+    };
+    assert_eq!(
+        (alpha(&h, ids[0], 5), alpha(&h, ids[0], 35)),
+        (Some(255), Some(0))
+    );
+    assert_eq!(alpha(&h, ids[1], 5), None, "not cut yet");
+    assert_eq!(alpha(&h, ids[2], 5), None);
+    h.click("cut");
+    h.ui.prepare_frame();
+    h.ui.scene.borrow_mut().flush();
+    assert_eq!(
+        (alpha(&h, ids[1], 5), alpha(&h, ids[1], 35)),
+        (Some(255), Some(0))
+    );
+}
+
+/// A `mask_image` given before a `bg_image` keeps both: the mask marks
+/// the node as background layers do, and its image is still found.
+#[test]
+fn a_mask_before_a_background_image_keeps_both() {
+    // In a Luau string, so `/` even on Windows (a `\` would escape).
+    let png = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/images/components.png"
+    )
+    .replace('\\', "/");
+    let mut h = Harness::inline(&format!(
+        r##"return ui.div {{ id = "d", w = 40, h = 20,
+            mask_image = "linear-gradient(to right, #000 50%, transparent 50%)",
+            bg_image = "{png}" }}"##
+    ));
+    for _ in 0..10 {
+        h.frame();
+    }
+    h.ui.scene.borrow_mut().flush();
+    let node = h.find("d").unwrap();
+    let scene = h.ui.scene.borrow();
+    assert!(scene.mask(node).is_some(), "the mask");
+    let text = format!("{:?}", scene.kind(node));
+    assert!(text.contains("Image {"), "the background image: {text}");
+}
+
 /// `text_gradient` and `text_radial` fill text with a gradient; text
 /// without one is no layer.
 #[test]

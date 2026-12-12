@@ -68,6 +68,8 @@ pub(crate) struct Recipe {
     props: Vec<Prop>,
     /// Whether some layer sets interaction styles.
     interacts: bool,
+    /// Whether some layer sets a `mask_image` (`node::MASKED`).
+    masked: bool,
     /// An element's `dim`, its last axis (`dimmed`): the element's own
     /// disabled style, applied over every layer as the axis says.
     dim: Option<Lits>,
@@ -170,6 +172,7 @@ pub(crate) fn native(base: Layer, axes: Vec<Vec<Layer>>, compound: Vec<Rule>) ->
             .collect(),
         props: Vec::new(),
         interacts: false,
+        masked: false,
         dim: None,
         resolved: RefCell::default(),
     };
@@ -182,6 +185,13 @@ pub(crate) fn native(base: Layer, axes: Vec<Vec<Layer>>, compound: Vec<Rule>) ->
     for rule in &mut recipe.compound {
         sort(&mut rule.layer);
     }
+    let masks = |l: &Layer| l.props.iter().any(|(p, _)| *p == Prop::MaskImage);
+    recipe.masked = masks(&recipe.base)
+        || recipe
+            .axes
+            .iter()
+            .any(|a| a.options.iter().any(|(_, l)| masks(l)))
+        || recipe.compound.iter().any(|c| masks(&c.layer));
     recipe
 }
 
@@ -326,6 +336,7 @@ pub(crate) fn define(lua: &Lua, definition: Table) -> mlua::Result<RecipeUd> {
         compound: Vec::new(),
         props: Vec::new(),
         interacts: false,
+        masked: false,
         dim: None,
         resolved: RefCell::default(),
     };
@@ -388,6 +399,7 @@ pub(crate) fn define(lua: &Lua, definition: Table) -> mlua::Result<RecipeUd> {
         }
         recipe.interacts |= layer.interaction.iter().any(|s| !s.is_empty());
     }
+    recipe.masked = recipe.props.contains(&Prop::MaskImage);
     warn_overlaps(lua, &recipe);
     Ok(RecipeUd(Rc::new(recipe)))
 }
@@ -534,6 +546,9 @@ impl Selection {
 pub(crate) fn apply(node: &mut node::Node, selection: Rc<Selection>) {
     let own: Vec<Prop> = node.props.iter().map(|(p, _)| *p).collect();
     let kept = |p: Prop| !own.iter().any(|q| covers(*q, p));
+    if selection.recipe.masked {
+        node::mark_masked(node);
+    }
     if selection.fixed() {
         let layer = selection.current();
         node.props.extend(
@@ -627,6 +642,7 @@ pub(crate) fn dimmed(
                 compound: r.compound.clone(),
                 props: r.props.clone(),
                 interacts: true,
+                masked: r.masked,
                 dim: None,
                 resolved: RefCell::default(),
             };
@@ -639,6 +655,7 @@ pub(crate) fn dimmed(
                 compound: Vec::new(),
                 props: Vec::new(),
                 interacts: true,
+                masked: false,
                 dim: None,
                 resolved: RefCell::default(),
             };
