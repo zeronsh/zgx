@@ -4,7 +4,7 @@
 //! fails if the committed file differs (`ZGX_BLESS=1` writes it).
 use std::fmt::Write;
 use zgx::theme::TokenKind;
-use zgx_c::{WORDS, extra, flag, kind, prop_names, slot, tag};
+use zgx_c::{WORDS, areas, extra, flag, kind, prop_names, slot, tag};
 
 /// `"text.primary"` → `"Text_Primary"`, `"w_full"` → `"W_Full"`.
 fn ident(name: &str) -> String {
@@ -134,6 +134,8 @@ fn generated() -> String {
         ("TEXT", kind::TEXT),
         ("BUTTON", kind::BUTTON),
         ("LIST", kind::LIST),
+        ("INPUT", kind::INPUT),
+        ("ORIGINAL", kind::ORIGINAL),
     ] {
         writeln!(w, "KIND_{name} :: u16({value})").unwrap();
     }
@@ -150,6 +152,15 @@ fn generated() -> String {
         ("STATE_F32", tag::STATE_F32),
         ("WORD", tag::WORD),
         ("INDEX", tag::INDEX),
+        ("STATE_BOOL", tag::STATE_BOOL),
+        ("STATE_STR", tag::STATE_STR),
+        ("PAIR", tag::PAIR),
+        ("CORNERS", tag::CORNERS),
+        ("GRADIENT", tag::GRADIENT),
+        ("RADIAL", tag::RADIAL),
+        ("SHADOWS", tag::SHADOWS),
+        ("STATE_TEXT", tag::STATE_TEXT),
+        ("LAYERS", tag::LAYERS),
     ] {
         writeln!(w, "TAG_{name} :: u8({value})").unwrap();
     }
@@ -167,11 +178,17 @@ fn generated() -> String {
         ("LIST_KEYS", extra::LIST_KEYS),
         ("LIST_KEYED_ROW", extra::LIST_KEYED_ROW),
         ("LIST_FOLLOW", extra::LIST_FOLLOW),
+        ("INPUT_VALUE", extra::INPUT_VALUE),
+        ("PLACEHOLDER", extra::PLACEHOLDER),
+        ("MULTILINE", extra::MULTILINE),
         ("ID", extra::ID),
         ("CLASS", extra::CLASS),
         ("HOOK", extra::HOOK),
         ("ROLE", extra::ROLE),
         ("LABEL", extra::LABEL),
+        ("AREA", extra::AREA),
+        ("ON_SUBMIT", extra::ON_SUBMIT),
+        ("FOLLOW", extra::FOLLOW),
     ] {
         writeln!(w, "EXTRA_{name} :: u16({value:#06x})").unwrap();
     }
@@ -180,10 +197,14 @@ fn generated() -> String {
         ("ACTIVE", slot::ACTIVE),
         ("FOCUS", slot::FOCUS),
         ("DISABLED", slot::DISABLED),
+        ("CONTEXT_MENU", slot::CONTEXT_MENU),
+        ("QUERY", slot::QUERY),
     ] {
         writeln!(w, "SLOT_{name} :: u8({value})").unwrap();
     }
     writeln!(w, "NODE_STYLED :: u16({})", flag::STYLED).unwrap();
+    writeln!(w, "NODE_NAMED :: u16({})", flag::NAMED).unwrap();
+    writeln!(w, "NODE_AREA :: u16({})", flag::AREA).unwrap();
     writeln!(w, "LAYER_BASE :: u16({:#06x})", zgx_c::BASE).unwrap();
     writeln!(w, "LAYER_COMPOUND :: u16({:#06x})", zgx_c::COMPOUND).unwrap();
     out
@@ -192,30 +213,190 @@ fn generated() -> String {
 /// Which values a style takes in the bindings: each a proc of a group named
 /// after the style (`ui.p(8)`, `ui.p(.Space_4)`, `ui.p(tokens[.Gutter])`).
 const TAKES: &[(&str, &[&str])] = &[
+    // Sizes, which also take CSS's math (`"calc(100% - 24px)"`, `"min(320,
+    // 100%)"`, `"fit-content"`) or `"auto"`, and margins `"auto"`.
+    (
+        "f32 Space Token Percent string",
+        &[
+            "w", "h", "min_w", "max_w", "min_h", "max_h", "m", "mx", "my", "mt", "mr", "mb", "ml",
+            "ms", "me",
+        ],
+    ),
     (
         "f32 Space Token Percent",
         &[
-            "w", "h", "min_w", "max_w", "min_h", "max_h", "p", "px", "py", "pt", "pr", "pb", "pl",
-            "m", "mx", "my", "mt", "mr", "mb", "ml", "gap", "gap_x", "gap_y", "top", "left",
-            "right", "bottom", "basis",
+            "p",
+            "px",
+            "py",
+            "pt",
+            "pr",
+            "pb",
+            "pl",
+            "gap",
+            "gap_x",
+            "gap_y",
+            "top",
+            "left",
+            "right",
+            "bottom",
+            "basis",
+            "ps",
+            "pe",
+            "inset_start",
+            "inset_end",
         ],
     ),
     (
         "f32 Token",
         &[
-            "grow", "shrink", "opacity", "border", "outline", "z", "aspect",
+            "grow",
+            "shrink",
+            "opacity",
+            "border",
+            "outline",
+            "z",
+            "aspect",
+            "letter_spacing",
+            "lines",
+            "outline_offset",
+            "outline_inner",
+            "brightness",
+            "contrast",
+            "saturate",
+            "hue_rotate",
+            "sepia",
+            "invert",
+            "blur",
+            "backdrop_blur",
+            "zoom",
+            "clip_feather",
+            "underline_offset",
+            "col_start",
+            "row_start",
+            "col_span",
+            "row_span",
+            "sticky_top",
+            "x",
+            "y",
+            "scale",
+            "scale_x",
+            "scale_y",
+            "rotate",
+            "skew",
+            "skew_x",
+            "skew_y",
+            "rotate_x",
+            "rotate_y",
+            "perspective",
         ],
     ),
     (
         "Color_Token Token Rgba",
-        &["bg", "color", "border_color", "outline_color"],
+        &[
+            "bg",
+            "color",
+            "border_color",
+            "outline_color",
+            "outline_inner_color",
+        ],
     ),
     ("f32 Font_Size Token", &["text_size"]),
     ("f32 Font_Weight Token", &["weight"]),
-    ("f32 Line_Height Token", &["line_height"]),
-    ("f32 Radius Token", &["rounded"]),
-    ("Shadow_Token Token", &["shadow"]),
-    ("Font_Token Token", &["font"]),
+    // Or `"normal"`: the font's own spacing again.
+    ("f32 Line_Height Token string", &["line_height"]),
+    (
+        "f32 Radius Token",
+        &[
+            "rounded",
+            "rounded_tl",
+            "rounded_tr",
+            "rounded_br",
+            "rounded_bl",
+        ],
+    ),
+    ("Shadow_Token Token shadows", &["shadow"]),
+    // Shadows as CSS's, and a gradient's angle and stops.
+    ("shadows", &["inset_shadow", "drop_shadow", "text_shadow"]),
+    ("gradient", &["gradient", "mask_gradient", "text_gradient"]),
+    // Background layers, each a gradient or an image path.
+    ("layers", &["bg_layers"]),
+    // A border image: an image path or a gradient's angle and stops.
+    ("string gradient", &["border_image"]),
+    // A radial gradient's centre, radius and stops.
+    ("radial", &["radial", "mask_radial", "text_radial"]),
+    // A family's name, or several (`"Inter, Noto Sans, sans"`).
+    ("Font_Token Token string", &["font"]),
+    // A grid's columns: a count, or tracks ("1fr 2fr", "repeat(3, 1fr)").
+    ("f32 string", &["cols", "rows"]),
+    // Two numbers: a dash's length and gap, a fade's two edges, a point in
+    // fractions of the box.
+    (
+        "pair",
+        &[
+            "border_dash",
+            "fade",
+            "fade_x",
+            "fade_insets",
+            "fade_insets_x",
+            "object_position",
+            "origin",
+            "outline_dash",
+        ],
+    ),
+    // Width and height at once, or a number for both (as a script's is).
+    ("both pair", &["size"]),
+    // Each corner, or each side.
+    ("corners", &["corners"]),
+    (
+        "sides",
+        &[
+            "border_sides",
+            "clip_inset",
+            "clip_inset_percent",
+            "fade_sides",
+            "slice",
+        ],
+    ),
+    // Text, as a script gives it, checked as the element styles.
+    (
+        "string",
+        &[
+            "align",
+            "area",
+            "areas",
+            "bg_attachment",
+            "bg_clip",
+            "bg_fit",
+            "bg_image",
+            "bg_origin",
+            "bg_position",
+            "bg_repeat",
+            "bg_size",
+            "blend",
+            "clip_path",
+            "border_image_repeat",
+            "border_image_slice",
+            "border_image_width",
+            "isolation",
+            "border_style",
+            "corner_curve",
+            "cursor",
+            "decode",
+            "dir",
+            "display",
+            "filter",
+            "fit",
+            "flow",
+            "font_features",
+            "geometry",
+            "grid_column",
+            "grid_row",
+            "image_rendering",
+            "outline_style",
+        ],
+    ),
+    // Wrapping, or `"balance"`: wrapped, its lines balanced.
+    ("bool string", &["wrap"]),
     (
         "Word",
         &[
@@ -242,11 +423,28 @@ const TAKES: &[(&str, &[&str])] = &[
             "bold",
             "italic",
             "truncate",
-            "wrap",
             "grid",
+            "wrap_reverse",
+            "col_span_full",
+            "row_span_full",
+            "border_over",
+            "fade_overflow",
+            "snap",
+            "zoom_fixed",
+            "tabular",
+            "underline",
         ],
     ),
 ];
+
+/// Styles named as elements or other procs are: `ui.grid()` the style,
+/// `ui.grid({…})` the element; `ui.blur(4)` the style, `ui.blur(r)` a ref's
+/// focus let go; `ui.size(40, 24)` the style, `ui.size(width)` a split's
+/// state; `ui.radial({…})` the style, `ui.radial(cx, cy, r, colors)` a
+/// canvas's brush. The other's file groups them under the name: the style's proc
+/// `{name}_style`, or its procs `{name}_style_{kind}` (a group holds no
+/// group).
+const ELEMENTS_TOO: &[&str] = &["grid", "blur", "size", "radial", "filter"];
 
 fn styles() -> String {
     let mut out = String::new();
@@ -264,8 +462,32 @@ fn styles() -> String {
             assert!(names.contains(style), "{style} is no style");
             let id = ident(style);
             let mut procs = Vec::new();
-            for take in takes.split(' ') {
+            // The state it follows, as its value's kind's (`followed`): a
+            // number's, a colour as 0xRRGGBBAA, a text's, a switch's.
+            let has = |kind: &str| takes.split(' ').any(|t| t == kind);
+            let state = match () {
+                _ if ELEMENTS_TOO.contains(style) => None,
+                _ if has("f32") => Some("Num"),
+                _ if has("Rgba") => Some("Int"),
+                _ if has("bool") => Some("Bool"),
+                _ if has("string") => Some("Str"),
+                _ => None,
+            };
+            let all: Vec<&str> = takes.split(' ').chain(state).collect();
+            for take in all.iter().copied() {
                 let (suffix, body) = match take {
+                    "Num" | "Int" | "Str" | "Bool" => (
+                        "followed",
+                        format!(
+                            "(s: {take}) -> Group {{return followed(.{id}, TAG_STATE_{}, rawptr(s))}}",
+                            match take {
+                                "Num" => "NUM",
+                                "Int" => "INT",
+                                "Str" => "STR",
+                                _ => "BOOL",
+                            }
+                        ),
+                    ),
                     "f32" => ("num", format!("(v: f32) -> Prop {{return num(.{id}, v)}}")),
                     "bool" => (
                         "on",
@@ -283,6 +505,52 @@ fn styles() -> String {
                         "rgba",
                         format!("(c: Rgba) -> Prop {{return rgba_prop(.{id}, c)}}"),
                     ),
+                    "both" => (
+                        "num",
+                        format!("(v: f32) -> Prop {{return two_prop(.{id}, v, v)}}"),
+                    ),
+                    "pair" => (
+                        "pair",
+                        format!("(a, b: f32) -> Prop {{return two_prop(.{id}, a, b)}}"),
+                    ),
+                    "corners" => (
+                        "corners",
+                        format!(
+                            "(tl, tr, br, bl: f32) -> Prop {{return four_prop(.{id}, tl, tr, br, bl)}}"
+                        ),
+                    ),
+                    "sides" => (
+                        "sides",
+                        format!(
+                            "(top, right, bottom, left: f32) -> Prop {{return four_prop(.{id}, top, right, bottom, left)}}"
+                        ),
+                    ),
+                    "shadows" => (
+                        "shadows",
+                        format!(
+                            "(shadows: ..Shadow) -> Prop {{return shadows_prop(.{id}, shadows)}}"
+                        ),
+                    ),
+                    "radial" => (
+                        "radial",
+                        format!("(r: Radial_Gradient) -> Prop {{return radial_prop(.{id}, r)}}"),
+                    ),
+                    "gradient" => (
+                        "gradient",
+                        format!(
+                            "(angle: f32, stops: ..Gradient_Stop) -> Prop {{return gradient_prop(.{id}, angle, stops)}}"
+                        ),
+                    ),
+                    "layers" => (
+                        "layers",
+                        format!(
+                            "(layers: ..Background_Layer) -> Prop {{return layers_prop(.{id}, layers)}}"
+                        ),
+                    ),
+                    "string" => (
+                        "text",
+                        format!("(v: string) -> Prop {{return text_prop(.{id}, v)}}"),
+                    ),
                     "Word" => (
                         "word",
                         format!("(v: Word) -> Prop {{return word_prop(.{id}, v)}}"),
@@ -292,19 +560,26 @@ fn styles() -> String {
                         format!("(t: {scale}) -> Prop {{return token_prop(.{id}, u32(t))}}"),
                     ),
                 };
-                if !takes.contains(' ') {
-                    writeln!(w, "{style} :: #force_inline proc{body}\n").unwrap();
+                if all.len() == 1 {
+                    // A style named as an element is (`grid`): the
+                    // element's area groups the two under the name.
+                    match ELEMENTS_TOO.contains(style) {
+                        true => {
+                            writeln!(w, "@(private)\n{style}_style :: #force_inline proc{body}\n")
+                        }
+                        false => writeln!(w, "{style} :: #force_inline proc{body}\n"),
+                    }
+                    .unwrap();
                     continue;
                 }
-                let name = format!("{style}_{suffix}");
-                writeln!(
-                    w,
-                    "@(private = \"file\")\n{name} :: #force_inline proc{body}"
-                )
-                .unwrap();
+                let (name, private) = match ELEMENTS_TOO.contains(style) {
+                    true => (format!("{style}_style_{suffix}"), "@(private)"),
+                    false => (format!("{style}_{suffix}"), "@(private = \"file\")"),
+                };
+                writeln!(w, "{private}\n{name} :: #force_inline proc{body}").unwrap();
                 procs.push(name);
             }
-            if !procs.is_empty() {
+            if !procs.is_empty() && !ELEMENTS_TOO.contains(style) {
                 writeln!(w, "{style} :: proc {{{}}}\n", procs.join(", ")).unwrap();
             }
         }
@@ -312,12 +587,66 @@ fn styles() -> String {
     out
 }
 
+/// An area's numbers (`zgx_script::native::areas`), a file each, so areas
+/// grow apart: its kinds `KIND_*`, its properties `EXTRA_*`.
+fn area(area: &areas::Area) -> String {
+    let mut out = String::new();
+    let w = &mut out;
+    writeln!(
+        w,
+        "// Generated by crates/zgx-c/tests/odin_generated.rs from zgx's `{}` area:",
+        area.name
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "// `ZGX_BLESS=1 cargo test -p zgx-c --test odin_generated` writes it. Don't edit."
+    )
+    .unwrap();
+    writeln!(w, "package zgx").unwrap();
+    let kinds = areas::first_kind(area.number)..areas::first_kind(area.number + 1);
+    for (name, value) in area.kinds {
+        assert!(
+            kinds.contains(value),
+            "{name} is outside {}'s kinds",
+            area.name
+        );
+        writeln!(w, "KIND_{name} :: u16({value})").unwrap();
+    }
+    let extras = areas::first_extra(area.number)..areas::first_extra(area.number + 1);
+    for (name, value) in area.extras {
+        assert!(
+            extras.contains(value),
+            "{name} is outside {}'s properties",
+            area.name
+        );
+        writeln!(w, "EXTRA_{name} :: u16({value:#06x})").unwrap();
+    }
+    out
+}
+
 #[test]
 fn the_odin_bindings_numbers_are_zgxs() {
-    for (file, made) in [("generated.odin", generated()), ("styles.odin", styles())] {
+    let mut files = vec![
+        ("generated.odin".to_string(), generated()),
+        ("styles.odin".to_string(), styles()),
+    ];
+    for a in areas::AREAS {
+        // Odin reads a file name ending `_<os>` (`_windows`) as a build tag.
+        let tagged = [
+            "windows", "darwin", "linux", "freebsd", "openbsd", "netbsd", "haiku", "js", "wasi",
+        ];
+        let file = if tagged.contains(&a.name) {
+            format!("generated_{}_area.odin", a.name)
+        } else {
+            format!("generated_{}.odin", a.name)
+        };
+        files.push((file, area(a)));
+    }
+    for (file, made) in files {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../bindings/odin/zgx")
-            .join(file);
+            .join(&file);
         if std::env::var_os("ZGX_BLESS").is_some() {
             std::fs::write(&path, &made).expect("write the generated bindings");
             continue;
@@ -329,4 +658,49 @@ fn the_odin_bindings_numbers_are_zgxs() {
              `ZGX_BLESS=1 cargo test -p zgx-c --test odin_generated`"
         );
     }
+}
+
+/// An area enabled on first use (`zgx_area_*`) works only once one of its
+/// procs enables it: every use of its numbers in the bindings goes through
+/// `in_<area>(…)`, or an app using only that proc builds nothing of it.
+#[test]
+fn the_odin_bindings_enable_an_area_before_its_numbers() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bindings/odin/zgx");
+    let mut bare = Vec::new();
+    for a in areas::AREAS {
+        if !["containers", "events", "controls", "overlays", "editing"].contains(&a.name) {
+            continue;
+        }
+        let names: Vec<String> = (a.kinds.iter().map(|(n, _)| format!("KIND_{n}")))
+            .chain(a.extras.iter().map(|(n, _)| format!("EXTRA_{n}")))
+            .collect();
+        let wrapped = format!("in_{}(", a.name);
+        for entry in std::fs::read_dir(&dir).expect("the bindings") {
+            let path = entry.unwrap().path();
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !file.ends_with(".odin") || file.starts_with("generated") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (line_no, line) in text.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                for name in &names {
+                    for (at, _) in code.match_indices(name.as_str()) {
+                        let after = code[at + name.len()..].chars().next();
+                        let before = code[..at].chars().next_back();
+                        let word = !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                            && !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.');
+                        if word && !code[..at].ends_with(&wrapped) {
+                            bare.push(format!("{file}:{}: {name}", line_no + 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        bare.is_empty(),
+        "area numbers used without enabling their area (wrap them in in_<area>(…)):\n{}",
+        bare.join("\n")
+    );
 }

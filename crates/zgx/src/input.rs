@@ -611,6 +611,11 @@ impl EventContext {
     pub fn stop_propagation(&mut self) {
         self.stopped = true;
     }
+    /// Whether a listener stopped the rest of this node's
+    /// (`stop_immediate_propagation`).
+    pub(crate) fn stopped_immediately(&self) -> bool {
+        self.immediate
+    }
     /// Stop remaining listeners on this node as well as propagation to ancestors.
     pub fn stop_immediate_propagation(&mut self) {
         self.stopped = true;

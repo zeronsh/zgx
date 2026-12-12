@@ -105,6 +105,8 @@ class RuleTests(unittest.TestCase):
             ("scripts/test_semver_verdict.py", ("linux-lint",)),
             ("scripts/unpatched_check.sh", ("linux-lint", "macos")),
             ("scripts/perf/gate.py", ("linux-lint", "perf")),
+            ("scripts/parity/guard.py", ("linux-gpu",)),
+            ("scripts/parity/run.py", ("linux-gpu",)),
             ("scripts/fetch_release.sh", LINUX),
             ("scripts/something_new.py", LINUX),
             ("stylua.toml", ("linux-lint",)),
@@ -168,12 +170,14 @@ class RuleTests(unittest.TestCase):
 
     def test_disabled_optional_dependencies_do_not_trigger_unrelated_jobs(self):
         # Optional crates that a job does not enable via features should not
-        # trigger that job (e.g. zgx-audio does not trigger perf/macos-metal/linux-gpu).
-        for job in ("linux-gpu", "linux-odin", "macos-metal", "perf"):
+        # trigger that job (e.g. zgx-audio does not trigger macos-metal/linux-gpu;
+        # zgx-c depends on it, so linux-odin and perf's micro_c_bench do).
+        for job in ("linux-gpu", "macos-metal"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-audio/src/lib.rs"), job)
         for job in ("linux-wasm", "linux-odin", "macos-metal"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-3d/src/lib.rs"), job)
-        for job in ("linux-gpu", "linux-odin", "macos-metal"):
+        # zgx-c's terminal embed depends on zgx-terminal: linux-odin runs.
+        for job in ("linux-gpu", "macos-metal"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-terminal/src/lib.rs"), job)
         for job in ("linux-gpu", "linux-probes", "linux-odin", "macos-metal", "perf"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-ghostty-sys/src/lib.rs"), job)
@@ -219,12 +223,14 @@ class RuleTests(unittest.TestCase):
                         examples_with_tests.add(target["name"])
                     elif tf.parent == src.parent / target["name"]:
                         examples_with_tests.add(target["name"])
-        for job in ("linux-test", "macos"):
-            block = re.search(rf"^  {re.escape(job)}:\n((?:    .*\n|\s*\n)*)", ci, re.M)
-            self.assertIsNotNone(block, job)
-            for ex in sorted(examples_with_tests):
-                self.assertIn(f"--example {ex}", block.group(1),
-                              f"example `{ex}` contains #[test] but is not listed in `{job}` in ci.yml")
+        block = re.search(r"^  linux-test:\n((?:    .*\n|\s*\n)*)", ci, re.M)
+        self.assertIsNotNone(block, "linux-test")
+        # macOS runs them from scripts/macos_tests.py's STEPS.
+        macos = (ROOT / "scripts/macos_tests.py").read_text(encoding="utf-8")
+        for ex in sorted(examples_with_tests):
+            self.assertIn(f"--example {ex}", block.group(1),
+                          f"example `{ex}` contains #[test] but is not listed in `linux-test` in ci.yml")
+            self.assertIn(f'"{ex}"', macos, f"example `{ex}` contains #[test] but is not in scripts/macos_tests.py")
 
     def test_core_and_ci_run_everything(self):
         self.check([
@@ -345,6 +351,31 @@ class SelectTests(unittest.TestCase):
         waiting = {"name": "perf-xeon", "status": "queued", "created": now - 1200, "started": None}
         self.assertEqual(plan.perf_runner(True, True, [beat, running, waiting], now), (True, "xeon"))
 
+    def test_parity_guard_runs_where_its_scenes_draw(self):
+        """linux-gpu's Chrome parity step: what the scenes draw with, the
+        guard, a workflow change selecting linux-gpu, unknown changes, and
+        every main push linux-gpu runs on; never without linux-gpu."""
+        def guard(paths, event="pull_request", ref="refs/pull/1/merge", overrides=None):
+            jobs, _ = plan.select(paths, event, overrides=overrides)
+            return plan.parity(paths, event, ref, jobs)[0]
+        for path in ("crates/zgx/src/compose.rs", "crates/zgx-gpu/src/lib.rs", "crates/zgx-text/src/lib.rs",
+                     "vendor/wgpu/src/lib.rs", "Cargo.lock",
+                     "scripts/parity/guard.py", "scripts/parity/baseline-linux.json",
+                     ".github/ci/linux-image/Dockerfile"):
+            self.assertTrue(guard([path]), path)
+        # linux-gpu runs, its scenes untouched; or linux-gpu doesn't run.
+        self.assertFalse(guard(["crates/zgx-3d/src/lib.rs"]))
+        self.assertFalse(guard(["crates/zgx/tests/overlays.rs"]))
+        self.assertFalse(guard(["docs/validation.md"]))
+        self.assertFalse(guard(["crates/zgx-dom/tests/dom.rs"]))
+        # The workflow: where its change selects linux-gpu.
+        self.assertTrue(guard([plan.WORKFLOW], overrides={plan.WORKFLOW: ("linux-gpu",)}))
+        self.assertFalse(guard([plan.WORKFLOW], overrides={plan.WORKFLOW: ("linux-lint",)}))
+        self.assertTrue(guard(None))
+        # main: with every linux-gpu run.
+        self.assertTrue(guard(["crates/zgx-3d/src/lib.rs"], "push", "refs/heads/main"))
+        self.assertFalse(guard(["docs/validation.md"], "push", "refs/heads/main"))
+
     def test_perf_with_every_main_run(self):
         jobs, _ = plan.select(["crates/zgx/tests/overlays.rs"], "push")
         self.assertTrue(all(jobs[job] for job in PERF))
@@ -464,6 +495,29 @@ class LinuxOnXeonTests(unittest.TestCase):
         # A few waiting is what it is for: still xeon-linux.
         few = up + [self.beat(status="queued", queued_ago=60)] * (plan.XEON_LINUX_BEHIND - 1)
         self.assertTrue(plan.linux_runner(True, True, True, few, self.NOW)[0])
+
+    def test_a_push_to_main_waits_for_xeon_linux_to_write_its_caches(self):
+        up = [self.beat()]
+        behind = up + [self.beat(status="queued", queued_ago=11 * 60, name="linux-test")] * plan.XEON_LINUX_BEHIND
+        self.assertFalse(plan.linux_runner(True, True, True, behind, self.NOW)[0])
+        on, why = plan.linux_runner(True, True, True, behind, self.NOW, waits="main's push writes its warm caches")
+        self.assertTrue(on)
+        self.assertIn("warm caches", why)
+        # Not when xeon-linux is down, a fork's, or its image isn't built.
+        for args in [(True, True, True, []), (True, True, True, [self.beat(started_ago=46 * 60)]),
+                     (True, False, True, up), (True, True, False, up), (False, True, True, up)]:
+            self.assertFalse(plan.linux_runner(*args, self.NOW, waits="a batch")[0], args)
+
+    def test_under_a_backlog_one_run_in_a_share_takes_xeon_linux(self):
+        few = plan.XEON_BACKLOG_RUNS - 1
+        for run in range(plan.XEON_LINUX_SHARE * 2):
+            self.assertEqual(plan.backlog_share(few, run), (True, "xeon-linux"))
+        many = [plan.backlog_share(plan.XEON_BACKLOG_RUNS, run) for run in range(plan.XEON_LINUX_SHARE * 3)]
+        self.assertEqual(sum(on for on, _ in many), 3)
+        self.assertTrue(all(why.startswith("hosted: ") and "runs queued" in why for on, why in many if not on))
+        on, why = plan.backlog_share(None, 0)
+        self.assertFalse(on)
+        self.assertIn("couldn't count", why)
 
     def test_linux_on_xeon_reserves_no_hosted_runner(self):
         jobs = {job: job in plan.LINUX for job in plan.JOBS}

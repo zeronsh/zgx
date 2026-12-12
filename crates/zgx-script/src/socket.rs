@@ -149,6 +149,112 @@ pub(crate) type Connect = Pin<Box<dyn Future<Output = Result<(), String>>>>;
 /// The host's transport (`ScriptHost::socket_connector`).
 pub(crate) type Connector = Rc<dyn Fn(SocketRequest, Socket) -> Connect>;
 pub(crate) type SharedConnector = Rc<RefCell<Option<Connector>>>;
+/// Runs a task of the connection's: its transport, a wait before it opens
+/// again.
+type Spawn = Rc<dyn Fn(Pin<Box<dyn Future<Output = ()>>>)>;
+
+/// What hears a socket: it opened, a message arrived, it ended (with why,
+/// if it failed). A script's handlers, or an app's ([`SocketHandlers`]).
+trait Handlers {
+    fn opened(&self);
+    fn receive(&self, message: Message);
+    fn closed(&self, error: Option<Rc<Failure>>);
+}
+
+/// What hears a socket opened outside a script ([`OpenSocket`]).
+#[doc(hidden)]
+pub trait SocketHandlers {
+    /// The connection is open.
+    fn opened(&self);
+    /// A message arrived.
+    fn receive(&self, message: Message);
+    /// The connection ended: `error` why, if it failed.
+    fn closed(&self, error: Option<&str>);
+}
+/// An app's handlers, as a socket hears them.
+struct App(Box<dyn SocketHandlers>);
+impl Handlers for App {
+    fn opened(&self) {
+        self.0.opened();
+    }
+    fn receive(&self, message: Message) {
+        self.0.receive(message);
+    }
+    fn closed(&self, error: Option<Rc<Failure>>) {
+        self.0.closed(error.as_deref().map(|f| &*f.message));
+    }
+}
+
+/// A script's handlers (`on_open`, `on_message`, `on_close`), messages
+/// decoded first with `json`.
+struct Scripted {
+    vm: Weak<crate::Vm>,
+    json: bool,
+    on_message: Option<Function>,
+    on_open: Option<Function>,
+    on_close: Option<Function>,
+}
+impl Scripted {
+    fn call(&self, f: &Function, args: impl mlua::IntoLuaMulti) {
+        let Some(vm) = self.vm.upgrade() else { return };
+        if let Err(e) = vm.call_as::<()>("a socket handler", f, args) {
+            vm.report(e);
+        }
+    }
+}
+impl Handlers for Scripted {
+    fn opened(&self) {
+        if let Some(on_open) = &self.on_open {
+            self.call(on_open, ());
+        }
+    }
+    fn receive(&self, message: Message) {
+        let Some(on_message) = &self.on_message else {
+            return;
+        };
+        let Some(vm) = self.vm.upgrade() else { return };
+        let lua = &vm.lua;
+        let args = match message {
+            Message::Binary(bytes) => lua
+                .create_string(&bytes)
+                .map(|s| (mlua::Value::String(s), true)),
+            Message::Text(text) if self.json => match Value::from_json(&text) {
+                // The script's own, made for this message alone: a plain
+                // table it may change, as parsed JSON is on the web (state's
+                // tables stay read-only, shared as they are).
+                Some(value) => crate::value::to_lua(&value, lua, false).map(|v| (v, false)),
+                None => {
+                    vm.report(mlua::Error::runtime(format!(
+                        "ui.socket: a message is not JSON: {}",
+                        text.chars().take(80).collect::<String>()
+                    )));
+                    return;
+                }
+            },
+            Message::Text(text) => lua
+                .create_string(&text)
+                .map(|s| (mlua::Value::String(s), false)),
+        };
+        match args {
+            Ok(args) => self.call(on_message, args),
+            Err(e) => vm.report(e),
+        }
+    }
+    fn closed(&self, error: Option<Rc<Failure>>) {
+        let Some(on_close) = &self.on_close else {
+            return;
+        };
+        let Some(vm) = self.vm.upgrade() else { return };
+        let error = match error {
+            Some(failure) => match vm.lua.create_userdata(UiError::of(failure)) {
+                Ok(ud) => mlua::Value::UserData(ud),
+                Err(e) => return vm.report(e),
+            },
+            None => mlua::Value::Nil,
+        };
+        self.call(on_close, error);
+    }
+}
 
 /// How a socket waits before it opens again: `min` ms after the first
 /// failure, `factor` times longer each attempt after, at most `max`, give
@@ -220,10 +326,10 @@ fn spread() -> f64 {
 /// under way.
 struct Conn {
     runtime: Runtime,
-    vm: Weak<crate::Vm>,
     connector: SharedConnector,
     script: Option<Rc<str>>,
-    timers: Rc<crate::timers::Timers>,
+    /// Runs the connection's tasks (the script's timers, or zgx-c's).
+    spawn: Spawn,
     status: Signal<Value>,
     attempt: Signal<Value>,
     buffered: Signal<Value>,
@@ -232,11 +338,10 @@ struct Conn {
     url: RefCell<String>,
     protocols: Vec<String>,
     backoff: Option<Backoff>,
-    json: bool,
     max_buffered: f64,
-    on_message: Option<Function>,
-    on_open: Option<Function>,
-    on_close: Option<Function>,
+    /// What hears it open, its messages and its ends: the script's
+    /// handlers, or an app's through zgx-c.
+    handlers: Box<dyn Handlers>,
     /// What the script sent that the transport has not taken.
     queue: RefCell<VecDeque<Message>>,
     link: RefCell<Option<Rc<Link>>>,
@@ -280,7 +385,7 @@ impl Conn {
             .runtime
             .untracked(|| connect(request, Socket(link.clone())));
         let runtime = self.runtime.clone();
-        self.timers.spawn(async move {
+        (self.spawn)(Box::pin(async move {
             // Run until it ends, or until the script stops wanting it: then
             // polled once more, to see `next` answer `None` and close.
             let ended = std::future::poll_fn(|cx| {
@@ -297,7 +402,7 @@ impl Conn {
             if let (Some(result), Some(conn)) = (ended, link.conn()) {
                 runtime.clone().batch(|| conn.ended(result));
             }
-        });
+        }));
     }
 
     fn drop_link(&self) {
@@ -312,43 +417,12 @@ impl Conn {
             self.attempt.set(Value::Num(0.));
             self.error.set(None);
         });
-        if let Some(on_open) = &self.on_open {
-            self.call(on_open, ());
-        }
+        self.handlers.opened();
         self.wake_sender();
     }
 
     fn receive(&self, message: Message) {
-        let Some(on_message) = &self.on_message else {
-            return;
-        };
-        let Some(vm) = self.vm.upgrade() else { return };
-        let lua = &vm.lua;
-        let args = match message {
-            Message::Binary(bytes) => lua
-                .create_string(&bytes)
-                .map(|s| (mlua::Value::String(s), true)),
-            Message::Text(text) if self.json => match Value::from_json(&text) {
-                // The script's own, made for this message alone: a plain
-                // table it may change, as parsed JSON is on the web (state's
-                // tables stay read-only, shared as they are).
-                Some(value) => crate::value::to_lua(&value, lua, false).map(|v| (v, false)),
-                None => {
-                    vm.report(mlua::Error::runtime(format!(
-                        "ui.socket: a message is not JSON: {}",
-                        text.chars().take(80).collect::<String>()
-                    )));
-                    return;
-                }
-            },
-            Message::Text(text) => lua
-                .create_string(&text)
-                .map(|s| (mlua::Value::String(s), false)),
-        };
-        match args {
-            Ok(args) => self.call(on_message, args),
-            Err(e) => vm.report(e),
-        }
+        self.handlers.receive(message);
     }
 
     /// The connection ended (`Ok`) or failed: open it again after a wait,
@@ -375,7 +449,7 @@ impl Conn {
                 let period = Duration::from_secs_f64(
                     (wait / 1000.).min(zgx::timer::MAX_SLEEP.as_secs_f64()),
                 );
-                self.timers.spawn(async move {
+                (self.spawn)(Box::pin(async move {
                     zgx::timer::sleep(period).await;
                     if let Some(conn) = conn.upgrade()
                         && conn.waiting.get() == mine
@@ -384,7 +458,7 @@ impl Conn {
                         let runtime = conn.runtime.clone();
                         runtime.batch(|| conn.connect());
                     }
-                });
+                }));
             }
             _ => self.failed(failure.unwrap_or_else(|| Failure::new(Kind::Network, "closed"))),
         }
@@ -399,28 +473,10 @@ impl Conn {
         self.retry_in.set(Value::Num(0.));
     }
 
-    /// Tell `on_close` the connection ended, with its error (a `UiError`)
-    /// if it failed.
+    /// Tell the handlers the connection ended, with its error if it failed.
     fn closing(&self) {
-        let Some(on_close) = &self.on_close else {
-            return;
-        };
-        let Some(vm) = self.vm.upgrade() else { return };
-        let error = match self.error.with_untracked(Clone::clone) {
-            Some(failure) => match vm.lua.create_userdata(UiError::of(failure)) {
-                Ok(ud) => mlua::Value::UserData(ud),
-                Err(e) => return vm.report(e),
-            },
-            None => mlua::Value::Nil,
-        };
-        self.call(on_close, error);
-    }
-
-    fn call(&self, f: &Function, args: impl mlua::IntoLuaMulti) {
-        let Some(vm) = self.vm.upgrade() else { return };
-        if let Err(e) = vm.call_as::<()>("a socket handler", f, args) {
-            vm.report(e);
-        }
+        let error = self.error.with_untracked(Clone::clone);
+        self.handlers.closed(error);
     }
 
     fn buffered_now(&self) -> f64 {
@@ -560,12 +616,12 @@ fn socket(
     };
     let env = env(lua)?;
     let runtime = env.runtime.clone();
+    let timers = env.timers.clone();
     let conn = Rc::new(Conn {
         runtime: runtime.clone(),
-        vm: env.vm.clone(),
         connector,
         script: crate::script_of(lua),
-        timers: env.timers.clone(),
+        spawn: Rc::new(move |task| timers.spawn(task)),
         status: runtime.signal(Value::Str("connecting".into())),
         attempt: runtime.signal(Value::Num(0.)),
         buffered: runtime.signal(Value::Num(0.)),
@@ -574,11 +630,14 @@ fn socket(
         url: RefCell::default(),
         protocols,
         backoff: Backoff::of(get("reconnect")?)?,
-        json: matches!(get("json")?, mlua::Value::Boolean(true)),
         max_buffered,
-        on_message: function("on_message")?,
-        on_open: function("on_open")?,
-        on_close: function("on_close")?,
+        handlers: Box::new(Scripted {
+            vm: env.vm.clone(),
+            json: matches!(get("json")?, mlua::Value::Boolean(true)),
+            on_message: function("on_message")?,
+            on_open: function("on_open")?,
+            on_close: function("on_close")?,
+        }),
         queue: RefCell::default(),
         link: RefCell::default(),
         closed: Cell::new(false),
@@ -587,13 +646,13 @@ fn socket(
     // Its URL, keyed by what a function reads: a change opens it again, its
     // attempts from none.
     let effect = runtime.effect_now({
-        let conn = Rc::downgrade(&conn);
+        let (conn, vm) = (Rc::downgrade(&conn), env.vm.clone());
         move || {
             let Some(conn) = conn.upgrade() else { return };
             let url = match &url {
                 Err(url) => url.clone(),
                 Ok(f) => {
-                    let Some(vm) = conn.vm.upgrade() else { return };
+                    let Some(vm) = vm.upgrade() else { return };
                     match vm.call_as::<String>("the socket's token function", f, ()) {
                         Ok(url) => url,
                         Err(e) => return vm.report(e),
@@ -677,4 +736,156 @@ fn socket(
     )?;
     out.set_metatable(Some(meta))?;
     Ok(out)
+}
+
+/// What opens a connection: a host's transport, as `ScriptHost::socket_connector`
+/// takes one.
+#[doc(hidden)]
+pub type Transport =
+    Rc<dyn Fn(SocketRequest, Socket) -> Pin<Box<dyn Future<Output = Result<(), String>>>>>;
+
+/// How a socket opened outside a script connects: `reconnect` its waits
+/// (`[min, max, factor, jitter, attempts]`, ms) or none, as `ui.socket`'s
+/// options.
+#[doc(hidden)]
+pub struct SocketOptions {
+    pub url: String,
+    pub protocols: Vec<String>,
+    pub reconnect: Option<[f64; 5]>,
+    pub max_buffered: f64,
+}
+
+/// A socket opened outside a script (zgx-c's `zgx_socket_open`): `ui.socket`
+/// with an app's handlers, its states as numbers. It closes as it drops.
+#[doc(hidden)]
+pub struct OpenSocket {
+    conn: Rc<Conn>,
+    /// `status` as a number: 0 connecting, 1 open, 2 reconnecting, 3
+    /// closed; and `attempt`, `retry_in` and `buffered`.
+    pub status: Signal<i64>,
+    pub attempt: Signal<i64>,
+    pub retry_in: Signal<f64>,
+    pub buffered: Signal<f64>,
+    _mirror: zgx::reactive::Effect,
+}
+
+impl OpenSocket {
+    /// Opens `options.url` with `transport`, its tasks run by `spawn`,
+    /// `handlers` hearing it.
+    pub fn open(
+        runtime: &Runtime,
+        options: SocketOptions,
+        transport: Transport,
+        spawn: impl Fn(Pin<Box<dyn Future<Output = ()>>>) + 'static,
+        handlers: Box<dyn SocketHandlers>,
+    ) -> Self {
+        let backoff = options
+            .reconnect
+            .map(|[min, max, factor, jitter, attempts]| Backoff {
+                min: min.max(0.),
+                max: max.max(0.),
+                factor: factor.max(0.),
+                jitter: jitter.clamp(0., 1.),
+                attempts: attempts.max(0.),
+            });
+        let conn = Rc::new(Conn {
+            runtime: runtime.clone(),
+            connector: Rc::new(RefCell::new(Some(transport))),
+            script: None,
+            spawn: Rc::new(spawn),
+            status: runtime.signal(Value::Str("connecting".into())),
+            attempt: runtime.signal(Value::Num(0.)),
+            buffered: runtime.signal(Value::Num(0.)),
+            retry_in: runtime.signal(Value::Num(0.)),
+            error: runtime.signal(None),
+            url: RefCell::new(options.url),
+            protocols: options.protocols,
+            backoff,
+            max_buffered: options.max_buffered,
+            handlers: Box::new(App(handlers)),
+            queue: RefCell::default(),
+            link: RefCell::default(),
+            closed: Cell::new(false),
+            waiting: Cell::new(0),
+        });
+        let number = |v: &Value| match v {
+            Value::Num(n) => *n,
+            _ => 0.,
+        };
+        let (status, attempt) = (runtime.signal(0i64), runtime.signal(0i64));
+        let (retry_in, buffered) = (runtime.signal(0f64), runtime.signal(0f64));
+        let mirror = runtime.effect_now({
+            let (conn, status, attempt) = (Rc::downgrade(&conn), status.clone(), attempt.clone());
+            let (retry_in, buffered) = (retry_in.clone(), buffered.clone());
+            move || {
+                let Some(conn) = conn.upgrade() else { return };
+                let code = conn.status.with(|s| match s {
+                    Value::Str(s) if &**s == "open" => 1,
+                    Value::Str(s) if &**s == "reconnecting" => 2,
+                    Value::Str(s) if &**s == "closed" => 3,
+                    _ => 0,
+                });
+                let now = (
+                    code,
+                    conn.attempt.with(number) as i64,
+                    conn.retry_in.with(number),
+                    conn.buffered.with(number),
+                );
+                if status.with_untracked(|v| *v != now.0) {
+                    status.set(now.0);
+                }
+                if attempt.with_untracked(|v| *v != now.1) {
+                    attempt.set(now.1);
+                }
+                if retry_in.with_untracked(|v| *v != now.2) {
+                    retry_in.set(now.2);
+                }
+                if buffered.with_untracked(|v| *v != now.3) {
+                    buffered.set(now.3);
+                }
+            }
+        });
+        let runtime = runtime.clone();
+        runtime.batch(|| conn.connect());
+        Self {
+            conn,
+            status,
+            attempt,
+            retry_in,
+            buffered,
+            _mirror: mirror,
+        }
+    }
+    /// Sends `message` once the connection is open (now, if it is): false
+    /// past `max_buffered`, or once it is closed for good.
+    pub fn send(&self, message: Message) -> bool {
+        self.conn.send(message)
+    }
+    /// Closes it until `reconnect`.
+    pub fn close(&self) {
+        self.conn.close();
+    }
+    /// Opens it again now (a wait cut short, or after `close`).
+    pub fn reconnect(&self) {
+        self.conn.closed.set(false);
+        let runtime = self.conn.runtime.clone();
+        runtime.batch(|| self.conn.connect());
+    }
+    /// Why it last ended, if it failed (tracked).
+    pub fn error(&self) -> Option<String> {
+        self.conn
+            .error
+            .with(|e| e.as_ref().map(|f| f.message.to_string()))
+    }
+}
+
+impl Drop for OpenSocket {
+    fn drop(&mut self) {
+        self.conn.closed.set(true);
+        self.conn
+            .waiting
+            .set(self.conn.waiting.get().wrapping_add(1));
+        self.conn.drop_link();
+        self.conn.queue.borrow_mut().clear();
+    }
 }

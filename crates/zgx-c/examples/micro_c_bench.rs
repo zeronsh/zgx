@@ -27,7 +27,13 @@ struct Tree {
     strings: Vec<(usize, usize, usize)>,
     /// The props of the element being written.
     pending: Vec<RawProp>,
+    /// `IDS=named`: every element given an id (`extra::ID`) and marked as
+    /// the Odin bindings mark it (`flag::NAMED`), as an app naming its
+    /// elements for tests and plugins writes them.
+    ids: bool,
 }
+/// The id every element has with `IDS=named`.
+const ID: &str = "row-item";
 /// One property of an element being written.
 fn prop(prop: u16, tag: u8, word: u32, a: u64) -> RawProp {
     RawProp {
@@ -50,6 +56,12 @@ fn yes(p: u16) -> RawProp {
     prop(p, tag::BOOL, 1, 0)
 }
 impl Tree {
+    fn new() -> Self {
+        Self {
+            ids: IDS.load(std::sync::atomic::Ordering::Relaxed),
+            ..Self::default()
+        }
+    }
     fn clear(&mut self) {
         self.nodes.clear();
         self.props.clear();
@@ -70,18 +82,30 @@ impl Tree {
         ));
         self.pending.push(prop(p, tag::STR, 0, 0));
     }
+    /// The id `IDS=named` gives every element; apart, so the element's
+    /// own writing is as it is without.
+    #[inline(never)]
+    fn id(&mut self) {
+        self.props.push(RawProp {
+            b: ID.len() as u64,
+            ..prop(extra::ID, tag::STR, 0, ID.as_ptr() as u64)
+        });
+    }
     /// The element: its pending props and `kids`, as a node; its place.
     fn element(&mut self, kind: u16, props: &[RawProp], kids: &[u32]) -> u32 {
         let at = self.props.len() as u32;
         self.props.extend_from_slice(&self.pending);
         self.props.extend_from_slice(props);
+        if self.ids {
+            self.id();
+        }
         let len = self.props.len() as u32 - at;
         self.pending.clear();
         let k = self.kids.len() as u32;
         self.kids.extend_from_slice(kids);
         self.nodes.push(RawNode {
             kind,
-            flags: 0,
+            flags: if self.ids { zgx_c::flag::NAMED } else { 0 },
             props: at,
             props_len: len,
             kids: k,
@@ -124,7 +148,7 @@ fn state(ui: &mut zgx::widgets::Ui) -> Scene {
     let (w, h, gap) = (style("w"), style("h"), style("gap"));
     // SAFETY: the window's runtime, live while it runs.
     let counter = unsafe { zgx_c::zgx_state_int_new(&ui.runtime, 0) };
-    let mut t = Tree::default();
+    let mut t = Tree::new();
     t.str(extra::TEXT, "Count: ");
     let count = t.element(
         kind::TEXT,
@@ -210,7 +234,7 @@ fn fixed_list(ui: &mut zgx::widgets::Ui) -> Scene {
         .position(|w| *w == "center")
         .expect("a word") as u32;
     let mut rows = Box::new(Rows {
-        tree: Tree::default(),
+        tree: Tree::new(),
         w_full: style("w_full"),
         h: style("h"),
         px: style("px"),
@@ -219,7 +243,7 @@ fn fixed_list(ui: &mut zgx::widgets::Ui) -> Scene {
         center,
     });
     let data: *mut Rows = &mut *rows;
-    let mut t = Tree::default();
+    let mut t = Tree::new();
     let list = t.element(
         kind::LIST,
         &[
@@ -317,11 +341,11 @@ fn measured_list(ui: &mut zgx::widgets::Ui) -> Scene {
     // SAFETY: the window's runtime, live while it runs.
     let offset = unsafe { zgx_c::zgx_state_f32_new(&ui.runtime, 0.) };
     let mut chat = Box::new(Chat {
-        tree: Tree::default(),
+        tree: Tree::new(),
         s: ["w_full", "px", "py", "gap", "bg", "h", "color", "w"].map(style),
     });
     let data: *mut Chat = &mut *chat;
-    let mut t = Tree::default();
+    let mut t = Tree::new();
     let list = t.element(
         kind::LIST,
         &[
@@ -367,7 +391,15 @@ fn measured_list(ui: &mut zgx::widgets::Ui) -> Scene {
     (chat, step)
 }
 
+/// `IDS=named`, read once as the bench starts (`main`): no tree reads the
+/// environment, so the cells pay nothing for it but the one read.
+static IDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() {
+    IDS.store(
+        std::env::var_os("IDS").is_some_and(|v| v == "named"),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     micro_harness::main(
         "zgx-c",
         Some(&|ui, scene| match scene {

@@ -307,7 +307,8 @@ fn raster_scale_rerenders_only_when_it_changes() {
         fixed(100., 50.),
     );
     let tick = rect(&mut scene, root, 0., 0., (1., 1.), Color(0, 0, 0, 0));
-    scene.set_local_transform(card, rotated(0.2));
+    // A right angle: rasterized at its scale (off one, twice as fine).
+    scene.set_local_transform(card, rotated(FRAC_PI_2));
     assert_eq!(render(&mut gpu, &mut scene).0.layer_repaints, 1);
     let bytes = gpu.debug_cache_stats().layer_bytes;
     // (scale, repaints). Smaller than laid out: √2 steps, three quarters
@@ -335,7 +336,7 @@ fn raster_scale_rerenders_only_when_it_changes() {
         scene.set_local_transform(
             card,
             LocalTransform {
-                rotate: 0.2,
+                rotate: FRAC_PI_2,
                 ..scaled(factor)
             },
         );
@@ -349,9 +350,12 @@ fn raster_scale_rerenders_only_when_it_changes() {
     // Held a frame, at its scale exactly; held on, kept.
     assert_eq!(hold(&mut gpu, &mut scene, tick).layer_repaints, 1);
     assert_eq!(hold(&mut gpu, &mut scene, tick).layer_repaints, 0);
+    // Turned off the right angles at scale 1: twice as fine, which the
+    // 2.5x raster held still is, though drawn once more: its text goes on
+    // the pixels it shows on now (`LayerCache::fine`).
     scene.set_local_transform(card, rotated(0.2));
     assert_eq!(render(&mut gpu, &mut scene).0.layer_repaints, 1);
-    // Rotation and skew at scale 1 never re-render.
+    // Off the right angles, rotation and skew at scale 1 never re-render.
     for angle in [0.5, 1.0, 2.0, 3.0] {
         scene.set_local_transform(
             card,

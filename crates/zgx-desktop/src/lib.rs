@@ -77,6 +77,9 @@ mod clipboard;
 mod composition;
 mod contain;
 pub mod file_dialog;
+/// IBus over D-Bus on X11 (`ibus::choose`), the vendored winit opening no XIM.
+#[cfg(all(target_os = "linux", zgx_winit_patched))]
+mod ibus;
 #[cfg(target_os = "linux")]
 mod linux_dbus;
 #[cfg(target_os = "linux")]
@@ -205,6 +208,8 @@ pub use terminal_process::{
 pub mod accessibility;
 
 pub mod application;
+#[doc(hidden)]
+pub use application::RemoteWake;
 pub use application::{
     Application, TaskSpawner, WindowContext, WindowFactory, WindowHandle, WindowOptions,
 };

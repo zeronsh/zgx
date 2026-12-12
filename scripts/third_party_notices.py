@@ -11,7 +11,7 @@ standard text of each licence its expression names, from scripts/licenses/
 (SPDX's, the MIT notice's copyright holders being the crate's authors), as
 cargo-about gives it; a licence with no text there fails, to be added.
 
-    scripts/third_party_notices.py -p zgx-c > THIRD-PARTY.md
+    scripts/third_party_notices.py -p zgx-c --features audio > THIRD-PARTY.md
 """
 
 import argparse
@@ -89,12 +89,16 @@ def main():
     parser.add_argument("-p", "--package", required=True)
     parser.add_argument("--manifest-path")
     parser.add_argument("--target", help="target triple (default: this machine's)")
+    parser.add_argument("--features", default="", help="the package's features built in, by commas")
     args = parser.parse_args()
 
     command = ["cargo", "metadata", "--format-version", "1", "--locked"]
     command += ["--filter-platform", args.target or host_triple()]
     if args.manifest_path:
         command += ["--manifest-path", args.manifest_path]
+    features = [f"{args.package}/{f}" for f in args.features.split(",") if f]
+    if features:
+        command += ["--features", ",".join(features)]
     metadata = json.loads(subprocess.run(command, capture_output=True, text=True, check=True).stdout)
     packages = sorted(linked(metadata, args.package), key=lambda p: (p["name"], p["version"]))
     workspace = metadata["workspace_root"]

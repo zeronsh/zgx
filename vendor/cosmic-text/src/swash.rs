@@ -38,12 +38,20 @@ impl Hinted {
 
     /// The key `cache_key`'s outline is kept by, if it is kept at all.
     fn key(cache_key: CacheKey) -> Option<CacheKey> {
+        // (A `SMOOTHING` level thickens the outline on macOS alone: elsewhere
+        // every level's is the same, kept once.)
+        let thickened = if cfg!(target_os = "macos") {
+            CacheKeyFlags::SMOOTHING
+        } else {
+            CacheKeyFlags::empty()
+        };
         let plain = !cache_key
             .flags
-            .intersects(CacheKeyFlags::FAKE_ITALIC | CacheKeyFlags::PIXEL_FONT | CacheKeyFlags::SMOOTHING);
+            .intersects(CacheKeyFlags::FAKE_ITALIC | CacheKeyFlags::PIXEL_FONT | thickened);
         plain.then_some(CacheKey {
             x_bin: SubpixelBin::Zero,
             y_bin: SubpixelBin::Zero,
+            flags: cache_key.flags - CacheKeyFlags::SMOOTHING,
             ..cache_key
         })
     }
@@ -201,10 +209,11 @@ fn swash_image(
 }
 
 /// zgx: the dilation `cache_key`'s `SMOOTHING` level asks for, in pixels:
-/// 0 at level 0.
+/// 0 at level 0, and off macOS (Windows' levels are a contrast zgx-text
+/// gives the mask, not a thicker outline).
 fn smoothing_dilation(cache_key: CacheKey) -> f32 {
     let level = (cache_key.flags & CacheKeyFlags::SMOOTHING).bits() >> 6;
-    if level == 0 {
+    if level == 0 || !cfg!(target_os = "macos") {
         return 0.;
     }
     let lq = (level.min(5) - 1) as f32 / 4.;

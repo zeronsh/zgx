@@ -14,7 +14,19 @@ const budget = 2.5 * 1024 * 1024;
 
 const index = fs.readFileSync(path.join(dist, 'llms.txt'), 'utf8');
 const urls = [...index.matchAll(/\]\(https:\/\/zgx\.zeron\.sh(\/[^)\s]*)\.md\)/g)].map((m) => m[1]);
-const pages = urls.map((url) => ({ url, markdown: fs.readFileSync(path.join(dist, `${url}.md`), 'utf8') }));
+// The changelog grows with every release and was the largest page by far (a
+// fifth of the budget): the server keeps its latest release and points at the
+// page for the rest, which the site serves in full.
+function latestRelease(url, markdown) {
+  const releases = [...markdown.matchAll(/^## \d/gm)];
+  if (releases.length < 2) return markdown;
+  const earlier = `Earlier releases: https://zgx.zeron.sh${url}.md\n`;
+  return `${markdown.slice(0, releases[1].index)}${earlier}`;
+}
+const pages = urls.map((url) => {
+  const markdown = fs.readFileSync(path.join(dist, `${url}.md`), 'utf8');
+  return { url, markdown: url.endsWith('/changelog') ? latestRelease(url, markdown) : markdown };
+});
 const pagesText = JSON.stringify({ index, pages });
 const searchText = fs.readFileSync(path.join(dist, 'api/search.json'), 'utf8');
 

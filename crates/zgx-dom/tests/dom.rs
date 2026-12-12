@@ -110,6 +110,34 @@ fn styles_become_shared_classes_and_css() {
     assert_eq!(row_style.get_property_value("padding-top").unwrap(), "4px");
 }
 
+/// An isolated view (`isolated`, CSS's `isolation` string) is CSS's
+/// isolated group, as natively: a blended node inside mixes within it.
+#[wasm_bindgen_test]
+fn an_isolated_view_is_an_isolated_group() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        row()
+            .child(column().w(40.).isolated(true))
+            .child(column().w(40.).css_isolation("isolate"))
+            .child(column().w(40.).css_isolation("auto")),
+    );
+    let view = first(&host);
+    let isolation = |i: u32| {
+        let child = view.children().item(i).unwrap();
+        (web_sys::window().unwrap().get_computed_style(&child))
+            .unwrap()
+            .unwrap()
+            .get_property_value("isolation")
+            .unwrap()
+    };
+    assert_eq!(isolation(0), "isolate");
+    assert_eq!(isolation(1), "isolate");
+    assert_eq!(isolation(2), "auto");
+}
+
 #[wasm_bindgen_test]
 fn clicks_reach_handlers_through_the_root() {
     let runtime = Runtime::new();
@@ -1077,4 +1105,45 @@ fn rows_alternating_between_two_shapes_stamp_each_right() {
     b.unmount();
     stamped.remove();
     full.remove();
+}
+
+#[wasm_bindgen_test]
+fn a_views_id_and_classes_are_the_elements_own() {
+    // As the app wrote them, beside zgx's own classes: what a page's CSS
+    // and `querySelector` find.
+    let runtime = Runtime::new();
+    let host = host();
+    let mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .id("sidebar")
+            .class("card  wide")
+            .child(text("Inside").class("note")),
+    );
+    let sidebar = first(&host);
+    assert_eq!(sidebar.id(), "sidebar");
+    assert_eq!(
+        sidebar.get_attribute("data-id"),
+        None,
+        "the id is written once, as the DOM's own"
+    );
+    let class = sidebar.get_attribute("class").unwrap_or_default();
+    let classes: Vec<&str> = class.split_whitespace().collect();
+    assert!(
+        classes.contains(&"card") && classes.contains(&"wide"),
+        "{class}"
+    );
+    // zgx's own (its look's rule) beside them.
+    assert!(
+        classes.iter().any(|c| !["card", "wide"].contains(c)),
+        "zgx's own class kept: {class}"
+    );
+    let note = host.query_selector("#sidebar .note").unwrap();
+    assert_eq!(
+        note.and_then(|n| n.text_content()).as_deref(),
+        Some("Inside")
+    );
+    mounted.unmount();
+    host.remove();
 }

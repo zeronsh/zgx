@@ -86,6 +86,56 @@ fn a_long_page_of_photos_scrolls_down_and_back() {
     );
 }
 
+/// With kept files' decoded copies bounded (as a desktop host bounds them),
+/// textures may hold as much, those of rows scrolled past and taken out of
+/// the scene too: scrolling back through 100 photos (123 MB), as a list
+/// mounts only the rows in view, draws each from its texture, where 64 MiB
+/// of them, and 32 MiB of those gone, uploaded again.
+#[test]
+fn textures_hold_as_much_as_decoded_copies_may() {
+    let _alone = releases_decoded();
+    let photos: Vec<NodeKind> = (0..100).map(photo).collect();
+    let uploads_back = |decoded: Option<usize>| {
+        let before = zgx::image::decoded_budget();
+        if let Some(bytes) = decoded {
+            zgx::image::set_decoded_budget(bytes);
+        }
+        let mut scene = Scene::new(800., 600.);
+        let column = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Column),
+            Style::default(),
+        );
+        let mut gpu = GpuRenderer::new(800, 600).unwrap();
+        // The rows in view, alone: the photo at the top and the next.
+        let mut show = |scene: &mut Scene, top: usize| {
+            for child in scene.children(column).to_vec() {
+                scene.remove(child);
+            }
+            for photo in photos.iter().skip(top).take(2) {
+                scene.append(column, photo.clone(), photo_style());
+            }
+            let damage = scene.flush().damage;
+            gpu.render(scene, &damage).unwrap().image_uploads
+        };
+        for top in 0..100 {
+            show(&mut scene, top);
+        }
+        let back: usize = (0..99).rev().map(|top| show(&mut scene, top)).sum();
+        zgx::image::set_decoded_budget(before);
+        back
+    };
+    assert!(
+        uploads_back(None) > 0,
+        "unbounded copies: textures within 64 MiB"
+    );
+    assert_eq!(
+        uploads_back(Some(192 << 20)),
+        0,
+        "drawn again from their textures"
+    );
+}
+
 /// More than the budget drawn in one frame: nothing drawn there can go, so
 /// the last are drawn at a lower resolution, and none is left out, nor an
 /// issue raised. (Stacked, half transparent: each one shows.)
@@ -367,6 +417,150 @@ fn pixelated_images_take_the_nearest_pixel() {
     }
 }
 
+/// Pixelated and drawn smaller than it is, an image takes the nearest of
+/// its own pixels, as Chrome's does: one-pixel black and white columns drawn
+/// at 0.6 of their size show black and white alone, never the grey of
+/// columns averaged down to the size drawn (which smooth takes), as an
+/// image and as a background image alike.
+#[test]
+fn pixelated_images_drawn_smaller_take_the_nearest_pixel() {
+    let _decoded = decoded_kept();
+    use zgx::decoration::{Background, Decoration};
+    use zgx::image::ImageRendering;
+    let columns = Arc::new(
+        ImageData::new(
+            40,
+            40,
+            (0..40 * 40)
+                .flat_map(|at| match at % 2 {
+                    0 => [0, 0, 0, 255],
+                    _ => [255, 255, 255, 255],
+                })
+                .collect::<Vec<u8>>(),
+        )
+        .unwrap(),
+    );
+    let greys = |background: bool, rendering: ImageRendering| {
+        let mut scene = Scene::new(24., 24.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        let kind = match background {
+            false => NodeKind::Image(columns.clone()),
+            true => NodeKind::Quad(QuadStyle {
+                decoration: Some(Arc::new(Decoration {
+                    background: Some(Background::Image {
+                        image: columns.clone(),
+                        fit: Default::default(),
+                    }),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }),
+        };
+        let node = scene.append(
+            scene.root(),
+            kind,
+            Style {
+                width: Some(24.),
+                height: Some(24.),
+                ..Default::default()
+            },
+        );
+        scene.set_image_rendering(node, rendering);
+        let mut gpu = GpuRenderer::new(24, 24).unwrap();
+        let damage = scene.flush().damage;
+        gpu.render(&scene, &damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        (0..24)
+            .map(|x| pixels[(12 * 24 + x) * 4])
+            .filter(|v| (8..248).contains(v))
+            .count()
+    };
+    for background in [false, true] {
+        let smooth = greys(background, ImageRendering::Auto);
+        assert!(
+            smooth > 12,
+            "background {background}: smooth averages ({smooth} greys)"
+        );
+        let pixelated = greys(background, ImageRendering::Pixelated);
+        assert_eq!(
+            pixelated, 0,
+            "background {background}: pixelated is black or white"
+        );
+    }
+}
+
+/// An image drawn at its size and at under a third of it in one frame (a
+/// photo and its thumbnail) is held once, at the larger size, and the smaller
+/// draw samples a mip level averaged down to near its size, as Chrome's
+/// draws take the level at least their size: one-pixel columns at 20 of 64
+/// are an even grey, not columns skipped and blended unevenly. Either way
+/// round, the smaller drawn first too. A pixelated draw of it beside them
+/// still takes the nearest of its own pixels.
+#[test]
+fn an_image_drawn_smaller_too_samples_a_mip_level() {
+    let _decoded = decoded_kept();
+    use zgx::image::ImageRendering;
+    let columns = Arc::new(
+        ImageData::new(
+            64,
+            64,
+            (0..64 * 64)
+                .flat_map(|at| match at % 2 {
+                    0 => [0, 0, 0, 255],
+                    _ => [255, 255, 255, 255],
+                })
+                .collect::<Vec<u8>>(),
+        )
+        .unwrap(),
+    );
+    for smaller_first in [false, true] {
+        let mut scene = Scene::new(104., 64.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Row));
+        let sides = match smaller_first {
+            false => [64., 20., 20.],
+            true => [20., 20., 64.],
+        };
+        let nodes = sides.map(|side| {
+            scene.append(
+                scene.root(),
+                NodeKind::Image(columns.clone()),
+                Style {
+                    width: Some(side),
+                    height: Some(side),
+                    ..Default::default()
+                },
+            )
+        });
+        let (smooth, pixelated) = match smaller_first {
+            false => (64, 84),
+            true => (0, 20),
+        };
+        scene.set_image_rendering(
+            nodes[if smaller_first { 1 } else { 2 }],
+            ImageRendering::Pixelated,
+        );
+        let mut gpu = GpuRenderer::new(104, 64).unwrap();
+        let damage = scene.flush().damage;
+        gpu.render(&scene, &damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let row = |from: usize| {
+            (from + 2..from + 18)
+                .map(|x| pixels[(10 * 104 + x) * 4])
+                .collect::<Vec<u8>>()
+        };
+        let small = row(smooth);
+        assert!(
+            small.iter().all(|v| (112..=144).contains(v)),
+            "smaller first {smaller_first}: an even grey ({small:?})"
+        );
+        let hard = row(pixelated);
+        assert!(
+            hard.iter().all(|v| *v <= 8 || *v >= 247),
+            "smaller first {smaller_first}: pixelated is black or white ({hard:?})"
+        );
+    }
+}
+
 /// A script's picture (a kept file, decoded as drawn) drawn pixelated takes
 /// the nearest pixel too, once its pixels are decoded: a 4 by 4 checker at
 /// 64 by 64 is 16 hard squares (Zeron's lightbox at 300%). Said of the box
@@ -541,4 +735,58 @@ fn textures_follow_the_nodes_showing_them() {
     assert_eq!(textures(&mut scene), 2, "one appended alone");
     scene.set_kind(late, NodeKind::Image(small(9)));
     assert_eq!(textures(&mut scene), 2, "then replaced");
+}
+
+/// A window at rest keeps the textures of pictures within a screen of it,
+/// and gives back the rest (`GpuRenderer::trim_images`): a page of photos
+/// scrolled through held a budget of them after it stopped. Those it keeps
+/// draw with no upload; one scrolled back to uploads again and draws.
+#[test]
+fn at_rest_only_pictures_within_a_screen_keep_their_textures() {
+    let _decoded = decoded_kept();
+    fn small(i: u32) -> NodeKind {
+        let pixels: Vec<u8> = (0..200 * 150)
+            .flat_map(|p| [(p % 251) as u8, (i * 2) as u8, 90, 255])
+            .collect();
+        NodeKind::Image(Arc::new(ImageData::new(200, 150, pixels).unwrap()))
+    }
+    let mut scene = Scene::new(800., 600.);
+    let column = scene.append(
+        scene.root(),
+        NodeKind::Container(Layout::Column),
+        Style::default(),
+    );
+    for i in 0..60 {
+        let style = Style {
+            width: Some(200.),
+            height: Some(150.),
+            ..Default::default()
+        };
+        scene.append(column, small(i), style);
+    }
+    let mut gpu = GpuRenderer::new(800, 600).unwrap();
+    let damage = scene.flush().damage;
+    gpu.render(&scene, &damage).unwrap();
+    // Down the page, a photo a frame: the 54 shown held, within the budget.
+    for step in 1..=50 {
+        let damage = scroll(&mut scene, column, step as f32 * 150.);
+        gpu.render(&scene, &damage).unwrap();
+    }
+    assert_eq!(gpu.debug_cache_stats().image_textures, 54);
+    // At rest, at photos 50 to 53: those within a screen (600 points) of
+    // the window stay, 46 to 53 of those uploaded.
+    let freed = gpu.trim_images(&scene, 600.);
+    assert_eq!(gpu.debug_cache_stats().image_textures, 8);
+    assert_eq!(freed, 46 * 200 * 150 * 4);
+    // Those shown draw as they were.
+    let whole = [Rect::new(0., 0., 800., 600.)];
+    assert_eq!(gpu.render(&scene, &whole).unwrap().image_uploads, 0);
+    // Within the margin: no upload either.
+    let damage = scroll(&mut scene, column, 46. * 150.);
+    assert_eq!(gpu.render(&scene, &damage).unwrap().image_uploads, 0);
+    // Far back up: uploaded again, and drawn.
+    let damage = scroll(&mut scene, column, 0.);
+    assert!(gpu.render(&scene, &damage).unwrap().image_uploads >= 4);
+    assert!(gpu.readback().unwrap()[(10 * 800 + 10) * 4 + 2] > 80);
+    assert_eq!(gpu.take_issues(), Vec::<String>::new());
 }

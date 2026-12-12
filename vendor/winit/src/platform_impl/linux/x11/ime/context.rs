@@ -37,6 +37,7 @@ extern "C" fn preedit_start_callback(
     let client_data = unsafe { &mut *(client_data as *mut ImeContextClientData) };
 
     client_data.text.clear();
+    client_data.feedback.clear();
     client_data.cursor_pos = 0;
     client_data
         .event_sender
@@ -55,6 +56,7 @@ extern "C" fn preedit_done_callback(
 
     // Drop text buffer and reset cursor position on done.
     client_data.text = Vec::new();
+    client_data.feedback = Vec::new();
     client_data.cursor_pos = 0;
 
     client_data
@@ -89,9 +91,20 @@ extern "C" fn preedit_draw_callback(
         return;
     }
 
+    // zgx patch: the text's feedback, one for each character (none: 0). A
+    // text with feedback and no string changes only the feedback (Xlib's
+    // XIM spec, "PreeditDrawCallback").
+    let feedback_of = |xim_text: &ffi::XIMText, length: usize| -> Vec<u32> {
+        match xim_text.feedback.is_null() {
+            true => vec![0; length],
+            false => (0..length)
+                .map(|i| unsafe { *xim_text.feedback.add(i) } as u32)
+                .collect(),
+        }
+    };
     // NULL indicate text deletion
-    let mut new_chars = if call_data.text.is_null() {
-        Vec::new()
+    let (mut new_chars, mut new_feedback) = if call_data.text.is_null() {
+        (Vec::new(), Vec::new())
     } else {
         let xim_text = unsafe { &mut *(call_data.text) };
         if xim_text.encoding_is_wchar > 0 {
@@ -101,25 +114,40 @@ extern "C" fn preedit_draw_callback(
         let new_text = unsafe { xim_text.string.multi_byte };
 
         if new_text.is_null() {
+            let length = (xim_text.length as usize).min(chg_range.len());
+            let feedback = feedback_of(xim_text, length);
+            client_data.feedback.resize(client_data.text.len(), 0);
+            client_data.feedback[chg_range.start..chg_range.start + length]
+                .copy_from_slice(&feedback);
+            let update = client_data.update();
+            client_data
+                .event_sender
+                .send((client_data.window, update))
+                .expect("failed to send preedit update event");
             return;
         }
 
         let new_text = unsafe { CStr::from_ptr(new_text) };
 
-        String::from(new_text.to_str().expect("Invalid UTF-8 String from IME")).chars().collect()
+        let chars: Vec<char> =
+            String::from(new_text.to_str().expect("Invalid UTF-8 String from IME")).chars().collect();
+        let feedback = feedback_of(xim_text, chars.len());
+        (chars, feedback)
     };
+    client_data.feedback.resize(client_data.text.len(), 0);
     let mut old_text_tail = client_data.text.split_off(chg_range.end);
     client_data.text.truncate(chg_range.start);
     client_data.text.append(&mut new_chars);
     client_data.text.append(&mut old_text_tail);
-    let cursor_byte_pos = calc_byte_position(&client_data.text, client_data.cursor_pos);
+    let mut old_feedback_tail = client_data.feedback.split_off(chg_range.end);
+    client_data.feedback.truncate(chg_range.start);
+    client_data.feedback.append(&mut new_feedback);
+    client_data.feedback.append(&mut old_feedback_tail);
+    let update = client_data.update();
 
     client_data
         .event_sender
-        .send((
-            client_data.window,
-            ImeEvent::Update(client_data.text.iter().collect(), cursor_byte_pos),
-        ))
+        .send((client_data.window, update))
         .expect("failed to send preedit update event");
 }
 
@@ -134,14 +162,11 @@ extern "C" fn preedit_caret_callback(
 
     if call_data.direction == ffi::XIMCaretDirection::XIMAbsolutePosition {
         client_data.cursor_pos = call_data.position as usize;
-        let cursor_byte_pos = calc_byte_position(&client_data.text, client_data.cursor_pos);
+        let update = client_data.update();
 
         client_data
             .event_sender
-            .send((
-                client_data.window,
-                ImeEvent::Update(client_data.text.iter().collect(), cursor_byte_pos),
-            ))
+            .send((client_data.window, update))
             .expect("failed to send preedit update event");
     }
 }
@@ -174,6 +199,30 @@ struct ImeContextClientData {
     event_sender: ImeEventSender,
     text: Vec<char>,
     cursor_pos: usize,
+    // zgx patch: each character's XIM feedback (`XIMReverse`, ...).
+    feedback: Vec<u32>,
+}
+
+impl ImeContextClientData {
+    // zgx patch: the preedit, the caret's byte offset in it, and its runs of
+    // feedback as byte ranges.
+    fn update(&self) -> ImeEvent {
+        let mut runs: Vec<(std::ops::Range<usize>, u32)> = Vec::new();
+        let mut at = 0;
+        for (c, &feedback) in self.text.iter().zip(&self.feedback) {
+            let end = at + c.len_utf8();
+            match runs.last_mut() {
+                Some((range, last)) if *last == feedback => range.end = end,
+                _ => runs.push((at..end, feedback)),
+            }
+            at = end;
+        }
+        ImeEvent::Update(
+            self.text.iter().collect(),
+            calc_byte_position(&self.text, self.cursor_pos),
+            runs,
+        )
+    }
 }
 
 // XXX: this struct doesn't destroy its XIC resource when dropped.
@@ -203,6 +252,7 @@ impl ImeContext {
             event_sender,
             text: Vec::new(),
             cursor_pos: 0,
+            feedback: Vec::new(),
         }));
 
         let style = if allowed { im.preedit_style } else { im.none_style };

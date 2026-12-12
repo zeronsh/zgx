@@ -41,15 +41,20 @@ vulkan = ["wgpu/vulkan"]
 d3d11 = ["wgpu/noop", "windows/Win32_Graphics_Direct3D", "windows/Win32_Graphics_Direct3D11", "windows/Win32_Security"]
 
 [dependencies]
-zgx = { path = "../zgx", version = "0.2.1", default-features = false }
+zgx = { path = "../zgx", version = "0.3.0", default-features = false }
 # Text shaping and measuring (text.rs, prepared.rs, the font cache), apart
 # so a host with no renderer can link them alone.
-zgx-text = { path = "../zgx-text", version = "0.2.1" }
+zgx-text = { path = "../zgx-text", version = "0.3.0" }
 # wgpu's defaults less WebGPU (the browser's), and Vulkan and GL, which only
 # Linux and its kind always build (below).
-wgpu = { version = "29.0.4", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "wgsl"] }
+wgpu = { version = "29.0.4", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "wgsl", "naga-ir"] }
+# The quads' modules as naga reads them, parsed when zgx-gpu is built
+# (build.rs) and read back at start (`parsed_module`): an app's renderer
+# starts without parsing draw.wgsl. wgpu's own version.
+naga = { version = "29.0.4", default-features = false, features = ["deserialize"] }
+bincode = "1.3.3"
 winit = "0.30.13"
-cosmic-text = { package = "zgx-cosmic-text", version = "0.19.16", path = "../../vendor/cosmic-text", features = ["shape-run-cache"] }
+cosmic-text = { package = "zgx-cosmic-text", version = "0.20.1", path = "../../vendor/cosmic-text", features = ["shape-run-cache"] }
 pollster = "0.4"
 bytemuck = { version = "1.25", features = ["derive"] }
 image = { version = "0.25.10", default-features = false }
@@ -58,9 +63,10 @@ png = { version = "0.18", default-features = false, optional = true }
 # JPEGs, decoded at 1/2, 1/4 or 1/8 of their size where shown that small
 # (vendor/zune-jpeg/ZGX_PATCH.md); `image` reads their format alone.
 zune-jpeg = { package = "zgx-zune-jpeg", version = "0.5.15", path = "../../vendor/zune-jpeg", optional = true }
-resvg = { version = "0.46.0", default-features = false, optional = true }
+# zgx's fork: `vector-effect: non-scaling-stroke` (vendor/resvg/ZGX_PATCH.md).
+resvg = { package = "zgx-resvg", version = "0.51.0", path = "../../vendor/resvg", default-features = false, optional = true }
 # Canvas, decoration and image rasterization (what resvg draws with).
-tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
 unicode-segmentation = "1.12"
 # Per-glyph and per-node lookups every frame; already in the tree via cosmic-text.
 rustc-hash = "2.1"
@@ -113,6 +119,11 @@ objc2-io-surface = "0.3.2"
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace", "CGColor"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal"] }
 
+# draw.wgsl parsed here, as wgpu parses it, for `parsed_module`.
+[build-dependencies]
+naga = { version = "29.0.4", default-features = false, features = ["wgsl-in", "serialize"] }
+bincode = "1.3.3"
+
 # `d3d12_device_churn` and `d3d_frame_floor`, examples on Direct3D without
 # wgpu (see docs/validation.md, docs/windows.md); only examples and tests
 # build these.
@@ -120,12 +131,14 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["
 # Tests encode JPEGs, and check ours against `image`'s decode of them.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 # Shaping with and without its kept advances (tests/variable_advances.rs).
-harfrust = { package = "zgx-harfrust", version = "0.5.5", path = "../../vendor/harfrust" }
+harfrust = { package = "zgx-harfrust", version = "0.5.6", path = "../../vendor/harfrust" }
 # wgpu's own counts of what it holds (textures, samplers, bind groups), for
 # tests that what a frame no longer shows is given back.
 wgpu = { version = "29.0.4", default-features = false, features = ["counters"] }
 # A fallback list's scripts, for a test of its own lists (tests/text_scripts.rs).
 unicode-script = "0.5.8"
+# The modules parsed at build, checked against a parse now (`parsed_tests`).
+naga = { version = "29.0.4", default-features = false, features = ["wgsl-in", "serialize"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 # Every ready-made shader fill, drawn with Direct3D 11 (tests/d3d11_parity.rs).
@@ -133,6 +146,10 @@ zgx-fx = { path = "../zgx-fx" }
 windows = { version = "0.62", default-features = false, features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D12", "Win32_Graphics_DirectComposition", "Win32_Graphics_Gdi", "Win32_Foundation", "Win32_Security", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_WindowsAndMessaging"] }
 # The debug layer's errors, collected (tests/d3d12_validation.rs).
 wgpu-hal = { version = "29.0.4", default-features = false, features = ["validation_canary"] }
+
+# Sets its children's cache directory.
+[[test]]
+name = "autohint_styles_kept"
 
 # Tests of a format need its feature.
 # On the main thread, as layer presentation runs (`fn main`).
@@ -272,6 +289,11 @@ name = "shared_device_loss"
 
 [[test]]
 name = "shared_device_rest"
+
+# GPU views painted natively: a device made and retired per test, in a
+# process of its own as the other device tests.
+[[test]]
+name = "native_views"
 
 [[test]]
 name = "smoothing_atlas"

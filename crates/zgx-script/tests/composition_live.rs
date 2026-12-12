@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use common::Harness;
 use zgx::compose::prelude::*;
-use zgx_script::{Composition, Placement, ScriptHost};
+use zgx_script::{Composition, ScriptHost, composition::Place};
 
 const ROWS: &str = r##"
 local items = ui.state("items", { "a", "b", "c" })
@@ -49,14 +49,14 @@ fn an_owner_made_after_the_app_loaded_adds_in_every_mounted_row_and_takes_back()
     // The runtime's registry made now: the host loaded without one.
     let composition = Composition::of(&h.ui.runtime);
     let owner = composition.owner("marks");
-    composition
-        .contribute(owner, ".session", Placement::After, 0, labelled("Mark"))
+    owner
+        .contribute(".session", Place::After, labelled("Mark"))
         .unwrap();
     assert_eq!(count(&mut h, "Mark"), 3, "{:?}", h.texts());
     // A row added later has it too.
     assert!(h.host.run_command("add"));
     assert_eq!(count(&mut h, "Mark"), 4, "{:?}", h.texts());
-    composition.retract(owner).unwrap();
+    owner.retract();
     assert_eq!(count(&mut h, "Mark"), 0, "{:?}", h.texts());
     assert_eq!(count(&mut h, "Row d"), 1);
     assert_eq!(h.error(), None);
@@ -68,22 +68,22 @@ fn a_change_reaches_rows_and_branches_built_while_entries_were_there() {
     let composition = Composition::of(&h.ui.runtime);
     // Something registered first: the interface is built with mount points.
     let first = composition.owner("first");
-    composition
-        .contribute(first, "#title", Placement::Before, 0, labelled("First"))
+    first
+        .contribute("#title", Place::Before, labelled("First"))
         .unwrap();
     assert_eq!(count(&mut h, "First"), 1);
     assert!(h.host.run_command("open"));
     assert_eq!(count(&mut h, "Panel"), 1);
     // Then, into a row already built and a branch already shown.
     let second = composition.owner("second");
-    composition
-        .contribute(second, "#row-b", Placement::After, 0, labelled("By b"))
+    second
+        .contribute("#row-b", Place::After, labelled("By b"))
         .unwrap();
-    composition
-        .contribute(second, "#panel", Placement::Before, 0, labelled("By panel"))
+    second
+        .contribute("#panel", Place::Before, labelled("By panel"))
         .unwrap();
-    composition
-        .filter(second, "#label-c", "text", 0, |text| match text {
+    second
+        .filter("#label-c", "text", |text| match text {
             zgx_script::Value::Str(text) => zgx_script::Value::Str(format!("{text}!").into()),
             other => other,
         })
@@ -97,7 +97,7 @@ fn a_change_reaches_rows_and_branches_built_while_entries_were_there() {
         "{texts:?}"
     );
     assert!(at("By panel") < at("Panel"), "{texts:?}");
-    composition.retract(second).unwrap();
+    second.retract();
     assert_eq!(count(&mut h, "By b"), 0);
     assert_eq!(count(&mut h, "By panel"), 0);
     assert_eq!(count(&mut h, "First"), 1);
@@ -131,11 +131,11 @@ fn every_host_on_the_runtime_shows_a_native_owners_addition() {
     assert_eq!(count(&mut h, "Second"), 1);
     let composition = Composition::of(&h.ui.runtime);
     let owner = composition.owner("both");
-    composition
-        .contribute(owner, "#title", Placement::After, 0, labelled("Both"))
+    owner
+        .contribute("#title", Place::After, labelled("Both"))
         .unwrap();
     assert_eq!(count(&mut h, "Both"), 2, "{:?}", h.texts());
-    composition.retract(owner).unwrap();
+    owner.retract();
     assert_eq!(count(&mut h, "Both"), 0);
     drop(other);
 }

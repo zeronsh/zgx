@@ -683,6 +683,14 @@ fn mount_placed(view: View, scope: &Scope, block: &mut Block) -> (u32, bool) {
             ops.str("button");
         }
         for (name, value) in &el.attrs {
+            if *name == "class" {
+                // The app's own (`View::class`), beside zgx's.
+                for class in value.split_whitespace() {
+                    let class = sheet::app(ops, class);
+                    ops.op(&[ops::CLASS_ADD, id, class]);
+                }
+                continue;
+            }
             if *name == "data-selectable" {
                 // A class: an attribute selector is tried on every element.
                 let class = sheet::plain(ops, if value == "1" { "zs1" } else { "zs0" });

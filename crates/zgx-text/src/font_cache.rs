@@ -23,25 +23,27 @@ use std::{
 /// with `FILE`.
 /// 3: macOS's PingFang, outside the font directories, is loaded too.
 /// 4: the environment fontdb reads and the generic families it chose.
-/// 5: on Linux, the generic families fontconfig gives (`fontconfig_families`).
-const FORMAT: &[u8] = b"zgx system fonts 5\n";
+const FORMAT: &[u8] = b"zgx system fonts 4\n";
 
 /// The cache file's name, one per format: apps built on zgx versions that
 /// read different formats keep a cache each, where with one file each
 /// rewrote what the other wrote and both loaded every font at every launch.
-const FILE: &str = "system-fonts-v5";
+const FILE: &str = "system-fonts-v4";
 
 /// How long another format's cache file (or one left half-written) stays
 /// unchanged before it is removed. An app on this format keeps its own file
 /// changed (`keep_fresh`); zgx 0.1.7 and earlier wrote `system-fonts` only
 /// when it was stale, so theirs may go while still read, and is written
 /// again at that app's next launch.
-const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub(crate) const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 #[doc(hidden)]
 pub fn system_fonts() -> FontSystem {
     let mut fonts = cached_system_fonts();
     platform_families(&mut fonts);
+    // Autohinted faces' glyph styles are kept beside this cache.
+    #[cfg(target_os = "linux")]
+    crate::autohint_styles::install();
     // The face a character falls back to is Core Text's, as Chrome asks it
     // (`core_text_fallback`).
     #[cfg(target_os = "macos")]
@@ -191,7 +193,7 @@ pub fn set_desktop_sans_serif(family: Option<String>) {
 
 fn cached_system_fonts() -> FontSystem {
     let Some(cache) = cache_file() else {
-        return loaded_system_fonts();
+        return FontSystem::new();
     };
     if let Some((fonts, files)) = std::fs::read(&cache)
         .ok()
@@ -200,7 +202,7 @@ fn cached_system_fonts() -> FontSystem {
         check_later(cache, files);
         return fonts;
     }
-    let mut fonts = loaded_system_fonts();
+    let mut fonts = FontSystem::new();
     if let Some(bytes) = encode(&mut fonts, &environment()) {
         // Written whole and renamed, so another process never reads half.
         let partial = cache.with_extension(format!("{}.partial", std::process::id()));
@@ -212,25 +214,6 @@ fn cached_system_fonts() -> FontSystem {
         if !written {
             let _ = std::fs::remove_file(&partial);
         }
-    }
-    fonts
-}
-
-/// The system's fonts loaded afresh, with its generic families: on Linux
-/// fontconfig's (`fontconfig_families`), where cosmic-text names its own.
-fn loaded_system_fonts() -> FontSystem {
-    #[allow(unused_mut)]
-    let mut fonts = FontSystem::new();
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
-    {
-        let var = |name| std::env::var(name).ok();
-        let config = fontconfig(
-            var("FONTCONFIG_FILE"),
-            var("XDG_CONFIG_HOME"),
-            var("HOME"),
-            &mut Vec::new(),
-        );
-        fontconfig_families(&mut fonts, &config.aliases);
     }
     fonts
 }
@@ -325,7 +308,7 @@ fn stale(files: &[(PathBuf, (u64, u64))]) -> bool {
     files.iter().any(|(path, at)| stamp(path) != *at)
 }
 
-fn cache_file() -> Option<PathBuf> {
+pub(crate) fn cache_file() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         Some(
             PathBuf::from(std::env::var_os("HOME")?)
@@ -411,41 +394,6 @@ fn fontconfig_roots(
     roots: &mut Vec<PathBuf>,
     parents: &mut Vec<PathBuf>,
 ) {
-    let config = fontconfig(fontconfig_file, xdg_config_home, home.clone(), parents);
-    for file in &config.config_files {
-        parents.push(file.clone());
-        if let Some(dir) = file.parent() {
-            parents.push(dir.to_owned());
-        }
-    }
-    for dir in &config.dirs {
-        match dir.path.strip_prefix("~") {
-            Ok(rest) => {
-                if let Some(home) = &home {
-                    roots.push(Path::new(home).join(rest));
-                }
-            }
-            Err(_) => roots.push(dir.path.clone()),
-        }
-    }
-    if config.dirs.is_empty() {
-        roots.extend(["/usr/share/fonts/", "/usr/local/share/fonts/"].map(PathBuf::from));
-        if let Some(home) = &home {
-            roots.push(Path::new(home).join(".fonts"));
-            roots.push(Path::new(home).join(".local/share/fonts"));
-        }
-    }
-}
-
-/// fontconfig's configuration, read as fontdb 0.23's `load_fontconfig`
-/// reads it; `parents` takes the files it would have read had they existed.
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
-fn fontconfig(
-    fontconfig_file: Option<String>,
-    xdg_config_home: Option<String>,
-    home: Option<String>,
-    parents: &mut Vec<PathBuf>,
-) -> fontconfig_parser::FontConfig {
     let mut config = fontconfig_parser::FontConfig::default();
     if let Some(file) = fontconfig_file {
         parents.push(PathBuf::from(&file));
@@ -470,67 +418,29 @@ fn fontconfig(
         parents.push("/etc/fonts/fonts.conf".into());
         let _ = config.merge_config(Path::new("/etc/fonts/fonts.conf"));
     }
-    config
-}
-
-/// The generic families as fontconfig gives them (`fc-match sans-serif`),
-/// as Chrome and GTK take them on Linux: cosmic-text names its own (Open
-/// Sans, DejaVu Serif, Noto Sans Mono), which few systems install, and
-/// with none of the family installed, text at each weight took whatever
-/// face had that weight, of any family (URW Bookman for 300, WenQuanYi
-/// Zen Hei for 500, FreeSans Bold for 600, where Chrome draws DejaVu Sans
-/// at every weight). A generic family fontconfig names no installed
-/// family for keeps cosmic-text's.
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
-fn fontconfig_families(fonts: &mut FontSystem, aliases: &[fontconfig_parser::Alias]) {
-    let db = fonts.db_mut();
-    for (names, generic) in [
-        (
-            &["sans-serif", "sans serif", "sans"][..],
-            fontdb::Family::SansSerif,
-        ),
-        (&["serif"], fontdb::Family::Serif),
-        (&["monospace", "mono"], fontdb::Family::Monospace),
-    ] {
-        let installed = |name: &str| {
-            db.faces()
-                .any(|face| face.families.iter().any(|(family, _)| family == name))
-        };
-        let Some(family) = fontconfig_family(aliases, names, installed) else {
-            continue;
-        };
-        match generic {
-            fontdb::Family::SansSerif => db.set_sans_serif_family(family),
-            fontdb::Family::Serif => db.set_serif_family(family),
-            _ => db.set_monospace_family(family),
+    for file in &config.config_files {
+        parents.push(file.clone());
+        if let Some(dir) = file.parent() {
+            parents.push(dir.to_owned());
         }
     }
-}
-
-/// The family fontconfig matches for a generic one named `names`: the
-/// first `installed` of its aliases' families in the order fontconfig puts
-/// them around the generic name (each `prefer` before it, in the order
-/// read; each `accept` just after it, so the last read first; each
-/// `default` at the end).
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
-fn fontconfig_family(
-    aliases: &[fontconfig_parser::Alias],
-    names: &[&str],
-    installed: impl Fn(&str) -> bool,
-) -> Option<String> {
-    let of = || {
-        aliases
-            .iter()
-            .filter(|alias| names.contains(&alias.alias.to_lowercase().as_str()))
-    };
-    let prefer = of().flat_map(|alias| &alias.prefer);
-    let accept = of().rev().flat_map(|alias| &alias.accept);
-    let default = of().flat_map(|alias| &alias.default);
-    prefer
-        .chain(accept)
-        .chain(default)
-        .find(|family| installed(family))
-        .cloned()
+    for dir in &config.dirs {
+        match dir.path.strip_prefix("~") {
+            Ok(rest) => {
+                if let Some(home) = &home {
+                    roots.push(Path::new(home).join(rest));
+                }
+            }
+            Err(_) => roots.push(dir.path.clone()),
+        }
+    }
+    if config.dirs.is_empty() {
+        roots.extend(["/usr/share/fonts/", "/usr/local/share/fonts/"].map(PathBuf::from));
+        if let Some(home) = &home {
+            roots.push(Path::new(home).join(".fonts"));
+            roots.push(Path::new(home).join(".local/share/fonts"));
+        }
+    }
 }
 
 /// Every path whose change could change the loaded faces: the font
@@ -713,15 +623,12 @@ fn decode(bytes: &[u8], env: &Environment) -> Option<(FontSystem, Stamps)> {
     if !input.0.is_empty() {
         return None;
     }
-    // Set on the font system made, not on the database given it:
-    // `FontSystem::new_with_db` names cosmic-text's own families.
-    let mut fonts = FontSystem::new_with_db(db);
-    let db = fonts.db_mut();
     db.set_serif_family(generic[0]);
     db.set_sans_serif_family(generic[1]);
     db.set_cursive_family(generic[2]);
     db.set_fantasy_family(generic[3]);
     db.set_monospace_family(generic[4]);
+    let mut fonts = FontSystem::new_with_db(db);
     for (id, axis) in axes {
         fonts.set_weight_axis(id, axis);
     }
@@ -851,123 +758,6 @@ mod tests {
             fonts.db().family_name(&fontdb::Family::SansSerif),
             installed
         );
-    }
-
-    /// fontconfig's generic families, as `fc-match` gives them: the first
-    /// installed of each `prefer` in the order read, then each `accept`
-    /// (the last read first), then each `default`.
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
-    #[test]
-    fn a_generic_family_is_the_first_fontconfig_puts_there_installed() {
-        let dir = std::env::temp_dir().join(format!("zgx-fc-generic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("fonts.conf");
-        let alias = |kind: &str, families: &[&str]| {
-            let families: String = families
-                .iter()
-                .map(|f| format!("<family>{f}</family>"))
-                .collect();
-            format!("<alias><family>sans-serif</family><{kind}>{families}</{kind}></alias>")
-        };
-        let aliases = [
-            alias("prefer", &["Lgc Sans", "Noto Sans"]),
-            alias("accept", &["First Accepted"]),
-            alias("prefer", &["DejaVu Sans", "Verdana"]),
-            alias("accept", &["Last Accepted"]),
-            alias("default", &["Fallback Sans"]),
-            "<alias><family>serif</family><prefer><family>Verdana</family></prefer></alias>".into(),
-        ];
-        std::fs::write(
-            &file,
-            format!(
-                "<?xml version=\"1.0\"?><fontconfig>{}</fontconfig>",
-                aliases.concat()
-            ),
-        )
-        .unwrap();
-        let named = Some(file.to_string_lossy().into_owned());
-        let config = fontconfig(named, None, None, &mut Vec::new());
-        let sans = ["sans-serif", "sans serif", "sans"];
-        let pick = |installed: &[&str]| {
-            fontconfig_family(&config.aliases, &sans, |name| installed.contains(&name))
-        };
-        assert_eq!(
-            pick(&["Verdana", "DejaVu Sans"]).as_deref(),
-            Some("DejaVu Sans")
-        );
-        assert_eq!(
-            pick(&["Verdana", "Noto Sans"]).as_deref(),
-            Some("Noto Sans")
-        );
-        assert_eq!(
-            pick(&["First Accepted", "Last Accepted"]).as_deref(),
-            Some("Last Accepted")
-        );
-        assert_eq!(pick(&["Fallback Sans"]).as_deref(), Some("Fallback Sans"));
-        assert_eq!(pick(&["Unnamed"]), None);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// A fresh load takes fontconfig's sans-serif family, so text at a
-    /// weight the family lacks draws in its nearest face, as Chrome draws
-    /// it: with cosmic-text's Open Sans uninstalled, sans-serif text at 500
-    /// drew in whatever face had 500 (Geist Mono Medium, or a system face
-    /// of that weight), not in Geist.
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
-    #[test]
-    fn sans_serif_text_at_a_weight_its_family_lacks_keeps_the_family() {
-        let fonts_dir =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../zgx-desktop/examples/support/fonts");
-        let mut fonts =
-            FontSystem::new_with_fonts(["Geist.ttf", "GeistMono-Medium.ttf"].map(|name| {
-                fontdb::Source::Binary(std::sync::Arc::new(
-                    std::fs::read(fonts_dir.join(name)).unwrap(),
-                ))
-            }));
-        let family_at = |fonts: &mut FontSystem, weight: u16| {
-            let mut buffer = cosmic_text::Buffer::new(fonts, cosmic_text::Metrics::new(15., 20.));
-            let attrs = cosmic_text::Attrs::new()
-                .family(fontdb::Family::SansSerif)
-                .weight(fontdb::Weight(weight));
-            buffer.set_text("Sphinx", &attrs, cosmic_text::Shaping::Advanced, None);
-            buffer.shape_until_scroll(fonts, false);
-            let id = buffer.layout_runs().next().unwrap().glyphs[0].font_id;
-            fonts.db().face(id).unwrap().families[0].0.clone()
-        };
-        assert_ne!(
-            family_at(&mut fonts, 500),
-            "Geist",
-            "cosmic-text's Open Sans, uninstalled: a face of any family at 500"
-        );
-        let dir = std::env::temp_dir().join(format!("zgx-fc-weight-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("fonts.conf");
-        std::fs::write(
-            &file,
-            "<?xml version=\"1.0\"?><fontconfig><alias><family>sans-serif</family>\
-             <prefer><family>No Such Sans zgx</family><family>Geist</family></prefer></alias></fontconfig>",
-        )
-        .unwrap();
-        let config = fontconfig(
-            Some(file.to_string_lossy().into_owned()),
-            None,
-            None,
-            &mut Vec::new(),
-        );
-        let mut fonts =
-            FontSystem::new_with_fonts(["Geist.ttf", "GeistMono-Medium.ttf"].map(|name| {
-                fontdb::Source::Binary(std::sync::Arc::new(
-                    std::fs::read(fonts_dir.join(name)).unwrap(),
-                ))
-            }));
-        fontconfig_families(&mut fonts, &config.aliases);
-        assert_eq!(fonts.db().family_name(&fontdb::Family::SansSerif), "Geist");
-        for weight in [100, 300, 400, 500, 600] {
-            assert_eq!(family_at(&mut fonts, weight), "Geist", "at {weight}");
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// As fontdb reads fontconfig's configuration: its directories, and as
@@ -1128,16 +918,6 @@ mod tests {
     #[test]
     fn a_decoded_cache_holds_the_loaded_faces() {
         let mut loaded = FontSystem::new();
-        // Generic families unlike cosmic-text's own, as fontconfig's aliases
-        // name them on Linux: a cache that kept cosmic-text's instead drew
-        // sans-serif text in Open Sans's stand-ins at every launch but the
-        // first.
-        let db = loaded.db_mut();
-        db.set_serif_family("zgx serif");
-        db.set_sans_serif_family("zgx sans");
-        db.set_cursive_family("zgx cursive");
-        db.set_fantasy_family("zgx fantasy");
-        db.set_monospace_family("zgx mono");
         let env = environment();
         let Some(bytes) = encode(&mut loaded, &env) else {
             return; // No system fonts cache on this platform.
@@ -1150,10 +930,6 @@ mod tests {
                 cached.db().family_name(&family)
             );
         }
-        assert_eq!(
-            cached.db().family_name(&fontdb::Family::SansSerif),
-            "zgx sans"
-        );
         // Written under another environment fontdb reads, it isn't used.
         let elsewhere = [env[0].clone(), Some("/elsewhere".into()), env[2].clone()];
         assert!(

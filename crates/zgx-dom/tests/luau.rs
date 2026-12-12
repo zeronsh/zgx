@@ -283,7 +283,7 @@ async fn luau_tweens_springs_and_anime_run_in_the_browser() {
     assert!(text.contains("n 50"), "{text}");
     assert!(text.contains("at 100"), "{text}");
     let width = host
-        .query_selector("[data-id=box]")
+        .query_selector("[id=box]")
         .unwrap()
         .map(|el| el.get_bounding_client_rect().width());
     assert_eq!(width, Some(120.), "the tween reached its target");

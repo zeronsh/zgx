@@ -75,6 +75,8 @@ struct Sheet {
     by_css: HashMap<(&'static str, [Option<String>; 5]), u32>,
     /// Plain class names (`z zc`) by index.
     plain: HashMap<&'static str, u32>,
+    /// An app's own class names (`View::class`), by index.
+    apps: HashMap<String, u32>,
     /// Rules made, for class numbers.
     rules: u32,
     names: u32,
@@ -103,6 +105,20 @@ pub(crate) fn plain(ops: &mut Ops, base: &'static str) -> u32 {
         }
         let index = sheet.name(ops, base);
         sheet.plain.insert(base, index);
+        index
+    })
+}
+
+/// The index of one of an app's own class names (`View::class`), the
+/// DOM's as the app wrote it.
+pub(crate) fn app(ops: &mut Ops, class: &str) -> u32 {
+    SHEET.with(|sheet| {
+        let mut sheet = sheet.borrow_mut();
+        if let Some(index) = sheet.apps.get(class) {
+            return *index;
+        }
+        let index = sheet.name(ops, class);
+        sheet.apps.insert(class.to_owned(), index);
         index
     })
 }

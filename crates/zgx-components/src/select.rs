@@ -254,6 +254,7 @@ fn item(value: &Signal<String>, option: &SelectOption) -> View {
     );
     menu_item(option.label.clone())
         .id(option.value.clone())
+        .untargeted()
         .menu_radio()
         .menu_checked_when(move || checked.with(|v| *v == id))
         .on_click(move || {

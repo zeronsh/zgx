@@ -1,10 +1,9 @@
 use super::aat::layout::DELETED_GLYPH;
-use alloc::boxed::Box;
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec};
 use read_fonts::{
     tables::{
         aat,
-        kern::{Kern, Subtable, Subtable0, Subtable2, Subtable3, SubtableKind},
+        kern::{Subtable, Subtable0, Subtable2, Subtable3, SubtableKind},
     },
     types::{GlyphId, GlyphId16},
 };
@@ -38,8 +37,10 @@ pub fn hb_ot_layout_kern(
 ) -> Option<()> {
     let mut c = AatApplyContext::new(plan, face, buffer);
 
-    let (kern, caches) = c.face.aat_tables.kern.as_ref()?;
-    let subtable_caches = caches.get(kern);
+    let (table, caches) = c.face.aat_tables.kern.as_ref()?;
+    let num_glyphs = c.face.aat_tables.num_glyphs;
+    let subtable_caches = caches.get(|| crate::hb::aat::kern_caches(table, num_glyphs));
+    let kern = table;
 
     let mut subtable_idx = 0;
 
@@ -236,12 +237,12 @@ impl CollectGlyphs for aat::ClassSubtable<'_> {
     {
         let first_glyph = self.first_glyph() as u32;
         let class_array = self.class_array();
-        for (i, class) in class_array.iter().enumerate() {
-            let gid = first_glyph + i as u32;
-            if filter(*class) {
-                set.insert(gid);
-            }
-        }
+        // zgx: in order, set page by page (`extend`).
+        set.extend(
+            (class_array.iter().enumerate())
+                .filter(|(_, class)| filter(**class))
+                .map(|(i, _)| first_glyph + i as u32),
+        );
     }
 }
 
@@ -546,11 +547,34 @@ impl SimpleKerning for Subtable0<'_> {
     fn simple_kerning(&self, left: GlyphId, right: GlyphId) -> Option<i32> {
         self.kerning(left, right)
     }
-    fn collect_glyphs(&self, first_set: &mut U32Set, second_set: &mut U32Set, _num_glyphs: u32) {
-        for &pair in self.pairs() {
-            first_set.insert(pair.left.get().to_u32());
-            second_set.insert(pair.right.get().to_u32());
+    fn collect_glyphs(&self, first_set: &mut U32Set, second_set: &mut U32Set, num_glyphs: u32) {
+        // zgx: set page by page, not each glyph looked up in its set: the
+        // pairs come in their first glyphs' order (`extend` keeps its page
+        // from one to the next), and their second glyphs are marked in a bit
+        // a glyph, then set in order. A face of thousands of pairs read
+        // them twice as fast.
+        let pairs = self.pairs();
+        first_set.extend(pairs.iter().map(|pair| pair.left.get().to_u32()));
+        let mut marked = vec![0u64; (num_glyphs as usize).div_ceil(64)];
+        let mut past = vec![];
+        for pair in pairs {
+            let glyph = pair.right.get().to_u32();
+            match marked.get_mut(glyph as usize / 64) {
+                Some(word) => *word |= 1 << (glyph % 64),
+                None => past.push(glyph),
+            }
         }
+        second_set.extend(marked.iter().enumerate().flat_map(|(at, &word)| {
+            let mut left = word;
+            core::iter::from_fn(move || {
+                (left != 0).then(|| {
+                    let bit = left.trailing_zeros();
+                    left &= left - 1;
+                    at as u32 * 64 + bit
+                })
+            })
+        }));
+        second_set.extend_unsorted(past);
     }
 }
 
@@ -620,55 +644,48 @@ impl KernSubtableCache {
     }
 }
 
-/// zgx: a face's `kern` subtables' caches (the glyphs each pairs, as sets),
-/// made at the first run that applies `kern`. A face whose GPOS kerns never
-/// does (the table is kept for old renderers: DejaVu, FreeSans, Liberation),
-/// and making them when the face was loaded cost every such face its every
-/// pair: an eighth of a chat app's start on Linux. Without `std`, they are
-/// made with the face, as before.
-#[derive(Default)]
-pub(crate) struct KernCaches {
-    #[cfg(feature = "std")]
-    num_glyphs: u32,
-    #[cfg(feature = "std")]
-    caches: std::sync::OnceLock<Vec<KernSubtableCache>>,
-    #[cfg(not(feature = "std"))]
-    caches: Vec<KernSubtableCache>,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+    use read_fonts::{FontRef, TableProvider};
 
-impl KernCaches {
-    #[cfg(feature = "std")]
-    pub(crate) fn new(_kern: Option<&Kern>, num_glyphs: u32) -> Self {
-        Self {
-            num_glyphs,
-            caches: std::sync::OnceLock::new(),
+    /// zgx: a pair table's glyph sets, made page by page, are those made a
+    /// glyph at a time (DejaVu Sans's pairs), with glyphs past the face's
+    /// count among them.
+    #[test]
+    fn pair_sets_are_the_glyphs_of_their_pairs() {
+        let data = include_bytes!("../../../../comparisons/fonts/DejaVuSans.ttf");
+        let font = FontRef::new(data).unwrap();
+        let num_glyphs = font.maxp().unwrap().num_glyphs() as u32;
+        let mut pairs_read = 0;
+        for subtable in font.kern().unwrap().subtables() {
+            let Ok(SubtableKind::Format0(table)) = subtable.unwrap().kind() else {
+                continue;
+            };
+            let (mut first_each, mut second_each) = (U32Set::default(), U32Set::default());
+            for pair in table.pairs() {
+                first_each.insert(pair.left.get().to_u32());
+                second_each.insert(pair.right.get().to_u32());
+            }
+            for count in [num_glyphs, num_glyphs / 2, 0] {
+                let (mut first, mut second) = (U32Set::default(), U32Set::default());
+                table.collect_glyphs(&mut first, &mut second, count);
+                let all = |set: &U32Set| set.iter().collect::<Vec<_>>();
+                assert_eq!(
+                    all(&first),
+                    all(&first_each),
+                    "first glyphs, {count} counted"
+                );
+                assert_eq!(
+                    all(&second),
+                    all(&second_each),
+                    "second glyphs, {count} counted"
+                );
+                assert_eq!(second.len(), second_each.len());
+            }
+            pairs_read += table.pairs().len();
         }
-    }
-
-    #[cfg(not(feature = "std"))]
-    pub(crate) fn new(kern: Option<&Kern>, num_glyphs: u32) -> Self {
-        Self {
-            caches: kern.map_or_else(Vec::new, |kern| Self::made(kern, num_glyphs)),
-        }
-    }
-
-    /// Each subtable's cache, in the table's order (a subtable that fails to
-    /// read has none).
-    #[cfg(feature = "std")]
-    pub(crate) fn get(&self, kern: &Kern) -> &[KernSubtableCache] {
-        self.caches
-            .get_or_init(|| Self::made(kern, self.num_glyphs))
-    }
-
-    #[cfg(not(feature = "std"))]
-    pub(crate) fn get(&self, _kern: &Kern) -> &[KernSubtableCache] {
-        &self.caches
-    }
-
-    fn made(kern: &Kern, num_glyphs: u32) -> Vec<KernSubtableCache> {
-        kern.subtables()
-            .filter_map(Result::ok)
-            .map(|subtable| KernSubtableCache::new(&subtable, num_glyphs))
-            .collect()
+        assert!(pairs_read > 1000, "{pairs_read} pairs");
     }
 }
