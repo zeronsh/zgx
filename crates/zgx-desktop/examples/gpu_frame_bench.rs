@@ -38,7 +38,8 @@
 //! `ZGX_MODE=images`: four 1024×768 photos, each drawn at 320×240 and as
 //! twelve 80×60 thumbnails over them (held with mip levels; at 2x each draw
 //! samples between two, 1.6 times a level smaller than its level), all moved
-//! a pixel every tick: every frame samples every image again.
+//! a pixel every tick: every frame samples every image again. `LAYERS`
+//! draws them all that many times over, a few points apart.
 use std::hash::{Hash, Hasher};
 use zgx::widgets::Ui;
 use zgx_gpu::GpuRenderer;
@@ -455,13 +456,17 @@ fn photos(ui: &Ui) -> (String, Advance) {
         );
         scene.set_transform(node, Transform { x, y });
     };
-    for (i, photo) in photos.iter().enumerate() {
-        let (x, y) = ((i % 2) as f32 * 440. + 40., (i / 2) as f32 * 340. + 20.);
-        place(photo, (x, y, 320., 240.));
-    }
-    for at in 0..48 {
-        let (x, y) = ((at % 8) as f32 * 118. + 8., (at / 8) as f32 * 118. + 8.);
-        place(&photos[at % 4], (x, y, 80., 60.));
+    // `LAYERS` times over (1 by default), each a few points on.
+    for layer in 0..env("LAYERS", 1_usize) {
+        let on = layer as f32 * 3.;
+        for (i, photo) in photos.iter().enumerate() {
+            let (x, y) = ((i % 2) as f32 * 440. + 40., (i / 2) as f32 * 340. + 20.);
+            place(photo, (x + on, y + on, 320., 240.));
+        }
+        for at in 0..48 {
+            let (x, y) = ((at % 8) as f32 * 118. + 8., (at / 8) as f32 * 118. + 8.);
+            place(&photos[at % 4], (x + on, y + on, 80., 60.));
+        }
     }
     drop(scene);
     let advance = move |ui: &Ui, tick: usize| {
