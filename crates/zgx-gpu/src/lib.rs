@@ -1973,8 +1973,9 @@ fn styled_glyphs<'a, const FINE: bool>(
             let mut key = p.cache_key;
             // (Shaping sets no level: `text::smoothed` without clearing one.)
             key.flags |= cosmic_text::CacheKeyFlags::from_bits_retain(u32::from(level) << 6);
-            // macOS: hinted at 1x only, as Core Text draws (`hinted_at`).
-            #[cfg(target_os = "macos")]
+            // macOS: hinted at 1x only, as Core Text draws; Linux: a system
+            // face unhinted above 1x, as Chrome draws it (`hinted_at`).
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             let key = text::hinted_at(key, scale);
             glyphs.push(Glyph {
                 key,

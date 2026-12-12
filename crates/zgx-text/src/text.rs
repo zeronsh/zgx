@@ -609,6 +609,25 @@ pub fn hinted_at(key: cosmic_text::CacheKey, scale: f32) -> cosmic_text::CacheKe
     }
     key
 }
+/// `key` for its glyph drawn at `scale` device pixels a point on Linux: a
+/// system face's (`CacheKeyFlags::SYSTEM_FACE`) unhinted above 1x, as
+/// Chrome draws it. Chrome asks fontconfig for a system font's render
+/// style at the device scale, and above 1x places glyphs within the pixel
+/// and hints none (`GetFontRenderParams`); a web font, from bytes, keeps
+/// the default style's hinting at every scale. Against Chrome 158 at 2x
+/// (dev, GPU raster), text_weights_system's mean difference fell from 2.98
+/// to 0.82 a pixel, every system font's text scene with it.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+#[inline]
+pub fn hinted_at(key: cosmic_text::CacheKey, scale: f32) -> cosmic_text::CacheKey {
+    use cosmic_text::CacheKeyFlags;
+    let mut key = key;
+    if scale > 1. && key.flags.contains(CacheKeyFlags::SYSTEM_FACE) {
+        key.flags |= CacheKeyFlags::DISABLE_HINTING;
+    }
+    key
+}
 /// The largest glyph `glyph_image` draws, in pixels: the GPU renderer's
 /// atlas side, past which it draws none either.
 #[doc(hidden)]
@@ -5345,5 +5364,41 @@ mod chrome_contrast_tables {
             (0..8).map(scale255).collect::<Vec<_>>(),
             [0, 36, 73, 109, 146, 182, 219, 255]
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod hinted_at_tests {
+    use super::hinted_at;
+    use cosmic_text::{CacheKey, CacheKeyFlags, fontdb};
+
+    fn key(flags: CacheKeyFlags) -> CacheKey {
+        CacheKey::new(
+            fontdb::ID::dummy(),
+            36,
+            13.,
+            (0., 0.),
+            fontdb::Weight::NORMAL,
+            0,
+            flags,
+        )
+        .0
+    }
+
+    /// A system face's glyph is drawn unhinted above 1x, as Chrome on Linux
+    /// draws it there; at 1x, and a font from bytes at any scale, hinted.
+    #[test]
+    fn a_system_face_is_unhinted_above_1x() {
+        let unhinted = |flags, scale| {
+            hinted_at(key(flags), scale)
+                .flags
+                .contains(CacheKeyFlags::DISABLE_HINTING)
+        };
+        let system = CacheKeyFlags::SYSTEM_FACE;
+        assert!(unhinted(system, 2.));
+        assert!(unhinted(system, 1.25));
+        assert!(!unhinted(system, 1.));
+        assert!(!unhinted(CacheKeyFlags::empty(), 2.));
+        assert!(!unhinted(CacheKeyFlags::empty(), 1.));
     }
 }
