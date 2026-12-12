@@ -538,6 +538,9 @@ pub(crate) fn value_to_v(value: &Value) -> V {
     match value {
         Value::Num(n) => V::Num(*n),
         Value::Bool(b) => V::Num(*b as u8 as f64),
+        // Nothing yet starts at 0, as anime.js reads a property an object
+        // doesn't have: a nil state animates from there, not held to the end.
+        Value::Nil => V::Num(0.),
         Value::Str(s) => match super::value::parse_str(s).kind {
             super::value::RawKind::Num(n, _) => V::Num(n),
             super::value::RawKind::Color(c) => V::Color(c),

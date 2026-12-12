@@ -8005,7 +8005,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     ui.set(
         "state",
-        lua.create_function(|lua, (key, initial): (String, Value)| {
+        lua.create_function(|lua, (key, initial): (mlua::Value, Value)| {
+            let key = state_key(lua, "state", key, &initial)?;
             let env = env(lua)?;
             let key = module_key(lua, &env, key);
             if let Some(meter) = &env.meter
@@ -8028,7 +8029,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     // restored on the next run (and kept across reloads, like `ui.state`).
     ui.set(
         "persist",
-        lua.create_function(|lua, (key, initial): (String, Value)| {
+        lua.create_function(|lua, (key, initial): (mlua::Value, Value)| {
+            let key = state_key(lua, "persist", key, &initial)?;
             let env = env(lua)?;
             let key = module_key(lua, &env, key);
             if let Some(meter) = &env.meter
@@ -8050,7 +8052,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     ui.set(
         "shared",
-        lua.create_function(|lua, (key, initial): (String, Value)| {
+        lua.create_function(|lua, (key, initial): (mlua::Value, Value)| {
+            let key = state_key(lua, "shared", key, &initial)?;
             let env = env(lua)?;
             let made = env.journal.active() && env.shared.get(&key).is_none();
             let state = State::new(env.shared.shared(&key, initial, env.root));
@@ -8390,6 +8393,34 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     // Read-only once the host's own parts are in (see `ScriptHost::run`).
     lua.globals().set("ui", ui)
+}
+
+/// A state's key, as `ui.state`, `ui.persist` and `ui.shared` take it: a
+/// string, or a number as Luau would make it one. A number with no initial
+/// value is a state's initial value given as its key (`ui.state(0)`, as
+/// Odin's `ui.state` and React's `useState` read): a state named "0" that
+/// starts as nil, which no animation or list offset can start from, so an
+/// error says so rather than an app quietly holding nil.
+fn state_key(lua: &Lua, what: &str, key: mlua::Value, initial: &Value) -> mlua::Result<String> {
+    if matches!(key, mlua::Value::Integer(_) | mlua::Value::Number(_))
+        && matches!(initial, Value::Nil)
+    {
+        return Err(state_key_is_a_value(what, &key));
+    }
+    String::from_lua(key, lua)
+}
+#[cold]
+#[inline(never)]
+fn state_key_is_a_value(what: &str, key: &mlua::Value) -> mlua::Error {
+    let key = key.to_string().unwrap_or_default();
+    let component = match what {
+        "state" => format!(", or ui.use_state({key}) in a component"),
+        _ => String::new(),
+    };
+    mlua::Error::runtime(format!(
+        "ui.{what}({key}) names a state \"{key}\" that starts as nil: \
+         ui.{what} takes a key, then the initial value (ui.{what}(\"count\", {key})){component}"
+    ))
 }
 
 /// A state key as the calling chunk names it: a required module's keys are

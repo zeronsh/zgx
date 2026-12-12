@@ -409,6 +409,8 @@ impl<K: Eq + Hash + Clone> Kept<K> {
         {
             self.up = view.top < was;
             self.ahead.moved();
+            let moves = &ui.spare().moves;
+            moves.set(moves.get().wrapping_add(1));
         }
         let range = match (shown.first(), shown.last()) {
             (Some((_, first)), Some((_, last))) => *first..*last + 1,
@@ -676,6 +678,8 @@ pub(crate) struct SpareWork {
     pub(crate) queue: std::cell::RefCell<Vec<Rc<ListAhead>>>,
     /// Every list that keeps rows.
     pub(crate) lists: std::cell::RefCell<Vec<std::rc::Weak<ListAhead>>>,
+    /// Lists' views moved, by anything (`Ui::lists_moved`).
+    pub(crate) moves: Cell<u64>,
 }
 impl crate::widgets::Ui {
     /// This window's host calls [`run_spare_work`](Self::run_spare_work)
@@ -685,6 +689,15 @@ impl crate::widgets::Ui {
     /// host's do.
     pub fn host_spare_time(&self) {
         self.spare().hosted.set(true);
+    }
+    /// How many times lists' views have moved, by anything: input, or an
+    /// animation of their offset. A host that saw this change since it last
+    /// looked has a list scrolling, though no input did it, and keeps what
+    /// the scroll draws from (decoded pictures, their textures) until it
+    /// stops.
+    #[doc(hidden)]
+    pub fn lists_moved(&self) -> u64 {
+        self.spare().moves.get()
     }
     /// Whether anything waits for spare time, to ask for a frame.
     pub fn spare_work_wanted(&self) -> bool {
