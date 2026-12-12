@@ -181,6 +181,10 @@ impl Bus {
             self.register_interface(&path, ValueInterface::new(node.clone()))
                 .await?;
         }
+        if new_interfaces.contains(Interface::EditableText) {
+            self.register_interface(&path, EditableTextInterface::new(node.clone()))
+                .await?;
+        }
 
         Ok(())
     }
@@ -238,6 +242,10 @@ impl Bus {
         }
         if old_interfaces.contains(Interface::Value) {
             self.unregister_interface::<ValueInterface>(&path).await?;
+        }
+        if old_interfaces.contains(Interface::EditableText) {
+            self.unregister_interface::<EditableTextInterface>(&path)
+                .await?;
         }
 
         Ok(())
