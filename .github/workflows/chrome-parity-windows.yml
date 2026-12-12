@@ -56,6 +56,18 @@ jobs:
           }
           "WASM_BINDGEN=$root/bin/wasm-bindgen.exe" >> $env:GITHUB_ENV
       - run: cargo build -p zgx-gpu --example chrome_parity --locked
+      - name: scratch diagnostic
+        continue-on-error: true
+        run: cargo run -p zgx-text --example lh2x_win_faces --locked
+      - name: scratch face tests
+        continue-on-error: true
+        run: cargo test -p zgx-text --lib --locked direct_write_faces
+      - name: scratch font files
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Get-ChildItem C:\Windows\Fonts\segoeui*, C:\Windows\Fonts\segui* | Select-Object Name, Length | Out-String -Width 200
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts' | Out-String -Width 300 -Stream | Select-String -Pattern 'Segoe UI'
       - run: cargo build -p zgx-dom --example dom_parity --target wasm32-unknown-unknown --release --locked
       - name: Chrome for Testing's headless shell
         shell: pwsh
