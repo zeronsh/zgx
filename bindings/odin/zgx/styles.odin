@@ -994,6 +994,12 @@ areas_followed :: #force_inline proc(s: Str) -> Group {return followed(.Areas, T
 areas :: proc {areas_text, areas_followed}
 
 @(private = "file")
+bg_attachment_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Attachment, v)}
+@(private = "file")
+bg_attachment_followed :: #force_inline proc(s: Str) -> Group {return followed(.Bg_Attachment, TAG_STATE_STR, rawptr(s))}
+bg_attachment :: proc {bg_attachment_text, bg_attachment_followed}
+
+@(private = "file")
 bg_clip_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Clip, v)}
 @(private = "file")
 bg_clip_followed :: #force_inline proc(s: Str) -> Group {return followed(.Bg_Clip, TAG_STATE_STR, rawptr(s))}
@@ -1064,6 +1070,12 @@ border_image_width_text :: #force_inline proc(v: string) -> Prop {return text_pr
 @(private = "file")
 border_image_width_followed :: #force_inline proc(s: Str) -> Group {return followed(.Border_Image_Width, TAG_STATE_STR, rawptr(s))}
 border_image_width :: proc {border_image_width_text, border_image_width_followed}
+
+@(private = "file")
+isolation_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Isolation, v)}
+@(private = "file")
+isolation_followed :: #force_inline proc(s: Str) -> Group {return followed(.Isolation, TAG_STATE_STR, rawptr(s))}
+isolation :: proc {isolation_text, isolation_followed}
 
 @(private = "file")
 border_style_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Border_Style, v)}
