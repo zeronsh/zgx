@@ -10071,6 +10071,7 @@ fn mount_flagged(
             },
             corrections: flags & AUTOCORRECT != 0,
         };
+        editor.set_corrected(asked.corrections);
         crate::editor_autocorrect::mount(ui, editor.clone(), platform, asked);
     }
     if flags & WINDOW_DRAG != 0 {
