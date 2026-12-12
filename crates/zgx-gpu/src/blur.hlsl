@@ -108,10 +108,16 @@ float4 tap(int2 start, int x_2, int y_2, float2 size)
     return _e14;
 }
 
-int mirror(int x_3, int n)
+int2 mirrored(int2 x_3, int2 lo, int2 hi)
 {
-    int m = ((x_3 < int(0)) ? asint(asuint(int(-1)) - asuint(x_3)) : x_3);
-    return clamp(((m >= n) ? asint(asuint(asint(asuint(asint(asuint(int(2)) * asuint(n))) - asuint(int(1)))) - asuint(m)) : m), int(0), asint(asuint(n) - asuint(int(1))));
+    int2 m = ((x_3 < lo) ? asint(asuint(asint(asuint(asint(asuint(int(2)) * asuint(lo))) - asuint((int(1)).xx))) - asuint(x_3)) : x_3);
+    return clamp(((m >= hi) ? asint(asuint(asint(asuint(asint(asuint(int(2)) * asuint(hi))) - asuint((int(1)).xx))) - asuint(m)) : m), lo, asint(asuint(hi) - asuint((int(1)).xx)));
+}
+
+int mirror(int x_4, int n)
+{
+    int m_1 = ((x_4 < int(0)) ? asint(asuint(int(-1)) - asuint(x_4)) : x_4);
+    return clamp(((m_1 >= n) ? asint(asuint(asint(asuint(asint(asuint(int(2)) * asuint(n))) - asuint(int(1)))) - asuint(m_1)) : m_1), int(0), asint(asuint(n) - asuint(int(1))));
 }
 
 int2 naga_f2i32(float2 value) {
@@ -144,7 +150,7 @@ float4 along(Vertex v_7, int2 step_)
     float4 sum_2 = (float4)0;
     float total = 1.0;
     int i_1 = int(1);
-    bool local_1 = (bool)0;
+    bool local_2 = (bool)0;
     int k = (int)0;
 
     Slot s = ConstructSlot(asfloat(slots.Load4(v_7.index*48+0)), asfloat(slots.Load4(v_7.index*48+16)), asuint(slots.Load4(v_7.index*48+32)));
@@ -194,11 +200,11 @@ float4 along(Vertex v_7, int2 step_)
             int _e64 = i_1;
             if ((asint(asuint(asint(asuint(at) - asuint(_e64))) - asuint(int(1))) >= int(0))) {
                 int _e72 = i_1;
-                local_1 = (asint(asuint(asint(asuint(at) + asuint(_e72))) + asuint(int(1))) < extent);
+                local_2 = (asint(asuint(asint(asuint(at) + asuint(_e72))) + asuint(int(1))) < extent);
             } else {
-                local_1 = false;
+                local_2 = false;
             }
-            bool _e78 = local_1;
+            bool _e78 = local_2;
             if (_e78) {
                 int _e79 = i_1;
                 float2 offset = (axis * (float(_e79) + (wb / (wa + wb))));
@@ -365,60 +371,68 @@ float4 fs_reduce(FragmentInput_fs_reduce fragmentinput_fs_reduce) : SV_Target0
     Vertex v = { fragmentinput_fs_reduce.p_8, fragmentinput_fs_reduce.index_2 };
     float4 sum = (0.0).xxxx;
     bool local = (bool)0;
+    bool local_1 = (bool)0;
     int y = int(0);
     int x = (int)0;
-    int y_1 = (int)0;
+    int y_1 = int(0);
     int x_1 = (int)0;
 
     Slot s_3 = ConstructSlot(asfloat(slots.Load4(v.index*48+0)), asfloat(slots.Load4(v.index*48+16)), asuint(slots.Load4(v.index*48+32)));
     Blur b_6 = ConstructBlur(asfloat(blurs.Load4(s_3.owner.x*144+0)), asfloat(blurs.Load4(s_3.owner.x*144+16)), asfloat(blurs.Load4(s_3.owner.x*144+32)), asfloat(blurs.Load4(s_3.owner.x*144+48)), asuint(blurs.Load4(s_3.owner.x*144+64)), asfloat(blurs.Load4(s_3.owner.x*144+80)), asfloat(blurs.Load4(s_3.owner.x*144+96)), asfloat(blurs.Load4(s_3.owner.x*144+112)), asfloat(blurs.Load4(s_3.owner.x*144+128)));
     int f = naga_f2i32(s_3.region.z);
     int2 start_1 = asint(asuint(naga_f2i32(s_3.region.xy)) + asuint(asint(asuint(asint(asuint(naga_f2i32(v.p.xy)) - asuint(naga_f2i32(s_3.atlas.xy)))) * asuint(f))));
-    int2 end = min(asint(asuint(start_1) + asuint((f).xx)), naga_f2i32(b_6.area.zw));
+    int2 lo_1 = naga_f2i32(b_6.area.xy);
+    int2 hi_1 = naga_f2i32(b_6.area.zw);
     if ((f > int(1))) {
-        local = all((asint(asuint(end) - asuint(start_1)) == (f).xx));
+        local = all((start_1 >= lo_1));
     } else {
         local = false;
     }
-    bool _e43 = local;
-    if (_e43) {
+    bool _e41 = local;
+    if (_e41) {
+        local_1 = all((asint(asuint(start_1) + asuint((f).xx)) <= hi_1));
+    } else {
+        local_1 = false;
+    }
+    bool _e49 = local_1;
+    if (_e49) {
         float2 size_2 = float2(NagaDimensions2D(source));
         switch(f) {
             case 2: {
-                float4 _e47 = sum;
-                const float4 _e50 = tap(start_1, int(0), int(0), size_2);
-                sum = (_e47 + _e50);
+                float4 _e53 = sum;
+                const float4 _e56 = tap(start_1, int(0), int(0), size_2);
+                sum = (_e53 + _e56);
                 break;
             }
             case 4: {
-                float4 _e52 = sum;
-                const float4 _e55 = tap(start_1, int(0), int(0), size_2);
-                sum = (_e52 + _e55);
-                float4 _e57 = sum;
-                const float4 _e60 = tap(start_1, int(2), int(0), size_2);
-                sum = (_e57 + _e60);
-                float4 _e62 = sum;
-                const float4 _e65 = tap(start_1, int(0), int(2), size_2);
-                sum = (_e62 + _e65);
-                float4 _e67 = sum;
-                const float4 _e70 = tap(start_1, int(2), int(2), size_2);
-                sum = (_e67 + _e70);
+                float4 _e58 = sum;
+                const float4 _e61 = tap(start_1, int(0), int(0), size_2);
+                sum = (_e58 + _e61);
+                float4 _e63 = sum;
+                const float4 _e66 = tap(start_1, int(2), int(0), size_2);
+                sum = (_e63 + _e66);
+                float4 _e68 = sum;
+                const float4 _e71 = tap(start_1, int(0), int(2), size_2);
+                sum = (_e68 + _e71);
+                float4 _e73 = sum;
+                const float4 _e76 = tap(start_1, int(2), int(2), size_2);
+                sum = (_e73 + _e76);
                 break;
             }
             case 8: {
-                int2 m_1 = asint(asuint(int(2)) * asuint(naga_f2i32(v.p.xy)));
-                float4 _e77 = sum;
-                float4 _e80 = original.Load(int3(m_1, int(0)));
-                sum = (_e77 + _e80);
-                float4 _e82 = sum;
-                float4 _e89 = original.Load(int3(asint(asuint(m_1) + asuint(int2(int(1), int(0)))), int(0)));
-                sum = (_e82 + _e89);
-                float4 _e91 = sum;
-                float4 _e98 = original.Load(int3(asint(asuint(m_1) + asuint(int2(int(0), int(1)))), int(0)));
-                sum = (_e91 + _e98);
-                float4 _e100 = sum;
-                float4 _e107 = original.Load(int3(asint(asuint(m_1) + asuint(int2(int(1), int(1)))), int(0)));
-                sum = (_e100 + _e107);
+                int2 m_2 = asint(asuint(int(2)) * asuint(naga_f2i32(v.p.xy)));
+                float4 _e83 = sum;
+                float4 _e86 = original.Load(int3(m_2, int(0)));
+                sum = (_e83 + _e86);
+                float4 _e88 = sum;
+                float4 _e95 = original.Load(int3(asint(asuint(m_2) + asuint(int2(int(1), int(0)))), int(0)));
+                sum = (_e88 + _e95);
+                float4 _e97 = sum;
+                float4 _e104 = original.Load(int3(asint(asuint(m_2) + asuint(int2(int(0), int(1)))), int(0)));
+                sum = (_e97 + _e104);
+                float4 _e106 = sum;
+                float4 _e113 = original.Load(int3(asint(asuint(m_2) + asuint(int2(int(1), int(1)))), int(0)));
+                sum = (_e106 + _e113);
                 break;
             }
             default: {
@@ -428,12 +442,12 @@ float4 fs_reduce(FragmentInput_fs_reduce fragmentinput_fs_reduce) : SV_Target0
                     if (all(loop_bound_2 == uint2(0u, 0u))) { break; }
                     loop_bound_2 -= uint2(loop_bound_2.y == 0u, 1u);
                     if (!loop_init_2) {
-                        int _e125 = y;
-                        y = asint(asuint(_e125) + asuint(int(2)));
+                        int _e131 = y;
+                        y = asint(asuint(_e131) + asuint(int(2)));
                     }
                     loop_init_2 = false;
-                    int _e111 = y;
-                    if ((_e111 < f)) {
+                    int _e117 = y;
+                    if ((_e117 < f)) {
                     } else {
                         break;
                     }
@@ -445,21 +459,21 @@ float4 fs_reduce(FragmentInput_fs_reduce fragmentinput_fs_reduce) : SV_Target0
                             if (all(loop_bound_3 == uint2(0u, 0u))) { break; }
                             loop_bound_3 -= uint2(loop_bound_3.y == 0u, 1u);
                             if (!loop_init_3) {
-                                int _e122 = x;
-                                x = asint(asuint(_e122) + asuint(int(2)));
+                                int _e128 = x;
+                                x = asint(asuint(_e128) + asuint(int(2)));
                             }
                             loop_init_3 = false;
-                            int _e115 = x;
-                            if ((_e115 < f)) {
+                            int _e121 = x;
+                            if ((_e121 < f)) {
                             } else {
                                 break;
                             }
                             {
-                                float4 _e117 = sum;
-                                int _e118 = x;
-                                int _e119 = y;
-                                const float4 _e120 = tap(start_1, _e118, _e119, size_2);
-                                sum = (_e117 + _e120);
+                                float4 _e123 = sum;
+                                int _e124 = x;
+                                int _e125 = y;
+                                const float4 _e126 = tap(start_1, _e124, _e125, size_2);
+                                sum = (_e123 + _e126);
                             }
                         }
                     }
@@ -467,54 +481,54 @@ float4 fs_reduce(FragmentInput_fs_reduce fragmentinput_fs_reduce) : SV_Target0
                 break;
             }
         }
-        float4 _e128 = sum;
-        return ((_e128 * 4.0) / (float(asint(asuint(f) * asuint(f)))).xxxx);
+        float4 _e134 = sum;
+        return ((_e134 * 4.0) / (float(asint(asuint(f) * asuint(f)))).xxxx);
     }
-    y_1 = start_1.y;
     uint2 loop_bound_4 = uint2(4294967295u, 4294967295u);
     bool loop_init_4 = true;
     while(true) {
         if (all(loop_bound_4 == uint2(0u, 0u))) { break; }
         loop_bound_4 -= uint2(loop_bound_4.y == 0u, 1u);
         if (!loop_init_4) {
-            int _e157 = y_1;
-            y_1 = asint(asuint(_e157) + asuint(int(1)));
+            int _e163 = y_1;
+            y_1 = asint(asuint(_e163) + asuint(int(1)));
         }
         loop_init_4 = false;
-        int _e137 = y_1;
-        if ((_e137 < end.y)) {
+        int _e143 = y_1;
+        if ((_e143 < f)) {
         } else {
             break;
         }
         {
-            x_1 = start_1.x;
+            x_1 = int(0);
             uint2 loop_bound_5 = uint2(4294967295u, 4294967295u);
             bool loop_init_5 = true;
             while(true) {
                 if (all(loop_bound_5 == uint2(0u, 0u))) { break; }
                 loop_bound_5 -= uint2(loop_bound_5.y == 0u, 1u);
                 if (!loop_init_5) {
-                    int _e154 = x_1;
-                    x_1 = asint(asuint(_e154) + asuint(int(1)));
+                    int _e160 = x_1;
+                    x_1 = asint(asuint(_e160) + asuint(int(1)));
                 }
                 loop_init_5 = false;
-                int _e142 = x_1;
-                if ((_e142 < end.x)) {
+                int _e147 = x_1;
+                if ((_e147 < f)) {
                 } else {
                     break;
                 }
                 {
-                    float4 _e145 = sum;
-                    int _e147 = x_1;
-                    int _e148 = y_1;
-                    float4 _e151 = source.Load(int3(int2(_e147, _e148), int(0)));
-                    sum = (_e145 + _e151);
+                    float4 _e149 = sum;
+                    int _e151 = x_1;
+                    int _e152 = y_1;
+                    const int2 _e155 = mirrored(asint(asuint(start_1) + asuint(int2(_e151, _e152))), lo_1, hi_1);
+                    float4 _e157 = source.Load(int3(_e155, int(0)));
+                    sum = (_e149 + _e157);
                 }
             }
         }
     }
-    float4 _e159 = sum;
-    return (_e159 / (float(max(asint(asuint(asint(asuint(end.x) - asuint(start_1.x))) * asuint(asint(asuint(end.y) - asuint(start_1.y)))), int(1)))).xxxx);
+    float4 _e165 = sum;
+    return (_e165 / (float(asint(asuint(f) * asuint(f)))).xxxx);
 }
 
 float4 fs_reduce4_(FragmentInput_fs_reduce4_ fragmentinput_fs_reduce4_) : SV_Target0
