@@ -78,3 +78,33 @@ jobs:
           Get-WinUserLanguageList | Format-List LanguageTag, InputMethodTips
           Get-ChildItem HKLM:\SOFTWARE\Microsoft\CTF\TIP | ForEach-Object { $_.PSChildName + ' ' + (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).Description }
           python -c "import ctypes; u=ctypes.windll.user32; n=u.GetKeyboardLayoutList(0,None); a=(ctypes.c_void_p*n)(); u.GetKeyboardLayoutList(n,a); print('layouts', [hex(h or 0) for h in a])"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: false
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: windows
+      - run: cargo build -p zgx-desktop --example atspi_text --locked
+      # UI Automation's COM client, for its TextEdit events.
+      - run: python -m pip install --disable-pip-version-check comtypes==1.4.8
+      - name: Surveys
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\survey"
+          foreach ($ime in 'japanese', 'chinese') {
+            foreach ($app in 'zgx', 'win32', 'wpf') {
+              python scripts/windows_ime_survey.py --app $app --binary target/debug/examples/atspi_text.exe --ime $ime --output "$out\$ime-$app"
+            }
+            python scripts/windows_ime_survey.py --compare "$out\$ime-zgx\ime.json" "$out\$ime-win32\ime.json" "$out\$ime-wpf\ime.json" | Tee-Object "$out\compare-$ime.txt"
+          }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ime-survey-windows
+          path: ${{ runner.temp }}/survey
+          retention-days: 14
