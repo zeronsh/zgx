@@ -53,15 +53,13 @@ def metrics(path, index=0):
 
 
 def zgx_monospace():
-    """The family zgx draws `monospace` in on Linux (`font_cache.rs`):
-    cosmic-text's own, Noto Sans Mono, where it has an upright face, else
-    the first of a common list that does, else what fontconfig matches.
-    (Chrome takes fontconfig's match: where the two differ, so do their
-    monospace faces.)"""
+    """The family zgx draws `monospace` in on Linux (`font_cache.rs`'s
+    `alias_families`), as Chrome does: Courier New, or a face fontconfig's
+    metric aliases give for it (Liberation Mono, Cousine), where one has an
+    upright face; else fontconfig's monospace."""
     out = subprocess.check_output(["fc-list", ":slant=0", "family"], text=True)
     upright = {name.strip() for line in out.splitlines() for name in line.split(",")}
-    for name in ["Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Ubuntu Mono",
-                 "Cascadia Mono", "Source Code Pro", "Hack", "Fira Mono", "Noto Mono"]:
+    for name in ["Courier New", "Liberation Mono", "Cousine"]:
         if name in upright:
             return name
     return "monospace"
