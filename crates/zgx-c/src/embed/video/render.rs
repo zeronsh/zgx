@@ -211,3 +211,56 @@ pub(super) fn tell_entering(
         unsafe { enter(data, user, entering) }
     }
 }
+
+/// A still: a composition's frame, drawn.
+pub struct Still(pub(super) zgx_video::Still);
+/// Hears a still drawn, the caller's to let go (`zgx_video_still_release`).
+pub type StillFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, still: *mut Still);
+/// Hears that a file is written.
+pub type WrittenFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void);
+/// `still` told to `done`, or let go if no one hears it.
+///
+/// # Safety
+/// `still` is live and the caller's, `done` the caller's.
+pub(super) unsafe fn told_still(
+    still: *mut Still,
+    done: Option<StillFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    match done {
+        // SAFETY: the caller's.
+        Some(done) => unsafe { done(data, user, still) },
+        // SAFETY: the caller's: made by `Box::into_raw`.
+        None => drop(unsafe { Box::from_raw(still) }),
+    }
+}
+/// Its size in pixels, and its pixels (RGBA, a row at a time, `width * 4`
+/// bytes a row), lent while it lives.
+///
+/// # Safety
+/// `still` is live; `size` holds two.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_still_pixels(
+    still: *const Still,
+    size: *mut [u32; 2],
+    len: *mut usize,
+) -> *const u8 {
+    // SAFETY: the caller's.
+    let still = unsafe { &(*still).0 };
+    // SAFETY: the caller's.
+    unsafe {
+        *size = [still.width, still.height];
+        *len = still.pixels.len();
+    }
+    still.pixels.as_ptr()
+}
+/// # Safety
+/// `still` came from `zgx_video_render_still` or its `_then`, let go once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_still_release(still: *mut Still) {
+    if !still.is_null() {
+        // SAFETY: the caller's.
+        drop(unsafe { Box::from_raw(still) });
+    }
+}

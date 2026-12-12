@@ -25,7 +25,9 @@
 // WebGPU into a canvas: a red cube, lit, on a dark gray background. And a
 // composition exported to a WebM in the page's folder
 // (`ui.render_video_then`), and a view's composition to PNGs there
-// (`ui.render_view_then`).
+// (`ui.render_view_then`), and a still of a composition drawn, no wider
+// than 32 pixels, and written as a PNG there (`ui.render_still_then`,
+// `ui.write_still_png_then`).
 //
 //	bindings/odin/web/build.sh bindings/odin/tests/web target/odin-web-hello \
 //	  -collection:lib=bindings/odin -collection:foreign=<folder>
@@ -54,6 +56,7 @@ folder_path: string
 folder_listed: string
 export_said: ui.Str
 view_said: ui.Str
+still_said: ui.Str
 main_returned: bool
 window_said: ui.Str
 notes: ui.Window_Id
@@ -175,6 +178,30 @@ export_view :: proc() {
 		}
 		ui.set(view_said, fmt.tprintf("view exported %d frames %dx%d", r.frames, r.width, r.height))
 	})
+}
+// A still of `Tone`'s frame 3, no wider than 32 pixels: its left red and
+// its right blue, written as a PNG in the page's folder.
+draw_still :: proc() {
+	if folder_path == "" {
+		ui.set(still_said, "no folder to write to")
+		return
+	}
+	ui.render_still_then({script = VIDEO, composition = "Tone"}, 3, proc(s: ui.Video_Still, err: string) {
+		if err != "" {
+			ui.set(still_said, fmt.tprintf("still failed: %s", err))
+			return
+		}
+		pixels, w, h := ui.still_pixels(s)
+		at := proc(pixels: []u8, w, x, y: int) -> []u8 {return pixels[(y * w + x) * 4:][:4]}
+		left, right := at(pixels, w, 4, h / 2), at(pixels, w, w - 5, h / 2)
+		red := left[0] > 160 && left[2] < 90
+		blue := right[2] > 160 && right[0] < 90
+		ui.set(still_said, fmt.tprintf("still %dx%d red %v blue %v", w, h, red, blue))
+		ui.write_still_png_then(s, fmt.tprintf("%s/still.png", folder_path), proc(err: string) {
+			ui.set(still_said, fmt.tprintf("%s, %s", ui.peek(still_said), err if err != "" else "written"))
+		})
+		ui.release_still(s)
+	}, 32)
 }
 // The folder kept on an earlier visit.
 find_folder :: proc() {
@@ -313,6 +340,7 @@ app :: proc() -> ui.Node {
 	folder_said = ui.state("folder waits")
 	export_said = ui.state("export waits")
 	view_said = ui.state("view export waits")
+	still_said = ui.state("still waits")
 	window_said = ui.state("window waits")
 	settings_open = ui.state(false)
 	settings_said = ui.state("settings waits")
@@ -367,6 +395,8 @@ app :: proc() -> ui.Node {
 		ui.text({export_said}),
 		ui.button({ui.on_click(export_view), "Export view"}),
 		ui.text({view_said}),
+		ui.button({ui.on_click(draw_still), "Still"}),
+		ui.text({still_said}),
 		ui.button({ui.on_click(open_notes), "Open window"}),
 		ui.text({window_said}),
 		ui.button({ui.on_click(open_settings), "Settings"}),

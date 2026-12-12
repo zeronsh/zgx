@@ -499,6 +499,67 @@ write_still_png :: proc(s: Video_Still, path: string) -> string {
 	return video_why()
 }
 release_still :: proc(s: Video_Still) {zgx_video_still_release(rawptr(s))}
+// `render_still`, the still (yours to release) told to `done`, or why not
+// (`err`, temporary), rather than returned: in a page (the library's
+// `video-render`), once drawn through the browser's WebGPU at the page's
+// later turns; on the desktop, before it returns.
+render_still_then :: proc(options: Video_Render_Options, frame: int, done: proc(still: Video_Still, err: string), max_width := 0) {
+	video_calls()
+	o := raw_render_options(options)
+	then := new_clone(Still_Then{done = done, allocator = context.allocator})
+	zgx_video_render_still_then(&o, u64(max(frame, 0)), u32(max(max_width, 0)), still_then_done, still_then_error, then, nil)
+}
+@(private)
+Still_Then :: struct {
+	done:      proc(still: Video_Still, err: string),
+	allocator: runtime.Allocator,
+}
+@(private)
+still_then_done :: proc "c" (data, _: rawptr, still: rawptr) {
+	context = handler_context
+	then := (^Still_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done(Video_Still(still), "")
+}
+@(private)
+still_then_error :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	then := (^Still_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done(nil, strings.clone(string(at[:len]), context.temp_allocator))
+}
+// `write_still_png`, `done` told once it's written, or why not (`err`,
+// temporary): in a page, at its later turns, where the page may write (a
+// folder `open_folder` gave, a file `save_file` gave); on the desktop,
+// before it returns. `s` may be released once the call returns.
+write_still_png_then :: proc(s: Video_Still, path: string, done: proc(err: string)) {
+	video_calls()
+	then := new_clone(Written_Then{done = done, allocator = context.allocator})
+	zgx_video_still_write_png_then(rawptr(s), raw_str(path), written_then_done, written_then_error, then, nil)
+}
+@(private)
+Written_Then :: struct {
+	done:      proc(err: string),
+	allocator: runtime.Allocator,
+}
+@(private)
+written_then_done :: proc "c" (data, _: rawptr) {
+	context = handler_context
+	then := (^Written_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done("")
+}
+@(private)
+written_then_error :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	then := (^Written_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done(strings.clone(string(at[:len]), context.temp_allocator))
+}
 
 // A composition a script declares: its name, measure and props (JSON: what
 // it's given, its defaults, and what each may be), lent for the call.

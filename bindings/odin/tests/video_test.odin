@@ -153,6 +153,12 @@ a_view_renders_to_numbered_pngs :: proc(t: ^testing.T) {
 }
 
 @(private = "file")
+still_said: struct {
+	still:   ui.Video_Still,
+	err:     string,
+	written: bool,
+}
+@(private = "file")
 view_then_said: struct {
 	report: ui.Video_Render_Report,
 	err:    string,
@@ -338,6 +344,32 @@ a_scripts_compositions_are_listed_stilled_and_filmed :: proc(t: ^testing.T) {
 		os.remove(png)
 		ui.release_still(still)
 	}
+	// Told rather than returned: on the desktop, before each call returns.
+	still_said = {}
+	ui.render_still_then({script = dir, composition = "Dot", props = `{"color": "#0000ff"}`}, 0, proc(s: ui.Video_Still, err: string) {
+		still_said.still, still_said.err = s, strings.clone(err)
+	}, 20)
+	testing.expect_value(t, still_said.err, "")
+	delete(still_said.err)
+	if still_said.still != nil {
+		pixels, w, h := ui.still_pixels(still_said.still)
+		// No wider than 20 pixels: half its size.
+		testing.expect(t, w == 20 && h == 10)
+		testing.expect_value(t, pixel(pixels, w, 15, 5), [4]u8{0, 0, 255, 255})
+		png := scratch("still-then.png")
+		ui.write_still_png_then(still_said.still, png, proc(err: string) {still_said.err = strings.clone(err); still_said.written = true})
+		testing.expect(t, still_said.written)
+		testing.expect_value(t, still_said.err, "")
+		delete(still_said.err)
+		testing.expect(t, os.exists(png))
+		os.remove(png)
+		ui.release_still(still_said.still)
+	}
+	ui.render_still_then({script = dir, composition = "Dot"}, 1000, proc(s: ui.Video_Still, err: string) {
+		still_said.still, still_said.err = s, strings.clone(err)
+	})
+	testing.expect(t, still_said.still == nil && still_said.err != "")
+	delete(still_said.err)
 
 	film, ferr := ui.script_film({script = dir})
 	testing.expect_value(t, ferr, "")
