@@ -879,6 +879,8 @@ pub(crate) struct LayerStyles {
     pub(crate) css_filter: Option<crate::decoration::CssFilter>,
     /// `Styled::css_clip_path`.
     pub(crate) clip_path: Option<crate::decoration::CssClipPath>,
+    /// `Styled::css_backdrop_filter`, as given (the DOM writes it).
+    pub(crate) backdrop_filter: Option<crate::decoration::CssFilter>,
 }
 impl ColdStyles {
     /// What paints it as a layer, to set one.
@@ -901,6 +903,11 @@ impl ColdStyles {
     #[cfg(feature = "dom")]
     pub(crate) fn css_filter(&self) -> Option<&crate::decoration::CssFilter> {
         self.layers.as_ref()?.css_filter.as_ref()
+    }
+    /// `Styled::css_backdrop_filter`.
+    #[cfg(feature = "dom")]
+    pub(crate) fn backdrop_filter(&self) -> Option<&crate::decoration::CssFilter> {
+        self.layers.as_ref()?.backdrop_filter.as_ref()
     }
     /// `Styled::css_clip_path`.
     pub(crate) fn clip_path(&self) -> Option<&crate::decoration::CssClipPath> {
@@ -3136,6 +3143,28 @@ pub trait Styled: Sized {
             .get_or_insert_default()
             .layers_mut()
             .css_filter = Some(filter);
+        self
+    }
+    /// CSS's `backdrop-filter` (`CssFilter::parse`): what lies behind the
+    /// view, inside its box and rounded corners, through the filter's
+    /// functions, under the view's own paint. `blur()` is `backdrop_blur`;
+    /// the colour functions are `backdrop_colors`, applied after the blur,
+    /// in order. `opacity()` and a `drop-shadow()` draw nothing behind.
+    #[doc(hidden)]
+    fn css_backdrop_filter(mut self, filter: crate::decoration::CssFilter) -> Self {
+        let (blur, colors) = crate::css_filter::backdrop_plan(&filter);
+        if blur > 0. {
+            self = self.blur(blur);
+        }
+        if !colors.is_empty() {
+            self = self.backdrop_colors(&colors);
+        }
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .layers_mut()
+            .backdrop_filter = Some(filter);
         self
     }
     #[doc(hidden)]

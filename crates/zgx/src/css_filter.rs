@@ -193,6 +193,34 @@ impl CssFilter {
     }
 }
 
+/// What a `CssFilter` as a node's `backdrop-filter` sets
+/// (`Styled::css_backdrop_filter`): its backdrop blur's deviation, and its
+/// colour functions in order, which the renderer applies after the blur
+/// (`Styled::backdrop_colors`). `opacity()` and a drop shadow draw nothing
+/// behind.
+pub(crate) fn backdrop_plan(filter: &CssFilter) -> (f32, Vec<crate::scene::ColorFunction>) {
+    use crate::scene::ColorFunction as C;
+    let mut blur = 0f32;
+    let mut colors = Vec::new();
+    for f in filter.functions.iter() {
+        colors.push(match *f {
+            FilterFunction::Blur(r) => {
+                blur = blur.hypot(r.max(0.));
+                continue;
+            }
+            FilterFunction::Brightness(a) => C::Brightness(a),
+            FilterFunction::Contrast(a) => C::Contrast(a),
+            FilterFunction::Grayscale(a) => C::Grayscale(a),
+            FilterFunction::Saturate(a) => C::Saturate(a),
+            FilterFunction::HueRotate(d) => C::HueRotate(d),
+            FilterFunction::Invert(a) => C::Invert(a),
+            FilterFunction::Sepia(a) => C::Sepia(a),
+            _ => continue,
+        });
+    }
+    (blur, colors)
+}
+
 /// What a node paints with to look as a `CssFilter` does.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FilterPlan {
@@ -503,6 +531,23 @@ fn num(v: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As a backdrop filter: its blur the backdrop blur, every colour
+    /// function in order after it, opacity and a drop shadow nothing.
+    #[test]
+    fn a_backdrop_filter_plans_its_blur_and_colours() {
+        use crate::scene::ColorFunction as C;
+        let plan = |css: &str| backdrop_plan(&CssFilter::parse(css).unwrap());
+        assert_eq!(plan("blur(3px)"), (3., vec![]));
+        assert_eq!(plan("drop-shadow(2px 3px 8px #ff0000)"), (0., vec![]));
+        assert_eq!(
+            plan("opacity(0.5) blur(2px) brightness(0.5) invert(1) hue-rotate(90deg)"),
+            (
+                2.,
+                vec![C::Brightness(0.5), C::Invert(1.), C::HueRotate(90.)]
+            )
+        );
+    }
 
     /// Every function read with its units and defaults, written back as
     /// CSS, and read again the same.

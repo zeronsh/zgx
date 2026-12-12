@@ -2501,7 +2501,11 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         .and_then(|rare| rare.cold.as_deref())
         .and_then(|cold| cold.backdrop_colors.as_deref())
         .unwrap_or_default();
-    if o.blur.get().is_some() || !colors.is_empty() {
+    // CSS's own `backdrop-filter`, as given (`Styled::css_backdrop_filter`):
+    // what the blur and colours were made from.
+    if let Some(given) = (s.rare.as_ref()).and_then(|r| r.cold.as_ref()?.backdrop_filter()) {
+        let _ = write!(css, "backdrop-filter:{};", given.css());
+    } else if o.blur.get().is_some() || !colors.is_empty() {
         css.push_str("backdrop-filter:");
         if let Some(blur) = o.blur.get() {
             let _ = write!(css, "blur({}px) ", num(blur));

@@ -252,6 +252,48 @@ fn css_filters_clamp_each_step_as_css_does() {
     }
 }
 
+/// CSS's `backdrop-filter` (`css_backdrop_filter`): what lies behind a pane
+/// shows through the filter's colour steps inside its rounded box, its own
+/// paint over that, and what lies outside (past a corner too) as it is.
+#[test]
+fn backdrop_filters_colour_what_lies_behind() {
+    use zgx::compose::prelude::*;
+    use zgx::decoration::CssFilter;
+    use zgx::widgets::Ui;
+    let _gpu = gpu_fixture();
+    const BLUE: Color = Color(0, 0, 255, 255);
+    let cases: [(&str, [u8; 3]); 3] = [
+        ("grayscale(1)", [54, 54, 54]),
+        ("invert(1)", [0, 255, 255]),
+        ("brightness(0.5)", [128, 0, 0]),
+    ];
+    for (css, expected) in cases {
+        let filter = CssFilter::parse(css).unwrap_or_else(|| panic!("{css} reads"));
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+        let pane = div()
+            .size(60., 60.)
+            .rounded(10.)
+            .css_backdrop_filter(filter)
+            .child(div().size(10., 10.).bg(BLUE));
+        ui.mount(div().size(100., 100.).p(20.).bg(RED).child(pane));
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let wanted = [expected[0], expected[1], expected[2], 255];
+        for (at, wanted, what) in [
+            ((50, 50), wanted, "behind"),
+            ((25, 25), [0, 0, 255, 255], "its own paint"),
+            ((10, 50), [255, 0, 0, 255], "outside"),
+            ((21, 78), [255, 0, 0, 255], "past its corner"),
+        ] {
+            let got = pixel(&pixels, at.0, at.1);
+            assert!(near(got, wanted), "{css} {what}: {got:?}, not {wanted:?}");
+        }
+    }
+}
+
 /// CSS's `clip-path` (`css_clip_path`) cuts a box to its shape: inside
 /// the circle, the box as it is; outside it, nothing; on its edge, the
 /// pixel's share. Laid out again larger, its mask is made again.

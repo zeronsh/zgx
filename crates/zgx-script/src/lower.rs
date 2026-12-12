@@ -11114,6 +11114,14 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
                 None => s,
             }
         }
+        // CSS's `backdrop-filter`, its functions in order; one zgx can't
+        // read, none.
+        (BackdropFilter, Lit::Str(v)) => {
+            match zgx::decoration::CssFilter::parse_with(v, &crate::node::parse_color) {
+                Some(filter) => s.css_backdrop_filter(filter),
+                None => s,
+            }
+        }
         // CSS's `clip-path`; one zgx can't read, none.
         (ClipPath, Lit::Str(v)) => match zgx::decoration::CssClipPath::parse(v) {
             Some(clip) => s.css_clip_path(clip),

@@ -1,6 +1,6 @@
-//! CSS's `filter` (`css_filter`) and `mix-blend-mode` (`blend`), against
-//! Chrome's.
-use super::{BLUE, PAPER, Scene, css, placed, rect, scene};
+//! CSS's `filter` (`css_filter`), `backdrop-filter` (`css_backdrop_filter`)
+//! and `mix-blend-mode` (`blend`), against Chrome's.
+use super::{BLUE, INK, PAPER, Scene, css, el, placed, rect, scene};
 use zgx::compose::prelude::*;
 use zgx::decoration::CssFilter;
 use zgx::scene::{BlendMode, Color};
@@ -75,6 +75,31 @@ fn blended(x: f32, y: f32, mode: &str) -> (View, String) {
             css(orange),
             css(teal)
         ),
+    )
+}
+
+/// Red, gold, green, blue, violet and ink bands, `h` tall in all, for a
+/// backdrop filter to change.
+fn bands(x: f32, y: f32, w: f32, h: f32) -> Vec<(View, String)> {
+    let violet = Color(124, 58, 237, 255);
+    [STRIPES[0], STRIPES[3], STRIPES[1], BLUE, violet, INK]
+        .into_iter()
+        .enumerate()
+        .map(|(k, c)| rect(x, y + k as f32 * h / 6., w, h / 6., c, 0.))
+        .collect()
+}
+/// A 60 by 70 pane at (`x`, `y`) filling a 4% white, rounded 10, with
+/// CSS's `backdrop-filter` `filter`.
+fn pane(x: f32, y: f32, filter: &str) -> (View, String) {
+    let (v, s) = placed(x, y, 60., 70.);
+    let fill = Color(255, 255, 255, 10);
+    let parsed = CssFilter::parse(filter).unwrap_or_else(|| panic!("{filter} reads"));
+    (
+        v.bg(fill).rounded(10.).css_backdrop_filter(parsed),
+        el(&format!(
+            "{s}background:{};border-radius:10px;backdrop-filter:{filter}",
+            css(fill)
+        )),
     )
 }
 
@@ -179,5 +204,16 @@ pub(super) fn scenes() -> Vec<Scene> {
             ],
         ),
         scene("blend_modes", "blending", (300., 156.), PAPER, blends),
+        // What lies behind four panes, through their colour filters.
+        scene("backdrop_color", "filters", (330., 100.), PAPER, {
+            let mut items = bands(10., 10., 310., 80.);
+            items.extend([
+                pane(25., 15., "grayscale(1)"),
+                pane(100., 15., "invert(1)"),
+                pane(175., 15., "brightness(0.5)"),
+                pane(250., 15., "hue-rotate(120deg) saturate(2)"),
+            ]);
+            items
+        }),
     ]
 }

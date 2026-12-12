@@ -1078,6 +1078,12 @@ isolation_followed :: #force_inline proc(s: Str) -> Group {return followed(.Isol
 isolation :: proc {isolation_text, isolation_followed}
 
 @(private = "file")
+backdrop_filter_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Backdrop_Filter, v)}
+@(private = "file")
+backdrop_filter_followed :: #force_inline proc(s: Str) -> Group {return followed(.Backdrop_Filter, TAG_STATE_STR, rawptr(s))}
+backdrop_filter :: proc {backdrop_filter_text, backdrop_filter_followed}
+
+@(private = "file")
 border_style_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Border_Style, v)}
 @(private = "file")
 border_style_followed :: #force_inline proc(s: Str) -> Group {return followed(.Border_Style, TAG_STATE_STR, rawptr(s))}
