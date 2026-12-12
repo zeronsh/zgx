@@ -1957,9 +1957,20 @@ fn intro_sort<T: Copy>(mut depth: i32, mut a: &mut [T], cmp: &impl Fn(&T, &T) ->
     }
 }
 
-/// `SkTInsertionSort`, which is stable: any stable sort's order.
+/// `SkTInsertionSort`, which is stable: each one moved back past those
+/// greater than it. By hand rather than `sort_by`, whose stable sort brings
+/// its merges and scratch to the 32 edges or fewer a glyph has; the order is
+/// the same.
 fn insertion_sort<T: Copy>(a: &mut [T], cmp: &impl Fn(&T, &T) -> Ordering) {
-    a.sort_by(cmp);
+    for i in 1..a.len() {
+        let value = a[i];
+        let mut j = i;
+        while j > 0 && cmp(&a[j - 1], &value).is_gt() {
+            a[j] = a[j - 1];
+            j -= 1;
+        }
+        a[j] = value;
+    }
 }
 
 fn partition<T: Copy>(a: &mut [T], pivot: usize, cmp: &impl Fn(&T, &T) -> Ordering) -> usize {
