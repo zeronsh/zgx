@@ -69,6 +69,8 @@ mod rounded_clip;
 mod shader_fill;
 #[path = "../shadow_tiles.rs"]
 mod shadow_tiles;
+#[path = "../slider_pixels.rs"]
+mod slider_pixels;
 #[path = "../snapped_boxes.rs"]
 mod snapped_boxes;
 #[path = "../stale_paint.rs"]
