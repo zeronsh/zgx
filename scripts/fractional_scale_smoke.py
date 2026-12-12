@@ -178,9 +178,7 @@ def wayland(args, results):
                 if name == "chrome" and not args.chrome:
                     results["wayland"][name] = {"skipped": "no Chrome"}
                     continue
-                if name == "gtk4" and subprocess.run(
-                        ["python3", "-c", "import gi; gi.require_version('Gtk', '4.0')"],
-                        capture_output=True).returncode:
+                if name == "gtk4" and not has_gtk4():
                     results["wayland"][name] = {"skipped": "no GTK 4 introspection (gir1.2-gtk-4.0)"}
                     continue
                 ipc("focus", "output", next(iter(OUTPUTS)))
@@ -188,6 +186,11 @@ def wayland(args, results):
         finally:
             for process in reversed(procs):
                 stop(process)
+
+
+def has_gtk4():
+    return subprocess.run(["python3", "-c", "import gi; gi.require_version('Gtk', '4.0')"],
+                          capture_output=True).returncode == 0
 
 
 def find(ipc, title):
@@ -228,17 +231,18 @@ def client_on_outputs(args, env, ipc, name, command, title, extra):
             if not node:
                 return {"error": f"no window titled {title}", "exit": app.poll()}
             for index, (output_name, (w, h, scale, _)) in enumerate(OUTPUTS.items()):
+                # What the client says from here on is about this output.
+                heard = len(protocol_path.read_text(errors="replace")) if index else 0
                 if index:
                     ipc(f"[con_id={node['id']}]", "move", "container", "to", "output", output_name)
                     time.sleep(.3)
                     ipc(f"[con_id={node['id']}]", "fullscreen", "enable")
-                heard = protocol_path.stat().st_size
                 # The frame for this output: its buffer committed, then a
                 # moment for the compositor to show it.
                 deadline = time.monotonic() + 15
                 while time.monotonic() < deadline:
                     text = protocol_path.read_text(errors="replace")
-                    info = protocol(text[heard if index else 0:])
+                    info = protocol(text[heard:])
                     if output_of(ipc, node["id"]) == output_name and (
                             (w, h) in info["shm_buffers"] + info["dmabuf_buffers"]):
                         break
@@ -254,7 +258,7 @@ def client_on_outputs(args, env, ipc, name, command, title, extra):
                 result[output_name] = {
                     "scale": scale,
                     "on_output": output_of(ipc, node["id"]),
-                    "protocol_since_move": protocol(text[heard if index else 0:]),
+                    "protocol_since_move": protocol(text[heard:]),
                     "title": (find(ipc, title) or {}).get("name"),
                     "lines_crisp": all(line["grey"] == 0 and line["black"] > 0 for line in lines),
                     "grey_pixels": sum(line["grey"] for line in lines),
@@ -268,26 +272,118 @@ def client_on_outputs(args, env, ipc, name, command, title, extra):
     return result
 
 
+# X11 cases: (name, environment, xrdb resources, XSETTINGS, XSETTINGS
+# after a live change or None, the scale Chrome 158 takes or None where
+# only reported). XSETTINGS integers: Xft/DPI and Gdk/UnscaledDPI are
+# 1024ths of a DPI (120 is 122880).
+X11_CASES = [
+    ("default", {}, None, None, None, 1.0),
+    ("xrdb Xft.dpi 120", {}, "Xft.dpi: 120\n", None, None, 1.25),
+    ("xsettings Xft/DPI 120", {}, None, "Xft/DPI 122880\n", None, 1.25),
+    ("xrdb Xft.dpi 110", {}, "Xft.dpi: 110\n", None, None, 1.140625),
+    ("GDK_SCALE=2", {"GDK_SCALE": "2"}, None, None, None, 2.0),
+    ("GDK_SCALE=2 + xrdb Xft.dpi 120", {"GDK_SCALE": "2"}, "Xft.dpi: 120\n", None, None, 2.5),
+    ("xsettings Gdk/WindowScalingFactor 2", {}, None, "Gdk/WindowScalingFactor 2\n", None, 2.0),
+]
+X11_EXPLORE = [
+    ("GDK_SCALE=2 + xsettings Xft/DPI 120", {"GDK_SCALE": "2"}, None, "Xft/DPI 122880\n", None, None),
+    ("xsettings scaling 2 + Xft/DPI 192", {}, None, "Gdk/WindowScalingFactor 2\nXft/DPI 196608\n", None, None),
+    ("GNOME 2: scaling 2 + Xft/DPI 192 + UnscaledDPI 96", {}, None,
+     "Gdk/WindowScalingFactor 2\nXft/DPI 196608\nGdk/UnscaledDPI 98304\n", None, None),
+    ("GNOME 2 text 1.25: scaling 2 + Xft/DPI 240 + UnscaledDPI 120", {}, None,
+     "Gdk/WindowScalingFactor 2\nXft/DPI 245760\nGdk/UnscaledDPI 122880\n", None, None),
+    ("UnscaledDPI 120 alone", {}, None, "Gdk/UnscaledDPI 122880\n", None, None),
+    ("UnscaledDPI 120 + Xft/DPI 96", {}, None, "Xft/DPI 98304\nGdk/UnscaledDPI 122880\n", None, None),
+    ("GDK_SCALE=2 + GNOME 2 xsettings", {"GDK_SCALE": "2"}, None,
+     "Gdk/WindowScalingFactor 2\nXft/DPI 196608\nGdk/UnscaledDPI 98304\n", None, None),
+    ("xsettings scaling 2 + xrdb Xft.dpi 192", {}, "Xft.dpi: 192\n", "Gdk/WindowScalingFactor 2\n", None, None),
+    ("GDK_DPI_SCALE=1.25", {"GDK_DPI_SCALE": "1.25"}, None, None, None, None),
+    ("xrdb Xft.dpi 72", {}, "Xft.dpi: 72\n", None, None, None),
+    ("xrdb Xft.dpi 100", {}, "Xft.dpi: 100\n", None, None, None),
+    ("live: Gdk/WindowScalingFactor 1 -> 2", {}, None, "Gdk/WindowScalingFactor 1\n",
+     "Gdk/WindowScalingFactor 2\n", None),
+    ("live: Xft/DPI 96 -> 144", {}, None, "Xft/DPI 98304\n", "Xft/DPI 147456\n", None),
+]
+
+
+def zgx_scale(line):
+    """The scale of zgx's display, else its physical width over logical."""
+    sizes = re.findall(r"FRACTIONAL logical=([\d.]+)x([\d.]+) physical=(\d+)x(\d+) scale=([\d.?]+)", line)
+    if not sizes:
+        return None
+    lw, _, pw, _, scale = sizes[-1]
+    if scale != "?":
+        return float(scale)
+    return round(float(pw) / float(lw), 6) if float(lw) else None
+
+
+def x11_client(args, env, name, app_env, page, runtime, change):
+    """The scale `name` takes, then (with `change`, called once it has one)
+    the scale it moves to."""
+    if name == "zgx":
+        command = [str(args.binary.resolve()), "--smoke-test"]
+        client_env = dict(app_env, WINIT_UNIX_BACKEND="x11", ZGX_PROBE_SECONDS="20")
+    elif name == "chrome":
+        command = [args.chrome, "--ozone-platform=x11", "--no-sandbox", "--disable-gpu",
+                   "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check", "--test-type",
+                   "--password-store=basic", f"--user-data-dir={runtime}/chrome-profile", f"--app=file://{page}"]
+        client_env = dict(app_env, GDK_BACKEND="x11")
+    else:
+        command = ["python3", str(pathlib.Path(__file__).with_name("fractional_gtk4.py")), "30"]
+        client_env = dict(app_env, GDK_BACKEND="x11")
+    title = {"chrome": r"chrome dpr=([\d.]+)", "gtk4": r"gtk4 scale=([\d.]+)"}.get(name)
+    out = subprocess.PIPE if name == "zgx" else subprocess.DEVNULL
+    with (args.output / f"x11-{name}.log").open("a") as log:
+        client = subprocess.Popen(command, env=client_env, stdout=out, stderr=log, text=True)
+        seen = []
+        buffer = ""
+
+        def latest():
+            nonlocal buffer
+            if name == "zgx":
+                while select.select([client.stdout], [], [], 0)[0]:
+                    chunk = os.read(client.stdout.fileno(), 65536).decode(errors="replace")
+                    if not chunk:
+                        break
+                    buffer += chunk
+                    log.write(chunk)
+                return zgx_scale(buffer)
+            value = None
+            names = subprocess.run(["xdotool", "search", "--name", title.split("(")[0]],
+                                   env=env, capture_output=True, text=True).stdout.split()
+            for window in names:
+                got = subprocess.run(["xdotool", "getwindowname", window], env=env,
+                                     capture_output=True, text=True).stdout
+                match = re.search(title, got)
+                if match:
+                    value = float(match.group(1))
+            return value
+
+        try:
+            for phase in ("first", "changed") if change else ("first",):
+                if phase == "changed":
+                    change()
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline and client.poll() is None:
+                    value = latest()
+                    if value is not None and (phase == "first" or value != seen[0]):
+                        # A moment more for a later value (a window resized
+                        # twice), then the last.
+                        time.sleep(1)
+                        value = latest()
+                        break
+                    time.sleep(.3)
+                else:
+                    value = latest() if client.poll() is None else None
+                seen.append(value)
+        finally:
+            stop(client)
+    return seen
+
+
 def x11(args, results):
-    cases = [
-        ("default", {}, None, None),
-        ("xrdb Xft.dpi 120", {}, "Xft.dpi: 120\n", None),
-        ("xsettings Xft/DPI 120", {}, None, "Xft/DPI 122880\n"),
-        ("GDK_SCALE=2", {"GDK_SCALE": "2"}, None, None),
-        ("xsettings Gdk/WindowScalingFactor 2", {}, None, "Gdk/WindowScalingFactor 2\n"),
-    ] + ([
-        ("GDK_SCALE=2 + xrdb Xft.dpi 120", {"GDK_SCALE": "2"}, "Xft.dpi: 120\n", None),
-        ("GDK_SCALE=2 + xsettings Xft/DPI 120", {"GDK_SCALE": "2"}, None, "Xft/DPI 122880\n"),
-        ("xsettings scaling 2 + Xft/DPI 192", {}, None, "Gdk/WindowScalingFactor 2\nXft/DPI 196608\n"),
-        ("xsettings scaling 2 + Xft/DPI 240", {}, None, "Gdk/WindowScalingFactor 2\nXft/DPI 245760\n"),
-        ("xsettings scaling 2 + xrdb Xft.dpi 192", {}, "Xft.dpi: 192\n", "Gdk/WindowScalingFactor 2\n"),
-        ("GDK_DPI_SCALE=1.25", {"GDK_DPI_SCALE": "1.25"}, None, None),
-        ("xrdb Xft.dpi 110", {}, "Xft.dpi: 110\n", None),
-        ("xrdb Xft.dpi 132", {}, "Xft.dpi: 132\n", None),
-        ("xsettings Xft/DPI 144", {}, None, "Xft/DPI 147456\n"),
-        ("xrdb Xft.dpi 100", {}, "Xft.dpi: 100\n", None),
-    ] if args.explore else [])
-    for case, extra, resources, xsettings in cases:
+    cases = X11_CASES + (X11_EXPLORE if args.explore else [])
+    for case, extra, resources, xsettings, live, _ in cases:
         procs = []
         env = dict(os.environ)
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "SWAYSOCK", "I3SOCK", "GDK_SCALE", "GDK_DPI_SCALE"):
@@ -304,63 +400,37 @@ def x11(args, results):
                 wait_for_openbox(env, args.output, wm)
                 if resources:
                     subprocess.run(["xrdb", "-merge"], input=resources, env=env, text=True, check=True)
+                conf = pathlib.Path(runtime, "xsettingsd.conf")
+                settings = None
                 if xsettings:
-                    conf = pathlib.Path(runtime, "xsettingsd.conf")
                     conf.write_text(xsettings)
-                    procs.append(subprocess.Popen(["xsettingsd", "-c", str(conf)], env=env,
-                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+                    settings = subprocess.Popen(["xsettingsd", "-c", str(conf)], env=env,
+                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    procs.append(settings)
                     time.sleep(.5)
                 page = pathlib.Path(runtime, "page.html")
                 page.write_text(chrome_page())
                 app_env = dict(env, **extra)
-                # zgx: its logical and physical size.
-                with (args.output / "x11-zgx.log").open("a") as log:
-                    log.write(f"== {case}\n")
-                    log.flush()
-                    app = subprocess.Popen([str(args.binary.resolve()), "--smoke-test"],
-                                           env=dict(app_env, WINIT_UNIX_BACKEND="x11", ZGX_PROBE_SECONDS="8"),
-                                           stdout=subprocess.PIPE, stderr=log, text=True)
-                    try:
-                        out, _ = app.communicate(timeout=20)
-                    except subprocess.TimeoutExpired:
-                        stop(app)
-                        out = ""
-                    log.write(out)
-                sizes = re.findall(r"FRACTIONAL logical=([\d.]+)x([\d.]+) physical=(\d+)x(\d+)", out)
-                if sizes:
-                    lw, lh, pw, ph = (float(v) for v in sizes[-1])
-                    row["zgx"] = round(pw / lw, 3) if lw else None
-                else:
-                    row["zgx"] = None
-                for name, command, title in (
-                        ("chrome", [args.chrome, "--ozone-platform=x11", "--no-sandbox", "--disable-gpu",
-                                    "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check", "--test-type",
-                                    "--password-store=basic", f"--user-data-dir={runtime}/chrome-profile",
-                                    f"--app=file://{page}"], r"chrome dpr=([\d.]+)"),
-                        ("gtk4", ["python3", str(pathlib.Path(__file__).with_name("fractional_gtk4.py")), "20"],
-                         r"gtk4 scale=([\d.]+)")):
+
+                def change():
+                    # xsettingsd rereads its file on SIGHUP and sets the
+                    # new settings on the screen, as a desktop's change.
+                    conf.write_text(live)
+                    settings.send_signal(1)
+
+                for name in ("zgx", "chrome", "gtk4"):
                     if name == "chrome" and not args.chrome:
                         continue
-                    client = subprocess.Popen(command, env=dict(app_env, GDK_BACKEND="x11"),
-                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    try:
-                        value = None
-                        deadline = time.monotonic() + 20
-                        while time.monotonic() < deadline and client.poll() is None:
-                            names = subprocess.run(["xdotool", "search", "--name", title.split("(")[0]],
-                                                   env=env, capture_output=True, text=True).stdout.split()
-                            for window in names:
-                                got = subprocess.run(["xdotool", "getwindowname", window], env=env,
-                                                     capture_output=True, text=True).stdout
-                                match = re.search(title, got)
-                                if match:
-                                    value = float(match.group(1))
-                            if value is not None:
-                                break
-                            time.sleep(.3)
-                        row[name] = value
-                    finally:
-                        stop(client)
+                    if name == "gtk4" and not has_gtk4():
+                        continue
+                    if xsettings:
+                        conf.write_text(xsettings)
+                        settings.send_signal(1)
+                        time.sleep(.3)
+                    with (args.output / f"x11-{name}.log").open("a") as log:
+                        log.write(f"== {case}\n")
+                    seen = x11_client(args, env, name, app_env, page, runtime, change if live else None)
+                    row[name] = seen if live else seen[0]
             finally:
                 for process in reversed(procs):
                     stop(process)
@@ -397,8 +467,8 @@ def main():
             print(f"WAYLAND {name}: {result}", flush=True)
     if args.explore:
         return
-    zgx = results["wayland"]["zgx"]
-    for output_name, (w, h, scale, _) in OUTPUTS.items():
+    zgx = results["wayland"].get("zgx", {})
+    for output_name, (w, h, scale, _) in OUTPUTS.items() if args.only != "x11" else ():
         r = zgx[output_name]
         info = r["protocol_since_move"]
         assert r["on_output"] == output_name, (output_name, r["on_output"])
@@ -407,8 +477,17 @@ def main():
         assert (w, h) in info["shm_buffers"] + info["dmabuf_buffers"], (output_name, info)
         assert all(s == 1 for s in zgx["protocol"]["buffer_scale"]), zgx["protocol"]["buffer_scale"]
         assert r["lines_crisp"], (output_name, r["lines"])
-    print("PASS: zgx draws at 1.25 and 1.5 itself (wp_fractional_scale_v1 + wp_viewporter), "
-          "its lines crisp on both outputs")
+    if args.only != "x11":
+        print("PASS: zgx draws at 1.25 and 1.5 itself (wp_fractional_scale_v1 + wp_viewporter), "
+              "its lines crisp on both outputs")
+    if args.only == "wayland":
+        return
+    for case, _, _, _, _, expected in X11_CASES:
+        row = results["x11"][case]
+        assert row["zgx"] == expected, (case, row)
+        if args.chrome and row.get("chrome") != expected:
+            print(f"NOTE: Chrome takes {row.get('chrome')} under {case}, not {expected}", flush=True)
+    print("PASS: on X11 zgx takes Chrome's scale from Xft.dpi, XSETTINGS and GTK's window scale")
 
 
 if __name__ == "__main__":

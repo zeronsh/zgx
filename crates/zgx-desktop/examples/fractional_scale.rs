@@ -2,8 +2,8 @@
 //! at a fractional scale each line's edges fall on device pixels only if the
 //! window draws at that scale itself, not at a whole one the compositor
 //! scales down. `--smoke-test` prints the window's logical and physical size
-//! each time either changes (`FRACTIONAL ...`) and closes after
-//! `ZGX_PROBE_SECONDS` (60 by default).
+//! and its display's scale each time one changes (`FRACTIONAL ...`), and
+//! closes after `ZGX_PROBE_SECONDS` (60 by default).
 use std::time::Duration;
 use zgx::{compose::prelude::*, text_layout::FontFamily};
 use zgx_desktop::{Application, WindowOptions};
@@ -25,13 +25,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .run(move |cx| {
             let viewport = cx.viewport.clone();
             let bounds = cx.window_info.bounds.clone();
+            let displays = cx.window_info.displays.clone();
+            let current = cx.window_info.current_display.clone();
             cx.render(component(move |context| {
                 if smoke {
                     let (viewport, bounds) = (viewport.clone(), bounds.clone());
+                    let (displays, current) = (displays.clone(), current.clone());
                     context.retain(context.runtime().effect(move || {
                         let (w, h) = viewport.get();
                         let size = bounds.get().size;
-                        println!("FRACTIONAL logical={w}x{h} physical={}x{}", size.0, size.1);
+                        let scale = current
+                            .get()
+                            .and_then(|at| displays.get().get(at).map(|d| d.scale_factor));
+                        let scale = scale.map_or("?".into(), |s| s.to_string());
+                        println!(
+                            "FRACTIONAL logical={w}x{h} physical={}x{} scale={scale}",
+                            size.0, size.1
+                        );
                     }));
                 }
                 page()
