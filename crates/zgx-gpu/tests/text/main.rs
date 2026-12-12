@@ -37,7 +37,7 @@ mod flex_wrap_text;
 mod font_replace;
 #[path = "../generic_first_family.rs"]
 mod generic_first_family;
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 #[path = "../glyph_phase.rs"]
 mod glyph_phase;
 #[path = "../gradient_text.rs"]
@@ -57,8 +57,12 @@ mod line_mark_selection;
 mod low_density_text;
 #[path = "../no_area_text.rs"]
 mod no_area_text;
+#[path = "../physical_at.rs"]
+mod physical_at;
 #[path = "../rtl_editors.rs"]
 mod rtl_editors;
+#[path = "../rtl_fallback_runs.rs"]
+mod rtl_fallback_runs;
 #[path = "../span_box.rs"]
 mod span_box;
 #[path = "../span_corners.rs"]
