@@ -7,6 +7,7 @@ package zgx_test
 import "core:fmt"
 import "core:math"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -134,6 +135,23 @@ a_view_on_a_film_shows_its_sequence_in_its_time :: proc(t: ^testing.T) {
 }
 
 @(test)
+a_film_draw_then_tells_once_drawn :: proc(t: ^testing.T) {
+	// On the desktop, before it returns; its sequence built while it draws.
+	again, aerr := ui.video_film(Boxed, {}, boxed)
+	testing.expect_value(t, aerr, "")
+	if again == nil {return}
+	defer ui.release_film(again)
+	w, h := ui.stage_pixel_size(&again.stage)
+	pixels := make([]u8, w * h * 4, context.temp_allocator)
+	draw_said = {}
+	ui.film_draw_then(again, 5, pixels, proc(err: string) {draw_said.err = strings.clone(err); draw_said.heard += 1})
+	testing.expect_value(t, draw_said.heard, 1)
+	testing.expect_value(t, draw_said.err, "")
+	delete(draw_said.err)
+	testing.expect_value(t, pixel(pixels, w, 20, 10), [4]u8{0, 255, 0, 255})
+}
+
+@(test)
 a_view_renders_to_numbered_pngs :: proc(t: ^testing.T) {
 	dir := scratch("frames")
 	defer {
@@ -150,6 +168,47 @@ a_view_renders_to_numbered_pngs :: proc(t: ^testing.T) {
 	testing.expect_value(t, report.frames, 6)
 	testing.expect(t, report.width == 40 && report.height == 20)
 	testing.expect(t, os.exists(fmt.tprintf("%s/%05d.png", dir, 5)))
+}
+
+@(private = "file")
+still_said: struct {
+	still:   ui.Video_Still,
+	err:     string,
+	written: bool,
+}
+@(private = "file")
+view_then_said: struct {
+	report: ui.Video_Render_Report,
+	err:    string,
+	heard:  int,
+}
+
+@(test)
+a_view_render_then_tells_its_report :: proc(t: ^testing.T) {
+	dir := scratch("then")
+	defer {
+		for i in 0 ..< 6 {os.remove(fmt.tprintf("%s/%05d.png", dir, i))}
+		os.remove(dir)
+	}
+	view_then_said = {}
+	// On the desktop, told before it returns; its sequence built in its
+	// stage as `render_view` builds it.
+	ui.render_view_then(Boxed, {output = dir, format = .PNG}, boxed, proc(r: ui.Video_Render_Report, err: string) {
+		view_then_said.report, view_then_said.err = r, err
+		view_then_said.heard += 1
+	})
+	testing.expect_value(t, view_then_said.heard, 1)
+	testing.expect_value(t, view_then_said.err, "")
+	testing.expect_value(t, view_then_said.report.frames, 6)
+	testing.expect(t, os.exists(fmt.tprintf("%s/%05d.png", dir, 5)))
+	// Why it failed, told the same way.
+	ui.render_view_then(Boxed, {output = fmt.tprintf("%s/a.prores-nope", dir)}, boxed, proc(r: ui.Video_Render_Report, err: string) {
+		view_then_said.err = strings.clone(err)
+		view_then_said.heard += 1
+	})
+	testing.expect_value(t, view_then_said.heard, 2)
+	testing.expect(t, view_then_said.err != "")
+	delete(view_then_said.err)
 }
 
 @(test)
@@ -171,6 +230,27 @@ a_stage_draws_its_view :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.stage_frame(s), 30)
 	testing.expect(t, abs(ui.stage_time_of(s, 30) - 1) < 1e-9)
 	testing.expect(t, ui.stage_draw(s, pixels[:8]) != "")
+	// Told rather than returned: on the desktop, before each call returns.
+	draw_said = {}
+	ui.video_gpu_then(proc(err: string) {draw_said.err = strings.clone(err); draw_said.heard += 1})
+	testing.expect_value(t, draw_said.heard, 1)
+	testing.expect_value(t, draw_said.err, "")
+	delete(draw_said.err)
+	slice.fill(pixels, 0)
+	ui.stage_draw_then(s, pixels, proc(err: string) {draw_said.err = strings.clone(err); draw_said.heard += 1})
+	testing.expect_value(t, draw_said.heard, 2)
+	testing.expect_value(t, draw_said.err, "")
+	delete(draw_said.err)
+	testing.expect_value(t, pixel(pixels, w, 2, 2), [4]u8{255, 0, 0, 255})
+	ui.stage_draw_then(s, pixels[:8], proc(err: string) {draw_said.err = strings.clone(err); draw_said.heard += 1})
+	testing.expect_value(t, draw_said.heard, 3)
+	testing.expect(t, draw_said.err != "")
+	delete(draw_said.err)
+}
+@(private = "file")
+draw_said: struct {
+	err:   string,
+	heard: int,
 }
 
 @(private = "file")
@@ -303,6 +383,32 @@ a_scripts_compositions_are_listed_stilled_and_filmed :: proc(t: ^testing.T) {
 		os.remove(png)
 		ui.release_still(still)
 	}
+	// Told rather than returned: on the desktop, before each call returns.
+	still_said = {}
+	ui.render_still_then({script = dir, composition = "Dot", props = `{"color": "#0000ff"}`}, 0, proc(s: ui.Video_Still, err: string) {
+		still_said.still, still_said.err = s, strings.clone(err)
+	}, 20)
+	testing.expect_value(t, still_said.err, "")
+	delete(still_said.err)
+	if still_said.still != nil {
+		pixels, w, h := ui.still_pixels(still_said.still)
+		// No wider than 20 pixels: half its size.
+		testing.expect(t, w == 20 && h == 10)
+		testing.expect_value(t, pixel(pixels, w, 15, 5), [4]u8{0, 0, 255, 255})
+		png := scratch("still-then.png")
+		ui.write_still_png_then(still_said.still, png, proc(err: string) {still_said.err = strings.clone(err); still_said.written = true})
+		testing.expect(t, still_said.written)
+		testing.expect_value(t, still_said.err, "")
+		delete(still_said.err)
+		testing.expect(t, os.exists(png))
+		os.remove(png)
+		ui.release_still(still_said.still)
+	}
+	ui.render_still_then({script = dir, composition = "Dot"}, 1000, proc(s: ui.Video_Still, err: string) {
+		still_said.still, still_said.err = s, strings.clone(err)
+	})
+	testing.expect(t, still_said.still == nil && still_said.err != "")
+	delete(still_said.err)
 
 	film, ferr := ui.script_film({script = dir})
 	testing.expect_value(t, ferr, "")
@@ -346,6 +452,39 @@ frames_encode_to_pngs :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(fmt.tprintf("%s/%05d.png", dir, 1)))
 	_, err = ui.start_encode({output = "out.bmp", width = 2, height = 2, fps = 10})
 	testing.expect(t, err != "")
+
+	// Told rather than returned: on the desktop, before each call returns.
+	os.remove(fmt.tprintf("%s/%05d.png", dir, 1))
+	encode_said = {}
+	ui.start_encode_then({format = .PNG, output = dir, width = 2, height = 2, fps = 10}, proc(s: ui.Video_Sink, err: string) {
+		encode_said.sink, encode_said.err = s, strings.clone(err)
+		encode_said.heard += 1
+	})
+	testing.expect_value(t, encode_said.heard, 1)
+	testing.expect_value(t, encode_said.err, "")
+	delete(encode_said.err)
+	if encode_said.sink == nil {return}
+	heard :: proc(err: string) {encode_said.err = strings.clone(err); encode_said.heard += 1}
+	ui.encode_frame_then(encode_said.sink, frame[:], heard)
+	testing.expect_value(t, encode_said.heard, 2)
+	delete(encode_said.err)
+	ui.encode_frame_then(encode_said.sink, frame[:], heard)
+	delete(encode_said.err)
+	ui.finish_encode_then(encode_said.sink, heard)
+	testing.expect_value(t, encode_said.heard, 4)
+	testing.expect_value(t, encode_said.err, "")
+	delete(encode_said.err)
+	testing.expect(t, os.exists(fmt.tprintf("%s/%05d.png", dir, 1)))
+	ui.concat_encoded_then({scratch("missing-part.mp4")}, scratch("joined.mp4"), .H264, heard)
+	testing.expect_value(t, encode_said.heard, 5)
+	testing.expect(t, encode_said.err != "")
+	delete(encode_said.err)
+}
+@(private = "file")
+encode_said: struct {
+	sink:  ui.Video_Sink,
+	err:   string,
+	heard: int,
 }
 
 // Called back in a video call, Odin runs in that call's context: not the

@@ -267,3 +267,77 @@ async fn measure_text_measures_while_a_canvas_draws() {
     mounted.unmount();
     host.remove();
 }
+
+#[wasm_bindgen_test]
+fn a_picture_is_painted_and_read_back_at_once() {
+    // `ui.render_canvas` in a page (`zgx_dom::picture`): the same Canvas 2D
+    // on a canvas no one sees, its size `width * scale` rounded up, the
+    // drawing placed by its view, over its background; a picture in it
+    // drawn too, all read back before it returns.
+    let mut drawing = Canvas::new();
+    let blue = zgx::image::ImageData::new(1, 1, vec![0, 0, 255, 255]).unwrap();
+    drawing
+        .fill(
+            Path::rectangle(Rect::new(0., 0., 1., 1.)),
+            Color(255, 0, 0, 255),
+        )
+        .fill(
+            Path::rectangle(Rect::new(1., 0., 1., 1.)),
+            Color(0, 255, 0, 255),
+        )
+        .image(
+            std::sync::Arc::new(blue),
+            Rect::new(2., 0., 1., 1.),
+            zgx::style::ObjectFit::Fill,
+            0.,
+            1.,
+        );
+    let picture = |view, background| zgx::platform::Picture {
+        width: 2.,
+        height: 1.,
+        scale: 2.,
+        view,
+        background,
+        budget: 1 << 20,
+    };
+    let at = |image: &zgx::image::ImageData, x: usize, y: usize| {
+        let i = (y * image.width() as usize + x) * 4;
+        <[u8; 4]>::try_from(&image.pixels()[i..i + 4]).unwrap()
+    };
+    let image = zgx_dom::picture(&drawing, picture(Default::default(), None)).unwrap();
+    assert_eq!((image.width(), image.height()), (4, 2));
+    assert_eq!(at(&image, 0, 0), [255, 0, 0, 255]);
+    assert_eq!(at(&image, 3, 1), [0, 255, 0, 255]);
+    // From the drawing's point 1 on: green, then the picture's blue.
+    let view = zgx::scene::CanvasView {
+        scale: 1.,
+        x: -1.,
+        y: 0.,
+    };
+    let image = zgx_dom::picture(&drawing, picture(view, None)).unwrap();
+    assert_eq!(at(&image, 0, 0), [0, 255, 0, 255]);
+    assert_eq!(at(&image, 3, 1), [0, 0, 255, 255]);
+    // Past the drawing: its background, else nothing.
+    let view = zgx::scene::CanvasView {
+        scale: 1.,
+        x: -2.,
+        y: 0.,
+    };
+    let white = Some(Color(255, 255, 255, 255));
+    let image = zgx_dom::picture(&drawing, picture(view, white)).unwrap();
+    assert_eq!(at(&image, 3, 0), [255, 255, 255, 255]);
+    let image = zgx_dom::picture(&drawing, picture(view, None)).unwrap();
+    assert_eq!(at(&image, 3, 0), [0, 0, 0, 0]);
+    // Over its cap, or no size: why, and no canvas made.
+    let big = zgx::platform::Picture {
+        budget: 15,
+        ..picture(Default::default(), None)
+    };
+    let error = zgx_dom::picture(&drawing, big).unwrap_err();
+    assert!(error.contains("exceeds"), "{error}");
+    let none = zgx::platform::Picture {
+        width: 0.,
+        ..picture(Default::default(), None)
+    };
+    assert!(zgx_dom::picture(&drawing, none).is_err());
+}

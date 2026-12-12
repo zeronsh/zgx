@@ -537,18 +537,292 @@ pub unsafe extern "C" fn zgx_open_folder(
     unsafe { ask(Dialog::Folder, picker, done, data, user) }
 }
 
-// HTTP requests (`ui.fetch`).
-#[cfg(feature = "fetch")]
+/// What a read hears: the file's bytes, or why not (`error` not empty,
+/// no bytes), each lent for the call.
+pub type BytesFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    at: *const u8,
+    len: usize,
+    error: *const u8,
+    error_len: usize,
+);
+
+/// Reads the file at `path` (`ui.read_file`), one a dialog gave: `done`
+/// hears its bytes, or why not, once, on the interface's thread. On a
+/// desktop it reads the disk; in a page, the file the person picked, kept
+/// by the page.
+///
+/// # Safety
+/// `path` is as long as it says, live for the call; `done` may be called
+/// with `data` and `user` until it has been, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_read_file(
+    path: RawStr,
+    done: BytesFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let path = std::path::PathBuf::from(unsafe { given(path) }.unwrap_or_default());
+    let kept = platform().and_then(|platform| platform.0.read_file(&path));
+    spawn(async move {
+        let read = match kept {
+            Some(read) => read.await,
+            None => std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())),
+        };
+        let (bytes, error) = match read {
+            Ok(bytes) => (bytes, String::new()),
+            Err(why) => (Vec::new(), why),
+        };
+        // SAFETY: the caller's: once.
+        unsafe {
+            done(
+                data,
+                user,
+                bytes.as_ptr(),
+                bytes.len(),
+                error.as_ptr(),
+                error.len(),
+            )
+        }
+    });
+}
+
+/// Writes `len` bytes at `bytes` to the file at `path` (`ui.write_file`),
+/// one a dialog gave, onto its end with `append`, else in its place
+/// whole: `done`, if any, hears why not ("" once written), once, on the
+/// interface's thread. On a desktop it writes the disk; in a page, through
+/// the browser's save picker's file, or as a download.
+///
+/// # Safety
+/// `path` and `bytes` are as long as they say, live for the call; `done`
+/// may be called with `data` and `user` until it has been, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_write_file(
+    path: RawStr,
+    bytes: *const u8,
+    len: usize,
+    append: bool,
+    done: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let path = std::path::PathBuf::from(unsafe { given(path) }.unwrap_or_default());
+    let bytes = match len {
+        0 => Vec::new(),
+        // SAFETY: the caller's.
+        len => unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec(),
+    };
+    let kept = platform().filter(|platform| platform.0.file_size(&path).is_some());
+    spawn(async move {
+        let written = match kept {
+            Some(platform) => match platform.0.write_file(&path, bytes, append) {
+                Some(write) => write.await,
+                None => Err(format!("{}: no longer kept here", path.display())),
+            },
+            None => write_disk(&path, &bytes, append),
+        };
+        if let Some(done) = done {
+            let why = written.err().unwrap_or_default();
+            // SAFETY: the caller's: once.
+            unsafe { done(data, user, why.as_ptr(), why.len()) }
+        }
+    });
+}
+
+/// A folder's entry as `zgx_list_folder` tells it: its path within the
+/// folder listed, whether it's a folder, and a file's size.
+#[repr(C)]
+pub struct RawFolderEntry {
+    pub path: RawStr,
+    pub folder: bool,
+    pub size: u64,
+}
+/// What a list hears: its entries, or why not (`error` not empty), each
+/// lent for the call.
+pub type EntriesFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    entries: *const RawFolderEntry,
+    count: usize,
+    error: *const u8,
+    error_len: usize,
+);
+
+/// Lists what the folder at `path` holds (`ui.list_folder`): `done` hears
+/// each entry's path within it, depth first in name order with
+/// `recursive` (each folder before what it holds), or why not, once, on
+/// the interface's thread. A desktop's folder is read from disk (links
+/// not followed into); a page's own (`zgx_open_folder` there) from its
+/// origin's private file system.
+///
+/// # Safety
+/// `path` is as long as it says, live for the call; `done` may be called
+/// with `data` and `user` until it has been, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_folder(
+    path: RawStr,
+    recursive: bool,
+    done: EntriesFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let path = std::path::PathBuf::from(unsafe { given(path) }.unwrap_or_default());
+    let kept = platform().and_then(|platform| platform.0.list_folder(&path, recursive, usize::MAX));
+    spawn(async move {
+        let listed = match kept {
+            Some(listed) => listed.await,
+            None => list_disk(&path, recursive),
+        };
+        let (entries, error) = match listed {
+            Ok(entries) => (entries, String::new()),
+            Err(why) => (Vec::new(), why),
+        };
+        let raw: Vec<RawFolderEntry> = entries
+            .iter()
+            .map(|e| RawFolderEntry {
+                path: RawStr {
+                    at: e.path.as_ptr(),
+                    len: e.path.len(),
+                },
+                folder: e.folder,
+                size: e.size,
+            })
+            .collect();
+        // SAFETY: the caller's: once.
+        unsafe {
+            done(
+                data,
+                user,
+                raw.as_ptr(),
+                raw.len(),
+                error.as_ptr(),
+                error.len(),
+            )
+        }
+    });
+}
+
+/// The folder at `root` as `zgx_list_folder` tells it, from disk.
+fn list_disk(
+    root: &std::path::Path,
+    recursive: bool,
+) -> Result<Vec<zgx::platform::FolderEntry>, String> {
+    let mut out = Vec::new();
+    let mut waiting = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = waiting.pop() {
+        let read = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut names: Vec<_> = read.filter_map(Result::ok).collect();
+        names.sort_by_key(std::fs::DirEntry::file_name);
+        let mut inner = Vec::new();
+        for entry in names {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = match prefix.is_empty() {
+                true => name,
+                false => format!("{prefix}/{name}"),
+            };
+            let size = match kind.is_file() {
+                true => entry.metadata().map_or(0, |m| m.len()),
+                false => 0,
+            };
+            if recursive && kind.is_dir() {
+                inner.push((entry.path(), path.clone()));
+            }
+            out.push(zgx::platform::FolderEntry {
+                path,
+                folder: kind.is_dir(),
+                size,
+            });
+        }
+        waiting.extend(inner.into_iter().rev());
+    }
+    Ok(out)
+}
+
+/// Keeps `value` under `key` past this run where the app has no disk (a
+/// page's storage), or forgets `key` with `forget`: whether it was kept.
+/// A desktop keeps none this way (an app writes its own files there).
+///
+/// # Safety
+/// `key` and `value` are as long as they say, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_keep(key: RawStr, value: RawStr, forget: bool) -> bool {
+    // SAFETY: the caller's.
+    let (Some(key), value) = (unsafe { text(key.at, key.len) }, unsafe {
+        crate::bytes(value.at, value.len)
+    }) else {
+        return false;
+    };
+    let Some(platform) = platform() else {
+        return false;
+    };
+    platform.0.keep(key, (!forget).then_some(value))
+}
+
+/// What `zgx_keep` kept under `key`, lent to `f` (with `data` and `user`)
+/// for the call; false, and `f` not called, when nothing is.
+///
+/// # Safety
+/// `key` is as long as it says, live for the call; `f` may be called with
+/// `data` and `user` during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_kept(
+    key: RawStr,
+    f: TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(key) = (unsafe { text(key.at, key.len) }) else {
+        return false;
+    };
+    let Some(value) = platform().and_then(|platform| platform.0.kept(key)) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    unsafe { f(data, user, value.as_ptr(), value.len()) };
+    true
+}
+
+/// `bytes` onto the end of `path`, or beside it then over it (never half
+/// a file), as Luau's `ui.write_file` writes.
+fn write_disk(path: &std::path::Path, bytes: &[u8], append: bool) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    if append {
+        use std::io::Write as _;
+        return std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut file| file.write_all(bytes))
+            .map_err(failed);
+    }
+    let temp = path.with_extension("zgx-write");
+    std::fs::write(&temp, bytes)
+        .and_then(|()| std::fs::rename(&temp, path))
+        .map_err(failed)
+}
+
+// HTTP requests (`ui.fetch`) and WebSockets: in a browser always, through
+// the page.
+#[cfg(any(feature = "fetch", target_arch = "wasm32"))]
 mod fetch;
-#[cfg(feature = "fetch")]
+#[cfg(any(feature = "fetch", target_arch = "wasm32"))]
 pub use fetch::*;
-#[cfg(feature = "socket")]
+#[cfg(any(feature = "socket", target_arch = "wasm32"))]
 mod socket;
-#[cfg(feature = "socket")]
+#[cfg(any(feature = "socket", target_arch = "wasm32"))]
 pub use socket::*;
 
 // What the system asks the app to open (`ui.on_open`).
 mod opens;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use opens::opened;
 pub use opens::{OpenFn, zgx_on_open, zgx_on_open_release, zgx_open_urls};
 
