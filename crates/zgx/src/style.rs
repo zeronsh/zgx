@@ -3148,21 +3148,16 @@ pub trait Styled: Sized {
     /// CSS's `backdrop-filter` (`CssFilter::parse`): what lies behind the
     /// view, inside its box and rounded corners, through the filter's
     /// functions, under the view's own paint. `blur()` is `backdrop_blur`;
-    /// colour steps (up to eight) and `opacity()` composite the view through
-    /// a layer shader reading its backdrop, taking the place of a
-    /// `layer_shader` (and of `css_filter`'s); with a blur too, they apply
-    /// to what's behind unblurred. A `drop-shadow()` draws nothing.
+    /// the colour functions are `backdrop_colors`, applied after the blur,
+    /// in order. `opacity()` and a `drop-shadow()` draw nothing behind.
     #[doc(hidden)]
     fn css_backdrop_filter(mut self, filter: crate::decoration::CssFilter) -> Self {
         let (blur, colors) = crate::css_filter::backdrop_plan(&filter);
         if blur > 0. {
             self = self.blur(blur);
         }
-        if let Some(params) = colors {
-            let rare = self.styles_mut().rare_mut();
-            rare.cold.get_or_insert_default().layer_uniforms =
-                Some(crate::decoration::ShaderUniforms { time: 0., params });
-            rare.layer_shader = Some(Some(crate::css_filter::backdrop_shader()));
+        if !colors.is_empty() {
+            self = self.backdrop_colors(&colors);
         }
         self.styles_mut()
             .rare_mut()
