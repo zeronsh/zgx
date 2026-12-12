@@ -3012,12 +3012,6 @@ fn editor_font<'a>(
 ) -> std::borrow::Cow<'a, FontStyle> {
     use crate::text_layout::{LineHeight, TextAlign};
     let rtl = || scene.contains(node) && scene.direction(node) == crate::scene::Direction::Rtl;
-    let align = match font.align {
-        TextAlign::Start if rtl() => TextAlign::Right,
-        TextAlign::End if rtl() => TextAlign::Left,
-        TextAlign::End => TextAlign::Right,
-        align => align,
-    };
     // A normal line at the scene's pixel scale, as its text node takes it
     // (`Scene::set_font`): the caret and the line centred in a field are
     // the node's line, 20.5 points of 16 px Geist at 2x as Chrome's, not 21.
@@ -3025,9 +3019,15 @@ fn editor_font<'a>(
         true => LineHeight::normal_at(scene.pixel_scale()),
         false => font.line_height,
     };
-    if align == font.align && line_height == font.line_height {
-        return std::borrow::Cow::Borrowed(font);
-    }
+    // (Asked in the match's last arm, as a kept font returns: most editors
+    // keep theirs, at 1x and with no pixel scale set, as before.)
+    let align = match font.align {
+        TextAlign::Start if rtl() => TextAlign::Right,
+        TextAlign::End if rtl() => TextAlign::Left,
+        TextAlign::End => TextAlign::Right,
+        _ if line_height == font.line_height => return std::borrow::Cow::Borrowed(font),
+        align => align,
+    };
     std::borrow::Cow::Owned(FontStyle {
         align,
         line_height,
