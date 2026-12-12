@@ -732,6 +732,7 @@ jobs:
             echo "::error title=Chrome parity::the headless shell is missing libraries"; exit 1
           fi
           python3 scripts/parity/test_guard.py
+          python3 scripts/parity/test_run.py
           cargo build -p zgx-gpu --example chrome_parity --locked
           python3 scripts/parity/run.py --skip-noise --out "$RUNNER_TEMP/parity" \
             --chrome "$chrome/chrome-headless-shell-linux64/chrome-headless-shell" > /dev/null
