@@ -40,8 +40,12 @@ mod clips;
 mod filters;
 #[path = "chrome_parity/scaled.rs"]
 mod scaled;
+#[path = "chrome_parity/groups.rs"]
+mod groups;
 #[path = "chrome_parity/text_breadth.rs"]
 mod text_breadth;
+#[path = "chrome_parity/transforms.rs"]
+mod transforms;
 
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
 /// Geist's regular alone, renamed (`Geist Single`, its ASCII): a family of one
@@ -1260,8 +1264,10 @@ fn scenes() -> Vec<Scene> {
     .chain(shadows::scenes())
     .chain(outlines::scenes())
     .chain(filters::scenes())
+    .chain(groups::scenes())
     .chain(clips::scenes())
     .chain(text_breadth::scenes())
+    .chain(transforms::scenes())
     .chain(backgrounds::scenes())
     .chain(scaled::scenes())
     .collect()

@@ -6581,6 +6581,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                             width,
                             structure: length as u64,
                             settled: false,
+                            revision: u64::from(row_height.to_bits()),
                             focus_goes: keyboard_navigation,
                         },
                         row_height,
@@ -10070,6 +10071,7 @@ fn mount_flagged(
             },
             corrections: flags & AUTOCORRECT != 0,
         };
+        editor.set_corrected(asked.corrections);
         crate::editor_autocorrect::mount(ui, editor.clone(), platform, asked);
     }
     if flags & WINDOW_DRAG != 0 {
