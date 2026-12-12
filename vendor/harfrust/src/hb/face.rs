@@ -37,6 +37,14 @@ impl ShaperData {
         }
     }
 
+    /// zgx: whether its `morx`, `kern` and `kerx` subtable caches are made
+    /// (`AatCache`: when a shape first applies each). For a test.
+    #[doc(hidden)]
+    pub fn zgx_aat_caches_made(&self) -> [bool; 3] {
+        let cache = &self.aat_cache;
+        [cache.morx.made(), cache.kern.made(), cache.kerx.made()]
+    }
+
     /// Returns a builder for constructing a new shaper with the given
     /// font.
     pub fn shaper<'a>(&'a self, font: &FontRef<'a>) -> ShaperBuilder<'a> {

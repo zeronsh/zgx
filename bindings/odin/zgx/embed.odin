@@ -12,6 +12,7 @@
 package zgx
 
 import "base:runtime"
+import "core:strconv"
 import "core:strings"
 
 // Terminals.
@@ -274,13 +275,79 @@ Web_Options :: struct {
 	accelerated:         Maybe(bool),
 	// Ladybird where the desktop host has it, not the platform's engine.
 	ladybird:            bool,
+	// Scripts run in each page before its own.
+	scripts:             []User_Script,
+	// Schemes the app serves (`myapp://…`).
+	schemes:             []Scheme,
 }
+// A script run in each page before the page's own: in every frame, or the
+// top one alone with `main_frame_only`.
+User_Script :: struct {
+	source:          string,
+	main_frame_only: bool,
+}
+// A request for a URL in a scheme the app serves, lent for the call:
+// `headers` one `Name: value` a line. Any page in the view can make one (an
+// `<img>`, a `fetch`): one that does more than read checks who asked
+// (`main_document_url`).
+Scheme_Request :: struct {
+	web_view:                       u64,
+	url, main_document_url, method: string,
+	headers:                        string,
+	body:                           []u8,
+}
+// What answers one request: `scheme_respond` or `scheme_fail`, once, now
+// or later from any thread.
+Scheme_Answer :: distinct rawptr
+// A scheme (`myapp`, without `:`) and what serves its requests, on the
+// interface's thread.
+Scheme :: struct {
+	scheme: string,
+	serve:  proc(request: Scheme_Request, answer: Scheme_Answer),
+}
+@(private)
+Raw_User_Script :: struct {
+	source:          Raw_Str,
+	main_frame_only: bool,
+}
+@(private)
+Raw_Scheme_Request :: struct {
+	web_view:                                u64,
+	url, main_document_url, method, headers: Raw_Str,
+	body:                                    [^]u8,
+	body_len:                                uint,
+}
+@(private)
+Raw_Scheme :: struct {
+	scheme:     Raw_Str,
+	f:          proc "c" (data, user: rawptr, request: ^Raw_Scheme_Request, answer: rawptr),
+	data, user: rawptr,
+	free:       proc "c" (data, user: rawptr),
+}
+@(private)
+call_scheme :: proc "c" (data, _: rawptr, r: ^Raw_Scheme_Request, answer: rawptr) {
+	context = handler_context
+	text :: proc(s: Raw_Str) -> string {return string(s.at[:s.len])}
+	request := Scheme_Request{r.web_view, text(r.url), text(r.main_document_url), text(r.method), text(r.headers), r.body[:r.body_len] if r.body != nil else nil}
+	(cast(proc(request: Scheme_Request, answer: Scheme_Answer))data)(request, Scheme_Answer(answer))
+}
+// Answers a scheme's request: `status` (200 for OK), `body`, `headers` one
+// `Name: value` a line (`Content-Type: text/html`).
+scheme_respond :: proc(answer: Scheme_Answer, status: u16, body: []u8, headers := "") {
+	zgx_scheme_respond(rawptr(answer), status, raw_str(headers), raw_data(body), uint(len(body)))
+}
+// Fails a scheme's request, as a network error does.
+scheme_fail :: proc(answer: Scheme_Answer) {zgx_scheme_fail(rawptr(answer))}
 @(private)
 Raw_Web_Options :: struct {
 	profile, user_agent:                             Raw_Str,
 	transparent, favicons:                           bool,
 	inspectable, messages, new_windows, accelerated: u8,
 	engine:                                          u32,
+	scripts:                                         [^]Raw_User_Script,
+	script_count:                                    uint,
+	schemes:                                         [^]Raw_Scheme,
+	scheme_count:                                    uint,
 }
 @(private)
 tri :: proc(b: Maybe(bool)) -> u8 {
@@ -299,7 +366,17 @@ web :: proc(o: Web_Options = {}) -> Web {
 		tri(o.new_windows),
 		tri(o.accelerated),
 		1 if o.ladybird else 0,
+		nil,
+		0,
+		nil,
+		0,
 	}
+	scripts := make([]Raw_User_Script, len(o.scripts), context.temp_allocator)
+	for script, i in o.scripts {scripts[i] = {raw_str(script.source), script.main_frame_only}}
+	schemes := make([]Raw_Scheme, len(o.schemes), context.temp_allocator)
+	for scheme, i in o.schemes {schemes[i] = {raw_str(scheme.scheme), call_scheme, rawptr(scheme.serve), nil, nil}}
+	raw.scripts, raw.script_count = raw_data(scripts), uint(len(scripts))
+	raw.schemes, raw.scheme_count = raw_data(schemes), uint(len(schemes))
 	return Web(zgx_web_new(current_runtime, &raw))
 }
 // Lets it go: it closes, and what showed it shows nothing.
@@ -395,6 +472,75 @@ Edit_Command :: enum u32 {
 // An editing command, as a browser's Edit menu; false where its engine
 // can't.
 web_edit :: proc(w: Web, command: Edit_Command) -> bool {return zgx_web_do(rawptr(w), u32(command))}
+// Prints the page: the platform's print dialog for it, as its own
+// `window.print()` shows. A page not showing yet prints nothing.
+web_print :: proc(w: Web) {zgx_web_do(rawptr(w), 16)}
+// Ends a find: the match goes unselected, the highlights go.
+web_clear_find :: proc(w: Web) {zgx_web_do(rawptr(w), 17)}
+@(private)
+call_find :: proc "c" (data, _: rawptr, ok: bool, text: Raw_Str) {
+	context = handler_context
+	n, counted := strconv.parse_int(string(text.at[:text.len]))
+	(cast(proc(found: bool, matches: int))data)(ok, n if counted else -1)
+}
+// Finds `text` in the page as a browser's find bar does: the next match
+// (the previous with `backwards`) selected and in view, wrapping; asking
+// again steps on. `reply` hears whether there is one and how many (-1
+// where the platform doesn't count), later.
+web_find :: proc(w: Web, text: string, reply: proc(found: bool, matches: int), backwards := false, case_sensitive := false) {
+	zgx_web_find(rawptr(w), raw_str(text), backwards, case_sensitive, call_find, rawptr(reply), nil, nil)
+}
+// Goes `n` pages through its history (-1 back, 1 forward).
+web_go_to_history :: proc(w: Web, n: int) {zgx_web_go_to_history(rawptr(w), i32(n))}
+// A page of its history.
+History_Item :: struct {
+	url, title: string,
+}
+@(private)
+History_Into :: struct {
+	items:     [dynamic]History_Item,
+	allocator: runtime.Allocator,
+}
+@(private)
+call_history :: proc "c" (data, _: rawptr, url, title: Raw_Str) {
+	context = handler_context
+	into := cast(^History_Into)data
+	append(&into.items, History_Item{strings.clone(string(url.at[:url.len]), into.allocator), strings.clone(string(title.at[:title.len]), into.allocator)})
+}
+// The pages back from this one (forward ones with `forward`), nearest
+// first (followed in an effect).
+web_history :: proc(w: Web, forward := false, allocator := context.temp_allocator) -> []History_Item {
+	into := History_Into{make([dynamic]History_Item, allocator), allocator}
+	zgx_web_history(rawptr(w), forward, call_history, &into, nil)
+	return into.items[:]
+}
+// What started a navigation.
+Navigation_Kind :: enum u32 {
+	Link,
+	Form,
+	Back_Forward,
+	Reload,
+	Form_Again,
+	Other,
+}
+// A navigation about to start, lent for the call.
+Navigation :: struct {
+	url:        string,
+	main_frame: bool,
+	kind:       Navigation_Kind,
+	// The page of the frame that started it ("" for the app's own).
+	source:     string,
+}
+@(private)
+call_navigation :: proc "c" (data, _: rawptr, url: Raw_Str, main_frame: bool, kind: u32, source: Raw_Str) -> bool {
+	context = handler_context
+	return (cast(proc(n: Navigation) -> bool)data)({string(url.at[:url.len]), main_frame, Navigation_Kind(kind), string(source.at[:source.len])})
+}
+// Decides each navigation before it starts: `allow` answers at once, false
+// cancels it. Nil lets every one go.
+web_navigation_policy :: proc(w: Web, allow: proc(n: Navigation) -> bool) {
+	zgx_web_navigation_policy(rawptr(w), call_navigation if allow != nil else nil, rawptr(allow), nil, nil)
+}
 
 @(private)
 call_reply :: proc "c" (data, _: rawptr, ok: bool, text: Raw_Str) {
@@ -638,6 +784,35 @@ Term_Palette :: struct {
 session_set_palette :: proc(s: Session, palette: Term_Palette) {
 	palette := palette
 	zgx_session_set_palette(rawptr(s), &palette)
+}
+// The colour, 0xRRGGBB, at `index` as programs number them: 0-15 ANSI,
+// 16-231 the cube, 232-255 greys, then foreground 256, background 257,
+// cursor 258, the ANSI eight dimmed 259-266, bright foreground 267 and dim
+// foreground 268 (any other, the foreground).
+term_palette_color :: proc(p: Term_Palette, index: int) -> u32 {
+	dim :: proc(c: u32) -> u32 {
+		return (c >> 16 & 0xff) * 2 / 3 << 16 | (c >> 8 & 0xff) * 2 / 3 << 8 | (c & 0xff) * 2 / 3
+	}
+	switch index {
+	case 0 ..< 16:
+		return p.ansi[index]
+	case 16 ..< 232:
+		level :: proc(v: int) -> u32 {return 0 if v == 0 else u32(v * 40 + 55)}
+		i := index - 16
+		return level(i / 36) << 16 | level(i / 6 % 6) << 8 | level(i % 6)
+	case 232 ..< 256:
+		grey := u32((index - 232) * 10 + 8)
+		return grey << 16 | grey << 8 | grey
+	case 257:
+		return p.background
+	case 258:
+		return p.cursor
+	case 259 ..< 267:
+		return dim(p.ansi[index - 259])
+	case 268:
+		return dim(p.foreground)
+	}
+	return p.foreground
 }
 // A program's progress report (OSC 9;4).
 Session_Progress :: enum u32 {

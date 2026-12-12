@@ -451,3 +451,43 @@ the_notes_example_adds_a_note_on_enter_and_clears_its_box :: proc(t: ^testing.T)
 	delete(notes.notes)
 	notes.notes = nil
 }
+
+// Every word but 2, last first.
+without_two_reversed :: proc(words: []u64) -> []u64 {
+	out := make([dynamic]u64, 0, len(words), context.temp_allocator)
+	#reverse for w in words {
+		if w != 2 {append(&out, w)}
+	}
+	return out[:]
+}
+
+@(test)
+an_owner_filters_what_a_list_shows :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ids := ui.items_of(1, 2, 3)
+	defer ui.release_items(ids)
+	ui.mount(h, ui.column({ui.each({items = ids, row = proc(r: ui.Row) -> ui.Node {
+				return ui.text({fmt.tprintf("word %d", r.key)})
+			}}, {ui.id("words")})}))
+	testing.expect(t, ui.has_text(h, "word 2"))
+	lists := ui.owner("lists")
+	testing.expect_value(t, ui.filter(lists, "#words", without_two_reversed), ui.Compose_Error.None)
+	ui.wait(h, 0)
+	testing.expect(t, !ui.has_text(h, "word 2"))
+	one, _ := ui.bounds(h, "word 1")
+	three, _ := ui.bounds(h, "word 3")
+	testing.expect(t, three[1] < one[1])
+	// The list changes: what shows follows, through the filter.
+	ui.push(ids, 4)
+	ui.wait(h, 0)
+	four, _ := ui.bounds(h, "word 4")
+	three, _ = ui.bounds(h, "word 3")
+	testing.expect(t, four[1] < three[1])
+	testing.expect_value(t, ui.retract(lists), ui.Compose_Error.None)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "word 2"))
+	one, _ = ui.bounds(h, "word 1")
+	four, _ = ui.bounds(h, "word 4")
+	testing.expect(t, one[1] < four[1])
+}

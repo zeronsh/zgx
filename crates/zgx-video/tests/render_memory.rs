@@ -20,6 +20,7 @@ return video.compositions { video.composition {
 
 #[test]
 fn renders_hold_no_more_than_a_few() {
+    cap_arenas();
     let dir = temp_dir("memory");
     std::fs::write(dir.join("video.luau"), MOVES).unwrap();
     let render_all = |count: usize| {
@@ -42,6 +43,26 @@ fn renders_hold_no_more_than_a_few() {
     let grown = resident().saturating_sub(settled);
     assert!(grown < 24 << 20, "48 more renders kept {} MiB", grown >> 20);
 }
+
+/// glibc's allocator held to two arenas before the renders' threads start.
+/// Each thread that finds the arenas busy otherwise gets one of its own (up
+/// to eight a core), kept for the process's life: how many come hangs on how
+/// the renders' stage threads overlap, which a loaded machine moves. In CI's
+/// image on xeon, 48 renders after the first 52 grew 0 to 11 MiB a run with
+/// glibc's default and 0 to 2 MiB with two arenas (six runs idle, twelve
+/// under 16 busy threads); one loaded linux-gpu run grew 27 (Dec 9).
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn cap_arenas() {
+    unsafe extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    /// M_ARENA_MAX, in glibc's malloc.h.
+    const ARENA_MAX: i32 = -8;
+    // SAFETY: mallopt takes any parameter and value; it returns 1 on success.
+    assert_eq!(unsafe { mallopt(ARENA_MAX, 2) }, 1, "mallopt(M_ARENA_MAX)");
+}
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn cap_arenas() {}
 
 /// The process's resident memory, in bytes: a value it read, or the test
 /// fails, since a reading of nothing would pass any bound.

@@ -14,6 +14,9 @@
 // API is `bindings/odin/parity/overlays.txt`'s.
 package zgx
 
+import "base:runtime"
+import "core:strings"
+
 // The `overlays` area works once enabled: the first of its procs an app uses
 // enables it, so an app that uses none doesn't link it (zgx_area_overlays).
 @(private)
@@ -300,3 +303,29 @@ toast :: proc(t: Toast) -> u64 {
 }
 // Takes the toast `id` away, if it still shows.
 dismiss_toast :: proc(id: u64) {zgx_dismiss_toast(current_runtime, id)}
+// Takes every toast away.
+clear_toasts :: proc() {zgx_clear_toasts(current_runtime)}
+// A toast showing: its id (`dismiss_toast`'s) and title.
+Toast_Showing :: struct {
+	id:    u64,
+	title: string,
+}
+@(private)
+Toasts_Into :: struct {
+	out:       ^[dynamic]Toast_Showing,
+	allocator: runtime.Allocator,
+}
+@(private)
+call_toast_showing :: proc "c" (data, _: rawptr, id: u64, title: [^]u8, len: uint) {
+	context = handler_context
+	into := cast(^Toasts_Into)data
+	append(into.out, Toast_Showing{id, strings.clone(string(title[:len]), into.allocator)})
+}
+// The toasts showing, oldest first (none: none shows). Read in an effect
+// or computed value, it follows them.
+toasts_showing :: proc(allocator := context.temp_allocator) -> []Toast_Showing {
+	out := make([dynamic]Toast_Showing, allocator)
+	into := Toasts_Into{&out, allocator}
+	zgx_toasts_showing(current_runtime, call_toast_showing, &into, nil)
+	return out[:]
+}

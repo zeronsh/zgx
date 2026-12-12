@@ -78,10 +78,12 @@ fn a_colour_animating_through_smoothing_levels_does_not_grow_the_atlas() {
     );
     scene.flush();
     gpu.render(&scene, &all).unwrap();
-    // The page's first frame grows the atlas to hold it, and the first
-    // level the dark band takes at most once more (the page and a level of
-    // it held while the level before goes): from there, the page's light
-    // band and the dark band's current level are what it holds.
+    // The page's first frame grows the atlas to hold it, and the levels the
+    // dark band takes at most once more over a pass down and back up (the
+    // page and a level of it held while the level before goes; each level's
+    // glyphs re-keyed as its colour changes, the last level's given back as
+    // the atlas fills): from there, the page's light band and the dark
+    // band's current level are what it holds.
     let first = gpu.debug_cache_stats().atlas_bytes;
     let mut settled = None;
     let mut previous = gpu.debug_cache_stats().atlas_entries;
@@ -111,7 +113,7 @@ fn a_colour_animating_through_smoothing_levels_does_not_grow_the_atlas() {
         let entries = gpu.debug_cache_stats().atlas_entries;
         fills += usize::from(entries < previous);
         previous = entries;
-        if step == grays.len() - 1 {
+        if step == 2 * grays.len() - 1 {
             settled = Some(gpu.debug_cache_stats().atlas_bytes);
         }
     }
@@ -120,7 +122,7 @@ fn a_colour_animating_through_smoothing_levels_does_not_grow_the_atlas() {
     let settled = settled.expect("a pass through the levels");
     assert!(
         settled <= first * 4,
-        "grew {first} to {settled} in one pass"
+        "grew {first} to {settled} in a pass down and up"
     );
     assert_eq!(gpu.debug_cache_stats().atlas_bytes, settled, "grew");
 }

@@ -13,6 +13,8 @@ mod kept_under_blur;
 mod layer_redraw;
 #[path = "../layer_shader.rs"]
 mod layer_shader;
+#[path = "../layer_snap.rs"]
+mod layer_snap;
 #[path = "../popup_backdrop.rs"]
 mod popup_backdrop;
 #[path = "../scroll_jump.rs"]

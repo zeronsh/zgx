@@ -70,6 +70,47 @@ pub unsafe extern "C" fn zgx_dismiss_toast(runtime: *const Runtime, id: u64) {
     dismiss_toast(unsafe { &*runtime }, id);
 }
 
+/// Takes every toast away.
+///
+/// # Safety
+/// `runtime` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_clear_toasts(runtime: *const Runtime) {
+    // SAFETY: the caller's.
+    zgx_components::Toaster::of(unsafe { &*runtime }).clear();
+}
+
+/// A toast showing, lent to the caller for the call: its id and title.
+pub type ToastFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    id: u64,
+    title: *const u8,
+    len: usize,
+);
+
+/// Each toast showing, oldest first, to `f` (with `data` and `user`): its
+/// id and title. How many there are. Read in an effect, it follows them.
+///
+/// # Safety
+/// `runtime` is live; `f` may be called with `data` and `user` during the
+/// call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_toasts_showing(
+    runtime: *const Runtime,
+    f: ToastFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> usize {
+    // SAFETY: the caller's.
+    let showing = zgx_components::Toaster::of(unsafe { &*runtime }).showing();
+    for (id, title) in &showing {
+        // SAFETY: the caller's.
+        unsafe { f(data, user, *id, title.as_ptr(), title.len()) };
+    }
+    showing.len()
+}
+
 /// Makes the `overlays` area's kinds and properties work: called before an app
 /// first builds one (the Odin bindings' overlays.odin does). An app that
 /// never calls it doesn't link the area.

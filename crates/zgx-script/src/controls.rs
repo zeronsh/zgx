@@ -134,6 +134,157 @@ fn text_of(lua: &Lua, (handle, cap): (f64, Option<f64>)) -> mlua::Result<String>
     Ok(crate::driver::subtree_text_where(&ui, handle as u64, cap, |_| false).unwrap_or_default())
 }
 
+/// `ui.find_in_page`: the window's find bar (Command-F, Control-F
+/// elsewhere) from an app's own menu or toolbar: `open()`, `close()`,
+/// `find(query)`, `use_selection()`, `next()`, `previous()`, `status()` and
+/// `set_enabled(on)`. Each does nothing, answering false, where the host
+/// gave no window.
+pub(crate) fn install_find(lua: &Lua, ui: &Table) -> mlua::Result<()> {
+    let find = lua.create_table()?;
+    find.set(
+        "open",
+        lua.create_function(|lua, ()| {
+            Ok(control_window(lua, "ui.find_in_page.open")?.is_some_and(|mut ui| ui.open_find()))
+        })?,
+    )?;
+    find.set(
+        "close",
+        lua.create_function(|lua, ()| {
+            if let Some(mut ui) = control_window(lua, "ui.find_in_page.close")? {
+                ui.close_find();
+            }
+            Ok(())
+        })?,
+    )?;
+    find.set(
+        "find",
+        lua.create_function(|lua, query: String| {
+            if let Some(mut ui) = control_window(lua, "ui.find_in_page.find")? {
+                ui.find_text(&query);
+            }
+            Ok(())
+        })?,
+    )?;
+    find.set(
+        "use_selection",
+        lua.create_function(|lua, ()| {
+            Ok(control_window(lua, "ui.find_in_page.use_selection")?
+                .is_some_and(|mut ui| ui.find_selection()))
+        })?,
+    )?;
+    find.set(
+        "next",
+        lua.create_function(|lua, ()| {
+            if let Some(mut ui) = control_window(lua, "ui.find_in_page.next")? {
+                ui.find_next();
+            }
+            Ok(())
+        })?,
+    )?;
+    find.set(
+        "previous",
+        lua.create_function(|lua, ()| {
+            if let Some(mut ui) = control_window(lua, "ui.find_in_page.previous")? {
+                ui.find_previous();
+            }
+            Ok(())
+        })?,
+    )?;
+    // `{ open, query, count, done, current }`, `current` from 1 (nil with
+    // no match current).
+    find.set(
+        "status",
+        lua.create_function(|lua, ()| {
+            let status = control_window(lua, "ui.find_in_page.status")?
+                .map(|ui| ui.find_status())
+                .unwrap_or_default();
+            let out = lua.create_table()?;
+            out.set("open", status.open)?;
+            out.set("query", status.query)?;
+            out.set("count", status.count)?;
+            out.set("done", status.done)?;
+            out.set("current", status.current.map(|at| at + 1))?;
+            Ok(out)
+        })?,
+    )?;
+    find.set(
+        "set_enabled",
+        lua.create_function(|lua, on: bool| {
+            if let Some(ui) = control_window(lua, "ui.find_in_page.set_enabled")? {
+                ui.set_find_in_page(on);
+            }
+            Ok(())
+        })?,
+    )?;
+    find.set_readonly(true);
+    ui.set("find_in_page", find)
+}
+
+/// `ui.text_selection`: the text a person selected in the window's
+/// selectable text (not a field's: `el:selection()`), as its menus copy it:
+/// `text()`, `html()`, `has()`, `clear()`, `select_all(el)` and `look_up()`.
+pub(crate) fn install_selection(lua: &Lua, ui: &Table) -> mlua::Result<()> {
+    let selection = lua.create_table()?;
+    selection.set(
+        "text",
+        lua.create_function(|lua, ()| {
+            Ok(control_window(lua, "ui.text_selection.text")?
+                .map(|ui| ui.selected_text())
+                .unwrap_or_default())
+        })?,
+    )?;
+    selection.set(
+        "html",
+        lua.create_function(|lua, ()| {
+            Ok(control_window(lua, "ui.text_selection.html")?
+                .map(|ui| ui.selected_html())
+                .unwrap_or_default())
+        })?,
+    )?;
+    selection.set(
+        "has",
+        lua.create_function(|lua, ()| {
+            Ok(control_window(lua, "ui.text_selection.has")?
+                .is_some_and(|ui| ui.has_text_selection()))
+        })?,
+    )?;
+    selection.set(
+        "clear",
+        lua.create_function(|lua, ()| {
+            if let Some(ui) = control_window(lua, "ui.text_selection.clear")? {
+                ui.clear_text_selection();
+            }
+            Ok(())
+        })?,
+    )?;
+    // All of the selectable text holding `el`.
+    selection.set(
+        "select_all",
+        lua.create_function(|_, el: mlua::UserDataRef<crate::element::ElementUd>| {
+            let Some(handle) = el.0.node_handle() else {
+                return Ok(false);
+            };
+            Ok(handle
+                .ui()
+                .is_some_and(|ui| ui.select_all_text(handle.node())))
+        })?,
+    )?;
+    // The platform's definition of the selected word over it (Look Up on
+    // macOS); false where the platform has none.
+    selection.set(
+        "look_up",
+        lua.create_function(|lua, ()| {
+            let Some(ui) = control_window(lua, "ui.text_selection.look_up")? else {
+                return Ok(false);
+            };
+            let platform = crate::node::env(lua)?.platform.borrow().clone();
+            Ok(platform.is_some_and(|platform| ui.look_up_selection(&platform)))
+        })?,
+    )?;
+    selection.set_readonly(true);
+    ui.set("text_selection", selection)
+}
+
 /// `ui.controls`, `ui.press` and `ui.text_of`, made the first time a script
 /// names one (`lazy`).
 pub(crate) fn install(lua: &Lua, ui: &Table) -> mlua::Result<()> {

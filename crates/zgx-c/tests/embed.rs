@@ -7,8 +7,9 @@ use zgx::{
     reactive::Runtime,
     terminal::{ClipboardRead, Terminal, TerminalEvent},
     web_view::{
-        DownloadRequest, DownloadResponder, DownloadStatus, WebProfile, WebView, WebViewBackend,
-        WebViewCommand, WebViewEvent,
+        DownloadRequest, DownloadResponder, DownloadStatus, FindOptions, FindResult, HistoryItem,
+        NavigationKind, NavigationRequest, SchemeRequest, SchemeResponder, WebProfile, WebView,
+        WebViewBackend, WebViewCommand, WebViewEvent,
     },
 };
 use zgx_c::{embed::*, platform::RawStr};
@@ -195,6 +196,10 @@ fn new_web(runtime: &Runtime) -> *const c_void {
         new_windows: 0,
         accelerated: 1,
         engine: 0,
+        scripts: std::ptr::null(),
+        script_count: 0,
+        schemes: std::ptr::null(),
+        scheme_count: 0,
     };
     // SAFETY: a live runtime; options live for the call.
     unsafe { zgx_web_new(runtime, &options) }
@@ -479,4 +484,273 @@ fn a_process_is_named_as_it_presents_itself() {
         )
     };
     assert!(name.starts_with("embed"), "{name}");
+}
+
+/// An engine that finds three of anything, and records its prints.
+struct Finder(RefCell<Vec<String>>);
+impl WebViewBackend for Finder {
+    fn run(&self, command: WebViewCommand) {
+        self.0.borrow_mut().push(format!("{command:?}"));
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn print(&self) {
+        self.0.borrow_mut().push("print".into());
+    }
+    fn find(&self, text: &str, options: &FindOptions, reply: Box<dyn FnOnce(FindResult)>) {
+        self.0.borrow_mut().push(format!(
+            "find {text} {} {}",
+            options.backwards, options.case_sensitive
+        ));
+        let mut found = FindResult::default();
+        found.found = true;
+        found.matches = Some(3);
+        reply(found);
+    }
+    fn clear_find(&self) {
+        self.0.borrow_mut().push("clear_find".into());
+    }
+}
+
+unsafe extern "C" fn told(data: *mut c_void, _: *mut c_void, ok: bool, text: RawStr) {
+    // SAFETY: `data` is the test's `Option<(bool, String)>`.
+    let out = unsafe { &mut *data.cast::<Option<(bool, String)>>() };
+    // SAFETY: lent for the call.
+    let text = unsafe { std::slice::from_raw_parts(text.at, text.len) };
+    *out = Some((ok, String::from_utf8_lossy(text).into_owned()));
+}
+unsafe extern "C" fn page_of(data: *mut c_void, _: *mut c_void, url: RawStr, title: RawStr) {
+    // SAFETY: `data` is the test's `Vec<String>`; the texts lent for the call.
+    let out = unsafe { &mut *data.cast::<Vec<String>>() };
+    let text = |s: RawStr| unsafe {
+        String::from_utf8_lossy(std::slice::from_raw_parts(s.at, s.len)).into_owned()
+    };
+    out.push(format!("{} {}", text(url), text(title)));
+}
+unsafe extern "C" fn only_links(
+    _: *mut c_void,
+    _: *mut c_void,
+    url: RawStr,
+    main_frame: bool,
+    kind: u32,
+    _: RawStr,
+) -> bool {
+    // SAFETY: lent for the call.
+    let url = unsafe { std::slice::from_raw_parts(url.at, url.len) };
+    kind == 0 && main_frame && !url.starts_with(b"https://blocked")
+}
+unsafe extern "C" fn serve(
+    data: *mut c_void,
+    _: *mut c_void,
+    request: *const zgx_c::embed::RawSchemeRequest,
+    responder: *mut c_void,
+) {
+    // SAFETY: lent for the call.
+    let request = unsafe { &*request };
+    let url = unsafe { std::slice::from_raw_parts(request.url.at, request.url.len) };
+    let headers = unsafe { std::slice::from_raw_parts(request.headers.at, request.headers.len) };
+    // SAFETY: `data` is the test's `Vec<String>`.
+    let seen = unsafe { &mut *data.cast::<Vec<String>>() };
+    seen.push(format!(
+        "{} {}",
+        String::from_utf8_lossy(url),
+        String::from_utf8_lossy(headers).trim_end()
+    ));
+    if url.ends_with(b"missing") {
+        // SAFETY: a responder given, answered once.
+        unsafe { zgx_scheme_fail(responder) };
+        return;
+    }
+    let body = b"<p>served</p>";
+    // SAFETY: a responder given, answered once; the texts live for the call.
+    unsafe {
+        zgx_scheme_respond(
+            responder,
+            200,
+            lend("Content-Type: text/html\nX-Kind: page"),
+            body.as_ptr(),
+            body.len(),
+        )
+    };
+}
+
+#[test]
+fn a_page_finds_prints_steps_its_history_and_serves_its_scheme() {
+    let runtime = Runtime::new();
+    let mut seen: Vec<String> = Vec::new();
+    let scripts = [
+        RawUserScript {
+            source: lend("window.app = 1"),
+            main_frame_only: true,
+        },
+        RawUserScript {
+            source: lend("window.frames_too = 1"),
+            main_frame_only: false,
+        },
+    ];
+    let schemes = [RawScheme {
+        scheme: lend("myapp"),
+        f: serve,
+        data: (&raw mut seen).cast(),
+        user: std::ptr::null_mut(),
+        free: None,
+    }];
+    let options = RawWebOptions {
+        profile: none(),
+        user_agent: none(),
+        transparent: false,
+        favicons: false,
+        inspectable: 0,
+        messages: 0,
+        new_windows: 0,
+        accelerated: 0,
+        engine: 0,
+        scripts: scripts.as_ptr(),
+        script_count: scripts.len(),
+        schemes: schemes.as_ptr(),
+        scheme_count: schemes.len(),
+    };
+    // SAFETY: a live runtime; options live for the call.
+    let w = unsafe { zgx_web_new(&runtime, &options) };
+    let options = page(w).options();
+    assert_eq!(options.scripts.len(), 2);
+    assert_eq!(options.scripts[0].source, "window.app = 1");
+    assert!(options.scripts[0].main_frame_only && !options.scripts[1].main_frame_only);
+    assert_eq!(options.schemes.len(), 1);
+    assert_eq!(options.schemes[0].scheme, "myapp");
+    // The scheme serves, from the app's function.
+    type Answer = Option<(u16, Vec<(String, String)>, Vec<u8>)>;
+    let answer: Rc<RefCell<Vec<Answer>>> = Rc::default();
+    for url in ["myapp://page", "myapp://missing"] {
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let into = heard.clone();
+        let responder = SchemeResponder::new(move |response| {
+            *into.lock().unwrap() = Some(response.map(|r| (r.status, r.headers, r.body)));
+        });
+        let request = SchemeRequest {
+            url: url.into(),
+            method: "GET".into(),
+            headers: vec![("Accept".into(), "text/html".into())],
+            ..SchemeRequest::default()
+        };
+        (options.schemes[0].serve)(request, responder);
+        answer
+            .borrow_mut()
+            .push(heard.lock().unwrap().take().unwrap());
+    }
+    assert_eq!(
+        seen,
+        [
+            "myapp://page Accept: text/html",
+            "myapp://missing Accept: text/html"
+        ]
+    );
+    let answer = answer.borrow();
+    let (status, headers, body) = answer[0].clone().unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(
+        headers,
+        [
+            ("Content-Type".to_owned(), "text/html".to_owned()),
+            ("X-Kind".to_owned(), "page".to_owned())
+        ]
+    );
+    assert_eq!(body, b"<p>served</p>");
+    assert!(answer[1].is_none(), "failed");
+    // No engine yet: nothing found.
+    let mut found: Option<(bool, String)> = None;
+    // SAFETY (each): a live page; `told` writes `found` during the call.
+    unsafe {
+        zgx_web_find(
+            w,
+            lend("zgx"),
+            false,
+            false,
+            told,
+            (&raw mut found).cast(),
+            std::ptr::null_mut(),
+            None,
+        )
+    };
+    assert_eq!(found, Some((false, String::new())));
+    // With one: found, counted; print and the find's end reach it.
+    let engine = Rc::new(Finder(RefCell::default()));
+    page(w).attach(engine.clone());
+    unsafe {
+        zgx_web_find(
+            w,
+            lend("zgx"),
+            true,
+            true,
+            told,
+            (&raw mut found).cast(),
+            std::ptr::null_mut(),
+            None,
+        )
+    };
+    assert_eq!(found, Some((true, "3".into())));
+    assert!(unsafe { zgx_web_do(w, 16) } && unsafe { zgx_web_do(w, 17) });
+    unsafe { zgx_web_go_to_history(w, -2) };
+    let log = engine.0.borrow().clone();
+    assert_eq!(log[0], "find zgx true true");
+    assert!(log.contains(&"print".to_owned()) && log.contains(&"clear_find".to_owned()));
+    assert!(log.iter().any(|l| l.contains("GoToHistory(-2)")), "{log:?}");
+    // Its history, nearest first.
+    page(w).update_state(|s| {
+        let item = |url: &str, title: &str| HistoryItem {
+            url: url.into(),
+            title: title.into(),
+        };
+        s.back_list = vec![item("https://b/", "B"), item("https://a/", "A")];
+        s.forward_list = vec![item("https://c/", "C")];
+    });
+    let mut pages: Vec<String> = Vec::new();
+    let back = unsafe {
+        zgx_web_history(
+            w,
+            false,
+            page_of,
+            (&raw mut pages).cast(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(back, 2);
+    let forward = unsafe {
+        zgx_web_history(
+            w,
+            true,
+            page_of,
+            (&raw mut pages).cast(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(forward, 1);
+    assert_eq!(pages, ["https://b/ B", "https://a/ A", "https://c/ C"]);
+    // A policy decides each navigation; none lets all go.
+    let request = |url: &str, kind| {
+        let mut r = NavigationRequest {
+            url: url.into(),
+            main_frame: true,
+            kind,
+            source_url: String::new(),
+        };
+        r.main_frame = true;
+        r
+    };
+    unsafe {
+        zgx_web_navigation_policy(
+            w,
+            Some(only_links),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            None,
+        )
+    };
+    assert!(page(w).allows(&request("https://ok/", NavigationKind::Link)));
+    assert!(!page(w).allows(&request("https://blocked/", NavigationKind::Link)));
+    assert!(!page(w).allows(&request("https://ok/", NavigationKind::Reload)));
+    unsafe { zgx_web_navigation_policy(w, None, std::ptr::null_mut(), std::ptr::null_mut(), None) };
+    assert!(page(w).allows(&request("https://blocked/", NavigationKind::Reload)));
+    unsafe { zgx_web_release(w) };
 }

@@ -65,6 +65,29 @@ fn linear_or(rgb: [f32; 3], default: [f32; 3]) -> [f32; 3] {
         linear(rgb)
     }
 }
+/// `len` floats at `at` (none if null).
+///
+/// # Safety
+/// `at` is null or holds `len`.
+unsafe fn floats<'a>(at: *const f32, len: usize) -> &'a [f32] {
+    if at.is_null() || len == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's.
+        unsafe { std::slice::from_raw_parts(at, len) }
+    }
+}
+/// A linear colour back in sRGB, 0 to 1.
+fn srgb(rgb: [f32; 3]) -> [f32; 3] {
+    rgb.map(|c| {
+        let c = c.clamp(0., 1.);
+        if c <= 0.003_130_8 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1. / 2.4) - 0.055
+        }
+    })
+}
 
 /// A new, empty scene: nothing in it, the camera at (0, 1.5, 5) looking at
 /// the origin, 45° top to bottom.
@@ -161,19 +184,8 @@ pub struct RawCamera {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_scene_set_camera(scene: *const Scene, camera: *const RawCamera) {
     // SAFETY: the caller's.
-    let (world, c) = (&unsafe { &*scene }.world, unsafe { *camera });
-    world.set_camera(Camera {
-        position: c.position.into(),
-        target: c.target.into(),
-        fov: if c.orthographic {
-            c.fov
-        } else {
-            c.fov.clamp(1., 170.).to_radians()
-        },
-        near: c.near,
-        far: c.far,
-        orthographic: c.orthographic,
-    });
+    let (world, c) = (&unsafe { &*scene }.world, unsafe { &*camera });
+    world.set_camera(camera_of(c));
 }
 /// Its camera now, into `out`.
 ///
@@ -184,20 +196,57 @@ pub unsafe extern "C" fn zgx_scene_camera(scene: *const Scene, out: *mut RawCame
     // SAFETY: the caller's.
     let c = unsafe { &*scene }.world.camera();
     // SAFETY: the caller's.
+    unsafe { *out = raw_camera(&c) };
+}
+fn raw_camera(c: &Camera) -> RawCamera {
+    RawCamera {
+        position: c.position.to_array(),
+        target: c.target.to_array(),
+        fov: if c.orthographic {
+            c.fov
+        } else {
+            c.fov.to_degrees()
+        },
+        near: c.near,
+        far: c.far,
+        orthographic: c.orthographic,
+    }
+}
+fn camera_of(c: &RawCamera) -> Camera {
+    Camera {
+        position: c.position.into(),
+        target: c.target.into(),
+        fov: if c.orthographic {
+            c.fov
+        } else {
+            c.fov.clamp(1., 170.).to_radians()
+        },
+        near: c.near,
+        far: c.far,
+        orthographic: c.orthographic,
+    }
+}
+/// Camera `camera`'s view (the scene to its frame) and its projection for a
+/// box `aspect` wide for 1 high, each 16 numbers column by column, as a
+/// scene draws it (depth 0 near to 1 far).
+///
+/// # Safety
+/// `camera` points to one; `view` and `projection` hold 16.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_camera_matrices(
+    camera: *const RawCamera,
+    aspect: f32,
+    view: *mut [f32; 16],
+    projection: *mut [f32; 16],
+) {
+    // SAFETY: the caller's.
+    let camera = camera_of(unsafe { &*camera });
+    let numbers = |m: zgx_3d::Mat4| std::array::from_fn(|i| m.columns[i / 4][i % 4]);
+    // SAFETY: the caller's.
     unsafe {
-        *out = RawCamera {
-            position: c.position.to_array(),
-            target: c.target.to_array(),
-            fov: if c.orthographic {
-                c.fov
-            } else {
-                c.fov.to_degrees()
-            },
-            near: c.near,
-            far: c.far,
-            orthographic: c.orthographic,
-        }
-    };
+        *view = numbers(camera.view());
+        *projection = numbers(camera.projection(aspect));
+    }
 }
 
 /// Where an object is in its parent's frame: its position, its rotation
@@ -608,6 +657,56 @@ pub unsafe extern "C" fn zgx_scene_parent(scene: *const Scene, object: u64) -> u
         .and_then(|o| scene.world.object(o)?.parent)
         .map_or(0, ObjectId::to_bits)
 }
+/// Object `object`'s transform (its rotation as a quaternion) and material
+/// (`double_sided` left false: it isn't read back) into `transform` and
+/// `material`, and whether it shows; false, nothing written, if it's gone.
+///
+/// # Safety
+/// `scene` is live; `transform`, `material` and `visible` each null or
+/// point to room for one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scene_object(
+    scene: *const Scene,
+    object: u64,
+    transform: *mut RawTransform,
+    material: *mut RawMaterial,
+    visible: *mut bool,
+) -> bool {
+    // SAFETY: the caller's.
+    let scene = unsafe { &*scene };
+    let Some(o) = id(object).and_then(|o| scene.world.object(o)) else {
+        return false;
+    };
+    let (t, m) = (o.transform, o.material);
+    let q = t.rotation;
+    let [r, g, b] = srgb([m.color[0], m.color[1], m.color[2]]);
+    // SAFETY: the caller's.
+    unsafe {
+        if let Some(out) = transform.as_mut() {
+            *out = RawTransform {
+                position: t.position.to_array(),
+                rotation: [0.; 3],
+                scale: t.scale.to_array(),
+                quaternion: [q.x, q.y, q.z, q.w],
+                use_quaternion: true,
+            };
+        }
+        if let Some(out) = material.as_mut() {
+            *out = RawMaterial {
+                color: [r, g, b, m.color[3]],
+                metallic: m.metallic,
+                roughness: m.roughness,
+                emissive: srgb(m.emissive),
+                unlit: m.unlit,
+                double_sided: false,
+            };
+        }
+        if let Some(out) = visible.as_mut() {
+            *out = o.visible;
+        }
+    }
+    true
+}
 /// Object `object`'s matrix in the world (its ancestors' applied), its 16
 /// numbers column by column into `out`; false if it's gone, hidden or under
 /// a hidden one.
@@ -799,6 +898,78 @@ pub unsafe extern "C" fn zgx_scene_set_specular(
         scene.world.set_specular(object, specular);
     }
 }
+/// How light passes through mesh `object`, into `out`; false (nothing
+/// written) for none. Its colour is sRGB; its distance 0 for none.
+///
+/// # Safety
+/// `scene` is live; `out` points to room for one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scene_transmission(
+    scene: *const Scene,
+    object: u64,
+    out: *mut RawTransmission,
+) -> bool {
+    // SAFETY: the caller's.
+    let scene = unsafe { &*scene };
+    let Some(t) = id(object).and_then(|o| scene.world.transmission(o)) else {
+        return false;
+    };
+    let (factor, ior, thickness, color, distance) = t.values();
+    // SAFETY: the caller's.
+    unsafe {
+        *out = RawTransmission {
+            factor,
+            ior,
+            thickness,
+            color: srgb(color),
+            distance: if distance.is_finite() { distance } else { 0. },
+        }
+    };
+    true
+}
+/// Mesh `object`'s clear coat, its factor and roughness into `out`; false
+/// (nothing written) for none.
+///
+/// # Safety
+/// `scene` is live; `out` holds two.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scene_clearcoat(
+    scene: *const Scene,
+    object: u64,
+    out: *mut [f32; 2],
+) -> bool {
+    // SAFETY: the caller's.
+    let scene = unsafe { &*scene };
+    let Some(coat) = id(object).and_then(|o| scene.world.clearcoat(o)) else {
+        return false;
+    };
+    let (factor, roughness) = coat.values();
+    // SAFETY: the caller's.
+    unsafe { *out = [factor, roughness] };
+    true
+}
+/// Mesh `object`'s specular, its factor, colour (sRGB) and index of
+/// refraction into `out`; false (nothing written) for glTF's default.
+///
+/// # Safety
+/// `scene` is live; `out` holds five.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scene_specular(
+    scene: *const Scene,
+    object: u64,
+    out: *mut [f32; 5],
+) -> bool {
+    // SAFETY: the caller's.
+    let scene = unsafe { &*scene };
+    let Some(specular) = id(object).and_then(|o| scene.world.specular(o)) else {
+        return false;
+    };
+    let (factor, color, ior) = specular.values();
+    let [r, g, b] = srgb(color);
+    // SAFETY: the caller's.
+    unsafe { *out = [factor, r, g, b, ior] };
+    true
+}
 
 /// An image to draw on meshes: PNG or JPEG bytes decoded (lent for the
 /// call); null, with why told to `error`, if they aren't one.
@@ -845,6 +1016,35 @@ pub unsafe extern "C" fn zgx_texture_size(texture: *const Texture, out: *mut [u3
     // SAFETY: the caller's.
     unsafe { *out = [texture.width(), texture.height()] };
 }
+/// An image to draw on meshes from `width` by `height` pixels, four bytes
+/// each (sRGB red, green, blue and alpha, rows top to bottom; copied); null,
+/// with why told to `error`, if there aren't that many.
+///
+/// # Safety
+/// `pixels` holds `len`; `error` is null or a function of this type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_texture_from_pixels(
+    width: u32,
+    height: u32,
+    pixels: *const u8,
+    len: usize,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *mut Texture {
+    // SAFETY: the caller's.
+    let pixels = unsafe { bytes(pixels, len) }.to_vec();
+    match Texture::from_rgba8(width, height, pixels) {
+        Ok(texture) => Box::into_raw(Box::new(texture)),
+        Err(message) => {
+            if let Some(error) = error {
+                // SAFETY: the caller's: lent for the call.
+                unsafe { error(data, user, message.as_ptr(), message.len()) };
+            }
+            std::ptr::null_mut()
+        }
+    }
+}
 /// Where a texture lies on a mesh: offset, rotation (radians), scale, the
 /// set of coordinates (0 or 1), and how it wraps across and down (0
 /// repeat, 1 clamp, 2 mirror).
@@ -875,18 +1075,7 @@ pub unsafe extern "C" fn zgx_scene_set_map(
 ) {
     // SAFETY: the caller's.
     let (scene, texture, placement) = unsafe { (&*scene, texture.as_ref(), placement.as_ref()) };
-    let map = match map {
-        1 => Map::MetalRoughness,
-        2 => Map::Normal,
-        3 => Map::Emission,
-        4 => Map::Occlusion,
-        5 => Map::Transmission,
-        6 => Map::Thickness,
-        7 => Map::Clearcoat,
-        8 => Map::ClearcoatRoughness,
-        9 => Map::ClearcoatNormal,
-        _ => Map::BaseColour,
-    };
+    let map = map_of(map);
     let Some(object) = id(object) else {
         return;
     };
@@ -905,6 +1094,60 @@ pub unsafe extern "C" fn zgx_scene_set_map(
             .wrap(wrap(p.wrap[0]), wrap(p.wrap[1]));
         scene.world.set_map_placement(object, map, Some(placement));
     }
+}
+fn map_of(map: u32) -> Map {
+    match map {
+        1 => Map::MetalRoughness,
+        2 => Map::Normal,
+        3 => Map::Emission,
+        4 => Map::Occlusion,
+        5 => Map::Transmission,
+        6 => Map::Thickness,
+        7 => Map::Clearcoat,
+        8 => Map::ClearcoatRoughness,
+        9 => Map::ClearcoatNormal,
+        _ => Map::BaseColour,
+    }
+}
+/// The texture mesh `object` draws as map `map` (numbered as
+/// [`zgx_scene_set_map`]'s), a texture of the caller's to release; null for
+/// none. Where it lies into `placement` (as it is if it wasn't placed).
+///
+/// # Safety
+/// `scene` is live; `placement` is null or points to room for one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scene_map(
+    scene: *const Scene,
+    object: u64,
+    map: u32,
+    placement: *mut RawPlacement,
+) -> *mut Texture {
+    // SAFETY: the caller's.
+    let scene = unsafe { &*scene };
+    let (Some(object), map) = (id(object), map_of(map)) else {
+        return std::ptr::null_mut();
+    };
+    let Some(texture) = scene.world.map(object, map) else {
+        return std::ptr::null_mut();
+    };
+    let p = scene.world.map_placement(object, map).unwrap_or_default();
+    let (offset, rotation, scale, uv_set, wrap) = p.values();
+    let wrap = wrap.map(|w| match w {
+        Wrap::Clamp => 1,
+        Wrap::Mirror => 2,
+        _ => 0,
+    });
+    // SAFETY: the caller's.
+    if let Some(out) = unsafe { placement.as_mut() } {
+        *out = RawPlacement {
+            offset,
+            rotation,
+            scale,
+            uv_set: u32::from(uv_set),
+            wrap,
+        };
+    }
+    Box::into_raw(Box::new(texture))
 }
 
 /// A light: 0 directional (sunlight going `direction`), 1 point (a bulb at
@@ -1192,6 +1435,54 @@ pub unsafe extern "C" fn zgx_environment_load(path: *const u8, len: usize) -> *m
         Environment::decode_hdr(&bytes).map_err(|e| format!("{}: {e}", path.display()))
     })
 }
+/// A Radiance `.hdr` file's bytes (copied), decoded and prefiltered off the
+/// main thread.
+///
+/// # Safety
+/// `bytes` holds `len`, lent for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_environment_from_hdr(at: *const u8, len: usize) -> *mut c_void {
+    // SAFETY: the caller's.
+    let bytes = unsafe { bytes(at, len) }.to_vec();
+    environment(move || Environment::decode_hdr(&bytes).map_err(str::to_owned))
+}
+/// An equirectangular panorama `width` by `height`, three linear floats a
+/// pixel (red, green, blue, rows top to bottom; copied), prefiltered off the
+/// main thread.
+///
+/// # Safety
+/// `rgb` holds `len`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_environment_from_equirect(
+    width: u32,
+    height: u32,
+    rgb: *const f32,
+    len: usize,
+) -> *mut c_void {
+    // SAFETY: the caller's.
+    let rgb = unsafe { floats(rgb, len) }.to_vec();
+    environment(move || Environment::from_equirect(width, height, &rgb).map_err(str::to_owned))
+}
+/// A cube's six faces (+x, −x, +y, −y, +z, −z), each `side` square, three
+/// linear floats a pixel; `len` floats a face (copied), prefiltered off the
+/// main thread.
+///
+/// # Safety
+/// `faces` holds six pointers, each to `len` floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_environment_from_cube(
+    side: u32,
+    faces: *const *const f32,
+    len: usize,
+) -> *mut c_void {
+    // SAFETY: the caller's.
+    let faces: [Vec<f32>; 6] =
+        std::array::from_fn(|i| unsafe { floats(*faces.add(i), len) }.to_vec());
+    environment(move || {
+        Environment::from_cube(side, std::array::from_fn(|i| faces[i].as_slice()))
+            .map_err(str::to_owned)
+    })
+}
 /// # Safety
 /// `env` came from `zgx_environment_*`, live.
 unsafe fn env<'a>(env: *const c_void) -> &'a EnvironmentCell {
@@ -1415,6 +1706,23 @@ pub unsafe extern "C" fn zgx_model_clips(m: *const c_void) -> i64 {
         .as_ref()
         .map_or(-1, |m| m.clips().len() as i64)
 }
+/// Its box as the file has it, its lowest corner then its highest into
+/// `out`; false (nothing written) until it's read, or with nothing in it.
+///
+/// # Safety
+/// `model` is live; `out` holds six.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_model_bounds(m: *const c_void, out: *mut [f32; 6]) -> bool {
+    // SAFETY: the caller's.
+    let read = unsafe { model(m) }.model.borrow();
+    let Some((low, high)) = read.as_ref().and_then(Model::bounds) else {
+        return false;
+    };
+    let ([a, b, c], [d, e, f]) = (low.to_array(), high.to_array());
+    // SAFETY: the caller's.
+    unsafe { *out = [a, b, c, d, e, f] };
+    true
+}
 /// Clip `index`'s name, told to `f` (lent for the call), and its length in
 /// seconds; -1 for no such clip (or none read yet).
 ///
@@ -1518,6 +1826,59 @@ pub unsafe extern "C" fn zgx_scene_model_clip(
     };
     *placing.clip.borrow_mut() = clip.map(|clip| (clip, (seconds >= 0.).then_some(seconds)));
     placing.posed();
+}
+/// Model group `group`'s cameras where its nodes are now (one under a
+/// hidden node left out), the first `room` into `out`; how many it has (0
+/// until it's placed).
+///
+/// # Safety
+/// `scene` is live; `out` holds `room` (null if 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scene_model_cameras(
+    scene: *const Scene,
+    group: u64,
+    out: *mut RawCamera,
+    room: usize,
+) -> usize {
+    // SAFETY: the caller's.
+    let scene = unsafe { &*scene };
+    let Some(placing) = scene.models.borrow().get(&group).cloned() else {
+        return 0;
+    };
+    let cameras = match &*placing.placed.borrow() {
+        Some(placed) => placed.cameras(&scene.world),
+        None => return 0,
+    };
+    for (i, camera) in cameras.iter().take(room).enumerate() {
+        // SAFETY: the caller's: room for `room`.
+        unsafe { *out.add(i) = raw_camera(camera) };
+    }
+    cameras.len()
+}
+/// Model group `group`'s lights (set, turned off or removed as any), the
+/// first `room` into `out`; how many it has (0 until it's placed).
+///
+/// # Safety
+/// `scene` is live; `out` holds `room` (null if 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scene_model_lights(
+    scene: *const Scene,
+    group: u64,
+    out: *mut u64,
+    room: usize,
+) -> usize {
+    // SAFETY: the caller's.
+    let scene = unsafe { &*scene };
+    let Some(placing) = scene.models.borrow().get(&group).cloned() else {
+        return 0;
+    };
+    let placed = placing.placed.borrow();
+    let lights = placed.as_ref().map_or(&[][..], |p| p.lights());
+    for (i, light) in lights.iter().take(room).enumerate() {
+        // SAFETY: the caller's: room for `room`.
+        unsafe { *out.add(i) = light.to_bits() };
+    }
+    lights.len()
 }
 
 impl Placing {

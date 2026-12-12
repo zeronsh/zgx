@@ -20,6 +20,12 @@ pub struct NativeView {
     view: GpuView,
     backend: Rc<Cell<u32>>,
 }
+impl NativeView {
+    /// What a layer shader's inputs name it by (`ShaderInputs::views`).
+    pub(crate) fn id(&self) -> u64 {
+        self.view.id()
+    }
+}
 
 struct Painter {
     paint: GpuFrameFn,

@@ -104,9 +104,47 @@ pub unsafe extern "C" fn zgx_load_font(
     data: *mut std::ffi::c_void,
     user: *mut std::ffi::c_void,
 ) -> bool {
+    // SAFETY: the caller's.
+    unsafe { load_font(bytes, len, false, family, why, data, user) }
+}
+
+/// [`zgx_load_font`], its families shaped with it in place of the font
+/// they had (a bundled one loaded before, or the system's): every window's
+/// text measures, lays out and draws again. A family not had before is
+/// added, as `zgx_load_font` adds it.
+///
+/// # Safety
+/// As [`zgx_load_font`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_replace_font(
+    bytes: *const u8,
+    len: usize,
+    family: Option<crate::platform::TextFn>,
+    why: Option<crate::platform::TextFn>,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    unsafe { load_font(bytes, len, true, family, why, data, user) }
+}
+
+/// A font loaded, or in place of the families it holds (`replace`).
+///
+/// # Safety
+/// As [`zgx_load_font`]'s.
+unsafe fn load_font(
+    bytes: *const u8,
+    len: usize,
+    replace: bool,
+    family: Option<crate::platform::TextFn>,
+    why: Option<crate::platform::TextFn>,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
     // SAFETY: the caller's (each).
     let fail = |e: &str| unsafe {
-        crate::media::told(why, data, user, &format!("ui.load_font: {e}"));
+        let call = if replace { "replace_font" } else { "load_font" };
+        crate::media::told(why, data, user, &format!("ui.{call}: {e}"));
         false
     };
     if bytes.is_null() || len == 0 {
@@ -128,7 +166,11 @@ pub unsafe extern "C" fn zgx_load_font(
         }
     }
     // The app's windows', where one runs.
-    if let Some(platform) = zgx_script::native::areas::reactive::platform()
+    if replace && let Some((factory, _)) = crate::windows::factory() {
+        if let Err(e) = factory.replace_font(font.clone()) {
+            return fail(e);
+        }
+    } else if let Some(platform) = zgx_script::native::areas::reactive::platform()
         && let Err(e) = platform.0.add_font(bytes)
         && e != "no fonts are added here"
     {
@@ -482,6 +524,37 @@ pub unsafe extern "C" fn zgx_locale_current(
     true
 }
 
+/// The way the locale shown runs (followed): 1 right to left, 0 left to
+/// right, as it is with no catalog loaded.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_locale_direction() -> u32 {
+    match i18n().map(|i18n| i18n.direction()) {
+        Some(zgx::scene::Direction::Rtl) => 1,
+        _ => 0,
+    }
+}
+
+/// The locales the app has, the source first, each lent to `f` in turn;
+/// false, `f` not called, with no catalog loaded.
+///
+/// # Safety
+/// `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_locales(
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
+    let Some(i18n) = i18n() else {
+        return false;
+    };
+    for locale in i18n.locales() {
+        // SAFETY: the caller's.
+        unsafe { f(data, user, locale.as_ptr(), locale.len()) };
+    }
+    true
+}
+
 // Markdown parsed into blocks (Luau's `ui.markdown`), for an app drawing
 // them its own way.
 
@@ -585,6 +658,59 @@ pub unsafe extern "C" fn zgx_markdown_parser_set(
     parser.set_text(text);
     // SAFETY: the caller's.
     unsafe { lend_blocks(&parser.blocks(), f, data, user) };
+}
+
+/// Gives `parser` a text landing whole (a long reply loaded at once), as
+/// Luau's `ui.markdown { key, lazy }` does: one of `threshold` bytes or more
+/// that isn't an append is only scanned, each block but the last a stand-in
+/// `{ t = "pending", hint, lines, from, to }` (what it is by its first
+/// token, its lines, its bytes from 1) until `zgx_markdown_parser_step`
+/// parses it; a shorter one or an append parses as `zgx_markdown_parser_set`
+/// does. Its blocks are lent to `f` as `zgx_markdown`'s.
+///
+/// # Safety
+/// As `zgx_markdown_parser_set`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_markdown_parser_set_lazy(
+    parser: *mut zgx_script::markdown::Incremental,
+    text: *const u8,
+    len: usize,
+    threshold: usize,
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) {
+    // SAFETY: the caller's (each).
+    let (parser, text) = unsafe { (&mut *parser, crate::text(text, len).unwrap_or("")) };
+    parser.set_text_lazy(text, threshold);
+    // SAFETY: the caller's.
+    unsafe { lend_blocks(&parser.blocks(), f, data, user) };
+}
+
+/// Parses about `budget` bytes of `parser`'s pending blocks: block `first`
+/// (from 0, as the blocks are lent; below 0 none) before the others, then
+/// from the end back, as Luau's `lazy` text does each frame with `first`.
+/// Its blocks are lent to `f` (with `data` and `user`), and whether any are
+/// still pending returned.
+///
+/// # Safety
+/// `parser` came from `zgx_markdown_parser_new`, not freed; `f` is called
+/// with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_markdown_parser_step(
+    parser: *mut zgx_script::markdown::Incremental,
+    budget: usize,
+    first: i64,
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let parser = unsafe { &mut *parser };
+    let more = parser.parse_pending(budget, usize::try_from(first).ok());
+    // SAFETY: the caller's.
+    unsafe { lend_blocks(&parser.blocks(), f, data, user) };
+    more
 }
 
 /// Frees `parser`.

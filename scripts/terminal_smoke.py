@@ -87,11 +87,13 @@ def box(image, colour):
 
 def rows_near(image, colour, tolerance=80, least=6):
     """The rows of `image` with at least `least` pixels within `tolerance` of
-    `colour` in each channel."""
+    `colour` in each channel. In PIL's own loops: pixel by pixel in Python a
+    screenshot took seconds, more than the probe waits on a loaded machine."""
     width, height = image.size
-    data = image.load()
-    near = lambda pixel: all(abs(c - t) < tolerance for c, t in zip(pixel, colour))
-    return {y for y in range(height) if sum(1 for x in range(width) if near(data[x, y])) >= least}
+    near = [channel.point(lambda v: 255 if v < tolerance else 0)
+            for channel in ImageChops.difference(image, Image.new("RGB", image.size, colour)).split()]
+    mask = ImageChops.darker(ImageChops.darker(near[0], near[1]), near[2]).tobytes()
+    return {y for y in range(height) if mask[y * width:(y + 1) * width].count(255) >= least}
 
 
 def cpu_seconds(pid):
@@ -187,7 +189,8 @@ def main():
         # with a row between.
         type_line("clear; printf '\\033[4:3m\\033[58;2;255;0;0mcurly underline\\033[0m\\n"
                   "\\033[4:2m\\033[58;2;0;200;0mdouble underline\\033[0m\\n'")
-        deadline = time.monotonic() + 10
+        # On a loaded machine the line's output once showed 10.7 s after it.
+        deadline = time.monotonic() + 20
         while True:
             shot = capture("underline-styles")
             red, green = rows_near(shot, (255, 0, 0)), rows_near(shot, (0, 200, 0))

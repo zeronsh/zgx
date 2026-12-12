@@ -11,7 +11,7 @@
 //! filters use: none of it is read while nothing is registered.
 use crate::{
     lower::{apply, apply_all, apply_in, is_corner, is_transform},
-    node::{Lit, Prop},
+    node::{Lit, Prop, Ty},
     points::{Filtering, KidIds, Selectable, filtered, mount_point},
     variants::{Layer, Recipe, covers, over},
 };
@@ -172,6 +172,9 @@ pub mod tag {
     /// document an editor holds once with its binding, an edit costing the
     /// chunks it touched (`compose::text_area_value`).
     pub const STATE_TEXT: u8 = 20;
+    /// Background layers (`bg_layers`): `a` points at `b`
+    /// [`RawBackgroundLayer`](super::RawBackgroundLayer)s, the first on top.
+    pub const LAYERS: u8 = 21;
 }
 
 /// A gradient's stop: where (0 to 1) and its colour, 0xRRGGBBAA.
@@ -195,6 +198,26 @@ pub struct RawShadow {
     pub rgba: u32,
 }
 
+/// A background layer (`tag::LAYERS`): a linear gradient (`stop_count`
+/// [`RawStop`]s at `stops`, two at least, at CSS's `angle`), or else an
+/// image by path (`bg_image`); and its `bg_size`, `bg_position`,
+/// `bg_repeat`, `bg_clip`, `bg_origin` and `bg_attachment` in CSS's syntax,
+/// each empty for the box's own or CSS's default.
+#[doc(hidden)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawBackgroundLayer {
+    pub angle: f32,
+    pub stops: *const RawStop,
+    pub stop_count: usize,
+    pub bg_image: RawStr,
+    pub bg_size: RawStr,
+    pub bg_position: RawStr,
+    pub bg_repeat: RawStr,
+    pub bg_clip: RawStr,
+    pub bg_origin: RawStr,
+    pub bg_attachment: RawStr,
+}
 /// The words styles take (`items`, `justify`, `direction`, `overflow`…),
 /// in the order of their indices: a word crosses as its index, and its
 /// text is made once.
@@ -703,6 +726,9 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
             let Some(copy) = copy.take() else {
                 return;
             };
+            // The tree's own cleanups: the build in its place calls them as
+            // it goes, not this one (what they let go of, it holds).
+            let carried = copy.cleanups();
             // SAFETY: the copy's texts, and the caller's states and
             // functions, live as long as the view.
             let again = unsafe { tree_view(&copy.raw(), composed) };
@@ -722,9 +748,29 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
                     scene.reorder_children(parent, &order);
                 }
                 drop(scene);
+                let was = CARRIED.replace(carried);
                 ui.remove(node);
+                CARRIED.set(was);
             });
         });
+    })
+}
+
+thread_local! {
+    /// While a kept tree's first build goes for the one in its place: the
+    /// tree's own `on_cleanup` calls, which that build makes again and calls
+    /// as it goes (`carried`).
+    static CARRIED: std::cell::Cell<Vec<(u64, u64, u64)>> = const { std::cell::Cell::new(Vec::new()) };
+}
+/// Whether cleanup `call` (function, data, user) goes with a kept tree's
+/// build that another took the place of: the data it lets go of is that
+/// one's now.
+pub(crate) fn carried(call: (u64, u64, u64)) -> bool {
+    CARRIED.with(|c| {
+        let calls = c.take();
+        let found = calls.contains(&call);
+        c.set(calls);
+        found
     })
 }
 
@@ -773,6 +819,14 @@ impl Copied {
             kids: kids.into(),
             _text: text,
         }
+    }
+    /// Its `on_cleanup` calls (function, data, user).
+    fn cleanups(&self) -> Vec<(u64, u64, u64)> {
+        self.props
+            .iter()
+            .filter(|p| p.prop == areas::reactive::extra::ON_CLEANUP && p.tag == tag::FN)
+            .map(|p| (p.a, p.b, p.c))
+            .collect()
     }
     fn raw(&self) -> RawTree {
         RawTree {
@@ -995,9 +1049,10 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         .unwrap_or(&[]);
     // One selectors can name: a mount point; a text's passes through
     // native owners' filters (`mount_point`).
-    let filtering = match COMPOSED && raw.kind == kind::TEXT && tree.composed.is_some() {
-        true => filtering(own),
-        false => None,
+    let filtering = match COMPOSED && tree.composed.is_some() {
+        true if raw.kind == kind::TEXT => filtering(own),
+        true if raw.kind == areas::containers::kind::EACH => list_filtering(own),
+        _ => None,
     };
     let mut kids_made = false;
     let mut view = match raw.kind {
@@ -1018,6 +1073,15 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         // SAFETY: the caller's.
         kind::INPUT => unsafe { input_of(own) },
         kind::ORIGINAL => return crate::host_views::view(crate::host_views::ORIGINAL),
+        // A list selectors can name: its items pass through native
+        // owners' filters.
+        k if COMPOSED && k == areas::containers::kind::EACH && filtering.is_some() => {
+            match (tree.composed, &filtering) {
+                // SAFETY: the caller's.
+                (Some(composed), Some(filtering)) => unsafe { (composed.each)(own, filtering) },
+                _ => column(),
+            }
+        }
         // SAFETY: the caller's.
         k if k >= kind::AREA => match unsafe { areas::made::<COMPOSED>(tree, at, raw, own) } {
             Some(made) => {
@@ -1160,10 +1224,12 @@ unsafe fn with_id(view: View, own: &[RawProp]) -> View {
 /// (the script engine, which a registry's entries may hold functions of).
 pub(crate) struct Composed {
     text: unsafe fn(&[RawProp], &Filtering) -> View,
+    each: unsafe fn(&[RawProp], &Filtering) -> View,
     selectable: unsafe fn(View, &RawNode, &[RawProp], Option<Filtering>, KidIds) -> View,
 }
 static COMPOSED: Composed = Composed {
     text: filtered_text,
+    each: areas::containers::each_filtered,
     selectable,
 };
 thread_local! {
@@ -1216,6 +1282,16 @@ fn filtering(own: &[RawProp]) -> Option<Filtering> {
     let literal =
         matches!((texts.next(), texts.next()), (Some(only), None) if only.tag == tag::STR);
     (named && literal).then(Filtering::default)
+}
+
+/// For a list selectors can name: where its mount point puts its entries,
+/// which its items pass through.
+#[cold]
+#[inline(never)]
+fn list_filtering(own: &[RawProp]) -> Option<Filtering> {
+    own.iter()
+        .any(|p| (extra::ID..=extra::LABEL).contains(&p.prop) && p.tag == tag::STR)
+        .then(Filtering::default)
 }
 
 /// A text of one literal, passed through the `text` filters native owners
@@ -1596,7 +1672,7 @@ pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
             }
             return MADE.with(|made| made.get(p.word as usize).cloned());
         }
-        tag::STR | tag::PAIR..=tag::SHADOWS => return rare_lit(p),
+        tag::STR | tag::PAIR..=tag::SHADOWS | tag::LAYERS => return rare_lit(p),
         _ => return None,
     })
 }
@@ -1609,7 +1685,17 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
     let half = |w: u64, high: bool| f32::from_bits(if high { (w >> 32) as u32 } else { w as u32 });
     Some(match p.tag {
         // SAFETY: the caller's: a tree's text, live while it builds.
-        tag::STR => Lit::Str(unsafe { str_of(p) }.into()),
+        tag::STR => match unsafe { str_of(p) } {
+            // A length's `"auto"` (`m("auto")`), as a script's lowers.
+            "auto"
+                if Prop::ALL
+                    .get(usize::from(p.prop))
+                    .is_some_and(|prop| prop.ty() == Ty::Len) =>
+            {
+                Lit::Len(Length::Auto)
+            }
+            text => Lit::Str(text.into()),
+        },
         tag::PAIR => Lit::Pair(f64::from_bits(p.a) as f32, f64::from_bits(p.b) as f32),
         tag::CORNERS => Lit::Corners(zgx::decoration::Corners {
             top_left: half(p.a, false),
@@ -1619,6 +1705,8 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
         }),
         // SAFETY: the caller's: the tree's arrays, live while it builds.
         tag::GRADIENT | tag::RADIAL => return unsafe { gradient_lit(p) },
+        // SAFETY: as the gradients'.
+        tag::LAYERS => return unsafe { layers_lit(p) },
         tag::SHADOWS if p.a != 0 => {
             // SAFETY: as the gradients'.
             let raw = unsafe {
@@ -1644,6 +1732,68 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
 fn rgba(word: u32) -> Color {
     let [r, g, b, a] = word.to_be_bytes();
     Color(r, g, b, a)
+}
+/// Background layers as a script's (`bg_layers`): a layer neither a
+/// gradient nor an image left out, a property CSS wouldn't take unset.
+///
+/// # Safety
+/// `p`'s layers, and their stops and texts, are live.
+unsafe fn layers_lit(p: &RawProp) -> Option<Lit> {
+    use crate::node::{LayerLit, LayerSource};
+    use zgx::decoration::{
+        BackgroundAttachment, BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize,
+        CssBackground,
+    };
+    if p.a == 0 {
+        return None;
+    }
+    // SAFETY: the caller's.
+    let raw = unsafe {
+        std::slice::from_raw_parts(p.a as usize as *const RawBackgroundLayer, p.b as usize)
+    };
+    // SAFETY: the caller's.
+    let text = |s: RawStr| Some(unsafe { s.text() }).filter(|t| !t.is_empty());
+    let layers: Vec<LayerLit> = raw
+        .iter()
+        .filter_map(|layer| {
+            let paint = match (layer.stop_count, text(layer.bg_image)) {
+                (2.., _) if !layer.stops.is_null() => {
+                    // SAFETY: the caller's.
+                    let stops =
+                        unsafe { std::slice::from_raw_parts(layer.stops, layer.stop_count) };
+                    LayerSource::Linear(
+                        // CSS angles (0 points up, clockwise); zgx's are
+                        // clockwise from +x.
+                        (layer.angle - 90.).to_radians(),
+                        stops
+                            .iter()
+                            .map(|s| zgx::canvas::GradientStop {
+                                offset: s.offset,
+                                color: rgba(s.rgba),
+                            })
+                            .collect::<Vec<_>>()
+                            .into(),
+                    )
+                }
+                (_, Some(path)) => LayerSource::Path(path.into()),
+                _ => return None,
+            };
+            Some(LayerLit {
+                paint,
+                css: CssBackground {
+                    clip: text(layer.bg_clip).and_then(BackgroundBox::parse),
+                    origin: text(layer.bg_origin).and_then(BackgroundBox::parse),
+                    size: text(layer.bg_size).and_then(BackgroundSize::parse),
+                    position: text(layer.bg_position).and_then(BackgroundPosition::parse),
+                    repeat: text(layer.bg_repeat).and_then(BackgroundRepeat::parse),
+                    attachment: text(layer.bg_attachment).and_then(BackgroundAttachment::parse),
+                },
+            })
+        })
+        .collect();
+    Some(Lit::Gradient(std::sync::Arc::new(
+        crate::node::GradientLit::Layers(layers.into()),
+    )))
 }
 /// A linear or radial gradient as a script's (`node::lit`): two stops at
 /// least, a radial's two or three.

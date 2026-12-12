@@ -565,6 +565,17 @@ impl<'a> Attrs<'a> {
         self
     }
 
+    /// zgx: take the ascent and descent of the face `index` names
+    /// (`FontSystem::strut_index`; 0 the span's own face's), in the
+    /// attributes' spare flag bits (`CacheKeyFlags::STRUT`): kept out of a
+    /// field of their own, which every span's attributes would copy, compare
+    /// and hash.
+    pub const fn strut(mut self, index: u16) -> Self {
+        let kept = self.cache_key_flags.bits() & !CacheKeyFlags::STRUT.bits();
+        self.cache_key_flags = CacheKeyFlags::from_bits_retain(kept | (index as u32) << 16);
+        self
+    }
+
     /// zgx: set the optical size (pixels; 0 for the font's default)
     pub const fn optical(mut self, optical: u16) -> Self {
         self.optical = optical;

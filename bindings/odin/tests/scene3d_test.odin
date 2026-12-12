@@ -203,9 +203,10 @@ a_scenes_camera_look_lights_and_own_triangles :: proc(t: ^testing.T) {
 }
 
 // A `.glb` of a unit square facing +z, with a clip ("slide") moving it
-// from 0 to 4 along x over 4 seconds (as zgx-script's test has it).
+// from 0 to 4 along x over 4 seconds (as zgx-script's test has it); `lit`,
+// with a camera 5 in front of it and a point light.
 @(private = "file")
-square_glb :: proc() -> []u8 {
+square_glb :: proc(lit := false) -> []u8 {
 	put :: proc(b: ^[dynamic]u8, v: $T) {
 		bytes := transmute([size_of(T)]u8)v
 		append(b, ..bytes[:])
@@ -228,8 +229,12 @@ square_glb :: proc() -> []u8 {
 			`"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],` +
 			`"animations":[{{"name":"slide","samplers":[{{"input":2,"output":3}}],` +
 			`"channels":[{{"sampler":0,"target":{{"node":0,"path":"translation"}}}}]}}],` +
-			`"nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}]}}`,
+			`%s}}`,
 			len(bin),
+			lit ? `"extensionsUsed":["KHR_lights_punctual"],"extensions":{"KHR_lights_punctual":{"lights":[{"type":"point"}]}},` +
+			`"cameras":[{"type":"perspective","perspective":{"yfov":0.8,"znear":0.1,"zfar":50}}],` +
+			`"nodes":[{"mesh":0},{"camera":0,"translation":[0,0,5]},{"extensions":{"KHR_lights_punctual":{"light":0}}}],` +
+			`"scenes":[{"nodes":[0,1,2]}]` : `"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}]`,
 		),
 	)
 	for len(json) % 4 != 0 {append(&json, ' ')}
@@ -321,4 +326,100 @@ a_model_file_is_read_off_the_thread_and_placed_once_read :: proc(t: ^testing.T) 
 	}
 	testing.expect(t, failed)
 	testing.expect(t, len(why) > 0)
+}
+
+@(test)
+what_a_scene_holds_is_read_back_and_matrices_are_the_scenes :: proc(t: ^testing.T) {
+	near :: proc(a, b: f32) -> bool {return abs(a - b) < 1e-3}
+	s := ui.scene()
+	defer ui.release_scene(s)
+
+	// The camera's matrices put what it looks at in the middle.
+	view, projection := ui.camera_matrices({position = {0, 2, 6}, target = {1, 0, 0}}, 2)
+	p := projection * view * [4]f32{1, 0, 0, 1}
+	testing.expect(t, near(p.x / p.w, 0) && near(p.y / p.w, 0) && p.z / p.w > 0 && p.z / p.w < 1)
+
+	// An object as set: its transform, material and showing.
+	o := ui.mesh(s, {transform = {position = {1, 2, 3}, scale = f32(2)}, material = {color = ui.rgb(0xff8000), metallic = 0.25, unlit = true}})
+	ui.scene_set_visible(s, o, false)
+	tr, m, visible, ok := ui.scene_object(s, o)
+	testing.expect(t, ok && !visible && tr.position == {1, 2, 3} && tr.scale.(ui.Vec3) == {2, 2, 2})
+	q, has_q := tr.quaternion.?
+	testing.expect(t, has_q && near(q.w, 1))
+	testing.expect_value(t, m.color.?, ui.rgba(0xff8000ff))
+	testing.expect(t, near(m.metallic, 0.25) && m.unlit)
+	_, _, _, ok = ui.scene_object(s, 0)
+	testing.expect(t, !ok)
+
+	// Its looks read back as set, and none once taken away.
+	_, ok = ui.scene_transmission(s, o)
+	testing.expect(t, !ok)
+	ui.scene_set_transmission(s, o, ui.Transmission3D{factor = 0.5, ior = 1.33, thickness = 0.2, color = {1, 1, 1}, distance = 3})
+	glass, has := ui.scene_transmission(s, o)
+	testing.expect(t, has && near(glass.factor, 0.5) && near(glass.ior, 1.33) && near(glass.thickness, 0.2) && near(glass.distance, 3))
+	testing.expect(t, near(glass.color.x, 1))
+	ui.scene_set_clearcoat(s, o, 0.75, 0.25)
+	coat, rough, coated := ui.scene_clearcoat(s, o)
+	testing.expect(t, coated && near(coat, 0.75) && near(rough, 0.25))
+	ui.scene_set_clearcoat(s, o, nil)
+	_, _, coated = ui.scene_clearcoat(s, o)
+	testing.expect(t, !coated)
+	ui.scene_set_specular(s, o, 0.5, {1, 1, 1}, 2)
+	factor, tint, ior, specular := ui.scene_specular(s, o)
+	testing.expect(t, specular && near(factor, 0.5) && near(tint.y, 1) && near(ior, 2))
+
+	// A texture from pixels, drawn as a map and read back where it lies.
+	_, wrong := ui.texture_from_pixels(2, 2, {1, 2, 3})
+	testing.expect(t, len(wrong) > 0)
+	pixels: [16]u8
+	tex, why := ui.texture_from_pixels(2, 2, pixels[:])
+	testing.expect(t, tex != nil, why)
+	testing.expect_value(t, ui.texture_size(tex), [2]u32{2, 2})
+	ui.scene_set_map(s, o, .Emission, tex, ui.Placement3D{scale = {2, 3}, uv_set = 1, wrap = {.Clamp, .Mirror}})
+	ui.release_texture(tex)
+	drawn, placed, mapped := ui.scene_map(s, o, .Emission)
+	testing.expect(t, mapped && placed.scale == {2, 3} && placed.uv_set == 1 && placed.wrap == {.Clamp, .Mirror})
+	testing.expect_value(t, ui.texture_size(drawn), [2]u32{2, 2})
+	ui.release_texture(drawn)
+	_, _, mapped = ui.scene_map(s, o, .Normal)
+	testing.expect(t, !mapped)
+
+	// Triangles' box.
+	low, high := ui.triangles_bounds({positions = {0, 1, 2, -1, 5, 0, 3, -2, 1}})
+	testing.expect(t, low == {-1, -2, 0} && high == {3, 5, 2})
+
+	// A model's box, cameras and lights.
+	model := ui.model_from_bytes(square_glb(lit = true))
+	defer ui.release_model(model)
+	why, _ = ui.model_error(model)
+	testing.expect(t, ui.model_ready(model), why)
+	box_low, box_high, boxed := ui.model_bounds(model)
+	testing.expect(t, boxed && box_low.xy == {-0.5, -0.5} && box_high.xy == {0.5, 0.5})
+	g := ui.model(s, {model = model})
+	cameras := ui.model_cameras(s, g)
+	testing.expect_value(t, len(cameras), 1)
+	if len(cameras) == 1 {
+		testing.expect(t, near(cameras[0].position.z, 5) && cameras[0].target.z < 5 && near(cameras[0].fov, 0.8 * 180 / 3.14159265))
+	}
+	testing.expect_value(t, len(ui.model_lights(s, g)), 1)
+	testing.expect_value(t, len(ui.model_cameras(s, o)), 0)
+
+	// Environments made from numbers and bytes, or said why not.
+	panorama: [4 * 2 * 3]f32
+	for &c in panorama {c = 0.5}
+	envs := [3]ui.Environment {
+		ui.environment_from_equirect(4, 2, panorama[:]),
+		ui.environment_from_cube(1, {panorama[:3], panorama[:3], panorama[:3], panorama[:3], panorama[:3], panorama[:3]}),
+		ui.environment_from_hdr({1, 2, 3}),
+	}
+	for i := 0; i < 2000; i += 1 {
+		ui.scene_update()
+		_, e2 := ui.environment_error(envs[2])
+		if ui.environment_ready(envs[0]) && ui.environment_ready(envs[1]) && e2 {break}
+		time.sleep(time.Millisecond)
+	}
+	testing.expect(t, ui.environment_ready(envs[0]) && ui.environment_ready(envs[1]))
+	_, bad := ui.environment_error(envs[2])
+	testing.expect(t, bad)
+	for e in envs {ui.release_environment(e)}
 }

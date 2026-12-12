@@ -414,7 +414,9 @@ fn thousand_streaming_frames_keep_caches_bounded_and_reuse_vertices() {
         let c = gpu.debug_cache_stats();
         assert!(c.shaped_nodes <= 2);
         assert!(c.shaped_bytes <= 8 * 1024 * 1024);
-        assert_eq!(c.swash_images, 0);
+        // Glyphs' coverage kept for their other classes (white and red text
+        // on Windows and Linux: `text::glyph_coverage`), at most 1024.
+        assert!(c.swash_images <= 1024, "{} kept", c.swash_images);
         assert_eq!(c.swash_outlines, 0);
         assert!(
             c.vertex_buffers <= 4,
@@ -6559,6 +6561,60 @@ fn lines_running_past_a_clip_share_a_draw() {
     );
 }
 
+/// Lines whose ink reaches past their box where the clip they share has its
+/// edge (Instrument Serif's "j", 1.6 device pixels left of its line; Segoe
+/// UI's "4" on Windows) share a draw too: the clip cuts that ink as each
+/// line's own would.
+#[test]
+fn lines_inked_past_their_box_at_the_clip_edge_share_a_draw() {
+    let _gpu_fixture = gpu_fixture();
+    use zgx::{compose::prelude::*, widgets::Ui};
+    const SERIF: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/InstrumentSerif-Regular.ttf");
+    let render = |own_boxes: bool| {
+        let mut gpu = GpuRenderer::new(600, 400).unwrap();
+        gpu.set_scale_factor(2.);
+        zgx_gpu::text::FontData::new(SERIF)
+            .unwrap()
+            .install(&mut gpu.text_system().borrow_mut());
+        let mut ui = Ui::new(300., 200.);
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        let line = |i: usize| {
+            let text = text(format!("j{i} MWMWMWMWMWMWMWMWMWMWMWMWMWMW"))
+                .font_family("Instrument Serif")
+                .text_size(13.)
+                .text_wrap(false)
+                .text_color(rgb(0x202020));
+            match own_boxes {
+                true => row().w(100.3).h(16.).overflow_hidden().child(text),
+                false => row().h(16.).child(text),
+            }
+        };
+        let lines = column()
+            .w(100.3)
+            .h(160.)
+            .overflow_hidden()
+            .children((0..10).map(line));
+        ui.mount(div().size(300., 200.).bg(rgb(0xffffff)).child(lines));
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        let draws = gpu.render(&ui.scene.borrow(), &damage).unwrap().draw_calls;
+        (draws, gpu.readback().unwrap())
+    };
+    let (draws, shared) = render(false);
+    assert!(draws <= 4, "{draws} draw calls");
+    let (_, own) = render(true);
+    let differing = shared
+        .chunks(4)
+        .zip(own.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        differing, 0,
+        "{differing} pixels differ from lines cut alone"
+    );
+}
+
 /// Opaque rounded and bordered panels draw a flat interior with the basic
 /// shader and only their edge bands with the full one: the same bytes as one
 /// quad, at fractional positions and sizes, per-corner radii and any scale.
@@ -6772,8 +6828,28 @@ fn text_lands_on_whole_device_pixels() {
     };
     let on = draw(10., 10.);
     assert!(on.chunks(4).any(|p| p[3] == 255), "drawn");
-    assert!(on == draw(10.3, 10.3), "0.3 off draws as on the pixel");
-    assert!(draw(11., 11.) == draw(10.7, 10.7), "0.7 off as on the next");
+    // On macOS a text keeps its place along the line within the pixel, by
+    // quarters, as Chrome's there does: only its line snaps.
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(on == draw(10.3, 10.3), "0.3 off draws as on the pixel");
+        assert!(draw(11., 11.) == draw(10.7, 10.7), "0.7 off as on the next");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        assert!(on == draw(10., 10.3), "0.3 down draws as on the pixel");
+        assert!(draw(10., 11.) == draw(10., 10.7), "0.7 down as on the next");
+        assert!(on == draw(10.1, 10.), "a tenth along as on the pixel");
+        assert!(
+            draw(10.25, 10.) == draw(10.3, 10.),
+            "0.3 along as a quarter"
+        );
+        assert!(on != draw(10.25, 10.), "a quarter along is drawn so");
+        assert!(
+            draw(11., 10.) == draw(10.9, 10.),
+            "0.9 along as on the next"
+        );
+    }
 }
 
 /// A long text scrolled in a clipping view makes quads for the lines that

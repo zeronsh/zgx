@@ -81,7 +81,10 @@ pub fn apply<'a>(c: &mut AatApplyContext<'a>, map: &'a AatMap) -> Option<()> {
 
     c.setup_buffer_glyph_set();
 
-    let (morx, subtable_caches) = c.face.aat_tables.morx.as_ref()?;
+    let (table, caches) = c.face.aat_tables.morx.as_ref()?;
+    let num_glyphs = c.face.aat_tables.num_glyphs;
+    let subtable_caches = caches.get(|| crate::hb::aat::morx_caches(table, num_glyphs));
+    let morx = table;
 
     let chains = morx.chains();
 

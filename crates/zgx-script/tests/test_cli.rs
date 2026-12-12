@@ -1271,7 +1271,14 @@ return ui.column {
     assert_eq!(code, Some(0), "{text}");
 
     // Opting back into root `limits` via `zgx.json` is enforced by `zgx test`.
+    // The budget is CPU time, so the handler spins until it is stopped (10 s
+    // of the wall clock at most): 80 ms of the wall clock was under 20 of CPU
+    // on a loaded machine, and finished (Dec 10).
     std::fs::write(dir.join("zgx.json"), r#"{ "limits": { "call_ms": 20 } }"#).unwrap();
+    let app = std::fs::read_to_string(dir.join("app.luau")).unwrap();
+    let endless = app.replace("spin(0.08)\n        status", "spin(10)\n        status");
+    assert_ne!(endless, app, "the handler's spin");
+    std::fs::write(dir.join("app.luau"), endless).unwrap();
     let (code, text) = run(&dir, &[]);
     assert_eq!(
         code,
@@ -1280,4 +1287,57 @@ return ui.column {
     );
     assert!(text.contains("time budget"), "{text}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_link_opens_only_where_every_guard_over_it_lets_it() {
+    let dir = app(
+        "link-guard",
+        &[(
+            "links.test.luau",
+            r##"
+test("a guard keeps its links shut, and asks with the one further out", function()
+    local app = mount()
+    app:click('role:link "Open"')
+    expect(#app:opened()).to_be(1)
+    expect(app:opened()[1]).to_be("https://example.com/open")
+    app:click('role:link "Blocked"')
+    expect(#app:opened()).to_be(1)
+    app:click('role:link "Inner"')
+    expect(#app:opened()).to_be(1)
+    expect(app:state("asked")).to_be("outer https://example.com/open;outer https://example.com/blocked;inner https://example.com/inner;")
+end)
+"##,
+        )],
+    );
+    std::fs::write(
+        dir.join("app.luau"),
+        r##"local asked = ui.state("asked", "")
+local function note(s) asked:set(asked:peek() .. s .. ";") end
+return ui.column {
+    w = 600, p = 20, gap = 20,
+    on_link_open = function(url)
+        note("outer " .. url)
+        return not string.find(url, "blocked")
+    end,
+    ui.rich {
+        w = 560,
+        ui.span { "Open", href = "https://example.com/open" },
+        " and ",
+        ui.span { "Blocked", href = "https://example.com/blocked" },
+    },
+    ui.column {
+        on_link_open = function(url)
+            note("inner " .. url)
+            return false
+        end,
+        ui.rich { w = 560, ui.span { "Inner", href = "https://example.com/inner" } },
+    },
+}
+"##,
+    )
+    .unwrap();
+    let (code, output) = run(&dir, &[]);
+    assert_eq!(code, Some(0), "{output}");
+    assert!(output.contains("1 passed"), "{output}");
 }

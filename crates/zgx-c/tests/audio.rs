@@ -52,6 +52,10 @@ fn play() -> RawPlay {
         law: 0,
         priority: 0,
         looping: false,
+        cutoff: 0.,
+        offset: 0.,
+        send_buses: [std::ptr::null(); 2],
+        send_levels: [0.; 2],
     }
 }
 fn bus(name: &str) -> *const c_void {
@@ -329,6 +333,7 @@ fn effects_are_set_by_name_and_an_apps_effect_runs_in_the_mix() {
         data: std::ptr::null_mut(),
         user: std::ptr::null_mut(),
         free: Some(freed),
+        side: std::ptr::null(),
     };
     let mine = unsafe { zgx_bus_add_custom_effect(world, &custom) };
     assert!(!mine.is_null());

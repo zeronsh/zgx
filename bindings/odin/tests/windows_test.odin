@@ -1,6 +1,7 @@
 // The windows area, headless: the window's states, its popups, host views,
 // and what needs an app answering that none runs. (Windows opened, declared
-// and one for each item run in an app: crates/zgx-c/tests/app_windows.rs.)
+// and one for each item run in an app: crates/zgx-c/tests/app_windows.rs,
+// and as an Odin app drives them, tests/app/app_test.odin.)
 package zgx_test
 
 import "core:testing"
@@ -90,4 +91,22 @@ an_issue_reaches_its_listeners_until_let_go :: proc(t: ^testing.T) {
 	ui.release_issue_listener(l)
 	ui.report_issue("unheard")
 	testing.expect_value(t, heard.count, 2)
+}
+
+@(test)
+closing_hooks_and_a_context_menu_need_a_window_being_built :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	// Outside a window's build (headless has none): refused.
+	testing.expect(t, !ui.on_close_request(proc() -> bool {return false}))
+	testing.expect(t, !ui.on_window_closed(proc() {}))
+	// A headless window shows no native menu, and repaints as it is told.
+	testing.expect(t, !ui.show_context_menu({ui.Menu_Item{label = "Copy", action = "copy"}}, 10, 10))
+	ui.redraw_window()
+	// A font in place of the families it holds, as load_font takes it.
+	families, why := ui.replace_font(#load("../../../crates/zgx-desktop/assets/DejaVuSans.ttf"), context.temp_allocator)
+	testing.expect_value(t, why, "")
+	testing.expect(t, len(families) == 1 && families[0] == "DejaVu Sans")
+	_, why = ui.replace_font(transmute([]u8)string("not a font"))
+	testing.expect(t, why != "")
 }

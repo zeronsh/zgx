@@ -7,6 +7,15 @@ use zgx::{
     widgets::Ui,
 };
 
+/// The interface's time, held still unless a test moves it: a gesture's
+/// scrolls come at one instant, as the test sends them, and the fingers lift
+/// with no speed. On the wall clock a loaded machine spaced them: scrolls
+/// 2 ms apart or more (`SPEED_SOONEST`) measured the fingers' speed, and a
+/// stretch let go went on at it (-93.6 where -30 to 0 is due, Dec 10).
+fn still() -> zgx::clock::VirtualClock {
+    zgx::clock::VirtualClock::new()
+}
+
 /// A 100-high scroll view over 400 of content, at the top.
 fn mount(ui: &mut Ui) -> (Signal<f32>, NodeId) {
     let offset = ui.signal(0.);
@@ -43,6 +52,7 @@ fn phase(ui: &mut Ui, phase: ScrollGesture) {
 
 #[test]
 fn without_elastic_scrolling_an_edge_holds() {
+    let _clock = still();
     let mut ui = Ui::new(300., 200.);
     let (offset, content) = mount(&mut ui);
     phase(&mut ui, ScrollGesture::Began);
@@ -53,6 +63,7 @@ fn without_elastic_scrolling_an_edge_holds() {
 
 #[test]
 fn a_trackpad_pulled_past_an_edge_stretches_it_and_letting_go_springs_back() {
+    let _clock = still();
     let mut ui = Ui::new(300., 200.);
     ui.set_elastic_scrolling(true);
     let (offset, content) = mount(&mut ui);
@@ -61,6 +72,9 @@ fn a_trackpad_pulled_past_an_edge_stretches_it_and_letting_go_springs_back() {
     let first = shift(&ui, content, &offset);
     assert_eq!(first, 2., "a twentieth of the push");
     assert_eq!(offset.get(), 0., "the offset stays in range");
+    // A loaded machine's pause between two scrolls: the test's instant all
+    // the same (on the wall clock the fingers lifted at its speed after).
+    std::thread::sleep(Duration::from_millis(5));
     scroll_by(&mut ui, -40.);
     let second = shift(&ui, content, &offset);
     assert_eq!(second, 4., "in a straight line");
@@ -104,6 +118,7 @@ fn a_trackpad_pulled_past_an_edge_stretches_it_and_letting_go_springs_back() {
 
 #[test]
 fn a_mouse_wheel_never_stretches_and_momentum_bounces_off_an_edge() {
+    let _clock = still();
     let mut ui = Ui::new(300., 200.);
     ui.set_elastic_scrolling(true);
     let (offset, content) = mount(&mut ui);
@@ -153,6 +168,7 @@ fn a_mouse_wheel_never_stretches_and_momentum_bounces_off_an_edge() {
 /// `NSScrollView` was measured to do: `(x + 0.31 v t) e^(-12.5 t)`.
 #[test]
 fn a_stretch_and_a_bounce_come_back_on_the_systems_curve() {
+    let _clock = still();
     let mut ui = Ui::new(300., 200.);
     ui.set_elastic_scrolling(true);
     ui.set_refresh_interval(Duration::from_millis(10));
@@ -232,6 +248,7 @@ fn a_stretch_let_go_while_pushing_goes_on_a_moment_first() {
 
 #[test]
 fn a_nested_view_at_its_edge_lets_the_outer_one_stretch() {
+    let _clock = still();
     let mut ui = Ui::new(300., 300.);
     ui.set_elastic_scrolling(true);
     let (outer, inner) = (ui.signal(0.), ui.signal(0.));
@@ -261,6 +278,7 @@ fn a_nested_view_at_its_edge_lets_the_outer_one_stretch() {
 /// edges and spring back as a scroll view does.
 #[test]
 fn lists_stretch_at_their_edges_and_spring_back() {
+    let _clock = still();
     for measured in [false, true] {
         let mut ui = Ui::new(300., 200.);
         ui.set_elastic_scrolling(true);
@@ -305,6 +323,7 @@ fn lists_stretch_at_their_edges_and_spring_back() {
 /// Springing back steps a refresh at a time, at the display's rate.
 #[test]
 fn a_spring_back_steps_every_refresh_of_the_display() {
+    let _clock = still();
     let mut ui = Ui::new(300., 200.);
     ui.set_elastic_scrolling(true);
     ui.set_refresh_interval(Duration::from_micros(8_333));
@@ -324,6 +343,7 @@ fn a_spring_back_steps_every_refresh_of_the_display() {
 /// kept its stretch for good, shifted with nothing below it.
 #[test]
 fn a_view_another_gesture_takes_over_from_still_springs_back() {
+    let _clock = still();
     let mut ui = Ui::new(300., 200.);
     ui.set_elastic_scrolling(true);
     let (down, across) = (ui.signal(0.), ui.signal(0.));
@@ -381,6 +401,7 @@ fn a_view_another_gesture_takes_over_from_still_springs_back() {
 /// left once the gesture ends.
 #[test]
 fn a_view_made_to_fit_mid_stretch_lets_go_of_it() {
+    let _clock = still();
     let mut ui = Ui::new(300., 100.);
     ui.set_elastic_scrolling(true);
     let offset = ui.signal(0.);
@@ -416,6 +437,7 @@ fn a_view_made_to_fit_mid_stretch_lets_go_of_it() {
 /// so nothing shows shifted up with empty space below.
 #[test]
 fn an_offset_past_a_new_range_comes_back_within_it() {
+    let _clock = still();
     for fade in [false, true] {
         let mut ui = Ui::new(300., 100.);
         let (offset, rows) = (ui.signal(0.), ui.signal(40_usize));

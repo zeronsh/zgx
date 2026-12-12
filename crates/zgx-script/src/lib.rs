@@ -201,6 +201,8 @@ mod zip;
 pub use bundle::{Bundle, BundleFile, MemoryFiles, build};
 pub use calls::{Body, Request, Response};
 #[doc(hidden)]
+pub use calls::{Part, Upload, with_upload};
+#[doc(hidden)]
 pub use calls::{ServerEvent, TextStream};
 pub use command::{Command, DroppedShortcut};
 pub use design::DesignLint;
@@ -5674,6 +5676,8 @@ impl ScriptHost {
         // Last: a module's names are looked for in order, and few scripts
         // name these.
         lazy.ui(&["controls", "press", "text_of"], controls::install);
+        lazy.ui(&["find_in_page"], controls::install_find);
+        lazy.ui(&["text_selection"], controls::install_selection);
         self.install_require(&lua, script.dir(), files.clone(), root)
             .map_err(fail)?;
         lazy::attach(&lua, &ui, lazy).map_err(fail)?;

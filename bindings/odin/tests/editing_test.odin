@@ -508,6 +508,60 @@ a_long_text_is_held_by_its_text_area_and_written_back :: proc(t: ^testing.T) {
 	testing.expect(t, ui.has_text(h, "short now"))
 }
 
+// An input moved through and edited as its keys do, a move extending the
+// selection with `extend`, and its undo bounded: Luau's `el:edit` and
+// `el:set_history_limits`.
+@(test)
+an_input_moves_and_deletes_as_its_keys_do :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	words := ui.state("one two three")
+	r := ui.ref()
+	defer ui.release_ref(r)
+	ui.mount(h, ui.column({ui.input({ui.ref(r), ui.value(words)})}))
+	testing.expect(t, ui.set_selection(r, 13))
+	testing.expect(t, ui.edit(r, .Word_Left, extend = true))
+	a, f, _ := ui.selection(r)
+	testing.expect(t, a == 13 && f == 8)
+	testing.expect(t, ui.edit(r, .Backspace))
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.get(words), "one two ")
+	testing.expect(t, !ui.edit(r, .Document_End), "at the end already")
+	testing.expect(t, ui.edit(r, .Line_Start))
+	a, f, _ = ui.selection(r)
+	testing.expect(t, a == 0 && f == 0)
+	testing.expect(t, ui.edit(r, .Delete_Forward))
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.get(words), "ne two ")
+	testing.expect(t, ui.editor_can_undo(r))
+	// Nothing kept: nothing to undo.
+	testing.expect(t, ui.set_history_limits(r, 0, 0))
+	testing.expect(t, !ui.editor_can_undo(r))
+	// No input, nothing to move.
+	plain := ui.ref()
+	defer ui.release_ref(plain)
+	ui.mount(h, ui.column({ui.text({ui.ref(plain), "plain"})}))
+	testing.expect(t, !ui.edit(plain, .Left))
+	testing.expect(t, !ui.set_history_limits(plain, 1, 1))
+}
+
+// A long text state grown at its end, past where it goes into chunks.
+@(test)
+a_long_text_state_grows_at_its_end :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	doc := ui.state_text("log\n")
+	ui.append_text(doc, "more\n")
+	testing.expect_value(t, ui.get(doc), "log\nmore\n")
+	big := strings.repeat("x", 70_000)
+	defer delete(big)
+	ui.append_text(doc, big)
+	ui.append_text(doc, "end")
+	now := ui.get(doc)
+	testing.expect_value(t, len(now), 9 + 70_000 + 3)
+	testing.expect(t, strings.has_prefix(now, "log\nmore\nxx") && strings.has_suffix(now, "xxend"))
+}
+
 @(test)
 an_input_on_a_long_text_state_commits_and_finds :: proc(t: ^testing.T) {
 	h := ui.headless()
