@@ -454,6 +454,19 @@ fn stacked_style(mut mapped: t::Style) -> t::Style {
     mapped.justify_self = mapped.align_self.take();
     mapped
 }
+/// What of a containing block `basis` wide an absolute box's horizontal
+/// insets and margins leave it (an `auto` one takes nothing).
+fn absolute_room(mapped: &t::Style, basis: f32) -> f32 {
+    let taken =
+        |side: t::LengthPercentageAuto| side.resolve_to_option(basis, |_, _| 0.).unwrap_or(0.);
+    let sides = [
+        mapped.inset.left,
+        mapped.inset.right,
+        mapped.margin.left,
+        mapped.margin.right,
+    ];
+    (basis - sides.into_iter().map(taken).sum::<f32>()).max(0.)
+}
 /// Taffy's overflow for a node that clips, or not: clipping on either axis
 /// makes it a scroll container, whose automatic minimum is 0.
 fn overflow(clips: bool) -> taffy::geometry::Point<taffy::style::Overflow> {
@@ -806,42 +819,31 @@ impl Scene {
         // Heights by what the box holds are its height at its width:
         // `auto`, as CSS lays most boxes out.
         let widths = self.content_widths(id);
+        // `fit-content` fits an absolute box in the room its insets and
+        // margins leave in its containing block (CSS 2 §10.3.7), not in
+        // all of it.
+        let room = match mapped.position {
+            t::Position::Absolute => bases.0.map(|basis| absolute_room(mapped, basis)),
+            t::Position::Relative => bases.0,
+        };
         let set = |dimension: &mut t::Dimension,
                    size: &Option<std::sync::Arc<crate::size_calc::SizeCalc>>,
-                   basis,
+                   (basis, room),
                    content| {
             if let Some(size) = size {
                 *dimension = size
-                    .resolve_in(basis, content)
+                    .resolve_in(basis, room, content)
                     .map_or(t::Dimension::auto(), t::Dimension::length);
             }
         };
-        set(&mut mapped.size.width, &sizes.width, bases.0, widths);
-        set(&mut mapped.size.height, &sizes.height, bases.1, None);
-        set(
-            &mut mapped.min_size.width,
-            &sizes.min_width,
-            bases.0,
-            widths,
-        );
-        set(
-            &mut mapped.max_size.width,
-            &sizes.max_width,
-            bases.0,
-            widths,
-        );
-        set(
-            &mut mapped.min_size.height,
-            &sizes.min_height,
-            bases.1,
-            None,
-        );
-        set(
-            &mut mapped.max_size.height,
-            &sizes.max_height,
-            bases.1,
-            None,
-        );
+        let across = (bases.0, room);
+        let down = (bases.1, bases.1);
+        set(&mut mapped.size.width, &sizes.width, across, widths);
+        set(&mut mapped.size.height, &sizes.height, down, None);
+        set(&mut mapped.min_size.width, &sizes.min_width, across, widths);
+        set(&mut mapped.max_size.width, &sizes.max_width, across, widths);
+        set(&mut mapped.min_size.height, &sizes.min_height, down, None);
+        set(&mut mapped.max_size.height, &sizes.max_height, down, None);
         true
     }
     /// Place `id` in its grid by name or line, if it has such a place.
