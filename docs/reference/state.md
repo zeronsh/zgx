@@ -29,6 +29,7 @@ ui.add(state: State<number>, by: number?) -> Action
 ui.action(name: string, arg: unknown?) -> Action
 ui.invoke(name: string, arg: unknown?) -> ()
 ui.call(name: string, arg: unknown?) -> Promise
+ui.background(path: string, arg: unknown?) -> Promise
 ui.task<A...>(f: (A...) -> (), A...) -> Task
 ui.async<A...>(f: (A...) -> ()) -> (A...) -> ()
 ui.optimistic<T>(state: State<T>, next: T, save: () -> ...any) -> UiError?
@@ -144,6 +145,24 @@ end)
 ```
 
 `ui.task` returns its handle: `task:cancel()` stops it at the await it is at, never to go on (`task.cancelled` says so). A fetch it awaited (and nothing else hears) stops: the host's transport sees its `Body` close and its future is dropped. Other host work it awaited is dropped too, and a promise's own `p:cancel()` drops it the same way: a file dialog's request (Linux's portal closes its picker; a macOS sheet and a Windows dialog stay up until answered, their answer unheard) and `ui.sleep` end, and a file read is no longer waited on (its thread finishes on its own). An action it awaited goes on, its answer unheard. Cancel what a closed view started, as React's effects abort a fetch in their cleanup: `ui.on_cleanup(function() task:cancel() end)`. A resource cancels a load it begins again, and its owner going cancels its load; a form cancels its submit with `form.cancel()` and as it goes.
+
+`ui.background(path, arg)` runs work off the interface's thread: the module at `path` (from the script's directory, in a VM of its own) returns a function, called with a copy of `arg`, and the promise it returns settles with a copy of what that function returns. Neither side can reach the other's functions, tables or states, so what goes in and comes out is plain data (what JSON carries); the module's VM has no `ui` and is sandboxed. What it raises rejects the promise. On the desktop it runs on a thread of its own; nothing stops it there, so a cancelled task's run finishes on its own, its answer unheard. In a page, which has one thread, it runs at the page's next turn (after what the browser has queued, a frame drawn first), on the interface's thread: it mustn't block or loop waiting there, so split long work into runs that each end.
+
+```lua
+-- work.luau
+return function(numbers: { number })
+	local sum = 0
+	for _, n in numbers do
+		sum += n
+	end
+	return sum
+end
+
+-- app.luau
+ui.task(function()
+	total:set(ui.background("work.luau", numbers:get()):await())
+end)
+```
 
 `ui.async(f)` is a handler that awaits, as React's async handlers do: each call runs `f` as a task with the call's arguments (`on_click = ui.async(save)`, a toast's `action.run`). Its tasks are cancelled as what made the handler goes (a component unmounting, a reload), and what one raises and doesn't catch is reported once as the script's error.
 

@@ -355,6 +355,33 @@ pub trait Platform {
         let _ = badge;
         false
     }
+    /// `canvas` (a `ui.canvas`'s drawing) as pixels, made now as this
+    /// platform shows a canvas (`ui.render_canvas` where zgx has no renderer
+    /// of its own: a page's Canvas 2D, on a canvas no one sees). None where
+    /// it makes none: the desktop's pictures are zgx-gpu's.
+    #[doc(hidden)]
+    fn picture(
+        &self,
+        canvas: &crate::canvas::Canvas,
+        picture: Picture,
+    ) -> Option<Result<crate::image::ImageData, String>> {
+        let _ = (canvas, picture);
+        None
+    }
+}
+
+/// What `Platform::picture` makes: `width` by `height` points at `scale`
+/// pixels a point, the drawing placed by `view`, laid over `background`
+/// (else transparent), its pixels (straight RGBA) up to `budget` bytes.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct Picture {
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
+    pub view: crate::scene::CanvasView,
+    pub background: Option<crate::scene::Color>,
+    pub budget: usize,
 }
 
 /// Which of the system's substitutions an editor asks for
@@ -429,6 +456,15 @@ pub fn unforwarded(wrap: impl FnOnce(PlatformService) -> PlatformService) -> Vec
     drop(w.notify(Notification::new("", "")));
     drop(w.next_notification_click());
     let _ = w.set_badge(None);
+    let picture = Picture {
+        width: 1.,
+        height: 1.,
+        scale: 1.,
+        view: crate::scene::CanvasView::default(),
+        background: None,
+        budget: 0,
+    };
+    let _ = w.picture(&crate::canvas::Canvas::new(), picture);
     let heard = probe.heard.borrow();
     Probe::METHODS
         .iter()
@@ -444,7 +480,7 @@ struct Probe {
 }
 impl Probe {
     /// Every `Platform` method, in the trait's order.
-    const METHODS: [&'static str; 35] = [
+    const METHODS: [&'static str; 36] = [
         "clipboard_text",
         "set_clipboard_text",
         "primary_text",
@@ -480,6 +516,7 @@ impl Probe {
         "notify",
         "next_notification_click",
         "set_badge",
+        "picture",
     ];
     fn heard(&self, method: &'static str) {
         self.heard.borrow_mut().push(method);
@@ -627,6 +664,14 @@ impl Platform for Probe {
     fn set_badge(&self, _: Option<&str>) -> bool {
         self.heard("set_badge");
         true
+    }
+    fn picture(
+        &self,
+        _: &crate::canvas::Canvas,
+        _: Picture,
+    ) -> Option<Result<crate::image::ImageData, String>> {
+        self.heard("picture");
+        None
     }
 }
 
