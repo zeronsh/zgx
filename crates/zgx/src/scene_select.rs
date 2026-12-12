@@ -623,6 +623,13 @@ impl Scene {
             .as_ref()
             .is_some_and(|cold| !cold.outside_fade.is_empty())
     }
+    /// Whether some node holds a mask made at the flush (`set_clip_path`,
+    /// `set_css_mask`, `set_mask_gradient`): a style with neither a clip
+    /// path nor a CSS mask has nothing of theirs to take away otherwise.
+    #[inline]
+    pub(crate) fn holds_masks(&self) -> bool {
+        (self.cold.as_ref()).is_some_and(|cold| !cold.mask_gradients.is_empty())
+    }
     /// Show node `id`'s subtree through CSS's mask layers (`CssMask`), in
     /// place of an image mask; `None`, or a mask of no image: no more mask.
     /// Its image is made at the next flush, and again whenever the box's

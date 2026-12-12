@@ -108,9 +108,10 @@ text_styles_reach_layout_and_build :: proc(t: ^testing.T) {
 			ui.corner_curve("continuous"), ui.backface_visibility("hidden"), ui.child_perspective(300), ui.perspective_origin(1, 0.5), ui.transform_style("preserve-3d"), ui.geometry("circle"), ui.bg_image("missing.png"), ui.bg_fit("cover"),
 			ui.bg_clip("padding-box"), ui.bg_origin("content-box"),
 			ui.bg_size("40px auto"), ui.bg_position("right 10px top"), ui.bg_repeat("space round"),
+			ui.bg_attachment("fixed"),
 			ui.bg_layers(
 				{angle = 90, stops = {{0, ui.rgb(0xff0000)}, {1, ui.rgb(0x0000ff)}}, bg_size = "20px 20px", bg_repeat = "no-repeat"},
-				{bg_image = "missing.png", bg_position = "center"},
+				{bg_image = "missing.png", bg_position = "center", bg_attachment = "local"},
 			),
 			ui.fit("contain"), ui.image_rendering("pixelated"), ui.decode("async"),
 		}),

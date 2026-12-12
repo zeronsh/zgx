@@ -23,7 +23,7 @@ ui.map(state: Readable<number>, opts: MapOptions) -> Binding
 
 ## Targets
 
-`ElementTargets` are selectors (`"#id"`, `".class"`, a kind such as `"button"`, compounds such as `"button.primary"`, comma lists, `"*"`), elements (from `on_mount`, a ref's `get`), refs, or lists of them. A selector matches nodes with that `id`, `class` or kind; a node only becomes a target with an `id`, `class`, `ref`, `on_mount` or `on_resize`. Matches are in document order, the order staggers count in. An animation resolves its targets the first time it plays, so a script may create animations before the elements they target mount. A state (its number, or a table's number fields) or a plain Luau table animates too: `anime.animate(scroll_state, { … })`.
+`ElementTargets` are selectors (`"#id"`, `".class"`, a kind such as `"button"`, compounds such as `"button.primary"`, comma lists, `"*"`), elements (from `on_mount`, a ref's `get`), refs, or lists of them. A selector matches nodes with that `id`, `class` or kind; a node only becomes a target with an `id`, `class`, `ref`, `on_mount` or `on_resize`. Matches are in document order, the order staggers count in. An animation resolves its targets the first time it plays, so a script may create animations before the elements they target mount. A state (its number, or a table's number fields) or a plain Luau table animates too: `anime.animate(scroll_state, { … })`. A state or field holding nil starts at 0, as anime.js reads a property an object doesn't have.
 
 ## Parameters
 
