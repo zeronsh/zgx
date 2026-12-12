@@ -491,7 +491,14 @@ impl Drop for Pool {
 /// The face Core Text, as Chrome asks it, draws `c` in at `weight` and
 /// `size` (pixels; 0 for 12), for cosmic-text's fallback
 /// (`FontSystem::set_platform_fallback`).
-pub(crate) fn face(c: char, weight: u16, size: u16, base: Option<Base>) -> Option<PlatformFace> {
+pub(crate) fn face(
+    c: char,
+    weight: u16,
+    size: u16,
+    base: Option<Base>,
+    // Core Text picks Han's face itself.
+    _han: u32,
+) -> Option<PlatformFace> {
     let _pool = Pool::push();
     let size = if size == 0 { 12. } else { f64::from(size) };
     let (font, _) = fallback_font(c, weight, size, base)?;

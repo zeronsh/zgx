@@ -564,8 +564,10 @@ any more would make every line larger and each copy of one longer.
 `FontSystem::set_platform_fallback` installs a platform's own choice of face
 for a character a run's face lacks; `FontFallbackIter` asks it after the
 run's family and before the fallback lists (`platform_face`), for the word's
-non-ASCII characters, once a character, weight, size and run face
-(`FontSystem::platform_faces`, forgotten with the database). It is given the
+non-ASCII characters, once a character, weight, size and run face, and
+for a Han character the language the run's Han is in
+(`FontFeatures::HAN`, which Blink's Windows fallback picks Han's family
+by; `FontSystem::platform_faces`, forgotten with the database). It is given the
 run's own face (the one its family's query picked; none for a family not
 installed), which the platform's search starts from, as Blink's does from
 the run's font: Core Text's cascade from an app's font differs from the

@@ -76,8 +76,12 @@ pub(crate) fn chrome_standard_families(locale: &str) -> &'static [&'static str] 
 }
 
 /// Blink's candidates for a script (`InitializeScriptFontMap`), by its ISO
-/// 15924 code; Han's are simplified Chinese's, as for an English system.
-fn script_families(script: &str) -> &'static [&'static str] {
+/// 15924 code; Han's by the language the run's Han is in (`han`, as
+/// cosmic-text's `FontFeatures::HAN`), as Blink takes the content
+/// language's (`LayoutLocale::LocaleForHan`): Japanese, Korean, traditional
+/// Chinese (Taiwan's and Hong Kong's), else simplified Chinese, as for an
+/// English system.
+fn script_families(script: &str, han: u32) -> &'static [&'static str] {
     const HISTORIC: &[&str] = &["Segoe UI Historic"];
     const HISTORIC_SYMBOL: &[&str] = &["Segoe UI Historic", "Segoe UI Symbol"];
     const SYMBOL: &[&str] = &["Segoe UI Symbol"];
@@ -91,6 +95,7 @@ fn script_families(script: &str) -> &'static [&'static str] {
         "MS PGothic",
         "Microsoft YaHei",
     ];
+    const KOREAN: &[&str] = &["Noto Sans KR", "Noto Sans CJK KR", "Malgun Gothic", "Gulim"];
     const TRADITIONAL: &[&str] = &[
         "Noto Sans TC",
         "Noto Sans CJK TC",
@@ -121,7 +126,7 @@ fn script_families(script: &str) -> &'static [&'static str] {
         "Glag" | "Goth" | "Merc" | "Ogam" | "Ital" | "Orkh" | "Runr" => HISTORIC_SYMBOL,
         "Gujr" => &["Nirmala UI", "Shruti"],
         "Guru" => &["Nirmala UI", "Raavi"],
-        "Hang" => &["Noto Sans KR", "Noto Sans CJK KR", "Malgun Gothic", "Gulim"],
+        "Hang" => KOREAN,
         "Hebr" => &["David", "Segoe UI"],
         "Hira" | "Kana" => JAPANESE,
         "Java" => &["Javanese Text"],
@@ -150,12 +155,17 @@ fn script_families(script: &str) -> &'static [&'static str] {
         "Nkoo" | "Osma" | "Tfng" | "Vaii" => EBRIMA,
         "Orya" => &["Kalinga", "ori1Uni", "Lohit Oriya", "Nirmala UI"],
         "Phag" => &["Microsoft PhagsPa"],
-        "Hani" => &[
-            "Noto Sans SC",
-            "Noto Sans CJK SC",
-            "Microsoft YaHei",
-            "simsun",
-        ],
+        "Hani" => match han {
+            1 => JAPANESE,
+            2 => KOREAN,
+            5 | 6 => TRADITIONAL,
+            _ => &[
+                "Noto Sans SC",
+                "Noto Sans CJK SC",
+                "Microsoft YaHei",
+                "simsun",
+            ],
+        },
         "Sinh" => &["Iskoola Pota", "AksharUnicode", "Nirmala UI"],
         "Syrc" => &["Estrangelo Edessa", "Estrangelo Nisibin", "Code2000"],
         "Tale" => &["Microsoft Tai Le"],
@@ -216,9 +226,10 @@ fn face(
     weight: u16,
     _size: u16,
     base: Option<(&fontdb::Database, fontdb::ID)>,
+    han: u32,
 ) -> Option<PlatformFace> {
     let script = c.script().short_name();
-    let candidates = script_families(script);
+    let candidates = script_families(script, han);
     if candidates.is_empty() {
         return None;
     }
@@ -356,7 +367,7 @@ mod tests {
                 .any(|face| face.families.iter().any(|(family, _)| family == name))
         };
         let family_of = |c: char, weight: u16| {
-            let face = face(c, weight, 16, None)?;
+            let face = face(c, weight, 16, None, 0)?;
             let info = fonts
                 .db()
                 .faces()
@@ -378,6 +389,20 @@ mod tests {
         }
         assert_eq!(family_of('1', 400), None);
         assert_eq!(family_of('→', 400), None);
+    }
+
+    /// Han's family follows the run's language, as Blink's follows the
+    /// content language (`LocaleForHan`): a Japanese text's kanji in the
+    /// face its kana take, not in simplified Chinese's.
+    #[test]
+    fn han_takes_the_family_of_its_runs_language() {
+        let first = |han| script_families("Hani", han)[2];
+        assert_eq!(first(1), script_families("Hira", 0)[2]);
+        assert_eq!(first(2), script_families("Hang", 0)[2]);
+        assert_eq!(first(5), "Microsoft JhengHei");
+        assert_eq!(first(6), "Microsoft JhengHei");
+        assert_eq!(first(0), "Microsoft YaHei");
+        assert_eq!(first(4), "Microsoft YaHei");
     }
 
     #[test]
