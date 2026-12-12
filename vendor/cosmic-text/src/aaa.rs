@@ -3399,10 +3399,6 @@ fn walk_edges<S: Store, B: Additive>(
 mod tests {
     use super::*;
 
-    fn v(x: f32, y: f32) -> Vector {
-        Vector::new(x, y)
-    }
-
     #[test]
     fn floor_and_ceil_are_libms() {
         let mut v = [
