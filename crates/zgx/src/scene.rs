@@ -13286,6 +13286,9 @@ impl Scene {
         let parent = self.node(id).parent;
         let context = *context.get_or_insert_with(|| self.damage_context(parent));
         if let Some((transform, clip)) = context {
+            if self.walks_in_view(id) {
+                return self.damage_subtree_in_view(id, transform, clip);
+            }
             self.damage_subtree_in::<false>(id, transform, clip, 0);
         }
     }
@@ -13318,6 +13321,9 @@ impl Scene {
         let parent = self.node(id).parent;
         let context = *context.get_or_insert_with(|| self.damage_context(parent));
         if let Some((transform, clip)) = context {
+            if self.walks_in_view(id) {
+                return self.damage_subtree_in_view(id, transform, clip);
+            }
             self.damage_subtree_in::<false>(id, transform, clip, 0);
         }
     }
@@ -13383,14 +13389,6 @@ impl Scene {
         };
         let painted = self.painted_of(id, node, bounds, node.effects.blur_radius);
         self.damage_within(painted, own);
-        // A long list of children behind a clip (a column moving behind
-        // one): those in view, apart, so every other node walks its
-        // children as it did.
-        if let Some(reach) = clip
-            && self.children_raw(self.tree_node(id)).len() >= SEARCHED_CHILDREN
-        {
-            return self.damage_children_in_view(id, transform, clip, reach, level);
-        }
         // `id`, looked up above in this walk: `tree_node`.
         for index in 0..self.children_raw(self.tree_node(id)).len() {
             let child = self.children_raw(self.tree_node(id))[index];
@@ -13399,30 +13397,61 @@ impl Scene {
             });
         }
     }
-    /// `damage_subtree_in`'s walk of `id`'s children, at least
-    /// `SEARCHED_CHILDREN` of them, within `clip` (`reach`): what a child
-    /// paints lies in its ink (`Node::ink`), so one whose ink misses `reach`
-    /// damages nothing, nor anything it holds, as the paint walks skip it.
-    /// A column moving behind a clip walks the rows in view, not all of them.
+    /// `damage_subtree_in::<false>` for a walk's first node holding a long
+    /// list of children (`SEARCHED_CHILDREN`; a column moved behind a
+    /// clip): what a child paints lies in its ink (`Node::ink`), so one
+    /// whose ink misses its clip damages nothing, nor anything it holds,
+    /// as the paint walks skip it: the rows in view walked, not all of
+    /// them. Every other node's walk is `damage_subtree_in`'s.
+    #[cold]
     #[inline(never)]
-    fn damage_children_in_view(
-        &mut self,
-        id: NodeId,
-        transform: Transform,
-        clip: Option<Rect>,
-        reach: Rect,
-        level: u32,
-    ) {
-        for index in self.damaged_children(id, transform, reach) {
-            // `id`, looked up above in this walk: `tree_node`.
-            let child = self.children_raw(self.tree_node(id))[index];
-            if self.ink_kept_misses(child, transform, reach) {
+    fn damage_subtree_in_view(&mut self, id: NodeId, parent: Transform, parent_clip: Option<Rect>) {
+        #[cfg(test)]
+        if self.reference_walks {
+            return self.damage_subtree_in_reference::<false>(id, parent, parent_clip);
+        }
+        #[cfg(test)]
+        {
+            self.damage_visits += 1;
+        }
+        // As `damage_subtree_in` damages its first node.
+        let node = self.node(id);
+        let transform = Transform {
+            x: parent.x + node.transform.x,
+            y: parent.y + node.transform.y,
+        };
+        let bounds = node.bounds.translated(transform);
+        let clip = if clip_axes(&node.style) != (false, false) {
+            clipped_bounds(parent_clip, bounds, &node.style)
+        } else {
+            parent_clip
+        };
+        let own = match paints_past_clip_of(node) {
+            true => parent_clip,
+            false => clip,
+        };
+        let painted = self.painted_of(id, node, bounds, node.effects.blur_radius);
+        self.damage_within(painted, own);
+        let children = match clip {
+            Some(reach) => self.damaged_children(id, transform, reach),
+            None => 0..self.children_raw(self.node(id)).len(),
+        };
+        for index in children {
+            // `id`, looked up above: in the scene.
+            let child = self.children_raw(self.node(id))[index];
+            if clip.is_some_and(|reach| self.ink_kept_misses(child, transform, reach)) {
                 continue;
             }
-            crate::deep(level + 1, || {
-                self.damage_subtree_in::<true>(child, transform, clip, level + 1)
+            crate::deep(1, || {
+                self.damage_subtree_in::<true>(child, transform, clip, 1)
             });
         }
+    }
+    /// Whether a walk from `id` takes `damage_subtree_in_view`: it holds a
+    /// long list of children.
+    #[inline(always)]
+    fn walks_in_view(&self, id: NodeId) -> bool {
+        self.children_raw(self.node(id)).len() >= SEARCHED_CHILDREN
     }
     /// Whether `child`'s ink, kept from the paint walks, misses `reach` at
     /// `transform` (its parent's). Read, never worked out: a damage walk
