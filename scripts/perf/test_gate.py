@@ -552,6 +552,45 @@ class AtOnceTests(unittest.TestCase):
                 got = flat_chunks.measure_all(pathlib.Path('bench'), pathlib.Path(scratch), jobs=4)
         self.assertEqual(got, [(s * 100, s * 50) for s in flat_chunks.SIZES])
 
+    def test_flat_chunks_says_which_runs_counted_nothing(self):
+        """A chunk of no own instructions (two runs alike) is named with its runs, not divided by."""
+        import flat_chunks
+        runs = {}
+        with tempfile.TemporaryDirectory() as scratch:
+            def fake_total(binary, sections, chunks, _scratch):
+                return (sections * chunks * 100, 0 if sections == 100 else sections * chunks * 50)
+            with patch.object(flat_chunks, 'total', side_effect=fake_total):
+                got = flat_chunks.measure_all(pathlib.Path('bench'), pathlib.Path(scratch), jobs=1, runs=runs)
+        own = [c[1] for c in got]
+        self.assertEqual(own[0], 0)
+        self.assertEqual(len(runs), len(flat_chunks.SIZES) * len(flat_chunks.CHUNKS))
+        text = flat_chunks.uncounted(own, runs)
+        self.assertIn("wasn't counted", text)
+        self.assertIn('| 100 | 9 | 90,000 | 0 |', text)
+
+    def test_flat_chunks_says_what_a_run_of_no_own_instructions_counted(self):
+        """A run whose bench object isn't the one counted as its own (here
+        replaced while it ran) counts none, and says which objects it
+        counted and what it printed."""
+        import collections
+        import flat_chunks
+        bench = '/work/target/perf-gate/release/examples/md_chunk_bench'
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = pathlib.Path(scratch)
+            out = scratch / 'md-chunk-100-9.out'
+            out.write_text('events: Ir\nob=(1) /usr/lib/libc.so.6\nfn=(1) malloc\n0 100\n'
+                           f'ob=(2) {bench} (deleted)\nfn=(2) main\n0 500\nfn=(3) layout\n0 400\n')
+            objects = collections.Counter()
+            self.assertEqual(flat_chunks.counts(out, objects), (1000, 0))
+            flat_chunks.keep(out, objects, '100 sections, 9 chunks counted\n==1== Events : Ir\n')
+            runs = {(s, c): (1000, 0) for s in flat_chunks.SIZES for c in flat_chunks.CHUNKS}
+            own = [0] * len(flat_chunks.SIZES)
+            text = flat_chunks.uncounted(own, runs, scratch, pathlib.Path(bench))
+        self.assertIn(f'900 {bench} (deleted)', text)
+        self.assertIn('100 /usr/lib/libc.so.6', text)
+        self.assertIn('100 sections, 9 chunks counted', text)
+        self.assertIn('which is not there', text)
+
 
     def test_at_once_names_scenes(self):
         """Every name `AT_ONCE` lists is a scene's (a renamed scene would fall back to serial unseen)."""
