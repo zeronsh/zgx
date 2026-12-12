@@ -103,6 +103,38 @@ WebView2 set it. 0.35.1 and upstream main still leave it out.
      zgx window.
    - Kept here: zgx maintains its forks for now and sends this upstream only
      if that changes. It uses only the crate's own range and position API.
+8. A heading's text is not a value: a heading has no Value pattern
+   (`is_value_pattern_supported` in `src/node.rs`), as neither a Win32
+   static nor a WPF `TextBlock` has. Its text stays its Name and its Text
+   pattern, its level `HeadingLevel` (item 1).
+   - Why: AccessKit gives any node with a value the Value pattern, and zgx
+     gives a heading's text as its value (macOS reads it there), so a UIA
+     client read the heading as a read-only value ("Survey") beside its name.
+   - Tested by `tests::heading::a_heading_with_text_has_no_value_pattern`.
+9. A password field's value is refused: `IValueProvider::Value` gives
+   `UIA_E_INVALIDOPERATION` for a `PasswordInput`, as a Win32 password edit
+   (`ES_PASSWORD`) and WPF's `PasswordBox` do, and its changes are not raised
+   as `ValueValue` property changes (`value_is_told`, `Value` and
+   `enqueue_property_changes` in `src/node.rs`). Its Text pattern still gives
+   bullets, and `IsPassword` is true.
+   - Why: the value was the bullets, raised on each key: a client reading
+     values (a screen reader's value echo, an automation log) got a value
+     where Windows' own password fields refuse one.
+   - Tested by `tests::password::a_password_fields_value_is_refused`.
+10. UIA's `Level` is the node's level itself, and a heading has none (`level`
+    in `src/node.rs`). zgx gives ARIA's levels, 1 for the top, where
+    AccessKit documents zero-based ones, and upstream adds 1: a top tree
+    row read as level 2, and an h1 as Level 2 beside `HeadingLevel1`.
+    Core-AAM maps `aria-level` to `Level` on a tree item and to
+    `HeadingLevel` alone on a heading; Win32's and WPF's text has no Level.
+    The ARIA property string's `level` was already the level itself.
+    - Tested by `tests::heading::levels_are_aria_levels`.
+
+Items 8 to 10 came from `scripts/windows_uia_survey.py`, which reads zgx's
+`atspi_text` example and Win32's (WinForms) and WPF's own controls through
+UI Automation on CI's Windows runner (`.github/workflows/uia-survey-windows.yml`,
+run by hand) and prints where they differ; `docs/validation.md` keeps what
+was found.
 
 Run the crate's tests on Windows with
 `cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --locked`.

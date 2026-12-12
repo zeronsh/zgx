@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""Survey what UI Automation, which Narrator reads, gets from an app's text
+fields and controls: zgx's `atspi_text` example, Win32's own controls (the
+common controls WinForms wraps: EDIT, BUTTON, SysTabControl32, the trackbar,
+up-down and progress bar) or WPF's (XAML's automation peers, which WinUI's
+follow), each with the same fields and names. The Windows counterpart of
+`atspi_text_survey.py`.
+
+  windows_uia_survey.py --app zgx --binary target/debug/examples/atspi_text.exe --output out/zgx
+  windows_uia_survey.py --app win32 --output out/win32
+  windows_uia_survey.py --app wpf --output out/wpf
+  windows_uia_survey.py --compare out/zgx/survey.json out/win32/survey.json
+
+Writes survey.json: the tree (control types, patterns, properties), per
+field the events and the caret and selection after each key, and a Tab walk
+over the controls. Opens windows on the desktop it runs on: CI's runner
+(.github/workflows/uia-survey-windows.yml), not a desktop in use."""
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+
+ENTRY = "Hello world. Second sentence here."
+TEXT_VIEW = "First line of text.\nSecond line, which is a little longer than the first.\nThird."
+FIELDS = ("Survey entry", "Survey text view", "Survey password")
+HERE = pathlib.Path(__file__).resolve().parent
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# Win32's controls, as WinForms makes them (its TextBox is an EDIT, its
+# TabControl a SysTabControl32): each named by AccessibleName, which the
+# controls' MSAA, and so UI Automation's proxies, give as their name.
+WIN32 = r"""
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'Win32 text survey'
+$form.ClientSize = New-Object System.Drawing.Size(640, 760)
+$form.StartPosition = 'Manual'
+$form.Location = New-Object System.Drawing.Point(40, 20)
+$panel = New-Object System.Windows.Forms.FlowLayoutPanel
+$panel.FlowDirection = 'TopDown'; $panel.WrapContents = $false; $panel.Dock = 'Fill'; $panel.Padding = 16
+$form.Controls.Add($panel)
+function Add($control, $name, $width) {
+    if ($name) { $control.AccessibleName = $name }
+    if ($width) { $control.Width = $width }
+    $panel.Controls.Add($control)
+    $control
+}
+$heading = Add (New-Object System.Windows.Forms.Label) $null 200
+$heading.Text = 'Survey'
+$entry = Add (New-Object System.Windows.Forms.TextBox) 'Survey entry' 420
+$entry.Text = 'ENTRY'
+$view = Add (New-Object System.Windows.Forms.TextBox) 'Survey text view' 420
+$view.Multiline = $true; $view.WordWrap = $true; $view.Height = 96
+$view.Text = 'TEXT_VIEW'
+$password = Add (New-Object System.Windows.Forms.TextBox) 'Survey password' 420
+$password.UseSystemPasswordChar = $true; $password.Text = 'secret'
+$button = Add (New-Object System.Windows.Forms.Button) $null 140
+$button.Text = 'Survey button'
+$check = Add (New-Object System.Windows.Forms.CheckBox) $null 200
+$check.Text = 'Survey check'
+$scale = Add (New-Object System.Windows.Forms.TrackBar) 'Survey scale' 300
+$scale.Minimum = 0; $scale.Maximum = 100; $scale.Value = 40; $scale.TickStyle = 'None'
+$spin = Add (New-Object System.Windows.Forms.NumericUpDown) 'Survey spin' 120
+$spin.Minimum = 0; $spin.Maximum = 10; $spin.Value = 3
+$one = Add (New-Object System.Windows.Forms.RadioButton) $null 200
+$one.Text = 'One'; $one.Checked = $true
+$two = Add (New-Object System.Windows.Forms.RadioButton) $null 200
+$two.Text = 'Two'
+$tabs = Add (New-Object System.Windows.Forms.TabControl) $null 300
+$tabs.Height = 70
+foreach ($name in 'Tab one', 'Tab two') {
+    $page = New-Object System.Windows.Forms.TabPage
+    $page.Text = $name
+    $label = New-Object System.Windows.Forms.Label
+    $label.Text = "$name page"
+    $page.Controls.Add($label)
+    [void]$tabs.TabPages.Add($page)
+}
+$drop = Add (New-Object System.Windows.Forms.ComboBox) 'Survey drop down' 160
+$drop.DropDownStyle = 'DropDownList'; [void]$drop.Items.Add('Apple'); [void]$drop.Items.Add('Pear'); $drop.SelectedIndex = 0
+$bar = Add (New-Object System.Windows.Forms.ProgressBar) 'Survey progress' 300
+$bar.Value = 50
+[System.Windows.Forms.Application]::Run($form)
+"""
+
+# WPF's controls, XAML's automation peers. The heading is a TextBlock at
+# heading level 1 (AutomationProperties.HeadingLevel, .NET Framework 4.8);
+# WPF has no spin button.
+WPF = r"""
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+$A = [System.Windows.Automation.AutomationProperties]
+$window = New-Object System.Windows.Window
+$window.Title = 'WPF text survey'; $window.Width = 680; $window.Height = 820
+$window.WindowStartupLocation = 'Manual'; $window.Left = 40; $window.Top = 20
+$panel = New-Object System.Windows.Controls.StackPanel
+$panel.Margin = 16
+$window.Content = $panel
+function Add($control, $name, $width) {
+    if ($name) { $A::SetName($control, $name) }
+    if ($width) { $control.Width = $width }
+    $control.HorizontalAlignment = 'Left'
+    $control.Margin = '0,0,0,8'
+    [void]$panel.Children.Add($control)
+    $control
+}
+$heading = Add (New-Object System.Windows.Controls.TextBlock) $null $null
+$heading.Text = 'Survey'; $heading.FontSize = 20
+$level = [System.Windows.Automation.AutomationProperties].GetField('HeadingLevelProperty')
+if ($level) { $heading.SetValue($level.GetValue($null), [Enum]::Parse($level.GetValue($null).PropertyType, 'Level1')) }
+$entry = Add (New-Object System.Windows.Controls.TextBox) 'Survey entry' 420
+$entry.Text = 'ENTRY'
+$view = Add (New-Object System.Windows.Controls.TextBox) 'Survey text view' 420
+$view.AcceptsReturn = $true; $view.TextWrapping = 'Wrap'; $view.Height = 96
+$view.Text = 'TEXT_VIEW'
+$password = Add (New-Object System.Windows.Controls.PasswordBox) 'Survey password' 420
+$password.Password = 'secret'
+$button = Add (New-Object System.Windows.Controls.Button) $null 140
+$button.Content = 'Survey button'
+$check = Add (New-Object System.Windows.Controls.CheckBox) $null $null
+$check.Content = 'Survey check'
+$scale = Add (New-Object System.Windows.Controls.Slider) 'Survey scale' 300
+$scale.Minimum = 0; $scale.Maximum = 100; $scale.Value = 40; $scale.SmallChange = 1
+$one = Add (New-Object System.Windows.Controls.RadioButton) $null $null
+$one.Content = 'One'; $one.IsChecked = $true
+$two = Add (New-Object System.Windows.Controls.RadioButton) $null $null
+$two.Content = 'Two'
+$tabs = Add (New-Object System.Windows.Controls.TabControl) $null 300
+foreach ($name in 'Tab one', 'Tab two') {
+    $item = New-Object System.Windows.Controls.TabItem
+    $item.Header = $name
+    $page = New-Object System.Windows.Controls.TextBlock
+    $page.Text = "$name page"
+    $item.Content = $page
+    [void]$tabs.Items.Add($item)
+}
+$drop = Add (New-Object System.Windows.Controls.ComboBox) 'Survey drop down' 160
+[void]$drop.Items.Add('Apple'); [void]$drop.Items.Add('Pear'); $drop.SelectedIndex = 0
+$bar = Add (New-Object System.Windows.Controls.ProgressBar) 'Survey progress' 300
+$bar.Height = 12; $bar.Minimum = 0; $bar.Maximum = 1; $bar.Value = .5
+$app = New-Object System.Windows.Application
+[void]$app.Run($window)
+"""
+
+
+def reference(source, text_view):
+    """A reference app's script, its texts filled in (PowerShell's quoting)."""
+    return (source.replace("'ENTRY'", "'" + ENTRY + "'")
+            .replace("'TEXT_VIEW'", "'" + text_view.replace("\n", "' + \"`r`n\" + '") + "'"))
+
+
+# What the managed UI Automation client of Windows PowerShell doesn't know
+# (its property table predates them): read through UI Automation's COM
+# client (comtypes), by id.
+COM_PROPERTIES = {"heading_level": 30173, "position_in_set": 30152, "size_of_set": 30153, "level": 30154,
+                  "full_description": 30159, "dialog": 30174}
+HEADING_NONE = 80050  # HeadingLevel_None; HeadingLevel1 is 80051.
+
+
+def com_tree(hwnd):
+    """The control view as COM reads it, in the managed walk's order: per
+    element its name and what COM_PROPERTIES, ControllerFor, DescribedBy and
+    LabeledBy say."""
+    import comtypes.client
+    comtypes.client.GetModule("UIAutomationCore.dll")
+    from comtypes.gen import UIAutomationClient as U
+    uia = comtypes.client.CreateObject(U.CUIAutomation, interface=U.IUIAutomation)
+    walker = uia.ControlViewWalker
+
+    def describe(element):
+        return f"{element.CurrentLocalizedControlType}:{element.CurrentName}" if element else None
+
+    def elements(array):
+        return [describe(array.GetElement(i)) for i in range(array.Length)] if array else []
+    rows = []
+
+    def visit(element, depth):
+        row = dict(name=element.CurrentName or "")  # COM's empty name is None, the managed client's ""
+        for key, id in COM_PROPERTIES.items():
+            try:
+                value = element.GetCurrentPropertyValue(id)
+            except Exception as error:
+                value = f"error: {error}"
+            if key == "heading_level" and isinstance(value, int):
+                value = value - HEADING_NONE or None
+            row[key] = value
+        for key, read in (("controller_for", lambda: elements(element.CurrentControllerFor)),
+                          ("described_by", lambda: elements(element.CurrentDescribedBy)),
+                          ("labeled_by", lambda: describe(element.CurrentLabeledBy))):
+            try:
+                row[key] = read()
+            except Exception as error:
+                row[key] = f"error: {error}"
+        rows.append(row)
+        if depth > 30:
+            return
+        child = walker.GetFirstChildElement(element)
+        while child:
+            visit(child, depth + 1)
+            child = walker.GetNextSiblingElement(child)
+    visit(uia.ElementFromHandle(hwnd), 0)
+    return rows
+
+
+class Uia:
+    """The UI Automation client (windows_uia_survey.ps1): a command a line."""
+
+    def __init__(self):
+        self.process = subprocess.Popen(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(HERE / "windows_uia_survey.ps1")],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1,
+            creationflags=NO_WINDOW)
+
+    def ask(self, command):
+        self.process.stdin.write(command + "\n")
+        self.process.stdin.flush()
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError("the UI Automation client quit: " + self.process.stderr.read()[-2000:])
+        answer = json.loads(line)
+        if isinstance(answer, dict) and "error" in answer:
+            raise RuntimeError(f"{command}: {answer['error'][-1500:]}")
+        return answer
+
+    def close(self):
+        try:
+            self.process.stdin.write("quit\n")
+            self.process.stdin.flush()
+            self.process.wait(10)
+        except Exception:
+            self.process.kill()
+
+
+def survey(args):
+    import windows_input as win
+    out = args.output
+    out.mkdir(parents=True, exist_ok=True)
+    if args.app == "zgx":
+        command = [str(args.binary), "--smoke-test"]
+    else:
+        script = out / f"{args.app}.ps1"
+        source = WIN32 if args.app == "win32" else WPF
+        script.write_text(reference(source, TEXT_VIEW), encoding="utf-8-sig")
+        command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Sta", "-File", str(script)]
+    log = (out / "application.log").open("w")
+    # No console window: the reference apps' PowerShell would show one.
+    app = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+    uia = Uia()
+    try:
+        window = win.wait_window(app, 60)
+        win.activate(window)
+        hwnd = int(getattr(window, "value", window))
+        uia.ask(f"listen {hwnd}")
+
+        def tree():
+            rows = uia.ask(f"tree {hwnd}")
+            # The managed client walks through its own client-side proxies,
+            # COM through UI Automation's, so the walks may differ: a row
+            # takes the COM row of its name and the same occurrence of it.
+            extra = {}
+            for more in com_tree(hwnd):
+                extra.setdefault(more["name"], []).append(more)
+            seen = {}
+            for row in rows:
+                index = seen[row["name"]] = seen.get(row["name"], -1) + 1
+                more = extra.get(row["name"], [])
+                if index < len(more):
+                    row.update((k, v) for k, v in more[index].items() if k != "name")
+            missing = [n for n in seen if len(extra.get(n, [])) <= seen[n]]
+            if missing:
+                rows.append(dict(name="", control_type="survey", error="not in the COM walk: " + json.dumps(missing),
+                                 com=sorted(extra, key=str)))
+            return rows
+
+        def find(name, rows=None):
+            return next((row for row in rows or tree() if row["name"] == name), None)
+        deadline = time.monotonic() + 30
+        while not all(find(name) for name in FIELDS):
+            if time.monotonic() > deadline:
+                raise AssertionError("the survey's fields never showed: " + json.dumps([(r["control_type"], r["name"]) for r in tree()]))
+            time.sleep(.5)
+        time.sleep(1)
+        uia.ask("drain")
+        result = dict(app=args.app, tree=tree(), fields={}, tab=[])
+
+        def settle(quiet=.5, limit=4.):
+            """The events until none comes for `quiet` s."""
+            got, last, deadline = [], time.monotonic(), time.monotonic() + limit
+            while time.monotonic() < deadline:
+                more = uia.ask("drain")
+                if more:
+                    got += more
+                    last = time.monotonic()
+                elif time.monotonic() - last > quiet:
+                    break
+                time.sleep(.05)
+            return got
+
+        def step(label, action):
+            uia.ask("drain")
+            action()
+            events = settle()
+            state = uia.ask("state")
+            return dict(step=label, events=events[:60], **state)
+
+        def click(row, x=None):
+            left, top, width, height = row["rect"]
+            win.activate(window)
+            win.click(window, *win.to_client(window, left + (width // 2 if x is None else x), top + min(height // 2, 14)))
+
+        for name in FIELDS:
+            row = find(name)
+            steps = [step("click", lambda row=row: click(row))]
+            if not (steps[0].get("focused") or "").endswith(":" + name):
+                # A click that missed its field: kept with where it went and
+                # where the field was then, and clicked again.
+                steps[0]["missed"] = dict(rect=row["rect"], now=(find(name) or {}).get("rect"))
+                steps.append(step("click again", lambda: click(find(name))))
+            keys = ["ctrl+home", "right", "right", "ctrl+right", "ctrl+right", "shift+right", "shift+right",
+                    "shift+ctrl+right", "left", "end", ("type", "!"), "backspace"]
+            if name == "Survey text view":
+                keys += ["ctrl+home", "down", "down", "up", "shift+down", "end", "ctrl+end", "ctrl+home"]
+            keys += ["ctrl+a", "home"]
+            for k in keys:
+                if isinstance(k, tuple):
+                    steps.append(step("type " + k[1], lambda k=k: win.type_text(k[1])))
+                else:
+                    steps.append(step(k, lambda k=k: win.key(k)))
+            result["fields"][name] = dict(node=find(name), steps=steps)
+        # Over the controls, from the password field.
+        click(find("Survey password"), 20)
+        settle()
+        for index in range(14):
+            entry = step(f"Tab {index + 1}", lambda: win.key("tab"))
+            result["tab"].append(entry)
+            kind = (entry.get("focused") or ":").split(":")[0]
+            if kind in ("CheckBox", "RadioButton"):
+                result["tab"].append(step("space on " + entry["focused"], lambda: win.key("space")))
+            if kind in ("Slider", "Spinner"):
+                result["tab"].append(step("right on " + entry["focused"], lambda: win.key("right")))
+        result["tree_after"] = tree()
+        (out / "survey.json").write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        print("SURVEY written", out / "survey.json", flush=True)
+    finally:
+        uia.close()
+        if app.poll() is None:
+            app.kill()
+        log.close()
+
+
+# The controls compared, by name: the reference's own and zgx's alike.
+COMPARED = ("Survey", "Survey entry", "Survey text view", "Survey password", "Survey button", "Survey check",
+            "Survey scale", "Survey spin", "One", "Two", "Tab one", "Tab two", "Survey drop down", "Survey progress")
+# What follows where focus and the pointer are, or where a window lies, not
+# what a control is.
+PASSING = {"focused", "rect", "offscreen", "depth", "automation_id", "class", "framework"}
+
+
+def compare(zgx, other):
+    """Where zgx's UI Automation element for each control differs."""
+    them = other["app"]
+
+    def named(survey, name):
+        return next((n for n in survey["tree"] if n["name"] == name), None)
+    for name in COMPARED:
+        z, o = named(zgx, name), named(other, name)
+        print(f"\n== {name}")
+        if z is None or o is None:
+            print(f"   zgx {z and z['control_type']}   {them} {o and o['control_type']}")
+            continue
+        for key in sorted((set(z) | set(o)) - PASSING):
+            if z.get(key) != o.get(key):
+                print(f"   {key}: zgx {z.get(key)!r}  {them} {o.get(key)!r}")
+
+    def told(step):
+        return [e["type"] + (f" {e['detail']}" if e.get("detail") not in (None, "") else "") + f" @{e['source']}"
+                for e in step["events"]]
+    for name in FIELDS:
+        zs, os_ = (survey["fields"].get(name, {}).get("steps", []) for survey in (zgx, other))
+        print(f"\n== keys in {name}")
+        for survey_steps, who in ((zs, "zgx"), (os_, them)):
+            for s in survey_steps:
+                if "missed" in s:
+                    print(f"   MISSED: {who}'s click went to {s.get('focused')}, the field at {s['missed']}")
+        zs, os_ = ([s for s in steps if s["step"] != "click again"] for steps in (zs, os_))
+        for a, b in zip(zs, os_):
+            if told(a) != told(b) or a.get("selections") != b.get("selections") or a.get("focused") != b.get("focused"):
+                print(f"   {a['step']}: zgx {told(a)} at {a.get('focused')} {a.get('selections')}")
+                print(f"   {' ' * len(a['step'])}  {them} {told(b)} at {b.get('focused')} {b.get('selections')}")
+    print("\n== Tab from the password field")
+    for survey, who in ((zgx, "zgx"), (other, them)):
+        print(f"   {who}: " + ", ".join(t.get("focused") or "none" for t in survey["tab"] if t["step"].startswith("Tab ")))
+
+
+def main():
+    if "--compare" in sys.argv:
+        a, b = sys.argv[sys.argv.index("--compare") + 1:][:2]
+        return compare(json.loads(pathlib.Path(a).read_text(encoding="utf-8")), json.loads(pathlib.Path(b).read_text(encoding="utf-8")))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--app", choices=("zgx", "win32", "wpf"), required=True)
+    parser.add_argument("--binary", type=pathlib.Path)
+    parser.add_argument("--output", type=pathlib.Path, required=True)
+    args = parser.parse_args()
+    args.output = args.output.resolve()
+    if args.app == "zgx":
+        if not args.binary or not args.binary.is_file():
+            parser.error("--app zgx needs --binary, the built atspi_text example")
+        args.binary = args.binary.resolve()
+    sys.path.insert(0, str(HERE))
+    survey(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
