@@ -3,7 +3,9 @@
 //! window draws at that scale itself, not at a whole one the compositor
 //! scales down. `--smoke-test` prints the window's logical and physical size
 //! and its display's scale each time one changes (`FRACTIONAL ...`), and
-//! closes after `ZGX_PROBE_SECONDS` (60 by default).
+//! closes after `ZGX_PROBE_SECONDS` (60 by default). `--themed-text` shows
+//! only a line of text at the theme's size (`font.size.md`, which the
+//! system's text size scales), for `large_text_smoke.py`.
 use std::time::Duration;
 use zgx::{compose::prelude::*, text_layout::FontFamily};
 use zgx_desktop::{Application, WindowOptions};
@@ -15,6 +17,7 @@ const STEPS: [f32; 4] = [20., 27., 34., 41.];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let smoke = std::env::args().any(|arg| arg == "--smoke-test");
+    let themed = std::env::args().any(|arg| arg == "--themed-text");
     Application::new()
         .window(WindowOptions {
             title: "zgx fractional probe".into(),
@@ -44,7 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }));
                 }
-                page()
+                if themed { themed_text() } else { page() }
             }));
             if smoke {
                 let seconds = std::env::var("ZGX_PROBE_SECONDS")
@@ -58,6 +61,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 });
             }
         })
+}
+
+/// A line of text at the theme's size, black on white.
+fn themed_text() -> View {
+    div().w_full().h_full().bg(rgb(0xffffff)).child(
+        text("Large Text Hamburgefonstiv 0123")
+            .absolute()
+            .left(20.)
+            .top(20.)
+            .text_color(rgb(0x000000)),
+    )
 }
 
 /// The lines, a block and a line of text on white.

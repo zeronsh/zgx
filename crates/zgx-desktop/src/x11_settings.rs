@@ -50,6 +50,10 @@ pub(crate) struct Settings {
     pub cursor_blink_time: Option<u32>,
     /// `Gtk/CursorBlinkTimeout`: seconds without typing after which it stops.
     pub cursor_blink_timeout: Option<u32>,
+    /// `Xft/DPI`, the font DPI in 1024ths, into which GNOME's settings daemon
+    /// multiplies its text size (`text-scaling-factor`). The window's scale
+    /// takes it (winit's `desktop_scale`, as Chrome's).
+    pub font_dpi: Option<u32>,
 }
 
 /// The settings the session's manager publishes now: none off X11, or with
@@ -183,6 +187,7 @@ fn parse(data: &[u8]) -> Settings {
                     b"Net/CursorBlink" => settings.cursor_blink = Some(value != 0),
                     b"Net/CursorBlinkTime" => settings.cursor_blink_time = positive,
                     b"Gtk/CursorBlinkTimeout" => settings.cursor_blink_timeout = positive,
+                    b"Xft/DPI" => settings.font_dpi = positive,
                     _ => {}
                 }
             }
@@ -304,6 +309,7 @@ mod tests {
                     cursor_blink: Some(true),
                     cursor_blink_time: Some(1000),
                     cursor_blink_timeout: Some(7),
+                    font_dpi: Some(98_304),
                 },
                 "big endian: {big}"
             );
