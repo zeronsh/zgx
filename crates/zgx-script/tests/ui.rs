@@ -1020,11 +1020,12 @@ fn filter_takes_css_filters() {
     assert_eq!(gray.uniforms.params[0], [3., 1., 0., 0.]);
 }
 
-/// `backdrop_filter` takes CSS's `backdrop-filter`: colour steps the
-/// backdrop-reading layer shader takes, `blur()` the backdrop blur.
+/// `backdrop_filter` takes CSS's `backdrop-filter`: `blur()` the backdrop
+/// blur, colour functions the backdrop's colours after it, in order.
 /// Following a state, it changes with it.
 #[test]
 fn backdrop_filter_takes_css_backdrop_filters() {
+    use zgx::scene::ColorFunction as C;
     let mut h = Harness::inline(
         r##"local f = ui.state("f", "grayscale(1)")
         return ui.column {
@@ -1037,18 +1038,14 @@ fn backdrop_filter_takes_css_backdrop_filters() {
     {
         let scene = h.ui.scene.borrow();
         assert_eq!(scene.effects(ids[0]).blur_radius, 6.);
-        let glass = scene.layer_shader(ids[0]).expect("its steps");
-        assert!(glass.reads_backdrop());
-        assert_eq!(glass.uniforms.params[0], [6., 1., 0., 0.]);
-        let gray = scene.layer_shader(ids[1]).expect("a grayscale step");
-        assert_eq!(gray.uniforms.params[0], [3., 1., 0., 0.]);
+        assert_eq!(scene.backdrop_colors(ids[0]), [C::Invert(1.)]);
+        assert_eq!(scene.backdrop_colors(ids[1]), [C::Grayscale(1.)]);
+        assert!(scene.layer_shader(ids[0]).is_none());
     }
     h.click("swap");
     h.ui.prepare_frame();
     let scene = h.ui.scene.borrow();
-    let dim = scene.layer_shader(ids[1]).expect("a brightness step");
-    assert!(dim.reads_backdrop());
-    assert_eq!(dim.uniforms.params[0], [1., 0.5, 0., 0.]);
+    assert_eq!(scene.backdrop_colors(ids[1]), [C::Brightness(0.5)]);
 }
 
 /// `clip_path` takes CSS's `clip-path`: the box shows through a mask of
