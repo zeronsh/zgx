@@ -343,6 +343,7 @@ const NOT_ELEMENTS: &[&str] = &[
     "action",
     "invoke",
     "call",
+    "background",
     "ref",
     "path",
     "linear",

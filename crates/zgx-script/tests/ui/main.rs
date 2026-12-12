@@ -14,6 +14,8 @@ mod atom_style;
 #[cfg(feature = "audio")]
 #[path = "../audio.rs"]
 mod audio;
+#[path = "../background.rs"]
+mod background;
 #[path = "../components.rs"]
 mod components;
 #[path = "../container_queries.rs"]

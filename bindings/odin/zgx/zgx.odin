@@ -1117,6 +1117,73 @@ post :: proc {
 	post_freed,
 }
 
+// Work off the app's thread: `f` (with `data`) on a thread of its own on
+// the desktop; in a page, which has one thread, at its next turn, after
+// what the browser has queued (a frame drawn first), so `f` mustn't wait
+// there. What it makes goes to the interface by `post`. `f` runs in a
+// context of its own, as a `core:thread` thread's (its temp allocator
+// freed as it ends); `free` is called with `data` once, after `f` or, if it
+// couldn't start (false), in its place.
+//
+//	ui.background(proc() {
+//		n := make_note()                   // off the app's thread
+//		ui.post(add_remote, n, free_note)  // added on it
+//	})
+
+@(private)
+Background_Pack :: struct {
+	plain: proc(),
+	run:   proc(data: rawptr),
+	free:  proc(data: rawptr),
+	data:  rawptr,
+	ran:   bool,
+}
+@(private)
+call_background :: proc "c" (data, _: rawptr) {
+	context = runtime.default_context()
+	pack := cast(^Background_Pack)data
+	pack.ran = true
+	if pack.plain != nil {pack.plain()} else {pack.run(pack.data)}
+}
+// After `call_background`, on its thread; on the caller's if it didn't
+// start.
+@(private)
+call_background_free :: proc "c" (data, _: rawptr) {
+	context = runtime.default_context()
+	pack := cast(^Background_Pack)data
+	if pack.free != nil {pack.free(pack.data)}
+	ran := pack.ran
+	free(pack, runtime.default_allocator())
+	// A thread of its own: its temp allocator and thread-locals go with it,
+	// as core:thread's do. A page's one thread keeps its own.
+	when ODIN_OS != .JS {
+		if ran {
+			if context.temp_allocator.procedure == runtime.default_temp_allocator_proc {
+				runtime.default_temp_allocator_destroy(auto_cast context.temp_allocator.data)
+			}
+			runtime.run_thread_local_cleaners()
+		}
+	}
+}
+@(private)
+background_pack :: proc(pack: Background_Pack) -> bool {
+	p := new(Background_Pack, runtime.default_allocator())
+	p^ = pack
+	return zgx_background(call_background, p, nil, call_background_free)
+}
+background_plain :: proc(f: proc()) -> bool {return background_pack({plain = f})}
+background_typed :: proc(f: proc(data: ^$T), data: ^T) -> bool {
+	return background_pack({run = cast(proc(_: rawptr))f, data = data})
+}
+background_freed :: proc(f: proc(data: ^$T), data: ^T, free: proc(data: ^T)) -> bool {
+	return background_pack({run = cast(proc(_: rawptr))f, free = cast(proc(_: rawptr))free, data = data})
+}
+background :: proc {
+	background_plain,
+	background_typed,
+	background_freed,
+}
+
 // Composition: an owner adds at the elements a selector names (`#id`,
 // `.class`, `hook:name`, `role:button "Save"`: what `ui.id`, `ui.class`,
 // `ui.hook`, `ui.role` and `ui.label` give), at once wherever they are

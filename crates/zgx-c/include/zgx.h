@@ -226,6 +226,12 @@ int32_t zgx_retract(const zgx_runtime *runtime, uint64_t owner);
  * thread, in order; free(data, user) is called exactly once: after f, or
  * instead of it once the app has ended (no app running: at once). */
 void zgx_post(zgx_callback f, void *data, void *user, zgx_free free);
+/* Runs f(data, user) off the app's UI thread, then free(data, user) if
+ * given: on a thread of its own on the desktop; in a page, which has one
+ * thread, at its next turn (f mustn't wait there). What it makes goes to
+ * the interface by zgx_post. False if it couldn't start: free is then
+ * called at once, f never. */
+bool zgx_background(zgx_callback f, void *data, void *user, zgx_free free);
 
 zgx_headless *zgx_headless_new(float width, float height);
 const zgx_runtime *zgx_headless_runtime(zgx_headless *headless);

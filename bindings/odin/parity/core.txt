@@ -326,7 +326,7 @@ rust:zgx::view::ViewScope::retain                   on_cleanup
 rust:zgx::view::ViewScope::root                     ref
 rust:zgx::view::ViewScope::services                 use_context
 rust:zgx::view::ViewScope::services_mut             provide
-rust:zgx::view::ViewScope::spawn                    odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::view::ViewScope::spawn                    odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::view::ViewScope::text                     text
 
 # zgx-module: an app's own Rust, called from Luau as a native module. An
@@ -343,7 +343,7 @@ rust:zgx_module::List                     odin-core: a Luau list as a module's a
 rust:zgx_module::Map                      odin-core: a Luau table as a module's argument; Odin passes its own structs and maps
 rust:zgx_module::Observer                 odin-core: a native module watching a script's state; Odin watches states with effect
 rust:zgx_module::Place                    odin-core: where a native module's value lives (borrowed from the runtime or its own); Odin values are its own
-rust:zgx_module::Promise                  odin-core: a native module's answer to a script that comes later; Odin runs work with core:thread and comes back with post
+rust:zgx_module::Promise                  odin-core: a native module's answer to a script that comes later; Odin runs work with background (or core:thread, on the desktop) and comes back with post
 rust:zgx_module::Record                   odin-core: the derive that turns a module's Rust struct into a Luau table; Odin passes its structs
 rust:zgx_module::Ref                      odin-core: a borrowed view of a Luau value inside a module's call; Odin has no Luau values
 rust:zgx_module::Shared                   odin-core: the model a native module publishes for scripts to read and follow; Odin reads and writes zgx's states directly
