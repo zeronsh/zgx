@@ -1076,12 +1076,10 @@ fn own_strut(font: &Font, glyphs: &mut [ShapeGlyph]) {
 #[inline(never)]
 fn family_strut(glyphs: &mut [ShapeGlyph], font_system: &mut FontSystem, attrs: &Attrs<'_>) {
     font_system.shape_buffer.family = false;
-    let metrics = font_system.primary_line_metrics(
-        (attrs.family, attrs.weight, attrs.style),
-        || attrs.clone(),
-        |_| false,
-    );
-    if let Some(([ascent, descent, _], _)) = metrics {
+    let metrics = font_system.primary_line_metrics((attrs.family, attrs.weight, attrs.style), || attrs.clone());
+    if let Some(([ascent, descent, _], lifted)) = metrics {
+        // As its face's `metrics` give it (`Font::lifted`).
+        let ascent = ascent + if lifted { 0.15 * (ascent + descent) } else { 0.0 };
         for glyph in glyphs {
             glyph.ascent = ascent;
             glyph.descent = descent;
@@ -1106,6 +1104,7 @@ fn span_strut(font_system: &mut FontSystem, glyphs: &mut [ShapeGlyph], index: u1
         return;
     };
     let [ascent, descent, _] = font.line_metrics();
+    let ascent = ascent + font.lift();
     for glyph in glyphs {
         glyph.ascent = ascent;
         glyph.descent = descent;
@@ -1496,7 +1495,10 @@ fn shape_skip_glyphs_as(
     let metrics = swash_font.metrics(&[]);
     let glyph_metrics = swash_font.glyph_metrics(&[]).scale(1.0);
 
-    let ascent = metrics.ascent / f32::from(metrics.units_per_em);
+    // With Chrome's lift (`Font::lifted`: Courier's on macOS, none
+    // elsewhere), as `Font::metrics`.
+    let lift = if cfg!(target_os = "macos") { font.lift() } else { 0.0 };
+    let ascent = metrics.ascent / f32::from(metrics.units_per_em) + lift;
     let descent = metrics.descent / f32::from(metrics.units_per_em);
 
     glyphs.extend(

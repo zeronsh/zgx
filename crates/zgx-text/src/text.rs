@@ -706,11 +706,6 @@ fn new_pitch(
 ) -> f32 {
     use zgx::text_layout::FontFamily;
     let clamped = if size.is_finite() { size.max(1.) } else { 1. };
-    // On macOS Chrome, as Safari, gives Times, Helvetica and Courier the
-    // vertical metrics of their Windows counterparts: 15% more ascent.
-    let adjusted = |family: &str| {
-        cfg!(target_os = "macos") && matches!(family, "Times" | "Helvetica" | "Courier")
-    };
     let scale = font.line_height.normal_scale().unwrap_or(1.);
     fonts.primary_line_pitch(
         key,
@@ -722,7 +717,6 @@ fn new_pitch(
                 _ => None,
             },
         },
-        adjusted,
         |found| match found {
             Some((metrics, adjusted)) => skia_pitch(metrics, adjusted, clamped, scale),
             None => font.line_height.resolve(size),
@@ -732,8 +726,8 @@ fn new_pitch(
 
 /// A face's pitch at `size` from its ascent, descent and line gap in ems,
 /// each rounded to a whole device pixel at `scale` as Skia rounds them
-/// (half up), the ascent grown by `adjusted`'s 15% (`normal_pitch`), in
-/// points. Chrome lays out at the device's scale, so its fonts' metrics
+/// (half up), the ascent grown by 15% where Chrome grows it (on macOS,
+/// Times, Helvetica and Courier: `cosmic_text::Font::lifted`), in points. Chrome lays out at the device's scale, so its fonts' metrics
 /// round there: 12 px of Geist is 31 device pixels at 2x, twice 15.5, not
 /// 16. Worked out once a face, size and scale
 /// (`FontSystem::primary_line_pitch`).

@@ -534,7 +534,8 @@ is set, else `hhea`), as FreeType gives Chrome. `FontSystem::primary_font`:
 the face a family's first character would take (its first face, or the
 first fallback for a family with none installed, through the matches shaping
 keeps), and `FontSystem::primary_line_metrics` that face's metrics cached by
-family, weight and style. `FontSystem::primary_line_pitch` keeps the pitch a
+family, weight and style, with whether Chrome lifts its ascent
+(`Font::lifted`). `FontSystem::primary_line_pitch` keeps the pitch a
 caller works out from them by a `PitchKey`, two words compared as they are
 (the caller's packing of size, weight and style, and a named family's name
 by its `Arc<str>`'s address, which the kept pitch holds), and
@@ -628,3 +629,17 @@ Chrome's fallback on Linux through it, rank family before weight: a regular
 CJK character falls back to WenQuanYi Zen Hei, whose one face is medium,
 ahead of Droid Sans Fallback's regular. By default (`false`) a common
 family is taken only at the weight asked for, as before.
+
+## Chrome's lifted ascent on macOS (zgx-cosmic-text 0.20.1)
+
+`Font::lifted`, `Font::lift`: on macOS Chrome, as Safari, gives Times,
+Helvetica and Courier their Windows counterparts' vertical metrics, 15% more
+ascent (Blink's `SimpleFontData::PlatformInit`). A face of those families
+keeps the lift (15% of its `line_metrics` ascent and descent, in ems) and its
+`metrics().ascent` includes it, so a line's baseline in a set line height is
+placed as Chrome places it; the struts taken from `line_metrics` add it
+(`span_strut`, `family_strut`), as does the monospace path (Courier's). A
+normal line's height adds it in device pixels from `line_metrics`
+(`primary_line_metrics` gives whether), so `line_metrics` stay without it.
+`primary_line_metrics` and `primary_line_pitch` no longer take an `adjust`
+function: the face says.
