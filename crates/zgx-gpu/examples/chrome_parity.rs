@@ -1423,6 +1423,25 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Draws `name` again while a frame went without pixels it waited for (an
+/// image still decoding, a shadow's corner tile refused that frame), as a
+/// window's host does (`GpuRenderer::images_decoded`): what is recorded is
+/// what a window shows once it settles, not its first frame's stand-in.
+/// One that never settles fails the run rather than record the stand-in.
+fn settle(gpu: &mut GpuRenderer, ui: &Ui, name: &str) {
+    const FRAMES: u32 = 100;
+    for _ in 0..FRAMES {
+        if !gpu.images_decoded() {
+            return;
+        }
+        // Decoding goes on off this thread: a moment for it.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let damage = ui.scene.borrow_mut().flush().damage;
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    }
+    panic!("{name} still waited for pixels after {FRAMES} frames");
+}
+
 fn render(dir: &std::path::Path, scale: f32) {
     std::fs::create_dir_all(dir).unwrap();
     let faces = format!(
@@ -1467,6 +1486,7 @@ fn render(dir: &std::path::Path, scale: f32) {
         ui.prepare_frame();
         let damage = ui.scene.borrow_mut().flush().damage;
         gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        settle(&mut gpu, &ui, scene.name);
         let pixels = gpu.readback().unwrap();
         std::fs::write(
             dir.join(format!("{}@{scale}x.zgx.json", scene.name)),
