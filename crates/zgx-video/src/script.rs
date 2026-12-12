@@ -186,12 +186,16 @@ fn fonts_of(script: &Script) -> Result<Vec<zgx_gpu::text::FontData>, String> {
         .collect())
 }
 
+/// The files a folder's script starts at, the first there.
+#[doc(hidden)]
+pub const ENTRIES: [&str; 4] = ["video.luau", "app.luau", "main.luau", "init.luau"];
+
 /// The file a directory's app starts at: `app.luau` or `main.luau`, or a file itself.
 pub fn entry_of(path: &Path) -> Result<PathBuf, String> {
     if path.is_file() {
         return Ok(path.to_owned());
     }
-    for name in ["video.luau", "app.luau", "main.luau", "init.luau"] {
+    for name in ENTRIES {
         let file = path.join(name);
         if file.is_file() {
             return Ok(file);
@@ -251,7 +255,7 @@ impl Script {
                 let root = root.trim_end_matches('/').to_owned();
                 let has = |name: &str| files.iter().any(|(path, _)| path == name);
                 let entry = match entry.as_str() {
-                    "" => ["video.luau", "app.luau", "main.luau", "init.luau"]
+                    "" => ENTRIES
                         .into_iter()
                         .find(|name| has(name))
                         .ok_or_else(|| format!("{root} has no video.luau or app.luau to start at"))?

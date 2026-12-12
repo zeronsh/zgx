@@ -18,6 +18,47 @@ pub(super) fn script_at(path: &str) -> Result<Script, String> {
     })
 }
 
+/// The file the script at `path` among the app's files starts at, to `f`:
+/// `path` if a file, else the folder's `video.luau`, `app.luau`,
+/// `main.luau` or `init.luau`. False, and why to `error`, with none.
+///
+/// # Safety
+/// `path` is live for the call; `f` and `error` are called during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_entry_of(
+    path: RawStr,
+    f: TextFn,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    match entry_of(&unsafe { string(path) }) {
+        Ok(entry) => {
+            // SAFETY: the caller's.
+            unsafe { f(data, user, entry.as_ptr(), entry.len()) };
+            true
+        }
+        Err(why) => {
+            tell(error, data, user, &why);
+            false
+        }
+    }
+}
+/// What `zgx_video_entry_of` tells, among the app's files.
+fn entry_of(path: &str) -> Result<String, String> {
+    if crate::page::has_file(path)? {
+        return Ok(path.to_owned());
+    }
+    for name in zgx_video::script::ENTRIES {
+        let file = Path::new(path).join(name).to_string_lossy().into_owned();
+        if crate::page::has_file(&file)? {
+            return Ok(file);
+        }
+    }
+    Err(format!("{path} has no video.luau or app.luau to start at"))
+}
+
 /// A composition previewed live (zgx-video's `Preview`), shown by the host
 /// view it's registered as.
 pub struct VideoPlayer {
