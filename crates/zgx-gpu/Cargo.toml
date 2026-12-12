@@ -64,7 +64,7 @@ png = { version = "0.18", default-features = false, optional = true }
 # (vendor/zune-jpeg/ZGX_PATCH.md); `image` reads their format alone.
 zune-jpeg = { package = "zgx-zune-jpeg", version = "0.5.15", path = "../../vendor/zune-jpeg", optional = true }
 # zgx's fork: `vector-effect: non-scaling-stroke` (vendor/resvg/ZGX_PATCH.md).
-resvg = { package = "zgx-resvg", version = "0.51.0", path = "../../vendor/resvg", default-features = false, optional = true }
+resvg = { package = "zgx-resvg", version = "0.51.1", path = "../../vendor/resvg", default-features = false, optional = true }
 # An SVG's paths covered as Chrome's GPU raster covers them (svg_raster.rs).
 zgx-aaa = { path = "../zgx-aaa", version = "0.3.0", default-features = false, features = ["std"], optional = true }
 # Canvas, decoration and image rasterization (what resvg draws with).
