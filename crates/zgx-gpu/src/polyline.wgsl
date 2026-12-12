@@ -76,19 +76,32 @@ fn zgx_round_box(p:vec2<f32>, box:vec4<f32>, corners:vec4<f32>)->f32 {
 // corners `border`, what the box less itself (moved by the first point,
 // shrunk by the second's y) leaves, blurred by the second's x: the box
 // shadow's 0.5·erfc over the hole's distance, inverted, so half at the
-// hole's edge. Sharp ones draw as rings; only these come here.
+// hole's edge; or, with the hole's corner tile (`shape.y` its side less
+// one, `uv.xy` its place, negated: lib.rs's `push_insets`), the hole
+// blurred read from it as draw.wgsl's `shade` reads an outer shadow's box,
+// inverted: round a curve the erfc of its distance falls short of the
+// blur's reach in. Sharp ones draw as rings; only these come here.
 fn zgx_inset(v:Out)->vec4<f32> {
  let p=v.position.xy/viewport.z;
  let first=u32(v.mask.y)-1u;
  let offset=points[first]; let sigma=points[first+1u].x; let spread=points[first+1u].y;
  let hole=vec4(v.fade.xy+offset+vec2(spread),max(v.fade.zw-vec2(spread*2.),vec2(0.)));
- let d=zgx_round_box(p,hole,max(v.border-vec4(spread),vec4(0.)));
- let x=d/(sigma*1.41421356);
- let x2=x*x;
- let e=sign(x)*sqrt(1.-exp(-x2*(1.27323954+.147*x2)/(1.+.147*x2)));
+ let corners=max(v.border-vec4(spread),vec4(0.));
+ var shadow:f32;
+ if v.shape.y>0. {
+  let c=p-(hole.xy+hole.zw*.5); let right=c.x>0.; let bottom=c.y>0.;
+  let radius=clamp(select(select(corners.x,corners.y,right),select(corners.w,corners.z,right),bottom),0.,min(hole.z,hole.w)*.5);
+  let q=abs(c)-(hole.zw*.5-vec2(radius));
+  let at=vec2(f32(right),f32(bottom))*(v.shape.y+1.)+saturate((vec2(radius+4.*sigma)-q)/(radius+8.*sigma))*v.shape.y-v.uv.xy;
+  shadow=1.-dot(textureSampleLevel(atlas,tex_sampler,at/vec2<f32>(textureDimensions(atlas)),0.).ag,vec2(.99610895,.0038910506));
+ } else {
+  let x=zgx_round_box(p,hole,corners)/(sigma*1.41421356);
+  let x2=x*x;
+  shadow=.5+.5*sign(x)*sqrt(1.-exp(-x2*(1.27323954+.147*x2)/(1.+.147*x2)));
+ }
  let aa=max(1./viewport.z,.5);
  let cover=clamp(.5-zgx_round_box(p,v.fade,v.border)/aa,0.,1.);
- var color=vec4(v.color.rgb*v.color.a,v.color.a)*(.5+.5*e)*cover;
+ var color=vec4(v.color.rgb*v.color.a,v.color.a)*shadow*cover;
  if v.mask.x>.5 {color*=region(v.mask.x,v.position.xy);}
  return tinted(v.mask.x,color);
 }

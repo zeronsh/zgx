@@ -12071,6 +12071,9 @@ impl GpuRenderer {
                                         bounds,
                                         opacity,
                                         edge_fade,
+                                        &mut |corners, sigma, size| {
+                                            self.shadow_tile(corners, sigma, size, &mut stats)
+                                        },
                                     );
                                 }
                                 if ring && !later {
@@ -12131,6 +12134,9 @@ impl GpuRenderer {
                                     bounds,
                                     opacity,
                                     edge_fade,
+                                    &mut |corners, sigma, size| {
+                                        self.shadow_tile(corners, sigma, size, &mut stats)
+                                    },
                                 );
                                 if ring && !later {
                                     quads.push(ring_quad(style, bounds, opacity, edge_fade));
@@ -22971,7 +22977,12 @@ fn ring_quad(style: &zgx::scene::QuadStyle, bounds: Rect, opacity: f32, edge_fad
 /// by the spread (grown, a negative one) and moved by the offset, in the
 /// shadow's colour, cut to the box's corners; a
 /// blurred one a quad of the polyline strokes' module (`zgx_inset`), with its
-/// offset, blur and spread in `points`. Whether any was that.
+/// offset, blur and spread in `points`, and its hole's corner tile (`tile`,
+/// `GpuRenderer::shadow_tile`'s) in `shape.y` and `uv.xy`. Whether any was
+/// that.
+/// `GpuRenderer::shadow_tile`, for `push_insets`: a tile's side less one
+/// and its place, negated, for corners, a sigma and a box's size.
+type ShadowTiles<'a> = dyn FnMut([f32; 4], f32, (f32, f32)) -> (f32, [f32; 2]) + 'a;
 fn push_insets(
     quads: &mut Vec<Quad>,
     points: &mut Vec<[f32; 2]>,
@@ -22979,6 +22990,7 @@ fn push_insets(
     bounds: Rect,
     opacity: f32,
     edge_fade: f32,
+    tile: &mut ShadowTiles<'_>,
 ) -> bool {
     let shadows = style
         .decoration
@@ -23027,13 +23039,26 @@ fn push_insets(
             let first = points.len();
             points.push([s.offset.x, s.offset.y]);
             points.push([s.blur_radius, spread]);
+            // Its hole blurred, as an outer shadow's box is: from the
+            // hole's corners' tile, which round corners need (the erfc of
+            // the distance to a curve falls short of the blur's reach in).
+            let hole = (bounds.width - 2. * spread, bounds.height - 2. * spread);
+            let (side, at) = tile(
+                decoration::shadow_tile_corners(
+                    corners.map(|r| (r - spread).max(0.)),
+                    hole.0,
+                    hole.1,
+                ),
+                s.blur_radius,
+                hole,
+            );
             quads.push(Quad {
                 rect: fade,
-                uv: [0.; 4],
+                uv: [at[0], at[1], 0., 0.],
                 color: rgba(s.color, opacity),
                 fade,
                 options: [edge_fade, 0., 0., 1.],
-                shape: [2., 0., 0., 0.],
+                shape: [2., side, 0., 0.],
                 border: corners,
                 mask: [0., first as f32 + 1., 1., 0.],
             });

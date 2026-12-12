@@ -752,6 +752,74 @@ fn an_inset_shadow_blurs_into_the_box() {
     assert!(grey(&sharp, 70, 24) < 10 && grey(&sharp, 70, 32) > 245);
 }
 
+/// An inset shadow round a curve is its hole blurred, as Chrome's is (from
+/// the hole's corner tile, as an outer shadow's box is): a circle's hole,
+/// its edge convex, lets more of the blur in than the erfc of the distance
+/// to it, which is exact along a straight side alone (it fell up to 7
+/// levels light here). A 100 point circle shrunk by a spread of 6 and
+/// blurred by a sigma of 10, down its middle from the hole's top.
+#[test]
+fn an_inset_shadow_round_a_curve_is_its_hole_blurred() {
+    let _gpu_fixture = gpu_fixture();
+    let mut scene = Scene::new(140., 140.);
+    scene.append(
+        scene.root(),
+        NodeKind::Quad(QuadStyle {
+            fill: Color(255, 255, 255, 255),
+            radius: 50.,
+            decoration: Some(Arc::new(Decoration {
+                inset_shadows: Some(Arc::from([BoxShadow {
+                    color: Color(0, 0, 0, 255),
+                    offset: Transform { x: 0., y: 0. },
+                    blur_radius: 10.,
+                    spread: 6.,
+                }])),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }),
+        Style {
+            width: Some(100.),
+            height: Some(100.),
+            margin: Insets {
+                left: 20.,
+                top: 20.,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut gpu = GpuRenderer::new(140, 140).unwrap();
+    let damage = scene.flush().damage;
+    gpu.render(&scene, &damage).unwrap();
+    let pixels = gpu.readback().unwrap();
+    // The hole, a disc of radius 44 at (70, 70), blurred at `at`: summed over
+    // the disc in quarters of a point.
+    let blurred = |at: (f64, f64)| {
+        let sigma = 10f64;
+        let mut total = 0.;
+        for i in 0..352 {
+            for j in 0..352 {
+                let (x, y) = (26. + (i as f64 + 0.5) * 0.25, 26. + (j as f64 + 0.5) * 0.25);
+                if (x - 70.).powi(2) + (y - 70.).powi(2) > 44f64.powi(2) {
+                    continue;
+                }
+                let d2 = (x - at.0).powi(2) + (y - at.1).powi(2);
+                total += (-d2 / (2. * sigma * sigma)).exp();
+            }
+        }
+        total * 0.0625 / (2. * std::f64::consts::PI * sigma * sigma)
+    };
+    for y in [24, 27, 30, 34, 40, 50] {
+        let grey = pixels[(y * 140 + 70) * 4 + 1];
+        let expected = 255. * blurred((70.5, y as f64 + 0.5));
+        assert!(
+            (f64::from(grey) - expected).abs() <= 2.5,
+            "at 70,{y}: {grey} for {expected:.1}"
+        );
+    }
+}
+
 /// CSS draws an inset shadow inside the border, from the padding edge: a
 /// 1 point ring under a 1 point border shows its whole width just inside it.
 #[test]
