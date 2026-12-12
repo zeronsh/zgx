@@ -364,7 +364,7 @@ pub(crate) struct Platform {
     /// How many of its faces for a word's characters the search under way
     /// has given (`FontFallbackIter::next_platform`).
     pub(crate) next: usize,
-    faces: HashMap<(char, u16, u16, Option<fontdb::ID>), Option<(fontdb::ID, u16)>>,
+    faces: HashMap<(char, u16, u16, Option<fontdb::ID>, u32), Option<(fontdb::ID, u16)>>,
 }
 
 /// zgx patch: a face the platform's fallback picked (`set_platform_fallback`).
@@ -385,8 +385,15 @@ pub struct PlatformFace {
 /// the run's own font (`font_data_to_substitute`), whose cascade differs
 /// from the system font's (a web font's `▾` is Lucida Grande's, not SF's).
 #[cfg(feature = "std")]
-pub type PlatformFallbackFn =
-    dyn Fn(char, u16, u16, Option<(&fontdb::Database, fontdb::ID)>) -> Option<PlatformFace> + Send + Sync;
+///
+/// Its last argument is the language the run's Han characters are in
+/// (`FontFeatures::HAN`: 0 none, 1 Japanese, 2 Korean, 3 the app's, 4 to 6
+/// simplified, traditional and Hong Kong Chinese), as Blink picks Han's
+/// font by the content's language (`LayoutLocale::LocaleForHan`); 0 for a
+/// character not Han.
+pub type PlatformFallbackFn = dyn Fn(char, u16, u16, Option<(&fontdb::Database, fontdb::ID)>, u32) -> Option<PlatformFace>
+    + Send
+    + Sync;
 
 impl fmt::Debug for FontSystem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -793,7 +800,13 @@ impl FontSystem {
         size: u16,
         base: Option<fontdb::ID>,
     ) -> Option<(fontdb::ID, u16)> {
-        if let Some(known) = self.platform.as_ref()?.faces.get(&(c, weight, size, base)) {
+        // The run's Han language, for a Han character alone: the rest
+        // share one answer whatever the run's language.
+        let han = match unicode_script::UnicodeScript::script(&c) {
+            unicode_script::Script::Han => self.shape_buffer.han,
+            _ => 0,
+        };
+        if let Some(known) = self.platform.as_ref()?.faces.get(&(c, weight, size, base, han)) {
             return *known;
         }
         // (Out while the database may load a file, then back.)
@@ -810,11 +823,11 @@ impl FontSystem {
             (holds == Some(1)).then_some((id, weight))
         });
         if standard.is_some() {
-            platform.faces.insert((c, weight, size, base), standard);
+            platform.faces.insert((c, weight, size, base, han), standard);
             self.platform = Some(platform);
             return standard;
         }
-        let found = (platform.fallback)(c, weight, size, base.map(|id| (&self.db, id))).and_then(|face| {
+        let found = (platform.fallback)(c, weight, size, base.map(|id| (&self.db, id)), han).and_then(|face| {
             // By its name; a variable face's named instance (Core Text's
             // `.CJKSymbolsFallbackSC-Medium`) by the face it instances, in
             // the same file, named alike up to the style
@@ -843,7 +856,7 @@ impl FontSystem {
             })?;
             Some((id, face.weight))
         });
-        platform.faces.insert((c, weight, size, base), found);
+        platform.faces.insert((c, weight, size, base, han), found);
         self.platform = Some(platform);
         found
     }
