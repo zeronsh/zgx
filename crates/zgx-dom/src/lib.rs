@@ -25,6 +25,9 @@ mod atom_editor;
 #[cfg(feature = "audio")]
 mod audio;
 mod canvas;
+#[cfg(feature = "codecs")]
+#[doc(hidden)]
+pub mod codecs;
 #[cfg(feature = "luau")]
 mod fetch;
 mod idle;
@@ -36,12 +39,24 @@ mod platform;
 mod sheet;
 mod tasks;
 mod template;
+#[cfg(feature = "webgpu")]
+#[doc(hidden)]
+pub mod webgpu;
+#[cfg(feature = "luau")]
+mod windows;
 
+#[doc(hidden)]
+pub use canvas::picture;
 #[doc(hidden)]
 pub use idle::{trim_armed, trims};
 pub use mount::{Mounted, flush, live_nodes, mount, mount_in_body};
 #[doc(hidden)]
+pub use mount::{Panel, show_menu, show_panel, show_prompt};
+#[doc(hidden)]
 pub use tasks::{frame_asked, timer_armed};
+#[cfg(feature = "luau")]
+#[doc(hidden)]
+pub use windows::show_windows;
 
 /// Sound for a Luau app's `audio`: zgx-audio pulled by an audio worklet
 /// (`audio`).
@@ -53,7 +68,7 @@ pub use audio::{
 /// The page's `fetch` as a Luau app's transport (`ui.fetch`): relative
 /// URLs read against the app's base (`luau`).
 #[cfg(feature = "luau")]
-pub use fetch::{__fetches_pending, install_fetcher, install_fetcher_at};
+pub use fetch::{__fetch, __fetches_pending, install_fetcher, install_fetcher_at};
 
 /// Whether a frame is asked for a drag held near a scroll view's edge (for
 /// tests: none outside the band). Not API.
