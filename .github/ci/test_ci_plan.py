@@ -107,7 +107,7 @@ class RuleTests(unittest.TestCase):
             ("scripts/perf/gate.py", ("linux-lint", "perf")),
             ("scripts/parity/guard.py", ("linux-gpu",)),
             ("scripts/parity/run.py", ("linux-gpu",)),
-            ("scripts/fetch_release.sh", LINUX),
+            ("scripts/fetch_release.sh", LINUX + ("windows",)),
             ("scripts/something_new.py", LINUX),
             ("stylua.toml", ("linux-lint",)),
         ])
@@ -139,7 +139,8 @@ class RuleTests(unittest.TestCase):
                     todo += [(f"scripts/{m}", True) for m in re.findall(r"['\"/]([\w-]+\.(?:py|sh|swift))['\"]", source)]
 
     def test_odin_bindings(self):
-        self.check([("bindings/odin/zgx.odin", ("linux-odin",)), ("bindings/odin/tests/a.odin", ("linux-odin",))])
+        self.check([("bindings/odin/zgx.odin", ("linux-odin", "windows")),
+                    ("bindings/odin/tests/a.odin", ("linux-odin", "windows"))])
 
     def test_tests_skip_perf(self):
         self.check([
@@ -295,10 +296,10 @@ class SelectTests(unittest.TestCase):
 
     def test_odin_change(self):
         jobs, _ = plan.select(["bindings/odin/zgx.odin"], "pull_request")
-        self.assertEqual({j for j, on in jobs.items() if on}, {"linux-odin"})
-        self.assertEqual(self.reserve(jobs), {"linux": 2, "windows": 0, "macos": 0})
+        self.assertEqual({j for j, on in jobs.items() if on}, {"linux-odin", "windows"})
+        self.assertEqual(self.reserve(jobs), {"linux": 2, "windows": 1, "macos": 0})
         flags = plan.job_flags(plan.jobs_to_run(*plan.suites_of(jobs)))
-        self.assertEqual({j for j, on in flags.items() if on}, {"linux-odin"})
+        self.assertEqual({j for j, on in flags.items() if on}, {"linux-odin", "windows"})
 
     def test_core_change(self):
         jobs, _ = plan.select(["crates/zgx/src/layout.rs", "docs/layout.md"], "pull_request")
