@@ -1623,22 +1623,35 @@ impl ShapeGlyph {
     /// Get the width of the [`ShapeGlyph`] in pixels, either using the provided font size
     /// or the [`ShapeGlyph::metrics_opt`] override.
     pub fn width(&self, font_size: f32) -> f32 {
-        skia_advance(self.metrics_opt.map_or(font_size, |x| x.font_size) * self.x_advance)
+        self.advance_at(self.metrics_opt.map_or(font_size, |x| x.font_size))
+    }
+
+    /// zgx: its advance in pixels at `glyph_font_size`, its own size (its
+    /// metrics' over the line's, or a monospace match's), as a line places
+    /// it: the one step of every placement, `layout_to_buffer`'s and
+    /// zgx-text's prepared words', so they cannot drift (`skia_advance`).
+    #[doc(hidden)]
+    #[inline]
+    pub fn advance_at(&self, glyph_font_size: f32) -> f32 {
+        skia_advance(glyph_font_size * self.x_advance)
     }
 }
 
-/// zgx: an advance of `px` pixels as Chrome takes it on macOS: Blink turns
+/// zgx: an advance of `px` pixels as Chrome takes it on macOS and Windows,
+/// whose Core Text and DirectWrite give Skia exact advances: Blink turns
 /// Skia's advances into HarfBuzz's 16.16 positions by truncating them
 /// (`SkiaScalarToHarfBuzzPosition`, a float times 65536 cast to an int), so
 /// each is a whole 65536th of a pixel, toward zero. Glyphs then fall a hair
 /// short of where exact advances put them, and one whose place is a quarter
 /// pixel's edge (as 15 px Geist's often are) is drawn in the quarter below,
-/// as Chrome draws it. Every line placement takes its advances here
-/// (`layout_to_buffer`, zgx-text's prepared words).
-#[doc(hidden)]
+/// as Chrome draws it. Every placement takes its advances here through
+/// `ShapeGlyph::advance_at`. On Linux FreeType's own 16.16 scale already
+/// gives Skia advances off the exact ones (15 px Geist's `S` is 629,150
+/// 65536ths, not 629,145), and headless Chrome's are whole pixels: there
+/// advances stay exact.
 #[inline]
-pub fn skia_advance(px: f32) -> f32 {
-    if cfg!(target_os = "macos") {
+fn skia_advance(px: f32) -> f32 {
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
         (px * 65536.).trunc() / 65536.
     } else {
         px
@@ -4683,7 +4696,7 @@ impl ShapeLine {
                                 _ => font_size,
                             };
 
-                            let mut x_advance = skia_advance(glyph_font_size * glyph.x_advance)
+                            let mut x_advance = glyph.advance_at(glyph_font_size)
                                 + if word.blank {
                                     justification_expansion
                                 } else {
