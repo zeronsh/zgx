@@ -552,6 +552,22 @@ class AtOnceTests(unittest.TestCase):
                 got = flat_chunks.measure_all(pathlib.Path('bench'), pathlib.Path(scratch), jobs=4)
         self.assertEqual(got, [(s * 100, s * 50) for s in flat_chunks.SIZES])
 
+    def test_flat_chunks_says_which_runs_counted_nothing(self):
+        """A chunk of no own instructions (two runs alike) is named with its runs, not divided by."""
+        import flat_chunks
+        runs = {}
+        with tempfile.TemporaryDirectory() as scratch:
+            def fake_total(binary, sections, chunks, _scratch):
+                return (sections * chunks * 100, 0 if sections == 100 else sections * chunks * 50)
+            with patch.object(flat_chunks, 'total', side_effect=fake_total):
+                got = flat_chunks.measure_all(pathlib.Path('bench'), pathlib.Path(scratch), jobs=1, runs=runs)
+        own = [c[1] for c in got]
+        self.assertEqual(own[0], 0)
+        self.assertEqual(len(runs), len(flat_chunks.SIZES) * len(flat_chunks.CHUNKS))
+        text = flat_chunks.uncounted(own, runs)
+        self.assertIn("wasn't counted", text)
+        self.assertIn('| 100 | 9 | 90,000 | 0 |', text)
+
 
     def test_at_once_names_scenes(self):
         """Every name `AT_ONCE` lists is a scene's (a renamed scene would fall back to serial unseen)."""
