@@ -24,20 +24,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: cc96-frac-wip
+          ref: cc96-lt-wip
       - run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build -p zgx-desktop --example fractional_scale --locked
-      - name: GTK 4
+      - name: Large Text probe
         run: |
-          apt-get update -qq && apt-get install -y -qq --no-install-recommends gir1.2-gtk-4.0 > /dev/null
-          python3 -c "import gi; gi.require_version('Gtk', '4.0'); from gi.repository import Gtk; print('GTK', Gtk.get_major_version(), Gtk.get_minor_version(), Gtk.get_micro_version())"
-          sway --version; google-chrome --version
-      - name: Fractional scale probe
-        run: |
-          python3 scripts/fractional_scale_smoke.py target/debug/examples/fractional_scale \
-            --output "$RUNNER_TEMP/fractional"
+          python3 scripts/large_text_smoke.py target/debug/examples/fractional_scale \
+            --output "$RUNNER_TEMP/fractional" --explore
       - uses: actions/upload-artifact@v4
         if: always()
         with:
