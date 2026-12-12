@@ -59,6 +59,8 @@ mod low_density_text;
 mod no_area_text;
 #[path = "../rtl_editors.rs"]
 mod rtl_editors;
+#[path = "../rtl_fallback_runs.rs"]
+mod rtl_fallback_runs;
 #[path = "../span_box.rs"]
 mod span_box;
 #[path = "../span_corners.rs"]
