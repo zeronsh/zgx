@@ -1102,7 +1102,9 @@ impl QuadPipelines {
             let device = &self.device;
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("polylines"),
-                source: wgpu::ShaderSource::Wgsl(polyline_source(self.areas).into()),
+                source: parsed_module(POLYLINE_MODULES[usize::from(self.areas)], || {
+                    polyline_source(self.areas).into()
+                }),
             });
             let points_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("polyline points"),
@@ -23902,22 +23904,21 @@ pub fn shader_modules() -> Vec<(&'static str, String)> {
 /// stage and clip regions they share, polyline.wgsl, and its filled areas
 /// (area.wgsl) where they draw on the GPU (`areas_on_gpu`).
 fn polyline_source(areas: bool) -> String {
-    let strokes = wgsl!("polyline.wgsl");
-    if areas {
-        return format!("{}\n{strokes}\n{}", DRAW_SHARED, wgsl!("area.wgsl"));
-    }
-    // Without the branch to areas, not only their shader: FXC's optimizer
-    // still overflowed on a branch to a stub returning nothing, where the
-    // module without it compiles.
-    assert!(
-        strokes.contains(AREA_BRANCH),
-        "polyline.wgsl's branch to areas"
-    );
-    format!("{}\n{}", DRAW_SHARED, strokes.replace(AREA_BRANCH, ""))
+    wgsl::polyline_of(
+        DRAW_SHARED,
+        wgsl!("polyline.wgsl"),
+        areas.then_some(wgsl!("area.wgsl")),
+        AREA_BRANCH,
+    )
 }
-/// The line of polyline.wgsl's `zgx_polyline` that hands an area to
-/// area.wgsl's `zgx_area`.
-const AREA_BRANCH: &str = wgsl_text!(" if v.shape.x>.5 {return zgx_area(v);}\n");
+/// `wgsl::AREA_BRANCH` as `wgsl!` writes it.
+const AREA_BRANCH: &str = wgsl_text!(wgsl::AREA_BRANCH);
+/// The polyline strokes' modules (`polyline_source`, without areas and
+/// with) parsed when zgx-gpu was built (build.rs).
+const POLYLINE_MODULES: [&[u8]; 2] = [
+    include_bytes!(concat!(env!("OUT_DIR"), "/polyline.naga")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/polyline_areas.naga")),
+];
 /// Whether a canvas's filled areas draw as quads (area.wgsl), for a device
 /// of `backends` compiling shaders with `compiler`. Not where FXC compiles
 /// them (Direct3D 12 without DXC): its optimizer recursed on area.wgsl until
@@ -25380,6 +25381,8 @@ mod parsed_tests {
         let modules = [
             (super::DRAW_MODULE, wgsl!("draw.wgsl").to_owned()),
             (super::IMAGE_EFFECTS_MODULE, super::image_effect_source()),
+            (super::POLYLINE_MODULES[0], super::polyline_source(false)),
+            (super::POLYLINE_MODULES[1], super::polyline_source(true)),
         ];
         for (bytes, source) in modules {
             let module = naga::front::wgsl::parse_str(&source).expect("its WGSL parses");
