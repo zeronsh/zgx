@@ -67,6 +67,20 @@ pub fn drag_scroll_pending() -> bool {
 #[cfg(feature = "luau")]
 pub use zgx_script as script;
 
+/// Let go of the images nothing shown names, as the idle trim does: for
+/// tests. Returns how many went. Not API.
+#[doc(hidden)]
+pub fn release_unused_css_images() -> usize {
+    mount::flush();
+    ops::release_css_images()
+}
+
+/// How many images the page holds as CSS properties (for tests). Not API.
+#[doc(hidden)]
+pub fn css_images_held() -> usize {
+    zgx::compose::__dom::css_images_named()
+}
+
 /// Whether repeated rows are stamped from templates (on by default). For
 /// tests that compare the stamped DOM with the DOM written in full; not API.
 #[doc(hidden)]

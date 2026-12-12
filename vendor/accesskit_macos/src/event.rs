@@ -8,7 +8,7 @@ use accesskit_consumer::{FilterResult, Node, NodeId, TreeChangeHandler};
 use hashbrown::HashSet;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_app_kit::*;
-use objc2_foundation::{NSMutableDictionary, NSNumber, NSString};
+use objc2_foundation::{NSMutableDictionary, NSNumber, NSString, ns_string};
 use std::{collections::VecDeque, rc::Rc};
 
 use crate::{
@@ -25,6 +25,9 @@ pub(crate) enum QueuedEvent {
         notification: &'static NSAccessibilityNotificationName,
     },
     NodeDestroyed(NodeId),
+    // zgx patch: a menu gone, told on its element before that is
+    // destroyed (see `menu_opened`).
+    MenuClosed,
     Announcement {
         text: String,
         priority: NSAccessibilityPriorityLevel,
@@ -51,6 +54,14 @@ impl QueuedEvent {
             } => {
                 let platform_node = context.get_or_create_platform_node(node_id);
                 unsafe { NSAccessibilityPostNotification(&platform_node, notification) };
+            }
+            Self::MenuClosed => {
+                // Told on the window: AppKit drops a notification on an
+                // element whose node has left the tree. objc2-app-kit 0.2
+                // has no binding for AppKit's constant.
+                if let Some(window) = context.view.load().and_then(|view| view.window()) {
+                    unsafe { NSAccessibilityPostNotification(&window, ns_string!("AXMenuClosed")) };
+                }
             }
             Self::NodeDestroyed(node_id) => {
                 if let Some(platform_node) = context.remove_platform_node(node_id) {
@@ -171,6 +182,25 @@ impl EventGenerator {
         }
     }
 
+    // zgx patch: a menu showing says it opened, as an NSMenu does
+    // (AXMenuOpened), and one going that it closed (AXMenuClosed):
+    // VoiceOver says "menu, 2 items" and moves through it as a menu, and
+    // stops when it goes (ZGX_PATCH.md).
+    fn menu_opened(&mut self, node: &Node) {
+        if node.role() == Role::Menu {
+            self.events.push(QueuedEvent::Generic {
+                node_id: node.id(),
+                notification: ns_string!("AXMenuOpened"),
+            });
+        }
+    }
+
+    fn menu_closed(&mut self, node: &Node) {
+        if node.role() == Role::Menu {
+            self.events.push(QueuedEvent::MenuClosed);
+        }
+    }
+
     fn insert_text_change_if_needed_parent(&mut self, node: Node) {
         if !node.supports_text_ranges() {
             return;
@@ -230,6 +260,7 @@ impl TreeChangeHandler for EventGenerator {
         if filter(node) != FilterResult::Include {
             return;
         }
+        self.menu_opened(node);
         if let Some(true) = node.is_selected() {
             self.enqueue_selected_rows_change_if_needed(node);
         }
@@ -249,12 +280,18 @@ impl TreeChangeHandler for EventGenerator {
             if old_filter_result == FilterResult::Include && old_node.is_selected() == Some(true) {
                 self.enqueue_selected_rows_change_if_needed(old_node);
             }
+            if old_filter_result == FilterResult::Include {
+                self.menu_closed(old_node);
+            }
             if new_filter_result == FilterResult::ExcludeSubtree {
                 self.remove_subtree(old_node);
             } else {
                 self.events.push(QueuedEvent::NodeDestroyed(new_node.id()));
             }
             return;
+        }
+        if old_filter_result != FilterResult::Include || old_node.role() != new_node.role() {
+            self.menu_opened(new_node);
         }
         let node_id = new_node.id();
         let old_wrapper = NodeWrapper(old_node);
@@ -322,6 +359,9 @@ impl TreeChangeHandler for EventGenerator {
 
     fn node_removed(&mut self, node: &Node) {
         self.insert_text_change_if_needed(node);
+        if filter(node) == FilterResult::Include {
+            self.menu_closed(node);
+        }
         if let Some(true) = node.is_selected() {
             self.enqueue_selected_rows_change_if_needed(node);
         }
