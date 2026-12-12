@@ -1127,31 +1127,39 @@ impl zgx::text_layout::TextLayout for ShapedText {
                     top: run.line_top,
                     height: run.line_height,
                     carets: vec![0.],
+                    ends: Vec::new(),
                 });
                 continue;
             };
             let end = clusters.iter().map(|c| c.1).max().unwrap_or(start);
             let mut carets = Vec::new();
+            // Each grapheme's trailing edge too: where the direction changes
+            // after it, the next caret is the other run's.
+            let mut ends = Vec::new();
             for grapheme in zgx::text_layout::grapheme_ranges(&self.text[start..end]) {
                 let at = start + grapheme.start;
                 let k = clusters.partition_point(|c| c.0 <= at);
-                let x = match k.checked_sub(1).map(|k| clusters[k]) {
+                let (x, trailing) = match k.checked_sub(1).map(|k| clusters[k]) {
                     Some((s, e, x, w, rtl)) if at < e => {
                         let cluster = &self.text[s..e];
                         let count = zgx::text_layout::grapheme_ranges(cluster).count().max(1);
                         let before = zgx::text_layout::grapheme_ranges(cluster)
                             .filter(|range| s + range.start < at)
                             .count();
-                        let fraction = before as f32 / count as f32;
-                        if rtl {
-                            x + w * (1. - fraction)
-                        } else {
-                            x + w * fraction
-                        }
+                        let edge = |graphemes: usize| {
+                            let fraction = graphemes as f32 / count as f32;
+                            if rtl {
+                                x + w * (1. - fraction)
+                            } else {
+                                x + w * fraction
+                            }
+                        };
+                        (edge(before), edge(before + 1))
                     }
-                    _ => 0.,
+                    _ => (0., 0.),
                 };
                 carets.push(x);
+                ends.push(trailing);
             }
             // Its end: the trailing edge of the cluster ending there.
             let last = clusters.iter().rev().find(|c| c.1 == end).copied();
@@ -1165,6 +1173,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
                 top: run.line_top,
                 height: run.line_height,
                 carets,
+                ends,
             });
         }
         Some(lines)
@@ -2011,6 +2020,48 @@ mod visual_line_tests {
             start = next;
         }
         lines
+    }
+
+    #[test]
+    fn a_grapheme_where_the_direction_changes_ends_at_its_own_edge() {
+        let mut fonts = FontSystem::new();
+        // Right to left, `ABC` a run left to right in it: the space before
+        // it is the Hebrew run's, and the caret after it (before `A`) at the
+        // far side of `ABC`.
+        let content = "אב ABC גד";
+        let layout = ShapedText::new(&mut fonts, content, 18., Some(400.));
+        let lines = layout.line_carets(content).unwrap();
+        let line = &lines[0];
+        let count = content.graphemes(true).count();
+        assert_eq!(line.ends.len(), count);
+        let width = |i: usize| (line.ends[i] - line.carets[i]).abs();
+        let (space, c) = (2, 5);
+        assert!(width(space) > 1. && width(space) < 10., "{line:?}");
+        assert!(
+            (line.carets[space + 1] - line.carets[space]).abs() > 20.,
+            "the next caret is past ABC: {line:?}"
+        );
+        assert!(width(c) > 1. && width(c) < 20., "{line:?}");
+        // Within a run each grapheme ends at the next caret.
+        for i in [0, 1, 3, 4, 6, 7] {
+            assert!(
+                (line.ends[i] - line.carets[i + 1]).abs() < 0.01,
+                "{i}: {line:?}"
+            );
+        }
+        // Each grapheme's edges hold it alone: none overlap.
+        let mut spans: Vec<(f32, f32)> = (0..count)
+            .map(|i| {
+                (
+                    line.carets[i].min(line.ends[i]),
+                    line.carets[i].max(line.ends[i]),
+                )
+            })
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for pair in spans.windows(2) {
+            assert!(pair[0].1 <= pair[1].0 + 0.01, "{spans:?}");
+        }
     }
 
     #[test]
