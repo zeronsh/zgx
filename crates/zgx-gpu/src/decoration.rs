@@ -477,7 +477,11 @@ fn border_imaged(
             let mut drawn = Canvas::new();
             let whole = Rect::new(0., 0., width, height);
             drawn.fill(Path::rectangle(whole), spanning(whole, *angle, stops)?);
-            let raster = crate::canvas::rasterize(&drawn, width, height, unit)?;
+            // An image of its own, dithered from its top left (as Chrome
+            // rasterizes it), whatever the box's raster is placed at.
+            let raster = crate::canvas::placed_at((0, 0), || {
+                crate::canvas::rasterize(&drawn, width, height, unit)
+            })?;
             (Arc::new(raster), unit)
         }
     };
@@ -891,6 +895,64 @@ fn laid(
         }
     }
     Ok(())
+}
+/// Where Chrome's gradient dither (`canvas::dither`) starts over `style`'s
+/// box `width` by `height`, in points from its top left, where it isn't the
+/// page's: the pattern is the device's pixels in the surface Chrome
+/// rasterizes into. A gradient laid in repeated tiles is rasterized a tile
+/// alone (Blink's pattern of a recorded tile), from the top left of its
+/// first; a rounded box whose border lets its background show at the edge
+/// paints its background in a layer cut to the box (Blink's
+/// `kBackgroundBleedClipLayer`), from the box's.
+pub(crate) fn dither_origin(style: &QuadStyle, width: f32, height: f32) -> Option<(f32, f32)> {
+    let detail = style.decoration.as_ref()?;
+    let background = detail.background.as_ref()?;
+    if let Background::Layers(layers) = background {
+        let whole = Rect::new(0., 0., width, height);
+        let padding_box = inset(whole, style.layout_border());
+        let boxed = |which: BackgroundBox| match which {
+            BackgroundBox::Border => whole,
+            BackgroundBox::Padding => padding_box,
+            BackgroundBox::Content => inset(padding_box, layers.padding),
+        };
+        for layer in &layers.layers {
+            if !matches!(layer.paint, LayerPaint::Linear { .. }) {
+                continue;
+            }
+            let (clip, area) = (boxed(layer.clip), boxed(layer.origin));
+            let Some((w, h)) = tile_size(layer, None, area) else {
+                continue;
+            };
+            let x = tile_placed(w, (area.x, area.width), layer.position.x);
+            let y = tile_placed(h, (area.y, area.height), layer.position.y);
+            let covers = |repeat: Repeat, at: f32, size: f32, (from, to): (f32, f32)| {
+                repeat == Repeat::NoRepeat || (at <= from && at + size >= to)
+            };
+            if !covers(layer.repeat.x, x, w, (clip.x, clip.x + clip.width))
+                || !covers(layer.repeat.y, y, h, (clip.y, clip.y + clip.height))
+            {
+                return Some((x, y));
+            }
+        }
+    }
+    let corners = detail.corners.unwrap_or(Corners::all(style.radius));
+    let rounded = [
+        corners.top_left,
+        corners.top_right,
+        corners.bottom_right,
+        corners.bottom_left,
+    ]
+    .iter()
+    .any(|r| *r > 0.);
+    let border = detail
+        .border_widths
+        .unwrap_or(Insets::all(style.border_width));
+    let bordered = [border.left, border.top, border.right, border.bottom]
+        .iter()
+        .any(|w| *w > 0.)
+        && style.border_color.3 > 0;
+    let hides_edge = style.border_color.3 == 255 && detail.border_style == BorderStyle::Solid;
+    (rounded && bordered && !hides_edge).then_some((0., 0.))
 }
 /// A box's detailed decoration (`style.decoration`) as canvas commands, at
 /// `width` by `height`: what rasterizes when it can't draw analytically.
