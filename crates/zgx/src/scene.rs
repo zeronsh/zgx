@@ -11227,10 +11227,21 @@ impl Scene {
             && self.children_raw(self.node(id)).is_empty();
         #[cfg(test)]
         let leaf = leaf && !self.leaf_moves_off;
-        match leaf {
-            true => self.damage_moved_leaf(id, from, to, &mut context),
-            false => self.damage_subtree_with(id, &mut context),
-        }
+        // A long list of children (a column moving behind a clip) has its
+        // rows in view walked (`damage_column_with`): looked for off a
+        // leaf's path, which most moves take.
+        let column = match leaf {
+            true => {
+                self.damage_moved_leaf(id, from, to, &mut context);
+                false
+            }
+            false => {
+                // `id`, looked up above: `tree_node`.
+                let column = self.children_raw(self.tree_node(id)).len() >= SEARCHED_CHILDREN;
+                self.damage_moved_subtree(id, column, &mut context);
+                column
+            }
+        };
         self.move_context = None;
         self.node_mut(id).transform = to;
         if leaf {
@@ -11239,7 +11250,7 @@ impl Scene {
             self.unmoved = self.unmoved.wrapping_add(1);
         } else {
             self.geometry_revision = self.geometry_revision.wrapping_add(1);
-            self.damage_subtree_with(id, &mut context);
+            self.damage_moved_subtree(id, column, &mut context);
         }
         self.invalidate(id, COMPOSITE);
         // Moving a child (and marking it and its ancestors to repaint)
@@ -13286,10 +13297,42 @@ impl Scene {
         let parent = self.node(id).parent;
         let context = *context.get_or_insert_with(|| self.damage_context(parent));
         if let Some((transform, clip)) = context {
-            if self.walks_in_view(id) {
-                return self.damage_subtree_in_view(id, transform, clip);
-            }
             self.damage_subtree_in::<false>(id, transform, clip, 0);
+        }
+    }
+    /// A moved node's walk (`move_damaged`): `column`, it holds a long list
+    /// of children.
+    #[inline(always)]
+    fn damage_moved_subtree(
+        &mut self,
+        id: NodeId,
+        column: bool,
+        context: &mut Option<DamageContext>,
+    ) {
+        match column {
+            true => self.damage_column_with(id, context),
+            false => self.damage_subtree_with(id, context),
+        }
+    }
+    /// `damage_subtree_with` for a node moved with a long list of children
+    /// (`move_damaged`): its rows in view walked (`damage_subtree_in_view`)
+    /// where nothing is transformed or filtered.
+    #[cold]
+    #[inline(never)]
+    fn damage_column_with(&mut self, id: NodeId, context: &mut Option<DamageContext>) {
+        if self.transformed + self.filtered.get() > 0 {
+            return self.damage_subtree_with(id, context);
+        }
+        // As `damage_subtree_with`.
+        let node = self.node(id);
+        let unplaced = node.measurement.is_none() && node.bounds == Rect::default();
+        if !own_visible(&node.style) || unplaced || self.damage_is_full() {
+            return;
+        }
+        let parent = node.parent;
+        let context = *context.get_or_insert_with(|| self.damage_context(parent));
+        if let Some((transform, clip)) = context {
+            self.damage_subtree_in_view(id, transform, clip);
         }
     }
     #[cold]
@@ -13321,9 +13364,6 @@ impl Scene {
         let parent = self.node(id).parent;
         let context = *context.get_or_insert_with(|| self.damage_context(parent));
         if let Some((transform, clip)) = context {
-            if self.walks_in_view(id) {
-                return self.damage_subtree_in_view(id, transform, clip);
-            }
             self.damage_subtree_in::<false>(id, transform, clip, 0);
         }
     }
@@ -13446,12 +13486,6 @@ impl Scene {
                 self.damage_subtree_in::<true>(child, transform, clip, 1)
             });
         }
-    }
-    /// Whether a walk from `id` takes `damage_subtree_in_view`: it holds a
-    /// long list of children.
-    #[inline(always)]
-    fn walks_in_view(&self, id: NodeId) -> bool {
-        self.children_raw(self.node(id)).len() >= SEARCHED_CHILDREN
     }
     /// Whether `child`'s ink, kept from the paint walks, misses `reach` at
     /// `transform` (its parent's). Read, never worked out: a damage walk
