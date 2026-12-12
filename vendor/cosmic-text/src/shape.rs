@@ -1637,17 +1637,21 @@ impl ShapeGlyph {
     }
 }
 
-/// zgx: an advance of `px` pixels as Chrome takes it on macOS: Blink turns
+/// zgx: an advance of `px` pixels as Chrome takes it on macOS and Windows,
+/// whose Core Text and DirectWrite give Skia exact advances: Blink turns
 /// Skia's advances into HarfBuzz's 16.16 positions by truncating them
 /// (`SkiaScalarToHarfBuzzPosition`, a float times 65536 cast to an int), so
 /// each is a whole 65536th of a pixel, toward zero. Glyphs then fall a hair
 /// short of where exact advances put them, and one whose place is a quarter
 /// pixel's edge (as 15 px Geist's often are) is drawn in the quarter below,
 /// as Chrome draws it. Every placement takes its advances here through
-/// `ShapeGlyph::advance_at`.
+/// `ShapeGlyph::advance_at`. On Linux FreeType's own 16.16 scale already
+/// gives Skia advances off the exact ones (15 px Geist's `S` is 629,150
+/// 65536ths, not 629,145), and headless Chrome's are whole pixels: there
+/// advances stay exact.
 #[inline]
 fn skia_advance(px: f32) -> f32 {
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
         (px * 65536.).trunc() / 65536.
     } else {
         px

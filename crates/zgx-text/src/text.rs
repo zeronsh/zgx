@@ -5297,7 +5297,7 @@ mod skia_advance_tests {
             family: FontFamily::Named("Geist".into()),
             ..Default::default()
         };
-        let (p, h) = match cfg!(target_os = "macos") {
+        let (p, h) = match cfg!(any(target_os = "macos", target_os = "windows")) {
             true => (629_145. / 65536., 1_204_223. / 65536.),
             false => (15. * 0.64, 18.375),
         };
