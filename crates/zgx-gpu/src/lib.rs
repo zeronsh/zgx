@@ -4749,6 +4749,7 @@ fn edge_layers(
     quads: &mut [Quad],
     layers: &FxHashMap<NodeId, LayerCache>,
     (x, y): (f32, f32),
+    scale: f32,
 ) -> bool {
     let mut any = false;
     for draw in draws {
@@ -4772,8 +4773,22 @@ fn edge_layers(
         {
             continue;
         }
-        let c = layer.content;
-        quad.fade = [c.x - x, c.y - y, c.width, c.height];
+        // What it painted out to whole texels, as Chrome's compositor
+        // edges a layer's quad at its content's enclosing texels: a raster
+        // at a fraction of its box (`shrunk_scale`) has its box's edges
+        // covered in its texels already, not covered twice.
+        let (b, c) = (layer.bounds, layer.content);
+        let scale = scale * f32::from_bits(layer.factor).abs();
+        let out = |at: f32, from: f32, up: bool| match up {
+            true => from + ((at - from) * scale - 1e-3).ceil() / scale,
+            false => from + ((at - from) * scale + 1e-3).floor() / scale,
+        };
+        let (left, top) = (out(c.x, b.x, false), out(c.y, b.y, false));
+        let (right, bottom) = (
+            out(c.x + c.width, b.x, true),
+            out(c.y + c.height, b.y, true),
+        );
+        quad.fade = [left - x, top - y, right - left, bottom - top];
         quad.options[1] = 3.;
         quad.options[2] = 2.;
         draw.shading = Shading::ImageEffect;
@@ -13443,7 +13458,13 @@ impl GpuRenderer {
         // Transformed layers' edges, covered as Skia covers a quad's: out
         // of the walk, which compiles as it did.
         if scene.any_transformed()
-            && edge_layers(&mut draws, &mut quads, &self.layers, self.layer_origin)
+            && edge_layers(
+                &mut draws,
+                &mut quads,
+                &self.layers,
+                self.layer_origin,
+                self.scale,
+            )
         {
             self.prepare_image_effects();
         }
