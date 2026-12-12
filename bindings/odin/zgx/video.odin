@@ -313,6 +313,50 @@ render_view :: proc(c: Video_Composition, options: Video_Render_Options, build: 
 	return report_of(raw), ""
 }
 
+// `render_view`, what it did told to `done` (or why it failed: `err`,
+// temporary) rather than returned, as `render_video_then` tells: in a page
+// (the library's `video-render`), once the file is written, its frames
+// drawn and encoded at the page's later turns; on the desktop, before it
+// returns. `build` runs in the composition's stage, as in `render_view`.
+render_view_then :: proc(c: Video_Composition, options: Video_Render_Options, build: Video_Build, done: proc(report: Video_Render_Report, err: string), data: rawptr = nil, progress: proc(done, total: int) -> bool = nil) {
+	video_calls()
+	o, rc := raw_render_options(options), raw_composition(c)
+	then := new_clone(Video_View_Then{run = {build = build, data = data, progress = progress, allocator = context.allocator}, done = done})
+	zgx_video_render_view_then(&rc, &o, video_built, video_view_enter, video_progress, video_view_done, video_view_error, &then.run, nil)
+}
+// A view's render told later: its run first, so the run's callbacks take it.
+@(private)
+Video_View_Then :: struct {
+	run:  Video_Run,
+	done: proc(report: Video_Render_Report, err: string),
+}
+// Its run entered only while the render works (in a page, a turn at a
+// time): the app's own handlers, between, run in the app's.
+@(private)
+video_view_enter :: proc "c" (data, _: rawptr, entering: bool) {
+	context = handler_context
+	run := (^Video_Run)(data)
+	if entering {video_enter(run)} else {video_leave(run)}
+}
+@(private)
+video_view_done :: proc "c" (data, _: rawptr, r: ^Raw_Render_Report) {
+	context = handler_context
+	then := (^Video_View_Then)(data)
+	done := then.done
+	video_free(&then.run)
+	free(then, then.run.allocator)
+	done(report_of(r^), "")
+}
+@(private)
+video_view_error :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	then := (^Video_View_Then)(data)
+	done, err := then.done, strings.clone(string(at[:len]), context.temp_allocator)
+	video_free(&then.run)
+	free(then, then.run.allocator)
+	done({}, err)
+}
+
 // The frame `clock` stands at, from its start (followed where it's read).
 clock_frame :: proc(c: ^Video_Clock) -> f64 {return get_num(c.frame) - c.offset}
 // Seconds since its start.

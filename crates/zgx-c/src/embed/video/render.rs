@@ -1,8 +1,17 @@
 //! What a render takes and says, on the desktop and (with `video-render`)
-//! in a page: its options, its report and its progress.
+//! in a page: its options, its report and its progress, and a composition
+//! the caller builds.
 use super::*;
+use crate::take_view;
 use std::time::Duration;
-use zgx_video::{RenderOptions, Report};
+use zgx::{
+    compose::{View, component},
+    reactive::{Runtime, Signal},
+};
+use zgx_video::{
+    RenderOptions, Report,
+    compose::{Clock, RustComposition},
+};
 
 /// How to render a composition (zgx-video's `RenderOptions`); a zero is its
 /// default.
@@ -112,3 +121,93 @@ pub type ProgressFn =
 /// Hears a render's report, once it's written.
 pub type RenderDoneFn =
     unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, report: *const RawReport);
+
+/// A composition built by the caller: its measure.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawComposition {
+    pub width: f32,
+    pub height: f32,
+    pub fps: f64,
+    /// How many frames it has.
+    pub duration: u64,
+}
+pub(super) fn composition(c: &RawComposition) -> RustComposition {
+    RustComposition {
+        width: c.width,
+        height: c.height,
+        fps: c.fps,
+        duration: c.duration.max(1),
+    }
+}
+/// A sequence's time: `frame` a number state (the composition's frame,
+/// followed where it's read), less `offset`, for `duration` frames, at
+/// `fps`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawClock {
+    pub frame: *const c_void,
+    pub offset: f64,
+    pub duration: f64,
+    pub fps: f64,
+}
+/// Builds a composition's view on its stage's `runtime` (live while the
+/// stage is), at the time `clock` gives: a view `zgx_view_build` made.
+pub type ViewFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    runtime: *const Runtime,
+    clock: *const RawClock,
+) -> *mut View;
+
+/// A stage's runtime, boxed where a pointer to it stays put while the stage
+/// lives (the stage itself moves).
+pub(super) type Kept = Rc<RefCell<Option<Box<Runtime>>>>;
+/// `build`'s view for `clock`, its runtime kept in `kept`.
+pub(super) fn built(
+    build: ViewFn,
+    data: *mut c_void,
+    user: *mut c_void,
+    kept: Kept,
+    clock: Clock,
+) -> View {
+    component(move |cx| {
+        let runtime = kept
+            .borrow_mut()
+            .get_or_insert_with(|| Box::new(cx.runtime()))
+            .as_ref() as *const Runtime;
+        // The clock's frame, lent to the build while the view lives.
+        struct Lent(*const ());
+        impl Drop for Lent {
+            fn drop(&mut self) {
+                // SAFETY: made by `into_raw` below, given back once.
+                drop(unsafe { Signal::<f64>::from_raw(self.0) });
+            }
+        }
+        let frame = clock.frame_signal().clone().into_raw();
+        cx.retain(Lent(frame));
+        let raw = RawClock {
+            frame: frame.cast(),
+            offset: clock.offset,
+            duration: clock.duration,
+            fps: clock.fps,
+        };
+        // SAFETY: the caller's: a view `zgx_view_build` made, or null.
+        unsafe { take_view(build(data, user, runtime, &raw)) }
+    })
+}
+/// Told true as a view render's work on the app's views begins (a call, or
+/// in a page each of the page's turns it takes) and false as it ends: what
+/// the app's builds run in is the render's in between, and its own outside.
+pub type EnterFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, entering: bool);
+pub(super) fn tell_entering(
+    enter: Option<EnterFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+    entering: bool,
+) {
+    if let Some(enter) = enter {
+        // SAFETY: the caller's.
+        unsafe { enter(data, user, entering) }
+    }
+}
