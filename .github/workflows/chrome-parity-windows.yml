@@ -61,7 +61,7 @@ jobs:
         run: cargo run -p zgx-text --example lh2x_win_faces --locked
       - name: scratch face tests
         continue-on-error: true
-        run: cargo test -p zgx-text --lib --locked direct_write_faces
+        run: cargo test -p zgx-text --lib --locked direct_write
       - name: scratch font files
         continue-on-error: true
         shell: pwsh
