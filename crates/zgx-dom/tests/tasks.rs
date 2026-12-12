@@ -190,3 +190,38 @@ async fn the_idle_trim_runs_once_the_dom_is_still_and_not_again() {
     assert_eq!(trimmed.get(), 1, "nor run again at rest");
     mounted.unmount();
 }
+
+#[wasm_bindgen_test]
+async fn a_task_mounts_a_view_of_its_own() {
+    let runtime = Runtime::new();
+    let done = runtime.signal(0);
+    let (shown, set) = (done.clone(), done.clone());
+    let (host, inner) = (host(), super::new_host(false));
+    let (task_runtime, task_host) = (runtime.clone(), inner.clone());
+    let kept = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let keep = kept.clone();
+    let mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        component(move |cx| {
+            let (runtime, host, set) = (task_runtime.clone(), task_host.clone(), set.clone());
+            let keep = keep.clone();
+            cx.tasks().spawn(async move {
+                zgx::timer::sleep(Duration::from_millis(1)).await;
+                let inner = zgx_dom::mount(&runtime, &host, text_signal(|| "inner".to_string()));
+                *keep.borrow_mut() = Some(inner);
+                set.set(1);
+            });
+            text_signal(move || format!("done {}", shown.get()))
+        }),
+    );
+    sleep(80).await;
+    assert_eq!(host.text_content().unwrap_or_default(), "done 1");
+    assert_eq!(inner.text_content().unwrap_or_default(), "inner");
+    if let Some(inner) = kept.borrow_mut().take() {
+        inner.unmount();
+    }
+    mounted.unmount();
+    inner.remove();
+    host.remove();
+}

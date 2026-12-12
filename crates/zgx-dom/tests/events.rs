@@ -289,6 +289,75 @@ fn pointer_at(target: &web_sys::Element, kind: &str, x: f64, y: f64) {
     target.dispatch_event(&event).unwrap();
 }
 
+/// A click `x`, `y` into the page, as a press's own would come.
+fn click_at(target: &web_sys::Element, x: f64, y: f64) {
+    let init = web_sys::MouseEventInit::new();
+    init.set_bubbles(true);
+    init.set_cancelable(true);
+    init.set_client_x(x as i32);
+    init.set_client_y(y as i32);
+    let event = web_sys::MouseEvent::new_with_mouse_event_init_dict("click", &init).unwrap();
+    target.dispatch_event(&event).unwrap();
+}
+
+/// A press that ends in a drag isn't a click: the click its release brings,
+/// where it was released, is eaten. Other clicks aren't, even before the
+/// page's next task: one with no press behind it (`element.click()`), or
+/// one elsewhere. A drag ended with no click after it (released over
+/// another element) ate the next click in the page, whatever it was.
+#[wasm_bindgen_test]
+fn after_a_drag_only_its_own_release_click_is_eaten() {
+    let runtime = Runtime::new();
+    let clicks = Rc::new(std::cell::Cell::new(0));
+    let count = clicks.clone();
+    let host = host();
+    let mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .gap(20.)
+            .child(
+                column()
+                    .id("card")
+                    .w(80.)
+                    .h(30.)
+                    .on_drag(|| Card(1))
+                    .child(text("Card")),
+            )
+            .child(
+                button()
+                    .id("go")
+                    .child(text("Go"))
+                    .on_click(move || count.set(count.get() + 1)),
+            ),
+    );
+    let (card, go) = (find(&host, "[id=card]"), find(&host, "[id=go]"));
+    let c = card.get_bounding_client_rect();
+    let g = go.get_bounding_client_rect();
+    let (cx, cy) = (c.left() + 10., c.top() + 10.);
+    let (gx, gy) = (g.left() + 5., g.top() + 5.);
+    let drag_to = |x: f64, y: f64| {
+        pointer_at(&card, "pointerdown", cx, cy);
+        pointer_at(&card, "pointermove", cx + 12., cy + 12.);
+        pointer_at(&go, "pointermove", x, y);
+        pointer_at(&go, "pointerup", x, y);
+    };
+    // Released over the button: no click follows. One with no press behind
+    // it is heard.
+    drag_to(gx, gy);
+    go.click();
+    assert_eq!(clicks.get(), 1, "a click after a drag is heard");
+    // The release's own click, where it was released, is eaten; the next
+    // is heard.
+    drag_to(gx, gy);
+    click_at(&go, gx, gy);
+    assert_eq!(clicks.get(), 1, "the release's click is eaten");
+    click_at(&go, gx + 1., gy);
+    assert_eq!(clicks.get(), 2, "and only that one");
+    mounted.unmount();
+    host.remove();
+}
+
 #[wasm_bindgen_test]
 fn a_drag_from_a_listener_drops_on_what_takes_it() {
     let runtime = Runtime::new();
