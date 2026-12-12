@@ -11839,42 +11839,43 @@ impl GpuRenderer {
         result
     }
     /// Where the text `id`, its top at `y`, is about to be shaped: its lines
-    /// are placed with its phase (`text::begin_line_phase`), and the text
-    /// shaped before it is kept by the lines it placed (`TextPhases`). Out
-    /// of line, called once where a text is shaped: the frame's code
-    /// (`render_flat_taking`) is as it was but for this call.
+    /// are placed with its phase (`text::begin_line_phase`), and kept by it
+    /// once placed (`shape_text`, `keep_phase`). Out of line, called once
+    /// where a text is shaped: the frame's code (`render_flat_taking`) is as
+    /// it was but for this call.
     // (`extern "C"`: a panic in it aborts rather than unwinding through the
     // frame's code, which then keeps no cleanup for it.)
     #[allow(improper_ctypes_definitions)]
     #[inline(never)]
-    extern "C" fn begin_phase(&mut self, id: NodeId, y: f32) {
-        let phase = y_phase(y, self.scale);
-        let moving = self.settle_phase();
-        TEXT_PHASES.with(|phases| {
-            phases.pending.set(Some((self.renderer_key(), id, phase)));
-        });
-        TEXT_PHASES_KEPT.set(true);
-        // A text with a line part way into a pixel is no other's twin: its
-        // lines are its own phase's.
-        if let Some(moving) = moving {
-            self.shaped_like.retain(|_, id| *id != moving);
-        }
-        text::begin_line_phase(i32::from(phase));
+    extern "C" fn begin_phase(&mut self, _id: NodeId, y: f32) {
+        text::begin_line_phase(i32::from(y_phase(y, self.scale)));
     }
-    /// The text shaped last kept by the lines it placed: its phase if one
-    /// of them lay part way into a device pixel, then its id.
-    fn settle_phase(&mut self) -> Option<NodeId> {
-        let pending = TEXT_PHASES.with(|phases| phases.pending.take());
-        let (key, id, phase) = pending?;
+    /// The text `id` whose top is at `y`, its lines just placed
+    /// (`begin_phase`): whether one of them lay part way into a device
+    /// pixel, it then kept by its phase (`TextPhases`). Most texts' lines
+    /// lie on whole pixels while no text is kept: one look each.
+    #[inline]
+    fn keep_phase(&self, id: NodeId, y: f32) -> bool {
         let moves = text::end_line_phase().is_some();
+        if moves || TEXT_PHASES_KEPT.get() {
+            self.keep_phase_in(id, y, moves);
+        }
+        moves
+    }
+    /// `keep_phase`'s look at the texts kept: `id` kept by its phase, or
+    /// forgotten.
+    #[cold]
+    #[inline(never)]
+    fn keep_phase_in(&self, id: NodeId, y: f32, moves: bool) {
+        let key = (self.renderer_key(), id);
         TEXT_PHASES.with(|phases| {
             let mut kept = phases.kept.borrow_mut();
             match moves {
-                true => kept.insert((key, id), phase),
-                false => kept.remove(&(key, id)),
+                true => kept.insert(key, y_phase(y, self.scale)),
+                false => kept.remove(&key),
             };
+            TEXT_PHASES_KEPT.set(!kept.is_empty());
         });
-        moves.then_some(id)
     }
     /// Texts of `items` with a line part way into a device pixel whose
     /// phase changed since their lines were placed (`begin_phase`): their
@@ -11882,9 +11883,6 @@ impl GpuRenderer {
     #[cold]
     #[inline(never)]
     fn place_moved_texts(&mut self, items: &[zgx::scene::PaintItem<'_>]) {
-        if let Some(moving) = self.settle_phase() {
-            self.shaped_like.retain(|_, id| *id != moving);
-        }
         let key = self.renderer_key();
         let moved: Vec<NodeId> = TEXT_PHASES.with(|phases| {
             let mut kept = phases.kept.borrow_mut();
@@ -12113,7 +12111,11 @@ impl GpuRenderer {
             last_used: self.frame,
             prepared,
         };
-        if let Some(content) = content {
+        // A text with a line part way into a pixel is no other's twin: its
+        // lines are its own phase's.
+        if self.keep_phase(item.id, bounds.y) {
+            self.shaped_like.retain(|_, id| *id != item.id);
+        } else if let Some(content) = content {
             if self.shaped_like.len() >= SHAPED_LIKE {
                 self.shaped_like.clear();
             }
@@ -24193,14 +24195,11 @@ fn y_phase(y: f32, scale: f32) -> i8 {
 #[derive(Default)]
 struct TextPhases {
     kept: std::cell::RefCell<FxHashMap<(usize, NodeId), i8>>,
-    /// The text being shaped (`GpuRenderer::begin_phase`), its lines not
-    /// yet counted.
-    pending: std::cell::Cell<Option<(usize, NodeId, i8)>>,
 }
 thread_local! {
     static TEXT_PHASES: TextPhases = TextPhases::default();
-    /// Whether `TEXT_PHASES` keeps a text, or one is being shaped: a
-    /// frame's one look, a load.
+    /// Whether `TEXT_PHASES` keeps a text: a frame's one look, and each
+    /// shaped text's (`keep_phase`), a load.
     static TEXT_PHASES_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 /// `x.floor()` for a pixel coordinate (under 2^23), without a libm call.
