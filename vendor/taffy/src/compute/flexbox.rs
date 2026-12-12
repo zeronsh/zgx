@@ -235,7 +235,9 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
 
     // 1. Generate anonymous flex items as described in §4 Flex Items.
     debug_log!("generate_anonymous_flex_items");
-    let mut flex_items = generate_anonymous_flex_items(tree, node, &constants);
+    // zgx: whether any item has an aspect ratio (`cross_through_ratio`).
+    let mut any_aspect_ratio = false;
+    let mut flex_items = generate_anonymous_flex_items(tree, node, &constants, &mut any_aspect_ratio);
 
     // 9.2. Line Length Determination
 
@@ -304,6 +306,9 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
     debug_log!("determine_hypothetical_cross_size");
     for line in &mut flex_lines {
         determine_hypothetical_cross_size(tree, line, &constants, available_space);
+        if any_aspect_ratio {
+            cross_through_ratio(tree, line, &constants);
+        }
     }
 
     // Calculate child baselines. This function is internally smart and only computes child baselines
@@ -498,6 +503,7 @@ fn generate_anonymous_flex_items(
     tree: &impl LayoutFlexboxContainer,
     node: NodeId,
     constants: &AlgoConstants,
+    any_aspect_ratio: &mut bool,
 ) -> Vec<FlexItem> {
     tree.child_ids(node)
         .enumerate()
@@ -506,6 +512,7 @@ fn generate_anonymous_flex_items(
         .filter(|(_, _, style)| style.box_generation_mode() != BoxGenerationMode::None)
         .map(|(index, child, child_style)| {
             let aspect_ratio = child_style.aspect_ratio();
+            *any_aspect_ratio |= aspect_ratio.is_some();
             let padding = child_style
                 .padding()
                 .resolve_or_zero(constants.node_inner_size.width, |val, basis| tree.calc(val, basis));
@@ -515,24 +522,35 @@ fn generate_anonymous_flex_items(
             let pb_sum = (padding + border).sum_axes();
             let box_sizing_adjustment =
                 if child_style.box_sizing() == BoxSizing::ContentBox { pb_sum } else { Size::ZERO };
+            let size = child_style.size().maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis));
+            // zgx: a flex item's limits hold its own axes; none passes through its aspect ratio
+            // to the other as a limit (Chrome: `flex-grow: 1; aspect-ratio: 3; max-height:
+            // 50px` grown to 240 is 240x50, not held to 150 wide). Its cross minimum reaches the
+            // main axis as its automatic minimum alone (`automatic_min_through_ratio`).
+            let min_size =
+                child_style.min_size().maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis));
+            let max_size =
+                child_style.max_size().maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis));
+            let (size, min_size) = match aspect_ratio {
+                None => (size, min_size),
+                Some(ratio) => (
+                    size_through_ratio(size, min_size, max_size, ratio),
+                    automatic_min_through_ratio(
+                        constants.dir,
+                        min_size,
+                        max_size,
+                        size,
+                        child_style.overflow(),
+                        ratio,
+                    ),
+                ),
+            };
             FlexItem {
                 node: child,
                 order: index as u32,
-                size: child_style
-                    .size()
-                    .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
-                min_size: child_style
-                    .min_size()
-                    .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
-                max_size: child_style
-                    .max_size()
-                    .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
+                size: size.maybe_add(box_sizing_adjustment),
+                min_size: min_size.maybe_add(box_sizing_adjustment),
+                max_size: max_size.maybe_add(box_sizing_adjustment),
 
                 inset: child_style
                     .inset()
@@ -571,6 +589,64 @@ fn generate_anonymous_flex_items(
             }
         })
         .collect()
+}
+
+/// zgx: an item's set size, its other side through its aspect ratio from the side it sets as that
+/// side's own limits hold it (Chrome: `height: 30px; max-height: 20px; aspect-ratio: 3` is 60 wide).
+#[cold]
+#[inline(never)]
+fn size_through_ratio(
+    size: Size<Option<f32>>,
+    min_size: Size<Option<f32>>,
+    max_size: Size<Option<f32>>,
+    ratio: f32,
+) -> Size<Option<f32>> {
+    let held = size.maybe_clamp(min_size, max_size).maybe_apply_aspect_ratio(Some(ratio));
+    Size { width: size.width.or(held.width), height: size.height.or(held.height) }
+}
+
+/// zgx: an item's minimum sizes, an automatic main minimum (none named, no set main size, and
+/// not a scroll container along the main axis) taken from its cross minimum through its aspect
+/// ratio, held to its main maximum, as CSS's content size suggestion for a box of a ratio is
+/// (Chrome: `flex-grow: 1; aspect-ratio: 3; min-height: 100px` in a 240-wide row is 300 wide;
+/// with `min-width: 0` or `overflow: hidden`, 240).
+#[cold]
+#[inline(never)]
+fn automatic_min_through_ratio(
+    dir: FlexDirection,
+    min_size: Size<Option<f32>>,
+    max_size: Size<Option<f32>>,
+    size: Size<Option<f32>>,
+    overflow: Point<Overflow>,
+    ratio: f32,
+) -> Size<Option<f32>> {
+    let transferred = Size { width: min_size.height.map(|h| h * ratio), height: min_size.width.map(|w| w / ratio) };
+    let automatic = min_size.main(dir).is_none()
+        && size.main(dir).is_none()
+        && !overflow.main(dir).is_scroll_container();
+    match automatic {
+        true => min_size.with_main(dir, transferred.main(dir).maybe_min(max_size.main(dir))),
+        false => min_size,
+    }
+}
+
+/// zgx: a stretched item's flex base size through its aspect ratio (Flexbox 9.2 rule B), where its
+/// cross size is definite: a single-line container's definite cross size (9.4 step 11).
+#[cold]
+#[inline(never)]
+fn stretched_ratio_basis(
+    child: &FlexItem,
+    constants: &AlgoConstants,
+    child_known_dimensions: Size<Option<f32>>,
+    ratio: f32,
+) -> Option<f32> {
+    let dir = constants.dir;
+    let cross = child_known_dimensions.cross(dir)?;
+    (child.align_self == AlignSelf::Stretch
+        && child.size.cross(dir).is_none()
+        && !constants.is_wrap
+        && constants.node_inner_size.cross(dir).is_some())
+    .then(|| if dir.is_row() { cross * ratio } else { cross / ratio })
 }
 
 /// Determine the available main and cross space for the flex items.
@@ -698,6 +774,7 @@ fn determine_flex_base_size(
             .flex_basis()
             .maybe_resolve(container_width, |val, basis| tree.calc(val, basis))
             .maybe_add(box_sizing_adjustment);
+        let aspect_ratio = child_style.aspect_ratio();
 
         drop(child_style);
 
@@ -715,6 +792,15 @@ fn determine_flex_base_size(
             if let Some(flex_basis) = flex_basis.or(main_size) {
                 break 'flex_basis flex_basis;
             };
+
+            // zgx: ...and a stretched item's cross size is definite too: a single-line container's
+            // definite cross size (9.4 step 11), so the base size comes from it through the ratio.
+            // (Apart: most items have no ratio, and this loop's size decides what is inlined into it.)
+            if let Some(ratio) = aspect_ratio {
+                if let Some(basis) = stretched_ratio_basis(child, constants, child_known_dimensions, ratio) {
+                    break 'flex_basis basis;
+                }
+            }
 
             // C. If the used flex basis is content or depends on its available space,
             //    and the flex container is being sized under a min-content or max-content
@@ -1350,6 +1436,37 @@ fn resolve_flexible_lengths(line: &mut FlexLine, constants: &AlgoConstants) {
         }
 
         // f. Return to the start of this loop.
+    }
+}
+
+/// zgx: for a line some item of which has an aspect ratio, those items'
+/// hypothetical cross sizes through it from the main size flex gave them, as
+/// CSS: exactly that for a replaced element (an image: its pixels are what it
+/// holds), no less than its content (the size measured before) for any other
+/// box. Upstream measured content alone. Out of line, and reached only for a
+/// container holding such an item: the per-item pass stays as it was.
+#[cold]
+#[inline(never)]
+fn cross_through_ratio(tree: &mut impl LayoutFlexboxContainer, line: &mut FlexLine, constants: &AlgoConstants) {
+    for child in line.items.iter_mut() {
+        if child.size.cross(constants.dir).is_some() {
+            continue;
+        }
+        let style = tree.get_flexbox_child_style(child.node);
+        let Some(ratio) = style.aspect_ratio() else {
+            continue;
+        };
+        let replaced = style.is_compressible_replaced();
+        let main = child.target_size.main(constants.dir);
+        let through = if constants.is_row { main / ratio } else { main * ratio };
+        let measured = child.hypothetical_inner_size.cross(constants.dir);
+        let padding_border_sum = (child.padding + child.border).cross_axis_sum(constants.dir);
+        let inner = if replaced { through } else { through.max(measured) }
+            .maybe_clamp(child.min_size.cross(constants.dir), child.max_size.cross(constants.dir))
+            .max(padding_border_sum);
+        let outer = inner + child.margin.cross_axis_sum(constants.dir);
+        child.hypothetical_inner_size.set_cross(constants.dir, inner);
+        child.hypothetical_outer_size.set_cross(constants.dir, outer);
     }
 }
 
