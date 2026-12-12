@@ -189,6 +189,12 @@ impl FontFeatures {
     /// have it, as `HYPHENS`.
     pub const HAN: FeatureTag = FeatureTag::new(b"_han");
 
+    /// zgx: `HAN` taken from a line's kana or hangul or the app's language
+    /// (`ShapeLine::build`'s hint), not said by the text itself: only a
+    /// text's own `lang` picks its script's standard font
+    /// (`said_language`). As `HAN`, no font has it.
+    pub const HAN_HINTED: FeatureTag = FeatureTag::new(b"_hhn");
+
     pub const fn new() -> Self {
         Self {
             features: Vec::new(),
@@ -202,6 +208,16 @@ impl FontFeatures {
         (self.features.iter())
             .find(|feature| feature.tag == Self::HAN)
             .map_or(0, |feature| feature.value)
+    }
+
+    /// zgx: the language these say their text is in, as `HAN` gives it,
+    /// where the text says it (`lang`) rather than a hint (`HAN_HINTED`):
+    /// 0 for none.
+    pub fn said_language(&self) -> u32 {
+        match (self.features.iter()).any(|feature| feature.tag == Self::HAN_HINTED) {
+            true => 0,
+            false => self.han(),
+        }
     }
 
     /// zgx: whether these ask for hyphenation (`HYPHENS`).
