@@ -2650,6 +2650,32 @@ impl EditorHandle {
     pub fn redo(&self) -> bool {
         self.step(TextEditor::redo)
     }
+    /// Run `edit` as its key would, a move extending the selection with
+    /// `extend` (a read-only field moves, never changes): whether the
+    /// selection or the text changed.
+    #[doc(hidden)]
+    pub fn edit(&self, edit: crate::text_edit::EditAction, extend: bool) -> bool {
+        if edit.changes_text() && self.is_read_only() {
+            return false;
+        }
+        if let Some(gap) = self.hint.gap() {
+            gap.go(None);
+        }
+        if !self.editor.borrow_mut().apply(edit, extend) {
+            return false;
+        }
+        self.position.set(TextPosition {
+            byte_offset: self.editor.borrow().selection().focus,
+            affinity: TextAffinity::After,
+        });
+        self.preferred_x.set(None);
+        if edit.changes_text() {
+            self.hint.value.write(&self.editor);
+        }
+        self.hint.reveal.set(true);
+        self.refresh();
+        true
+    }
     fn step(&self, step: fn(&mut TextEditor) -> bool) -> bool {
         if self.is_read_only() || !step(&mut self.editor.borrow_mut()) {
             return false;
@@ -3403,6 +3429,10 @@ pub(crate) struct UiStorage {
     wheel_taper: RefCell<Option<WheelTaper>>,
     /// The display's refresh period (`Ui::set_refresh_interval`).
     refresh_interval: Cell<std::time::Duration>,
+    /// When the most recent non-zero wheel/trackpad scroll event was dispatched;
+    /// cleared on clicks/key presses so explicit toggles still animate smoothly
+    /// while virtualized height corrections during scroll snap cleanly.
+    last_scroll_at: Cell<Option<Instant>>,
     /// The host shows drag previews in windows of their own (`set_popup_previews`).
     popup_previews: Cell<bool>,
     pub(crate) scene: Rc<RefCell<Scene>>,
@@ -3834,6 +3864,7 @@ impl Ui {
             fixed_zooms: RefCell::new(Vec::new()),
             wheel_taper: RefCell::new(None),
             refresh_interval: Cell::new(std::time::Duration::from_micros(16_667)),
+            last_scroll_at: Cell::new(None),
             popup_previews: Cell::new(false),
             runtime,
             scene: Rc::new(RefCell::new(Scene::new(width, height))),
@@ -5171,6 +5202,15 @@ impl Ui {
     #[doc(hidden)]
     pub fn paging_gesture(&self, phase: crate::input::ScrollGesture) {
         crate::paging::gesture(self, phase);
+    }
+    /// When the platform says the scroll being dispatched happened (its
+    /// event's own time, on this thread's clock), until set again; `None`:
+    /// when it arrives. Paged views measure how fast the fingers lifted by
+    /// it, as `UIScrollView` does by its touches' times: an app busy drawing
+    /// takes a swipe's events together, so when they arrive says little.
+    #[doc(hidden)]
+    pub fn set_scroll_time(&self, at: Option<Instant>) {
+        crate::paging::set_scroll_time(at);
     }
     pub(crate) fn paging_state(&self) -> &RefCell<crate::paging::State> {
         &self.storage.paging
@@ -7019,6 +7059,17 @@ impl Ui {
     pub(crate) fn wheel_in_window(&self) -> bool {
         self.storage.wheel_in_window.get()
     }
+    /// Whether a non-zero wheel/trackpad scroll event was dispatched within
+    /// `within` without a subsequent click or key press. Used by size-animated
+    /// boxes (`layout = "height"`) to snap virtualized row height corrections
+    /// during scrolling instead of starting multi-frame layout tweens.
+    #[doc(hidden)]
+    pub fn recently_scrolled(&self, within: std::time::Duration) -> bool {
+        self.storage
+            .last_scroll_at
+            .get()
+            .is_some_and(|at| Instant::now().saturating_duration_since(at) <= within)
+    }
     /// Give `event` to the nodes with `dispatch`, with elastic scrolling
     /// around it when that is on, then what the selection and keyboard
     /// scrolling make of it.
@@ -7034,6 +7085,14 @@ impl Ui {
     ) -> crate::input::DispatchResult {
         if acts(&event) {
             self.mark_acted();
+            self.storage.last_scroll_at.set(None);
+        } else if matches!(
+            event,
+            InputEvent::Scroll {
+                delta_x, delta_y, ..
+            } if delta_x != 0. || delta_y != 0.
+        ) {
+            self.storage.last_scroll_at.set(Some(Instant::now()));
         }
         let elastic = self.storage.elastic.borrow().enabled;
         let event = match event {
@@ -7086,6 +7145,13 @@ impl Ui {
             && self.input.captured() == Some(job.owner)
             && self.input.focused() == Some(job.owner)
             && self.input.is_enabled(&self.scene.borrow(), job.owner)
+    }
+    /// Whether a scroll animation driven by timed interactions (elastic bounce,
+    /// paging spring, or animated scroll-into-view) is currently active.
+    pub fn has_scroll_animation(&self) -> bool {
+        crate::elastic::next_step(self).is_some()
+            || crate::paging::next_step(self).is_some()
+            || crate::scroll_reveal::next_step(self).is_some()
     }
     /// Next deadline of a timed interaction: a key sequence waiting, a drag
     /// resting on a destination toward springing it open, or near a scroll
@@ -14134,5 +14200,28 @@ mod hover_once_tests {
         let (_offset, view) = rows(&mut ui);
         ui.dispatch(InputEvent::PointerMove { x: 50., y: 130. });
         assert_eq!(ui.input.hovered(), row(&view, 6), "before any frame");
+    }
+
+    #[test]
+    fn recently_scrolled_tracks_wheel_and_clears_on_click() {
+        let mut ui = Ui::new(400., 400.);
+        let (_offset, _view) = rows(&mut ui);
+        assert!(!ui.recently_scrolled(std::time::Duration::from_millis(120)));
+        ui.dispatch(InputEvent::Scroll {
+            x: 50.,
+            y: 50.,
+            delta_x: 0.,
+            delta_y: 24.,
+        });
+        assert!(ui.recently_scrolled(std::time::Duration::from_millis(120)));
+        ui.dispatch(InputEvent::PointerDown {
+            x: 50.,
+            y: 50.,
+            button: crate::input::PointerButton::Primary,
+        });
+        assert!(
+            !ui.recently_scrolled(std::time::Duration::from_millis(120)),
+            "clicks clear scroll flag so explicit fold/unfold transitions still animate"
+        );
     }
 }

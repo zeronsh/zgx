@@ -68,9 +68,9 @@ name: Rust
 # Either goes hosted when xeon's heartbeat (xeon.yml) is stale, a job of its
 # waits too long, or (Linux) the image of the tree isn't built: plan.py's
 # perf_runner and linux_runner, which the plan's summary quotes.
-#   ZGX_PLAN_RUNNER xeon-light: `plan` and `CI result`, seconds of python each,
-#                   run on the `xeon-light` runners (two, at the least CPU
-#                   weight there), in a python image pinned by digest: on the
+#   ZGX_PLAN_RUNNER xeon-light: `plan`, `perf` and `CI result`, seconds of python each,
+#                   run on the `xeon-light` runners (eight, sharing two of
+#                   xeon's threads), in a python image pinned by digest: on the
 #                   hosted pool they waited in its queue like any job, 45 min
 #                   and more for each under a backlog, before and after the
 #                   run. Unset (or anything else): ubuntu-24.04. While xeon-light
@@ -125,6 +125,7 @@ jobs:
       linux_cache: ${{ steps.plan.outputs.linux_cache }}
       pr: ${{ steps.plan.outputs.pr }}
       admit: ${{ steps.plan.outputs.admit }}
+      parity: ${{ steps.plan.outputs.parity }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -227,6 +228,16 @@ jobs:
       # In the image, the checkout is the runner user's and git runs as root.
       - if: needs.plan.outputs.linux_image != ''
         run: git config --global --add safe.directory '*'
+      # On xeon-linux, main's last target dir and cargo registry for this job,
+      # copied in by the runner's job-start hook (zgx-xeon-cache on xeon; only
+      # a push to main's job writes them back): xeon's copies in the Actions
+      # cache were evicted (10 GB for the repository), and every job rebuilt
+      # every dependency.
+      - if: needs.plan.outputs.linux_image != ''
+        run: |
+          if [ -d /__w/_xeon_cache/target ] && [ ! -e target ]; then mv /__w/_xeon_cache/target target; fi
+          if [ -d /__w/_xeon_cache/registry ] && [ ! -e ~/.cargo/registry ]; then mkdir -p ~/.cargo && mv /__w/_xeon_cache/registry ~/.cargo/registry; fi
+          du -sh target ~/.cargo/registry 2>/dev/null || echo "no warm cache for ${{ github.job }}"
       - uses: ./.github/actions/linux-setup
         with:
           vulkan: "false"
@@ -343,6 +354,16 @@ jobs:
       # In the image, the checkout is the runner user's and git runs as root.
       - if: needs.plan.outputs.linux_image != ''
         run: git config --global --add safe.directory '*'
+      # On xeon-linux, main's last target dir and cargo registry for this job,
+      # copied in by the runner's job-start hook (zgx-xeon-cache on xeon; only
+      # a push to main's job writes them back): xeon's copies in the Actions
+      # cache were evicted (10 GB for the repository), and every job rebuilt
+      # every dependency.
+      - if: needs.plan.outputs.linux_image != ''
+        run: |
+          if [ -d /__w/_xeon_cache/target ] && [ ! -e target ]; then mv /__w/_xeon_cache/target target; fi
+          if [ -d /__w/_xeon_cache/registry ] && [ ! -e ~/.cargo/registry ]; then mkdir -p ~/.cargo && mv /__w/_xeon_cache/registry ~/.cargo/registry; fi
+          du -sh target ~/.cargo/registry 2>/dev/null || echo "no warm cache for ${{ github.job }}"
       # This job saves the .debs and the Vulkan loader for the others.
       - uses: ./.github/actions/linux-setup
         with:
@@ -439,6 +460,9 @@ jobs:
       # at a time, cells cleared and written, extras freed) on every change.
       - run: cargo test --manifest-path vendor/vte/Cargo.toml --target-dir target --locked
       - run: cargo test --manifest-path vendor/alacritty-terminal/Cargo.toml --target-dir target --locked
+      # The line-break tables' fork: Blink's breaks between ASCII characters
+      # checked against UAX #14's tables, every pair in contexts.
+      - run: cargo test --manifest-path vendor/unicode-linebreak/Cargo.toml --target-dir target --locked
       # The optional effects package: every effect drawn, on each job's backend.
       - run: cargo test -p zgx-fx --locked
       # The mixer offline, against its references, sample for sample: default
@@ -487,6 +511,16 @@ jobs:
       # In the image, the checkout is the runner user's and git runs as root.
       - if: needs.plan.outputs.linux_image != ''
         run: git config --global --add safe.directory '*'
+      # On xeon-linux, main's last target dir and cargo registry for this job,
+      # copied in by the runner's job-start hook (zgx-xeon-cache on xeon; only
+      # a push to main's job writes them back): xeon's copies in the Actions
+      # cache were evicted (10 GB for the repository), and every job rebuilt
+      # every dependency.
+      - if: needs.plan.outputs.linux_image != ''
+        run: |
+          if [ -d /__w/_xeon_cache/target ] && [ ! -e target ]; then mv /__w/_xeon_cache/target target; fi
+          if [ -d /__w/_xeon_cache/registry ] && [ ! -e ~/.cargo/registry ]; then mkdir -p ~/.cargo && mv /__w/_xeon_cache/registry ~/.cargo/registry; fi
+          du -sh target ~/.cargo/registry 2>/dev/null || echo "no warm cache for ${{ github.job }}"
       - uses: ./.github/actions/linux-setup
         with:
           vulkan: "false"
@@ -603,11 +637,25 @@ jobs:
       # xeon's cache keys are its own (plan.py's linux_cache).
       ZGX_CACHE_KIND: ${{ needs.plan.outputs.linux_cache }}
       XDG_RUNTIME_DIR: /tmp
+      # Whether a Chrome parity scene that moved fails the job ("true"), or
+      # is only reported: its summary and pictures, a warning each
+      # ("false", while the baseline waits for a wave of look changes).
+      ZGX_PARITY_ENFORCE: "false"
     steps:
       - uses: actions/checkout@v4
       # In the image, the checkout is the runner user's and git runs as root.
       - if: needs.plan.outputs.linux_image != ''
         run: git config --global --add safe.directory '*'
+      # On xeon-linux, main's last target dir and cargo registry for this job,
+      # copied in by the runner's job-start hook (zgx-xeon-cache on xeon; only
+      # a push to main's job writes them back): xeon's copies in the Actions
+      # cache were evicted (10 GB for the repository), and every job rebuilt
+      # every dependency.
+      - if: needs.plan.outputs.linux_image != ''
+        run: |
+          if [ -d /__w/_xeon_cache/target ] && [ ! -e target ]; then mv /__w/_xeon_cache/target target; fi
+          if [ -d /__w/_xeon_cache/registry ] && [ ! -e ~/.cargo/registry ]; then mkdir -p ~/.cargo && mv /__w/_xeon_cache/registry ~/.cargo/registry; fi
+          du -sh target ~/.cargo/registry 2>/dev/null || echo "no warm cache for ${{ github.job }}"
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -654,6 +702,54 @@ jobs:
           ffmpeg -version > /dev/null
           ffprobe -version > /dev/null
           cargo test -p zgx-video --locked
+      # Chrome parity's regression guard (scripts/parity/guard.py): every
+      # scene's difference from Chrome and its geometry against the recorded
+      # baseline, when what the scenes draw with changed (plan.py's
+      # `parity`). Chrome is the pinned headless shell
+      # (scripts/parity/chrome-version), not the image's Chrome: the same
+      # here, hosted or on xeon-linux, as where the baseline was made.
+      - id: parity-chrome
+        if: ${{ !cancelled() && needs.plan.outputs.parity == 'true' }}
+        run: echo "version=$(cat scripts/parity/chrome-version)" >> "$GITHUB_OUTPUT"
+      - if: ${{ !cancelled() && needs.plan.outputs.parity == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/zgx-parity-chrome-${{ steps.parity-chrome.outputs.version }}
+          key: ${{ env.ZGX_CACHE_KIND }}parity-chrome-${{ steps.parity-chrome.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Chrome parity
+        id: parity
+        if: ${{ !cancelled() && needs.plan.outputs.parity == 'true' }}
+        continue-on-error: ${{ env.ZGX_PARITY_ENFORCE != 'true' }}
+        env:
+          VERSION: ${{ steps.parity-chrome.outputs.version }}
+        run: |
+          chrome="$HOME/.cache/zgx-parity-chrome-$VERSION"
+          if [ ! -x "$chrome/chrome-headless-shell-linux64/chrome-headless-shell" ]; then
+            mkdir -p "$chrome"
+            curl -fsSLo "$RUNNER_TEMP/shell.zip" --retry 3 \
+              "https://storage.googleapis.com/chrome-for-testing-public/$VERSION/linux64/chrome-headless-shell-linux64.zip"
+            unzip -q "$RUNNER_TEMP/shell.zip" -d "$chrome"
+          fi
+          # Chrome's libraries come from the runner (hosted) or the image.
+          if ldd "$chrome/chrome-headless-shell-linux64/chrome-headless-shell" | grep "not found"; then
+            echo "::error title=Chrome parity::the headless shell is missing libraries"; exit 1
+          fi
+          python3 scripts/parity/test_guard.py
+          cargo build -p zgx-gpu --example chrome_parity --locked
+          python3 scripts/parity/run.py --skip-noise --out "$RUNNER_TEMP/parity" \
+            --chrome "$chrome/chrome-headless-shell-linux64/chrome-headless-shell" > /dev/null
+          report_only=$([ "$ZGX_PARITY_ENFORCE" = true ] || echo --report-only)
+          python3 scripts/parity/guard.py check scripts/parity/baseline-linux.json "$RUNNER_TEMP/parity" \
+            --diffs "$RUNNER_TEMP/parity-diff" $report_only
+      - name: Chrome parity's moved scenes
+        if: ${{ !cancelled() && steps.parity.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          retention-days: 7
+          name: parity-diff
+          path: ${{ runner.temp }}/parity-diff
+          if-no-files-found: ignore
       - name: Preserve Vulkan evidence
         if: failure()
         continue-on-error: true
@@ -699,6 +795,16 @@ jobs:
       # In the image, the checkout is the runner user's and git runs as root.
       - if: needs.plan.outputs.linux_image != ''
         run: git config --global --add safe.directory '*'
+      # On xeon-linux, main's last target dir and cargo registry for this job,
+      # copied in by the runner's job-start hook (zgx-xeon-cache on xeon; only
+      # a push to main's job writes them back): xeon's copies in the Actions
+      # cache were evicted (10 GB for the repository), and every job rebuilt
+      # every dependency.
+      - if: needs.plan.outputs.linux_image != ''
+        run: |
+          if [ -d /__w/_xeon_cache/target ] && [ ! -e target ]; then mv /__w/_xeon_cache/target target; fi
+          if [ -d /__w/_xeon_cache/registry ] && [ ! -e ~/.cargo/registry ]; then mkdir -p ~/.cargo && mv /__w/_xeon_cache/registry ~/.cargo/registry; fi
+          du -sh target ~/.cargo/registry 2>/dev/null || echo "no warm cache for ${{ github.job }}"
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -789,6 +895,16 @@ jobs:
       # In the image, the checkout is the runner user's and git runs as root.
       - if: needs.plan.outputs.linux_image != ''
         run: git config --global --add safe.directory '*'
+      # On xeon-linux, main's last target dir and cargo registry for this job,
+      # copied in by the runner's job-start hook (zgx-xeon-cache on xeon; only
+      # a push to main's job writes them back): xeon's copies in the Actions
+      # cache were evicted (10 GB for the repository), and every job rebuilt
+      # every dependency.
+      - if: needs.plan.outputs.linux_image != ''
+        run: |
+          if [ -d /__w/_xeon_cache/target ] && [ ! -e target ]; then mv /__w/_xeon_cache/target target; fi
+          if [ -d /__w/_xeon_cache/registry ] && [ ! -e ~/.cargo/registry ]; then mkdir -p ~/.cargo && mv /__w/_xeon_cache/registry ~/.cargo/registry; fi
+          du -sh target ~/.cargo/registry 2>/dev/null || echo "no warm cache for ${{ github.job }}"
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -1463,7 +1579,10 @@ jobs:
   perf:
     needs: [plan, admit, perf-main, perf-rest, perf-xeon]
     if: ${{ !cancelled() && fromJSON(needs.plan.outputs.jobs).perf }}
-    runs-on: ubuntu-24.04
+    # As plan's (ZGX_PLAN_RUNNER): seconds of python merging tables, which
+    # hosted waited behind the whole queue for after the gate's builds.
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.ZGX_PLAN_RUNNER == 'xeon-light' && 'xeon-light' || 'ubuntu-24.04' }}
+    container: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.ZGX_PLAN_RUNNER == 'xeon-light' && 'python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7' || '' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -1471,7 +1590,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: scripts/perf
+          sparse-checkout: |
+            scripts/perf
+            .github/ci
       - uses: actions/download-artifact@v4
         continue-on-error: true  # a part that left none: its job failed
         with:
@@ -1503,8 +1624,8 @@ jobs:
         if: github.event_name == 'pull_request' && hashFiles('perf.md') != ''
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh pr comment ${{ github.event.pull_request.number }} --edit-last --create-if-none --body-file perf.md
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/ci/pr_comment.py ${{ github.event.pull_request.number }} perf.md
       - name: Gate
         env:
           chunk: ${{ needs.perf-xeon.outputs.chunk || needs.perf-main.outputs.chunk }}
@@ -1610,7 +1731,8 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python3 scripts/macos_native_validation.py --ci --target-dir target --output "$RUNNER_TEMP/zgx-macos-parity" 2>&1 | tee "$RUNNER_TEMP/zgx-metal-tests.log"
+          python3 scripts/macos_native_validation.py --ci ${{ env.CRATES == 'true' && '--crates-ran' || '' }} \
+            --target-dir target --output "$RUNNER_TEMP/zgx-macos-parity" 2>&1 | tee "$RUNNER_TEMP/zgx-metal-tests.log"
       # Off-screen: no window is shown, the keys go straight to it.
       - name: Shortcuts while a web page has the keyboard
         if: ${{ !cancelled() && env.METAL == 'true' }}
@@ -1754,12 +1876,13 @@ jobs:
       # binaries with empty shader cache so every shader compiles fresh, then
       # filtered area-binary tests (text_scripts, editor_selection, patched_wgpu_hal,
       # borders, transforms, rounded_clip, adapter, every_shader, box_model,
-      # popup_backdrop, layer_shader, colour_layers, color_glyphs, dx12_fill, fxc_child).
+      # popup_backdrop, layer_shader, colour_layers, color_glyphs, dx12_fill, fxc_child,
+      # and DirectWrite's glyphs and Chrome's contrast: direct_write_glyphs, low_density_text).
       - run: cargo test -p zgx-gpu --test shader_cache --test canvas --test app_shaders_d3d12 --test renderers_on_threads --test warp_handover --test shared_device_loss --test shared_device_rest --test native_views --locked
         env:
           LOCALAPPDATA: ${{ runner.temp }}\zgx-cold
           ZGX_EXPECT_COLD_CACHE: "1"
-      - run: "cargo test -p zgx-gpu --lib --test rendering --test layers --test text --test platform --locked -- borders:: transforms:: rounded_clip:: adapter:: every_shader:: box_model:: popup_backdrop:: layer_shader:: colour_layers:: color_glyphs:: text_scripts:: editor_selection:: patched_wgpu_hal:: dx12_fill fxc_child"
+      - run: "cargo test -p zgx-gpu --lib --test rendering --test layers --test text --test platform --locked -- borders:: transforms:: rounded_clip:: adapter:: every_shader:: box_model:: popup_backdrop:: layer_shader:: colour_layers:: color_glyphs:: text_scripts:: editor_selection:: direct_write_glyphs:: low_density_text:: patched_wgpu_hal:: dx12_fill fxc_child"
         env:
           LOCALAPPDATA: ${{ runner.temp }}\zgx-cold
           ZGX_EXPECT_COLD_CACHE: "1"
@@ -1913,6 +2036,10 @@ jobs:
             atlas_icons_survive_the_atlas_filling_up                     # fails on WARP without D3D11 (#2124)
             a_frame_kept_before_a_scroll_patches_after_it_as_drawn_afresh  # its first scrolled frame differs on D3D11 (#2154)
             growing_kept_text_matches_fresh_and_clears_shorter_values    # kept and fresh glyphs in other atlas cells, WARP samples them up to 2 apart (#2390)
+            alternating_growing_texts_recycle_kept_frame_instead_of_leaking_holes  # the same with DirectWrite's glyphs: 1 apart (#2390)
+            a_frame_patched_into_the_kept_window_is_the_frame_drawn_afresh  # the same with DirectWrite's glyphs: 1 apart (#2390)
+            a_window_keeps_a_frame_again_after_a_change_no_patch_makes   # the same with DirectWrite's glyphs: 1 apart (#2390)
+            a_filling_atlas_keeps_the_glyphs_its_text_draws_in_place     # the same with DirectWrite's glyphs: 1 apart (#2390)
           )
           args=()
           for skip in "${skips[@]}"; do args+=(--skip "$skip"); done

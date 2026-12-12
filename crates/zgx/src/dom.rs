@@ -1173,6 +1173,7 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
                     parent,
                     scope,
                     resources,
+                    [None; 3],
                 );
             }
             kind => {
@@ -1272,7 +1273,7 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
                         unreachable!()
                     }
                 };
-                return primitive(view, kind, parent, scope, resources);
+                return primitive(view, kind, parent, scope, resources, [None; 3]);
             }
         }
     }
@@ -1296,7 +1297,7 @@ fn menu_item(
 ) -> Element {
     use super::OVERLAY;
     use crate::theme::tok;
-    super::dim_when_disabled(&mut view);
+    super::dim_when_disabled(&mut view.variants.disabled);
     let mut defaults = super::widget_style(|w| &w.menu_item);
     if OVERLAY.menu_item_min_height.is_some()
         && (view.styles.height.is_some() || view.styles.height_percent.is_some())
@@ -1305,11 +1306,12 @@ fn menu_item(
     }
     defaults.merge(&view.styles);
     view.styles = defaults;
+    let mut looks: Defaults = [None; 3];
     if view.variants.hover.is_none() {
-        view.variants.defaults[0] = Some(|| super::widget_style(|w| &w.menu_hover));
+        looks[0] = Some(|| super::widget_style(|w| &w.menu_hover));
     }
     if view.variants.focus.is_none() {
-        view.variants.defaults[2] = Some(super::menu_focus(&view.styles));
+        looks[2] = Some(super::menu_focus(&view.styles));
     }
     let menu = scope.as_ref().unwrap_or(parent).environment.menu();
     let (trigger, check, shortcut) = match view.rare.as_deref_mut() {
@@ -1362,8 +1364,8 @@ fn menu_item(
         }
     }
     // In a menu the arrows move among its items (one Tab stop: the menu).
-    if menu.is_some() && view.focusable.is_none() {
-        view.focusable = Some(false);
+    if menu.is_some() && view.rare.as_ref().is_none_or(|r| r.focusable.is_none()) {
+        view.rare_mut().focusable = Some(false);
     }
     let mut own = view.click.take();
     view.click = Some(match trigger.clone() {
@@ -1382,7 +1384,7 @@ fn menu_item(
             }
         }),
     });
-    let mut el = primitive(view, ElementKind::Button, parent, scope, resources);
+    let mut el = primitive(view, ElementKind::Button, parent, scope, resources, looks);
     let role = match &check {
         Some((_, true)) => "menuitemradio",
         Some(_) => "menuitemcheckbox",
@@ -1416,7 +1418,7 @@ fn submenu(
     scope: Option<Scope>,
     resources: Resources,
 ) -> Element {
-    super::dim_when_disabled(&mut view);
+    super::dim_when_disabled(&mut view.variants.disabled);
     let trigger = (view.rare.as_mut())
         .and_then(|r| r.portal.as_mut())
         .and_then(|p| p.trigger.take());
@@ -1434,8 +1436,8 @@ fn submenu(
         anchor.id = Some(id);
     }
     // Disabled, its trigger is (it never opens).
-    if let Some(disabled) = view.disabled.take() {
-        anchor.disabled = Some(disabled);
+    if let Some(disabled) = view.rare.as_mut().and_then(|r| r.disabled.take()) {
+        anchor.rare_mut().disabled = Some(disabled);
     }
     let kind = OverlayKind::Submenu;
     overlay(
@@ -1528,8 +1530,10 @@ fn overlay(
         view.styles = defaults;
     }
     // Focus lands on the panel only with nothing in it to take it.
-    if view.focusable.is_none() && !matches!(kind, OverlayKind::Tooltip | OverlayKind::Layer) {
-        view.focusable = Some(false);
+    if view.rare.as_ref().is_none_or(|r| r.focusable.is_none())
+        && !matches!(kind, OverlayKind::Tooltip | OverlayKind::Layer)
+    {
+        view.rare_mut().focusable = Some(false);
     }
     // A bare button opening a menu is a menu button: a press opens it.
     if kind == OverlayKind::Menu
@@ -1603,6 +1607,7 @@ fn overlay(
         parent,
         Some(inner),
         resources,
+        [None; 3],
     );
     let role = match kind {
         OverlayKind::Popover => Some("dialog"),
@@ -1852,16 +1857,25 @@ fn svg_url(bytes: &[u8]) -> String {
     url
 }
 
+/// A widget's own hover, active and focus looks (`Variants::defaults`).
+type Defaults = [Option<fn() -> super::Styles>; 3];
 fn primitive(
     mut view: View,
     kind: ElementKind,
     parent: &Scope,
     own_scope: Option<Scope>,
     resources: Resources,
+    defaults: Defaults,
 ) -> Element {
     let scope = own_scope.as_ref().unwrap_or(parent);
     let mut dropped = Vec::new();
-    let listeners = (!view.events.is_empty()).then(|| Listeners(std::mem::take(&mut view.events)));
+    let listeners = view
+        .rare
+        .as_mut()
+        .map(|r| std::mem::take(&mut r.events))
+        .filter(|events| !events.is_empty())
+        .map(Listeners);
+    let disabled = view.rare.as_mut().and_then(|r| r.disabled.take());
     let mut keymap = None;
     let mut focus_group = None;
     let mut context_menu = None;
@@ -1873,7 +1887,7 @@ fn primitive(
         // The DOM's own `id`, as the app wrote it: `[id=…]` finds it.
         attrs.push(("id", id));
     }
-    match view.focusable {
+    match view.rare.as_ref().and_then(|r| r.focusable) {
         Some(true) => attrs.push(("tabindex", "0".into())),
         Some(false) => attrs.push(("tabindex", "-1".into())),
         None => {}
@@ -2035,7 +2049,8 @@ fn primitive(
         }
         Some(styles)
     };
-    let variants = std::mem::take(&mut view.variants);
+    let mut variants = view.variants.take(view.rare.as_deref_mut());
+    variants.defaults = defaults;
     if variants.reactive.is_some() {
         dropped.push("reactive_interaction");
     }
@@ -2057,10 +2072,10 @@ fn primitive(
         attrs,
         bound_attrs,
         click: view.click.take(),
-        disabled: view.disabled.take(),
+        disabled,
         children: std::mem::take(&mut view.children),
         conditional,
-        on_mount: std::mem::take(&mut view.mounted),
+        on_mount: view.mounted.take().into_iter().collect(),
         scope: own_scope,
         resources,
         contents: view.bits.contents() != super::Contents::Own,
@@ -2350,6 +2365,7 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
             TextAlign::Center => "text-align:center;",
             TextAlign::Right => "text-align:right;",
             TextAlign::End => "text-align:end;",
+            TextAlign::Justify => "text-align:justify;",
             #[allow(unreachable_patterns)]
             _ => "",
         });
@@ -2383,10 +2399,16 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         .and_then(|rare| rare.border_style)
         .map(|style| match style {
             crate::decoration::BorderStyle::Solid => "solid",
+            style if style.is_css_dashed() => "dashed",
             crate::decoration::BorderStyle::Dashed { length, gap } if length <= gap * 0.5 => {
                 "dotted"
             }
-            _ => "dashed",
+            crate::decoration::BorderStyle::Dashed { .. } => "dashed",
+            crate::decoration::BorderStyle::Double => "double",
+            crate::decoration::BorderStyle::Groove => "groove",
+            crate::decoration::BorderStyle::Ridge => "ridge",
+            crate::decoration::BorderStyle::Inset => "inset",
+            crate::decoration::BorderStyle::Outset => "outset",
         })
         .unwrap_or("solid");
     match s.border_edges {
@@ -2468,7 +2490,10 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     if let Some(v) = o.saturate.get() {
         let _ = write!(filter, "saturate({}) ", num(v));
     }
-    if !filter.is_empty() {
+    // CSS's own `filter`, as given: what the styles above were made from.
+    if let Some(given) = (s.rare.as_ref()).and_then(|r| r.cold.as_ref()?.css_filter()) {
+        let _ = write!(css, "filter:{};", given.css());
+    } else if !filter.is_empty() {
         let _ = write!(css, "filter:{};", filter.trim_end());
     }
     if let Some(blur) = o.blur.get() {
@@ -2725,6 +2750,9 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         );
     }
     if let Some(cold) = &r.cold {
+        if let Some(clip) = cold.clip_path() {
+            let _ = write!(css, "clip-path:{};", clip.css());
+        }
         if let Some(z) = cold.z {
             let _ = write!(css, "z-index:{z};");
         }
@@ -2748,7 +2776,100 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if cold.text_balance == Some(true) {
             css.push_str("text-wrap:balance;");
         }
+        let background = &cold.background;
+        if let Some(clip) = background.clip {
+            let _ = write!(css, "background-clip:{};", clip.css());
+        }
+        if let Some(origin) = background.origin {
+            let _ = write!(css, "background-origin:{};", origin.css());
+        }
+        if let Some(size) = background.size {
+            let _ = write!(css, "background-size:{};", size.css());
+        }
+        if let Some(position) = background.position {
+            let _ = write!(css, "background-position:{};", position.css());
+        }
+        if let Some(repeat) = background.repeat {
+            let _ = write!(css, "background-repeat:{};", repeat.css());
+        }
+        if let Some(layers) = &cold.background_layers {
+            layers_css(css, layers, background);
+        }
+        if let Some(paint) = &cold.border_image {
+            border_image_css(css, cold.border_image_css.with(paint.clone()));
+        }
     }
+}
+
+/// `border_image` as CSS's `border-image-*` (after the `border` shorthand,
+/// which resets them). An image is `none`, as a background layer's is.
+#[cold]
+fn border_image_css(css: &mut String, image: crate::decoration::BorderImage) {
+    let _ = write!(
+        css,
+        "border-image-source:{};border-image-slice:{};border-image-width:{};border-image-repeat:{};",
+        paint_css(&image.paint),
+        image.slice.css(),
+        image.width.css(),
+        image.repeat.css()
+    );
+}
+
+/// A layer's paint as CSS's `<image>`: a gradient, or `none` for an image
+/// (the DOM draws no `bg_image` yet).
+fn paint_css(paint: &crate::decoration::LayerPaint) -> String {
+    match paint {
+        // zgx's angle is clockwise from +x; CSS's from up.
+        crate::decoration::LayerPaint::Linear { angle, stops } => {
+            let stops: Vec<String> = stops
+                .iter()
+                .map(|stop| format!("{} {}%", color_value(stop.color), num(stop.offset * 100.)))
+                .collect();
+            format!(
+                "linear-gradient({}deg,{})",
+                num(angle.to_degrees() + 90.),
+                stops.join(",")
+            )
+        }
+        crate::decoration::LayerPaint::Image(_) => "none".into(),
+    }
+}
+
+/// `bg_layers` as CSS's lists, a value a layer (after what the box's own
+/// properties wrote, which they replace). An image layer is `none`: the
+/// DOM draws no `bg_image` yet.
+fn layers_css(
+    css: &mut String,
+    layers: &[crate::decoration::LayerStyle],
+    box_wide: &crate::decoration::CssBackground,
+) {
+    use crate::decoration::BackgroundBox;
+    let list = |css: &mut String,
+                name: &str,
+                value: &dyn Fn(&crate::decoration::CssBackground) -> String| {
+        let values: Vec<String> = layers
+            .iter()
+            .map(|layer| value(&layer.css.or(*box_wide)))
+            .collect();
+        let _ = write!(css, "{name}:{};", values.join(","));
+    };
+    let images: Vec<String> = layers.iter().map(|layer| paint_css(&layer.paint)).collect();
+    let _ = write!(css, "background-image:{};", images.join(","));
+    list(css, "background-clip", &|own| {
+        own.clip.unwrap_or(BackgroundBox::Border).css().into()
+    });
+    list(css, "background-origin", &|own| {
+        own.origin.unwrap_or(BackgroundBox::Padding).css().into()
+    });
+    list(css, "background-size", &|own| {
+        own.size.unwrap_or_default().css()
+    });
+    list(css, "background-position", &|own| {
+        own.position.unwrap_or_default().css()
+    });
+    list(css, "background-repeat", &|own| {
+        own.repeat.unwrap_or_default().css()
+    });
 }
 
 fn blend_css(blend: crate::scene::BlendMode) -> String {

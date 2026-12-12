@@ -14,7 +14,8 @@ keywords = ["gui", "ui", "reactive", "layout", "accessibility"]
 categories = ["gui"]
 
 [dependencies]
-unicode-linebreak = "0.1.5"
+# Blink's breaks between ASCII characters, in UAX #14's tables.
+unicode-linebreak = { package = "zgx-unicode-linebreak", version = "0.1.5", path = "../../vendor/unicode-linebreak" }
 unicode-segmentation = "1.12"
 # Words in Chinese, Japanese and Thai, which put no spaces between them
 # (`cjk-thai-words`).

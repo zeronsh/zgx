@@ -20,6 +20,20 @@ pub extern "C" fn zgx_days_in_month(year: i32, month: u8) -> u8 {
     }
 }
 
+/// Seconds since 1970 here: the system's clock in the local time zone
+/// (`zgx::local_time::now_seconds`), what a calendar's today and a time
+/// field's now are.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_local_seconds() -> i64 {
+    zgx::local_time::now_seconds()
+}
+/// Seconds east of UTC local time is now (`zgx::local_time::offset`):
+/// what the host says (an app's window reads the system's), else 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_utc_offset() -> i32 {
+    zgx::local_time::offset()
+}
+
 /// Whether `year` has a 29th of February.
 #[unsafe(no_mangle)]
 pub extern "C" fn zgx_is_leap_year(year: i32) -> bool {

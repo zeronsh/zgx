@@ -1451,15 +1451,37 @@ pub fn device_border_width(width: f32, scale: f32) -> f32 {
     };
     whole / scale
 }
+/// An outline on whole device pixels at `scale`, as Chrome holds one
+/// (`OutlineInfo`): its width as a border's (`device_border_width`), its
+/// offset under a device pixel one, any other cut toward none
+/// (`ConvertOutlineOffset`). Not finite, or no scale, as it is.
+fn device_outline(outline: Outline, scale: f32) -> Outline {
+    let offset = outline.offset * scale;
+    if !offset.is_finite() || scale <= 0. {
+        return outline;
+    }
+    // (A thousandth's slack for f32's rounding, as `device_border_width`'s.)
+    let whole = match offset.abs() {
+        0. => 0.,
+        under if under < 1. => offset.signum(),
+        over => (over + 1e-3).floor().copysign(offset),
+    };
+    Outline {
+        width: device_border_width(outline.width, scale),
+        offset: whole / scale,
+        ..outline
+    }
+}
 /// A box's border as it was given, where its kind holds it rounded to
 /// device pixels (`ColdMaps::authored_borders`): its width all round, and
 /// its decoration (per-side widths) with the one rounded from it at
 /// `scale`, which the same decoration given again at that scale takes
-/// rather than rounding anew.
+/// rather than rounding anew; and its outline (`device_outline`).
 #[derive(Clone)]
 struct AuthoredBorder {
     width: f32,
     scale: f32,
+    outline: Option<Outline>,
     decoration: Option<(
         Arc<crate::decoration::Decoration>,
         Arc<crate::decoration::Decoration>,
@@ -1502,13 +1524,19 @@ fn round_border(
             quad.decoration = Some(made);
         }
     }
-    (quad.border_width.to_bits() != width.to_bits() || decoration.is_some()).then_some(
-        AuthoredBorder {
+    let outline = quad.outline;
+    if let Some(given) = outline {
+        quad.outline = Some(device_outline(given, scale));
+    }
+    (quad.border_width.to_bits() != width.to_bits()
+        || decoration.is_some()
+        || quad.outline != outline)
+        .then_some(AuthoredBorder {
             width,
             scale,
+            outline,
             decoration,
-        },
-    )
+        })
 }
 impl QuadStyle {
     /// Its border's widths (top, right, bottom, left): per side from the
@@ -2304,6 +2332,15 @@ struct PlainLook {
     /// past the one after it, a look finds the nodes among every node.
     read: u64,
 }
+/// What a node's mask is made from at the flush, for its box's size
+/// (`place_mask_gradients`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MadeMask {
+    /// `set_mask_gradient`'s.
+    Gradient(crate::decoration::Gradient),
+    /// `set_clip_path`'s.
+    Clip(crate::decoration::CssClipPath),
+}
 /// What few scenes have, by node; each entry goes with its node.
 #[derive(Default)]
 struct ColdMaps {
@@ -2386,9 +2423,10 @@ struct ColdMaps {
     contained: NodeMap<Contained>,
     /// Text filled with a gradient (`set_text_gradient`).
     text_gradients: NodeMap<TextGradient>,
-    /// Gradient masks (`set_mask_gradient`), each with the size its mask
-    /// image was last made at.
-    mask_gradients: NodeMap<(crate::decoration::Gradient, (f32, f32))>,
+    /// Masks made at the flush for their boxes (`set_mask_gradient`,
+    /// `set_clip_path`), each with the size (and a clip's scale) its image
+    /// was last made at.
+    mask_gradients: NodeMap<(MadeMask, (f32, f32, f32))>,
     /// The languages nodes say their text is in (`set_language`), for what
     /// they hold.
     languages: NodeMap<Arc<str>>,
@@ -3047,13 +3085,14 @@ fn per_corner(kind: &NodeKind) -> bool {
         _ => false,
     }
 }
-/// Whether `kind` is a box with a border, which a pixel scale puts on
-/// device pixels (`Scene::round_appended`).
+/// Whether `kind` is a box with a border or an outline, which a pixel
+/// scale puts on device pixels (`Scene::round_appended`).
 #[inline(always)]
 fn bordered(kind: &NodeKind) -> bool {
     match kind {
         NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } => {
             quad.border_width > 0.
+                || quad.outline.is_some()
                 || quad
                     .decoration
                     .as_ref()
@@ -3349,10 +3388,12 @@ fn stale() -> ! {
 }
 /// Whether a text's stated size is the one shaping measured
 /// (`Scene::state_text_size`): its height exactly, its width to within a
-/// 256th of a point, what summing a grid's cell advances in EM leaves.
+/// 256th of a point, what summing a grid's cell advances in EM leaves, and
+/// a 64th more: shaping's is rounded up to one (`text_layout::layout_width`),
+/// a grid's stated size not.
 #[cfg(debug_assertions)]
 fn stated_size_agrees(stated: (f32, f32), measured: (f32, f32)) -> bool {
-    (stated.0 - measured.0).abs() <= 1. / 256. && stated.1 == measured.1
+    (stated.0 - measured.0).abs() <= 1. / 64. + 1. / 256. && stated.1 == measured.1
 }
 /// A context's bits, to compare a kept one with one worked out again.
 #[cfg(test)]
@@ -3774,9 +3815,9 @@ pub struct Scene {
     /// looked at for overlap (`Isolation::Queued`): `regroup` looks again.
     regroup: Vec<NodeId>,
     /// Translucent nodes nothing they paint overlapped when looked at
-    /// (`Isolation::Watched`), with their own ink then: `rewatch` looks
+    /// (`Isolation::Watched`), with their own ink and box then: `rewatch` looks
     /// at each as a flush starts for a change under it.
-    watched: Vec<(NodeId, Option<Rect>)>,
+    watched: Vec<(NodeId, Option<Rect>, Rect)>,
     /// `overlaps_within`'s nodes to look in and inks, kept for the next.
     overlap_stack: Vec<NodeId>,
     overlap_inks: Vec<Rect>,
@@ -4063,6 +4104,9 @@ pub struct Scene {
     /// paths address.
     asked: std::cell::OnceCell<Box<AskedFor>>,
     recording: std::cell::Cell<bool>,
+    /// A renderer reads `text_recolors`: until one does, a colour set notes
+    /// nothing.
+    recolors_read: std::cell::Cell<bool>,
 }
 /// A visual line of text, for assistive technology (`Scene::text_lines`).
 #[derive(Clone, Debug, PartialEq)]
@@ -4075,6 +4119,11 @@ pub struct TextLine {
     /// its end's included: a grapheme's left and right edges (right to
     /// left, they decrease).
     pub carets: Vec<f32>,
+    /// Each grapheme's trailing edge, where the shaper gives it
+    /// (`LineCarets::ends`): the next caret but where the direction changes
+    /// after the grapheme. Empty: each grapheme ends at the next caret.
+    #[doc(hidden)]
+    pub ends: Vec<f32>,
     /// It runs right to left.
     pub rtl: bool,
 }
@@ -4211,6 +4260,7 @@ impl Scene {
             repaints: Vec::new(),
             asked: std::cell::OnceCell::new(),
             recording: std::cell::Cell::new(false),
+            recolors_read: std::cell::Cell::new(false),
             repaints_from: 1,
             repaint_flushes: 0,
             repaints_read: std::cell::Cell::new(false),
@@ -8295,7 +8345,7 @@ impl Scene {
                 // Each caret where it shows across the line's middle; the
                 // line's box around its mapped corners.
                 let middle = line.rect.y + line.rect.height / 2.;
-                for caret in &mut line.carets {
+                for caret in line.carets.iter_mut().chain(&mut line.ends) {
                     *caret = placement.matrix.point(*caret, middle).0;
                 }
                 line.rect = placement.matrix.bounds(line.rect);
@@ -8323,6 +8373,7 @@ impl Scene {
                     .map(|line| {
                         let carets: Vec<f32> =
                             line.carets.into_iter().map(|x| bounds.x + x).collect();
+                        let ends = line.ends.into_iter().map(|x| bounds.x + x).collect();
                         let (left, right) = carets
                             .iter()
                             .fold((f32::MAX, f32::MIN), |(l, r), x| (l.min(*x), r.max(*x)));
@@ -8336,6 +8387,7 @@ impl Scene {
                                 line.height,
                             ),
                             carets,
+                            ends,
                         }
                     })
                     .collect(),
@@ -8377,6 +8429,7 @@ impl Scene {
                 range: range.clone(),
                 rect: Rect::new(left, bounds.y + top.y, (right - left).max(0.), top.height),
                 carets,
+                ends: Vec::new(),
             });
             // On past the line's break, or where it wrapped.
             let next = if text[range.end..].starts_with("\r\n") {
@@ -8668,12 +8721,18 @@ impl Scene {
         // A text for a text (compose's only call): no box's corners kept
         // or let go.
         debug_assert!(!per_corner(&self.node(id).kind) && !per_corner(&kind));
-        self.set_node_kind(id, kind);
+        self.set_node_kind_noted(id, kind);
     }
     /// Change what `id` is or paints, invalidating only what the change
     /// affects.
     #[inline]
     pub fn set_kind(&mut self, id: NodeId, kind: NodeKind) {
+        // A text's colour change is noted while a renderer reads them
+        // (`text_recolors`). Here, not in `set_kind_known`: compose sets a
+        // text by `set_text_kind`, and its every other kind pays nothing.
+        if matches!(kind, NodeKind::Text { .. }) && self.recolors_read.get() {
+            return self.set_kind_noting(id, kind);
+        }
         // Asked where the kind is made: of a text, nothing.
         let corners = per_corner(&kind);
         self.set_kind_known(id, kind, corners);
@@ -8865,6 +8924,46 @@ impl Scene {
             self.invalidate_layout(id);
         }
     }
+    /// `set_node_kind` for a text (`set_text_kind`): while a renderer reads
+    /// them (`text_recolors`), its colour change is noted
+    /// (`set_node_kind_noting`). Until one does, a flag's test.
+    #[inline]
+    fn set_node_kind_noted(&mut self, id: NodeId, kind: NodeKind) {
+        if self.recolors_read.get() {
+            self.set_node_kind_noting(id, kind);
+        } else {
+            self.set_node_kind(id, kind);
+        }
+    }
+    /// `set_node_kind_noted` while a renderer reads text recolours.
+    #[inline(never)]
+    fn set_node_kind_noting(&mut self, id: NodeId, kind: NodeKind) {
+        let recolor = self.recolors(id, &kind);
+        self.set_node_kind(id, kind);
+        if recolor {
+            self.note_text_recolor(id);
+        }
+    }
+    /// `set_kind` of a text while a renderer reads text recolours.
+    #[inline(never)]
+    fn set_kind_noting(&mut self, id: NodeId, kind: NodeKind) {
+        let recolor = self.recolors(id, &kind);
+        self.set_kind_known(id, kind, false);
+        if recolor {
+            self.note_text_recolor(id);
+        }
+    }
+    /// Whether `kind` is `id`'s text in another colour: the same text at
+    /// the same size (`paints_only`).
+    fn recolors(&self, id: NodeId, kind: &NodeKind) -> bool {
+        matches!(
+            (&self.node(id).kind, kind),
+            (
+                NodeKind::Text { text: a, color: c, font_size: x },
+                NodeKind::Text { text: b, color: d, font_size: y },
+            ) if c != d && x == y && a == b
+        )
+    }
     /// `set_kind` for a text node becoming another text (a canvas's line,
     /// `CanvasLabels::show`), damaged under its parent's `context`, which a
     /// run of its siblings changed one after another shares: worked out by
@@ -8928,6 +9027,9 @@ impl Scene {
         self.invalidate(id, if same_box { PAINT | PAINT_ONLY } else { PAINT });
         if !same_box {
             self.invalidate_layout(id);
+        } else if self.recolors_read.get() {
+            // Its colour alone changed, as `set_kind` notes.
+            self.note_text_recolor(id);
         }
     }
     /// Show `image`, a GPU view's next frame (`crate::gpu_view`), where `id`
@@ -8986,6 +9088,15 @@ impl Scene {
             }
         }
     }
+    /// Room for `nodes` more nodes made together (a long list's rows), past
+    /// the freed slots they take first: the slots grow once, rather than
+    /// doubling as they come and moving every node each time.
+    pub(crate) fn reserve_nodes(&mut self, nodes: usize) {
+        let more = nodes.saturating_sub(self.free.len());
+        if more > 0 {
+            self.slots.reserve(more);
+        }
+    }
     /// Append a node of `kind` with `style` as `parent`'s last child.
     #[inline]
     pub fn append(&mut self, parent: NodeId, kind: NodeKind, style: Style) -> NodeId {
@@ -9040,10 +9151,11 @@ impl Scene {
             parent: rtl,
         };
         let given = (!laid_out_as_given(&style, way)).then(|| style.clone());
-        let style = match given {
-            Some(_) => laid_out_style(style, way),
-            None => style,
-        };
+        // Reassigned only when it changes: a `match` taking it back moved
+        // every node's style once more.
+        if given.is_some() {
+            style = laid_out_style(style, way);
+        }
         let node = Node {
             cursor: None,
             parent: Some(parent),
@@ -10060,7 +10172,7 @@ impl Scene {
             * match align {
                 TextAlign::Center => 0.5,
                 TextAlign::Right | TextAlign::End => 1.,
-                TextAlign::Start | TextAlign::Left => 0.,
+                TextAlign::Start | TextAlign::Left | TextAlign::Justify => 0.,
             };
         (wrap, inset)
     }
@@ -10246,29 +10358,75 @@ impl Scene {
             .as_ref()
             .is_some_and(|cold| !cold.size_calcs.is_empty())
     }
-    /// Gradient masks' images (`set_mask_gradient`) and gradient text's
-    /// (`set_text_gradient`) made again for nodes laid out at another size
-    /// since: the gradient is the box's.
+    /// A clip path's mask (`set_clip_path`) for node `id`, `size` points at
+    /// `scale`: its shape against the box's borders, padding and corners.
+    /// Where none is kept, a mask of nothing, not none.
+    fn clip_mask(
+        &self,
+        id: NodeId,
+        clip: &crate::decoration::CssClipPath,
+        size: (f32, f32),
+        scale: f32,
+    ) -> Option<ImageMask> {
+        let (borders, corners) = match &self.node(id).kind {
+            NodeKind::Quad(q) | NodeKind::Panel { quad: q, .. } => (
+                q.border_sides(),
+                q.decoration
+                    .as_ref()
+                    .and_then(|d| d.corners)
+                    .unwrap_or(crate::decoration::Corners::all(q.radius)),
+            ),
+            _ => (Insets::default(), crate::decoration::Corners::all(0.)),
+        };
+        let padding = self.padding(id);
+        let mask = clip.mask(size, borders, padding, corners, scale);
+        mask.or_else(|| {
+            let image = crate::image::ImageData::new(1, 1, vec![0; 4]).ok()?;
+            Some(ImageMask {
+                image: Arc::new(image),
+                offset: (0., 0.),
+                size: (1., 1.),
+            })
+        })
+    }
+    /// Gradient masks' images (`set_mask_gradient`) and clip paths'
+    /// (`set_clip_path`), and gradient text's (`set_text_gradient`), made
+    /// again for nodes laid out at another size since (a clip's, at another
+    /// scale too): the gradient is the box's.
     #[cold]
     #[inline(never)]
     fn place_mask_gradients(&mut self) {
         let Some(maps) = &mut self.cold else { return };
         let mut masks = std::mem::take(&mut maps.mask_gradients);
-        for (id, (gradient, made)) in &mut masks {
+        let scale = if self.pixel_scale > 0. {
+            self.pixel_scale
+        } else {
+            1.
+        };
+        for (id, (of, made)) in &mut masks {
             if !self.contains(*id) {
                 continue;
             }
             let bounds = self.world_bounds(*id);
             let size = (bounds.width, bounds.height);
-            if *made == size {
+            let key = match of {
+                MadeMask::Gradient(_) => (size.0, size.1, 0.),
+                MadeMask::Clip(_) => (size.0, size.1, scale),
+            };
+            if *made == key {
                 continue;
             }
-            *made = size;
-            let mask = gradient.image(size.0, size.1).map(|image| ImageMask {
-                image: Arc::new(image),
-                offset: (0., 0.),
-                size,
-            });
+            *made = key;
+            let mask = match of {
+                MadeMask::Gradient(gradient) => {
+                    gradient.image(size.0, size.1).map(|image| ImageMask {
+                        image: Arc::new(image),
+                        offset: (0., 0.),
+                        size,
+                    })
+                }
+                MadeMask::Clip(clip) => self.clip_mask(*id, clip, size, scale),
+            };
             self.set_mask(*id, mask);
         }
         if let Some(maps) = &mut self.cold {
@@ -11463,8 +11621,9 @@ impl Scene {
                 self.mark_layers_above(id);
             } else {
                 self.node_mut(id).set_isolation(Isolation::Watched);
-                let own = self.own_ink_apart(id);
-                self.watched.push((id, own));
+                let own = self.own_overlap_ink(id);
+                let bounds = self.node(id).bounds;
+                self.watched.push((id, own, bounds));
             }
         }
         self.overlap_stack = stack;
@@ -11482,6 +11641,21 @@ impl Scene {
             current = node.parent;
         }
     }
+    /// What `id` paints of its own, as the look for overlap takes it
+    /// (`overlaps_within`), and as a watched node's is compared
+    /// (`still_watched`): a box filling nothing paints none (a clear box
+    /// filled where it is then changes it), and, as `ink` takes them, a
+    /// box's own paint (its shadows) isn't cut by its clip, a text's is.
+    fn own_overlap_ink(&self, id: NodeId) -> Option<Rect> {
+        let node = self.node(id);
+        match &node.kind {
+            NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } if quad.paints_nothing() => None,
+            NodeKind::Quad(_) | NodeKind::Panel { .. } => self.own_ink_apart(id),
+            _ => self
+                .own_ink_apart(id)
+                .and_then(|ink| clipped_bounds(Some(ink), node.bounds, &node.style)),
+        }
+    }
     /// Whether anything `id` paints overlaps anything else it paints, as far
     /// as their inks tell: its own box against each child's ink, the
     /// children's against each other's, and so on down; a layer inside it
@@ -11497,18 +11671,7 @@ impl Scene {
                 continue;
             }
             inks.clear();
-            // As `ink` takes them: a box's own paint (its shadows) isn't cut
-            // by its clip, what it holds is.
-            let own = match &node.kind {
-                NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } if quad.paints_nothing() => {
-                    None
-                }
-                NodeKind::Quad(_) | NodeKind::Panel { .. } => self.own_ink_apart(at),
-                _ => self
-                    .own_ink_apart(at)
-                    .and_then(|ink| clipped_bounds(Some(ink), node.bounds, &node.style)),
-            };
-            inks.extend(own);
+            inks.extend(self.own_overlap_ink(at));
             for &child in children {
                 let Some(ink) = self
                     .ink_alone(child)
@@ -11541,51 +11704,58 @@ impl Scene {
     #[inline(never)]
     fn rewatch(&mut self) {
         let mut at = 0;
-        while let Some(&(id, own)) = self.watched.get(at) {
-            if self.watched_unchanged(id) || self.still_watched(id, own) {
+        while let Some(&(id, _, bounds)) = self.watched.get(at) {
+            if self.watched_unchanged(id, bounds) || self.still_watched(at) {
                 at += 1;
                 continue;
             }
             self.watched.swap_remove(at);
         }
     }
-    /// Whether watched `id` is still watched with its own cached ink: a
-    /// walk up from any change under it or of it would have cleared it.
-    /// One look at its slot.
+    /// Whether watched `id`, looked at in `bounds`, is still watched with
+    /// nothing under it or of it changed: its own cached ink still there (a
+    /// walk up from any change under it or of it clears it), or, laid out
+    /// again in place (which clears it too: a box nothing paints has it
+    /// cleared each flush and never asked for again), its children's inks
+    /// there and its own paint as it was. Looked at with no call.
     #[inline(always)]
-    fn watched_unchanged(&self, id: NodeId) -> bool {
+    fn watched_unchanged(&self, id: NodeId, bounds: Rect) -> bool {
         self.slots.get(id.index as usize).is_some_and(|slot| {
             slot.generation == id.generation
                 && slot.node.as_ref().is_some_and(|node| {
-                    node.bounds_valid.get() & INK_VALID != 0
-                        && node.isolation() == Isolation::Watched
+                    node.isolation() == Isolation::Watched
+                        && (node.bounds_valid.get() & INK_VALID != 0
+                            || node.dirty & (PAINT | PAINTED) == 0
+                                && same_box(node.bounds, bounds)
+                                && self.children_raw(node).iter().all(|&child| {
+                                    self.tree_node(child).bounds_valid.get() & INK_VALID != 0
+                                }))
                 })
         })
     }
-    /// `rewatch` for watched `id` whose own cached ink is gone, or which
-    /// is gone or no longer watched: whether it stays watched, nothing
-    /// under it or of it changed; queued for `regroup` if it changed.
+    /// `rewatch` for the watched node at `at` that `watched_unchanged`
+    /// can't tell is as it was: whether it stays watched, nothing under it
+    /// changed and its own ink as it was (its box kept for the next look);
+    /// queued for `regroup` if it changed.
     #[cold]
     #[inline(never)]
-    fn still_watched(&mut self, id: NodeId, own: Option<Rect>) -> bool {
+    fn still_watched(&mut self, at: usize) -> bool {
+        let (id, own, _) = self.watched[at];
         if !self.contains(id) || self.node(id).isolation() != Isolation::Watched {
             return false;
         }
-        if !self.changed_under(id, own) {
+        let node = self.node(id);
+        let held = self
+            .children_raw(node)
+            .iter()
+            .all(|&child| self.tree_node(child).bounds_valid.get() & INK_VALID != 0);
+        if held && self.own_overlap_ink(id) == own {
+            self.watched[at].2 = self.node(id).bounds;
             return true;
         }
         self.node_mut(id).set_isolation(Isolation::Queued);
         self.regroup.push(id);
         false
-    }
-    /// Whether watched `id`'s overlap may differ from when it was looked
-    /// at, its own ink then `own` (`rewatch`).
-    fn changed_under(&self, id: NodeId, own: Option<Rect>) -> bool {
-        let node = self.node(id);
-        self.children_raw(node)
-            .iter()
-            .any(|&child| self.tree_node(child).bounds_valid.get() & INK_VALID == 0)
-            || self.own_ink_apart(id) != own
     }
     /// Moves `id`'s count from `from` to `to`: isolated nodes are counted
     /// (`isolation_count`); watched and grouped ones have their lists.
@@ -11638,7 +11808,7 @@ impl Scene {
         if !self
             .watched
             .iter()
-            .all(|&(id, _)| self.watched_unchanged(id))
+            .all(|&(id, _, bounds)| self.watched_unchanged(id, bounds))
         {
             self.rewatch();
         }
@@ -13984,7 +14154,9 @@ impl Scene {
             return bounds;
         }
         let x = match align {
-            crate::text_layout::TextAlign::Start | crate::text_layout::TextAlign::Left => bounds.x,
+            crate::text_layout::TextAlign::Start
+            | crate::text_layout::TextAlign::Left
+            | crate::text_layout::TextAlign::Justify => bounds.x,
             crate::text_layout::TextAlign::Center => bounds.x + (bounds.width - width) / 2.,
             crate::text_layout::TextAlign::Right | crate::text_layout::TextAlign::End => {
                 bounds.x + bounds.width - width
@@ -17457,6 +17629,7 @@ impl Scene {
         };
         if let Some(given) = &given {
             quad.border_width = given.width;
+            quad.outline = given.outline;
             if let Some((decoration, _)) = &given.decoration {
                 quad.decoration = Some(decoration.clone());
             }
@@ -17480,7 +17653,10 @@ impl Scene {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (a, b) => a.is_none() && b.is_none(),
         };
-        if was.border_width.to_bits() == quad.border_width.to_bits() && same_decoration {
+        if was.border_width.to_bits() == quad.border_width.to_bits()
+            && same_decoration
+            && was.outline == quad.outline
+        {
             return;
         }
         let relaid =
@@ -17705,6 +17881,55 @@ impl Scene {
         self.dirty.iter().any(|id| {
             !self.contains(*id) || self.tree_node(*id).dirty & (CHILDREN | COMPOSITE) != 0
         })
+    }
+    /// How many texts' colour changes the scene has noted
+    /// (`text_recolors`): a renderer that read as many has missed none.
+    #[doc(hidden)]
+    #[inline]
+    pub fn text_recolor_count(&self) -> u64 {
+        self.asked
+            .get()
+            .and_then(|asked| asked.recolors.get())
+            .map_or(0, |recolors| recolors.dropped + recolors.noted.len() as u64)
+    }
+    /// The text nodes whose colour changed after the first `from` noted
+    /// (`text_recolor_count`), for a renderer that keys a text's glyphs by
+    /// its colour: none if some of those were given up, or with no `from`
+    /// (it looks over all it keeps); and how many are noted now. Noted from
+    /// its first read on, within a bound; the rest of a change (a new text,
+    /// a size) is as it is for any other.
+    #[doc(hidden)]
+    pub fn text_recolors(&self, from: Option<u64>) -> (u64, Option<&[NodeId]>) {
+        // From now on a text's colour change is noted.
+        self.recolors_read.set(true);
+        let recolors = self
+            .asked
+            .get_or_init(Box::default)
+            .recolors
+            .get_or_init(Default::default);
+        let count = recolors.dropped + recolors.noted.len() as u64;
+        let since = from
+            .and_then(|from| from.checked_sub(recolors.dropped))
+            .map(|at| &recolors.noted[(at as usize).min(recolors.noted.len())..]);
+        (count, since)
+    }
+    /// Note text `id`'s colour changed (`text_recolors`), while a renderer
+    /// reads them. Cold: a colour set runs as it did.
+    #[cold]
+    #[inline(never)]
+    fn note_text_recolor(&mut self, id: NodeId) {
+        let Some(recolors) = self
+            .asked
+            .get_mut()
+            .and_then(|asked| asked.recolors.get_mut())
+        else {
+            return;
+        };
+        if recolors.noted.len() >= TEXT_RECOLORS_KEPT {
+            recolors.dropped += recolors.noted.len() as u64;
+            recolors.noted.clear();
+        }
+        recolors.noted.push(id);
     }
     /// The nodes removed in the flushes given (every flush counted, as
     /// [`Scene::repaints`]), and since: each node of a subtree removed, so a
@@ -18843,11 +19068,13 @@ impl Scene {
     /// An item's box (`snapped_bounds`) and its clip on whole device
     /// pixels, its clip by the same rule (each edge to its nearest pixel,
     /// `snap_box`), as a scroll's copy moves it (`resolve_moves`).
-    /// An item sharing nothing with its clip keeps both as laid out, as
-    /// main paints it: its clip snapped, a hairline beside it would show
-    /// inside, as would the box's own pixel each way. A walk leaves out
-    /// such an item only where its ink misses its clip, so the walks that
-    /// leave it out and those that keep it paint alike.
+    /// An item sharing nothing with its clip keeps its box as laid out,
+    /// its clip in to the pixels it holds whole (`clip_within`): snapped
+    /// to the nearest, a hairline beside it would show inside, as would
+    /// the box's own pixel each way, or the part of a pixel its edge
+    /// covers past the clip's. A walk leaves out such an item only where
+    /// its ink misses its clip, so the walks that leave it out and those
+    /// that keep it paint alike.
     #[inline]
     fn snap_item(
         &self,
@@ -18887,7 +19114,10 @@ impl Scene {
         if !moves && !clip_moves {
             return;
         }
-        if clip.is_some_and(|laid| !bounds.intersects(laid)) {
+        if let Some(laid) = *clip
+            && !bounds.intersects(laid)
+        {
+            *clip = Some(clip_within(laid, self.pixel_scale));
             return;
         }
         if clip_moves {
@@ -18918,6 +19148,7 @@ impl Scene {
                     | NodeKind::Quad(_)
                     | NodeKind::Panel { .. }
                     | NodeKind::Image(_)
+                    | NodeKind::Svg(_)
                     | NodeKind::Container(_)
             )
         {
@@ -19189,7 +19420,20 @@ struct AskedFor {
     /// What `paints_plainly` knows of the nodes that may paint otherwise,
     /// made at its first look.
     plain: std::cell::OnceCell<Box<std::cell::RefCell<PlainLook>>>,
+    /// The texts whose colour changed (`text_recolors`), made as a renderer
+    /// first reads them: a scene none reads notes none.
+    recolors: std::cell::OnceCell<TextRecolors>,
 }
+/// `Scene::text_recolors`: the texts noted, after `dropped` given up.
+#[derive(Default)]
+struct TextRecolors {
+    noted: Vec<NodeId>,
+    dropped: u64,
+}
+/// The most texts `TextRecolors` keeps: past them, a renderer behind
+/// looks over all it keeps.
+const TEXT_RECOLORS_KEPT: usize = 4096;
+
 #[derive(Default)]
 struct ResourceChanges {
     noted: Vec<NodeId>,
@@ -19339,6 +19583,19 @@ fn snap_items_entry(
 #[inline(never)]
 fn snap_clip(rect: Rect, scale: f32) -> Rect {
     snap_box(rect, scale)
+}
+/// `rect` in to the device pixels at `scale` it holds whole: the clip of
+/// an item sharing nothing with it (`Scene::snap_item`), whose scissor,
+/// put on pixels outward (zgx-gpu), then opens none its box touches.
+#[cold]
+#[inline(never)]
+fn clip_within(rect: Rect, scale: f32) -> Rect {
+    // (An edge an ulp off a pixel, as at 2.2x, is on it.)
+    let inward = |v: f32| (v * scale - 1e-3).ceil() / scale;
+    let outward = |v: f32| (v * scale + 1e-3).floor() / scale;
+    let (x, y) = (inward(rect.x), inward(rect.y));
+    let (right, bottom) = (outward(rect.x + rect.width), outward(rect.y + rect.height));
+    Rect::new(x, y, (right - x).max(0.), (bottom - y).max(0.))
 }
 /// `rect`'s edges on whole device pixels at `scale`, each on its own (boxes
 /// sharing an edge share it still): each edge to its nearest pixel, one
@@ -19714,6 +19971,13 @@ fn translucent(opacity: f32) -> bool {
 #[inline(always)]
 fn translucent_bits(opacity: f32) -> bool {
     opacity.to_bits().wrapping_sub(1) < 1f32.to_bits() - 1
+}
+/// Whether two boxes are the same, bit for bit: integer compares, no
+/// unordered case (a box `-0` wide against `0` differs, a look for nothing).
+#[inline(always)]
+fn same_box(a: Rect, b: Rect) -> bool {
+    [a.x, a.y, a.width, a.height].map(f32::to_bits)
+        == [b.x, b.y, b.width, b.height].map(f32::to_bits)
 }
 /// Whether either of two opacities (clamped, `finite_opacity`) may be at
 /// an end, 0 or 1, on their bits less one: 0's wrap to the largest, 1's is
@@ -20543,6 +20807,34 @@ mod tests {
             scene.append(long, NodeKind::Container(Layout::Row), Style::default());
         }
         assert!(scene.long_lists, "a long list's outgrowing is seen");
+    }
+    /// A long list's rows take their nodes' room at once, as many again as
+    /// its first row makes, not doubling as they come; freed slots are
+    /// taken before more are made.
+    #[test]
+    fn a_long_lists_nodes_take_their_room_at_once() {
+        use crate::compose::prelude::*;
+        let mut ui = crate::widgets::Ui::new(400., 300.);
+        let rows = (0..100).map(|i| row().child(text(format!("{i}"))).child(text("MB")));
+        ui.mount(column().children(rows));
+        let scene = ui.scene.borrow();
+        assert_eq!(
+            scene.slots.capacity(),
+            scene.slots.len(),
+            "300 nodes made into the room reserved for them, once"
+        );
+        drop(scene);
+        let mut scene = Scene::new(200., 200.);
+        let root = scene.root();
+        let gone = scene.append(root, NodeKind::Container(Layout::Column), Style::default());
+        scene.remove(gone);
+        scene.flush();
+        let (len, free, room) = (scene.slots.len(), scene.free.len(), scene.slots.capacity());
+        assert!(free > 0, "a freed slot");
+        scene.reserve_nodes(free);
+        assert_eq!(scene.slots.capacity(), room, "the freed slots hold them");
+        scene.reserve_nodes(free + room);
+        assert!(scene.slots.capacity() >= len + room, "room for the rest");
     }
     /// `given_size` reads the width and height `style` gives: a plain node's,
     /// one laid out otherwise than given (right to left), and a contents
@@ -29930,6 +30222,42 @@ mod local_transform_tests {
         );
         assert_eq!(&changed[2..5], &first_leaves[..]);
         assert_eq!(&changed[5..7], &[second, second_cell], "then the second's");
+    }
+    #[test]
+    fn text_recolors_name_the_texts_whose_colour_changed() {
+        let mut scene = Scene::new(100., 100.);
+        let root = scene.root();
+        let text = |s: &str, g: u8| NodeKind::Text {
+            text: s.into(),
+            color: Color(g, g, g, 255),
+            font_size: 13.,
+        };
+        let a = scene.append(root, text("a", 0), Style::default());
+        let b = scene.append(root, text("b", 0), Style::default());
+        // Unread, none are noted: a first read looks over all.
+        scene.set_kind(a, text("a", 10));
+        assert_eq!(scene.text_recolor_count(), 0);
+        let (count, since) = scene.text_recolors(None);
+        assert_eq!((count, since), (0, None));
+        scene.set_kind(a, text("a", 20));
+        scene.set_kind(b, text("b2", 0));
+        scene.set_kind(b, text("b2", 30));
+        assert_eq!(
+            scene.text_recolor_count(),
+            2,
+            "a colour alone, twice; a text alone, not"
+        );
+        assert_eq!(scene.text_recolors(Some(0)), (2, Some(&[a, b][..])));
+        assert_eq!(scene.text_recolors(Some(1)), (2, Some(&[b][..])));
+        assert_eq!(scene.text_recolors(Some(2)), (2, Some(&[][..])));
+        // Past the bound, a reader behind has missed some: none, look over all.
+        for g in 0..TEXT_RECOLORS_KEPT as u16 + 1 {
+            scene.set_kind(a, text("a", (g % 2) as u8 * 50 + 1));
+        }
+        let (count, since) = scene.text_recolors(Some(2));
+        assert_eq!(count, 2 + TEXT_RECOLORS_KEPT as u64 + 1);
+        assert_eq!(since, None);
+        assert_eq!(scene.text_recolors(Some(count)).1, Some(&[][..]));
     }
     #[test]
     fn resource_changes_name_the_nodes_whose_resources_changed() {

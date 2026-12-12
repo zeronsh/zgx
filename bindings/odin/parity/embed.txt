@@ -5,6 +5,17 @@ AudioEffect.at                                      audio_effect_at
 AudioEffect.fade                                    audio_effect_fade
 AudioEffect.remove                                  audio_effect_remove
 AudioEffect.set                                     audio_effect_set
+AudioStats.dropped                                  Audio_Stats.dropped
+AudioStats.dry                                      Audio_Stats.dry
+AudioStats.late                                     Audio_Stats.late
+AudioStats.peak                                     Audio_Stats.peak
+AudioStats.running                                  Audio_Stats.running
+AudioStats.starts                                   Audio_Stats.starts
+AudioStats.stolen                                   Audio_Stats.stolen
+AudioStats.stops                                    Audio_Stats.stops
+AudioStats.streams                                  Audio_Stats.streams
+AudioStats.underruns                                Audio_Stats.underruns
+AudioStats.voices                                   Audio_Stats.voices
 Bus.add_effect                                      bus_add_effect
 Bus.at                                              bus_at
 Bus.duck                                            bus_duck
@@ -12,6 +23,30 @@ Bus.fade                                            bus_fade
 Bus.gain                                            bus_gain
 Bus.mute                                            bus_mute
 Bus.solo                                            bus_solo
+Camera3D.fov                                        Camera3D.fov
+Camera3D.position                                   Camera3D.position
+Camera3D.target                                     Camera3D.target
+CompressorOptions.attack                            compressor.attack
+CompressorOptions.knee                              compressor.knee
+CompressorOptions.makeup                            compressor.makeup
+CompressorOptions.ratio                             compressor.ratio
+CompressorOptions.release                           compressor.release
+CompressorOptions.threshold                         compressor.threshold
+DelayOptions.dry                                    delay.dry
+DelayOptions.feedback                               delay.feedback
+DelayOptions.longest                                delay.longest
+DelayOptions.time                                   delay.time
+DelayOptions.wet                                    delay.wet
+DuckOptions.attack                                  Duck_Options.attack
+DuckOptions.depth                                   Duck_Options.depth
+DuckOptions.release                                 Duck_Options.release
+DuckOptions.threshold                               Duck_Options.threshold
+Environment3D.intensity                             scene_environment.intensity
+Environment3D.rotation                              scene_environment.degrees
+Environment3D.src                                   load_environment.path
+FilterOptions.cutoff                                low_pass.cutoff
+FilterOptions.resonance                             low_pass.resonance
+FilterOptions.slope                                 low_pass.slope
 GroupProps.on_click                                 scene_handle
 GroupProps.on_hover                                 scene_handle
 GroupProps.position                                 group
@@ -23,6 +58,13 @@ LightProps.ground                                   light
 LightProps.intensity                                light
 LightProps.kind                                     light
 LightProps.range                                    light
+Material3D.color                                    Material3D.color
+Material3D.double_sided                             Material3D.double_sided
+Material3D.emissive                                 Material3D.emissive
+Material3D.metallic                                 Material3D.metallic
+Material3D.opacity                                  Material3D.opacity
+Material3D.roughness                                Material3D.roughness
+Material3D.unlit                                    Material3D.unlit
 MeshProps.geometry                                  mesh
 MeshProps.height                                    mesh
 MeshProps.material                                  scene_set_material
@@ -45,6 +87,28 @@ NodeProps.sound                                     sound
 Object3DProps.position                              scene_set_transform
 Object3DProps.rotation                              scene_set_transform
 Object3DProps.scale                                 scene_set_transform
+Orbit3D.auto_rotate                                 auto_rotate
+Orbit3D.pan                                         orbit.pan
+Orbit3D.zoom                                        orbit.zoom
+PeakingOptions.frequency                            peaking.frequency
+PeakingOptions.gain                                 peaking.gain
+PeakingOptions.q                                    peaking.q
+PlayOptions.at                                      Play_Options.at
+PlayOptions.bus                                     Play_Options.bus
+PlayOptions.fade_in                                 Play_Options.fade_in
+PlayOptions.gain                                    Play_Options.gain
+PlayOptions.loop                                    Play_Options.loop
+PlayOptions.loop_end                                Play_Options.loop_end
+PlayOptions.loop_start                              Play_Options.loop_start
+PlayOptions.pan                                     Play_Options.pan
+PlayOptions.pitch                                   Play_Options.pitch
+PlayOptions.priority                                Play_Options.priority
+ReverbOptions.damping                               reverb.damping
+ReverbOptions.decay                                 reverb.decay
+ReverbOptions.dry                                   reverb.dry
+ReverbOptions.pre_delay                             reverb.pre_delay
+ReverbOptions.size                                  reverb.size
+ReverbOptions.wet                                   reverb.wet
 Scene3DProps.antialias                              scene_look
 Scene3DProps.background                             scene_background
 Scene3DProps.camera                                 scene_set_camera
@@ -58,6 +122,7 @@ Sound.duration                                      sound_duration
 Sound.error                                         sound_error
 Sound.ready                                         sound_ready
 Sound.with                                          sound_with
+SoundOptions.preload                                load_sound.preload
 Term.bell                                           term_bell
 Term.binding                                        term_binding
 Term.blur                                           blur_term
@@ -80,6 +145,34 @@ Term.rows                                           term_rows
 Term.snapshot                                       term_snapshot
 Term.status                                         term_status
 Term.title                                          term_title
+TermOptions.command                                 Term_Options.command
+TermOptions.cwd                                     Term_Options.cwd
+TermOptions.env                                     Term_Options.env
+TermOptions.font_size                               Term_Options.font_size
+TermOptions.on_bell                                 on_term_event
+TermOptions.on_clipboard_read                       on_term_clipboard_read
+TermOptions.on_close                                on_term_event
+TermOptions.on_command                              on_term_event
+TermOptions.on_exit                                 on_term_event
+TermOptions.on_notify                               on_term_event
+TermOptions.on_process                              on_term_event
+TermOptions.on_pwd                                  on_term_event
+TermOptions.on_title                                on_term_event
+TermStatus.app                                      Program_Status.app
+TermStatus.child_blocked                            Program_Status.child_blocked
+TermStatus.kind                                     Program_Status.kind
+TermStatus.msg                                      Program_Status.msg
+TermStatus.progress                                 Program_Status.progress
+TermStatus.since                                    Program_Status.since_ms
+TermStatus.state                                    Program_Status.state
+TermStatus.title                                    Program_Status.title
+Triangles3D.colors                                  Triangles3D.colors
+Triangles3D.face_colors                             Triangles3D.face_colors
+Triangles3D.face_normals                            Triangles3D.face_normals
+Triangles3D.flat                                    Triangles3D.flat
+Triangles3D.indices                                 Triangles3D.indices
+Triangles3D.normals                                 Triangles3D.normals
+Triangles3D.positions                               Triangles3D.positions
 Voice.at                                            voice_at
 Voice.crossfade                                     voice_crossfade
 Voice.fade                                          voice_fade
@@ -89,9 +182,11 @@ Voice.pitch                                         voice_pitch
 Voice.playing                                       voice_playing
 Voice.stop                                          voice_stop
 Web.back                                            web_back
+Web.back_list                                       web_history
 Web.blur                                            blur_web
 Web.can_go_back                                     web_can_go_back
 Web.can_go_forward                                  web_can_go_forward
+Web.clear_find                                      web_clear_find
 Web.clear_site_data                                 web_clear_site_data
 Web.close                                           close_web
 Web.devtools                                        web_devtools
@@ -100,19 +195,24 @@ Web.error                                           web_error
 Web.eval                                            web_eval
 Web.exit_full_screen                                web_exit_full_screen
 Web.favicon                                         web_favicon
+Web.find                                            web_find
 Web.focus                                           focus_web
 Web.focused                                         web_focused
 Web.forward                                         web_forward
+Web.forward_list                                    web_history
 Web.full_screen                                     web_full_screen
+Web.go_to_history                                   web_go_to_history
 Web.hovered_link                                    web_hovered_link
 Web.html                                            web_html
 Web.load                                            web_load
 Web.loading                                         web_loading
 Web.pointer                                         web_pointer
+Web.print                                           web_print
 Web.progress                                        web_progress
 Web.reload                                          web_reload
 Web.reload_ignoring_cache                           web_reload_ignoring_cache
 Web.run                                             web_run
+Web.set_navigation_policy                           web_navigation_policy
 Web.snapshot                                        web_snapshot
 Web.stop                                            web_stop
 Web.termination                                     web_termination
@@ -121,6 +221,26 @@ Web.title                                           web_title
 Web.unresponsive                                    web_unresponsive
 Web.url                                             web_url
 Web.zoom                                            web_zoom
+WebNavigation.kind                                  Navigation.kind
+WebNavigation.main_frame                            Navigation.main_frame
+WebNavigation.source_url                            Navigation.source
+WebNavigation.url                                   Navigation.url
+WebOptions.accelerated                              Web_Options.accelerated
+WebOptions.engine                                   Web_Options.ladybird
+WebOptions.favicons                                 Web_Options.favicons
+WebOptions.inspectable                              Web_Options.inspectable
+WebOptions.messages                                 Web_Options.messages
+WebOptions.new_windows                              Web_Options.new_windows
+WebOptions.profile                                  Web_Options.profile
+WebOptions.schemes                                  Web_Options.schemes
+WebOptions.scripts                                  Web_Options.scripts
+WebOptions.transparent                              Web_Options.transparent
+WebOptions.user_agent                               Web_Options.user_agent
+WebSchemeRequest.body                               Scheme_Request.body
+WebSchemeRequest.headers                            Scheme_Request.headers
+WebSchemeRequest.main_document_url                  Scheme_Request.main_document_url
+WebSchemeRequest.method                             Scheme_Request.method
+WebSchemeRequest.url                                Scheme_Request.url
 WebViewProps.base_url                               webview
 WebViewProps.html                                   webview
 WebViewProps.on_download                            on_web_download
@@ -151,52 +271,240 @@ audio.stats                                         audio_stats
 audio.ui_sounds_enabled                             ui_sounds_enabled
 rust:zgx_3d::Answer                                 orbit
 rust:zgx_3d::Camera                                 Camera3D
+rust:zgx_3d::Camera::looking_at                     Camera3D
+rust:zgx_3d::Camera::projection                     camera_matrices
+rust:zgx_3d::Camera::view                           camera_matrices
 rust:zgx_3d::Clearcoat                              scene_set_clearcoat
+rust:zgx_3d::Clearcoat::new                         scene_set_clearcoat
+rust:zgx_3d::Clearcoat::roughness                   scene_set_clearcoat
 rust:zgx_3d::Clip                                   model_clip_info
+rust:zgx_3d::Clip::duration                         model_clip_info
+rust:zgx_3d::Clip::name                             model_clip_info
 rust:zgx_3d::Environment                            Environment
+rust:zgx_3d::Environment::decode_hdr                environment_from_hdr
+rust:zgx_3d::Environment::from_cube                 environment_from_cube
+rust:zgx_3d::Environment::from_equirect             environment_from_equirect
+rust:zgx_3d::Environment::intensity                 scene_environment
+rust:zgx_3d::Environment::rotated                   scene_environment
+rust:zgx_3d::Environment::studio                    studio_environment
 rust:zgx_3d::Geometry                               mesh
+rust:zgx_3d::Geometry::bounds                       triangles_bounds
+rust:zgx_3d::Geometry::cone                         Mesh.shape
+rust:zgx_3d::Geometry::cuboid                       Mesh.shape
+rust:zgx_3d::Geometry::cylinder                     Mesh.shape
+rust:zgx_3d::Geometry::id                           not-for-apps: a renderer's key for its buffers; an Odin mesh is its Object3D
+rust:zgx_3d::Geometry::indices                      Triangles3D.indices
+rust:zgx_3d::Geometry::is_empty                     Triangles3D.positions
+rust:zgx_3d::Geometry::new                          Triangles3D
+rust:zgx_3d::Geometry::plane                        Mesh.shape
+rust:zgx_3d::Geometry::sphere                       Mesh.shape
+rust:zgx_3d::Geometry::torus                        Mesh.shape
+rust:zgx_3d::Geometry::vertices                     Triangles3D.positions
+rust:zgx_3d::Geometry::watch                        not-for-apps: a renderer's check that a geometry it uploaded is still alive
+rust:zgx_3d::Geometry::with_colors                  Triangles3D.colors
+rust:zgx_3d::Geometry::with_morph_targets           Triangles3D.morph_targets
+rust:zgx_3d::Geometry::with_second_uvs              Triangles3D.second_uvs
+rust:zgx_3d::Geometry::with_skin                    Triangles3D.joints
 rust:zgx_3d::Hit                                    Hit3D
 rust:zgx_3d::Light                                  Light3D
 rust:zgx_3d::LightId                                Light_Id
 rust:zgx_3d::MAX_JOINTS                             MAX_JOINTS
 rust:zgx_3d::Map                                    Map3D
 rust:zgx_3d::MapPlacement                           Placement3D
+rust:zgx_3d::MapPlacement::new                      Placement3D
+rust:zgx_3d::MapPlacement::offset                   Placement3D.offset
+rust:zgx_3d::MapPlacement::rotated                  Placement3D.rotation
+rust:zgx_3d::MapPlacement::scaled                   Placement3D.scale
+rust:zgx_3d::MapPlacement::uv_set                   Placement3D.uv_set
+rust:zgx_3d::MapPlacement::wrap                     Placement3D.wrap
 rust:zgx_3d::Mat4                                   scene_world_matrix
+rust:zgx_3d::Mat4::from_transform                   odin-core: linalg.matrix4_from_trs over a Transform3D's position, quaternion and scale
+rust:zgx_3d::Mat4::inverse                          odin-core: linalg.inverse on matrix[4, 4]f32
+rust:zgx_3d::Mat4::look_at                          camera_matrices
+rust:zgx_3d::Mat4::orthographic                     camera_matrices
+rust:zgx_3d::Mat4::perspective                      camera_matrices
+rust:zgx_3d::Mat4::project                          odin-core: a matrix[4, 4]f32 times [4]f32{x, y, z, 1}, divided by its w
 rust:zgx_3d::Material                               Material3D
+rust:zgx_3d::Material::rgb                          Material3D.color
+rust:zgx_3d::Material::with                         Material3D.metallic
 rust:zgx_3d::Model                                  Model
+rust:zgx_3d::Model::bounds                          model_bounds
+rust:zgx_3d::Model::clip                            model_clip_info
+rust:zgx_3d::Model::clips                           model_clips
+rust:zgx_3d::Model::from_bytes                      model_from_bytes
+rust:zgx_3d::Model::from_bytes_with                 load_model
 rust:zgx_3d::ModelError                             model_error
 rust:zgx_3d::MorphTarget                            Triangles3D
+rust:zgx_3d::MorphTarget::new                       Triangles3D.morph_positions
+rust:zgx_3d::MorphTarget::with_normals              Triangles3D.morph_normals
 rust:zgx_3d::Object                                 Mesh
+rust:zgx_3d::Object::at                             Transform3D.position
+rust:zgx_3d::Object::child_of                       Mesh.parent
+rust:zgx_3d::Object::group                          group
+rust:zgx_3d::Object::mesh                           mesh
+rust:zgx_3d::Object::transformed                    Transform3D
 rust:zgx_3d::ObjectId                               Object3D
 rust:zgx_3d::Orbit                                  orbit
+rust:zgx_3d::Orbit::camera                          orbit
+rust:zgx_3d::Orbit::drag                            orbit
+rust:zgx_3d::Orbit::pan                             orbit
+rust:zgx_3d::Orbit::zoom                            orbit
 rust:zgx_3d::OrbitControls                          orbit
+rust:zgx_3d::OrbitControls::coast                   orbit
+rust:zgx_3d::OrbitControls::coasting                orbit
+rust:zgx_3d::OrbitControls::handle                  orbit
+rust:zgx_3d::OrbitControls::new                     orbit
 rust:zgx_3d::POINT_LIGHTS                           POINT_LIGHTS
 rust:zgx_3d::Placed                                 model
+rust:zgx_3d::Placed::cameras                        model_cameras
+rust:zgx_3d::Placed::lights                         model_lights
+rust:zgx_3d::Placed::pose                           model_clip
 rust:zgx_3d::Quat                                   Transform3D
+rust:zgx_3d::Quat::from_axis_angle                  odin-core: linalg.quaternion_angle_axis_f32 (Transform3D.quaternion)
+rust:zgx_3d::Quat::from_euler                       Transform3D.rotation
+rust:zgx_3d::Quat::normalized                       odin-core: linalg.normalize on quaternion128
+rust:zgx_3d::Quat::rotate                           odin-core: linalg.mul(quaternion128, Vec3)
 rust:zgx_3d::Skin                                   scene_set_skin
+rust:zgx_3d::Skin::new                              scene_set_skin
 rust:zgx_3d::Specular                               scene_set_specular
+rust:zgx_3d::Specular::color                        scene_set_specular
+rust:zgx_3d::Specular::ior                          scene_set_specular
+rust:zgx_3d::Specular::new                          scene_set_specular
 rust:zgx_3d::Spot                                   scene_set_spot
+rust:zgx_3d::Spot::new                              scene_set_spot
 rust:zgx_3d::Texture                                Texture
+rust:zgx_3d::Texture::decode                        decode_texture
+rust:zgx_3d::Texture::from_rgba8                    texture_from_pixels
+rust:zgx_3d::Texture::height                        texture_size
+rust:zgx_3d::Texture::id                            not-for-apps: a renderer's key for its upload; an Odin texture is its handle
+rust:zgx_3d::Texture::width                         texture_size
 rust:zgx_3d::ToneMapping                            Tone_Mapping
 rust:zgx_3d::Transform                              Transform3D
+rust:zgx_3d::Transform::at                          Transform3D.position
+rust:zgx_3d::Transform::matrix                      odin-core: linalg.matrix4_from_trs over its position, quaternion and scale
 rust:zgx_3d::Transmission                           Transmission3D
+rust:zgx_3d::Transmission::ior                      Transmission3D.ior
+rust:zgx_3d::Transmission::new                      Transmission3D.factor
+rust:zgx_3d::Transmission::volume                   Transmission3D.thickness
 rust:zgx_3d::Vec3                                   Vec3
+rust:zgx_3d::Vec3::cross                            odin-core: linalg.cross on Vec3 ([3]f32)
+rust:zgx_3d::Vec3::dot                              odin-core: linalg.dot on Vec3 ([3]f32)
+rust:zgx_3d::Vec3::is_finite                        odin-core: math.is_nan and math.is_inf on each of a Vec3's numbers
+rust:zgx_3d::Vec3::length                           odin-core: linalg.length on Vec3 ([3]f32)
+rust:zgx_3d::Vec3::max                              odin-core: linalg.max on Vec3 ([3]f32)
+rust:zgx_3d::Vec3::min                              odin-core: linalg.min on Vec3 ([3]f32)
+rust:zgx_3d::Vec3::normalized                       odin-core: linalg.normalize0 on Vec3 ([3]f32)
+rust:zgx_3d::Vec3::scaled                           odin-core: a Vec3 times a number
+rust:zgx_3d::Vec3::to_array                         odin-core: a Vec3 is [3]f32
 rust:zgx_3d::Vertex                                 Triangles3D
 rust:zgx_3d::World                                  Scene
+rust:zgx_3d::World::add                             mesh
+rust:zgx_3d::World::add_light                       light
+rust:zgx_3d::World::add_model                       model
+rust:zgx_3d::World::camera                          scene_camera
+rust:zgx_3d::World::clearcoat                       scene_clearcoat
+rust:zgx_3d::World::map                             scene_map
+rust:zgx_3d::World::map_placement                   scene_map
+rust:zgx_3d::World::new                             scene
+rust:zgx_3d::World::object                          scene_object
+rust:zgx_3d::World::pick                            scene_pick
+rust:zgx_3d::World::place_model                     model
+rust:zgx_3d::World::remove                          scene_remove
+rust:zgx_3d::World::remove_light                    scene_remove_light
+rust:zgx_3d::World::revision                        not-for-apps: a renderer's count of changes, to redraw only after one
+rust:zgx_3d::World::set_alpha_cutoff                scene_set_alpha_cutoff
+rust:zgx_3d::World::set_background                  scene_background
+rust:zgx_3d::World::set_background_linear           scene_background
+rust:zgx_3d::World::set_camera                      scene_set_camera
+rust:zgx_3d::World::set_clearcoat                   scene_set_clearcoat
+rust:zgx_3d::World::set_double_sided                scene_set_double_sided
+rust:zgx_3d::World::set_environment                 scene_environment
+rust:zgx_3d::World::set_exposure                    scene_exposure
+rust:zgx_3d::World::set_light                       scene_set_light
+rust:zgx_3d::World::set_light_parent                Light3D.parent
+rust:zgx_3d::World::set_map                         scene_set_map
+rust:zgx_3d::World::set_map_placement               scene_set_map
+rust:zgx_3d::World::set_material                    scene_set_material
+rust:zgx_3d::World::set_morph_weight                scene_set_morph_weights
+rust:zgx_3d::World::set_morph_weights               scene_set_morph_weights
+rust:zgx_3d::World::set_samples                     Scene_Look.aliased
+rust:zgx_3d::World::set_shadows                     Scene_Look.shadows
+rust:zgx_3d::World::set_skin                        scene_set_skin
+rust:zgx_3d::World::set_specular                    scene_set_specular
+rust:zgx_3d::World::set_spot                        scene_set_spot
+rust:zgx_3d::World::set_texture                     scene_set_map
+rust:zgx_3d::World::set_tone_mapping                Scene_Look.tone_mapping
+rust:zgx_3d::World::set_transform                   scene_set_transform
+rust:zgx_3d::World::set_transmission                scene_set_transmission
+rust:zgx_3d::World::specular                        scene_specular
+rust:zgx_3d::World::texture                         scene_map
+rust:zgx_3d::World::transmission                    scene_transmission
+rust:zgx_3d::World::update                          scene_object
+rust:zgx_3d::World::view                            not-for-apps: the GPU view a renderer draws into; Odin shows a scene with scene3d
+rust:zgx_3d::World::world_matrix                    scene_world_matrix
 rust:zgx_3d::Wrap                                   Wrap3D
 rust:zgx_3d::srgb_to_linear                         srgb_to_linear
 rust:zgx_3d::vec3                                   Vec3
 rust:zgx_audio::Audio                               audio_offline
+rust:zgx_audio::Audio::add_bus                      add_bus
+rust:zgx_audio::Audio::block_times                  audio_block_times
+rust:zgx_audio::Audio::bus                          bus
+rust:zgx_audio::Audio::device_error                 audio_device_error
+rust:zgx_audio::Audio::latency                      Audio_Stats.latency
+rust:zgx_audio::Audio::load                         load_sound
+rust:zgx_audio::Audio::master                       bus
+rust:zgx_audio::Audio::new                          play_sound
+rust:zgx_audio::Audio::now                          audio_now
+rust:zgx_audio::Audio::offline                      audio_offline
+rust:zgx_audio::Audio::on_voices_ended              audio_update
+rust:zgx_audio::Audio::play                         play_sound
+rust:zgx_audio::Audio::prewarm                      audio_prewarm
+rust:zgx_audio::Audio::pulled                       audio_pulled
+rust:zgx_audio::Audio::rate                         audio_rate
+rust:zgx_audio::Audio::seconds                      audio_rate
+rust:zgx_audio::Audio::set_ui_sounds                set_ui_sounds
+rust:zgx_audio::Audio::settle                       audio_render
+rust:zgx_audio::Audio::stats                        audio_stats
+rust:zgx_audio::Audio::stream                       play_music
+rust:zgx_audio::Audio::take_ended                   voice_playing
+rust:zgx_audio::Audio::ui_sounds_enabled            ui_sounds_enabled
+rust:zgx_audio::Audio::update                       audio_update
+rust:zgx_audio::Audio::voices_playing               Audio_Stats.voices
+rust:zgx_audio::Audio::with_device                  audio_pulled
 rust:zgx_audio::Bus                                 Bus
+rust:zgx_audio::Bus::add_effect                     bus_add_effect
+rust:zgx_audio::Bus::add_effect_keyed               Custom_Effect.side
+rust:zgx_audio::Bus::at                             bus_at
+rust:zgx_audio::Bus::drive                          bus_gain
+rust:zgx_audio::Bus::duck                           bus_duck
+rust:zgx_audio::Bus::fade_to                        bus_fade
+rust:zgx_audio::Bus::level                          bus_level
+rust:zgx_audio::Bus::mute                           bus_mute
+rust:zgx_audio::Bus::name                           bus_name
+rust:zgx_audio::Bus::set_gain                       bus_gain
+rust:zgx_audio::Bus::set_metered                    bus_level
+rust:zgx_audio::Bus::solo                           bus_solo
 rust:zgx_audio::BusDrive                            bus_gain
+rust:zgx_audio::BusDrive::set                       bus_gain
 rust:zgx_audio::Checked                             not-for-apps: a Rust global allocator catching allocation in Rust effects; a C or Odin binary installs none
 rust:zgx_audio::Config                              Audio_Config
+rust:zgx_audio::Config::check                       audio_offline
 rust:zgx_audio::Context                             effect_value
+rust:zgx_audio::Context::format                     effect_block
+rust:zgx_audio::Context::frames                     effect_block
+rust:zgx_audio::Context::side_chain                 effect_side_chain
+rust:zgx_audio::Context::time                       effect_block
+rust:zgx_audio::Context::value                      effect_value
+rust:zgx_audio::Context::value_at                   effect_value_at
+rust:zgx_audio::Context::values                     effect_value_at
 rust:zgx_audio::Cpal                                not-for-apps: the default output's backend, the app engine's own; an app with its own output pulls frames (audio_pulled)
 rust:zgx_audio::Curve                               Curve
 rust:zgx_audio::Device                              not-for-apps: a backend for the default output (no device listing or choice in zgx-audio); an own output pulls (audio_pulled), failures read with audio_device_error
 rust:zgx_audio::Effect                              bus_add_custom_effect
 rust:zgx_audio::EffectHandle                        Audio_Effect
+rust:zgx_audio::EffectHandle::at                    audio_effect_at
+rust:zgx_audio::EffectHandle::remove                audio_effect_remove
+rust:zgx_audio::EffectHandle::set                   audio_effect_set
 rust:zgx_audio::Error                               sound_error
 rust:zgx_audio::Format                              Effect_Prepare
 rust:zgx_audio::Interpolation                       Interpolation
@@ -205,22 +513,122 @@ rust:zgx_audio::MAX_GAIN                            MAX_GAIN
 rust:zgx_audio::MAX_SAMPLE                          MAX_SAMPLE
 rust:zgx_audio::MAX_VOICES                          MAX_VOICES
 rust:zgx_audio::Offline                             audio_render
+rust:zgx_audio::Offline::channels                   Audio_Config.channels
+rust:zgx_audio::Offline::frames                     audio_render
+rust:zgx_audio::Offline::render                     audio_render
+rust:zgx_audio::Offline::render_now                 audio_render
 rust:zgx_audio::PanLaw                              Pan_Law
 rust:zgx_audio::Parameter                           Effect_Parameter
 rust:zgx_audio::Play                                Play_Options
+rust:zgx_audio::Play::at                            Play_Options.at
+rust:zgx_audio::Play::bus                           Play_Options.bus
+rust:zgx_audio::Play::cutoff                        Play_Options.cutoff
+rust:zgx_audio::Play::fade_in                       Play_Options.fade_in
+rust:zgx_audio::Play::gain                          Play_Options.gain
+rust:zgx_audio::Play::law                           Play_Options.law
+rust:zgx_audio::Play::loop_frames                   Play_Options.loop_start
+rust:zgx_audio::Play::looping                       Play_Options.loop
+rust:zgx_audio::Play::new                           Play_Options
+rust:zgx_audio::Play::offset                        Play_Options.offset
+rust:zgx_audio::Play::pan                           Play_Options.pan
+rust:zgx_audio::Play::pitch                         Play_Options.pitch
+rust:zgx_audio::Play::priority                      Play_Options.priority
+rust:zgx_audio::Play::send                          Play_Options.sends
 rust:zgx_audio::Pull                                audio_pulled
+rust:zgx_audio::Pull::channels                      Audio_Config.channels
+rust:zgx_audio::Pull::fill                          audio_pull_fill
+rust:zgx_audio::Pull::running                       audio_pull_running
+rust:zgx_audio::Pull::set_rate                      audio_pull_set_rate
 rust:zgx_audio::Ramp                                voice_fade
+rust:zgx_audio::Ramp::curve                         voice_fade
+rust:zgx_audio::Ramp::ms                            voice_fade
+rust:zgx_audio::Ramp::seconds                       voice_fade
 rust:zgx_audio::Renderer                            not-for-apps: what a Device fills blocks with; an own output pulls frames (audio_pulled)
 rust:zgx_audio::Sound                               Sound
+rust:zgx_audio::Sound::channels                     sound_format
+rust:zgx_audio::Sound::duration                     sound_duration
+rust:zgx_audio::Sound::frames                       sound_format
+rust:zgx_audio::Sound::from_samples                 sound_from_samples
+rust:zgx_audio::Sound::rate                         sound_format
 rust:zgx_audio::Source                              load_sound_bytes
+rust:zgx_audio::Source::bytes                       load_sound_bytes
+rust:zgx_audio::Source::file                        load_sound
 rust:zgx_audio::Stats                               Audio_Stats
 rust:zgx_audio::Stopping                            not-for-apps: how the Cpal backend stops (pause or close), the app engine's own
 rust:zgx_audio::Time                                audio_now
 rust:zgx_audio::Timing                              audio_stats
 rust:zgx_audio::Voice                               Voice
+rust:zgx_audio::Voice::at                           voice_at
+rust:zgx_audio::Voice::id                           voice_id
+rust:zgx_audio::Voice::playing                      voice_playing
+rust:zgx_audio::Voice::set_cutoff                   voice_cutoff
+rust:zgx_audio::Voice::set_gain                     voice_gain
+rust:zgx_audio::Voice::set_pan                      voice_pan
+rust:zgx_audio::Voice::set_pitch                    voice_pitch
+rust:zgx_audio::Voice::set_send                     voice_send
+rust:zgx_audio::Voice::stop                         voice_stop
+rust:zgx_audio::Voice::stop_after                   voice_stop
 rust:zgx_audio::effects                             low_pass
+rust:zgx_audio::effects::BLOCK                      not-for-apps: the binaural effect's partition size, inside it
+rust:zgx_audio::effects::Binaural                   bus_add_binaural
+rust:zgx_audio::effects::Binaural::facing           bus_add_binaural
+rust:zgx_audio::effects::Binaural::new              bus_add_binaural
+rust:zgx_audio::effects::Binaural::spherical        bus_add_binaural
+rust:zgx_audio::effects::Compressor                 compressor
+rust:zgx_audio::effects::Compressor::knee           compressor
+rust:zgx_audio::effects::Compressor::new            compressor
+rust:zgx_audio::effects::Compressor::times          compressor
+rust:zgx_audio::effects::Delay                      delay
+rust:zgx_audio::effects::Delay::feedback            delay
+rust:zgx_audio::effects::Delay::mix                 delay
+rust:zgx_audio::effects::Delay::new                 delay
+rust:zgx_audio::effects::Duck                       bus_duck
+rust:zgx_audio::effects::Duck::new                  Duck_Options
+rust:zgx_audio::effects::Duck::threshold            Duck_Options.threshold
+rust:zgx_audio::effects::FLAT                       low_pass
+rust:zgx_audio::effects::HEAD_RADIUS                bus_add_binaural
+rust:zgx_audio::effects::HighPass                   high_pass
+rust:zgx_audio::effects::HrtfSet                    Hrtf_Set
+rust:zgx_audio::effects::HrtfSet::new               hrtf_set
+rust:zgx_audio::effects::HrtfSet::spherical_head    bus_add_binaural
+rust:zgx_audio::effects::LowPass                    low_pass
+rust:zgx_audio::effects::Peaking                    peaking
+rust:zgx_audio::effects::Peaking::new               peaking
+rust:zgx_audio::effects::Reverb                     reverb
+rust:zgx_audio::effects::Reverb::damping            reverb
+rust:zgx_audio::effects::Reverb::mix                reverb
+rust:zgx_audio::effects::Reverb::new                reverb
+rust:zgx_audio::effects::Reverb::pre_delay          reverb
+rust:zgx_audio::effects::Slope                      low_pass
 rust:zgx_audio::spatial                             emitter_update
+rust:zgx_audio::spatial::Cone                       Cone
+rust:zgx_audio::spatial::Cone::gain                 cone_gain
+rust:zgx_audio::spatial::Cone::new                  Cone
+rust:zgx_audio::spatial::Emitter                    Emitter
+rust:zgx_audio::spatial::Emitter::new               Emitter
+rust:zgx_audio::spatial::Emitter::place             emitter_place
+rust:zgx_audio::spatial::Emitter::update            emitter_update
+rust:zgx_audio::spatial::Emitter::update_at         emitter_update
+rust:zgx_audio::spatial::Falloff                    Falloff
+rust:zgx_audio::spatial::Falloff::custom            Falloff.curve
+rust:zgx_audio::spatial::Falloff::exponential       Falloff_Kind
+rust:zgx_audio::spatial::Falloff::gain              falloff_gain
+rust:zgx_audio::spatial::Falloff::inverse           Falloff_Kind
+rust:zgx_audio::spatial::Falloff::linear            Falloff_Kind
+rust:zgx_audio::spatial::Listener                   Listener
+rust:zgx_audio::spatial::Listener::pan              listener_pan
+rust:zgx_audio::spatial::Placement                  Placement
+rust:zgx_audio::spatial::SPEED_OF_SOUND             SPEED_OF_SOUND
+rust:zgx_audio::spatial::Vec3                       odin-core: a point in space is [3]f32
+rust:zgx_audio::spatial::air_cutoff                 air_cutoff
+rust:zgx_audio::spatial::doppler                    doppler
+rust:zgx_audio::spatial::equal_power                equal_power
+rust:zgx_audio::spatial::vbap                       vbap
 rust:zgx_audio::wav                                 wav_write
+rust:zgx_audio::wav::Encoding                       Wav_Encoding
+rust:zgx_audio::wav::Wav                            wav_read
+rust:zgx_audio::wav::read                           wav_read
+rust:zgx_audio::wav::write                          wav_write
 rust:zgx_desktop::AudioEvent                        ui_sounds_enabled
 rust:zgx_desktop::AudioListening                    voice_playing
 rust:zgx_desktop::ForegroundProcess                 Foreground_Process
@@ -235,55 +643,162 @@ rust:zgx_desktop::terminal_processes_changed        term_processes_changed
 rust:zgx_desktop::terminal_processes_pushed         term_processes_pushed
 rust:zgx_desktop::zgx_audio                         not-for-apps: zgx-audio re-exported; each of its items has its own line
 rust:zgx_terminal::ClipboardRequest                 Session_Clipboard
+rust:zgx_terminal::ClipboardRequest::reply          answer_session_clipboard
 rust:zgx_terminal::EngineTerminal                   not-for-apps: the engine drawing a terminal, a desktop host's backend; apps show one with terminal
 rust:zgx_terminal::Foreground                       Foreground_Process
 rust:zgx_terminal::GridSize                         Grid_Size
+rust:zgx_terminal::GridSize::new                    Grid_Size
 rust:zgx_terminal::Listener                         not-for-apps: the engine's event sink inside a session; apps read what it heard with session_events
 rust:zgx_terminal::Palette                          Term_Palette
+rust:zgx_terminal::Palette::color                   term_palette_color
 rust:zgx_terminal::Progress                         Session_Progress
-rust:zgx_terminal::Replay                           not-for-apps: a doc(hidden) bench and test hook
+rust:zgx_terminal::Progress::fraction               Session_Event.value
 rust:zgx_terminal::Session                          Session
+rust:zgx_terminal::Session::exited                  session_exited
+rust:zgx_terminal::Session::foreground_pid          session_foreground_pid
+rust:zgx_terminal::Session::image                   not-for-apps: the pictures programs send (kitty graphics, sixel), which ui.terminal's painter draws; session_shows_pictures says whether they can arrive
+rust:zgx_terminal::Session::is_idle                 session_idle
+rust:zgx_terminal::Session::pid                     session_pid
+rust:zgx_terminal::Session::resize                  session_resize
+rust:zgx_terminal::Session::set_palette             session_set_palette
+rust:zgx_terminal::Session::size                    session_size
+rust:zgx_terminal::Session::spawn                   spawn_session
+rust:zgx_terminal::Session::take_events             session_events
+rust:zgx_terminal::Session::term                    session_screen
+rust:zgx_terminal::Session::write                   session_write
 rust:zgx_terminal::SessionEvent                     Session_Event
 rust:zgx_terminal::SessionOptions                   Session_Options
 rust:zgx_terminal::Term                             Term
 rust:zgx_terminal::alacritty_terminal               not-for-apps: a Rust re-export of the engine's parser crate; each item apps use has its own line
 rust:zgx_terminal::dim                              not-for-apps: a colour helper of the engine's painting (SGR 2); no app calls it
-rust:zgx_terminal::front                            not-for-apps: a module; each of its items has its own line
+rust:zgx_terminal::front                            resolve_term_processes
+rust:zgx_terminal::front::changed                   term_processes_changed
+rust:zgx_terminal::front::resolve_with              resolve_term_processes
+rust:zgx_terminal::front::set_pushed                term_processes_pushed
 rust:zgx_terminal::is_engine_drawn                  not-for-apps: whether a desktop host's engine draws a terminal, for the host itself
 rust:zgx_terminal::process_name                     process_name
-rust:zgx_terminal::reads                            not-for-apps: a doc(hidden) bench and test hook
-rust:zgx_terminal::replay_terminal                  not-for-apps: a doc(hidden) bench and test hook
-rust:zgx_terminal::replay_terminal_with_scrollback  not-for-apps: a doc(hidden) bench and test hook
 rust:zgx_terminal::terminal_view                    terminal
 rust:zgx_video::AudioClip                           film_audio
 rust:zgx_video::Composition                         video_compositions
 rust:zgx_video::Event                               player_listen
 rust:zgx_video::Film                                video_film
+rust:zgx_video::Film::draw                          film_draw
+rust:zgx_video::Film::draw_output                   film_draw
+rust:zgx_video::Film::output_frame                  film_frames
+rust:zgx_video::Film::output_frames                 film_frames
+rust:zgx_video::Film::skips_frames                  film_skips_frames
+rust:zgx_video::Film::step_to                       film_step_to
+rust:zgx_video::Film::step_to_composition_frame     film_step_to.composition
+rust:zgx_video::Film::ticks                         film_frames
+rust:zgx_video::Film::wait_for_holds                film_draw.hold_timeout
 rust:zgx_video::Format                              Video_Format
+rust:zgx_video::Format::has_alpha                   video_format_has_alpha
+rust:zgx_video::Format::is_encoded                  video_format_is_encoded
+rust:zgx_video::Format::named                       video_format_named
+rust:zgx_video::Format::of_path                     video_format_of_path
 rust:zgx_video::Player                              video_player
+rust:zgx_video::Player::expose                      not-for-apps: lends a Rust host's player to a Luau script it runs (host:<name>); an Odin app shows player_view itself
+rust:zgx_video::Player::listen                      player_listen
+rust:zgx_video::Player::looping                     player_loop
+rust:zgx_video::Player::new                         video_player
+rust:zgx_video::Player::open                        player_open
+rust:zgx_video::Player::play                        player_play
+rust:zgx_video::Player::reload                      player_reload
+rust:zgx_video::Player::seek                        player_seek
+rust:zgx_video::Player::view                        player_view
+rust:zgx_video::Player::watch                       player_watch
 rust:zgx_video::Progress                            render_view
 rust:zgx_video::RenderOptions                       Video_Render_Options
+rust:zgx_video::RenderOptions::timing               video_ticks
 rust:zgx_video::Report                              Video_Render_Report
 rust:zgx_video::ScriptStage                         script_film
+rust:zgx_video::ScriptStage::audio                  film_audio
+rust:zgx_video::ScriptStage::composition            film_composition
+rust:zgx_video::ScriptStage::host                   not-for-apps: the Luau host running a script film's composition, zgx-script's own; Odin reads the film through film procs
+rust:zgx_video::ScriptStage::new                    script_film
+rust:zgx_video::ScriptStage::tracks                 film_tracks
+rust:zgx_video::ScriptStage::with                   script_film
 rust:zgx_video::Stage                               video_stage
+rust:zgx_video::Stage::draw                         stage_draw
+rust:zgx_video::Stage::frame                        stage_frame
+rust:zgx_video::Stage::handle                       not-for-apps: Rust's handle on the stage's mounted view; an Odin stage's view is its build's tree, read through stage procs
+rust:zgx_video::Stage::lay_out_again                stage_settle
+rust:zgx_video::Stage::new                          video_stage
+rust:zgx_video::Stage::options                      video_stage.options
+rust:zgx_video::Stage::pixel_size                   stage_pixel_size
+rust:zgx_video::Stage::settle                       stage_settle
+rust:zgx_video::Stage::step                         stage_step
+rust:zgx_video::Stage::step_to                      stage_step_to
+rust:zgx_video::Stage::time_of                      stage_time_of
+rust:zgx_video::Stage::ui                           not-for-apps: Rust's document of the stage's view; an Odin stage's view is its build's tree, read through stage procs
 rust:zgx_video::StageOptions                        Video_Stage_Options
 rust:zgx_video::Still                               render_still
+rust:zgx_video::Still::write_png                    write_still_png
 rust:zgx_video::Ticks                               video_ticks
+rust:zgx_video::Ticks::of                           video_ticks
+rust:zgx_video::Ticks::stage_fps                    Video_Ticks.per_frame
 rust:zgx_video::Timing                              Video_Render_Options
 rust:zgx_video::Track                               film_tracks
 rust:zgx_video::analysis                            video_bars
+rust:zgx_video::analysis::Bars                      Video_Bars
+rust:zgx_video::analysis::bars                      video_bars
+rust:zgx_video::analysis::level                     video_level
+rust:zgx_video::analysis::waveform                  video_waveform
 rust:zgx_video::audio                               mix_video_audio
+rust:zgx_video::audio::SAMPLE_RATE                  VIDEO_SAMPLE_RATE
+rust:zgx_video::audio::Sound                        Video_Sound
+rust:zgx_video::audio::decode                       decode_video_sound
+rust:zgx_video::audio::mix                          mix_video_audio
+rust:zgx_video::audio::mixed_file                   write_wav
+rust:zgx_video::audio::write_wav                    write_wav
 rust:zgx_video::captions                            parse_captions
+rust:zgx_video::captions::Cue                       Video_Cue
+rust:zgx_video::captions::parse                     parse_captions
 rust:zgx_video::clip                                not-for-apps: what a Luau composition's `video.clip` places, decoded and drawn by its script's film (script_film); a view built in Rust or Odin has no clips
 rust:zgx_video::compose                             render_view
+rust:zgx_video::compose::Clock                      Video_Clock
+rust:zgx_video::compose::Clock::get                 clock_frame
+rust:zgx_video::compose::Clock::map                 clock_map
+rust:zgx_video::compose::Clock::progress            clock_progress
+rust:zgx_video::compose::Clock::seconds             clock_seconds
+rust:zgx_video::compose::Clock::spring              clock_spring
+rust:zgx_video::compose::Ease                       Video_Ease
+rust:zgx_video::compose::Interpolate                video_interpolate
+rust:zgx_video::compose::RustComposition            Video_Composition
+rust:zgx_video::compose::Spring                     Video_Spring
+rust:zgx_video::compose::clock_of                   Video_Build.clock
+rust:zgx_video::compose::eases                      Video_Ease
+rust:zgx_video::compose::interpolate                video_interpolate
+rust:zgx_video::compose::render_view                render_view
+rust:zgx_video::compose::sequence                   video_sequence
+rust:zgx_video::compose::spring                     video_spring
 rust:zgx_video::compositions                        video_compositions
 rust:zgx_video::encode                              start_encode
+rust:zgx_video::encode::EncodeOptions               Encode_Options
+rust:zgx_video::encode::Pixels                      encode_frame.pixels
+rust:zgx_video::encode::Sink                        Video_Sink
+rust:zgx_video::encode::Sink::buffer                odin-core: a buffer the encoder has finished with, to reuse; an Odin app passes encode_frame its own slice, reused as it likes
+rust:zgx_video::encode::Sink::finish                finish_encode
+rust:zgx_video::encode::Sink::push                  encode_frame
+rust:zgx_video::encode::Sink::start                 start_encode
+rust:zgx_video::encode::concat                      concat_encoded
+rust:zgx_video::encode::ffmpeg                      ffmpeg_path
+rust:zgx_video::encode::straighten                  straighten_pixels
 rust:zgx_video::film                                video_film
 rust:zgx_video::player                              video_player
 rust:zgx_video::render                              render_video
+rust:zgx_video::render::is_sequence                 video_is_sequence
 rust:zgx_video::render_still                        render_still
 rust:zgx_video::script                              script_film
+rust:zgx_video::script::RENDER_LIMITS               not-for-apps: the script time limits a render's Luau hosts run under, which script_film and render_video set themselves
+rust:zgx_video::script::ScriptWatch                 Video_Script_Watch
+rust:zgx_video::script::ScriptWatch::compositions   script_watch_compositions
+rust:zgx_video::script::ScriptWatch::follow         video_script_watch
+rust:zgx_video::script::ScriptWatch::new            video_script_watch
+rust:zgx_video::script::entry_of                    video_entry_of
+rust:zgx_video::script::fonts_beside                script_film
 rust:zgx_video::stage                               video_stage
+rust:zgx_video::stage::Setting                      Video_Build
 rust:zgx_video::studio                              not-for-apps: the `zgx video studio` app (a player with a timeline and a props panel); its player is video_player
 ui.command                                          command
 ui.group                                            group
@@ -295,3 +810,208 @@ ui.term                                             term
 ui.terminal                                         terminal
 ui.web                                              web
 ui.webview                                          webview
+
+rust:zgx::web_view                                 webview
+rust:zgx::web_view::DownloadRequest                      Download
+rust:zgx::web_view::DownloadRequest::new                 not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::DownloadResponder                    save_download
+rust:zgx::web_view::DownloadResponder::cancel            cancel_download
+rust:zgx::web_view::DownloadResponder::new               not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::DownloadResponder::save_to           save_download
+rust:zgx::web_view::DownloadStatus                       Download_State
+rust:zgx::web_view::DownloadStatusFn                     save_download
+rust:zgx::web_view::FindOptions                          web_find
+rust:zgx::web_view::FindOptions::backwards               web_find
+rust:zgx::web_view::FindOptions::case_sensitive          web_find
+rust:zgx::web_view::FindResult                           web_find
+rust:zgx::web_view::HistoryItem                          History_Item
+rust:zgx::web_view::NavigationKind                       Navigation_Kind
+rust:zgx::web_view::NavigationRequest                    Navigation
+rust:zgx::web_view::PageViews                            not-for-apps: how a desktop host makes the platform's page for a web view node (WebKit, WebView2, WebKitGTK) before it mounts
+rust:zgx::web_view::PageViews::new                       not-for-apps: how a desktop host makes the platform's page for a web view node (WebKit, WebView2, WebKitGTK) before it mounts
+rust:zgx::web_view::SchemeHandler                        Scheme
+rust:zgx::web_view::SchemeHandler::new                   Scheme
+rust:zgx::web_view::SchemeRequest                        Scheme_Request
+rust:zgx::web_view::SchemeResponder                      Scheme_Answer
+rust:zgx::web_view::SchemeResponder::new                 not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::SchemeResponder::respond             scheme_respond
+rust:zgx::web_view::SchemeResponse                       scheme_respond
+rust:zgx::web_view::ScriptResult                         web_eval
+rust:zgx::web_view::UserScript                           User_Script
+rust:zgx::web_view::WeakWebView                          Web
+rust:zgx::web_view::WeakWebView::upgrade                 Web
+rust:zgx::web_view::WebProfile                           Web_Options.profile
+rust:zgx::web_view::WebView                              Web
+rust:zgx::web_view::WebView::allows                      not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::attach                      not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::back_list                   web_history
+rust:zgx::web_view::WebView::backend                     not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::blur                        blur_web
+rust:zgx::web_view::WebView::can_go_back                 web_can_go_back
+rust:zgx::web_view::WebView::can_go_forward              web_can_go_forward
+rust:zgx::web_view::WebView::choose_files                not-for-apps: the window's file dialog a desktop host shows for a page's file input, as the platform asks
+rust:zgx::web_view::WebView::clear_find                  web_clear_find
+rust:zgx::web_view::WebView::close                       close_web
+rust:zgx::web_view::WebView::detach                      not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::downgrade                   Web
+rust:zgx::web_view::WebView::download                    not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::emit                        not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::evaluate_js                 web_eval
+rust:zgx::web_view::WebView::exit_full_screen            web_exit_full_screen
+rust:zgx::web_view::WebView::find                        web_find
+rust:zgx::web_view::WebView::focus                       focus_web
+rust:zgx::web_view::WebView::focused                     web_focused
+rust:zgx::web_view::WebView::forward_list                web_history
+rust:zgx::web_view::WebView::go_back                     web_back
+rust:zgx::web_view::WebView::go_forward                  web_forward
+rust:zgx::web_view::WebView::go_to_history               web_go_to_history
+rust:zgx::web_view::WebView::id                          web_id
+rust:zgx::web_view::WebView::is_attached                 not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::is_closed                   close_web
+rust:zgx::web_view::WebView::load_html                   web_html
+rust:zgx::web_view::WebView::load_url                    web_load
+rust:zgx::web_view::WebView::loading                     web_loading
+rust:zgx::web_view::WebView::new                         web
+rust:zgx::web_view::WebView::on_event                    on_web_event
+rust:zgx::web_view::WebView::open_devtools               web_devtools
+rust:zgx::web_view::WebView::options                     web
+rust:zgx::web_view::WebView::pointer                     web_pointer
+rust:zgx::web_view::WebView::print                       web_print
+rust:zgx::web_view::WebView::progress                    web_progress
+rust:zgx::web_view::WebView::reload                      web_reload
+rust:zgx::web_view::WebView::run_js                      web_run
+rust:zgx::web_view::WebView::set_download_handler        on_web_download
+rust:zgx::web_view::WebView::set_navigation_policy       web_navigation_policy
+rust:zgx::web_view::WebView::set_pointer                 not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::set_src                     web_load
+rust:zgx::web_view::WebView::set_zoom                    web_zoom
+rust:zgx::web_view::WebView::state                       web_url
+rust:zgx::web_view::WebView::stop                        web_stop
+rust:zgx::web_view::WebView::title                       web_title
+rust:zgx::web_view::WebView::update_state                not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebView::url                         web_url
+rust:zgx::web_view::WebViewBackend                       not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebViewCommand                       not-for-apps: what a desktop host's engine reports to and asks of its page, from the platform's callbacks; an app reads and tells its page by the web_* procs
+rust:zgx::web_view::WebViewEvent                         Web_Event
+rust:zgx::web_view::WebViewOptions                       Web_Options
+rust:zgx::web_view::WebViewState                         web_url
+rust:zgx::web_view::WebViewSubscription                  on_web_event
+rust:zgx::web_view::is_app_scheme                        Scheme
+rust:zgx::web_view::web_view_src                         webview
+rust:zgx::native_view                              webview
+rust:zgx::native_view::BackdropPlacement                 not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::BackdropPlacement::visible        not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeContent                     webview
+rust:zgx::native_view::NativeContent::label              webview
+rust:zgx::native_view::NativeContent::same               not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativePlacement                   not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativePlacement::visible          not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativePointer                     not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativePointer::left               not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativePointer::moved              not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativePointer::new                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativePointer::over               not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeRegistration                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews                       not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::contains             not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::content              not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::glass_supported      not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::is_empty             not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::new                  not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::nodes                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::register             not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::revision             not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::set_glass_supported  not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::set_split            not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::set_supported        not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::shown_nodes          not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::split                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::supported            not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::NativeViews::views                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PageReport                        not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PageReport::apply                 not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PageReport::is_empty              not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::Plane                             not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit                        not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::adjust                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::backdrops             not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::changed_layers        not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::compute               not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::filter                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::has_overlay           not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::in_overlay            not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::is_empty              not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::is_native             not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::keeps                 not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::native                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::native_zoom           not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::natives               not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::overlay_bounds        not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::route                 not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::route_explained       not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PlaneSplit::zoomed                not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PointerRoute                      not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::PointerStep                       not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::RouteWhy                          not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::WakerGuard                        not-for-apps: the host's own event loop, which runs what is posted where no zgx state is borrowed
+rust:zgx::native_view::corner_radii                      not-for-apps: how a desktop host places, clips and routes the pointer to native views (web pages, terminals, host views) over and under zgx's layers; an app shows them by webview, terminal and host_view
+rust:zgx::native_view::deliver_posted                    not-for-apps: the host's own event loop, which runs what is posted where no zgx state is borrowed
+rust:zgx::native_view::post                              post
+rust:zgx::native_view::set_waker                         not-for-apps: the host's own event loop, which runs what is posted where no zgx state is borrowed
+rust:zgx::native_view::wake                              post
+rust:zgx::terminal                                       term
+rust:zgx::terminal::ClipboardRead                        on_term_clipboard_read
+rust:zgx::terminal::ClipboardRead::allow                 answer_clipboard_read
+rust:zgx::terminal::ClipboardRead::deny                  answer_clipboard_read
+rust:zgx::terminal::ClipboardRead::new                   not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::ProgramState                         Program_State
+rust:zgx::terminal::ProgramState::name                   Program_State
+rust:zgx::terminal::ProgramState::parse                  Program_State
+rust:zgx::terminal::ProgramStatus                        Program_Status
+rust:zgx::terminal::Terminal                             Term
+rust:zgx::terminal::Terminal::attach                     not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::Terminal::backend                    not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::Terminal::binding                    term_binding
+rust:zgx::terminal::Terminal::blur                       blur_term
+rust:zgx::terminal::Terminal::close                      close_term
+rust:zgx::terminal::Terminal::colors                     theme
+rust:zgx::terminal::Terminal::detach                     not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::Terminal::downgrade                  Term
+rust:zgx::terminal::Terminal::emit                       not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::Terminal::exited                     term_exited
+rust:zgx::terminal::Terminal::focus                      focus_term
+rust:zgx::terminal::Terminal::focused                    term_focused
+rust:zgx::terminal::Terminal::id                         term_id
+rust:zgx::terminal::Terminal::input                      term_input
+rust:zgx::terminal::Terminal::is_attached                not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::Terminal::is_closed                  close_term
+rust:zgx::terminal::Terminal::needs_confirm_close        term_needs_confirm
+rust:zgx::terminal::Terminal::new                        term
+rust:zgx::terminal::Terminal::on_clipboard_read          on_term_clipboard_read
+rust:zgx::terminal::Terminal::on_event                   on_term_event
+rust:zgx::terminal::Terminal::options                    term
+rust:zgx::terminal::Terminal::paste                      term_paste
+rust:zgx::terminal::Terminal::pointer                    term_pointer
+rust:zgx::terminal::Terminal::process                    term_process
+rust:zgx::terminal::Terminal::pwd                        term_pwd
+rust:zgx::terminal::Terminal::request_clipboard_read     not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::Terminal::set_colors                 theme
+rust:zgx::terminal::Terminal::set_options                term
+rust:zgx::terminal::Terminal::set_pointer                not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::Terminal::snapshot                   term_snapshot
+rust:zgx::terminal::Terminal::state                      term_title
+rust:zgx::terminal::Terminal::title                      term_title
+rust:zgx::terminal::Terminal::update_state               not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::TerminalBackend                      not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::TerminalColors                       theme
+rust:zgx::terminal::TerminalColors::of                   theme
+rust:zgx::terminal::TerminalCommand                      not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::TerminalEvent                        Term_Event
+rust:zgx::terminal::TerminalOptions                      Term_Options
+rust:zgx::terminal::TerminalRenderer                     not-for-apps: how a desktop host draws a terminal node (Ghostty's surface, or zgx's own engine-drawn grid)
+rust:zgx::terminal::TerminalRenderer::new                not-for-apps: how a desktop host draws a terminal node (Ghostty's surface, or zgx's own engine-drawn grid)
+rust:zgx::terminal::TerminalState                        term_title
+rust:zgx::terminal::TerminalSubscription                 on_term_event
+rust:zgx::terminal::WeakTerminal                         Term
+rust:zgx::terminal::WeakTerminal::upgrade                Term
+rust:zgx::terminal::follow_theme_colors                  theme

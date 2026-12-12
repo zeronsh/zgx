@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use common::Harness;
 use zgx::compose::prelude::*;
-use zgx_script::{Composition, Placement, ScriptHost};
+use zgx_script::{Composition, ScriptHost, composition::Place};
 
 const ROWS: &str = r##"
 local items = ui.state("items", { "a", "b", "c" })
@@ -50,7 +50,7 @@ fn an_owner_made_after_the_app_loaded_adds_in_every_mounted_row_and_takes_back()
     let composition = Composition::of(&h.ui.runtime);
     let owner = composition.owner("marks");
     owner
-        .contribute(".session", Placement::After, 0, labelled("Mark"))
+        .contribute(".session", Place::After, labelled("Mark"))
         .unwrap();
     assert_eq!(count(&mut h, "Mark"), 3, "{:?}", h.texts());
     // A row added later has it too.
@@ -69,7 +69,7 @@ fn a_change_reaches_rows_and_branches_built_while_entries_were_there() {
     // Something registered first: the interface is built with mount points.
     let first = composition.owner("first");
     first
-        .contribute("#title", Placement::Before, 0, labelled("First"))
+        .contribute("#title", Place::Before, labelled("First"))
         .unwrap();
     assert_eq!(count(&mut h, "First"), 1);
     assert!(h.host.run_command("open"));
@@ -77,13 +77,13 @@ fn a_change_reaches_rows_and_branches_built_while_entries_were_there() {
     // Then, into a row already built and a branch already shown.
     let second = composition.owner("second");
     second
-        .contribute("#row-b", Placement::After, 0, labelled("By b"))
+        .contribute("#row-b", Place::After, labelled("By b"))
         .unwrap();
     second
-        .contribute("#panel", Placement::Before, 0, labelled("By panel"))
+        .contribute("#panel", Place::Before, labelled("By panel"))
         .unwrap();
     second
-        .filter("#label-c", "text", 0, |text| match text {
+        .filter("#label-c", "text", |text| match text {
             zgx_script::Value::Str(text) => zgx_script::Value::Str(format!("{text}!").into()),
             other => other,
         })
@@ -132,7 +132,7 @@ fn every_host_on_the_runtime_shows_a_native_owners_addition() {
     let composition = Composition::of(&h.ui.runtime);
     let owner = composition.owner("both");
     owner
-        .contribute("#title", Placement::After, 0, labelled("Both"))
+        .contribute("#title", Place::After, labelled("Both"))
         .unwrap();
     assert_eq!(count(&mut h, "Both"), 2, "{:?}", h.texts());
     owner.retract();

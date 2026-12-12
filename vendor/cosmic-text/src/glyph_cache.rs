@@ -22,9 +22,16 @@ bitflags::bitflags! {
         /// zgx: how macOS's font smoothing thickens the glyph's strokes
         /// (three bits): 0 not at all, else 1 to 5 by the text's colour, as
         /// Core Text thickens it (light text most). Set after shaping, by
-        /// the renderer, for Core Text to draw the glyph at; swash ignores
-        /// it.
+        /// the renderer, for Core Text to draw the glyph at (swash dilates
+        /// its outline as much); on Windows the contrast zgx-text gives the
+        /// mask for the text's colour, 1 to 4, the outline as it is.
         const SMOOTHING = 0b111 << 6;
+        /// zgx: a span drawn in a fallback family (CSS's `font-family`
+        /// list past its first): the index (`FontSystem::strut_index`) of
+        /// its primary font, whose ascent and descent its glyphs take, as
+        /// only that font's set a line box of a set line height in Blink.
+        /// Cleared from the glyphs once they take them (`Attrs::strut`).
+        const STRUT = 0xffff << 16;
         /// zgx: the glyph's face is the system's (a font file, not bytes an
         /// app gave), set by shaping: Chrome on Linux rounds a system
         /// font's ascent and descent as for one placed within the pixel,

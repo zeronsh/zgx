@@ -1894,7 +1894,10 @@ fn spring_to_path(options: &str) -> Vec<f32> {
 #[test]
 fn a_spring_over_a_small_range_runs_to_the_end() {
     // An opacity, 0 to 1 on a 0.415 s spring: it eases all the way, not
-    // jumping to 1 once within half a unit (a point's tolerance).
+    // jumping to 1 once within half a unit (a point's tolerance). On the
+    // test's clock (`spring_to_path`'s): on the wall clock, a loaded
+    // runner's, it ran some 50 ms ahead of its frames, past 85 (Dec 9).
+    let clock = zgx::clock::VirtualClock::new();
     let mut h = Harness::inline(
         r##"local shown = ui.state("shown", 0)
         return ui.column {
@@ -1906,8 +1909,13 @@ fn a_spring_over_a_small_range_runs_to_the_end() {
     );
     h.frames(2);
     h.click("go");
-    let path: Vec<f32> = (0..40)
-        .map(|_| {
+    let path: Vec<f32> = (1..=40)
+        .map(|step| {
+            // A loaded machine: the wall clock on 40 ms a frame at first.
+            if step <= 10 {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            clock.advance(std::time::Duration::from_millis(17 * step), || {});
             h.run_ms(17.);
             h.x("box")
         })
@@ -2006,6 +2014,9 @@ fn a_state_given_a_speed_starts_with_it_and_stopping_says_it() {
         moving[1],
         still[1]
     );
+    // Stopped 40 ms in on the test's clock: on the wall clock, a loaded
+    // runner's, it could be all but at rest by then.
+    let clock = zgx::clock::VirtualClock::new();
     let mut h = Harness::inline(
         r##"local at = ui.state("at", 0)
         local said = ui.state("said", "none")
@@ -2019,10 +2030,12 @@ fn a_state_given_a_speed_starts_with_it_and_stopping_says_it() {
     );
     h.frames(2);
     h.click("go");
+    clock.advance(std::time::Duration::from_millis(40), || {});
     h.run_ms(40.);
     h.click("stop");
     assert_eq!(h.text("said"), "fast");
     let at = h.x("box");
+    clock.advance(std::time::Duration::from_millis(140), || {});
     h.run_ms(100.);
     assert_eq!(h.x("box"), at, "and it stays where it was stopped");
 }

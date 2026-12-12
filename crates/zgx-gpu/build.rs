@@ -14,6 +14,14 @@
 //!
 //! `zgx_metallib` on macOS where Xcode's Metal toolchain is: the direct
 //! Metal path's first-frame shaders compiled here (`metallib`).
+//!
+//! And the quads' modules parsed as naga reads them (`parsed`).
+
+// `stripped`, the renderer's WGSL as naga reads it (`wgsl!`).
+#[allow(dead_code, unused_macros)]
+#[path = "src/wgsl.rs"]
+mod wgsl;
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(zgx_wgpu_hal_patched)");
     if std::env::var_os("DEP_ZGX_WGPU_HAL_PATCHED").is_some() {
@@ -30,6 +38,36 @@ fn main() {
         println!("cargo::rustc-cfg=d3d11");
     }
     metallib(&os);
+    parsed();
+}
+
+/// draw.wgsl, and the image effects' module (draw.wgsl then
+/// image_effects.wgsl, `image_effect_source`), parsed by naga as wgpu would
+/// at an app's start and written to `OUT_DIR` (`parsed_module` reads them):
+/// about 7 million instructions every app's renderer spent at its start.
+/// One naga can't parse is written empty, and parsed at start as before
+/// (where its error shows).
+fn parsed() {
+    let Some(out) = std::env::var_os("OUT_DIR").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let text = |file: &str| {
+        println!("cargo::rerun-if-changed=src/{file}");
+        let source = std::fs::read(format!("src/{file}")).expect("a shader of zgx-gpu's");
+        let mut stripped = vec![0; wgsl::stripped(&source, &mut [])];
+        wgsl::stripped(&source, &mut stripped);
+        String::from_utf8(stripped).expect("WGSL is UTF-8")
+    };
+    let draw = text("draw.wgsl");
+    let shared = &draw[..wgsl::shared_len(&draw)];
+    let effects = format!("{shared}\n{}", text("image_effects.wgsl"));
+    for (name, source) in [("draw", draw), ("image_effects", effects)] {
+        let bytes = naga::front::wgsl::parse_str(&source)
+            .ok()
+            .and_then(|module| bincode::serialize(&module).ok())
+            .unwrap_or_default();
+        std::fs::write(out.join(format!("{name}.naga")), bytes).expect("OUT_DIR is writable");
+    }
 }
 
 /// `zgx_metallib`: the direct Metal path's two shader libraries every
