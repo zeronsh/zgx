@@ -151,7 +151,7 @@ fn answer(shared: &Shared, stream: TcpStream) -> io::Result<()> {
         let file = shared
             .app
             .as_deref()
-            .and_then(|app| under(app, name))
+            .and_then(|app| under(app, name).and_then(|file| inside(app, &file)))
             .filter(|file| goes_to_page(file) && file.is_file());
         return match file.map(std::fs::read) {
             Some(Ok(bytes)) => respond(&mut out, 200, type_of(&path), &bytes, head),
@@ -164,6 +164,9 @@ fn answer(shared: &Shared, stream: TcpStream) -> io::Result<()> {
     if file.is_dir() {
         file.push("index.html");
     }
+    let Some(file) = inside(&shared.site, &file) else {
+        return missing(&mut out);
+    };
     match std::fs::read(&file) {
         Ok(bytes) => {
             let kind = type_of(&file.to_string_lossy());
@@ -253,6 +256,25 @@ fn under(root: &Path, path: &str) -> Option<PathBuf> {
         .then(|| root.join(path))
 }
 
+/// `file` as it really is, links followed, if that's still under `root`
+/// (itself as it really is): a link out of the folders served isn't
+/// followed out of them.
+fn inside(root: &Path, file: &Path) -> Option<PathBuf> {
+    file.canonicalize()
+        .ok()
+        .filter(|real| real.starts_with(root))
+}
+
+/// Why to warn, if `address` is reached from beyond this machine.
+pub fn exposed(address: SocketAddr) -> Option<String> {
+    (!address.ip().is_loopback()).then(|| {
+        format!(
+            "zgx serve: listening on {address}, beyond this machine: the site and the app's files \
+             are readable from the network"
+        )
+    })
+}
+
 /// A request's path with its `%XX`s decoded; `None` if it isn't UTF-8.
 fn decoded(path: &str) -> Option<String> {
     let bytes = path.as_bytes();
@@ -329,7 +351,8 @@ fn walk(app: &Path) -> (Seen, Vec<PathBuf>) {
             let Ok(meta) = std::fs::metadata(&path) else {
                 continue;
             };
-            if !goes_to_page(&path) {
+            // Nor a link out of the folder (or back up into it).
+            if !goes_to_page(&path) || inside(app, &path).is_none_or(|real| real != path) {
                 continue;
             }
             if meta.is_dir() {

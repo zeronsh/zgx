@@ -78,6 +78,85 @@ fn a_site_is_served_marked_with_its_apps_files() {
 }
 
 #[test]
+fn nothing_outside_the_site_and_the_app_is_served() {
+    let (site, app) = folders("outside");
+    let secret = site.parent().unwrap().join("secret.txt");
+    std::fs::write(&secret, "not the page's\n").unwrap();
+    let server = served(&site, Some(&app));
+    let at = server.address();
+    let secret_path = secret.canonicalize().unwrap();
+    let absolute = secret_path.to_string_lossy().replace('\\', "/");
+    for path in [
+        "/../secret.txt".to_owned(),
+        "/%2e%2e/secret.txt".to_owned(),
+        "/%2E%2E%2Fsecret.txt".to_owned(),
+        "/..%5Csecret.txt".to_owned(),
+        "/__zgx/files/../secret.txt".to_owned(),
+        "/__zgx/files/%2e%2e/secret.txt".to_owned(),
+        format!("/{absolute}"),
+        format!("//{absolute}"),
+        format!("/__zgx/files/{absolute}"),
+    ] {
+        let (status, body) = get(at, &path);
+        assert_eq!(status, 404, "{path}: {}", String::from_utf8_lossy(&body));
+    }
+}
+
+/// Links out of the folders served aren't followed out of them, nor
+/// watched; one within them is served.
+#[cfg(unix)]
+#[test]
+fn links_out_of_the_folders_lead_nowhere() {
+    use std::os::unix::fs::symlink;
+    let (site, app) = folders("links");
+    let outside = site.parent().unwrap().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "not the page's\n").unwrap();
+    symlink(outside.join("secret.txt"), site.join("secret.txt")).unwrap();
+    symlink(&outside, site.join("out")).unwrap();
+    symlink(outside.join("secret.txt"), app.join("secret.luau")).unwrap();
+    symlink(&outside, app.join("out")).unwrap();
+    symlink(site.join("app.js"), site.join("within.js")).unwrap();
+    std::fs::create_dir(outside.join("page")).unwrap();
+    symlink(outside.join("secret.txt"), outside.join("page/index.html")).unwrap();
+    symlink(outside.join("page"), site.join("page")).unwrap();
+    let server = served(&site, Some(&app));
+    let at = server.address();
+    for path in [
+        "/secret.txt",
+        "/out/secret.txt",
+        "/page/",
+        "/__zgx/files/secret.luau",
+        "/__zgx/files/out/secret.txt",
+    ] {
+        assert_eq!(get(at, path).0, 404, "{path}");
+    }
+    assert_eq!(get(at, "/within.js"), (200, b"export {};\n".to_vec()));
+    // Saved outside, through a link: nothing is told.
+    let mut events = Events::open(at);
+    std::fs::write(outside.join("secret.txt"), "changed\n").unwrap();
+    std::fs::write(app.join("video/video.luau"), "return 3\n").unwrap();
+    let said = events.next();
+    assert_eq!(said["changed"], serde_json::json!(["video/video.luau"]));
+}
+
+#[test]
+fn listening_beyond_this_machine_is_warned_of() {
+    assert_eq!(
+        zgx_script::serve::exposed("127.0.0.1:8000".parse().unwrap()),
+        None
+    );
+    assert_eq!(
+        zgx_script::serve::exposed("[::1]:8000".parse().unwrap()),
+        None
+    );
+    for address in ["0.0.0.0:8000", "192.168.1.20:8000", "[::]:8000"] {
+        let warning = zgx_script::serve::exposed(address.parse().unwrap()).expect(address);
+        assert!(warning.contains("readable from the network"), "{warning}");
+    }
+}
+
+#[test]
 fn a_site_without_an_app_is_served_as_it_is() {
     let (site, _) = folders("alone");
     let server = served(&site, None);
