@@ -461,6 +461,106 @@ enum Writer {
     Pngs,
     Gif(Box<Gif<Vec<u8>>>),
 }
+impl Writer {
+    /// The browser's encoder for `format` at `size` and `fps` (PNGs and
+    /// GIFs are written here).
+    async fn open(
+        format: Format,
+        size: (u32, u32),
+        fps: f64,
+        quality: Option<u32>,
+    ) -> Result<Self, String> {
+        Ok(match format {
+            Format::ProRes => {
+                return Err("a page can't write ProRes: the browser has no encoder for it".into());
+            }
+            Format::Png => Writer::Pngs,
+            Format::Gif => Writer::Gif(Box::new(Gif::new(Vec::new(), size, fps)?)),
+            _ => {
+                let rate = bitrate(format, size, fps, quality);
+                let opened =
+                    VideoEncoder::open(video_codecs(format), size.0, size.1, fps, rate).await?;
+                let (encoder, codec) = opened.ok_or_else(|| {
+                    format!(
+                        "this browser encodes no {format:?} at {}×{}",
+                        size.0, size.1
+                    )
+                })?;
+                Writer::Video {
+                    encoder,
+                    codec: video_codec(&codec),
+                    keys_every: (fps * 2.).round().max(1.) as u64,
+                    fps,
+                }
+            }
+        })
+    }
+    /// Frame `index` (RGBA, `size`): encoded, or for PNGs written at `png_at`.
+    async fn frame(
+        &mut self,
+        pixels: &[u8],
+        index: u64,
+        size: (u32, u32),
+        png_at: &Path,
+    ) -> Result<(), String> {
+        match self {
+            Writer::Video {
+                encoder,
+                keys_every,
+                fps,
+                ..
+            } => {
+                let at = |n: u64| (n as f64 * 1e6 / *fps).round();
+                let shown = encoder.frame(
+                    pixels,
+                    at(index),
+                    at(index + 1) - at(index),
+                    index.is_multiple_of(*keys_every),
+                );
+                shown.await
+            }
+            Writer::Pngs => {
+                let mut bytes = Vec::new();
+                png(&mut bytes, pixels, size)?;
+                write(png_at, bytes).await
+            }
+            Writer::Gif(gif) => gif.frame(pixels, index as usize),
+        }
+    }
+    /// Every frame given: the file written at `output`, `sound` (a mix,
+    /// interleaved stereo at 48 kHz) in a video's if it sounds.
+    async fn finish(
+        self,
+        format: Format,
+        size: (u32, u32),
+        output: &Path,
+        sound: &[f32],
+    ) -> Result<(), String> {
+        match self {
+            Writer::Pngs => Ok(()),
+            Writer::Gif(gif) => write(output, gif.finish()?).await,
+            Writer::Video { encoder, codec, .. } => {
+                let video = encoder.finish().await?;
+                let audio = match sound.iter().any(|&sample| sample != 0.) {
+                    true => Some(encode_sound(format, sound).await?),
+                    false => None,
+                };
+                let video = VideoTrack {
+                    codec,
+                    width: size.0,
+                    height: size.1,
+                    description: video.description,
+                    chunks: chunks(video.chunks),
+                };
+                let bytes = match format {
+                    Format::WebM => mux::webm(&video, audio.as_ref())?,
+                    _ => mux::mp4(&video, audio.as_ref())?,
+                };
+                write(output, bytes).await
+            }
+        }
+    }
+}
 
 /// The page's file at `path`, written: in a folder the person opened, or
 /// the file they saved to.
@@ -548,27 +648,7 @@ async fn export(
     let every = options.every_nth.max(1);
     let total = (end - first) / every + 1;
     let fps = ticks.output_fps / every as f64;
-    let mut writer = match format {
-        Format::Png => Writer::Pngs,
-        Format::Gif => Writer::Gif(Box::new(Gif::new(Vec::new(), size, fps)?)),
-        _ => {
-            let rate = bitrate(format, size, fps, options.quality);
-            let opened =
-                VideoEncoder::open(video_codecs(format), size.0, size.1, fps, rate).await?;
-            let (encoder, codec) = opened.ok_or_else(|| {
-                format!(
-                    "this browser encodes no {format:?} at {}×{}",
-                    size.0, size.1
-                )
-            })?;
-            Writer::Video {
-                encoder,
-                codec: video_codec(&codec),
-                keys_every: (fps * 2.).round().max(1.) as u64,
-                fps,
-            }
-        }
-    };
+    let mut writer = Writer::open(format, size, fps, options.quality).await?;
     let mut pixels = Vec::new();
     for (done, frame) in (first..=end).step_by(every as usize).enumerate() {
         let done = done as u64;
@@ -579,79 +659,42 @@ async fn export(
         if transparent {
             straighten(&mut pixels);
         }
-        match &mut writer {
-            Writer::Video {
-                encoder,
-                keys_every,
-                fps,
-                ..
-            } => {
-                let at = |n: u64| (n as f64 * 1e6 / *fps).round();
-                let shown = encoder.frame(
-                    &pixels,
-                    at(done),
-                    at(done + 1) - at(done),
-                    done.is_multiple_of(*keys_every),
-                );
-                shown.await?;
-            }
-            Writer::Pngs => {
-                let mut bytes = Vec::new();
-                png(&mut bytes, &pixels, size)?;
-                write(&numbered(&options.output, done as usize), bytes).await?;
-            }
-            Writer::Gif(gif) => gif.frame(&pixels, done as usize)?,
-        }
+        writer
+            .frame(
+                &pixels,
+                done,
+                size,
+                &numbered(&options.output, done as usize),
+            )
+            .await?;
         if !progress(done + 1, total) {
             return Err("stopped".into());
         }
     }
-    match writer {
-        Writer::Pngs => {}
-        Writer::Gif(gif) => write(&options.output, gif.finish()?).await?,
-        Writer::Video { encoder, codec, .. } => {
-            let video = encoder.finish().await?;
-            let mut sound = Vec::new();
-            // A view's composition makes no sound.
-            if let (false, Played::Script(stage), Some(script)) =
-                (options.mute, &mut played, &script)
-            {
-                let decoded: RefCell<std::collections::HashMap<PathBuf, Option<Rc<_>>>> =
-                    RefCell::default();
-                sound = heard_mixed(
-                    stage,
-                    || stage_of(script, 0.1, Timing::default()),
-                    ticks.output_fps,
-                    first,
-                    end,
-                    // A sound among the app's files; a video's, silent.
-                    |path| {
-                        let mut decoded = decoded.borrow_mut();
-                        let sound = decoded
-                            .entry(path.to_owned())
-                            .or_insert_with(|| decode(path).ok().map(Rc::new));
-                        sound.clone()
-                    },
-                )?;
-            }
-            let audio = match sound.iter().any(|&sample| sample != 0.) {
-                true => Some(encode_sound(format, &sound).await?),
-                false => None,
-            };
-            let video = VideoTrack {
-                codec,
-                width: size.0,
-                height: size.1,
-                description: video.description,
-                chunks: chunks(video.chunks),
-            };
-            let bytes = match format {
-                Format::WebM => mux::webm(&video, audio.as_ref())?,
-                _ => mux::mp4(&video, audio.as_ref())?,
-            };
-            write(&options.output, bytes).await?;
-        }
+    let mut sound = Vec::new();
+    // A view's composition makes no sound, nor do PNGs or a GIF.
+    if let (false, Played::Script(stage), Some(script), Writer::Video { .. }) =
+        (options.mute, &mut played, &script, &writer)
+    {
+        let decoded: RefCell<std::collections::HashMap<PathBuf, Option<Rc<_>>>> =
+            RefCell::default();
+        sound = heard_mixed(
+            stage,
+            || stage_of(script, 0.1, Timing::default()),
+            ticks.output_fps,
+            first,
+            end,
+            // A sound among the app's files; a video's, silent.
+            |path| {
+                let mut decoded = decoded.borrow_mut();
+                let sound = decoded
+                    .entry(path.to_owned())
+                    .or_insert_with(|| decode(path).ok().map(Rc::new));
+                sound.clone()
+            },
+        )?;
     }
+    writer.finish(format, size, &options.output, &sound).await?;
     drop(played);
     drop(kept);
     let elapsed = started.elapsed();
@@ -713,4 +756,375 @@ async fn encode_sound(format: Format, mix: &[f32]) -> Result<AudioTrack, String>
         description,
         chunks: chunks(encoded),
     })
+}
+
+// The encoder and joining its files, in a page: the browser's encoders,
+// and files put together here (`mux`).
+
+/// No ffmpeg in a page: false (the browser encodes, `zgx_video_sink_*`).
+///
+/// # Safety
+/// As the desktop's.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_ffmpeg(
+    _f: TextFn,
+    _data: *mut c_void,
+    _user: *mut c_void,
+) -> bool {
+    false
+}
+
+/// A page's file, read: among the app's files, or where the page may read
+/// (a folder the person opened, a file they picked or it wrote).
+async fn read(path: &Path) -> Result<Vec<u8>, String> {
+    if let Ok(bytes) = crate::page::file(path) {
+        return Ok(bytes);
+    }
+    let reading = platform()
+        .and_then(|platform| platform.0.read_file(path))
+        .ok_or_else(|| {
+            format!(
+                "{}: not among the app's files, nor where the page may read",
+                path.display()
+            )
+        })?;
+    reading.await
+}
+
+/// Frames going to the browser's encoder, in a page: taken out while a
+/// frame goes in, so another at once is refused rather than raced.
+pub struct Sink(Rc<RefCell<Option<Box<Encoding>>>>);
+struct Encoding {
+    writer: Writer,
+    format: Format,
+    output: PathBuf,
+    size: (u32, u32),
+    audio: Option<PathBuf>,
+    first_index: usize,
+    frames: u64,
+}
+/// Hears an encoder started, the caller's to finish.
+pub type SinkFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, sink: *mut Sink);
+
+/// A page can't wait for its encoder to open: null, and that
+/// `zgx_video_sink_start_then` starts one here, to `error`.
+///
+/// # Safety
+/// As the desktop's.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_sink_start(
+    _options: *const RawEncodeOptions,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *mut Sink {
+    let why = "a page can't wait for an encoder: zgx_video_sink_start_then starts one, telling it once open";
+    tell(error, data, user, why);
+    std::ptr::null_mut()
+}
+/// [`zgx_video_sink_start`] in a page: the browser's encoder opened at a
+/// later turn (H.264, HEVC, VP9 or AV1; PNGs and GIFs written here), and
+/// told to `done` (the caller's to finish), or why not to `error`.
+///
+/// # Safety
+/// As the desktop's.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_sink_start_then(
+    options: *const RawEncodeOptions,
+    done: Option<SinkFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let (o, output, audio) = unsafe {
+        (
+            *options,
+            string((*options).output),
+            string((*options).audio),
+        )
+    };
+    let format = format_of(o.format)
+        .or_else(|| Format::of_path(Path::new(&output)))
+        .ok_or_else(|| format!("{output}: say which format"));
+    let (data, user) = (data as usize, user as usize);
+    spawn(async move {
+        let size = (o.width, o.height);
+        let opened = match format {
+            Ok(format) => Writer::open(format, size, o.fps, (o.quality > 0).then_some(o.quality))
+                .await
+                .map(|writer| Encoding {
+                    writer,
+                    format,
+                    output: PathBuf::from(output),
+                    size,
+                    audio: (!audio.is_empty()).then(|| PathBuf::from(audio)),
+                    first_index: o.first_index,
+                    frames: 0,
+                }),
+            Err(why) => Err(why),
+        };
+        let (data, user) = (data as *mut c_void, user as *mut c_void);
+        match (opened, done) {
+            (Ok(encoding), Some(done)) => {
+                let sink = Sink(Rc::new(RefCell::new(Some(Box::new(encoding)))));
+                // SAFETY: the caller's: once.
+                unsafe { done(data, user, Box::into_raw(Box::new(sink))) }
+            }
+            (Ok(_), None) => {}
+            (Err(message), _) => tell(error, data, user, &message),
+        }
+    });
+}
+/// A page can't wait for a frame to go in: false, and that
+/// `zgx_video_sink_push_then` sends it here, to `error`.
+///
+/// # Safety
+/// As the desktop's.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_sink_push(
+    _sink: *mut Sink,
+    _pixels: *const u8,
+    _len: usize,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    let why = "a page can't wait for a frame to go in: zgx_video_sink_push_then sends it";
+    tell(error, data, user, why);
+    false
+}
+/// [`zgx_video_sink_push`] in a page: `pixels` copied at the call, encoded
+/// (or for PNGs written) at the page's later turns, and `done` told once
+/// the encoder has it; or why not, `error`. The next frame waits for
+/// `done`: one sent before is refused.
+///
+/// # Safety
+/// `sink` is live until told; `pixels` holds `len` bytes for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_sink_push_then(
+    sink: *mut Sink,
+    pixels: *const u8,
+    len: usize,
+    done: Option<WrittenFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let (state, pixels) = unsafe { ((*sink).0.clone(), bytes(pixels, len).to_vec()) };
+    let (data, user) = (data as usize, user as usize);
+    spawn(async move {
+        let taken = state.borrow_mut().take();
+        let pushed = match taken {
+            Some(mut encoding) => {
+                let (size, index) = (encoding.size, encoding.frames);
+                let pushed = if pixels.len() < size.0 as usize * size.1 as usize * 4 {
+                    Err(format!(
+                        "{} bytes for a {}×{} frame",
+                        pixels.len(),
+                        size.0,
+                        size.1
+                    ))
+                } else {
+                    let png_at = numbered(&encoding.output, encoding.first_index + index as usize);
+                    encoding.writer.frame(&pixels, index, size, &png_at).await
+                };
+                encoding.frames += u64::from(pushed.is_ok());
+                *state.borrow_mut() = Some(encoding);
+                pushed
+            }
+            None => Err("a frame is still going in (or it's finished): wait for its done".into()),
+        };
+        let (data, user) = (data as *mut c_void, user as *mut c_void);
+        match (pushed, done) {
+            // SAFETY: the caller's: once.
+            (Ok(()), Some(done)) => unsafe { done(data, user) },
+            (Ok(()), None) => {}
+            (Err(message), _) => tell(error, data, user, &message),
+        }
+    });
+}
+/// A page can't wait for the file: false, and that
+/// `zgx_video_sink_finish_then` finishes it here, to `error`. `sink` is
+/// let go.
+///
+/// # Safety
+/// As the desktop's.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_sink_finish(
+    sink: *mut Sink,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    drop(unsafe { Box::from_raw(sink) });
+    let why = "a page can't wait for the file: zgx_video_sink_finish_then finishes it";
+    tell(error, data, user, why);
+    false
+}
+/// [`zgx_video_sink_finish`] in a page: the encoder flushed, the WAV given
+/// mixed in (among the app's files, or where the page may read), the file
+/// put together and written where the page may write, and `done` told; or
+/// why not, `error`. `sink` is let go at the call.
+///
+/// # Safety
+/// `sink` came from `zgx_video_sink_start_then`, finished once, after its
+/// last frame's `done`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_sink_finish_then(
+    sink: *mut Sink,
+    done: Option<WrittenFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let state = unsafe { Box::from_raw(sink) }.0;
+    let (data, user) = (data as usize, user as usize);
+    spawn(async move {
+        let taken = state.borrow_mut().take();
+        let finished = match taken {
+            Some(encoding) => finish(*encoding).await,
+            None => Err("a frame is still going in: finish after its done".into()),
+        };
+        let (data, user) = (data as *mut c_void, user as *mut c_void);
+        match (finished, done) {
+            // SAFETY: the caller's: once.
+            (Ok(()), Some(done)) => unsafe { done(data, user) },
+            (Ok(()), None) => {}
+            (Err(message), _) => tell(error, data, user, &message),
+        }
+    });
+}
+async fn finish(encoding: Encoding) -> Result<(), String> {
+    let Encoding {
+        writer,
+        format,
+        output,
+        size,
+        audio,
+        frames,
+        ..
+    } = encoding;
+    let mut sound = Vec::new();
+    if let (Some(path), Writer::Video { fps, .. }) = (&audio, &writer) {
+        let mut mix = decoded_sound(path).await?;
+        // No longer than the frames, as on the desktop.
+        let samples = (frames as f64 / fps * f64::from(zgx_video::audio::SAMPLE_RATE)).round();
+        mix.truncate(samples as usize * 2);
+        sound = mix;
+    }
+    writer.finish(format, size, &output, &sound).await
+}
+/// The WAV at `path`, decoded (interleaved stereo at 48 kHz).
+async fn decoded_sound(path: &Path) -> Result<Vec<f32>, String> {
+    let bytes = read(path).await?;
+    Ok(zgx_video::audio::decode_bytes(&bytes, path)?.0)
+}
+
+/// A page can't wait to join files: false, and that
+/// `zgx_video_concat_then` joins them here, to `error`.
+///
+/// # Safety
+/// As the desktop's.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn zgx_video_concat(
+    _parts: *const RawStr,
+    _len: usize,
+    _output: RawStr,
+    _format: u32,
+    _audio: RawStr,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    let why = "a page can't wait to join files: zgx_video_concat_then joins them";
+    tell(error, data, user, why);
+    false
+}
+/// [`zgx_video_concat`] in a page: `parts` (MP4s or WebMs this library
+/// wrote, of one encoding) read back, joined one after another without
+/// encoding them again, the WAV at `audio` (if given) in place of their
+/// sound, and the file written in `format`'s container where the page may
+/// write; `done` told then, or why not `error`.
+///
+/// # Safety
+/// As the desktop's; `done` and `error` may be called with `data` and
+/// `user` until one of them has been, once.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn zgx_video_concat_then(
+    parts: *const RawStr,
+    len: usize,
+    output: RawStr,
+    format: u32,
+    audio: RawStr,
+    done: Option<WrittenFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    let parts: Vec<PathBuf> = match len {
+        0 => Vec::new(),
+        // SAFETY: the caller's.
+        n => unsafe { std::slice::from_raw_parts(parts, n) }
+            .iter()
+            .map(|p| PathBuf::from(unsafe { string(*p) }))
+            .collect(),
+    };
+    // SAFETY: the caller's.
+    let (output, audio) = unsafe { (PathBuf::from(string(output)), string(audio)) };
+    let audio = (!audio.is_empty()).then(|| PathBuf::from(audio));
+    let format = format_of(format).or_else(|| Format::of_path(&output));
+    let (data, user) = (data as usize, user as usize);
+    spawn(async move {
+        let joined = joined(parts, &output, format, audio.as_deref()).await;
+        let (data, user) = (data as *mut c_void, user as *mut c_void);
+        match (joined, done) {
+            // SAFETY: the caller's: once.
+            (Ok(()), Some(done)) => unsafe { done(data, user) },
+            (Ok(()), None) => {}
+            (Err(message), _) => tell(error, data, user, &message),
+        }
+    });
+}
+async fn joined(
+    parts: Vec<PathBuf>,
+    output: &Path,
+    format: Option<Format>,
+    audio: Option<&Path>,
+) -> Result<(), String> {
+    let format = format.ok_or_else(|| format!("{}: say which format", output.display()))?;
+    let mut read_back = Vec::with_capacity(parts.len());
+    for part in &parts {
+        let bytes = read(part).await?;
+        read_back.push(mux::read(&bytes).map_err(|why| format!("{}: {why}", part.display()))?);
+    }
+    let (video, mut sound) = mux::join(read_back)?;
+    if let Some(audio) = audio {
+        let end = video
+            .chunks
+            .last()
+            .map_or(0, |c| c.timestamp + c.duration as i64);
+        let mut mix = decoded_sound(audio).await?;
+        let samples = (end as f64 / 1e6 * f64::from(zgx_video::audio::SAMPLE_RATE)).round();
+        mix.truncate(samples as usize * 2);
+        sound = match mix.iter().any(|&sample| sample != 0.) {
+            true => Some(encode_sound(format, &mix).await?),
+            false => None,
+        };
+    }
+    let bytes = match format {
+        Format::WebM => mux::webm(&video, sound.as_ref())?,
+        Format::H264 | Format::Hevc | Format::Av1 => mux::mp4(&video, sound.as_ref())?,
+        other => {
+            return Err(format!(
+                "{other:?} files aren't joined: only an MP4 or a WebM"
+            ));
+        }
+    };
+    write(output, bytes).await
 }

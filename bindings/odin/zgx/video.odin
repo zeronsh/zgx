@@ -973,6 +973,17 @@ video_text :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
 	context = handler_context
 	(^string)(data)^ = strings.clone(string(at[:len]), context.temp_allocator)
 }
+// `concat_encoded`, `done` told once written (or why not: `err`,
+// temporary): in a page, which reads back MP4s and WebMs this library
+// wrote (of one encoding) and joins them itself, where the page may
+// write; on the desktop, before it returns.
+concat_encoded_then :: proc(parts: []string, output: string, format: Video_Format, done: proc(err: string), audio := "") {
+	video_calls()
+	raw := make([]Raw_Str, len(parts), context.temp_allocator)
+	for p, i in parts {raw[i] = raw_str(p)}
+	then := new_clone(Written_Then{done = done, allocator = context.allocator})
+	zgx_video_concat_then(raw_data(raw), uint(len(raw)), raw_str(output), u32(format), raw_str(audio), written_then_done, written_then_error, then, nil)
+}
 // The file the script at `path` starts at (in the temporary allocator):
 // `path` if a file, else its directory's video.luau, app.luau, main.luau
 // or init.luau; why not, with none.
@@ -1076,6 +1087,55 @@ finish_encode :: proc(s: Video_Sink) -> string {
 	video_calls()
 	if zgx_video_sink_finish(rawptr(s), video_error, nil, nil) {return ""}
 	return video_why()
+}
+// `start_encode`, the encoder told to `done` (or why not: `err`,
+// temporary) rather than returned: in a page (the library's
+// `video-render`), the browser's encoder, once open (H.264, HEVC, VP9 or
+// AV1; PNGs and GIFs written by the library); on the desktop, before it
+// returns.
+start_encode_then :: proc(o: Encode_Options, done: proc(s: Video_Sink, err: string)) {
+	video_calls()
+	raw := Raw_Encode_Options{u32(o.format), raw_str(o.output), u32(max(o.width, 0)), u32(max(o.height, 0)), o.fps, u32(max(o.quality, 0)), raw_str(o.audio), uint(max(o.first_index, 0))}
+	then := new_clone(Sink_Then{done = done, allocator = context.allocator})
+	zgx_video_sink_start_then(&raw, sink_then_done, sink_then_error, then, nil)
+}
+@(private)
+Sink_Then :: struct {
+	done:      proc(s: Video_Sink, err: string),
+	allocator: runtime.Allocator,
+}
+@(private)
+sink_then_done :: proc "c" (data, _: rawptr, sink: rawptr) {
+	context = handler_context
+	then := (^Sink_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done(Video_Sink(sink), "")
+}
+@(private)
+sink_then_error :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	then := (^Sink_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done(nil, strings.clone(string(at[:len]), context.temp_allocator))
+}
+// `encode_frame`, `done` told once the encoder has the frame (copied at
+// the call), or why not: in a page, at its later turns; on the desktop,
+// before it returns. The next frame waits for `done`.
+encode_frame_then :: proc(s: Video_Sink, pixels: []u8, done: proc(err: string)) {
+	video_calls()
+	then := new_clone(Written_Then{done = done, allocator = context.allocator})
+	zgx_video_sink_push_then(rawptr(s), raw_data(pixels), uint(len(pixels)), written_then_done, written_then_error, then, nil)
+}
+// `finish_encode`, `done` told once the file is written (or why not): in a
+// page, where the page may write (a folder `open_folder` gave, a file
+// `save_file` gave), the WAV in `audio` read among the app's files or
+// there; on the desktop, before it returns. Lets go of `s` at the call.
+finish_encode_then :: proc(s: Video_Sink, done: proc(err: string)) {
+	video_calls()
+	then := new_clone(Written_Then{done = done, allocator = context.allocator})
+	zgx_video_sink_finish_then(rawptr(s), written_then_done, written_then_error, then, nil)
 }
 
 // Sounds: decoded, mixed, analysed for drawing.

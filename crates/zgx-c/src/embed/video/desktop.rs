@@ -346,6 +346,36 @@ pub unsafe extern "C" fn zgx_video_concat(
     }
 }
 
+/// [`zgx_video_concat`], `done` told once the file is written (or why not,
+/// `error`). Here, before it returns; in a page (`video-render`), which
+/// reads the parts back (MP4s and WebMs this library wrote) and joins them
+/// itself, once written where the page may write.
+///
+/// # Safety
+/// As `zgx_video_concat`; `done` and `error` may be called with `data` and
+/// `user` until one of them has been, once.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn zgx_video_concat_then(
+    parts: *const RawStr,
+    len: usize,
+    output: RawStr,
+    format: u32,
+    audio: RawStr,
+    done: Option<WrittenFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    if unsafe { zgx_video_concat(parts, len, output, format, audio, error, data, user) }
+        && let Some(done) = done
+    {
+        // SAFETY: the caller's: once.
+        unsafe { done(data, user) }
+    }
+}
+
 /// The file the script at `path` starts at, to `f`: `path` if a file, else
 /// the directory's `video.luau`, `app.luau`, `main.luau` or `init.luau`.
 /// False, and why to `error`, with none.
@@ -531,23 +561,6 @@ pub unsafe extern "C" fn zgx_video_ffmpeg(f: TextFn, data: *mut c_void, user: *m
         None => false,
     }
 }
-/// How to write a video (zgx-video's `EncodeOptions`).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct RawEncodeOptions {
-    /// As `RawRenderOptions` numbers it (0: by `output`'s extension).
-    pub format: u32,
-    pub output: RawStr,
-    pub width: u32,
-    pub height: u32,
-    pub fps: f64,
-    /// Constant quality, lower better (16).
-    pub quality: u32,
-    /// A WAV to mux in (empty: none).
-    pub audio: RawStr,
-    /// The number a PNG sequence's first frame takes.
-    pub first_index: usize,
-}
 /// Starts writing a video, frames going to an encoder on a thread of its
 /// own; null, and why to `error`, if it couldn't.
 ///
@@ -632,6 +645,80 @@ pub unsafe extern "C" fn zgx_video_sink_finish(
     sink.finish()
         .map_err(|message| tell(error, data, user, &message))
         .is_ok()
+}
+/// Hears an encoder started, the caller's to finish.
+pub type SinkFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, sink: *mut Sink);
+/// [`zgx_video_sink_start`], the encoder told to `done` (or why not to
+/// `error`) rather than returned. Here, before it returns; in a page
+/// (`video-render`), whose browser opens its encoder at a later turn, once
+/// open.
+///
+/// # Safety
+/// As `zgx_video_sink_start`; `done` and `error` may be called with `data`
+/// and `user` until one of them has been, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_sink_start_then(
+    options: *const RawEncodeOptions,
+    done: Option<SinkFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let sink = unsafe { zgx_video_sink_start(options, error, data, user) };
+    match (sink.is_null(), done) {
+        (true, _) => {}
+        // SAFETY: the caller's: once.
+        (false, Some(done)) => unsafe { done(data, user, sink) },
+        // SAFETY: made just above; no one to finish it.
+        (false, None) => drop(unsafe { Box::from_raw(sink) }),
+    }
+}
+/// [`zgx_video_sink_push`], `done` told once the frame is taken (or why
+/// not, `error`). Here, before it returns; in a page, once its encoder has
+/// it. `pixels` is copied at the call; the next frame waits for `done`.
+///
+/// # Safety
+/// As `zgx_video_sink_push`; `done` and `error` as `zgx_video_sink_start_then`'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_sink_push_then(
+    sink: *mut Sink,
+    pixels: *const u8,
+    len: usize,
+    done: Option<WrittenFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    if unsafe { zgx_video_sink_push(sink, pixels, len, error, data, user) }
+        && let Some(done) = done
+    {
+        // SAFETY: the caller's: once.
+        unsafe { done(data, user) }
+    }
+}
+/// [`zgx_video_sink_finish`], `done` told once the file is written (or why
+/// not, `error`). Here, before it returns; in a page, once written where
+/// the page may write. `sink` is let go at the call.
+///
+/// # Safety
+/// As `zgx_video_sink_finish`; `done` and `error` as `zgx_video_sink_start_then`'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_sink_finish_then(
+    sink: *mut Sink,
+    done: Option<WrittenFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    if unsafe { zgx_video_sink_finish(sink, error, data, user) }
+        && let Some(done) = done
+    {
+        // SAFETY: the caller's: once.
+        unsafe { done(data, user) }
+    }
 }
 
 // A player: a script's compositions playing live in any app.

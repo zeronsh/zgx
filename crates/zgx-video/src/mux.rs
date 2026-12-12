@@ -787,3 +787,585 @@ pub fn webm(video: &VideoTrack, audio: Option<&AudioTrack>) -> Result<Vec<u8>, S
     element(&mut out, SEGMENT, &segment);
     Ok(out)
 }
+
+// Reading back what these write, to join files without encoding them again.
+
+/// A file [`mp4`] or [`webm`] wrote (or one laid out as they lay theirs:
+/// one video track, and a sound track if any), read back: its video, and
+/// its sound if any.
+#[doc(hidden)]
+pub fn read(bytes: &[u8]) -> Result<(VideoTrack, Option<AudioTrack>), String> {
+    if bytes.get(4..8) == Some(b"ftyp") {
+        read_mp4(bytes)
+    } else if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        read_webm(bytes)
+    } else {
+        Err("neither an MP4 nor a WebM".into())
+    }
+}
+
+/// `parts`, files of one encoding read back, one after another: each
+/// starting where the one before ends, its sound with it. They must share
+/// a codec, a size and a description, and all have sound or none.
+#[doc(hidden)]
+pub fn join(
+    parts: Vec<(VideoTrack, Option<AudioTrack>)>,
+) -> Result<(VideoTrack, Option<AudioTrack>), String> {
+    let mut parts = parts.into_iter();
+    let (mut video, mut audio) = parts.next().ok_or("no parts to join")?;
+    for (at, (next, sound)) in parts.enumerate() {
+        let same = next.codec == video.codec
+            && (next.width, next.height) == (video.width, video.height)
+            && next.description == video.description;
+        if !same {
+            return Err(format!(
+                "part {} isn't of the first's encoding (codec, size or parameters): it can't be joined without encoding it again",
+                at + 2
+            ));
+        }
+        let end = video
+            .chunks
+            .last()
+            .map_or(0, |c| c.timestamp + c.duration as i64);
+        let shift = end - next.chunks.first().map_or(0, |c| c.timestamp);
+        video.chunks.extend(next.chunks.into_iter().map(|mut c| {
+            c.timestamp += shift;
+            c
+        }));
+        audio = match (audio, sound) {
+            (None, None) => None,
+            (Some(mut audio), Some(sound))
+                if sound.codec == audio.codec
+                    && sound.description == audio.description
+                    && (sound.sample_rate, sound.channels)
+                        == (audio.sample_rate, audio.channels) =>
+            {
+                audio.chunks.extend(sound.chunks.into_iter().map(|mut c| {
+                    c.timestamp += shift;
+                    c
+                }));
+                Some(audio)
+            }
+            _ => {
+                return Err(format!(
+                    "part {}'s sound isn't the first's: it can't be joined without encoding it again",
+                    at + 2
+                ));
+            }
+        };
+    }
+    Ok((video, audio))
+}
+
+/// Times on `timescale` from 0, as chunks' microseconds: each chunk's
+/// length to the next one's time.
+fn timed(starts: &[u64], end: u64, timescale: u64) -> Vec<(i64, u64)> {
+    let micros = |t: u64| (u128::from(t) * 1_000_000 / u128::from(timescale.max(1))) as i64;
+    (0..starts.len())
+        .map(|at| {
+            let next = starts.get(at + 1).copied().unwrap_or(end);
+            let start = micros(starts[at]);
+            (start, (micros(next) - start).max(0) as u64)
+        })
+        .collect()
+}
+
+fn be(bytes: &[u8], at: usize, n: usize) -> Result<u64, String> {
+    let field = bytes
+        .get(at..at + n)
+        .ok_or("the file ends inside its index")?;
+    Ok(field.iter().fold(0, |v, &b| (v << 8) | u64::from(b)))
+}
+
+/// Boxes' kinds and bodies.
+type Boxes<'a> = Vec<([u8; 4], &'a [u8])>;
+/// The boxes in `data`, in order: each one's kind and body.
+fn mp4_boxes(mut data: &[u8]) -> Result<Boxes<'_>, String> {
+    let mut out = Vec::new();
+    while data.len() >= 8 {
+        let size = be(data, 0, 4)?;
+        let kind: [u8; 4] = data[4..8].try_into().expect("four bytes");
+        let (header, size) = match size {
+            0 => (8, data.len() as u64),
+            1 => (16, be(data, 8, 8)?),
+            n => (8, n),
+        };
+        let size = usize::try_from(size).map_err(|_| "a box too large")?;
+        if size < header || size > data.len() {
+            return Err(format!(
+                "a `{}` box overruns the file",
+                String::from_utf8_lossy(&kind)
+            ));
+        }
+        out.push((kind, &data[header..size]));
+        data = &data[size..];
+    }
+    Ok(out)
+}
+
+fn mp4_child<'a>(data: &'a [u8], kind: &[u8; 4]) -> Result<&'a [u8], String> {
+    mp4_boxes(data)?
+        .into_iter()
+        .find(|(k, _)| k == kind)
+        .map(|(_, body)| body)
+        .ok_or_else(|| format!("no `{}` box", String::from_utf8_lossy(kind)))
+}
+
+/// The body of the descriptor tagged `tag` in an `esds`' descriptors.
+fn es_descriptor(mut data: &[u8], tag: u8) -> Option<&[u8]> {
+    while data.len() >= 2 {
+        let found = data[0];
+        let mut len = 0usize;
+        let mut at = 1;
+        loop {
+            let byte = *data.get(at)?;
+            at += 1;
+            len = (len << 7) | usize::from(byte & 0x7F);
+            if byte & 0x80 == 0 || at > 4 {
+                break;
+            }
+        }
+        let body = data.get(at..at + len)?;
+        if found == tag {
+            return Some(body);
+        }
+        let inner = match found {
+            // ES: its id and flags, and what the flags say follows.
+            3 => {
+                let flags = *body.get(2)?;
+                let mut skip = 3;
+                if flags & 0x80 != 0 {
+                    skip += 2;
+                }
+                if flags & 0x40 != 0 {
+                    skip += 1 + usize::from(*body.get(skip)?);
+                }
+                if flags & 0x20 != 0 {
+                    skip += 2;
+                }
+                body.get(skip..)
+            }
+            // The decoder's configuration: 13 bytes, then its own.
+            4 => body.get(13..),
+            _ => None,
+        };
+        if let Some(found) = inner.and_then(|inner| es_descriptor(inner, tag)) {
+            return Some(found);
+        }
+        data = &data[at + len..];
+    }
+    None
+}
+
+enum Read {
+    Video(VideoTrack),
+    Audio(AudioTrack),
+}
+
+fn read_mp4(bytes: &[u8]) -> Result<(VideoTrack, Option<AudioTrack>), String> {
+    let moov = mp4_child(bytes, b"moov")?;
+    let (mut video, mut audio) = (None, None);
+    for (kind, trak) in mp4_boxes(moov)? {
+        if &kind != b"trak" {
+            continue;
+        }
+        let mdia = mp4_child(trak, b"mdia")?;
+        let mdhd = mp4_child(mdia, b"mdhd")?;
+        let timescale = match mdhd.first() {
+            Some(1) => be(mdhd, 20, 4)?,
+            _ => be(mdhd, 12, 4)?,
+        };
+        let stbl = mp4_child(mp4_child(mdia, b"minf")?, b"stbl")?;
+        let stsd = mp4_child(stbl, b"stsd")?;
+        let (entry_kind, entry) = *mp4_boxes(stsd.get(8..).unwrap_or_default())?
+            .first()
+            .ok_or("a track describes no samples")?;
+        // Each sample's length, size and place.
+        let stts = mp4_child(stbl, b"stts")?;
+        let mut starts = Vec::new();
+        let mut time = 0u64;
+        for run in 0..be(stts, 4, 4)? as usize {
+            let (count, delta) = (be(stts, 8 + run * 8, 4)?, be(stts, 12 + run * 8, 4)?);
+            for _ in 0..count {
+                starts.push(time);
+                time += delta;
+            }
+        }
+        let stsz = mp4_child(stbl, b"stsz")?;
+        let (fixed, count) = (be(stsz, 4, 4)?, be(stsz, 8, 4)? as usize);
+        let sizes = (0..count)
+            .map(|at| {
+                if fixed > 0 {
+                    Ok(fixed)
+                } else {
+                    be(stsz, 12 + at * 4, 4)
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let offsets = match mp4_child(stbl, b"stco") {
+            Ok(stco) => (0..be(stco, 4, 4)? as usize)
+                .map(|at| be(stco, 8 + at * 4, 4))
+                .collect::<Result<Vec<_>, _>>()?,
+            Err(_) => {
+                let co64 = mp4_child(stbl, b"co64")?;
+                (0..be(co64, 4, 4)? as usize)
+                    .map(|at| be(co64, 8 + at * 8, 8))
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+        };
+        let stsc = mp4_child(stbl, b"stsc")?;
+        let runs = (0..be(stsc, 4, 4)? as usize)
+            .map(|at| Ok((be(stsc, 8 + at * 12, 4)?, be(stsc, 12 + at * 12, 4)?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        let keys = match mp4_child(stbl, b"stss") {
+            Ok(stss) => Some(
+                (0..be(stss, 4, 4)? as usize)
+                    .map(|at| be(stss, 8 + at * 4, 4))
+                    .collect::<Result<std::collections::HashSet<_>, _>>()?,
+            ),
+            Err(_) => None,
+        };
+        if sizes.len() != starts.len() {
+            return Err("a track's sizes and times disagree".into());
+        }
+        let times = timed(&starts, time, timescale);
+        let mut chunks = Vec::with_capacity(sizes.len());
+        let mut sample = 0usize;
+        for (index, &offset) in offsets.iter().enumerate() {
+            let number = index as u64 + 1;
+            let per = runs
+                .iter()
+                .rev()
+                .find(|(first, _)| *first <= number)
+                .map_or(0, |&(_, per)| per);
+            let mut at = offset as usize;
+            for _ in 0..per {
+                let Some(&size) = sizes.get(sample) else {
+                    break;
+                };
+                let data = bytes
+                    .get(at..at + size as usize)
+                    .ok_or("a sample lies past the file's end")?;
+                let (timestamp, duration) = times[sample];
+                chunks.push(Chunk {
+                    data: data.to_vec(),
+                    timestamp,
+                    duration,
+                    key: keys
+                        .as_ref()
+                        .is_none_or(|keys| keys.contains(&(sample as u64 + 1))),
+                });
+                at += size as usize;
+                sample += 1;
+            }
+        }
+        match read_entry(&entry_kind, entry, chunks)? {
+            Some(Read::Video(track)) if video.is_none() => video = Some(track),
+            Some(Read::Audio(track)) if audio.is_none() => audio = Some(track),
+            _ => {}
+        }
+    }
+    Ok((video.ok_or("no video track")?, audio))
+}
+
+/// A sample entry's track, given its chunks; none for a kind not written
+/// here.
+fn read_entry(kind: &[u8; 4], entry: &[u8], chunks: Vec<Chunk>) -> Result<Option<Read>, String> {
+    let video = |codec, description, chunks| -> Result<Option<Read>, String> {
+        Ok(Some(Read::Video(VideoTrack {
+            codec,
+            width: be(entry, 24, 2)? as u32,
+            height: be(entry, 26, 2)? as u32,
+            description,
+            chunks,
+        })))
+    };
+    let video_child = |kind: &[u8; 4]| mp4_child(entry.get(78..).unwrap_or_default(), kind);
+    match kind {
+        b"avc1" | b"avc3" => video(
+            VideoCodec::H264,
+            Some(video_child(b"avcC")?.to_vec()),
+            chunks,
+        ),
+        b"hvc1" | b"hev1" => video(
+            VideoCodec::Hevc,
+            Some(video_child(b"hvcC")?.to_vec()),
+            chunks,
+        ),
+        b"vp09" => video(VideoCodec::Vp9, None, chunks),
+        b"av01" => video(av1_codec(video_child(b"av1C")?)?, None, chunks),
+        b"mp4a" | b"Opus" => {
+            let children = entry.get(28..).unwrap_or_default();
+            let (codec, description) = if kind == b"mp4a" {
+                let esds = mp4_child(children, b"esds")?;
+                let config = es_descriptor(esds.get(4..).unwrap_or_default(), 5)
+                    .ok_or("AAC with no AudioSpecificConfig")?;
+                (AudioCodec::Aac, Some(config.to_vec()))
+            } else {
+                let dops = mp4_child(children, b"dOps")?;
+                let mut head = b"OpusHead".to_vec();
+                head.push(1);
+                head.push(*dops.get(1).ok_or("a short dOps")?);
+                head.extend_from_slice(&(be(dops, 2, 2)? as u16).to_le_bytes());
+                head.extend_from_slice(&(be(dops, 4, 4)? as u32).to_le_bytes());
+                head.extend_from_slice(&(be(dops, 8, 2)? as u16).to_le_bytes());
+                head.push(*dops.get(10).ok_or("a short dOps")?);
+                (AudioCodec::Opus, Some(head))
+            };
+            Ok(Some(Read::Audio(AudioTrack {
+                codec,
+                sample_rate: (be(entry, 24, 4)? >> 16) as u32,
+                channels: be(entry, 16, 2)? as u16,
+                description,
+                chunks,
+            })))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The codec an `av1C` record names.
+fn av1_codec(config: &[u8]) -> Result<VideoCodec, String> {
+    let (a, b) = (
+        *config.get(1).ok_or("a short av1C")?,
+        *config.get(2).ok_or("a short av1C")?,
+    );
+    Ok(VideoCodec::Av1 {
+        profile: a >> 5,
+        level: a & 0x1F,
+        high_tier: b & 0x80 != 0,
+        ten_bit: b & 0x40 != 0,
+    })
+}
+
+/// An EBML number at `at`: its value (the length marker kept for an id,
+/// taken off for a size) and its length; a size of all ones is unknown.
+fn ebml_number(data: &[u8], at: usize, id: bool) -> Result<(u64, usize, bool), String> {
+    let first = *data.get(at).ok_or("the file ends inside an element")?;
+    let length = first.leading_zeros() as usize + 1;
+    if length > 8 {
+        return Err("a malformed element".into());
+    }
+    let mut value = u64::from(if id { first } else { first & (0xFF >> length) });
+    let mut all_ones = value == u64::from(0xFFu8 >> length);
+    for byte in data
+        .get(at + 1..at + length)
+        .ok_or("the file ends inside an element")?
+    {
+        value = (value << 8) | u64::from(*byte);
+        all_ones &= *byte == 0xFF;
+    }
+    Ok((value, length, !id && all_ones))
+}
+
+/// The elements in `data`, in order: each one's id and body (an unknown
+/// size runs to the end).
+fn ebml_elements(data: &[u8]) -> Result<Vec<(u32, &[u8])>, String> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < data.len() {
+        let (id, id_len, _) = ebml_number(data, at, true)?;
+        let (size, size_len, unknown) = ebml_number(data, at + id_len, false)?;
+        let start = at + id_len + size_len;
+        let end = if unknown {
+            data.len()
+        } else {
+            start
+                .checked_add(usize::try_from(size).map_err(|_| "an element too large")?)
+                .filter(|&end| end <= data.len())
+                .ok_or("an element overruns the file")?
+        };
+        out.push((id as u32, &data[start..end]));
+        at = end;
+    }
+    Ok(out)
+}
+
+fn ebml_uint(body: &[u8]) -> u64 {
+    body.iter().take(8).fold(0, |v, &b| (v << 8) | u64::from(b))
+}
+
+fn ebml_float(body: &[u8]) -> f64 {
+    match body.len() {
+        4 => f64::from(f32::from_be_bytes(body.try_into().expect("four bytes"))),
+        8 => f64::from_be_bytes(body.try_into().expect("eight bytes")),
+        _ => 0.,
+    }
+}
+
+fn read_webm(bytes: &[u8]) -> Result<(VideoTrack, Option<AudioTrack>), String> {
+    let segment = ebml_elements(bytes)?
+        .into_iter()
+        .find(|(id, _)| *id == SEGMENT)
+        .map(|(_, body)| body)
+        .ok_or("no segment")?;
+    let mut scale = 1_000_000u64;
+    let mut duration = None;
+    // Track number: its codec, private data, size or rate and channels.
+    struct Entry {
+        codec: Vec<u8>,
+        private: Option<Vec<u8>>,
+        size: (u32, u32),
+        sound: (f64, u16),
+        blocks: Vec<(i64, bool, Vec<u8>)>,
+    }
+    let mut entries: Vec<(u64, Entry)> = Vec::new();
+    for (id, body) in ebml_elements(segment)? {
+        match id {
+            INFO => {
+                for (id, body) in ebml_elements(body)? {
+                    match id {
+                        0x2AD7B1 => scale = ebml_uint(body).max(1),
+                        0x4489 => duration = Some(ebml_float(body)),
+                        _ => {}
+                    }
+                }
+            }
+            TRACKS => {
+                for (_, track) in ebml_elements(body)?
+                    .into_iter()
+                    .filter(|(id, _)| *id == 0xAE)
+                {
+                    let mut number = 0;
+                    let mut entry = Entry {
+                        codec: Vec::new(),
+                        private: None,
+                        size: (0, 0),
+                        sound: (48_000., 2),
+                        blocks: Vec::new(),
+                    };
+                    for (id, body) in ebml_elements(track)? {
+                        match id {
+                            0xD7 => number = ebml_uint(body),
+                            0x86 => entry.codec = body.to_vec(),
+                            0x63A2 => entry.private = Some(body.to_vec()),
+                            0xE0 => {
+                                for (id, body) in ebml_elements(body)? {
+                                    match id {
+                                        0xB0 => entry.size.0 = ebml_uint(body) as u32,
+                                        0xBA => entry.size.1 = ebml_uint(body) as u32,
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            0xE1 => {
+                                for (id, body) in ebml_elements(body)? {
+                                    match id {
+                                        0xB5 => entry.sound.0 = ebml_float(body),
+                                        0x9F => entry.sound.1 = ebml_uint(body) as u16,
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    entries.push((number, entry));
+                }
+            }
+            CLUSTER => {
+                let mut time = 0i64;
+                for (id, body) in ebml_elements(body)? {
+                    let (block, key) = match id {
+                        0xE7 => {
+                            time = ebml_uint(body) as i64;
+                            continue;
+                        }
+                        0xA3 => (body, None),
+                        // A block group: a key frame if it refers to none.
+                        0xA0 => {
+                            let children = ebml_elements(body)?;
+                            let Some((_, block)) = children.iter().find(|(id, _)| *id == 0xA1)
+                            else {
+                                continue;
+                            };
+                            (*block, Some(!children.iter().any(|(id, _)| *id == 0xFB)))
+                        }
+                        _ => continue,
+                    };
+                    let (track, len, _) = ebml_number(block, 0, false)?;
+                    let relative = be(block, len, 2)? as u16 as i16;
+                    let flags = *block.get(len + 2).ok_or("a short block")?;
+                    if flags & 0x06 != 0 {
+                        return Err("laced blocks aren't read here".into());
+                    }
+                    let data = block[len + 3..].to_vec();
+                    if let Some((_, entry)) = entries.iter_mut().find(|(n, _)| *n == track) {
+                        let at = time + i64::from(relative);
+                        entry
+                            .blocks
+                            .push((at, key.unwrap_or(flags & 0x80 != 0), data));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let micros = |ticks: i64| (i128::from(ticks) * i128::from(scale) / 1000) as i64;
+    let end = duration.map(|d| micros(d.round() as i64));
+    let chunks = |blocks: Vec<(i64, bool, Vec<u8>)>, end: Option<i64>| {
+        let times: Vec<i64> = blocks.iter().map(|b| micros(b.0)).collect();
+        (blocks.into_iter().enumerate())
+            .map(|(at, (_, key, data))| {
+                let next = times
+                    .get(at + 1)
+                    .copied()
+                    .or(end.filter(|&e| e > times[at]));
+                let gap = match next {
+                    Some(next) => next - times[at],
+                    None if at > 0 => times[at] - times[at - 1],
+                    None => 0,
+                };
+                Chunk {
+                    data,
+                    timestamp: times[at],
+                    duration: gap.max(0) as u64,
+                    key,
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let (mut video, mut audio) = (None, None);
+    for (_, entry) in entries {
+        let codec = String::from_utf8_lossy(&entry.codec).into_owned();
+        let video_codec = match codec.as_str() {
+            "V_VP9" => Some(VideoCodec::Vp9),
+            "V_AV1" => Some(av1_codec(entry.private.as_deref().unwrap_or_default())?),
+            "V_MPEG4/ISO/AVC" => Some(VideoCodec::H264),
+            "V_MPEGH/ISO/HEVC" => Some(VideoCodec::Hevc),
+            _ => None,
+        };
+        if let Some(codec) = video_codec
+            && video.is_none()
+        {
+            let description = matches!(codec, VideoCodec::H264 | VideoCodec::Hevc)
+                .then(|| entry.private.clone())
+                .flatten();
+            video = Some(VideoTrack {
+                codec,
+                width: entry.size.0,
+                height: entry.size.1,
+                description,
+                chunks: chunks(entry.blocks, end),
+            });
+            continue;
+        }
+        let audio_codec = match codec.as_str() {
+            "A_OPUS" => Some(AudioCodec::Opus),
+            "A_AAC" => Some(AudioCodec::Aac),
+            _ => None,
+        };
+        if let Some(codec) = audio_codec
+            && audio.is_none()
+        {
+            audio = Some(AudioTrack {
+                codec,
+                sample_rate: entry.sound.0.round() as u32,
+                channels: entry.sound.1,
+                description: entry.private,
+                chunks: chunks(entry.blocks, None),
+            });
+        }
+    }
+    Ok((video.ok_or("no video track")?, audio))
+}

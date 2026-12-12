@@ -264,3 +264,20 @@ pub unsafe extern "C" fn zgx_video_still_release(still: *mut Still) {
         drop(unsafe { Box::from_raw(still) });
     }
 }
+/// How to write a video (zgx-video's `EncodeOptions`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawEncodeOptions {
+    /// As `RawRenderOptions` numbers it (0: by `output`'s extension).
+    pub format: u32,
+    pub output: RawStr,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    /// Constant quality, lower better (16).
+    pub quality: u32,
+    /// A WAV to mux in (empty: none).
+    pub audio: RawStr,
+    /// The number a PNG sequence's first frame takes.
+    pub first_index: usize,
+}
