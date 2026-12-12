@@ -13,6 +13,9 @@ mod color_glyphs;
 mod core_text_glyphs;
 #[path = "../decoration_lines.rs"]
 mod decoration_lines;
+#[cfg(target_os = "macos")]
+#[path = "../device_scale_faces.rs"]
+mod device_scale_faces;
 #[cfg(windows)]
 #[path = "../direct_write_glyphs.rs"]
 mod direct_write_glyphs;

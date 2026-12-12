@@ -579,6 +579,13 @@ no face of its own takes its scripts' fallback from `first_fallback` only
 when the platform has no face for its characters, which go by characters,
 not scripts.
 
+On macOS the platform is asked at `Attrs::platform_size` where set (the
+text's size on the device; 0: the optical size), as Chrome, laying out in
+device pixels, asks Core Text at 2x for twice the CSS size, and Core Text
+gives a size its own cut (PingFang's Display cut from 20 px). Optical size
+and tracking stay at the optical size. `first_fallback`'s memo keys on it
+too. Elsewhere there is no such field and nothing changes.
+
 A face with a `trak` table (and `STAT`, no `sbix`) is tracked: the table
 applies at the optical size (pixels) as harfrust's point size
 (`Font::new_at`), as Chrome's advances include it, HarfBuzz applying it

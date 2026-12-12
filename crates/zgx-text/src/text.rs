@@ -853,6 +853,14 @@ pub fn attrs(font: &zgx::text_layout::FontStyle, size: f32) -> Attrs<'_> {
         } else {
             cosmic_text::Style::Normal
         });
+    // macOS: a character the face lacks takes Core Text's face for the
+    // text's size on the device, as Chrome, laying out in device pixels,
+    // asks for it (PingFang's Display cut for 16 px at 2x).
+    #[cfg(target_os = "macos")]
+    let attrs = match font.device_scale {
+        zgx::text_layout::DeviceScale::ONE => attrs,
+        scale => attrs.platform_size((size * scale.get()).round().clamp(1., 1000.) as u16),
+    };
     if font.letter_spacing == zgx::text_layout::LetterSpacing::ZERO {
         attrs
     } else {

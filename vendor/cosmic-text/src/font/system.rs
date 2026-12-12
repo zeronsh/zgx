@@ -374,12 +374,30 @@ struct FirstFont {
 struct FirstFallback {
     attrs: FontMatchAttrs,
     optical: u16,
+    /// The size the platform's fallback was asked at (`Attrs::platform_size`).
+    #[cfg(target_os = "macos")]
+    platform_size: u16,
     font: Arc<Font>,
     scripts: Vec<unicode_script::Script>,
     /// What Han characters' language was (`ShapeBuffer::han`), with Han among
     /// `scripts`.
     han: u32,
     place: crate::font::fallback::SearchPlace,
+}
+
+impl FirstFallback {
+    /// Whether the platform's fallback was asked at the size `attrs` asks
+    /// it at (always, but on macOS).
+    #[inline]
+    fn platform_matches(&self, attrs: &Attrs<'_>) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.platform_size == attrs.fallback_size();
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = attrs;
+            true
+        }
+    }
 }
 
 impl FontSystem {
@@ -1141,6 +1159,7 @@ impl FontSystem {
             .find(|first| {
                 first.attrs.matches(attrs)
                     && (first.optical == attrs.optical || !first.font.sized())
+                    && first.platform_matches(attrs)
                     && first.scripts == scripts
                     && (first.han == han || !scripts.contains(&unicode_script::Script::Han))
             })
@@ -1161,6 +1180,8 @@ impl FontSystem {
         self.first_fallback.push(FirstFallback {
             attrs: attrs.into(),
             optical: attrs.optical,
+            #[cfg(target_os = "macos")]
+            platform_size: attrs.fallback_size(),
             font: font.clone(),
             scripts: scripts.to_vec(),
             han: self.shape_buffer.han,
