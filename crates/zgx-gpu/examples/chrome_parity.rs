@@ -24,6 +24,10 @@ mod apps;
 mod colors;
 #[path = "chrome_parity/controls.rs"]
 mod controls;
+#[path = "chrome_parity/decorations.rs"]
+mod decorations;
+#[path = "chrome_parity/editing.rs"]
+mod editing;
 #[path = "chrome_parity/motion.rs"]
 mod motion;
 #[path = "chrome_parity/scrollbars.rs"]
@@ -1513,6 +1517,8 @@ fn scenes() -> Vec<Scene> {
     .chain(backgrounds::scenes())
     .chain(colors::scenes())
     .chain(controls::scenes())
+    .chain(decorations::scenes())
+    .chain(editing::scenes())
     .chain(scrollbars::scenes())
     .chain(svg_icons::scenes())
     .chain(apps::scenes())

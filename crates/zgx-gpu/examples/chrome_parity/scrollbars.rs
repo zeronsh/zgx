@@ -83,11 +83,12 @@ fn scrollers(
 }
 
 /// Overlay scrollbars (as macOS shows them, and Chrome there: hidden until
-/// their view scrolls), then each of `scrollers` wheeled as far as it is
+/// their view scrolls), or with `overlay` false classic ones, always shown
+/// beside their content; then each of `scrollers` wheeled as far as it is
 /// scrolled, each its own gesture. (As DOM, the page's script scrolls
 /// them, each found by its id.)
-fn scrolled(ui: &mut zgx::widgets::Ui, scrollers: &[Scroller]) {
-    ui.set_overlay_scrollbars(true);
+fn scrolled(ui: &mut zgx::widgets::Ui, scrollers: &[Scroller], overlay: bool) {
+    ui.set_overlay_scrollbars(overlay);
     ui.prepare_frame();
     for (i, &(across, _, by, _)) in scrollers.iter().enumerate() {
         let (x, y) = (left(i) + W / 2., 10. + H / 2.);
@@ -110,13 +111,29 @@ const ON_DARK: [Scroller; 2] = [
     (false, 400., 140., Color(17, 24, 39, 255)),
 ];
 
+/// Classic scrollers: a vertical one part way, a horizontal one, and a
+/// long one near its end.
+const CLASSIC: [Scroller; 3] = [
+    (false, 400., 140., Color(244, 244, 245, 255)),
+    (true, 400., 140., Color(244, 244, 245, 255)),
+    (false, 1200., 900., Color(244, 244, 245, 255)),
+];
+
 pub(super) fn scenes() -> Vec<Scene> {
     vec![
         scrollers("scrollbars_overlay", &SCROLLERS, |ui, _| {
-            scrolled(ui, &SCROLLERS)
+            scrolled(ui, &SCROLLERS, true)
         }),
         scrollers("scrollbars_on_dark", &ON_DARK, |ui, _| {
-            scrolled(ui, &ON_DARK)
+            scrolled(ui, &ON_DARK, true)
+        }),
+        // Classic scrollbars, always shown, as Chrome draws its own where
+        // the system shows them always (Linux; Windows unless it hides
+        // them): zgx's where the system says so (`set_overlay_scrollbars`).
+        // On macOS Chrome follows the system's setting, overlay with a
+        // trackpad, so this scene compares there only once it is "Always".
+        scrollers("scrollbars_classic", &CLASSIC, |ui, _| {
+            scrolled(ui, &CLASSIC, false)
         }),
     ]
 }
