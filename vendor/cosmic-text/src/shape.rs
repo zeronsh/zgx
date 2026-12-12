@@ -847,6 +847,10 @@ fn fall_back(
         // zgx: a fallback face's glyphs keep the run's own face's ascent
         // and descent, which place the line's baseline (`own_strut`).
         own_strut(font, &mut fb_glyphs);
+        #[cfg(target_os = "macos")]
+        if fb_font.is_apple_emoji() {
+            emoji_sized(font_iter.font_system(), attrs_list, start_run, &mut fb_glyphs);
+        }
         if emoji && !fb_font.is_color() {
             let found = fb_missing.len();
             let by_default = !is_system_face(font_iter.font_system(), &fb_font);
@@ -866,6 +870,34 @@ fn fall_back(
     // glyphs for them, as before they asked for one.
     if let Some((fb_glyphs, fb_missing)) = plain.filter(|_| !missing.is_empty()) {
         insert_found(glyphs, glyph_start, &mut missing, fb_glyphs, &fb_missing);
+    }
+}
+
+/// zgx patch: Apple Color Emoji's `glyphs` advanced as Core Text sets them
+/// for the text's size on the device (`FontSystem::set_emoji_size`): a
+/// 16 px emoji 20 px at 1x, as Chrome lays it out. Its picture is drawn at
+/// that size too (zgx-text's `glyph_image`).
+#[cfg(target_os = "macos")]
+#[cold]
+#[inline(never)]
+fn emoji_sized(
+    font_system: &FontSystem,
+    attrs_list: &AttrsList,
+    start_run: usize,
+    glyphs: &mut [ShapeGlyph],
+) {
+    let attrs = attrs_list.get_span(start_run);
+    let device = attrs.fallback_size();
+    if device == 0 {
+        return;
+    }
+    let grown = font_system.emoji_size(device) / f32::from(device);
+    if grown == 1. {
+        return;
+    }
+    let spacing = attrs.letter_spacing_opt.map_or(0., |spacing| spacing.0);
+    for glyph in glyphs {
+        glyph.x_advance = (glyph.x_advance - spacing).mul_add(grown, spacing);
     }
 }
 
@@ -992,6 +1024,10 @@ fn shape_run(
             scratch, glyphs, &font, line, attrs_list, start_run, end_run, span_rtl,
         )
     };
+    #[cfg(target_os = "macos")]
+    if font.is_apple_emoji() {
+        emoji_sized(font_iter.font_system(), attrs_list, start_run, &mut glyphs[glyph_start..]);
+    }
     // zgx: a cluster asking for emoji presentation is missing from a font
     // without color glyphs, so the fallback finds the emoji font, as browsers
     // do: Segoe UI has `1` and the keycap mark, and drew 1️⃣ in black. With

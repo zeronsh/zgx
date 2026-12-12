@@ -23,6 +23,9 @@ mod direct_write_glyphs;
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
 mod editor_selection;
+#[cfg(target_os = "macos")]
+#[path = "../emoji_device_size.rs"]
+mod emoji_device_size;
 #[path = "../emoji_presentation.rs"]
 mod emoji_presentation;
 #[path = "../fallback_baseline.rs"]
