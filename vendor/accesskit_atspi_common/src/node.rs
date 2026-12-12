@@ -8,6 +8,29 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE.chromium file.
 
+/// zgx patch: the custom actions `EditableText`'s copy, cut and paste ask
+/// the app for (ZGX_PATCH.md), on the range the adapter selected first. No
+/// node declares them; zgx-desktop takes them on any editor.
+pub const COPY_TEXT: i32 = -0x7a67_0001;
+pub const CUT_TEXT: i32 = -0x7a67_0002;
+pub const PASTE_TEXT: i32 = -0x7a67_0003;
+
+/// The range from `start` to `end` selected, by `edit`.
+fn select(
+    node: &Node,
+    edit: &mut dyn FnMut(Action, Option<ActionData>),
+    start: i32,
+    end: i32,
+) -> Result<()> {
+    let range = text_range_from_offsets(node, start, end).ok_or(Error::IndexOutOfRange)?;
+    edit(
+        Action::SetTextSelection,
+        Some(ActionData::SetTextSelection(range.to_text_selection())),
+    );
+    Ok(())
+}
+
+use crate::boundaries::{Boundary, Side, lines_of, text_around};
 use accesskit::{
     Action, ActionData, ActionRequest, Affine, Live, NodeId as LocalNodeId, Orientation, Point,
     Rect, Role, Toggled, TreeId,
@@ -312,8 +335,12 @@ impl NodeWrapper<'_> {
         if state.is_text_input() && !state.is_read_only() {
             atspi_state.insert(State::Editable);
         }
+        // zgx patch: a window is active, not focused (ZGX_PATCH.md), as
+        // GTK's and Chromium's frames are; AccessKit's focus rests on it
+        // while nothing in it has focus.
+        let window = state.parent_id().is_none() && state.role() == Role::Window;
         // TODO: Focus and selection.
-        if state.is_focusable(&filter) {
+        if state.is_focusable(&filter) && !window {
             atspi_state.insert(State::Focusable);
         }
         let filter_result = filter(self.0);
@@ -392,7 +419,7 @@ impl NodeWrapper<'_> {
 
         // zgx patch: not a node embedding another process's tree, which
         // says what is focused itself (`crate::EMBED`).
-        if self.is_focused() {
+        if self.is_focused() && !window {
             atspi_state.insert(State::Focused);
         }
 
@@ -444,6 +471,21 @@ impl NodeWrapper<'_> {
         if let Some(toolkit) = self.0.author_id().and_then(crate::embedded_toolkit) {
             attributes.insert("toolkit", toolkit.to_string());
         }
+        // zgx patch: a heading's or a tree item's level, as a browser tells
+        // it (ZGX_PATCH.md): Orca says "heading level 2" from it.
+        if let Some(level) = self.0.level() {
+            attributes.insert("level", level.to_string());
+        }
+        // zgx patch: a drop-down's choice, as GTK 4 tells it (ZGX_PATCH.md):
+        // what Orca reads first for a combo box's value. A drop-down opens
+        // as a button does; an editable combo box's value is its text.
+        if self.0.role() == Role::ComboBox
+            && self.0.is_clickable(&filter)
+            && !self.0.supports_text_ranges()
+            && let Some(value) = self.0.value()
+        {
+            attributes.insert("valuetext", value);
+        }
 
         attributes
     }
@@ -476,6 +518,12 @@ impl NodeWrapper<'_> {
         self.current_value().is_some()
     }
 
+    /// zgx patch: an editor that can be edited (ZGX_PATCH.md), as GTK's
+    /// editable entries and text views are.
+    fn supports_editable_text(&self) -> bool {
+        self.0.is_text_input() && self.supports_text() && !self.0.is_read_only_or_disabled()
+    }
+
     pub(crate) fn interfaces(&self) -> InterfaceSet {
         let mut interfaces = InterfaceSet::new(Interface::Accessible);
         if self.supports_action() {
@@ -495,6 +543,9 @@ impl NodeWrapper<'_> {
         }
         if self.supports_value() {
             interfaces.insert(Interface::Value);
+        }
+        if self.supports_editable_text() {
+            interfaces.insert(Interface::EditableText);
         }
         // zgx patch: Table and TableCell (ZGX_PATCH.md).
         if crate::table::is_table(self.0) {
@@ -981,6 +1032,19 @@ impl PlatformNode {
                 .collect();
             if !controls.is_empty() {
                 relations.insert(RelationType::ControllerFor, controls);
+            }
+            // zgx patch: a radio button is a member of its group, the radio
+            // buttons beside it, itself among them, as GTK 3's are
+            // (ZGX_PATCH.md).
+            if node.role() == Role::RadioButton
+                && let Some(parent) = node.filtered_parent(&filter)
+            {
+                let group: Vec<_> = parent
+                    .filtered_children(filter)
+                    .filter(|sibling| sibling.role() == Role::RadioButton)
+                    .map(|sibling| f(sibling.id()))
+                    .collect();
+                relations.insert(RelationType::MemberOf, group);
             }
             // zgx patch: an invalid field's error message
             // (`aria-errormessage`) and what describes a node
@@ -1528,6 +1592,10 @@ impl PlatformNode {
         offset: i32,
         granularity: Granularity,
     ) -> Result<(String, i32, i32)> {
+        if granularity == Granularity::Sentence {
+            // zgx patch: sentences as GTK cuts them (`boundaries.rs`).
+            return self.text_around_offset(offset, 3, Side::At);
+        }
         self.resolve_for_text(|node| {
             let range = text_range_from_offset(&node, offset, granularity)?;
             let text = range.text();
@@ -1543,6 +1611,59 @@ impl PlatformNode {
                 .map_err(|_| Error::TooManyCharacters)?;
 
             Ok((text, start, end))
+        })
+    }
+
+    /// zgx patch: AT-SPI's `GetTextAtOffset`, with its `TextBoundaryType`.
+    pub fn text_at_offset(&self, offset: i32, boundary: u32) -> Result<(String, i32, i32)> {
+        self.text_around_offset(offset, boundary, Side::At)
+    }
+
+    /// zgx patch: AT-SPI's `GetTextBeforeOffset`.
+    pub fn text_before_offset(&self, offset: i32, boundary: u32) -> Result<(String, i32, i32)> {
+        self.text_around_offset(offset, boundary, Side::Before)
+    }
+
+    /// zgx patch: AT-SPI's `GetTextAfterOffset`.
+    pub fn text_after_offset(&self, offset: i32, boundary: u32) -> Result<(String, i32, i32)> {
+        self.text_around_offset(offset, boundary, Side::After)
+    }
+
+    fn text_around_offset(
+        &self,
+        offset: i32,
+        boundary: u32,
+        side: Side,
+    ) -> Result<(String, i32, i32)> {
+        let boundary = Boundary::from_atspi(boundary).ok_or(Error::UnsupportedTextGranularity)?;
+        self.resolve_for_text(|node| {
+            let range = node.document_range();
+            let text = range.text();
+            let count = text.chars().count();
+            let offset = usize::try_from(offset)
+                .ok()
+                .filter(|&offset| offset <= count)
+                .ok_or(Error::IndexOutOfRange)?;
+            // AccessKit's line starts, and the document's end when the text
+            // ends with a line break (Pango's empty last line).
+            let mut starts = vec![0];
+            let mut position = range.start();
+            while !position.is_document_end() {
+                position = position.forward_to_line_start();
+                let index = position.to_global_usv_index();
+                if index <= *starts.last().unwrap()
+                    || (position.is_document_end() && !text.ends_with('\n'))
+                {
+                    break;
+                }
+                starts.push(index);
+            }
+            let lines = lines_of(&text, &starts);
+            let (start, end) = text_around(&text, &lines, offset, boundary, side);
+            let said = text.chars().skip(start).take(end - start).collect();
+            let start = start.try_into().map_err(|_| Error::TooManyCharacters)?;
+            let end = end.try_into().map_err(|_| Error::TooManyCharacters)?;
+            Ok((said, start, end))
         })
     }
 
@@ -1568,6 +1689,107 @@ impl PlatformNode {
                 )),
             });
             Ok(true)
+        })
+    }
+
+    /// zgx patch: AT-SPI's `EditableText`, through AccessKit's actions: the
+    /// text set as a value; an insertion or deletion as the range selected,
+    /// then replaced; copy, cut and paste as the range selected, then the
+    /// app's own action ([`COPY_TEXT`], [`CUT_TEXT`], [`PASTE_TEXT`]). A copy
+    /// puts the selection back as it was.
+    pub fn set_text_contents(&self, text: &str) -> Result<bool> {
+        self.edit_text(|_, edit| {
+            edit(Action::SetValue, Some(ActionData::Value(text.into())));
+            Ok(true)
+        })
+    }
+
+    /// `length` in bytes of `text`, as ATK has it; negative, all of it.
+    pub fn insert_text(&self, position: i32, text: &str, length: i32) -> Result<bool> {
+        let mut end = usize::try_from(length).map_or(text.len(), |length| length.min(text.len()));
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.edit_text(|node, edit| {
+            select(node, edit, position, position)?;
+            edit(
+                Action::ReplaceSelectedText,
+                Some(ActionData::Value(text[..end].into())),
+            );
+            Ok(true)
+        })
+    }
+
+    pub fn delete_text(&self, start_offset: i32, end_offset: i32) -> Result<bool> {
+        self.edit_text(|node, edit| {
+            select(node, edit, start_offset, end_offset)?;
+            edit(
+                Action::ReplaceSelectedText,
+                Some(ActionData::Value("".into())),
+            );
+            Ok(true)
+        })
+    }
+
+    pub fn copy_text(&self, start_offset: i32, end_offset: i32) -> Result<bool> {
+        self.edit_text(|node, edit| {
+            let was = node.text_selection().map(|range| range.to_text_selection());
+            select(node, edit, start_offset, end_offset)?;
+            edit(
+                Action::CustomAction,
+                Some(ActionData::CustomAction(COPY_TEXT)),
+            );
+            if let Some(was) = was {
+                edit(
+                    Action::SetTextSelection,
+                    Some(ActionData::SetTextSelection(was)),
+                );
+            }
+            Ok(true)
+        })
+    }
+
+    pub fn cut_text(&self, start_offset: i32, end_offset: i32) -> Result<bool> {
+        self.edit_text(|node, edit| {
+            select(node, edit, start_offset, end_offset)?;
+            edit(
+                Action::CustomAction,
+                Some(ActionData::CustomAction(CUT_TEXT)),
+            );
+            Ok(true)
+        })
+    }
+
+    pub fn paste_text(&self, position: i32) -> Result<bool> {
+        self.edit_text(|node, edit| {
+            select(node, edit, position, position)?;
+            edit(
+                Action::CustomAction,
+                Some(ActionData::CustomAction(PASTE_TEXT)),
+            );
+            Ok(true)
+        })
+    }
+
+    /// `f` with the node and a way to ask the app for an action on it.
+    fn edit_text(
+        &self,
+        f: impl for<'a> FnOnce(&Node<'a>, &mut dyn FnMut(Action, Option<ActionData>)) -> Result<bool>,
+    ) -> Result<bool> {
+        self.resolve_with_context(|node, tree, context| {
+            if !NodeWrapper(&node).supports_editable_text() {
+                return Err(Error::UnsupportedInterface);
+            }
+            let (target_node, target_tree) =
+                tree.state().locate_node(node.id()).ok_or(Error::Defunct)?;
+            f(&node, &mut |action, data| {
+                context.do_action(ActionRequest {
+                    action,
+                    target_tree,
+                    target_node,
+                    data,
+                })
+            })
         })
     }
 
