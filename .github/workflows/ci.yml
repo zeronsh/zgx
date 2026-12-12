@@ -617,6 +617,11 @@ jobs:
         with:
           path: ~/.local/odin-dev-2026-11a
           key: ${{ env.ZGX_CACHE_KIND }}odin-dev-2026-11a-linux-amd64
+      # binaryen's wasm-opt, which makes a page's module smaller.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/binaryen-128
+          key: ${{ env.ZGX_CACHE_KIND }}binaryen-128-linux-amd64
       - name: Odin apps in a page
         env:
           GH_TOKEN: ${{ github.token }}
@@ -633,6 +638,15 @@ jobs:
             rm "$dir.tar.gz"
           fi
           # With 3D scenes, opt-in for a page: the hello app draws one.
+          binaryen="$HOME/.local/binaryen-128"
+          if [ ! -x "$binaryen/bin/wasm-opt" ]; then
+            scripts/fetch_release.sh WebAssembly/binaryen version_128 binaryen-version_128-x86_64-linux.tar.gz "$binaryen.tar.gz"
+            echo "4ce79586d1c4762502eebe9a1db071fa5e446ef8897f2f766eb1cce5ec6dee9e  $binaryen.tar.gz" | sha256sum --check --strict -
+            mkdir -p "$binaryen"
+            tar xzf "$binaryen.tar.gz" -C "$binaryen" --strip-components=1 binaryen-version_128/bin/wasm-opt
+            rm "$binaryen.tar.gz"
+          fi
+          export WASM_OPT="$binaryen/bin/wasm-opt"
           WASI_SDK="$HOME/.local/wasi-sdk-34.0" ZGX_C_PROFILE=dev ZGX_C_WEB_FEATURES=video,scene3d \
             bindings/odin/build.sh --web target/odin-web-foreign
           # Each C function Odin declares is in it, or a listed gap.
