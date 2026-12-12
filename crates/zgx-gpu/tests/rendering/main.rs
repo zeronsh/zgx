@@ -35,6 +35,8 @@ mod corner_matches_appkit;
 mod corners_past_middle;
 #[path = "../decorations.rs"]
 mod decorations;
+#[path = "../device_text.rs"]
+mod device_text;
 #[path = "../dither.rs"]
 mod dither;
 #[path = "../edge_aa_device_pixel.rs"]
