@@ -55,6 +55,8 @@ mod letter_spacing_fallback;
 mod line_mark_selection;
 #[path = "../low_density_text.rs"]
 mod low_density_text;
+#[path = "../nearest_weight.rs"]
+mod nearest_weight;
 #[path = "../no_area_text.rs"]
 mod no_area_text;
 #[path = "../rtl_editors.rs"]
