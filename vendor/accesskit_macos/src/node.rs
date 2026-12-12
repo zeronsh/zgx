@@ -743,6 +743,51 @@ declare_class!(
             .unwrap_or(false)
         }
 
+        // zgx patch: what opens and closes, as AppKit's: a combo box's or a
+        // pop-up's AXExpanded (settable), its AXShowMenu (opening it, as
+        // an NSPopUpButton's does), and an open menu's AXCancel (closing
+        // it, as Escape does an NSMenu), each by AccessKit's Expand or
+        // Collapse (ZGX_PATCH.md).
+        #[method(isAccessibilityExpanded)]
+        fn is_expanded(&self) -> bool {
+            self.resolve(|node| node.data().is_expanded().unwrap_or(false))
+                .unwrap_or(false)
+        }
+
+        #[method(setAccessibilityExpanded:)]
+        fn set_expanded(&self, expanded: bool) {
+            self.resolve_with_context(|node, tree, context| {
+                let action = if expanded { Action::Expand } else { Action::Collapse };
+                if node.data().is_expanded() == Some(!expanded) && node.supports_action(action, &filter) {
+                    expand_or_collapse(node, tree, context, action);
+                }
+            });
+        }
+
+        #[method(accessibilityPerformShowMenu)]
+        fn show_menu(&self) -> bool {
+            self.resolve_with_context(|node, tree, context| {
+                let shows = node.supports_action(Action::Expand, &filter);
+                if shows {
+                    expand_or_collapse(node, tree, context, Action::Expand);
+                }
+                shows
+            })
+            .unwrap_or(false)
+        }
+
+        #[method(accessibilityPerformCancel)]
+        fn cancel(&self) -> bool {
+            self.resolve_with_context(|node, tree, context| {
+                let cancels = node.role() == Role::Menu && node.supports_action(Action::Collapse, &filter);
+                if cancels {
+                    expand_or_collapse(node, tree, context, Action::Collapse);
+                }
+                cancels
+            })
+            .unwrap_or(false)
+        }
+
         #[method(accessibilityNotifiesWhenDestroyed)]
         fn notifies_when_destroyed(&self) -> bool {
             true
@@ -875,6 +920,21 @@ declare_class!(
                                     unsafe { NSAccessibilityFontFamilyKey },
                                     Id::into_super(Id::into_super(NSString::from_str(family)))
                                 );
+                                // The face's names, as an NSTextView's runs
+                                // tell them, from AppKit's font.
+                                let font = ns_font(family, node.font_size(), node.font_weight(), node.is_italic());
+                                if let Some(font) = font {
+                                    font_attrs.insert_id(
+                                        unsafe { NSAccessibilityFontNameKey },
+                                        Id::into_super(Id::into_super(unsafe { font.fontName() }))
+                                    );
+                                    if let Some(visible) = unsafe { font.displayName() } {
+                                        font_attrs.insert_id(
+                                            unsafe { NSAccessibilityVisibleNameKey },
+                                            Id::into_super(Id::into_super(visible))
+                                        );
+                                    }
+                                }
                             }
                             if let Some(size) = node.font_size() {
                                 font_attrs.insert_id(
@@ -1277,6 +1337,21 @@ declare_class!(
                 if selector == sel!(setAccessibilityValue:) {
                     return (node.supports_text_ranges() && !node.is_read_only()) || node.supports_action(Action::SetValue, &filter);
                 }
+                // zgx patch: see `is_expanded`.
+                if selector == sel!(isAccessibilityExpanded) {
+                    return node.data().is_expanded().is_some() && node.role() != Role::Menu;
+                }
+                if selector == sel!(setAccessibilityExpanded:) {
+                    return node.data().is_expanded().is_some()
+                        && (node.supports_action(Action::Expand, &filter)
+                            || node.supports_action(Action::Collapse, &filter));
+                }
+                if selector == sel!(accessibilityPerformShowMenu) {
+                    return node.supports_action(Action::Expand, &filter);
+                }
+                if selector == sel!(accessibilityPerformCancel) {
+                    return node.role() == Role::Menu && node.supports_action(Action::Collapse, &filter);
+                }
                 if selector == sel!(isAccessibilitySelected) {
                     let wrapper = NodeWrapper(node);
                     return wrapper.is_item_like();
@@ -1391,5 +1466,69 @@ fn table_rows<'a>(node: &Node<'a>) -> impl DoubleEndedIterator<Item = Node<'a>> 
         FilterResult::Include if child.role() == Role::Row => FilterResult::Include,
         FilterResult::Include => FilterResult::ExcludeNode,
         other => other,
+    })
+}
+
+// zgx patch: ask the app to expand or collapse `node` (see `is_expanded`).
+fn expand_or_collapse(node: &Node, tree: &Tree, context: &Rc<Context>, action: Action) {
+    if let Some((target_node, target_tree)) = tree.state().locate_node(node.id()) {
+        context.do_action(ActionRequest {
+            action,
+            target_tree,
+            target_node,
+            data: None,
+        });
+    }
+}
+
+/// The font AppKit makes of a run's family, size, weight and slant, whose
+/// names `AXFont` tells as an NSTextView's runs do: the system font for
+/// `.AppleSystemUIFont`, `NSFontManager`'s face of the family otherwise.
+fn ns_font(
+    family: &str,
+    size: Option<f32>,
+    weight: Option<f32>,
+    italic: bool,
+) -> Option<Id<NSFont>> {
+    let mtm = objc2_foundation::MainThreadMarker::new()?;
+    let size = f64::from(size.unwrap_or(13.));
+    let weight = weight.unwrap_or(400.);
+    let manager = unsafe { NSFontManager::sharedFontManager(mtm) };
+    let font = if family == ".AppleSystemUIFont" {
+        let weight = unsafe {
+            match weight {
+                ..150. => NSFontWeightUltraLight,
+                ..250. => NSFontWeightThin,
+                ..350. => NSFontWeightLight,
+                ..450. => NSFontWeightRegular,
+                ..550. => NSFontWeightMedium,
+                ..650. => NSFontWeightSemibold,
+                ..750. => NSFontWeightBold,
+                ..850. => NSFontWeightHeavy,
+                _ => NSFontWeightBlack,
+            }
+        };
+        unsafe { NSFont::systemFontOfSize_weight(size, weight) }
+    } else {
+        // AppKit's weights run 0 to 15: 5 regular, 9 bold.
+        let traits = if weight >= 700. {
+            NSFontTraitMask::NSBoldFontMask
+        } else {
+            NSFontTraitMask::empty()
+        };
+        let weight = (5. + (weight - 400.) / 75.).round().clamp(0., 15.) as NSInteger;
+        unsafe {
+            manager.fontWithFamily_traits_weight_size(
+                &NSString::from_str(family),
+                traits,
+                weight,
+                size,
+            )
+        }?
+    };
+    Some(if italic {
+        unsafe { manager.convertFont_toHaveTrait(&font, NSFontTraitMask::NSItalicFontMask) }
+    } else {
+        font
     })
 }
