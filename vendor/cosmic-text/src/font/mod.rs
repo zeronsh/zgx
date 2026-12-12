@@ -114,6 +114,13 @@ impl Font {
         self.optical
     }
 
+    /// zgx: whether its advances follow the size by a tracking table
+    /// (`trak`, without `sbix`): Chrome takes such a face's advances from
+    /// HarfBuzz on macOS, not Core Text.
+    pub fn tracked(&self) -> bool {
+        self.tracked
+    }
+
     /// zgx: whether it is another instance at each size: an optical size
     /// axis, or a tracking table (`trak`) its advances follow.
     pub fn sized(&self) -> bool {

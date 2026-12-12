@@ -51,6 +51,14 @@ kerning pairs and mark anchors work their deltas out again the same way.
    its count). `kerning.rs`, `layout_morx_table.rs` and `layout_kerx_table.rs`
    read them through it. Builds without `std` make them with the face, as
    before.
+8. `src/hb/face.rs`, `src/hb/glyph_metrics.rs`: what a variable instance's
+   advance rounded off its delta (HVAR's, which read-fonts rounds to a whole
+   unit, as HarfBuzz does; the phantom points'), kept on macOS in the low
+   12 bits of the glyph's `AdvanceCache` slot, in 1024ths of a unit
+   (`Shaper::zgx_advance_fraction`, hidden; zgx-harfrust 0.5.7). Core Text
+   keeps it, and Chrome shapes with Core Text's advances on macOS:
+   zgx-cosmic-text adds it there. Elsewhere a slot holds the advance alone,
+   and the advances harfrust shapes with are the same as before everywhere.
 
 A shaper's instance is fixed for its life, so a glyph's advance and a delta
 set's delta are too, and so is its point size: no cache changes a glyph, offset or advance.
