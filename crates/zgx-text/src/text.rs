@@ -1914,6 +1914,38 @@ impl Baselines {
         };
     }
 }
+/// `run`'s baseline at `scale`, in device pixels below its text's top, for
+/// text drawn through a turn (`device_text`), unrounded: where Blink lays
+/// it out at the scale. A line height set in pixels (not `normal`) is that
+/// many points at the scale, the font's ascent and descent rounded there
+/// and the half-leading floored, though their rounding in points fills it,
+/// where `Baselines::of` takes a strut so filled for a normal line's (the
+/// ascent alone, as a normal line's leading is none); a normal line is as
+/// `of` places it. Chrome then puts a turned line's row on a whole pixel of
+/// the layer's own space, as an upright one's on the window's: 14px/18px
+/// Geist at 1.25x has its baseline 17 below its top there (`of`: 18), and
+/// one starting 7.5 down sits on 25 (`of`: 25.5, unrounded).
+#[doc(hidden)]
+#[cold]
+#[inline(never)]
+pub fn turned_baseline(
+    run: &cosmic_text::LayoutRun<'_>,
+    strut: [f32; 3],
+    scale: f32,
+    normal: bool,
+) -> f32 {
+    let [ascent, descent, strut_height] = strut;
+    if strut_height <= 0. {
+        return run.line_y * scale;
+    }
+    let (a, d) = (round_px(ascent * scale), round_px(descent * scale));
+    let above = match normal && strut_height == round_px(ascent) + round_px(descent) {
+        true => a,
+        false => floor_px((strut_height * scale - a - d) / 2.) + a,
+    };
+    let less = (strut_height - (ascent + descent)) / 2. + ascent;
+    (run.line_y - less) * scale + above
+}
 /// `x.round()` for a pixel coordinate (under 2^23), without the libm call
 /// x86-64's baseline makes of it: exact, halves away from zero.
 #[inline]
@@ -5063,6 +5095,68 @@ mod line_pitch_tests {
                     ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(Some(line)));
                 assert_eq!(laid.drawn_baselines(1.)[0], alone[i], "{size} in {line}");
             }
+        }
+    }
+
+    /// Text drawn through a turn has its baseline where Chrome lays it out
+    /// at the scale (`turned_baseline`): 14 px in an 18 px line at 1.25x
+    /// is 17 below its top (Chrome's H, in a box on row 213 holding it 7.5
+    /// down, stands on row 238: 25 down, which only a baseline in [17,
+    /// 17.5) rounds to), where `Baselines::of`, rounding the strut in
+    /// points, gives 18; 15 in 20 there is 19 (Chrome's in [19, 20)). At
+    /// 1x and 2x it is upright text's, as is a normal line's at any scale.
+    #[test]
+    fn a_turned_baseline_is_laid_out_at_the_scale() {
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        let geist = |line: f32| FontStyle {
+            family: FontFamily::Named("Geist".into()),
+            line_height: LineHeight::px(line),
+            ..Default::default()
+        };
+        for (size, line, scale, turned) in [
+            (14., 18., 1.25, 17.),
+            (15., 20., 1.25, 19.),
+            (14., 18., 1., 14.),
+            (14., 18., 2., 28.),
+            (15., 20., 1., 15.),
+            (15., 20., 2., 30.),
+        ] {
+            let laid = ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(line));
+            let mut runs = laid.buffer.layout_runs();
+            let run = runs.next().unwrap();
+            let below = turned_baseline(&run, runs.last_strut(), scale, false);
+            assert_eq!(
+                (below * 100.).round() / 100.,
+                turned,
+                "{size} px in {line} at {scale}x"
+            );
+            if scale != 1.25 {
+                assert_eq!(laid.drawn_baselines(scale)[0], turned, "upright's");
+            }
+        }
+        // A normal line is placed as upright text's is: its leading none.
+        for (size, scale) in [(18., 2.), (14., 1.25), (13., 1.)] {
+            let laid = ShapedText::with_font(
+                &mut fonts,
+                "Quartz",
+                size,
+                None,
+                &FontStyle {
+                    family: FontFamily::Named("Geist".into()),
+                    ..Default::default()
+                },
+            );
+            let mut runs = laid.buffer.layout_runs();
+            let run = runs.next().unwrap();
+            let below = turned_baseline(&run, runs.last_strut(), scale, true);
+            assert_eq!(
+                (below * 100.).round() / 100.,
+                laid.drawn_baselines(scale)[0],
+                "normal {size} px at {scale}x"
+            );
         }
     }
 
