@@ -21,16 +21,17 @@ plays back: its frames' colours, and its sound; and a view's composition
 to PNGs there, its sequence showing in its time; and a still drawn and
 written as a PNG there; a stage and a script's film drawn; and frames
 encoded into a WebM there, joined to itself with a WAV for its sound.
+Served by `zgx serve` (`ZGX`, else the one on PATH), following a copy of
+the app: its script, followed as it's saved, lists its compositions again
+as the smoke saves the copy.
 
     python3 scripts/odin_web_smoke.py <site>
 
-The site is served from here, and Chrome driven by chromedriver
+The site is served by `zgx serve`, and Chrome driven by chromedriver
 (`CHROMEDRIVER`, else the one on PATH; `CHROME` names the browser, else
 chromedriver finds one). Each check is printed; any failing, or an error
 in the page's console, exits 1."""
 
-import functools
-import http.server
 import json
 import os
 import re
@@ -39,7 +40,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import urllib.request
 
@@ -56,20 +56,34 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-class Quiet(http.server.SimpleHTTPRequestHandler):
-    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
-                      ".wasm": "application/wasm", ".js": "text/javascript"}
-
-    def log_message(self, *_):
-        pass
-
-
-def serve(site: str) -> int:
+def zgx_serve(site: str, app: str, end: float):
+    """`zgx serve` serving `site` and following `app`: the process, and its
+    port once it listens."""
     port = free_port()
-    handler = functools.partial(Quiet, directory=site)
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return port
+    zgx = os.environ.get("ZGX") or shutil.which("zgx")
+    if not zgx:
+        raise SystemExit("odin_web_smoke: no zgx to serve with (set ZGX: cargo build -p zgx-script --bin zgx)")
+    proc = subprocess.Popen([zgx, "serve", "--port", str(port), "--app", app, site],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    while time.monotonic() < end:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return proc, port
+        except OSError:
+            if proc.poll() is not None:
+                raise SystemExit(f"odin_web_smoke: zgx serve ended ({proc.returncode})")
+            time.sleep(0.1)
+    raise SystemExit("odin_web_smoke: zgx serve never listened")
+
+
+def app_copy(site: str) -> str:
+    """A copy of the app the site was built from (its files.js names it),
+    for the page to follow as the smoke saves its files."""
+    with open(os.path.join(site, "files.js")) as f:
+        root = re.search(r'export const root = "(.*)";', f.read()).group(1)
+    copy = os.path.join(tempfile.mkdtemp(prefix="odin-web-smoke-"), "app")
+    shutil.copytree(root, copy)
+    return copy
 
 
 class Driver:
@@ -125,7 +139,9 @@ def main() -> int:
     if not chromedriver:
         print("odin_web_smoke: no chromedriver (set CHROMEDRIVER)", file=sys.stderr)
         return 2
-    page = f"http://127.0.0.1:{serve(site)}/"
+    app = app_copy(site)
+    server, served = zgx_serve(site, app, end)
+    page = f"http://127.0.0.1:{served}/"
     port = free_port()
     proc = subprocess.Popen([chromedriver, f"--port={port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     driver = Driver(port)
@@ -193,6 +209,7 @@ def main() -> int:
         driver.click("Find folder")
         ok = until("after a reload, the kept folder is found",
                    lambda: "found /opfs/notes" in driver.text(), end) and ok
+        ok = followed(driver, end, app) and ok
         errors = [e["message"] for e in driver.call("POST", "/se/log", {"type": "browser"}) or []
                   if e.get("level") == "SEVERE"]
         for e in errors:
@@ -210,6 +227,35 @@ def main() -> int:
                 pass
         proc.terminate()
         proc.wait(timeout=10)
+        server.terminate()
+        server.wait(timeout=10)
+        shutil.rmtree(os.path.dirname(app), ignore_errors=True)
+
+
+def followed(driver, end, app):
+    """The app's script followed as it's saved (`ui.video_script_watch`),
+    `zgx serve` telling the page each save of the app's copy it follows:
+    its compositions listed again, a save that doesn't load said, and the
+    next that does listed."""
+    ok = until("the page's script is followed",
+               lambda: "watching Pulse 80x40, Tone 64x48" in driver.text(), end)
+    script = os.path.join(app, "video", "video.luau")
+    with open(script) as f:
+        source = f.read()
+
+    def save(text):
+        with open(script, "w") as f:
+            f.write(text)
+
+    save(source.replace("w = 80,", "w = 96,", 1))
+    ok = until("a save of it lists its compositions again: Pulse wider",
+               lambda: "watching Pulse 96x40, Tone 64x48" in driver.text(), end) and ok
+    save("return {")
+    ok = until("a save that doesn't load says why", lambda: "watch failed: " in driver.text(), end) and ok
+    save(source)
+    ok = until("and the next that does is listed",
+               lambda: "watching Pulse 80x40, Tone 64x48" in driver.text(), end) and ok
+    return ok
 
 
 def files(driver: Driver, end: float) -> bool:

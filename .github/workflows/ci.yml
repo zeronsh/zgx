@@ -669,7 +669,10 @@ jobs:
           # through Odin's helpers, a press of its button, its messages from
           # the locale files build.sh put in the page, and background work
           # posting back.
-          CHROMEDRIVER="$(command -v chromedriver || echo "$CHROMEWEBDRIVER/chromedriver")" \
+          # Served by `zgx serve`, which the smoke follows a saved script
+          # through.
+          cargo build -q -p zgx-script --bin zgx --locked
+          ZGX=target/debug/zgx CHROMEDRIVER="$(command -v chromedriver || echo "$CHROMEWEBDRIVER/chromedriver")" \
             python3 scripts/odin_web_smoke.py target/odin-web-web
           echo "### Odin in a page: $((SECONDS - start)) s" >> "$GITHUB_STEP_SUMMARY"
       - name: Remote compile cache

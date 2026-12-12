@@ -63,6 +63,8 @@ view_said: ui.Str
 still_said: ui.Str
 stage_said: ui.Str
 encode_said: ui.Str
+watch_said: ui.Str
+script_watch: ui.Video_Script_Watch
 encode_sink: ui.Video_Sink
 encode_index: int
 encode_pixels: []u8
@@ -382,6 +384,15 @@ listed :: proc() -> string {
 	starts := strings.trim_prefix(entry, VIDEO + "/") if ew == "" && iw == "" && itself == entry && none != "" else fmt.tprintf("%s %s %s %s", entry, ew, iw, none)
 	return fmt.aprintf("compositions %s, webm alpha %v, starts at %s", strings.join(names[:], ", ", context.temp_allocator), ui.video_format_has_alpha(webm), starts)
 }
+// The compositions the followed script last declared, with their sizes:
+// under `zgx serve`, as each save of it loads.
+say_watched :: proc() {
+	names := make([dynamic]string, context.temp_allocator)
+	ui.script_watch_compositions(script_watch, proc(c: ui.Video_Composition_Info, data: rawptr) {
+		append((^[dynamic]string)(data), fmt.tprintf("%s %vx%v", c.id, c.width, c.height))
+	}, &names)
+	ui.set(watch_said, fmt.tprintf("watching %s", strings.join(names[:], ", ", context.temp_allocator)))
+}
 // What the player tells: the frame it shows, and what it opened.
 heard_player :: proc(e: ui.Player_Event, _: rawptr) {
 	#partial switch e.kind {
@@ -473,6 +484,14 @@ app :: proc() -> ui.Node {
 		}
 		if why != "" {ui.set(player_said, fmt.tprintf("no player: %s", why))}
 	}
+	watch_said = ui.state("watch waits")
+	if script_watch == nil {
+		w, why := ui.video_script_watch(VIDEO, proc(_: rawptr) {if script_watch != nil {say_watched()}}, proc(why: string, _: rawptr) {
+			ui.set(watch_said, fmt.tprintf("watch failed: %s", why))
+		})
+		script_watch = w
+		if w != nil {say_watched()} else {ui.set(watch_said, fmt.tprintf("no watch: %s", why))}
+	}
 	if cube == nil {
 		cube = ui.scene()
 		ui.scene_background(cube, ui.rgb(0x202020))
@@ -525,6 +544,7 @@ app :: proc() -> ui.Node {
 		ui.text({settings_said}),
 		ui.text({sounded()}),
 		ui.text({listed()}),
+		ui.text({watch_said}),
 		ui.player_view(player) if player != nil else ui.text({"no preview"}),
 		ui.button({ui.on_click(seek_pulse), "Seek"}),
 		ui.button({ui.on_click(play_pulse), "Play"}),
