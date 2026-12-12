@@ -71,12 +71,13 @@ pub use shader_check::{check_fill_shader_whole, check_is_known, check_layer_shad
 mod surfaces;
 #[cfg(target_os = "macos")]
 pub use surfaces::{PixelBuffer, SurfaceReadback, blank_surface};
-/// The direct Metal path's first-frame libraries built ahead (build.rs):
-/// whether each still has its source's hash, or none built (no Metal
-/// toolchain where zgx was built): for tests.
+/// The direct Metal path's libraries built ahead (build.rs: the first
+/// frame's two, and the polyline strokes'): whether each still has its
+/// source's hash, or none built (no Metal toolchain where zgx was built):
+/// for tests.
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
-pub fn debug_built_metal_libraries() -> Option<[bool; 2]> {
+pub fn debug_built_metal_libraries() -> Option<[bool; 3]> {
     metal_frame::built_libraries()
 }
 /// The first-frame libraries loaded from those built ahead, and those
