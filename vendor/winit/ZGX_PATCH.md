@@ -550,3 +550,22 @@ through `XFilterEvent` to an XIM server as well.
   event's, for keys an input method sends back (`ForwardKeyEvent`).
 
 zgx-desktop's `ibus.rs`; `scripts/x11_ibus_smoke.py`.
+
+## X11: a desktop's scale is Chrome's, GTK's window scale included
+
+winit took a monitor's scale from `Xft.dpi` alone (XSETTINGS' `Xft/DPI`,
+else the resource) over 96, so a desktop scaled by `GDK_SCALE` or GNOME's
+window scale (XSETTINGS' `Gdk/WindowScalingFactor`) drew at 1 where Chrome
+and GTK drew at 2. `scale_factor_for` (`util/randr.rs`) now takes, unless
+`WINIT_X11_SCALE_FACTOR` says otherwise, `desktop_scale` (`util/desktop_scale.rs`):
+the window scale (`GDK_SCALE`, else `Gdk/WindowScalingFactor`, else 1) times
+the font DPI (`Gdk/UnscaledDPI` with a window scale from XSETTINGS, which
+GNOME sets beside an `Xft/DPI` that already holds it, else `Xft.dpi` as
+before; `GDK_SCALE` scales `Xft/DPI` as it is) over 96, rounded to
+64ths, as Chrome 158's `devicePixelRatio` under each in Xvfb (110 dpi is
+73/64, not 110/96). The monitor's size counts only where none is set, as
+before. `xsettings.rs` reads any integer setting (`xsettings_integer`).
+A change of XSETTINGS rescales windows as a change of `Xft/DPI` did.
+
+zgx-desktop's `tests/desktop_scale.rs` includes `desktop_scale.rs`;
+`scripts/fractional_scale_smoke.py` checks it against Chrome.
