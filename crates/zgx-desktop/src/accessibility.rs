@@ -2202,6 +2202,7 @@ fn estimated_line(value: &str, rect: zgx::scene::Rect) -> zgx::scene::TextLine {
         range: 0..text.len(),
         rect,
         carets: (0..=count).map(|i| rect.x + step * i as f32).collect(),
+        ends: Vec::new(),
         rtl: false,
     }
 }
@@ -2233,7 +2234,7 @@ impl LineWalk<'_> {
                     && !value[..offset].ends_with(['\n', '\r']);
                 let i = self.grapheme;
                 self.grapheme += 1;
-                let edge = (self.index, *line.carets.get(i)?, *line.carets.get(i + 1)?);
+                let edge = (self.index, *line.carets.get(i)?, grapheme_end(line, i)?);
                 Some((Some(edge), wraps))
             }
             _ => {
@@ -2245,6 +2246,11 @@ impl LineWalk<'_> {
             }
         }
     }
+}
+/// Grapheme `i`'s trailing edge on `line`: the next caret, but where the
+/// direction changes after it (`TextLine::ends`), its own.
+fn grapheme_end(line: &zgx::scene::TextLine, i: usize) -> Option<f32> {
+    line.ends.get(i).or(line.carets.get(i + 1)).copied()
 }
 /// A run's box and its characters' places, from their edges (`chars`).
 fn place(
@@ -2871,7 +2877,7 @@ mod editor_text_tests {
             for (index, line) in lines.iter().enumerate() {
                 let shown = value.get(line.range.clone())?;
                 for (i, (offset, _)) in shown.grapheme_indices(true).enumerate() {
-                    let (a, b) = (*line.carets.get(i)?, *line.carets.get(i + 1)?);
+                    let (a, b) = (*line.carets.get(i)?, grapheme_end(line, i)?);
                     edges.insert(line.range.start + offset, (index, a, b));
                 }
                 if index > 0 && !value[..line.range.start].ends_with(['\n', '\r']) {
@@ -3001,6 +3007,34 @@ mod editor_text_tests {
     }
 
     #[test]
+    fn a_character_where_the_direction_changes_is_as_wide_as_it_shows() {
+        use zgx::scene::{Rect, TextLine};
+        // Right to left, `ABC` a run left to right in it: the space before
+        // it ends at its own left (75), not at the caret before `A` (45),
+        // across the other run.
+        let value = "אב ABC";
+        let line = TextLine {
+            range: 0..value.len(),
+            rect: Rect::new(45., 0., 55., 18.),
+            carets: vec![100., 90., 80., 45., 55., 65., 75.],
+            ends: vec![90., 80., 75., 55., 65., 75.],
+            rtl: true,
+        };
+        let runs = text_run_data_on(value, false, Some(std::slice::from_ref(&line)), 2.).unwrap();
+        let geometry = runs[0].geometry.as_ref().unwrap();
+        assert_eq!(geometry.widths, [20., 20., 10., 20., 20., 20.]);
+        // From the right: each character's right edge.
+        assert_eq!(geometry.positions, [0., 20., 40., 90., 70., 50.]);
+        // A shaper without the ends: each character to the next caret.
+        let line = TextLine {
+            ends: Vec::new(),
+            ..line
+        };
+        let runs = text_run_data_on(value, false, Some(&[line]), 2.).unwrap();
+        assert_eq!(runs[0].geometry.as_ref().unwrap().widths[2], 70.);
+    }
+
+    #[test]
     fn text_runs_from_one_walk_match_a_map_of_every_graphemes_edges() {
         use zgx::scene::{Rect, TextLine};
         // Lines as `Scene::text_lines` gives them: each grapheme's caret.
@@ -3031,6 +3065,7 @@ mod editor_text_tests {
                     range: start..end,
                     rect: Rect::new(0., index as f32 * 18., 300., 18.),
                     carets,
+                    ends: Vec::new(),
                     rtl,
                 });
                 start = next;
