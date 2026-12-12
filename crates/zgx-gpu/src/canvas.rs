@@ -1763,6 +1763,92 @@ fn premultiplied_stops(stops: &[zgx::canvas::GradientStop]) -> Vec<sk::GradientS
     out
 }
 /// 2 to 1,024 stops with offsets from 0 to 1, or an error.
+/// Slash stripes (`Brush::Slash`): where x + y, modulo `spacing`, is under
+/// `width`, in `foreground` over `background`, as a gradient repeating along
+/// the diagonal, so they are worked out at each device pixel. Each stripe is
+/// its box along that line seen through one device pixel (`transform` says
+/// how wide that is there): its edges ramp over a pixel, as a drawn edge is
+/// antialiased, and a stripe or gap narrower than a pixel shows as the part
+/// of a pixel it covers. Offset 0 is the middle of a gap, so no ramp wraps.
+fn slash_shader(
+    (background, foreground): (zgx::scene::Color, zgx::scene::Color),
+    (spacing, width): (f32, f32),
+    transform: sk::Transform,
+) -> Result<sk::Shader<'static>, GpuError> {
+    use zgx::canvas::GradientStop;
+    if width <= 0. {
+        return Ok(sk::Shader::SolidColor(color(background)));
+    }
+    if width >= spacing {
+        return Ok(sk::Shader::SolidColor(color(foreground)));
+    }
+    // A device pixel across the stripes, in offsets: how fast x + y, over a
+    // period, changes from one device pixel to the next, the way it changes
+    // most (skewed or scaled unevenly too).
+    let pixel = transform.invert().map_or(0., |to_user| {
+        let (dx, dy) = (to_user.sx + to_user.ky, to_user.kx + to_user.sy);
+        (dx * dx + dy * dy).sqrt() / spacing
+    });
+    // The narrower of stripe and gap is the box, the other the ground.
+    let (ground, shown, box_width) = if width <= spacing - width {
+        (background, foreground, width / spacing)
+    } else {
+        (foreground, background, 1. - width / spacing)
+    };
+    let half = (pixel / 2.).min((1. - box_width) / 2.);
+    let (a, b) = (0.5 - box_width / 2., 0.5 + box_width / 2.);
+    let peak = if half > 0. {
+        (box_width / (2. * half)).min(1.)
+    } else {
+        1.
+    };
+    let stop = |offset: f32, color| GradientStop { offset, color };
+    let top = mix_premultiplied(ground, shown, peak);
+    let stops = [
+        stop(0., ground),
+        stop(a - half, ground),
+        stop((a + half).min(b - half), top),
+        stop((a + half).max(b - half), top),
+        stop(b + half, ground),
+        stop(1., ground),
+    ];
+    // Offset 0 where x + y is the gap's middle: the box's start less half
+    // the gap.
+    let start = (if width <= spacing - width {
+        width / 2. - spacing / 2.
+    } else {
+        width / 2.
+    }) / 2.;
+    sk::LinearGradient::new(
+        sk::Point::from_xy(start, start),
+        sk::Point::from_xy(start + spacing / 2., start + spacing / 2.),
+        premultiplied_stops(&stops),
+        sk::SpreadMode::Repeat,
+        sk::Transform::identity(),
+    )
+    .ok_or_else(|| GpuError("invalid slash pattern".into()))
+}
+
+/// `a` mixed `f` of the way to `b`, premultiplied, as straight colour.
+fn mix_premultiplied(a: zgx::scene::Color, b: zgx::scene::Color, f: f32) -> zgx::scene::Color {
+    let alpha = |c: zgx::scene::Color| f32::from(c.3) / 255.;
+    let (aa, ab) = (alpha(a), alpha(b));
+    let mixed = aa + (ab - aa) * f;
+    let channel = |x: u8, y: u8| {
+        if mixed <= 0. {
+            return 0;
+        }
+        let v = (f32::from(x) * aa + (f32::from(y) * ab - f32::from(x) * aa) * f) / mixed;
+        v.round().clamp(0., 255.) as u8
+    };
+    zgx::scene::Color(
+        channel(a.0, b.0),
+        channel(a.1, b.1),
+        channel(a.2, b.2),
+        (mixed * 255.).round() as u8,
+    )
+}
+
 fn check_stops(stops: &[zgx::canvas::GradientStop]) -> Result<(), GpuError> {
     if stops.len() < 2
         || stops.len() > 1024
@@ -3286,25 +3372,7 @@ fn paint_commands<'a>(
                 {
                     return Err(GpuError("invalid slash pattern".into()));
                 }
-                let side = spacing.ceil() as u32;
-                let mut pixels = sk::Pixmap::new(side, side).unwrap();
-                for y in 0..side {
-                    for x in 0..side {
-                        let stripe = ((x + y) as f32 % side as f32) < width / spacing * side as f32;
-                        pixels.pixels_mut()[(y * side + x) as usize] =
-                            color(if stripe { *foreground } else { *background })
-                                .premultiply()
-                                .to_color_u8();
-                    }
-                }
-                tile = pixels;
-                sk::Pattern::new(
-                    tile.as_ref(),
-                    sk::SpreadMode::Repeat,
-                    sk::FilterQuality::Bilinear,
-                    1.,
-                    sk::Transform::from_scale(spacing / side as f32, spacing / side as f32),
-                )
+                slash_shader((*background, *foreground), (*spacing, *width), transform)?
             }
         };
         match command {
