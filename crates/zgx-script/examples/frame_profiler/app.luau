@@ -838,6 +838,7 @@ local titleBar = ui.row {
 	id = "title_bar",
 	w_full = true,
 	h = 44,
+	shrink = 0,
 	pl = 84,
 	pr = 4,
 	gap = 10,
@@ -2139,6 +2140,7 @@ local statusBar = ui.row {
 	id = "status_bar",
 	w_full = true,
 	h = 34,
+	shrink = 0,
 	gap = 6,
 	items = "center",
 	ui.div {

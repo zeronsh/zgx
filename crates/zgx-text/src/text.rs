@@ -483,6 +483,48 @@ pub fn luminance_class(color: zgx::scene::Color) -> u8 {
     let luminance = (channel(color.0) * 54 + channel(color.1) * 183 + channel(color.2) * 19) >> 8;
     (luminance >> 5) as u8
 }
+/// `key`'s glyph drawn in device space through `matrix` (`[a, b, c, d]`,
+/// y down) and moved `offset` pixels, as Chrome draws text under a turned
+/// or unevenly scaled transform: its outline taken through the matrix, not
+/// a drawing of it upright resampled. Core Text's on macOS and
+/// DirectWrite's on Windows, as upright glyphs are (`glyph_image`), else
+/// swash's; on Windows given Chrome's contrast, as upright glyphs are.
+#[doc(hidden)]
+pub fn glyph_image_transformed(
+    swash: &mut cosmic_text::SwashCache,
+    fonts: &mut FontSystem,
+    key: cosmic_text::CacheKey,
+    matrix: [f32; 4],
+    offset: (f32, f32),
+) -> Option<cosmic_text::SwashImage> {
+    let size = f32::from_bits(key.font_size_bits);
+    let stretch = matrix.iter().fold(0_f32, |most, v| most.max(v.abs()));
+    if size.is_nan() || size * stretch.max(1.) > MAX_GLYPH_SIZE {
+        return None;
+    }
+    // Core Text's on macOS, as upright glyphs are (`glyph_image`).
+    #[cfg(target_os = "macos")]
+    if let Some(image) =
+        crate::core_text_glyphs::glyph_image_transformed(fonts, key, matrix, offset)
+    {
+        return Some(image);
+    }
+    #[cfg(target_os = "windows")]
+    let image = crate::direct_write_glyphs::glyph_image_transformed(fonts, key, matrix, offset)
+        .or_else(|| swash.get_image_transformed(fonts, key, matrix, offset))
+        .map(|mut image| {
+            let level = ((key.flags & cosmic_text::CacheKeyFlags::SMOOTHING).bits() >> 6) as u8;
+            if image.content == cosmic_text::SwashContent::Mask {
+                for a in &mut image.data {
+                    *a = chrome_contrast(*a, level, ChromeText::Windows);
+                }
+            }
+            image
+        });
+    #[cfg(not(target_os = "windows"))]
+    let image = swash.get_image_transformed(fonts, key, matrix, offset);
+    image
+}
 /// `glyph_image` of each of `keys`, in `images` by index: Core Text's
 /// drawn on the system's threads at once (a page's first frame draws a
 /// thousand or more); one after another if one is too large for it.
@@ -1026,6 +1068,23 @@ pub struct ShapedText {
     /// Its width and height (`size`), measured once: it is never laid out
     /// again.
     size: (f32, f32),
+}
+/// The start of the grapheme holding byte `at` of `text` (its end past it),
+/// found from `at`: walking the text's graphemes from its start cost a key
+/// in a long paragraph 2.6% of its main thread.
+fn grapheme_start(text: &str, at: usize) -> usize {
+    if at >= text.len() {
+        return text.len();
+    }
+    let mut at = at;
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let mut cursor = unicode_segmentation::GraphemeCursor::new(at, text.len(), true);
+    match cursor.is_boundary(text, 0) {
+        Ok(true) => at,
+        _ => cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0),
+    }
 }
 impl ShapedText {
     /// `text` shaped in the default font at `font_size`, wrapped at `width`
@@ -1614,16 +1673,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
     }
     fn caret_position(&self, position: zgx::text_layout::TextPosition) -> Rect {
         use zgx::text_layout::TextAffinity;
-        let offset = if position.byte_offset >= self.text.len() {
-            self.text.len()
-        } else {
-            self.text
-                .grapheme_indices(true)
-                .map(|(i, _)| i)
-                .take_while(|&i| i <= position.byte_offset)
-                .last()
-                .unwrap_or(0)
-        };
+        let offset = grapheme_start(&self.text, position.byte_offset);
         let affinity = match position.affinity {
             TextAffinity::Before => Affinity::Before,
             TextAffinity::After => Affinity::After,
@@ -2052,6 +2102,18 @@ impl CpuTextRaster {
         self.layouts.clear();
         (&mut self.fonts, &mut self.swash)
     }
+    /// `key`'s glyph drawn through `matrix` and moved `offset` pixels
+    /// (`glyph_image_transformed`), not kept: a turned label's, as a
+    /// window draws it in device space.
+    #[doc(hidden)]
+    pub fn glyph_transformed(
+        &mut self,
+        key: cosmic_text::CacheKey,
+        matrix: [f32; 4],
+        offset: (f32, f32),
+    ) -> Option<cosmic_text::SwashImage> {
+        glyph_image_transformed(&mut self.swash, &mut self.fonts, key, matrix, offset)
+    }
     /// `key`'s glyph image (`glyph_image`), kept for the next time it is asked.
     #[doc(hidden)]
     pub fn glyph(&mut self, key: cosmic_text::CacheKey) -> Option<Arc<cosmic_text::SwashImage>> {
@@ -2130,6 +2192,33 @@ impl CpuTextRaster {
 #[cfg(test)]
 mod visual_line_tests {
     use super::*;
+    /// `grapheme_start` agrees with a walk of every grapheme from the start,
+    /// at every byte: clusters of marks, emoji sequences, flags, Hangul.
+    #[test]
+    fn grapheme_start_finds_the_grapheme_from_its_byte() {
+        for text in [
+            "",
+            "plain words",
+            "e\u{301}a\u{308}\u{323}x",
+            "a\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}b\u{1f1ef}\u{1f1f5}\u{1f1eb}\u{1f1f7}c",
+            "\u{d55c}\u{ad6d}\u{c5b4} \u{1100}\u{1161}\u{11a8}",
+            "\r\nline\r\n",
+            "\u{fdfa} \u{645}\u{631}\u{62d}\u{628}\u{627}",
+        ] {
+            for at in 0..=text.len() + 2 {
+                let walked = if at >= text.len() {
+                    text.len()
+                } else {
+                    text.grapheme_indices(true)
+                        .map(|(i, _)| i)
+                        .take_while(|&i| i <= at)
+                        .last()
+                        .unwrap_or(0)
+                };
+                assert_eq!(grapheme_start(text, at), walked, "{text:?} at {at}");
+            }
+        }
+    }
     use zgx::text_layout::{TextAffinity, TextLayout, TextPosition};
 
     /// With hyphenation, words break inside at their points, a hyphen
