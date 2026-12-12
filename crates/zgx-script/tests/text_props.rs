@@ -49,6 +49,29 @@ fn font_features_set_inherit_and_follow_state() {
     assert_eq!(h.error(), None);
 }
 
+/// `keep-words` in `font_features` keeps lines from breaking inside words
+/// (CSS's `overflow-wrap: normal`), with the other features; Odin's
+/// `font_features` lowers the same string.
+#[test]
+fn font_features_keep_words_whole() {
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.text { id = "kept", font_features = "keep-words ss01", "kept" },
+            ui.text { id = "plain", font_features = "ss01", "plain" },
+        }"##,
+    );
+    h.frames(1);
+    let keeps = |h: &mut Harness, id: &str| {
+        let node = h.find(id).unwrap();
+        let scene = h.ui.scene.borrow();
+        scene.font(scene.children(node)[0]).features.keep_words()
+    };
+    assert!(keeps(&mut h, "kept"));
+    assert!(!keeps(&mut h, "plain"));
+    assert!(features(&mut h, "kept").contains(&("ss01".to_string(), 1)));
+    assert_eq!(h.error(), None);
+}
+
 /// The runs a rich text shows, as its text, weight, family and colour.
 fn runs(h: &mut Harness, id: &str) -> Vec<(String, u16, String, zgx::scene::Color)> {
     use zgx::scene::NodeKind;

@@ -222,7 +222,7 @@ pub(super) fn qualifies(font: &FontStyle) -> bool {
             .features
             .settings()
             .iter()
-            .any(|(tag, _)| *tag == FontFeatures::HYPHENS)
+            .any(|(tag, _)| [FontFeatures::HYPHENS, FontFeatures::KEEP_WORDS].contains(tag))
 }
 
 impl WordCache {

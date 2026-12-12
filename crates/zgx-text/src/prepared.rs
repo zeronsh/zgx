@@ -1129,6 +1129,11 @@ impl Entry {
             self.laid = Some(width);
             return;
         }
+        let wrap = self
+            .key
+            .spans
+            .first()
+            .map_or(Wrap::WordOrGlyph, |(_, font, ..)| crate::text::wrap(font));
         let lines = self.lines.as_mut().expect("shaped lines");
         for line in lines.iter_mut() {
             line.reset_layout();
@@ -1136,7 +1141,7 @@ impl Entry {
                 fonts,
                 self.metrics.font_size,
                 crate::text::wrap_width(width),
-                Wrap::WordOrGlyph,
+                wrap,
                 Ellipsize::None,
                 None,
                 TAB_WIDTH,
@@ -2182,7 +2187,15 @@ impl TextCache {
             for line in &mut lines {
                 line.shape(fonts, TAB_WIDTH);
             }
-            let compact = Compact::of(&lines, metrics.font_size, &mut self.slab);
+            // Text that keeps its words whole is measured by cosmic-text's
+            // line breaking, as it is laid out.
+            // (Its first span's: a text's lines wrap as one, `lay_out`.)
+            let keeps = zgx::text_layout::FontFeatures::words_kept_anywhere()
+                && (key.spans.first()).is_some_and(|(_, font, ..)| font.features.keep_words());
+            let compact = match keeps {
+                true => None,
+                false => Compact::of(&lines, metrics.font_size, &mut self.slab),
+            };
             // Text that is not drawn keeps no glyphs it can be measured without.
             let detached = need == Need::Detached && compact.is_some();
             let entry = Entry {
