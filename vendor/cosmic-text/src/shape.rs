@@ -320,6 +320,11 @@ fn shape_fallback(
     // zgx patch: without spans every glyph has the run's attributes, looked
     // up once rather than for each glyph.
     let one = attrs_list.spans.is_empty();
+    // zgx: and their synthetic slant and weight (`override_fake_italic`),
+    // the run's: a run has one family, style and weight (`Attrs::compatible`),
+    // so every span of it the same.
+    let synthetic = override_fake_italic(CacheKeyFlags::empty(), font, &attrs);
+    let run_flags = attrs.cache_key_flags | synthetic;
     let mut glyph_attrs;
     for (info, pos) in glyph_infos.iter().zip(glyph_positions.iter()) {
         let start_glyph = start_run + info.cluster as usize;
@@ -357,7 +362,11 @@ fn shape_fallback(
             //TODO: color should not be related to shaping
             color_opt: attrs.color_opt,
             metadata: attrs.metadata,
-            cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, attrs),
+            cache_key_flags: if one {
+                run_flags
+            } else {
+                attrs.cache_key_flags | synthetic
+            },
             metrics_opt: attrs.metrics_opt.map(Into::into),
         });
     }
@@ -1423,6 +1432,10 @@ fn font_matches(
     }
 }
 
+/// zgx patch: out of line, so `Shaping::run`'s path through the shaped-run
+/// cache keeps its registers whatever basic shaping does (#3138's gate: its
+/// glyph copy reloaded the glyphs' vector every glyph).
+#[inline(never)]
 fn shape_skip(
     font_system: &mut FontSystem,
     glyphs: &mut Vec<ShapeGlyph>,
@@ -1479,6 +1492,8 @@ fn shape_skip(
             FontFallbackIter::new(font_system, &fb_fonts, &fb_families, &[], "", attrs.weight, attrs.optical);
 
         if let Some(fb_font) = fb_iter.next() {
+            // zgx: its synthetic slant and weight, the run's (`shape_fallback`).
+            let synthetic = override_fake_italic(CacheKeyFlags::empty(), fb_font.as_ref(), &attrs);
             let fb_swash = fb_font.as_swash();
             let fb_charmap = fb_swash.charmap();
             let fb_glyph_metrics = fb_swash.glyph_metrics(&[]).scale(1.0);
@@ -1498,11 +1513,7 @@ fn shape_skip(
                         + span_attrs
                             .letter_spacing_opt
                             .map_or(0.0, |spacing| spacing.0);
-                    glyph.cache_key_flags = override_fake_italic(
-                        span_attrs.cache_key_flags,
-                        fb_font.as_ref(),
-                        &span_attrs,
-                    );
+                    glyph.cache_key_flags = span_attrs.cache_key_flags | synthetic;
                 }
             }
         }
@@ -1542,6 +1553,9 @@ fn shape_skip_glyphs_as(
 
     let ascent = metrics.ascent / f32::from(metrics.units_per_em);
     let descent = metrics.descent / f32::from(metrics.units_per_em);
+    // zgx: the run's synthetic slant and weight, its spans' (`shape_fallback`).
+    let synthetic =
+        override_fake_italic(CacheKeyFlags::empty(), font, &attrs_list.get_span(start_run));
 
     glyphs.extend(
         line[start_run..end_run]
@@ -1577,7 +1591,7 @@ fn shape_skip_glyphs_as(
                     glyph_id,
                     color_opt: attrs.color_opt,
                     metadata: attrs.metadata,
-                    cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, &attrs),
+                    cache_key_flags: attrs.cache_key_flags | synthetic,
                     metrics_opt: attrs.metrics_opt.map(Into::into),
                 }
             }),
@@ -1589,10 +1603,51 @@ fn override_fake_italic(
     font: &Font,
     attrs: &Attrs,
 ) -> CacheKeyFlags {
+    let mut flags = cache_key_flags;
     if !font.italic_or_oblique && (attrs.style == Style::Italic || attrs.style == Style::Oblique) {
-        cache_key_flags | CacheKeyFlags::FAKE_ITALIC
+        flags |= CacheKeyFlags::FAKE_ITALIC;
+    }
+    // zgx: and bold (`fake_bold`), looked at past the face's least weight
+    // that may be (`Font::bold_from`).
+    if attrs.weight.0 >= font.bold_from && fake_bold(attrs, font) {
+        flags |= CacheKeyFlags::FAKE_BOLD;
+    }
+    flags
+}
+
+/// zgx: whether Blink synthesizes bold for text of `attrs` in `font`.
+/// macOS (and Windows, not yet measured): past 500 of a face that isn't
+/// bold, under 600 (`CreateFontPlatformData`, font_cache_mac.mm). Linux, as
+/// fontconfig's choices are, by whether the face is its family's own
+/// (`Font::is_of`) or a fallback's: its own family's face past 200 more than
+/// the face (`FontCache::CreateFontPlatformData`, font_cache_skia.cc), so
+/// 600 of a regular stays regular; a fallback's at 600 or more when
+/// fontconfig's face isn't bold, under `FC_WEIGHT_BOLD` (700)
+/// (`PlatformFallbackFontForCharacter`, font_cache_linux.cc). Out of line:
+/// most text asks less than `Font::bold_from`, and shaping keeps its
+/// registers.
+#[cold]
+#[inline(never)]
+fn fake_bold(attrs: &Attrs, font: &Font) -> bool {
+    let (weight, face) = (attrs.weight.0, font.weight);
+    if cfg!(any(target_vendor = "apple", windows)) {
+        weight > 500 && face < 600
+    } else if font.is_of(attrs.family) {
+        weight > face + 200
     } else {
-        cache_key_flags
+        weight >= 600 && face < 700
+    }
+}
+
+/// zgx: the least weight asked of a face instanced at `face` that
+/// `fake_bold` may embolden, its family's own face or a fallback's
+/// (`Font::bold_from`).
+pub(crate) fn bold_from(face: u16) -> u16 {
+    if cfg!(any(target_vendor = "apple", windows)) {
+        if face < 600 { 501 } else { u16::MAX }
+    } else {
+        let fallback = if face < 700 { 600 } else { u16::MAX };
+        fallback.min(face.saturating_add(201))
     }
 }
 
