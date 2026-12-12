@@ -25733,12 +25733,15 @@ fn version_races_debug(version: u32) -> bool {
 /// 1.4.345, Vulkan-Loader#1863): a device made while another thread listed
 /// adapters crashed in it (`vkCreateDevice`'s `vkGetDeviceProcAddr`), as
 /// renderers made on test threads at once did with Ubuntu 26.04's 1.4.341.
-/// `None` elsewhere. For a device made beside the renderer's too, with its
-/// flags (`device_instance_flags`).
+/// `None` elsewhere, and in release builds, which never ask the loader (its
+/// `dlopen` cost every app's startup 100 KB of heap): renderers made on
+/// threads at once are tests'. For a device made beside the renderer's too,
+/// with its flags (`device_instance_flags`).
 #[doc(hidden)]
 pub fn device_making() -> Option<std::sync::MutexGuard<'static, ()>> {
     static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    loader_races_debug().then(|| MAKING.lock().unwrap_or_else(|p| p.into_inner()))
+    (cfg!(debug_assertions) && loader_races_debug())
+        .then(|| MAKING.lock().unwrap_or_else(|p| p.into_inner()))
 }
 /// The flags the renderer makes its instance with (`instance_flags`), less
 /// what the Vulkan loader races (`without_racing_debug`): for a device made
