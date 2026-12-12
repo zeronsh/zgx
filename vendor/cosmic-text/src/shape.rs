@@ -2860,9 +2860,17 @@ impl ShapeLine {
                 for glyph in &mut word.glyphs {
                     if line.get(glyph.start..glyph.end) == Some("\t") {
                         // Tabs are shaped as spaces, so they will always have the x_advance of a space.
-                        let tab_x_advance = f32::from(tab_width) * glyph.x_advance;
+                        let space = glyph.x_advance;
+                        let tab_x_advance = f32::from(tab_width) * space;
                         let tab_stop = (math::floorf(x / tab_x_advance) + 1.0) * tab_x_advance;
                         glyph.x_advance = tab_stop - x;
+                        // zgx patch: at least half a space, as Blink has it
+                        // (`Font::TabWidth`): a tab stop nearer than that is
+                        // passed for the next, so text running up to a stop
+                        // stays apart from the next column's.
+                        if glyph.x_advance < space / 2.0 {
+                            glyph.x_advance += tab_x_advance;
+                        }
                     }
                     x += glyph.x_advance;
                 }
