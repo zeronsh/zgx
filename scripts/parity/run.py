@@ -20,6 +20,11 @@ goes to report.txt and report.json too.
 `--only` runs the scenes named, those of the categories named, and those
 whose names start with a name ending in `*`.
 
+It refuses a `chrome_parity` older than any source cargo built it from (its
+dep-info, `chrome_parity.d` beside it, lists them), or built from another
+checkout: a build that failed leaves the last good binary in place, and its
+pictures would be of other code.
+
 Compare each OS's zgx with Chrome on the same OS. On Linux, Chrome hints
 fonts as fontconfig says (`fc-match -v sans-serif`), as a desktop Chrome
 does: the headless shell's own default, full hinting, puts every glyph on a
@@ -215,6 +220,45 @@ def geometry_table(rows):
     return "\n".join(lines) + "\n", data
 
 
+def dep_info_sources(text):
+    """The sources a cargo dep-info file's first rule lists, spaces unescaped."""
+    rule = text.split("\n", 1)[0]
+    _, sep, deps = rule.partition(": ")
+    if not sep:
+        return []
+    return [p.replace("\\ ", " ") for p in re.split(r"(?<!\\) ", deps.strip()) if p]
+
+
+def stale_build(binary, root):
+    """Why `binary` isn't a build of `root`'s chrome_parity as it stands, or None.
+
+    Cargo writes the sources an example was built from into `<binary>.d`;
+    a source changed since the binary was linked, or gone, means its last
+    build failed or never ran. The example's own source from another
+    checkout means a shared target directory holds that checkout's build.
+    """
+    dep_info = os.path.splitext(binary)[0] + ".d"
+    try:
+        with open(dep_info) as f:
+            sources = dep_info_sources(f.read())
+        built = os.path.getmtime(binary)
+    except OSError as e:
+        return f"{e.filename} can't be read ({e.strerror})"
+    path = lambda p: os.path.normcase(os.path.realpath(p))  # noqa: E731
+    own = path(os.path.join(root, "crates", "zgx-gpu", "examples", "chrome_parity.rs"))
+    real = {path(s) for s in sources}
+    if own not in real:
+        mains = [s for s in sources if s.endswith(os.path.join("examples", "chrome_parity.rs"))]
+        return f"it was built from {mains[0] if mains else 'other sources'}, not {own}"
+    for source in sources:
+        try:
+            if os.path.getmtime(source) > built:
+                return f"{source} changed after it was built"
+        except OSError:
+            return f"{source}, which it was built from, is gone"
+    return None
+
+
 def pixel_json(table):
     """The diff table, as {scenes, categories}: mean, far (%), edges."""
     data = {"scenes": {}, "categories": {}}
@@ -258,6 +302,11 @@ def main():
         help="no software raster pass (the noise floor): guard.py's check, whose baseline has it",
     )
     args = parser.parse_args()
+    if why := stale_build(args.bin, ROOT):
+        sys.exit(
+            f"{args.bin} isn't this checkout's chrome_parity: {why}. Build it "
+            "(cargo build -p zgx-gpu --example chrome_parity) and read the build's errors."
+        )
     out = os.path.abspath(args.out or tempfile.mkdtemp(prefix="chrome-parity-"))
     gpu = GPU_FLAGS.get(platform.system(), []) if args.raster == "gpu" else SOFTWARE_FLAGS
     profile = tempfile.mkdtemp(prefix="chrome-parity-profile-")
