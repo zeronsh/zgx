@@ -251,6 +251,18 @@ step("set the entry's value", "Survey entry",
 step("focus the text view", "Survey text view", set(kAXFocusedAttribute, kCFBooleanTrue))
 step("move the text view's caret", "Survey text view", set("AXSelectedTextRange", range(25, 0)))
 step("focus the password", "Survey password", set(kAXFocusedAttribute, kCFBooleanTrue))
+// What a focused secure field tells of its text: its frame, and where its
+// first character and all of it are.
+if let password = byName["Survey password"] {
+    let count = (attribute(password, kAXValueAttribute) as? String)?.utf16.count ?? 0
+    steps[steps.count - 1]["secure"] = [
+        "AXFrame": describe(attribute(password, "AXFrame")),
+        "AXBoundsForRange 0,1": describe(parameterized(password, "AXBoundsForRange", range(0, 1))),
+        "AXBoundsForRange all": describe(parameterized(password, "AXBoundsForRange", range(0, count))),
+        "AXStringForRange 0,1": describe(parameterized(password, "AXStringForRange", range(0, 1))),
+        "AXNumberOfCharacters": describe(attribute(password, kAXNumberOfCharactersAttribute)),
+    ]
+}
 step("press the check box", "Survey check", perform(kAXPressAction))
 step("increment the slider", "Survey scale", perform(kAXIncrementAction))
 step("increment the stepper", "Survey spin", perform(kAXIncrementAction))
