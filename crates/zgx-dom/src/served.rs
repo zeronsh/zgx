@@ -98,6 +98,7 @@ fn app_files() -> Option<(String, js_sys::Object)> {
 /// follows them as `zgx serve` says they change, a reload with its state
 /// kept, as the desktop's follows the disk. Why not, if the page has no
 /// app files.
+#[doc(hidden)]
 pub fn app_script(runtime: &Runtime, entry: &str) -> Result<ScriptHost, String> {
     use js_sys::{Array, Object, Uint8Array};
     let (root, files) = app_files().ok_or("the page has no app files (globalThis.zgxAppFiles)")?;
