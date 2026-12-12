@@ -42,6 +42,27 @@ pub(crate) const SELECT: u32 = 34;
 /// `OFF id on`: an element that isn't a native control disabled, or not:
 /// it and what it holds take no input or focus and are heard disabled.
 pub(crate) const OFF: u32 = 35;
+/// `CSS_IMAGE width height ptr len premultiplied name`: an image's pixels
+/// as the custom property `name` on the document's root, which CSS names
+/// (`__dom::take_css_images`).
+pub(crate) const CSS_IMAGE: u32 = 36;
+/// Let go of the images nothing shown names any more (`CSS_IMAGE`): their
+/// properties and pixels leave the page, and CSS naming one again gives it
+/// again. Returns how many went.
+pub(crate) fn release_css_images() -> usize {
+    let gone = crate::js::zgx_release_css_images();
+    let ids: Vec<u64> = zgx::compose::__dom::css_image_ids(&gone).collect();
+    let count = ids.len();
+    if count > 0 {
+        crate::sheet::let_go(&ids);
+        zgx::compose::__dom::forget_css_images(ids);
+    }
+    count
+}
+/// `STYLE_COLOR id str`: `STYLE`, each `currentColor` in it the element's
+/// computed colour as it is written: an SVG's own `currentColor`, which an
+/// image can't read (`__dom::svg_reads_color`).
+pub(crate) const STYLE_COLOR: u32 = 37;
 
 /// Words a frame holds before it applies what it has (`Ops::op`).
 pub(crate) const EARLY: usize = 1 << 12;
@@ -168,6 +189,24 @@ impl Ops {
     /// Apply the words written so far (without the frame's frees, which
     /// wait for its end).
     pub(crate) fn apply(&mut self) {
+        // The images what was written names, given to the page first.
+        for image in zgx::compose::__dom::take_css_images() {
+            let (ptr, len) = {
+                let pixels = image.pixels();
+                (pixels.as_ptr() as u32, pixels.len() as u32)
+            };
+            let name = zgx::compose::__dom::css_image_property(image.id());
+            self.words.extend_from_slice(&[
+                CSS_IMAGE,
+                image.width(),
+                image.height(),
+                ptr,
+                len,
+                u32::from(image.is_premultiplied()),
+            ]);
+            self.str(&name);
+            self.keep.push(image);
+        }
         if !self.words.is_empty() {
             crate::idle::wrote();
             crate::js::zgx_apply(

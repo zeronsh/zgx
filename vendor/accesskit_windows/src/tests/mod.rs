@@ -338,5 +338,6 @@ mod cell_name;
 mod heading;
 mod password;
 mod find_text;
+mod font_size;
 mod simple;
 mod subclassed;

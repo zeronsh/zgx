@@ -306,6 +306,17 @@ content purpose could not say email, URL, number, digits or phone (zgx's
 those content purposes (`seat/text_input/mod.rs`); other platforms ignore a
 purpose, as before. zgx-desktop sets it as an editor takes the input method.
 
+Its content hints were none but a password's `sensitive_data`. Chrome's
+text-input-v3 (`ui/ozone/platform/wayland/host/zwp_text_input_v3.cc`) sends
+`spellcheck` for a field checked or corrected as it is typed, and Chrome and
+GTK (`gtkimcontextwayland.c`) send a password's text as `hidden_text` and
+`sensitive_data`. `WindowExtWayland::set_ime_spellcheck`
+(`src/platform/wayland.rs`) keeps whether to send `spellcheck` beside the
+purpose (`window/state.rs`), sent with it (`seat/text_input/mod.rs`), and a
+password sends both. zgx-desktop sets it for an editor's `spellcheck` or
+`autocorrect`; `scripts/wayland_ime_smoke.py --content-hints` reads the
+hints sent.
+
 ## macOS: a trackpad's swipe between pages
 
 Safari, Finder and Xcode go back and forward on a trackpad's swipe between
@@ -511,3 +522,46 @@ event's time beside it (`event_loop/sink.rs`; the pointer's axis sets it,
 (`event_loop/mod.rs`): `winit::platform::wayland::event_time`
 (`src/platform/wayland.rs`). zgx-desktop times a paged view's lift by it;
 `scripts/paging_smoke.py`'s "flick-taken-late" stops the app during a flick.
+
+## X11: an input context made while its window has the focus has it too
+
+`set_ime_allowed` destroys the window's input context and makes another, of
+the style asked for, but focused only the old one (`XSetICFocus` at the
+window's `FocusIn`). An app allowing the input method as an editor takes the
+focus, in a window that already has it, left the input method with no
+context focused until the window lost and regained it: Fcitx 5's XIM server
+took its keys with its input method off, and `fcitx5-remote` acted on the
+context gone. `Ime` keeps the window whose context has the focus
+(`focus`/`unfocus` in `platform_impl/linux/x11/ime/mod.rs`) and focuses the
+new context of that window. `scripts/x11_xim_fcitx_smoke.py`.
+
+## X11: a preedit's XIM feedback
+
+An XIM server marks each character of its preedit (`XIMText.feedback`:
+`XIMReverse`, `XIMUnderline`, `XIMHighlight`), the clause being converted
+apart from the rest, which winit's draw callback dropped. The callback keeps
+the marks beside the text (`ImeContextClientData::feedback` in
+`platform_impl/linux/x11/ime/context.rs`, a draw with no string changing
+only the marks), and each preedit update carries them as byte ranges
+(`ImeEvent::Update`). The event processor sets them while the
+`Ime::Preedit` callback runs (`platform_impl/linux/x11/ime/mod.rs`,
+`event_processor.rs`): `winit::platform::x11::ime_preedit_feedback`
+(`src/platform/x11.rs`). zgx-desktop draws the reversed or highlighted run
+as the clause converted. `scripts/x11_xim_fcitx_smoke.py --styles`.
+
+## X11: no XIM for an app with its own input method, and its keys' X events
+
+An app talking to IBus over D-Bus, as GTK does, must not have its keys go
+through `XFilterEvent` to an XIM server as well.
+- `platform::x11::disable_input_method` makes an event loop built after it
+  open no input method (`NO_INPUT_METHOD`, `platform_impl/linux/x11/mod.rs`),
+  so no `Ime` events come.
+- Each `KeyboardInput` made from an X key event carries that event while it
+  is handled (`platform::x11::key_event`): its keysym with its modifiers,
+  its X keycode, and its X state, which IBus's `ProcessKeyEvent` takes.
+  winit's `ModifiersState` has no Lock or NumLock, and no release bit.
+  This is set in `xinput_key_input` (`event_processor.rs`).
+- `platform::x11::keysym_to_key` names a keysym as winit names a key
+  event's, for keys an input method sends back (`ForwardKeyEvent`).
+
+zgx-desktop's `ibus.rs`; `scripts/x11_ibus_smoke.py`.
