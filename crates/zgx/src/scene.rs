@@ -8551,7 +8551,34 @@ impl Scene {
     /// shows under). `None` for a node with no text, or one masked (a
     /// password). Shapes the text: ask only when a reader does.
     pub fn text_lines(&self, id: NodeId) -> Option<Vec<TextLine>> {
-        let mut lines = self.laid_out_lines(id)?;
+        self.placed_lines(id, false)
+    }
+    /// `text_lines` of masked text node `id` (a password) over the bullets
+    /// a reader is told it as, one a character (`U+2022`), each where it
+    /// shows, as AppKit tells where a secure field's characters are. `None`
+    /// for a node not masked, or whose characters aren't each a grapheme
+    /// (each its own caret).
+    #[doc(hidden)]
+    pub fn masked_text_lines(&self, id: NodeId) -> Option<Vec<TextLine>> {
+        use unicode_segmentation::UnicodeSegmentation;
+        let NodeKind::Text { text, .. } = self.kind(id) else {
+            return None;
+        };
+        if !self.font(id).masked || text.graphemes(true).count() != text.chars().count() {
+            return None;
+        }
+        let bullet = |byte: usize| Some(text.get(..byte)?.chars().count() * '\u{2022}'.len_utf8());
+        self.placed_lines(id, true)?
+            .into_iter()
+            .map(|mut line| {
+                line.range = bullet(line.range.start)?..bullet(line.range.end)?;
+                Some(line)
+            })
+            .collect()
+    }
+    /// `text_lines`, of a masked node too where `masked`.
+    fn placed_lines(&self, id: NodeId, masked: bool) -> Option<Vec<TextLine>> {
+        let mut lines = self.laid_out_lines(id, masked)?;
         // One walk of its ancestors for all of it: every caret of the node
         // maps through the same matrix.
         let placement = (self.transformed > 0 && self.contains(id))
@@ -8572,12 +8599,14 @@ impl Scene {
     }
     /// `text_lines` in the space `id` is laid out in (its bounds,
     /// translated), before any transform or zoom.
-    fn laid_out_lines(&self, id: NodeId) -> Option<Vec<TextLine>> {
+    /// Of a masked node (shaped as bullets, each keeping its character's
+    /// bytes) too where `masked`.
+    fn laid_out_lines(&self, id: NodeId, masked: bool) -> Option<Vec<TextLine>> {
         use crate::text_layout::{TextAffinity, TextPosition};
         use unicode_segmentation::UnicodeSegmentation;
         let bounds = self.bounds(id);
         let text: Arc<str> = match self.kind(id) {
-            NodeKind::Text { text, .. } if !self.font(id).masked => text.clone(),
+            NodeKind::Text { text, .. } if masked || !self.font(id).masked => text.clone(),
             NodeKind::RichText { text } => text.text_arc(),
             _ => return None,
         };
@@ -8683,7 +8712,7 @@ impl Scene {
             }
             _ => return None,
         };
-        let lines = self.laid_out_lines(id)?;
+        let lines = self.laid_out_lines(id, false)?;
         let line = lines
             .iter()
             .find(|line| line.range.start <= at && at <= line.range.end)?;
@@ -31458,6 +31487,38 @@ mod text_lines_tests {
             }
             assert_eq!(line.rect, scene.window_rect(node, was.rect));
         }
+    }
+    /// A password's lines are withheld from `text_lines`, but a reader is
+    /// told where its bullets show (`masked_text_lines`): one a character,
+    /// over the bullets' bytes, each with its place, as an
+    /// NSSecureTextField tells AppKit's bounds.
+    #[test]
+    fn masked_text_lines_are_over_its_bullets() {
+        let mut scene = Scene::new(400., 300.);
+        let node = scene.append(
+            scene.root(),
+            NodeKind::Text {
+                text: "pé ss".into(),
+                color: Color(0, 0, 0, 255),
+                font_size: 10.,
+            },
+            Style::default(),
+        );
+        let mut font = scene.font(node).clone();
+        font.masked = true;
+        scene.set_font(node, font);
+        scene.flush();
+        assert!(scene.text_lines(node).is_none(), "withheld");
+        let lines = scene.masked_text_lines(node).expect("lines");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].range, 0..5 * '\u{2022}'.len_utf8());
+        assert_eq!(lines[0].carets.len(), 6, "five bullets, six edges");
+        assert!(lines[0].carets.windows(2).all(|w| w[1] > w[0]));
+        let mut font = scene.font(node).clone();
+        font.masked = false;
+        scene.set_font(node, font);
+        scene.flush();
+        assert!(scene.masked_text_lines(node).is_none(), "not masked");
     }
     #[test]
     fn text_lines_give_each_visual_lines_bytes_box_and_grapheme_edges() {

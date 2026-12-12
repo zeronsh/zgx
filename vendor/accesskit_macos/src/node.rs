@@ -15,7 +15,7 @@ use accesskit::{
 };
 use accesskit_consumer::{FilterResult, Node, NodeId, Tree};
 use objc2::{
-    ClassType, DeclaredClass, declare_class, msg_send_id,
+    ClassType, DeclaredClass, declare_class, msg_send, msg_send_id,
     mutability::InteriorMutable,
     rc::Id,
     runtime::{AnyObject, Sel},
@@ -349,6 +349,13 @@ impl NodeWrapper<'_> {
             && let Some(level) = self.0.level()
         {
             return Some(Value::Number(level as f64));
+        }
+        // zgx patch: a secure field's value is AppKit's mask, a U+F79A a
+        // character, as an NSSecureTextField's is.
+        if self.0.role() == Role::PasswordInput
+            && let Some(value) = self.0.value()
+        {
+            return Some(Value::String(value.chars().map(|_| '\u{F79A}').collect()));
         }
         if let Some(value) = self.0.value() {
             return Some(Value::String(value));
@@ -1303,6 +1310,17 @@ declare_class!(
             });
         }
 
+        // zgx patch: a secure field's text interface is an
+        // NSSecureTextField's: its selection (not set from outside), where a
+        // range shows and AXReplaceRangeWithText. AppKit lists attributes,
+        // parameterized ones and what is settable from the methods an
+        // element responds to, not `isAccessibilitySelectorAllowed:`.
+        #[method(respondsToSelector:)]
+        fn responds_to_selector(&self, selector: Sel) -> bool {
+            let hidden = is_secure_hidden(selector) && self.is_secure();
+            !hidden && unsafe { msg_send![super(self), respondsToSelector: selector] }
+        }
+
         #[method(isAccessibilitySelectorAllowed:)]
         fn is_selector_allowed(&self, selector: Sel) -> bool {
             self.resolve(|node| {
@@ -1317,6 +1335,10 @@ declare_class!(
                 }
                 if selector == sel!(accessibilityPerformDecrement) {
                     return node.supports_decrement(&filter);
+                }
+                // zgx patch: see `respondsToSelector:`.
+                if node.role() == Role::PasswordInput && is_secure_hidden(selector) {
+                    return false;
                 }
                 if selector == sel!(accessibilityNumberOfCharacters)
                     || selector == sel!(accessibilitySelectedText)
@@ -1441,6 +1463,13 @@ impl PlatformNode {
         self.resolve_with_context(|node, _, _| f(node))
     }
 
+    // zgx patch: a password field, whose text interface is an
+    // NSSecureTextField's.
+    fn is_secure(&self) -> bool {
+        self.resolve(|node| node.role() == Role::PasswordInput)
+            .unwrap_or(false)
+    }
+
     fn children_internal(&self) -> Option<Id<NSArray<PlatformNode>>> {
         self.resolve_with_context(|node, _, context| {
             let platform_nodes = node
@@ -1450,6 +1479,22 @@ impl PlatformNode {
             NSArray::from_vec(platform_nodes)
         })
     }
+}
+
+// zgx patch: what an NSSecureTextField doesn't tell of its text, which a
+// secure field doesn't (`respondsToSelector:`).
+fn is_secure_hidden(selector: Sel) -> bool {
+    selector == sel!(accessibilityNumberOfCharacters)
+        || selector == sel!(accessibilitySelectedText)
+        || selector == sel!(accessibilityInsertionPointLineNumber)
+        || selector == sel!(accessibilityRangeForLine:)
+        || selector == sel!(accessibilityRangeForPosition:)
+        || selector == sel!(accessibilityStringForRange:)
+        || selector == sel!(accessibilityAttributedStringForRange:)
+        || selector == sel!(accessibilityLineForIndex:)
+        || selector == sel!(accessibilityRangeForIndex:)
+        || selector == sel!(accessibilityStyleRangeForIndex:)
+        || selector == sel!(setAccessibilitySelectedTextRange:)
 }
 
 // zgx patch: whether `node` is a grid or table, whose rows VoiceOver

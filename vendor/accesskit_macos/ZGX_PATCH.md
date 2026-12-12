@@ -80,4 +80,14 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
    `fontName` and `displayName` (".AppleSystemUIFontBold", "System Font
    Bold").
 
+10. A `Role::PasswordInput` (`src/node.rs`) tells of its text what an
+    NSSecureTextField does and no more: its value is AppKit's mask, a U+F79A
+    a character; it has its selection (not settable), `AXBoundsForRange` and
+    `AXReplaceRangeWithText`, and no character count, selected text, lines,
+    style runs or strings (`is_secure_hidden`). AppKit lists an element's
+    attributes, parameterized attributes and settable ones from the methods
+    it responds to, so `respondsToSelector:` answers no for those, besides
+    `isAccessibilitySelectorAllowed:`. `NSAccessibilityElement` has no
+    `accessibilityIsAttributeSettable:` to call on: overriding it aborts.
+
 Drop the patch when an upstream release does the same.
