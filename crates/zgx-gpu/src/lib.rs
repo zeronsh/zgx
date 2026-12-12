@@ -12529,8 +12529,15 @@ impl GpuRenderer {
                         bounds.x + bounds.width - item.bounds.x,
                         bounds.y + bounds.height - item.bounds.y,
                     ];
-                    let (bounds, uv) = match bleed > 0. {
-                        true => bled_quad(bounds, uv, item.bounds.expand(bleed)),
+                    // Transformed: the quad's corners move in the vertex shader,
+                    // as an affine image's; edge fades stay in its own frame. In
+                    // perspective (`options.z` 2), divided by `w` there too.
+                    let mut m = matrix.unwrap_or_default();
+                    let projective = matrix.is_some_and(|m| m.affine().is_none());
+                    // Grown over its bleed; in perspective, cut to its part
+                    // of a layer cut in 3D (`cut_quad`).
+                    let (bounds, uv) = match bleed > 0. || projective {
+                        true => cut_quad(scene, bounds, uv, &item, bleed, projective),
                         false => (bounds, uv),
                     };
                     // What it reads of what's behind it, copied for it.
@@ -12538,17 +12545,6 @@ impl GpuRenderer {
                         .as_ref()
                         .filter(|(shader, _)| shader.reads_backdrop())
                         .and_then(|_| self.backdrop_read(scene, &item, viewport));
-                    // Transformed: the quad's corners move in the vertex shader,
-                    // as an affine image's; edge fades stay in its own frame. In
-                    // perspective (`options.z` 2), divided by `w` there too.
-                    let mut m = matrix.unwrap_or_default();
-                    let projective = matrix.is_some_and(|m| m.affine().is_none());
-                    // In perspective, it may be a part of a layer cut in 3D:
-                    // its quad cut to it.
-                    let (bounds, uv) = match projective {
-                        true => part_quad(scene, bounds, uv, &item),
-                        false => (bounds, uv),
-                    };
                     // Zoomed: its corner on a pixel of this target, so its texels
                     // land on pixels (`prepare_layer`).
                     if layer.exact && !projective {
@@ -22447,6 +22443,28 @@ fn round_box(clip: Option<zgx::scene::RoundRect>, scale: f32) -> ([f32; 4], [f32
             clip.radii.map(|radius| radius * scale),
         ),
         None => ([0., 0., -1., -1.], [0.; 4]),
+    }
+}
+/// A layer's quad grown over its layer shader's `bleed` (`bled_quad`)
+/// and, in perspective, cut to its part of a layer cut in 3D
+/// (`part_quad`). Out of the walk: few layers bleed or are seen in
+/// perspective.
+#[inline(never)]
+fn cut_quad(
+    scene: &zgx::scene::Scene,
+    bounds: Rect,
+    uv: [f32; 4],
+    item: &zgx::scene::PaintItem<'_>,
+    bleed: f32,
+    projective: bool,
+) -> (Rect, [f32; 4]) {
+    let (bounds, uv) = match bleed > 0. {
+        true => bled_quad(bounds, uv, item.bounds.expand(bleed)),
+        false => (bounds, uv),
+    };
+    match projective {
+        true => part_quad(scene, bounds, uv, item),
+        false => (bounds, uv),
     }
 }
 /// A layer's quad grown to hold `reach` too (its layer shader's bleed): its
