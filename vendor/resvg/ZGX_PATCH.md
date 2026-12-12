@@ -34,9 +34,18 @@ transform is scaled by one plus a millionth, which keeps tiny-skia filtering
 and moves no sample by a hundredth of a pixel. `svg_patterns`: 1.04, 1.85 and
 0.35 mean to 0.91, 0.94 and 0.33 at 1x, 1.5x and 2x.
 
+`path.rs`: a pattern's tile is drawn at its device size rounded up to whole
+pixels, as Skia's picture shader rounds it (resvg rounded to the nearest: a
+7.5 tile at 1.5x, 11.25 pixels, was drawn at 11 and its 3.75 square's edge
+half a pixel off). Its scale is its matrix's QR decomposition's: its first
+column's length, and its area over that, so a skewed tile is drawn no finer
+than its area, as Chrome draws it (resvg: both columns' lengths). With
+zgx-gpu's coverage, `svg_patterns` 0.28, 0.77 and 0.21 to 0.28, 0.34 and 0.17.
+
 `coverage.rs`: a host's own path coverage. `set_rasterizer` takes a
 function that gives a path's coverage as a fill (by its rule) or a stroke
-(dashes and all) under the transform it is drawn with, told the shape its
+(its dash intervals and offset given beside it, which tiny-skia's
+`StrokeDash` keeps to itself) under the transform it is drawn with, told the shape its
 element draws (`usvg::Outline`; a non-scaling stroke's is a path, as Blink
 strokes it through one); `fill_path`,
 `stroke_path` and `non_scaling_stroke` ask it first, and paint through the
