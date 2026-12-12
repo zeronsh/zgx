@@ -15,8 +15,7 @@ fn a_glyph() -> cosmic_text::LayoutGlyph {
     let attrs = Attrs::new().family(Family::Name(&family));
     buffer.set_text("A", &attrs, Shaping::Advanced, None);
     buffer.shape_until_scroll(&mut fonts, false);
-    let glyph = buffer.layout_runs().next().expect("a run").glyphs[0].clone();
-    glyph
+    buffer.layout_runs().next().expect("a run").glyphs[0].clone()
 }
 
 /// Between pixels and on them, before the origin and far past it, offset
