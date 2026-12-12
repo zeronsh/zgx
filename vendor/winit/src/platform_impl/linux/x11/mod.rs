@@ -41,7 +41,7 @@ mod atoms;
 mod dnd;
 mod event_processor;
 pub mod ffi;
-mod ime;
+pub(crate) mod ime;
 mod monitor;
 mod util;
 mod window;
@@ -208,14 +208,21 @@ impl<T: 'static> EventLoop<T> {
             }
         }
 
-        let ime = Ime::new(Arc::clone(&xconn), ime_event_sender);
-        if let Err(ImeCreationError::OpenFailure(state)) = ime.as_ref() {
-            warn!("Failed to open input method: {state:#?}");
-        } else if let Err(err) = ime.as_ref() {
-            warn!("Failed to set input method destruction callback: {err:?}");
-        }
+        // zgx patch: no input method, as the app asked
+        // (`platform::x11::disable_input_method`).
+        let ime = if NO_INPUT_METHOD.load(std::sync::atomic::Ordering::Relaxed) {
+            None
+        } else {
+            let ime = Ime::new(Arc::clone(&xconn), ime_event_sender);
+            if let Err(ImeCreationError::OpenFailure(state)) = ime.as_ref() {
+                warn!("Failed to open input method: {state:#?}");
+            } else if let Err(err) = ime.as_ref() {
+                warn!("Failed to set input method destruction callback: {err:?}");
+            }
+            ime.ok()
+        };
 
-        let ime = ime.ok().map(RefCell::new);
+        let ime = ime.map(RefCell::new);
 
         // None without RandR: its monitor (the root window) never changes.
         let randr_event_offset = match xconn.randr_version() {
@@ -1080,4 +1087,28 @@ impl Device {
 #[inline]
 fn xinput_fp1616_to_float(fp: xinput::Fp1616) -> f64 {
     (fp as f64) / ((1 << 16) as f64)
+}
+
+/// zgx patch: set by `platform::x11::disable_input_method`.
+pub(crate) static NO_INPUT_METHOD: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+// zgx patch: the X key event a `KeyboardInput` being handled was made from.
+thread_local! {
+    static KEY_EVENT: Cell<Option<crate::platform::x11::KeyEventX11>> = const { Cell::new(None) };
+}
+
+/// zgx patch: `key` while `f` runs, then what was before.
+pub(crate) fn with_key_event<R>(
+    key: crate::platform::x11::KeyEventX11,
+    f: impl FnOnce() -> R,
+) -> R {
+    let before = KEY_EVENT.with(|cell| cell.replace(Some(key)));
+    let result = f();
+    KEY_EVENT.with(|cell| cell.set(before));
+    result
+}
+
+pub(crate) fn key_event() -> Option<crate::platform::x11::KeyEventX11> {
+    KEY_EVENT.with(Cell::get)
 }
