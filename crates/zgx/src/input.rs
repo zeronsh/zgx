@@ -1059,6 +1059,8 @@ struct State {
     /// Focus is moving by Tab or an assistive technology
     /// (`navigate_focus`), not a press or a program.
     navigating: bool,
+    /// Tab stops at text fields and lists alone (`set_tab_reaches_text_only`).
+    tab_text_only: bool,
     /// The node the pointer is locked to (`lock_pointer`): every pointer
     /// event goes to it, the mouse's own motion as `PointerMotion`.
     pointer_lock: Option<NodeId>,
@@ -2754,6 +2756,40 @@ impl InputDispatcher {
         let _navigating = Navigating(&self.state);
         self.focus(scene, target)
     }
+    /// Tab and Shift-Tab stop at text fields and lists alone (what takes
+    /// text, a list box, tree or grid), as AppKit's do with macOS's keyboard
+    /// navigation off, its default; else at every control. A host on macOS
+    /// sets it from the system's setting.
+    #[doc(hidden)]
+    pub fn set_tab_reaches_text_only(&self, on: bool) {
+        self.state.borrow_mut().tab_text_only = on;
+    }
+    /// Whether Tab stops at `id` with keyboard navigation off: it takes
+    /// text (an entry, a password, an editable combo box, a spin field), or
+    /// is a list box, tree or grid, or one of their items. Without
+    /// semantics to tell, it does.
+    fn text_or_list(&self, id: NodeId) -> bool {
+        use crate::semantics::Role;
+        let Some(semantics) = self.state.borrow().semantics.upgrade() else {
+            return true;
+        };
+        let semantics = semantics.borrow();
+        semantics.get(id).is_none_or(|node| {
+            node.text_selection.is_some()
+                || matches!(
+                    node.role,
+                    Role::TextInput
+                        | Role::MultilineTextInput
+                        | Role::ListBox
+                        | Role::ListBoxOption
+                        | Role::Tree
+                        | Role::TreeItem
+                        | Role::Grid
+                        | Role::Row
+                        | Role::Cell
+                )
+        })
+    }
     /// Whether the focus moving now came by Tab or an assistive technology
     /// (`navigate_focus`): read by what takes it, in its `Focus` event.
     #[doc(hidden)]
@@ -3151,6 +3187,13 @@ impl InputDispatcher {
             ordered = stops;
         }
         ordered.sort_by_key(|(_, i)| if *i == 0 { i32::MAX } else { *i });
+        // With keyboard navigation off, text fields and lists alone, and
+        // what has focus (a pressed button): Tab goes on from it to the
+        // next of them, as AppKit's key view loop does.
+        if self.state.borrow().tab_text_only {
+            let focused = self.focused();
+            ordered.retain(|(id, _)| Some(*id) == focused || self.text_or_list(*id));
+        }
         if ordered.is_empty() {
             return None;
         }

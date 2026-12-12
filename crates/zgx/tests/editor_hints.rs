@@ -300,6 +300,49 @@ fn tab_into_a_single_line_field_selects_its_text() {
     assert_eq!(anchor, focus, "a press selects nothing");
 }
 
+// With macOS's keyboard navigation off (its default), Tab goes between
+// text fields and lists alone, as AppKit's key view loop does, on from a
+// pressed button to the next field; on, between every control.
+#[test]
+fn tab_reaches_text_fields_alone_with_keyboard_navigation_off() {
+    let mut ui = Ui::new(500., 400.);
+    let (first, second) = (ui.signal(String::from("a")), ui.signal(String::from("b")));
+    let on = ui.signal(false);
+    let view = ui.mount(
+        column()
+            .child(text_input("First", first).id("first").w(200.))
+            .child(button().id("button").child(text("Go")).on_click(|| {}))
+            .child(checkbox("Check", on).id("check"))
+            .child(text_input("Second", second).id("second").w(200.)),
+    );
+    ui.prepare_frame();
+    let id = |name| view.find(name).unwrap();
+    ui.input.set_tab_reaches_text_only(true);
+    ui.input.focus(&ui.scene, Some(id("first")));
+    tab(&mut ui);
+    assert_eq!(
+        ui.input.focused(),
+        Some(id("second")),
+        "past the button and check box"
+    );
+    tab(&mut ui);
+    assert_eq!(ui.input.focused(), Some(id("first")), "round to the first");
+    ui.input.focus(&ui.scene, Some(id("button")));
+    tab(&mut ui);
+    assert_eq!(
+        ui.input.focused(),
+        Some(id("second")),
+        "on from a pressed button"
+    );
+
+    ui.input.set_tab_reaches_text_only(false);
+    ui.input.focus(&ui.scene, Some(id("first")));
+    tab(&mut ui);
+    assert_eq!(ui.input.focused(), Some(id("button")));
+    tab(&mut ui);
+    assert_eq!(ui.input.focused(), Some(id("check")));
+}
+
 #[test]
 fn a_drag_region_moves_the_window_except_from_what_takes_input() {
     let mut ui = Ui::new(400., 200.);
