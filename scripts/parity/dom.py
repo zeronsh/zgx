@@ -18,6 +18,10 @@ picture is compared too, for the two targets side by side.
         [--scales 1,1.25,2] [--only flex_chips,shadows,text_*]
 
 `WASM_BINDGEN` names wasm-bindgen (Cargo.lock's version), else the one on PATH.
+
+On macOS both pages are drawn with desktop Chrome's generic families, as
+run.py draws its pages (`cdp.py`): the headless shell's own sans-serif is
+Arial, desktop Chrome's Helvetica.
 """
 import argparse
 import functools
@@ -61,8 +65,30 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+# The scene mounted (the page's module has run), its fonts loaded and two
+# frames drawn after.
+MOUNTED = (
+    "new Promise(done => { const read = () => document.body.children.length > 1"
+    " ? document.fonts.ready.then(() => requestAnimationFrame(() => requestAnimationFrame(done)))"
+    " : setTimeout(read, 20); read(); })"
+)
+
+
 def shot(chrome, flags, url, path, width, height, scale, profile):
     """As run.screenshot, of a URL."""
+    if run.FAMILIES:
+        page = run.cdp.Page(
+            chrome, [f"--user-data-dir={profile}", *run.COMMON_FLAGS.get(platform.system(), []), *flags],
+            width, height, scale,
+        )
+        try:
+            page.show(url, run.FAMILIES)
+            page.evaluate(MOUNTED)
+            with open(path, "wb") as f:
+                f.write(page.screenshot())
+        finally:
+            page.close()
+        return
     subprocess.run(
         [chrome, f"--screenshot={path}", f"--window-size={int(float(width))},{int(float(height))}",
          f"--force-device-scale-factor={scale}", "--hide-scrollbars", "--virtual-time-budget=5000",
@@ -91,6 +117,8 @@ def main():
     parser.add_argument("--scales", default="1,1.25,2")
     parser.add_argument("--only", default="", help="as run.py's")
     args = parser.parse_args()
+    if platform.system() == "Darwin":
+        run.FAMILIES = run.cdp.mac_font_families()
     out = os.path.abspath(args.out or tempfile.mkdtemp(prefix="dom-parity-"))
     os.makedirs(out, exist_ok=True)
     profile = tempfile.mkdtemp(prefix="dom-parity-profile-")

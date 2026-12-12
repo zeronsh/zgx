@@ -1,6 +1,7 @@
 //! A text's faces and language as the browser takes them: its family, the
 //! families it falls back to (`font_fallbacks`), each inherited on its own as
-//! in zgx, and its language (`lang`).
+//! in zgx, then sans-serif, as zgx falls back to sans faces, never to the
+//! browser's standard serif; and its language (`lang`).
 
 use wasm_bindgen_test::*;
 use zgx::{
@@ -50,21 +51,21 @@ fn fallback_families_follow_the_family_each_inherited_on_its_own() {
     let find = |id: &str| host.query_selector(&format!("[id={id}]")).unwrap().unwrap();
     assert_eq!(
         families(&find("both")),
-        "Geist,ArialHebrew,GeezaPro,system-ui,sans-serif"
+        "Geist,ArialHebrew,GeezaPro,sans-serif"
     );
     assert_eq!(
         families(&find("family")),
-        "Inter,ArialHebrew,GeezaPro,system-ui,sans-serif",
+        "Inter,ArialHebrew,GeezaPro,sans-serif",
         "its own family, its parent's fallbacks"
     );
     assert_eq!(
         families(&find("fallbacks")),
-        "Geist,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace,system-ui,sans-serif",
+        "Geist,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace,sans-serif",
         "its parent's family, its own fallbacks"
     );
     assert_eq!(
         families(&find("none")),
-        "Geist,system-ui,sans-serif",
+        "Geist,sans-serif",
         "no fallbacks of its own"
     );
 }
