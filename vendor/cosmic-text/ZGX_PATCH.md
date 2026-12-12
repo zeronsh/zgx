@@ -626,6 +626,12 @@ that isn't axis aligned (its FreeType typeface's `onFilterRec`: fake
 italic's skew counts). Hinted then slanted, DejaVu Sans's x-height at 15 px
 snapped to 9 whole rows; Chrome's is 8.2, its top row part covered.
 
+On macOS a synthetic bold glyph (`FAKE_BOLD`) is unhinted too, at every
+scale: Chrome draws it there from the stroked path Core Text gives, not
+through Core Text's drawing. Hinted at 1x (where swash otherwise hints,
+zgx-text's `hinted_at`), Geist's 14 px bold had its x-height a row taller
+than Chrome's.
+
 ## Synthetic bold, stroked (zgx-cosmic-text 0.20.1)
 
 Bold asked of a face without one (weight above 500, the face below 600) is

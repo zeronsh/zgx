@@ -5186,6 +5186,39 @@ mod hinted_outline_tests {
         assert_eq!(each.hinted(), (0, 0), "none kept when off");
     }
 
+    /// A synthetic bold glyph (bold asked of a face without one) is drawn
+    /// on macOS from its unhinted outline, grown, at 1x too, as Chrome draws
+    /// it there from the path Core Text gives; elsewhere it is hinted, then
+    /// grown, as Skia strokes FreeType's hinted outline. DejaVu Sans's "x"
+    /// at 15 px.
+    #[test]
+    fn a_synthetic_bold_glyph_is_unhinted_on_macos() {
+        use cosmic_text::{CacheKeyFlags, Weight};
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec());
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut cache = SwashCache::new();
+        let mut buffer = Buffer::new_empty(Metrics::new(15., 20.));
+        let attrs = Attrs::new()
+            .family(Family::Name("DejaVu Sans"))
+            .weight(Weight::BOLD);
+        buffer.set_text("x", &attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut fonts, false);
+        let run = buffer.layout_runs().next().expect("a line");
+        let bold = run.glyphs[0].physical((0., 0.), 1.).cache_key;
+        assert!(bold.flags.contains(CacheKeyFlags::FAKE_BOLD));
+        let mut image = |key: cosmic_text::CacheKey| {
+            let image = cache.get_image_uncached(&mut fonts, key).expect("x");
+            (image.data, image.placement.top, image.placement.height)
+        };
+        let unhinted = cosmic_text::CacheKey {
+            flags: bold.flags | CacheKeyFlags::DISABLE_HINTING,
+            ..bold
+        };
+        let same = image(bold) == image(unhinted);
+        assert_eq!(same, cfg!(target_os = "macos"), "drawn unhinted: {same}");
+    }
+
     /// A slanted glyph (italic asked of a face without one) is drawn from
     /// its unhinted outline, as Chrome's Skia hints no glyph that isn't axis
     /// aligned: DejaVu Sans's "x" at 15 px, whose hinted x-height is 9 whole
