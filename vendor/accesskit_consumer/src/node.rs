@@ -946,6 +946,23 @@ impl<'a> Node<'a> {
             .map(move |control_id| state.node_by_id(id.with_same_tree(*control_id)).unwrap())
     }
 
+    // zgx patch: the nodes controlling this one (`controls` the other way,
+    // AT-SPI's CONTROLLED_BY), in no set order. The tree keeps no reverse
+    // index, so it is a walk of the nodes, asked for when a relation set is.
+    pub fn controlled_by(&self) -> impl Iterator<Item = Node<'a>> + use<'a> {
+        let state = self.tree_state;
+        let id = self.id;
+        state.nodes.iter().filter_map(move |(other, node)| {
+            let controls = node.data.controls();
+            (!controls.is_empty() && controls.iter().any(|c| other.with_same_tree(*c) == id))
+                .then(|| Node {
+                    tree_state: state,
+                    id: *other,
+                    state: node,
+                })
+        })
+    }
+
     // zgx patch: what is wrong with a field's value, and what describes a
     // node, as nodes the adapters can point at (`aria-errormessage`,
     // `aria-describedby`); a target not in the tree is left out.
@@ -1529,6 +1546,40 @@ mod tests {
             None,
             tree.state().node_by_id(nid(NodeId(1))).unwrap().label()
         );
+    }
+
+    // zgx patch: `controlled_by`, `controls` the other way.
+    #[test]
+    fn controlled_by_is_controls_the_other_way() {
+        let update = TreeUpdate {
+            nodes: vec![
+                (NodeId(0), {
+                    let mut node = Node::new(Role::Window);
+                    node.set_children(vec![NodeId(1), NodeId(2), NodeId(3)]);
+                    node
+                }),
+                (NodeId(1), {
+                    let mut node = Node::new(Role::Tab);
+                    node.set_controls(vec![NodeId(3)]);
+                    node
+                }),
+                (NodeId(2), Node::new(Role::Tab)),
+                (NodeId(3), Node::new(Role::TabPanel)),
+            ],
+            tree: Some(Tree::new(NodeId(0))),
+            tree_id: TreeId::ROOT,
+            focus: NodeId(0),
+        };
+        let tree = crate::Tree::new(update, false);
+        let state = tree.state();
+        let controllers = |id| {
+            (state.node_by_id(nid(id)).unwrap().controlled_by())
+                .map(|node| node.id())
+                .collect::<alloc::vec::Vec<_>>()
+        };
+        assert_eq!(controllers(NodeId(3)), alloc::vec![nid(NodeId(1))]);
+        assert!(controllers(NodeId(2)).is_empty());
+        assert!(controllers(NodeId(1)).is_empty());
     }
 
     #[test]

@@ -378,6 +378,16 @@ pub struct Semantics {
     /// unnamed popover's or menu's trigger. Few nodes have one, and their
     /// portal clears it as it goes (`unlabel_within`).
     labelled_by: HashMap<NodeId, NodeId>,
+    /// What a node controls (`set_controls`, `aria-controls`): ids of views
+    /// (`View::id`), found in its tree's registry as they're asked for, so
+    /// a view mounted later is found. Few nodes have any.
+    controls: HashMap<NodeId, Controls>,
+}
+/// The views a node controls (`Semantics::set_controls`): their ids, and
+/// the registry of the tree that names them.
+struct Controls {
+    ids: Box<[String]>,
+    registry: std::rc::Rc<std::cell::RefCell<HashMap<String, Vec<NodeId>>>>,
 }
 impl Default for Semantics {
     fn default() -> Self {
@@ -398,6 +408,7 @@ impl Default for Semantics {
             text_nodes: HashMap::new(),
             text_lines: HashMap::new(),
             labelled_by: HashMap::new(),
+            controls: HashMap::new(),
         }
     }
 }
@@ -446,7 +457,16 @@ impl Semantics {
             + map_bytes(&self.text_nodes)
             + map_bytes(&self.text_lines)
             + self.text_lines.values().map(vec_bytes).sum::<usize>()
-            + map_bytes(&self.labelled_by);
+            + map_bytes(&self.labelled_by)
+            + map_bytes(&self.controls)
+            + (self.controls.values())
+                .map(|c| {
+                    c.ids
+                        .iter()
+                        .map(|id| size_of::<String>() + id.capacity())
+                        .sum::<usize>()
+                })
+                .sum::<usize>();
         report.add("semantics", "nodes", Some(self.nodes.len()), Some(bytes));
     }
     /// An empty store.
@@ -493,6 +513,9 @@ impl Semantics {
         self.long.remove(&id);
         if !self.errors.is_empty() {
             self.errors.remove(&id);
+        }
+        if !self.controls.is_empty() {
+            self.controls.remove(&id);
         }
         if !self.text_nodes.is_empty() {
             self.text_nodes.remove(&id);
@@ -873,6 +896,42 @@ impl Semantics {
         }
         self.labelled_by.get(&id).copied()
     }
+    /// `id` controls the views of `ids` (`View::id`, ARIA's
+    /// `aria-controls`), named in `registry`: a tab its panel.
+    pub(crate) fn set_controls(
+        &mut self,
+        id: NodeId,
+        ids: Box<[String]>,
+        registry: std::rc::Rc<std::cell::RefCell<HashMap<String, Vec<NodeId>>>>,
+    ) {
+        let Some(entry) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        self.controls.insert(id, Controls { ids, registry });
+        self.revision = self.revision.wrapping_add(1);
+        entry.revision = self.revision;
+    }
+    /// The nodes `id` controls (`set_controls`) mounted now, in the order
+    /// their ids were given: none for most nodes, without a lookup.
+    #[inline]
+    pub fn controls(&self, id: NodeId) -> Vec<NodeId> {
+        if self.controls.is_empty() || self.buried(id) {
+            return Vec::new();
+        }
+        self.controlled(id)
+    }
+    #[inline(never)]
+    fn controlled(&self, id: NodeId) -> Vec<NodeId> {
+        let Some(Controls { ids, registry }) = self.controls.get(&id) else {
+            return Vec::new();
+        };
+        let registry = registry.borrow();
+        (ids.iter())
+            .filter_map(|name| registry.get(name))
+            .flatten()
+            .copied()
+            .collect()
+    }
     /// Remove `id`'s information.
     pub fn remove(&mut self, id: NodeId) {
         if self.buried(id) {
@@ -880,6 +939,9 @@ impl Semantics {
         }
         if self.nodes.remove(&id).is_some() {
             self.long.remove(&id);
+            if !self.controls.is_empty() {
+                self.controls.remove(&id);
+            }
             if !self.errors.is_empty() {
                 self.errors.remove(&id);
             }
@@ -903,6 +965,9 @@ impl Semantics {
         }
         if !self.labelled_by.is_empty() {
             self.labelled_by.retain(|id, _| scene.contains(*id));
+        }
+        if !self.controls.is_empty() {
+            self.controls.retain(|id, _| scene.contains(*id));
         }
         if !self.text_lines.is_empty() {
             self.text_lines.retain(|id, _| scene.contains(*id));
