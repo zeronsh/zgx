@@ -33,6 +33,8 @@ swash = { package = "zgx-swash", version = "0.2.13", path = "../../vendor/swash"
 # font cache watches (font_cache.rs); fontdb's own, already in the tree.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", default-features = false, features = ["std", "Win32_Foundation", "Win32_Graphics_DirectWrite"] }
+# A character's script, for Chrome's fallback table (direct_write_fallback.rs).
+unicode-script = "0.5.8"
 
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))'.dependencies]
 fontconfig-parser = { version = "0.5.8", default-features = false }
