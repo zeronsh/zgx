@@ -64,12 +64,11 @@ pub struct Font {
     /// of the platform's rules (`fake_bold`, shape.rs): text asking less (most
     /// text, regular of a regular) is shaped with one comparison.
     pub(crate) bold_from: u16,
-    /// zgx: its family's names, and the generic families the database names
-    /// it for (`GENERICS`' bits), for `is_of`: on Linux, where synthetic bold
-    /// differs for a family's own face and a fallback's (`fake_bold`,
-    /// shape.rs). Taken as it loads, so a generic family renamed after
+    /// zgx: the generic families the database names it for (`GENERICS`'
+    /// bits), for `is_of`: on Linux, where synthetic bold differs for a
+    /// family's own face and a fallback's (`fake_bold`, shape.rs). Taken as it
+    /// loads, so a generic family renamed after
     /// (`Database::set_sans_serif_family`) isn't seen by fonts already made.
-    families: Box<[Box<str>]>,
     generics: u8,
     /// zgx: whether it has an optical size axis (`opsz`).
     optical: bool,
@@ -142,12 +141,13 @@ impl Font {
 
     /// zgx: whether it is a face of `family` (one of its names, or the
     /// generic family's as the database named it when it loaded), not a
-    /// fallback's. Only on Linux (`families`); elsewhere false.
+    /// fallback's. Its names are read from its `name` table when asked, as
+    /// fontdb names a face (`family_names`): only text asking for more weight
+    /// than it may have asks (`Font::bold_from`).
     pub(crate) fn is_of(&self, family: fontdb::Family<'_>) -> bool {
         match family {
-            fontdb::Family::Name(name) => {
-                self.families.iter().any(|own| own.eq_ignore_ascii_case(name))
-            }
+            fontdb::Family::Name(name) => FontRef::from_index(self.data(), self.data.index)
+                .is_ok_and(|font| family_names(&font, |own| same_name(own, name))),
             generic => GENERICS
                 .iter()
                 .position(|known| *known == generic)
@@ -363,7 +363,7 @@ impl Font {
                 harfrust::ShaperData::new(&font_ref),
             )
         };
-        let (families, generics) = families_of(db, info);
+        let generics = generics_of(db, info);
 
         Some(Self {
             id: info.id,
@@ -404,7 +404,6 @@ impl Font {
             italic_or_oblique: info.style == Style::Italic || info.style == Style::Oblique,
             weight: instanced,
             bold_from: crate::shape::bold_from(instanced),
-            families,
             generics,
         })
     }
@@ -420,19 +419,45 @@ const GENERICS: [fontdb::Family<'static>; 5] = [
     fontdb::Family::Monospace,
 ];
 
-/// zgx: `info`'s family names and the generic families `db` names it for
-/// (`Font::families`, `Font::generics`), where synthetic bold asks (Linux);
-/// elsewhere none, kept nowhere.
-fn families_of(db: &fontdb::Database, info: &fontdb::FaceInfo) -> (Box<[Box<str>]>, u8) {
+/// zgx: the generic families `db` names `info` for (`Font::generics`),
+/// where synthetic bold asks (Linux); elsewhere none.
+fn generics_of(db: &fontdb::Database, info: &fontdb::FaceInfo) -> u8 {
     if cfg!(any(target_vendor = "apple", windows)) {
-        return (Box::default(), 0);
+        return 0;
     }
     let named = |name: &str| info.families.iter().any(|(own, _)| own.eq_ignore_ascii_case(name));
-    let generics = (GENERICS.iter().enumerate())
+    (GENERICS.iter().enumerate())
         .filter(|(_, generic)| named(db.family_name(generic)))
-        .fold(0, |bits, (bit, _)| bits | 1 << bit);
-    let families = info.families.iter().map(|(name, _)| name.as_str().into()).collect();
-    (families, generics)
+        .fold(0, |bits, (bit, _)| bits | 1 << bit)
+}
+
+/// zgx: whether `is` holds for one of `font`'s family names as fontdb takes
+/// them (`FaceInfo::families`): its typographic family's (name ID 16), or
+/// its family's (1) if it has none.
+fn family_names(font: &FontRef<'_>, mut is: impl FnMut(skrifa::string::Chars<'_>) -> bool) -> bool {
+    let mut any = false;
+    use skrifa::string::StringId;
+    for id in [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME] {
+        for name in font.localized_strings(id) {
+            any = true;
+            if is(name.chars()) {
+                return true;
+            }
+        }
+        if any {
+            return false;
+        }
+    }
+    false
+}
+
+/// zgx: whether `own` and `name` are the same name, ASCII case aside, as
+/// fontdb matches family names.
+fn same_name(own: impl Iterator<Item = char>, name: &str) -> bool {
+    let mut name = name.chars();
+    own.map(|own| name.next().is_some_and(|other| own.eq_ignore_ascii_case(&other)))
+        .all(|same| same)
+        && name.next().is_none()
 }
 
 /// zgx patch: the tables a glyph's image can come from, for swash: outlines

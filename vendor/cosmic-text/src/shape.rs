@@ -320,8 +320,11 @@ fn shape_fallback(
     // zgx patch: without spans every glyph has the run's attributes, looked
     // up once rather than for each glyph.
     let one = attrs_list.spans.is_empty();
-    // zgx: and their synthetic slant and weight (`override_fake_italic`).
-    let run_flags = override_fake_italic(attrs.cache_key_flags, font, &attrs);
+    // zgx: and their synthetic slant and weight (`override_fake_italic`),
+    // the run's: a run has one family, style and weight (`Attrs::compatible`),
+    // so every span of it the same.
+    let synthetic = override_fake_italic(CacheKeyFlags::empty(), font, &attrs);
+    let run_flags = attrs.cache_key_flags | synthetic;
     let mut glyph_attrs;
     for (info, pos) in glyph_infos.iter().zip(glyph_positions.iter()) {
         let start_glyph = start_run + info.cluster as usize;
@@ -362,7 +365,7 @@ fn shape_fallback(
             cache_key_flags: if one {
                 run_flags
             } else {
-                override_fake_italic(attrs.cache_key_flags, font, attrs)
+                attrs.cache_key_flags | synthetic
             },
             metrics_opt: attrs.metrics_opt.map(Into::into),
         });
@@ -1189,6 +1192,8 @@ fn shape_skip(
             FontFallbackIter::new(font_system, &fb_fonts, &fb_families, &[], "", attrs.weight, attrs.optical);
 
         if let Some(fb_font) = fb_iter.next() {
+            // zgx: its synthetic slant and weight, the run's (`shape_fallback`).
+            let synthetic = override_fake_italic(CacheKeyFlags::empty(), fb_font.as_ref(), &attrs);
             let fb_swash = fb_font.as_swash();
             let fb_charmap = fb_swash.charmap();
             let fb_glyph_metrics = fb_swash.glyph_metrics(&[]).scale(1.0);
@@ -1208,11 +1213,7 @@ fn shape_skip(
                         + span_attrs
                             .letter_spacing_opt
                             .map_or(0.0, |spacing| spacing.0);
-                    glyph.cache_key_flags = override_fake_italic(
-                        span_attrs.cache_key_flags,
-                        fb_font.as_ref(),
-                        &span_attrs,
-                    );
+                    glyph.cache_key_flags = span_attrs.cache_key_flags | synthetic;
                 }
             }
         }
@@ -1252,6 +1253,9 @@ fn shape_skip_glyphs_as(
 
     let ascent = metrics.ascent / f32::from(metrics.units_per_em);
     let descent = metrics.descent / f32::from(metrics.units_per_em);
+    // zgx: the run's synthetic slant and weight, its spans' (`shape_fallback`).
+    let synthetic =
+        override_fake_italic(CacheKeyFlags::empty(), font, &attrs_list.get_span(start_run));
 
     glyphs.extend(
         line[start_run..end_run]
@@ -1287,7 +1291,7 @@ fn shape_skip_glyphs_as(
                     glyph_id,
                     color_opt: attrs.color_opt,
                     metadata: attrs.metadata,
-                    cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, &attrs),
+                    cache_key_flags: attrs.cache_key_flags | synthetic,
                     metrics_opt: attrs.metrics_opt.map(Into::into),
                 }
             }),
