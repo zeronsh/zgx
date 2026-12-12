@@ -444,6 +444,11 @@ struct EditorHint {
     secure: Cell<bool>,
     /// What kind of text it takes (`View::input_mode`).
     input_mode: Cell<crate::text_edit::InputMode>,
+    /// Whether its spelling is checked (`View::spellcheck`, as last read)
+    /// and whether it is corrected (`View::autocorrect`): an input method is
+    /// told it may check and correct it too (`EditorHandle::spelling_checked`).
+    spellchecked: Cell<bool>,
+    corrected: Cell<bool>,
     /// Misspelled words (`View::spellcheck`), as byte ranges: marked with a
     /// dotted line. Usually none.
     misspelled: RefCell<Vec<std::ops::Range<usize>>>,
@@ -809,6 +814,8 @@ impl EditorHint {
             no_drop_caret: Cell::default(),
             secure: Cell::default(),
             input_mode: Cell::default(),
+            spellchecked: Cell::default(),
+            corrected: Cell::default(),
             misspelled: RefCell::default(),
             respell: RefCell::default(),
             clause: Cell::default(),
@@ -1690,6 +1697,19 @@ impl EditorHandle {
         if let Some(recheck) = recheck {
             recheck();
         }
+    }
+    /// Whether its spelling is checked or corrected as it is typed
+    /// (`View::spellcheck`, `View::autocorrect`): what a Wayland input method
+    /// is told (text-input-v3's spellcheck hint, as Chrome's text fields say).
+    #[doc(hidden)]
+    pub fn spelling_checked(&self) -> bool {
+        self.hint.spellchecked.get() || self.hint.corrected.get()
+    }
+    pub(crate) fn set_spellchecked(&self, on: bool) {
+        self.hint.spellchecked.set(on);
+    }
+    pub(crate) fn set_corrected(&self, on: bool) {
+        self.hint.corrected.set(on);
     }
     pub(crate) fn set_spell_recheck(&self, recheck: Rc<dyn Fn()>) {
         *self.hint.respell.borrow_mut() = Some(recheck);
@@ -2649,6 +2669,32 @@ impl EditorHandle {
     /// Redo the last step undone, as ⌘⇧Z does; whether there was one.
     pub fn redo(&self) -> bool {
         self.step(TextEditor::redo)
+    }
+    /// Run `edit` as its key would, a move extending the selection with
+    /// `extend` (a read-only field moves, never changes): whether the
+    /// selection or the text changed.
+    #[doc(hidden)]
+    pub fn edit(&self, edit: crate::text_edit::EditAction, extend: bool) -> bool {
+        if edit.changes_text() && self.is_read_only() {
+            return false;
+        }
+        if let Some(gap) = self.hint.gap() {
+            gap.go(None);
+        }
+        if !self.editor.borrow_mut().apply(edit, extend) {
+            return false;
+        }
+        self.position.set(TextPosition {
+            byte_offset: self.editor.borrow().selection().focus,
+            affinity: TextAffinity::After,
+        });
+        self.preferred_x.set(None);
+        if edit.changes_text() {
+            self.hint.value.write(&self.editor);
+        }
+        self.hint.reveal.set(true);
+        self.refresh();
+        true
     }
     fn step(&self, step: fn(&mut TextEditor) -> bool) -> bool {
         if self.is_read_only() || !step(&mut self.editor.borrow_mut()) {

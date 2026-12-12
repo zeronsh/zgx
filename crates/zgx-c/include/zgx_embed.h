@@ -77,12 +77,38 @@ void zgx_term_processes_changed(void);
  * terminal is. Options: `profile` empty (the app's store), "ephemeral" or a
  * name; `user_agent` empty for the platform's; inspectable, messages,
  * new_windows, accelerated each 0 default, 1 off, 2 on; engine 0 the
- * platform's, 1 Ladybird. */
+ * platform's, 1 Ladybird; `scripts` run in each page before its own (the
+ * top frame alone with main_frame_only), `schemes` the app serves (both
+ * may be NULL with a count of 0). A scheme's `f` gets each request (lent
+ * for the call, `headers` one "Name: value" a line) and a responder it
+ * answers once, now or later from any thread: zgx_scheme_respond, or
+ * zgx_scheme_fail as a network error. */
+typedef struct zgx_user_script {
+    zgx_str source;
+    bool main_frame_only;
+} zgx_user_script;
+typedef struct zgx_scheme_request {
+    uint64_t web_view;
+    zgx_str url, main_document_url, method, headers;
+    const uint8_t *body;
+    size_t body_len;
+} zgx_scheme_request;
+typedef void (*zgx_scheme_fn)(void *data, void *user, const zgx_scheme_request *request, void *responder);
+typedef struct zgx_scheme {
+    zgx_str scheme;
+    zgx_scheme_fn f;
+    void *data, *user;
+    zgx_free free;
+} zgx_scheme;
 typedef struct zgx_web_options {
     zgx_str profile, user_agent;
     bool transparent, favicons;
     uint8_t inspectable, messages, new_windows, accelerated;
     uint32_t engine;
+    const zgx_user_script *scripts;
+    size_t script_count;
+    const zgx_scheme *schemes;
+    size_t scheme_count;
 } zgx_web_options;
 /* kind: 0 started, 1 committed, 2 finished, 3 failed (text the error), 4
  * URL changed, 5 title (text), 6 message (text its JSON, origin,
@@ -114,7 +140,8 @@ bool zgx_web_pointer(const void *web, float out[2]);
 bool zgx_web_favicon(const void *web, zgx_pixels_fn f, void *data, void *user);
 /* 0 back, 1 forward, 2 reload, 3 stop, 4 focus, 5 blur, 6 inspector, 7 end
  * full screen, 8 close, 9 reload ignoring cache, 10 copy, 11 cut, 12
- * paste, 13 select all, 14 undo, 15 redo; false where the engine can't.
+ * paste, 13 select all, 14 undo, 15 redo, 16 print, 17 end a find; false
+ * where the engine can't.
  * Send: 0 load the URL, 1 show the HTML (base), 2 run the script. */
 bool zgx_web_do(const void *web, uint32_t what);
 void zgx_web_send(const void *web, uint32_t how, zgx_str text, zgx_str base);
@@ -125,6 +152,23 @@ void zgx_web_snapshot(const void *web, bool full_page, zgx_snapshot_fn f, void *
 void zgx_web_on_download(const void *web, zgx_download_fn f, void *data, void *user, zgx_free free);
 void zgx_web_download_save(void *request, zgx_str path, zgx_download_status_fn f, void *data, void *user, zgx_free free);
 void zgx_web_download_cancel(void *request);
+void zgx_scheme_respond(void *responder, uint16_t status, zgx_str headers, const uint8_t *body, size_t len);
+void zgx_scheme_fail(void *responder);
+/* Its history: go `n` pages (-1 back); the pages back (or forward), nearest
+ * first, each to `f` during the call, how many returned (reactive). */
+typedef void (*zgx_history_fn)(void *data, void *user, zgx_str url, zgx_str title);
+void zgx_web_go_to_history(const void *web, int32_t n);
+size_t zgx_web_history(const void *web, bool forward, zgx_history_fn f, void *data, void *user);
+/* Find `text` as a find bar does; `f` gets whether there is a match (ok)
+ * and how many (text, empty where uncounted), once, later. */
+void zgx_web_find(const void *web, zgx_str text, bool backwards, bool case_sensitive, zgx_reply_fn f, void *data,
+                  void *user, zgx_free free);
+/* Decide each navigation before it starts (false cancels it; NULL lets all
+ * go): kind 0 link, 1 form, 2 back or forward, 3 reload, 4 form again, 5
+ * other. */
+typedef bool (*zgx_navigation_fn)(void *data, void *user, zgx_str url, bool main_frame, uint32_t kind,
+                                  zgx_str source);
+void zgx_web_navigation_policy(const void *web, zgx_navigation_fn f, void *data, void *user, zgx_free free);
 
 /* Terminal sessions of the app's own, with no view: a shell on a
  * pseudoterminal and its screen. `wake` comes from the session's thread. */
@@ -204,6 +248,10 @@ typedef struct zgx_play {
     uint32_t fade_curve, law;        /* law 0 a balance, 1 equal power */
     int8_t priority;
     bool looping;
+    float cutoff;                    /* its own low-pass, Hz; 0 none */
+    double offset;                   /* seconds into a sound (not music) */
+    const void *send_buses[2];       /* sends, or null */
+    float send_levels[2];
 } zgx_play;
 typedef struct zgx_effect {
     uint32_t kind;                   /* 0 low pass, 1 high pass, 2 peaking, 3 delay, 4 reverb, 5 compressor */
@@ -228,6 +276,7 @@ typedef struct zgx_custom_effect {
     zgx_effect_tail_fn tail;         /* may be null: none */
     void *data, *user;
     zgx_free free;
+    const void *side;                /* a bus whose level it's given (zgx_effect_context_side_chain), or null */
 } zgx_custom_effect;
 
 bool zgx_audio_offline(const zgx_runtime *runtime, const zgx_audio_config *config);
@@ -235,11 +284,17 @@ bool zgx_audio_render(float *out, size_t len);
 void *zgx_audio_pulled(const zgx_runtime *runtime, const zgx_audio_config *config, zgx_free wake, void *data, void *user, zgx_free free);
 bool zgx_audio_pull_fill(void *pull, float *out, size_t len);
 void zgx_audio_pull_release(void *pull);
+bool zgx_audio_pull_running(const void *pull);
+void zgx_audio_pull_set_rate(void *pull, uint32_t rate);
 void zgx_audio_end(void);
 void zgx_audio_update(void);
 double zgx_audio_now(void);
 void zgx_audio_prewarm(void);
 bool zgx_audio_ui_sounds_enabled(void);
+bool zgx_audio_set_ui_sounds(bool enabled);
+uint32_t zgx_audio_rate(void);
+/* Blocks by microseconds taken; writes up to room, returns how many entries. */
+size_t zgx_audio_block_times(uint32_t *out, size_t room);
 void zgx_audio_stats(zgx_mixer_stats *out);
 bool zgx_audio_device_error(zgx_text_fn f, void *data, void *user);
 
@@ -249,6 +304,8 @@ const void *zgx_sound_from_samples(const zgx_runtime *runtime, const float *samp
 void zgx_sound_release(const void *sound);
 bool zgx_sound_ready(const void *sound);
 double zgx_sound_duration(const void *sound);
+/* out: frames, channels, rate; false until decoded. */
+bool zgx_sound_format(const void *sound, uint64_t out[3]);
 bool zgx_sound_error(const void *sound, zgx_text_fn f, void *data, void *user);
 /* A SOUND property: FN, `a` zgx_sound_activate, `b` the sound, `c` zgx_sound_level's. */
 void *zgx_sound_level(float gain, float pitch);
@@ -262,8 +319,9 @@ uint64_t zgx_voice_id(const void *voice);
 void zgx_voice_at(const void *voice, double seconds);
 void zgx_voice_stop(const void *voice, double seconds);
 void zgx_voice_fade(const void *voice, float gain, double seconds, uint32_t curve);
-/* which: 0 gain, 1 pan, 2 pitch. */
+/* which: 0 gain, 1 pan, 2 pitch, 3 its own low-pass's cutoff (Hz). */
 void zgx_voice_set(const void *voice, uint32_t which, float value, const void *state);
+void zgx_voice_send(const void *voice, const void *bus, float level, double seconds);
 void zgx_voice_crossfade(const void *voice, const void *to, double seconds, float gain);
 
 const void *zgx_audio_bus(const uint8_t *name, size_t len);
@@ -286,9 +344,18 @@ void zgx_audio_effect_remove(const void *effect);
 float zgx_effect_context_value(const void *context, size_t index);
 float zgx_effect_context_value_at(const void *context, size_t index, size_t frame);
 void zgx_effect_context_block(const void *context, uint64_t *out);
+/* NaN for an effect added without a side chain. */
+float zgx_effect_context_side_chain(const void *context);
+/* Directions unit vectors (y up, -z ahead); left and right count * taps samples. */
+const void *zgx_hrtf_set_new(uint32_t rate, const float (*directions)[3], size_t count, const float *left, const float *right, size_t taps, zgx_text_fn error, void *data, void *user);
+void zgx_hrtf_set_release(const void *set);
+/* set null: a spherical head; values azimuth, elevation (degrees; NaN 0). */
+const void *zgx_bus_add_binaural(const void *bus, const void *set, const float *values, const void *const *states);
 
 /* encoding: 0 16-bit, 1 24-bit, 2 32-bit float. */
 bool zgx_wav_write(const uint8_t *path, size_t path_len, const float *samples, size_t len, uint32_t channels, uint32_t rate, uint32_t encoding, zgx_text_fn error, void *data, void *user);
+typedef void (*zgx_samples_fn)(void *data, void *user, const float *at, size_t len, uint32_t channels, uint32_t rate);
+bool zgx_wav_read(const uint8_t *at, size_t len, zgx_samples_fn f, zgx_text_fn error, void *data, void *user);
 
 /* Sound in space (crates/zgx-c/src/embed/spatial.rs, zgx-audio's
  * spatial): metres, right-handed, y up, the listener looking down -z by
@@ -405,6 +472,8 @@ void zgx_scene_look(const void *scene, bool shadows, uint32_t tone_mapping, floa
 void zgx_scene_exposure(const void *scene, float stops);
 void zgx_scene_set_camera(const void *scene, const zgx_camera *camera);
 void zgx_scene_camera(const void *scene, zgx_camera *out);
+/* view and projection: 16 floats each, column by column, depth 0 near to 1 far. */
+void zgx_camera_matrices(const zgx_camera *camera, float aspect, float view[16], float projection[16]);
 /* shape null: a group. */
 uint64_t zgx_scene_add(const void *scene, const zgx_shape *shape, const zgx_material *material, uint64_t parent, const zgx_transform *transform);
 uint64_t zgx_scene_add_triangles(const void *scene, const zgx_triangles *triangles, const zgx_material *material, uint64_t parent, const zgx_transform *transform, zgx_text_fn error, void *data, void *user);
@@ -413,6 +482,8 @@ void zgx_scene_set_transform(const void *scene, uint64_t object, const zgx_trans
 void zgx_scene_set_material(const void *scene, uint64_t object, const zgx_material *material);
 void zgx_scene_set_visible(const void *scene, uint64_t object, bool visible);
 uint64_t zgx_scene_parent(const void *scene, uint64_t object);
+/* Its transform (as a quaternion), material and visibility; false if it's gone. */
+bool zgx_scene_object(const void *scene, uint64_t object, zgx_transform *transform, zgx_material *material, bool *visible);
 void zgx_scene_set_parent(const void *scene, uint64_t object, uint64_t parent);
 bool zgx_scene_world_matrix(const void *scene, uint64_t object, float out[16]);
 bool zgx_scene_set_skin(const void *scene, uint64_t object, const uint64_t *joints, const float (*inverse_binds)[16], size_t len);
@@ -422,13 +493,21 @@ void zgx_scene_set_morph_weights(const void *scene, uint64_t object, const float
 void zgx_scene_set_transmission(const void *scene, uint64_t object, const zgx_transmission *t);
 void zgx_scene_set_clearcoat(const void *scene, uint64_t object, float factor, float roughness);
 void zgx_scene_set_specular(const void *scene, uint64_t object, float factor, const float color[3], float ior);
+bool zgx_scene_transmission(const void *scene, uint64_t object, zgx_transmission *out);
+bool zgx_scene_clearcoat(const void *scene, uint64_t object, float out[2]);
+/* out: factor, colour (sRGB), index of refraction. */
+bool zgx_scene_specular(const void *scene, uint64_t object, float out[5]);
 void *zgx_texture_decode(const uint8_t *at, size_t len, zgx_text_fn error, void *data, void *user);
 void zgx_texture_release(void *texture);
 void zgx_texture_size(const void *texture, uint32_t out[2]);
+/* Four bytes a pixel, sRGB and alpha, rows top to bottom. */
+void *zgx_texture_from_pixels(uint32_t width, uint32_t height, const uint8_t *pixels, size_t len, zgx_text_fn error, void *data, void *user);
 /* map: 0 base colour, 1 metal and roughness, 2 normal, 3 emission, 4
  * occlusion, 5 transmission, 6 thickness, 7 clear coat, 8 its roughness, 9
  * its normal. */
 void zgx_scene_set_map(const void *scene, uint64_t object, uint32_t map, const void *texture, const zgx_placement *placement);
+/* The caller's texture to release, or null. */
+void *zgx_scene_map(const void *scene, uint64_t object, uint32_t map, zgx_placement *placement);
 uint64_t zgx_scene_add_light(const void *scene, const zgx_light *light);
 void zgx_scene_set_light(const void *scene, uint64_t id, const zgx_light *light);
 void zgx_scene_remove_light(const void *scene, uint64_t id);
@@ -438,6 +517,10 @@ bool zgx_scene_pick(const void *scene, float x, float y, float width, float heig
 void zgx_scene_update(void);
 void *zgx_environment_studio(void);
 void *zgx_environment_load(const uint8_t *path, size_t len);
+void *zgx_environment_from_hdr(const uint8_t *at, size_t len);
+/* Linear red, green, blue a pixel; a cube's faces +x, -x, +y, -y, +z, -z. */
+void *zgx_environment_from_equirect(uint32_t width, uint32_t height, const float *rgb, size_t len);
+void *zgx_environment_from_cube(uint32_t side, const float *const faces[6], size_t len);
 bool zgx_environment_ready(const void *env);
 bool zgx_environment_error(const void *env, zgx_text_fn f, void *data, void *user);
 void zgx_environment_release(void *env);
@@ -449,9 +532,14 @@ bool zgx_model_error(const void *model, zgx_text_fn f, void *data, void *user);
 void zgx_model_release(void *model);
 int64_t zgx_model_clips(const void *model);
 float zgx_model_clip(const void *model, size_t index, zgx_text_fn f, void *data, void *user);
+/* out: lowest corner, then highest. */
+bool zgx_model_bounds(const void *model, float out[6]);
 uint64_t zgx_scene_add_model(const void *scene, const void *model, uint64_t parent, const zgx_transform *transform, float fit);
 /* name empty: clip `index` (below 0 none); seconds below 0: played round and round. */
 void zgx_scene_model_clip(const void *scene, uint64_t group, const uint8_t *name, size_t len, int64_t index, float seconds);
+/* Each writes up to room and returns how many there are. */
+size_t zgx_scene_model_cameras(const void *scene, uint64_t group, zgx_camera *out, size_t room);
+size_t zgx_scene_model_lights(const void *scene, uint64_t group, uint64_t *out, size_t room);
 
 /* Videos (zgx-video; the library's `video` feature): an interface played on
  * a virtual clock, a frame at a time, written to a file. A composition is a
@@ -579,6 +667,22 @@ uint32_t zgx_video_format_of_path(zgx_str path);
 /* `which` 0 keeps alpha, 1 encoded by ffmpeg. */
 bool zgx_video_format_is(uint32_t format, uint32_t which);
 bool zgx_video_ffmpeg(zgx_text_fn f, void *data, void *user);
+/* `parts` (segments of one encoding in `format`) joined into `output`
+ * without encoding again, the WAV `audio` muxed in if given. */
+bool zgx_video_concat(const zgx_str *parts, size_t len, zgx_str output, uint32_t format, zgx_str audio, zgx_text_fn error,
+                      void *data, void *user);
+/* The file a script starts at: `path` if a file, else its directory's
+ * video.luau, app.luau, main.luau or init.luau. */
+bool zgx_video_entry_of(zgx_str path, zgx_text_fn f, zgx_text_fn error, void *data, void *user);
+/* A script followed as it's saved, on this thread's tasks: `listed` told as
+ * each load lists its compositions (the first during the call), `failed` a
+ * load's error; null, why to `error`, with no script there. `free` once
+ * released and its task has ended. */
+typedef struct zgx_video_watch zgx_video_watch;
+zgx_video_watch *zgx_video_watch_new(zgx_str script, zgx_callback listed, zgx_text_fn failed, zgx_text_fn error, void *data,
+                                     void *user, zgx_free free);
+size_t zgx_video_watch_compositions(const zgx_video_watch *watch, zgx_composition_fn each, void *data, void *user);
+void zgx_video_watch_release(zgx_video_watch *watch);
 typedef struct {
     uint32_t format;
     zgx_str output;

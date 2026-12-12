@@ -250,3 +250,59 @@ fn smoothing_thickens_glyphs() {
         }
     }
 }
+
+/// The system's SF (`.SFNS-Regular`, the first of SFNS.ttf's 369 named
+/// faces) is read as the first face of its bytes, not as one of the whole
+/// file's (5 ms of every app's first frame), and draws as that face did:
+/// the same glyphs at its weights and optical sizes.
+#[test]
+fn system_font_read_as_its_first_face_draws_alike() {
+    let mut db = fontdb::Database::new();
+    db.load_font_file("/System/Library/Fonts/SFNS.ttf")
+        .expect("macOS's SF");
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+    let face = fonts.db().faces().next().expect("SF");
+    assert_eq!(face.post_script_name, ".SFNS-Regular");
+    let id = face.id;
+    let font = fonts.get_font(id, fontdb::Weight::NORMAL).expect("a font");
+    let charmap = font.as_swash().charmap();
+    let mut keys = Vec::new();
+    for size in [11., 13., 17., 28.] {
+        for weight in [300, 400, 590, 700] {
+            for optical in [0, 17, 28] {
+                for c in "Rag8@".chars() {
+                    let (key, _, _) = CacheKey::new(
+                        id,
+                        charmap.map(c),
+                        size,
+                        (0.25, 0.),
+                        fontdb::Weight(weight),
+                        optical,
+                        CacheKeyFlags::empty(),
+                    );
+                    keys.push(key);
+                }
+            }
+        }
+    }
+    let draw = |fonts: &mut FontSystem| {
+        keys.iter()
+            .map(|key| {
+                let image = zgx_gpu::core_text_glyph(fonts, *key).expect("Core Text draws it");
+                let p = image.placement;
+                ((p.left, p.top, p.width, p.height), image.data)
+            })
+            .collect::<Vec<_>>()
+    };
+    let read = zgx_gpu::read_faces_whole(false);
+    let first = draw(&mut fonts);
+    assert_eq!(
+        zgx_gpu::read_faces_whole(true),
+        read + 1,
+        "read as the first face of its bytes"
+    );
+    let whole = draw(&mut fonts);
+    zgx_gpu::read_faces_whole(false);
+    assert!(first.iter().any(|(_, data)| !data.is_empty()));
+    assert!(first == whole, "drawn otherwise than the whole file's face");
+}

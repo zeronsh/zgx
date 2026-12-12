@@ -24,6 +24,9 @@ pub use zgx_text::{
     core_text_advance, core_text_advance_from, install_chrome_core_text_fallback,
     install_core_text_fallback, rest_core_text_glyphs,
 };
+#[cfg(windows)]
+#[doc(hidden)]
+pub use zgx_text::{direct_write_glyph, rest_direct_write_glyphs};
 #[cfg(d3d11)]
 mod d3d11_frame;
 #[cfg(target_os = "linux")]
@@ -46,7 +49,7 @@ mod view_host;
 mod warm;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
-pub use zgx_text::core_text_glyph;
+pub use zgx_text::{core_text_glyph, read_faces_whole};
 #[cfg(target_os = "macos")]
 mod layer_present;
 #[cfg(target_os = "macos")]
@@ -453,9 +456,20 @@ fn atlas_uv(slot: u16, uv: [f32; 4]) -> [f32; 4] {
     ]
 }
 /// What textures of images no node shows may hold until the window goes idle:
-/// a few windows' worth of pictures to scroll back to.
+/// a few windows' worth of pictures to scroll back to, or as much as kept
+/// files' decoded copies may hold (`images_gone_bytes`).
 const IMAGES_GONE_BYTES: usize = 32 * 1024 * 1024;
 const IMAGES_GONE_COUNT: usize = 256;
+/// `IMAGES_GONE_BYTES`, or the decoded copies' budget once a host bounds it
+/// (`zgx::image::set_decoded_budget`): a list's rows scrolled past take their
+/// pictures out of the scene, and a scroll through more of them than 32 MiB
+/// holds came back to each to upload it again from its copy.
+fn images_gone_bytes() -> usize {
+    match zgx::image::decoded_budget() {
+        usize::MAX => IMAGES_GONE_BYTES,
+        decoded => IMAGES_GONE_BYTES.max(decoded),
+    }
+}
 /// An image's texture: its bind group, bytes, texture and the size it
 /// holds (`fitted_size`; (0, 0): all of it).
 type ImageTexture = (wgpu::BindGroup, usize, Option<wgpu::Texture>, (u32, u32));
@@ -1873,6 +1887,9 @@ fn spans_cover(clip: Rect, rects: impl Iterator<Item = Rect>, scale: f32) -> boo
 }
 /// Positioned glyphs of laid-out runs; rich text keeps each glyph's run.
 /// Its colour is read when quads are made, from the retained rich text.
+/// Drawn in `color` (rich text: each run's), each glyph's key is thickened
+/// for it as it's made (`text::smoothing`, `Shaped::smoothing`); without,
+/// not at all.
 /// `FINE`: in a layer rasterized finer than it shows, `fine` times
 /// (`GpuRenderer::fine`); the copy for every other text has no such code.
 #[inline]
@@ -1883,55 +1900,59 @@ fn glyphs_of<'a, const FINE: bool>(
     rich: Option<&zgx::rich_text::RichText>,
     scale: f32,
     fine: f32,
+    color: Option<zgx::scene::Color>,
 ) -> Vec<Glyph> {
     match rich {
         // Glyphs come mostly in their run's order: the run of the last one
         // is tried first, and searched for (`run_at`) only when it isn't
-        // this one's (runs cover the text in order, `RichText::new`).
+        // this one's (runs cover the text in order, `RichText::new`). A
+        // run's level is worked out as it's met, not per glyph.
         Some(rich) => {
-            let mut current = 0;
+            let level_of = |run: usize| match (color, rich.runs().get(run)) {
+                (Some(_), Some(run)) => text::smoothing(run.color),
+                _ => 0,
+            };
+            let (mut current, mut level) = (0, level_of(0));
             styled_glyphs::<FINE>(glyphs, runs, scale, fine, |line, glyph| {
                 let byte = starts[line] + glyph.start;
                 if !rich.runs()[current].range.contains(&byte) {
                     current = text::run_at(rich, byte);
+                    level = level_of(current);
                 }
-                current
+                (current, level)
             })
         }
         // Every plain buffer here uses text::attrs, without colour spans.
-        None => styled_glyphs::<FINE>(glyphs, runs, scale, fine, |_, _| 0),
+        None => {
+            let level = color.map_or(0, text::smoothing);
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, |_, _| (0, level))
+        }
     }
 }
-/// The scale below which text is drawn for a low-density screen: glyphs on
-/// whole device pixels (`styled_glyphs`, on Windows: `WHOLE_PIXEL_GLYPHS`)
-/// and their coverage firmed (`FIRM_COVERAGE`). At 2x and over, where a
-/// pixel is too small to see, glyphs keep their subpixel places and
-/// outlines' plain coverage.
+/// The scale below which text is drawn for a low-density screen: glyph
+/// coverage firmed where `FIRMS_GLYPHS` says. At 2x and over, where a
+/// pixel is too small to see, outlines keep their plain coverage.
 const SHARP_TEXT_BELOW: f32 = 2.;
-/// Whether glyphs below `SHARP_TEXT_BELOW` go on whole device pixels, as
-/// Windows' text does: on Windows alone. macOS keeps them within the pixel
-/// at 1x too (AppKit's text fields place them by thirds of a pixel,
-/// Chrome's by quarters; on whole pixels, a glyph half a pixel along drew
-/// up to 3 levels a pixel off Chrome's), and so does Linux, where Chrome
-/// hints as fontconfig says, slightly by default, and puts glyphs on whole
-/// pixels only under full hinting (Blink's `WebFontRenderStyle`): on whole
-/// pixels there, Chrome's Linux text at 1x was twice as far off (3.31 to
-/// 1.60 of 255 a channel, `scripts/parity/run.py`).
-const WHOLE_PIXEL_GLYPHS: bool = cfg!(windows);
 /// A glyph quad's `options.y` below `SHARP_TEXT_BELOW`: a mask whose coverage
 /// `draw.wgsl` firms by its colour (`firm`).
 const FIRM_GLYPH: f32 = 1.25;
 /// Whether a mask glyph's coverage is firmed at `scale` (`FIRM_GLYPH`):
-/// below `SHARP_TEXT_BELOW` on Windows alone (`FIRMS_GLYPHS`). The GPU's
+/// below `SHARP_TEXT_BELOW` where `FIRMS_GLYPHS` says. The GPU's
 /// quads (`glyph_texture`) and the software raster (`glyph_coverage`) both
 /// ask.
 fn firms_glyphs(scale: f32) -> bool {
     FIRMS_GLYPHS && scale < SHARP_TEXT_BELOW
 }
 /// Whether masks are firmed at all: not on macOS, whose font smoothing has
-/// thickened the glyph already (`text::smoothing`), nor on Linux, where
-/// Chrome draws a glyph's plain greyscale coverage at every scale.
-const FIRMS_GLYPHS: bool = !cfg!(any(target_os = "macos", target_os = "linux"));
+/// thickened the glyph already (`text::smoothing`), nor on Windows, whose
+/// masks take Chrome's text contrast as they are drawn (`text::smoothing`
+/// again), nor on Linux, where Chrome draws a glyph's plain greyscale
+/// coverage at every scale.
+const FIRMS_GLYPHS: bool = !cfg!(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "windows"
+));
 /// A glyph's `options.y`: straight alpha, firmed where `firms_glyphs` says
 /// if a mask (a colour glyph's own colours stay as they are).
 fn glyph_texture(color: bool, scale: f32) -> f32 {
@@ -1941,22 +1962,19 @@ fn glyph_texture(color: bool, scale: f32) -> f32 {
         1.
     }
 }
-/// `glyphs_of`, each glyph's run from `style` (given its line).
+/// `glyphs_of`, each glyph's run and smoothing level from `style` (given
+/// its line).
 fn styled_glyphs<'a, const FINE: bool>(
     mut glyphs: Vec<Glyph>,
     mut runs: impl text::StrutRuns<'a>,
     scale: f32,
     fine: f32,
-    mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> usize,
+    mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> (usize, u8),
 ) -> Vec<Glyph> {
     let mut baselines = text::Baselines::default();
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
-        // Below 2x, the line's start on a whole pixel, and each glyph on one
-        // counted from there: a line that only moves keeps its spacing (on
-        // Windows: `WHOLE_PIXEL_GLYPHS`).
-        let sharp = WHOLE_PIXEL_GLYPHS && scale < SHARP_TEXT_BELOW;
         // Each line's baseline on a whole device pixel, where CSS puts it.
         // In a layer rasterized finer than it shows (`GpuRenderer::fine`),
         // on a pixel of the scale it shows at.
@@ -1964,24 +1982,15 @@ fn styled_glyphs<'a, const FINE: bool>(
             false => baselines.of(&run, &runs, scale),
             true => baselines.of(&run, &runs, scale / fine) * fine,
         };
-        let line_start = match run.glyphs.first() {
-            Some(glyph) if sharp => (glyph.x + glyph.font_size * glyph.x_offset) * scale,
-            _ => 0.,
-        };
         for glyph in run.glyphs {
-            // Below 2x, each glyph on the nearest whole device pixel (its
-            // subpixel bin zero), as Windows' own text is: a stem a quarter
-            // pixel off lands on two columns at part strength, which reads
-            // as blur on a ~96 dpi screen. Its line keeps its layout.
-            let p = if sharp {
-                let exact = (glyph.x + glyph.font_size * glyph.x_offset) * scale;
-                let placed = line_start.round() + (exact - line_start).round();
-                glyph.physical((placed - exact, 0.), scale)
-            } else {
-                glyph.physical((0., 0.), scale)
-            };
-            let run_index = style(run.line_i, glyph);
-            let key = p.cache_key;
+            // Each glyph in its subpixel place at every scale, as Chrome's
+            // text is on macOS (by quarters), Linux (as fontconfig hints by
+            // default) and Windows (DirectWrite's, by sixths).
+            let p = glyph.physical((0., 0.), scale);
+            let (run_index, level) = style(run.line_i, glyph);
+            let mut key = p.cache_key;
+            // (Shaping sets no level: `text::smoothed` without clearing one.)
+            key.flags |= cosmic_text::CacheKeyFlags::from_bits_retain(u32::from(level) << 6);
             // macOS: hinted at 1x only, as Core Text draws (`hinted_at`).
             #[cfg(target_os = "macos")]
             let key = text::hinted_at(key, scale);
@@ -2332,15 +2341,21 @@ struct Shaped {
     quads: Vec<TextQuad>,
     /// Whether `quads` hold colour glyphs (`COLOR_GLYPH`).
     colored: bool,
-    /// How much its glyphs' keys are thickened (`text::smoothing`, macOS):
-    /// its colour's level, `PER_RUN` for rich text's (each glyph its run's),
-    /// none until keyed for its colours (`smooth_glyphs`).
+    /// How much its glyphs' keys are thickened (`text::smoothing`, macOS,
+    /// Windows and Linux): its colour's level, `PER_RUN` for rich text's
+    /// (each glyph its run's), as `glyphs_of` makes them; `UNKEYED` where
+    /// they're keyed for no colour it has (a rich text's old runs', a
+    /// level macOS's smoothing no longer gives).
+    smoothing: u8,
+    /// The colour its glyphs were keyed for (`smooth_glyphs`, rich text's
+    /// the white it's drawn with), as `color_word` packs it: the same
+    /// again, and its level isn't worked out again. (A word beside
+    /// `colored` and `smoothing`, in the room `colored` left.)
+    smoothed_for: u32,
+    /// The quarter of a device pixel its glyphs' keys are shifted by, its
+    /// origin's on the pixel grid (`phase_glyphs`, macOS).
     #[cfg(target_os = "macos")]
-    smoothing: Option<u8>,
-    /// The colour plain text's `smoothing` was taken from: the same again,
-    /// and its level isn't worked out again each frame.
-    #[cfg(target_os = "macos")]
-    smoothed_for: Option<zgx::scene::Color>,
+    phase: u8,
     atlas_epoch: u64,
     last_used: u64,
     /// The prepared text these glyphs were laid out from, kept while drawn.
@@ -2361,21 +2376,37 @@ impl Shaped {
 }
 /// `Shaped::smoothing` of rich text: each glyph's key thickened by its
 /// run's colour.
-#[cfg(target_os = "macos")]
 const PER_RUN: u8 = u8::MAX;
-/// Key `shaped`'s glyphs for macOS's font smoothing (`text::smoothing`) by
+/// `Shaped::smoothing` of rich text recoloured: its glyphs keyed for runs
+/// it no longer has.
+const UNKEYED: u8 = u8::MAX - 1;
+/// `color` in one word, for `Shaped::smoothed_for`: compared in one
+/// instruction, not field by field.
+#[inline(always)]
+fn color_word(color: zgx::scene::Color) -> u32 {
+    u32::from_le_bytes([color.0, color.1, color.2, color.3])
+}
+/// Key `shaped`'s glyphs for macOS's font smoothing or Chrome's text
+/// contrast on Windows and Linux (`text::smoothing`) by
 /// its colour, `color`, or each rich run's, unless they are already: its
 /// quads then hold other glyphs, placed again from the new ones.
-#[cfg(target_os = "macos")]
+#[inline(always)]
 fn smooth_glyphs(shaped: &mut Shaped, color: zgx::scene::Color) {
-    if shaped.rich.is_none() && shaped.smoothing.is_some() && shaped.smoothed_for == Some(color) {
-        return;
+    if shaped.smoothed_for != color_word(color) || shaped.smoothing == UNKEYED {
+        smooth_glyphs_again(shaped, color);
     }
+}
+/// `smooth_glyphs` past its check that they're keyed for `color` already.
+#[cold]
+#[inline(never)]
+fn smooth_glyphs_again(shaped: &mut Shaped, color: zgx::scene::Color) {
+    shaped.smoothed_for = color_word(color);
     let want = match shaped.rich {
         Some(_) => PER_RUN,
         None => text::smoothing(color),
     };
-    if shaped.smoothing == Some(want) {
+    // (A new colour of the same level keeps its glyphs.)
+    if shaped.smoothing == want {
         return;
     }
     match &shaped.rich {
@@ -2404,8 +2435,91 @@ fn smooth_glyphs(shaped: &mut Shaped, color: zgx::scene::Color) {
             }
         }
     }
-    shaped.smoothing = Some(want);
-    shaped.smoothed_for = Some(color);
+    shaped.smoothing = want;
+    shaped.atlas_epoch = u64::MAX;
+}
+/// A glyph mask `width` texels wide into its atlas cell's texels `rgba`
+/// (inside its one-texel border), white, each coverage `a` at `alpha(a)`.
+#[inline(always)]
+fn mask_texels(rgba: &mut [u8], mask: &[u8], width: u32, alpha: impl Fn(u8) -> u8) {
+    let cell_width = width as usize + 2;
+    for (row, alphas) in mask.chunks_exact(width as usize).enumerate() {
+        let start = ((row + 1) * cell_width + 1) * 4;
+        for (texel, a) in rgba[start..].as_chunks_mut::<4>().0.iter_mut().zip(alphas) {
+            texel.copy_from_slice(&[255, 255, 255, alpha(*a)]);
+        }
+    }
+}
+/// A text's glyph origin in device pixels, `at`, as macOS's Chrome places
+/// its glyphs: within the pixel, by quarters (Skia's subpixel glyphs), the
+/// text's place along the line kept rather than rounded to a whole pixel.
+/// The whole pixel its glyphs are placed from, and the quarter past it
+/// their keys are shifted by (`phase_glyphs`).
+#[cfg(target_os = "macos")]
+fn glyph_phase(at: f32) -> (f32, u8) {
+    let quarters = (at * 4.).round();
+    ((quarters * 0.25).floor(), quarters.rem_euclid(4.) as u8)
+}
+/// A glyph's key and x (whole pixels) moved `by` quarters of a pixel:
+/// its subpixel bin moved on, a pixel along where it passes the last.
+#[cfg(target_os = "macos")]
+fn shift_glyph(mut key: cosmic_text::CacheKey, x: f32, by: i32) -> (cosmic_text::CacheKey, f32) {
+    use cosmic_text::SubpixelBin;
+    let bin = match key.x_bin {
+        SubpixelBin::Zero => 0,
+        SubpixelBin::One => 1,
+        SubpixelBin::Two => 2,
+        SubpixelBin::Three => 3,
+    } + by;
+    key.x_bin = [
+        SubpixelBin::Zero,
+        SubpixelBin::One,
+        SubpixelBin::Two,
+        SubpixelBin::Three,
+    ][bin.rem_euclid(4) as usize];
+    (key, x + bin.div_euclid(4) as f32)
+}
+/// Where a renderer of its own (the desktop raster, a canvas picture) draws
+/// a text whose glyph origin is `at` device pixels, as this one does: the
+/// whole pixel its glyphs are placed from, and on macOS the quarter past it
+/// they keep (`glyph_phase`; none elsewhere). Its glyphs then go through
+/// `phase_glyph`.
+#[doc(hidden)]
+#[inline]
+pub fn text_origin(at: f32) -> (f32, u8) {
+    #[cfg(target_os = "macos")]
+    return glyph_phase(at);
+    #[cfg(not(target_os = "macos"))]
+    (at.round(), 0)
+}
+/// A glyph's key and x (whole pixels) at `phase` quarters past its text's
+/// origin (`text_origin`): as laid out where `phase` is none.
+#[doc(hidden)]
+#[inline]
+pub fn phase_glyph(key: cosmic_text::CacheKey, x: f32, phase: u8) -> (cosmic_text::CacheKey, f32) {
+    #[cfg(target_os = "macos")]
+    if phase != 0 {
+        return shift_glyph(key, x, i32::from(phase));
+    }
+    let _ = phase;
+    (key, x)
+}
+/// Shift `shaped`'s glyphs to `phase` quarters of a pixel past their
+/// origin's whole pixel (`glyph_phase`), unless they are already: each
+/// glyph's subpixel bin moved on, a pixel along where it passes the last.
+/// Its quads then hold other glyphs, placed again from the new ones.
+#[cfg(target_os = "macos")]
+fn phase_glyphs(shaped: &mut Shaped, phase: u8) {
+    if shaped.phase == phase {
+        return;
+    }
+    // Back as well as on: from a quarter past to none is three back, not
+    // one on (a pixel along).
+    let by = phase as i32 - shaped.phase as i32;
+    for glyph in &mut shaped.glyphs {
+        (glyph.key, glyph.x) = shift_glyph(glyph.key, glyph.x, by);
+    }
+    shaped.phase = phase;
     shaped.atlas_epoch = u64::MAX;
 }
 /// The atlas's key: cosmic-text's, losslessly, with its scalar fields
@@ -5836,6 +5950,12 @@ pub struct GpuRenderer {
     /// of its inputs (hashed: see `render_flat`), to copy rather than shape.
     shaped_like: FxHashMap<u64, NodeId>,
     shaped_bytes: usize,
+    /// The smoothing classes of the glyphs it has drawn, a bit each
+    /// (`raster_glyph`): past one, their coverage is kept for the others.
+    glyph_classes: u32,
+    /// The scene (`Scene::identity`) and how many of its texts' colour
+    /// changes were read (`recolor_kept`); none, every kept text's again.
+    recolored_through: Option<(u64, u64)>,
     fresh: bool,
     /// `text::font_smoothing_epoch` its text was drawn at: another, and its
     /// next frame draws all of it again (`text::set_font_smoothing`).
@@ -6217,6 +6337,487 @@ impl GpuRenderer {
         walk.frame = self.frame;
         items
     }
+}
+/// A text item drawn, in `render_flat_taking`'s loop (its `TEXT` copy)
+/// or out of it (`GpuRenderer::text_item`): one source for both.
+macro_rules! text_arm {
+    ($this:ident, $scene:ident, $item:ident, $kind:ident, $bounds:ident, $clip:ident, $viewport:ident, $fade:ident, $quads:ident, $stats:ident, $glyphs_alone:ident, $shadow_quads:ident, $gradient_text:ident, $skip:expr) => {{
+        let rich = match $kind {
+            NodeKind::RichText { text } => Some(text.clone()),
+            _ => None,
+        };
+        let rich_content = rich.as_ref().map(|r| r.text_arc());
+        let (text, color, font_size) = match $kind {
+            NodeKind::Text {
+                text,
+                color,
+                font_size,
+            } => (text, *color, *font_size),
+            NodeKind::RichText { .. } => (
+                rich_content.as_ref().unwrap(),
+                zgx::$scene::Color(255, 255, 255, 255),
+                16.,
+            ),
+            _ => unreachable!(),
+        };
+        if !font_size.is_finite() || font_size <= 0. {
+            $this.warn("text with a font size not finite and positive isn't drawn");
+            $skip;
+        }
+        // One lookup for both: a colour-only rich change (fades,
+        // highlights) keeps glyph positions, so the cached shape
+        // is recoloured instead of re-shaped; then whether it is
+        // stale.
+        // Its lines wrap at its box's width, or narrower if
+        // they are balanced.
+        let (wrap, inset) = $scene.text_wrap($item.id, $bounds.width);
+        let stale = $this.shapes.get_mut(&$item.id).is_none_or(|shaped| {
+            if let Some(new) = &rich
+                && let Some(old) = &shaped.rich
+                && !Arc::ptr_eq(old, new)
+                && old.same_shape(new)
+                && shaped.width == wrap
+                && shaped.height == $bounds.height
+                && shaped.text_options == $item.text_options
+                && shaped.font == *$item.font
+            {
+                for decoration in &mut shaped.decorations {
+                    decoration.color = decoration.color_in(new);
+                }
+                shaped.rich = Some(new.clone());
+                shaped.smoothing = UNKEYED;
+                smooth_glyphs_again(shaped, color);
+                shaped.atlas_epoch = $this.atlas_epoch.wrapping_sub(1);
+            }
+            // (Kept, its glyphs are keyed for its colour: `recolor_kept`.)
+            shaped.rich != rich
+                || shaped.text_options != $item.text_options
+                || shaped.text != *text
+                || shaped.font != *$item.font
+                || shaped.size != font_size
+                || shaped.width != wrap
+                || shaped.height != $bounds.height
+                || shaped.scale != $this.scale
+        });
+        // A shape made this frame, held here until placed: into
+        // the map once, not in and out again to place it.
+        let mut fresh = None;
+        if stale {
+            fresh =
+                Some($this.shape_text::<MODE, CURVES>(
+                    &$item, text, &rich, color, font_size, wrap, $bounds,
+                ));
+            $stats.shaped_nodes += 1;
+        }
+        // On macOS, its glyphs thickened as its colour has macOS's
+        // own text thickened, on Windows and Linux given Chrome's
+        // contrast for it: a new colour, new glyphs (elsewhere
+        // every colour's level is 0). A kept shape's were keyed
+        // as it was found (`stale`).
+        if let Some(shaped) = fresh.as_mut() {
+            smooth_glyphs(shaped, color);
+        }
+        let snap = |value: f32| (value * $this.scale).round() / $this.scale;
+        // Its box's origin, and its glyphs': right of its box's,
+        // its lines balanced and centred or right-aligned. In a
+        // layer turned and rasterized finer, on the pixels it
+        // shows on (`on_fine_grid`).
+        let (x, y, glyph_x) = match CURVES && $this.fine > 1. {
+            false => {
+                // Its glyphs' on macOS within the pixel by
+                // quarters (`glyph_phase`).
+                #[cfg(not(target_os = "macos"))]
+                let glyph_x = snap($bounds.x + inset);
+                #[cfg(target_os = "macos")]
+                let glyph_x = {
+                    let (whole, phase) = glyph_phase(($bounds.x + inset) * $this.scale);
+                    let held = match fresh.as_mut() {
+                        Some(shaped) => Some(shaped),
+                        None => $this.shapes.get_mut(&$item.id),
+                    };
+                    if let Some(shaped) = held {
+                        phase_glyphs(shaped, phase);
+                    }
+                    whole / $this.scale
+                };
+                (snap($bounds.x), snap($bounds.y), glyph_x)
+            }
+            true => {
+                // Its glyphs as laid out, on the finer grid.
+                #[cfg(target_os = "macos")]
+                {
+                    let held = match fresh.as_mut() {
+                        Some(shaped) => Some(shaped),
+                        None => $this.shapes.get_mut(&$item.id),
+                    };
+                    if let Some(shaped) = held {
+                        phase_glyphs(shaped, 0);
+                    }
+                }
+                $this.on_fine_grid($bounds, inset)
+            }
+        };
+        // Partly outside its $clip (a long document scrolled in a
+        // view): its lines that reach the $clip, as $quads made this
+        // frame (`visible_glyphs`), rather than every glyph's.
+        // (Its box against its $clip and the $viewport, not their
+        // intersection with it: an edge worked out again can be
+        // a rounding off the box's.)
+        let holds = |outer: Rect| {
+            outer.x <= $bounds.x
+                && outer.y <= $bounds.y
+                && outer.x + outer.width >= $bounds.x + $bounds.width
+                && outer.y + outer.height >= $bounds.y + $bounds.height
+        };
+        let whole = !$this.cull_glyphs || (holds($viewport) && $item.clip.is_none_or(holds));
+        // Find's marks, under the selection.
+        let marks = $scene.text_marks($item.id);
+        if !marks.is_empty() {
+            let cull = (!whole).then(|| snap_out($clip, $this.scale));
+            push_marks(
+                &mut $quads,
+                $scene,
+                &$item,
+                $bounds,
+                (x, y),
+                $this.scale,
+                cull,
+            );
+        }
+        // A text selection, under the glyphs.
+        let highlight = $scene.text_highlight($item.id);
+        if let Some(highlight) = highlight {
+            let cull = (!whole).then(|| snap_out($clip, $this.scale));
+            if highlight.radius > 0. {
+                push_highlight(
+                    &mut $quads,
+                    highlight,
+                    (x, y),
+                    $this.scale,
+                    $item.effects.opacity,
+                    $item.effects.edge_fade,
+                    cull,
+                );
+            } else {
+                $quads.extend(highlight.rects.iter().filter_map(|r| {
+                    let rect = Rect::new($bounds.x + r.x, $bounds.y + r.y, r.width, r.height);
+                    if let Some(limit) = cull
+                        && rect_outside(rect, limit)
+                    {
+                        return None;
+                    }
+                    Some(Quad {
+                        rect: [rect.x, rect.y, rect.width, rect.height],
+                        uv: [0.; 4],
+                        color: rgba(highlight.color, $item.effects.opacity),
+                        fade: $fade,
+                        options: [$item.effects.edge_fade, 0., 0., 0.],
+                        shape: [0.; 4],
+                        border: [0.; 4],
+                        mask: NO_MASK,
+                    })
+                }));
+            }
+        }
+        // Its selected glyphs, in the selected-text colour.
+        let selected = highlight.filter(|h| h.text_color.is_some());
+        // On whole device pixels, as a browser draws text: an
+        // atlas bitmap drawn a fraction off is sampled between
+        // its texels, and a hinted one-pixel stroke (a minus
+        // sign) turns into two rows at half strength.
+        // Plain text's one colour, worked out once for its glyphs.
+        let plain_color = rgba(color, $item.effects.opacity);
+        // Its $quads from the shape's, placed and coloured.
+        // (One extend, written straight into the room it makes: a
+        // push a glyph would check that room each time.)
+        // Its shadows, under it: the last lowest (CSS's list),
+        // each its glyphs again, moved on whole device pixels.
+        let shadows = $scene.text_shadows($item.id);
+        let scale = $this.scale;
+        // Blurred: all its shadows placed after, under its glyphs
+        // (`place_blurred_shadows`), from where they start.
+        let blurred = shadows.iter().any(|shadow| shadow.blur > 0.);
+        // Where its shadows' $quads went, to be drawn apart.
+        let shadows_at = std::cell::Cell::new((usize::MAX, 0));
+        // Rounded span backgrounds (inline code chips): each
+        // piece rounds on its own box (`round_own_boxes`).
+        let rounded_spans = rich
+            .as_ref()
+            .is_some_and(|rich| rich.runs().iter().any(|run| run.radius > 0.));
+        // Holding colour glyphs (`COLOR_GLYPH`): its shadows are
+        // their alphas, as blurred ones are (`place_blurred_shadows`).
+        let colored_at = std::cell::Cell::new(false);
+        // Filled with a gradient, as its layer's root: its glyphs
+        // a mask, its selected ones again above (`gradient_text_quads`).
+        let filled = match $scene.has_text_gradients()
+            && $this.layer_root == Some($item.id)
+            && $item.effects.blur_radius <= 0.
+        {
+            true => $this.gradient_text_image($scene, $item.id, &mut $stats)?,
+            false => None,
+        };
+        let glyphs_from = std::cell::Cell::new(0);
+        let selected_glyphs = std::cell::RefCell::new(Vec::new());
+        let place = |$quads: &mut Vec<Quad>, source: &[TextQuad], colored: bool| {
+            let from = $quads.len();
+            colored_at.set(colored);
+            if !shadows.is_empty() {
+                shadows_at.set(($quads.len(), $quads.len()));
+            }
+            for shadow in shadows.iter().rev().filter(|_| !blurred && !colored) {
+                let shadow_color = rgba(shadow.color, $item.effects.opacity);
+                place_text_quads(
+                    $quads,
+                    source,
+                    x + (shadow.offset.x * scale).round() / scale,
+                    y + (shadow.offset.y * scale).round() / scale,
+                    $fade,
+                    $item.effects.edge_fade,
+                    |_| shadow_color,
+                );
+            }
+            if !shadows.is_empty() {
+                shadows_at.set((shadows_at.get().0, $quads.len()));
+            }
+            glyphs_from.set($quads.len());
+            if filled.is_some() {
+                let mask = [1., 1., 1., $item.effects.opacity];
+                let edge_fade = $item.effects.edge_fade;
+                place_text_quads($quads, source, glyph_x, y, $fade, edge_fade, |_| mask);
+                if let Some(highlight) = selected {
+                    let mut chosen = selected_glyphs.borrow_mut();
+                    place_text_quads(
+                        &mut chosen,
+                        source,
+                        glyph_x,
+                        y,
+                        $fade,
+                        edge_fade,
+                        |cached| {
+                            (cached.paint[1] > 0.5)
+                                .then(|| {
+                                    highlight.glyph_color(
+                                        inset + cached.rect[0] + cached.rect[2] * 0.5,
+                                        cached.rect[1] + cached.rect[3] * 0.5,
+                                    )
+                                })
+                                .flatten()
+                                .map_or([0.; 4], |color| rgba(color, $item.effects.opacity))
+                        },
+                    );
+                    chosen.retain(|quad| quad.color[3] > 0.);
+                }
+            // Plain and unselected: one colour, chosen once.
+            } else if selected.is_none() && rich.is_none() && !colored {
+                place_text_quads(
+                    $quads,
+                    source,
+                    glyph_x,
+                    y,
+                    $fade,
+                    $item.effects.edge_fade,
+                    |_| plain_color,
+                );
+            } else {
+                place_text_quads(
+                    $quads,
+                    source,
+                    glyph_x,
+                    y,
+                    $fade,
+                    $item.effects.edge_fade,
+                    |cached| {
+                        // A colour glyph keeps its colours, selected
+                        // or not, with its text's alpha.
+                        if cached.paint[2] == COLOR_GLYPH {
+                            let alpha = match rich.is_some() {
+                                true => cached.color[3] * $item.effects.opacity,
+                                false => plain_color[3],
+                            };
+                            return [1., 1., 1., alpha];
+                        }
+                        let recolor = selected.filter(|_| cached.paint[1] > 0.5).and_then(|h| {
+                            h.glyph_color(
+                                inset + cached.rect[0] + cached.rect[2] * 0.5,
+                                cached.rect[1] + cached.rect[3] * 0.5,
+                            )
+                        });
+                        if let Some(color) = recolor {
+                            rgba(color, $item.effects.opacity)
+                        } else if rich.is_some() {
+                            [
+                                cached.color[0],
+                                cached.color[1],
+                                cached.color[2],
+                                cached.color[3] * $item.effects.opacity,
+                            ]
+                        } else {
+                            plain_color
+                        }
+                    },
+                );
+            }
+            if rounded_spans {
+                round_own_boxes(&mut $quads[from..]);
+            }
+        };
+        // Its shape as it was, inside its $clip and with the atlas it
+        // was placed in: its $quads, borrowed where they are kept.
+        if whole
+            && let Some(mut shaped) =
+                fresh.take_if(|shaped| shaped.atlas_epoch == $this.atlas_epoch)
+        {
+            // (A twin's, placed in this atlas already.)
+            place(&mut $quads, &shaped.quads, shaped.colored);
+            $glyphs_alone =
+                marks.is_empty() && highlight.is_none() && shaped.decorations.is_empty();
+            shaped.last_used = $this.frame;
+            $this.shaped_bytes += shaped.bytes();
+            $this.shapes.insert($item.id, shaped);
+        } else if whole
+            && fresh.is_none()
+            && let Some(shaped) = $this.shapes.get_mut(&$item.id)
+            && shaped.atlas_epoch == $this.atlas_epoch
+        {
+            place(&mut $quads, &shaped.quads, shaped.colored);
+            $glyphs_alone =
+                marks.is_empty() && highlight.is_none() && shaped.decorations.is_empty();
+            shaped.last_used = $this.frame;
+        } else {
+            let mut shaped = match fresh {
+                Some(shaped) => shaped,
+                None => {
+                    let shaped = $this.shapes.remove(&$item.id).unwrap();
+                    $this.shaped_bytes -= shaped.bytes();
+                    shaped
+                }
+            };
+            let partial = !whole
+                && $this.visible_lines(
+                    &shaped,
+                    $clip,
+                    (x, glyph_x, y, $bounds),
+                    shadows,
+                    font_size,
+                    &mut $stats,
+                )?;
+            if !partial && shaped.atlas_epoch != $this.atlas_epoch {
+                shaped.quads.clear();
+                shaped.quads.extend(
+                    shaped
+                        .decorations
+                        .iter()
+                        .filter(|d| d.background)
+                        .map(rich_decoration_quad),
+                );
+                shaped.quads.reserve(shaped.glyphs.len());
+                shaped.colored = false;
+                #[cfg(target_os = "macos")]
+                $this.end_ahead();
+                for glyph in &shaped.glyphs {
+                    #[cfg(target_os = "macos")]
+                    let ahead = glyphs_after(&shaped.glyphs, glyph);
+                    #[cfg(not(target_os = "macos"))]
+                    let ahead = ();
+                    if let Some(a) = $this.glyph::<MODE>(glyph.key, ahead, &mut $stats)? {
+                        shaped.colored |= a.color;
+                        shaped.quads.push(TextQuad {
+                            rect: [
+                                (glyph.x + a.left as f32) / $this.scale,
+                                (glyph.y - a.top as f32) / $this.scale,
+                                a.width as f32 / $this.scale,
+                                a.height as f32 / $this.scale,
+                            ],
+                            uv: [
+                                a.x as f32 / $this.atlas_size as f32,
+                                a.y as f32 / $this.atlas_size as f32,
+                                a.width as f32 / $this.atlas_size as f32,
+                                a.height as f32 / $this.atlas_size as f32,
+                            ],
+                            color: shaped
+                                .rich
+                                .as_ref()
+                                .map_or([0.; 4], |rich| rgba(rich.runs()[glyph.run].color, 1.)),
+                            paint: [
+                                0.,
+                                glyph_texture(a.color, $this.scale),
+                                if a.color { COLOR_GLYPH } else { 0. },
+                                0.,
+                            ],
+                        });
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                $this.end_ahead();
+                for decoration in shaped.decorations.iter().filter(|d| !d.background) {
+                    $this.line_quads(
+                        decoration,
+                        shaped.rich.as_deref(),
+                        &mut shaped.quads,
+                        &mut $stats,
+                    )?;
+                }
+                shaped.atlas_epoch = $this.atlas_epoch;
+                $stats.geometry_rebuilds += 1;
+            }
+            let visible = std::mem::take(&mut $this.visible_glyphs);
+            let colored = match partial {
+                true => $this.visible_colored,
+                false => shaped.colored,
+            };
+            place(
+                &mut $quads,
+                if partial { &visible } else { &shaped.quads },
+                colored,
+            );
+            $glyphs_alone =
+                marks.is_empty() && highlight.is_none() && shaped.decorations.is_empty();
+            $this.visible_glyphs = visible;
+            shaped.last_used = $this.frame;
+            let bytes = shaped.bytes();
+            if bytes <= SHAPE_BUDGET {
+                let mut used = $this.shaped_bytes;
+                while $this.shapes.len() >= 1024 || used + bytes > SHAPE_BUDGET {
+                    let Some(id) = $this
+                        .shapes
+                        .iter()
+                        .min_by_key(|(_, s)| s.last_used)
+                        .map(|(id, _)| *id)
+                    else {
+                        break;
+                    };
+                    used -= $this.shapes.remove(&id).unwrap().bytes();
+                }
+                $this.shaped_bytes = used + bytes;
+                $this.shapes.insert($item.id, shaped);
+            }
+        }
+        let (at, mut end) = shadows_at.get();
+        if at != usize::MAX {
+            if blurred || colored_at.get() {
+                end = at
+                    + $this.place_blurred_shadows(
+                        &mut $quads,
+                        at,
+                        ($item.id, stale),
+                        shadows,
+                        (x, y, $fade),
+                        ($item.effects.edge_fade, $item.effects.opacity),
+                        &mut $stats,
+                    )?;
+            }
+            $shadow_quads = (at as u32, end as u32);
+        }
+        if let Some(image) = filled {
+            // (Blurred shadows went in where its glyphs started.)
+            let glyphs = match $shadow_quads.1 > $shadow_quads.0 {
+                true => $shadow_quads.1 as usize,
+                false => glyphs_from.get(),
+            };
+            $gradient_text = Some((image, glyphs, selected_glyphs.into_inner()));
+            $glyphs_alone = false;
+        }
+    }};
 }
 impl GpuRenderer {
     /// An offscreen renderer `width` by `height` physical pixels, on a context
@@ -6818,6 +7419,8 @@ impl GpuRenderer {
             fine_shapes: FxHashMap::default(),
             shaped_like: FxHashMap::default(),
             shaped_bytes: 0,
+            glyph_classes: 0,
+            recolored_through: None,
             fresh: true,
             #[cfg(target_os = "macos")]
             smoothing_epoch: text::font_smoothing_epoch(),
@@ -7905,8 +8508,9 @@ impl GpuRenderer {
                 self.smoothing_epoch = smoothing;
                 // The level a colour keys to changed: each text's asked again.
                 for shaped in self.shapes.values_mut() {
-                    shaped.smoothed_for = None;
+                    shaped.smoothing = UNKEYED;
                 }
+                self.recolored_through = None;
                 self.flush_pending();
                 self.layers.clear();
                 self.fresh = true;
@@ -8056,6 +8660,19 @@ impl GpuRenderer {
     fn render_inner(&mut self, scene: &Scene, damage: &[Rect]) -> Result<GpuStats, GpuError> {
         // For as long as this frame runs, and no longer (`images_showing`).
         self.frame_scene = Some(std::ptr::NonNull::from(scene));
+        // Boxes with a background laid over the window or their scroll
+        // content, moved against it (scrolled): drawn again, their layer
+        // staying put as they move, or moving with what they hold. (Worked
+        // out of line, the frame drawn by one call: this stays as the
+        // renderer inlines it.)
+        let moved;
+        let damage = match self.canvases.has_attached() {
+            true => {
+                moved = self.canvases.attached_moved(scene, damage);
+                &moved[..]
+            }
+            false => damage,
+        };
         let result = self.render_frame(scene, damage);
         self.frame_scene = None;
         #[cfg(target_os = "macos")]
@@ -8064,6 +8681,10 @@ impl GpuRenderer {
         }
         result
     }
+    // Inlined into `render`, as it was before `render_inner` had the
+    // `attached_moved` call: out of line, its call cost 9,600 instructions
+    // over fx_bench's frames.
+    #[inline(always)]
     fn render_frame(&mut self, scene: &Scene, damage: &[Rect]) -> Result<GpuStats, GpuError> {
         if let Some(reason) = self.context.lost() {
             return Err(GpuError::device_lost(&reason));
@@ -8110,6 +8731,13 @@ impl GpuRenderer {
         }
     }
     fn render_once(&mut self, scene: &Scene, damage: &[Rect]) -> Result<GpuStats, GpuError> {
+        // Kept texts recoloured since the last frame, keyed for their colour
+        // before anything draws them (`recolor_kept`).
+        if !self.shapes.is_empty()
+            && self.recolored_through != Some((scene.identity(), scene.text_recolor_count()))
+        {
+            self.recolor_kept(scene);
+        }
         // Layer shaders with inputs: their pipelines and this frame's passes,
         // before anything draws them.
         if scene.has_layer_inputs() {
@@ -8683,7 +9311,8 @@ impl GpuRenderer {
             .map(|entry| entry.1)
             .sum();
         let mut count = self.images_gone.len();
-        if bytes <= IMAGES_GONE_BYTES && count <= IMAGES_GONE_COUNT {
+        let bound = images_gone_bytes();
+        if bytes <= bound && count <= IMAGES_GONE_COUNT {
             return;
         }
         let mut gone: Vec<(u64, u64)> = (self.images_gone.iter())
@@ -8691,7 +9320,7 @@ impl GpuRenderer {
             .collect();
         gone.sort_unstable();
         for (_, id) in gone {
-            if bytes <= IMAGES_GONE_BYTES && count <= IMAGES_GONE_COUNT {
+            if bytes <= bound && count <= IMAGES_GONE_COUNT {
                 break;
             }
             if let Some(entry) = self.images.remove(&id) {
@@ -8737,6 +9366,21 @@ impl GpuRenderer {
     /// budget has left: it then rasterizes coarser, never fails).
     /// `placing`: what says where its texels land in the target it
     /// composites into, and what of it can show there.
+    /// A popup window's renderer moved by (`dx`, `dy`) points
+    /// (`set_plane_rect`): its items, counted from its corner, are where
+    /// they were, and its kept layers' boxes, in window points, move with
+    /// it. Here, not where a layer is placed each frame: a popup moves
+    /// rarely, and every frame of every window places its layers.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn popup_moved(&mut self, dx: f32, dy: f32) {
+        for cache in self.layers.values_mut() {
+            cache.bounds.x += dx;
+            cache.bounds.y += dy;
+            cache.content.x += dx;
+            cache.content.y += dy;
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     fn prepare_layer(
         &mut self,
@@ -8775,7 +9419,7 @@ impl GpuRenderer {
             };
             // (Turned or skewed: planned, as it may rasterize finer, `tilted`.)
             if cache.step == step && cache.factor == factor.to_bits() && upright(&local) {
-                let root = scene.bounds(id);
+                let root = placing.item.bounds;
                 let serial = scene.flush_serial();
                 let seen = &cache.placement().seen;
                 let before = match seen.frame == serial {
@@ -8839,7 +9483,9 @@ impl GpuRenderer {
             "effect jobs left for another draw"
         );
         let revision = scene.layer_revision(id);
-        let root = scene.bounds(id);
+        // Its box as painted: on pixels where layout put it between them
+        // (`Scene::snap_kept_item`), and its texels with it.
+        let root = placing.item.bounds;
         let local = scene.local_transform(id);
         let zoom = scene.zoom(id);
         // Parked a while once it has none (`LAYER_PARK_FRAMES`).
@@ -9110,6 +9756,16 @@ impl GpuRenderer {
                 };
                 let (px, py) = grid.point(bounds.x, bounds.y);
                 (bounds.x - back(px, grid.a), bounds.y - back(py, grid.d))
+            }
+            // Else counted from its box's corner too, which pixel snapping
+            // puts on a pixel: it composites on whole pixels, as Chrome's
+            // compositor puts a layer placed by a translation alone, rather
+            // than its texels half a pixel off them, each edge smeared over
+            // two. What translates it moves it whole, as one picture. Scaled
+            // (its own transform, a zoom or what holds it), its texels aren't
+            // the window's pixels: they stay counted from its content.
+            (false, None) if magnification == 1. && local.is_identity() => {
+                (on_grid(bounds.x, root.x, 0.), on_grid(bounds.y, root.y, 0.))
             }
             (false, None) => (bounds.x, bounds.y),
         };
@@ -11162,6 +11818,46 @@ impl GpuRenderer {
         made.patched_items = counts.iter().sum();
         Ok(Some(made))
     }
+    /// Kept texts whose colour changed since the last frame
+    /// (`Scene::text_recolors`): their glyphs keyed for it (`smooth_glyphs`),
+    /// so the frame's loop asks a kept text nothing of its colour. Every
+    /// kept text's when some went unread, in another scene, or with macOS's
+    /// smoothing changed.
+    #[cold]
+    #[inline(never)]
+    fn recolor_kept(&mut self, scene: &Scene) {
+        let identity = scene.identity();
+        let from = match self.recolored_through {
+            Some((seen, through)) if seen == identity => Some(through),
+            _ => None,
+        };
+        let (count, since) = scene.text_recolors(from);
+        self.recolored_through = Some((identity, count));
+        // (Rich text is drawn in white, its glyphs keyed by its runs'.)
+        let color_of = |id: NodeId| match scene.contains(id).then(|| scene.kind(id)) {
+            Some(NodeKind::Text { color, .. }) => Some(*color),
+            Some(NodeKind::RichText { .. }) => Some(zgx::scene::Color(255, 255, 255, 255)),
+            _ => None,
+        };
+        match since {
+            Some(ids) => {
+                for &id in ids {
+                    if let Some(shaped) = self.shapes.get_mut(&id)
+                        && let Some(color) = color_of(id)
+                    {
+                        smooth_glyphs(shaped, color);
+                    }
+                }
+            }
+            None => {
+                for (&id, shaped) in &mut self.shapes {
+                    if let Some(color) = color_of(id) {
+                        smooth_glyphs(shaped, color);
+                    }
+                }
+            }
+        }
+    }
     /// `merged`: `damage` merged into regions already (`merge_damage`).
     fn render_flat<const MODE: u8>(
         &mut self,
@@ -11190,16 +11886,275 @@ impl GpuRenderer {
         if self.drew_curves != curves {
             self.curves_changed(curves);
         }
-        let result = match curves || scene.has_corner_radii() || self.turned {
-            false => self.render_flat_taking::<MODE, false>(scene, items, damage, merged, record),
-            true => self.render_flat_taking::<MODE, true>(scene, items, damage, merged, record),
-        };
+        // And a renderer holding no text (an effects scene) with the copy
+        // drawing text out of its loop (`text_item`).
+        let result =
+            match (
+                curves || scene.has_corner_radii() || self.turned,
+                !self.shapes.is_empty(),
+            ) {
+                (false, true) => self
+                    .render_flat_taking::<MODE, false, true>(scene, items, damage, merged, record),
+                (true, true) => self
+                    .render_flat_taking::<MODE, true, true>(scene, items, damage, merged, record),
+                (false, false) => self
+                    .render_flat_taking::<MODE, false, false>(scene, items, damage, merged, record),
+                (true, false) => self
+                    .render_flat_taking::<MODE, true, false>(scene, items, damage, merged, record),
+            };
         if result.is_err() {
             self.forget_slots(&planned);
         }
         result
     }
-    fn render_flat_taking<const MODE: u8, const CURVES: bool>(
+    /// A text item's shape made afresh (`render_flat_taking`, its old one
+    /// stale or none): out of the frame's loop, which asks it of only the
+    /// text that changed.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn shape_text<const MODE: u8, const CURVES: bool>(
+        &mut self,
+        item: &zgx::scene::PaintItem<'_>,
+        text: &Arc<str>,
+        rich: &Option<Arc<zgx::rich_text::RichText>>,
+        color: zgx::scene::Color,
+        font_size: f32,
+        wrap: f32,
+        bounds: Rect,
+    ) -> Shaped {
+        // The old shape's glyphs and quads hold the new one's:
+        // a changed value is as many allocations fewer.
+        let (mut spare_glyphs, mut spare_quads) = (Vec::new(), Vec::new());
+        if let Some(old) = self.shapes.remove(&item.id) {
+            self.shaped_bytes -= old.bytes();
+            (spare_glyphs, spare_quads) = (old.glyphs, old.quads);
+            spare_glyphs.clear();
+            spare_quads.clear();
+        }
+        let mut fonts = self.fonts.borrow_mut();
+        // Default-option rich text: the prepared lines layout
+        // measured with, laid out at this width, no reshaping.
+        let prepared = rich
+            .as_ref()
+            .filter(|rich| prepared::TextCache::handles(rich));
+        let plain = rich.is_none()
+            && item.text_options == Default::default()
+            && prepared::TextCache::handles_plain(text, font_size);
+        // Text the prepared cache doesn't lay out (with clamping
+        // or an ellipsis): another node's shape of the same
+        // inputs, copied rather than shaped again (a list moved
+        // by a row shows in each what the next showed).
+        let content = (!plain && prepared.is_none()).then(|| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = rustc_hash::FxHasher::default();
+            text.hash(&mut hasher);
+            font_size.to_bits().hash(&mut hasher);
+            wrap.to_bits().hash(&mut hasher);
+            bounds.height.to_bits().hash(&mut hasher);
+            hasher.finish()
+        });
+        // (A twin's quads come with whether they hold colour glyphs,
+        // and its glyphs with how they are thickened.)
+        let mut twin_colored = false;
+        // (Else its glyphs are keyed for `color` as they're made:
+        // `glyphs_of`.)
+        let mut twin_smoothing = (
+            match rich {
+                Some(_) => PER_RUN,
+                None => text::smoothing(color),
+            },
+            color_word(color),
+            0_u8,
+        );
+        let twin = content
+            .and_then(|content| self.shaped_like.get(&content))
+            .and_then(|id| self.shapes.get(id))
+            .filter(|twin| {
+                twin.text == *text
+                    && twin.size == font_size
+                    && twin.width == wrap
+                    && twin.height == bounds.height
+                    && twin.scale == self.scale
+                    && twin.text_options == item.text_options
+                    && twin.font == *item.font
+                    && twin.rich == *rich
+            })
+            .map(|twin| {
+                spare_glyphs.extend_from_slice(&twin.glyphs);
+                // No phase off macOS (`text_origin`).
+                #[cfg(target_os = "macos")]
+                let phase = twin.phase;
+                #[cfg(not(target_os = "macos"))]
+                let phase = 0;
+                twin_smoothing = (twin.smoothing, twin.smoothed_for, phase);
+                let placed = twin.atlas_epoch == self.atlas_epoch;
+                if placed {
+                    spare_quads.extend_from_slice(&twin.quads);
+                    twin_colored = twin.colored;
+                }
+                (twin.decorations.clone(), placed.then_some(twin.atlas_epoch))
+            });
+        let b = if let Some((decorations, epoch)) = twin {
+            Err((std::mem::take(&mut spare_glyphs), decorations, None, epoch))
+        } else if plain {
+            let mut cache = self.text_cache.borrow_mut();
+            let laid = cache.layout_plain(&mut fonts, text, font_size, item.font, Some(wrap));
+            // Plain text has one run: no line starts to find it by.
+            let glyphs = glyphs_of::<CURVES>(
+                std::mem::take(&mut spare_glyphs),
+                laid.runs(Some(bounds.height)),
+                &[],
+                None,
+                self.scale,
+                self.fine,
+                Some(color),
+            );
+            let underlines = item.font.underline.map_or_else(Vec::new, |line| {
+                text::plain_underlines(laid.runs(Some(bounds.height)), font_size, line, self.scale)
+            });
+            Err((glyphs, underlines, Some(laid.key()), None))
+        } else if let Some(rich) = prepared {
+            let mut cache = self.text_cache.borrow_mut();
+            let laid = cache.layout(&mut fonts, rich, Some(wrap));
+            let starts = laid.line_starts();
+            let glyphs = glyphs_of::<CURVES>(
+                std::mem::take(&mut spare_glyphs),
+                laid.runs(Some(bounds.height)),
+                &starts,
+                Some(rich),
+                self.scale,
+                self.fine,
+                Some(color),
+            );
+            let decorations = text::rich_decorations_in(
+                laid.runs(Some(bounds.height)),
+                &starts,
+                rich,
+                &mut fonts,
+                self.scale,
+            );
+            Err((glyphs, decorations, Some(laid.key()), None))
+        } else if let Some(rich) = rich {
+            Ok(text::rich_buffer(
+                &mut fonts,
+                rich,
+                Some(wrap),
+                Some(bounds.height),
+            ))
+        } else if item.text_options != Default::default() {
+            Ok(text::display_buffer(
+                &mut fonts,
+                text,
+                item.font,
+                font_size,
+                Some(wrap),
+                Some(bounds.height),
+                item.text_options,
+            ))
+        } else {
+            let mut b = Buffer::new_empty(Metrics::new(
+                font_size.max(1.),
+                text::line_pitch(&mut fonts, item.font, font_size),
+            ));
+            b.set_size(text::wrap_width(Some(wrap)), Some(bounds.height));
+            text::set_buffer_text(&mut fonts, &mut b, text, item.font, font_size.max(1.));
+            b.shape_until_scroll(&mut fonts, false);
+            Ok(b)
+        };
+        let (glyphs, decorations, prepared, epoch) = match b {
+            Err(made) => made,
+            Ok(b) => (
+                glyphs_of::<CURVES>(
+                    std::mem::take(&mut spare_glyphs),
+                    b.layout_runs(),
+                    &text::line_starts(&b),
+                    rich.as_deref(),
+                    self.scale,
+                    self.fine,
+                    Some(color),
+                ),
+                match (rich, item.font.underline) {
+                    (Some(rich), _) => text::rich_decorations(&b, rich, &mut fonts, self.scale),
+                    (None, Some(line)) => {
+                        text::plain_underlines(b.layout_runs(), font_size, line, self.scale)
+                    }
+                    (None, None) => Vec::new(),
+                },
+                None,
+                None,
+            ),
+        };
+        let shaped = Shaped {
+            decorations,
+            rich: rich.clone(),
+            text_options: item.text_options,
+            font: item.font.clone(),
+            text: text.clone(),
+            size: font_size,
+            width: wrap,
+            height: bounds.height,
+            scale: self.scale,
+            glyphs,
+            quads: spare_quads,
+            colored: twin_colored,
+            smoothing: twin_smoothing.0,
+            smoothed_for: twin_smoothing.1,
+            #[cfg(target_os = "macos")]
+            phase: twin_smoothing.2,
+            atlas_epoch: epoch.unwrap_or(0),
+            last_used: self.frame,
+            prepared,
+        };
+        if let Some(content) = content {
+            if self.shaped_like.len() >= SHAPED_LIKE {
+                self.shaped_like.clear();
+            }
+            insert_in::<MODE, _, _>(&mut self.shaped_like, content, item.id);
+        }
+        shaped
+    }
+    /// A text item drawn out of `render_flat_taking`'s loop: its copy for
+    /// frames of a renderer holding no text yet (`TEXT` false), whose loop
+    /// is then compiled without it.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[cold]
+    #[inline(never)]
+    fn text_item<const MODE: u8, const CURVES: bool>(
+        &mut self,
+        scene: &Scene,
+        item: &zgx::scene::PaintItem<'_>,
+        kind: &NodeKind,
+        (bounds, clip, viewport, fade): (Rect, Rect, Rect, [f32; 4]),
+        quads_out: &mut Vec<Quad>,
+        stats_out: &mut GpuStats,
+    ) -> Result<Option<(bool, (u32, u32), Option<(u64, usize, Vec<Quad>)>)>, GpuError> {
+        let (mut quads, mut stats) = (std::mem::take(quads_out), std::mem::take(stats_out));
+        let mut glyphs_alone;
+        let mut shadow_quads = (0u32, 0u32);
+        let mut gradient_text: Option<(u64, usize, Vec<Quad>)> = None;
+        text_arm!(
+            self,
+            scene,
+            item,
+            kind,
+            bounds,
+            clip,
+            viewport,
+            fade,
+            quads,
+            stats,
+            glyphs_alone,
+            shadow_quads,
+            gradient_text,
+            {
+                (*quads_out, *stats_out) = (quads, stats);
+                return Ok(None);
+            }
+        );
+        (*quads_out, *stats_out) = (quads, stats);
+        Ok(Some((glyphs_alone, shadow_quads, gradient_text)))
+    }
+    fn render_flat_taking<const MODE: u8, const CURVES: bool, const TEXT: bool>(
         &mut self,
         scene: &Scene,
         items: Vec<zgx::scene::PaintItem<'_>>,
@@ -11898,7 +12853,8 @@ impl GpuRenderer {
                             } else {
                                 32
                             };
-                            for shadow in style.shadows().iter().take(shown) {
+                            // CSS's order: the first on top, so it draws last.
+                            for shadow in style.shadows().iter().take(shown).rev() {
                                 // A negative spread shrinks the box, as CSS's does.
                                 let spread =
                                     shadow.spread.max(-bounds.width.min(bounds.height) * 0.5);
@@ -12019,7 +12975,8 @@ impl GpuRenderer {
                                         .as_deref()
                                         .and_then(|d| d.background.as_ref())
                                     && let Some(quad) = background_quad(
-                                        image, *fit, style, bounds, opacity, edge_fade,
+                                        scene, item.id, image, *fit, style, bounds, opacity,
+                                        edge_fade,
                                     )
                                     && self.ensure_shown_image(
                                         scene,
@@ -12181,13 +13138,27 @@ impl GpuRenderer {
                                     (bounds.width, bounds.height, self.scale);
                                 let id = match continuous {
                                     false => self.canvas_texture(item.id, &mut stats, |cache| {
-                                        cache.get_decoration(item.id, &drawn, width, height, scale)
+                                        cache.get_decoration_on(
+                                            item.id,
+                                            &drawn,
+                                            None,
+                                            width,
+                                            height,
+                                            scale,
+                                            Some(scene),
+                                        )
                                     })?,
                                     true => {
                                         let curve = scene.corner_curve(item.id);
                                         self.canvas_texture(item.id, &mut stats, |cache| {
                                             cache.get_decoration_on(
-                                                item.id, &drawn, curve, width, height, scale,
+                                                item.id,
+                                                &drawn,
+                                                Some(curve),
+                                                width,
+                                                height,
+                                                scale,
+                                                Some(scene),
                                             )
                                         })?
                                     }
@@ -12454,669 +13425,37 @@ impl GpuRenderer {
                         }
                     }
                     kind @ (NodeKind::Text { .. } | NodeKind::RichText { .. }) => {
-                        let rich = match kind {
-                            NodeKind::RichText { text } => Some(text.clone()),
-                            _ => None,
-                        };
-                        let rich_content = rich.as_ref().map(|r| r.text_arc());
-                        let (text, color, font_size) = match kind {
-                            NodeKind::Text {
-                                text,
-                                color,
-                                font_size,
-                            } => (text, *color, *font_size),
-                            NodeKind::RichText { .. } => (
-                                rich_content.as_ref().unwrap(),
-                                zgx::scene::Color(255, 255, 255, 255),
-                                16.,
-                            ),
-                            _ => unreachable!(),
-                        };
-                        if !font_size.is_finite() || font_size <= 0. {
-                            self.warn("text with a font size not finite and positive isn't drawn");
-                            continue;
-                        }
-                        // One lookup for both: a colour-only rich change (fades,
-                        // highlights) keeps glyph positions, so the cached shape
-                        // is recoloured instead of re-shaped; then whether it is
-                        // stale.
-                        // Its lines wrap at its box's width, or narrower if
-                        // they are balanced.
-                        let (wrap, inset) = scene.text_wrap(item.id, bounds.width);
-                        let stale = self.shapes.get_mut(&item.id).is_none_or(|shaped| {
-                            if let Some(new) = &rich
-                                && let Some(old) = &shaped.rich
-                                && !Arc::ptr_eq(old, new)
-                                && old.same_shape(new)
-                                && shaped.width == wrap
-                                && shaped.height == bounds.height
-                                && shaped.text_options == item.text_options
-                                && shaped.font == *item.font
-                            {
-                                for decoration in &mut shaped.decorations {
-                                    decoration.color = decoration.color_in(new);
-                                }
-                                shaped.rich = Some(new.clone());
-                                #[cfg(target_os = "macos")]
-                                {
-                                    shaped.smoothing = None;
-                                }
-                                shaped.atlas_epoch = self.atlas_epoch.wrapping_sub(1);
-                            }
-                            shaped.rich != rich
-                                || shaped.text_options != item.text_options
-                                || shaped.text != *text
-                                || shaped.font != *item.font
-                                || shaped.size != font_size
-                                || shaped.width != wrap
-                                || shaped.height != bounds.height
-                                || shaped.scale != self.scale
-                        });
-                        // A shape made this frame, held here until placed: into
-                        // the map once, not in and out again to place it.
-                        let mut fresh = None;
-                        if stale {
-                            // The old shape's glyphs and quads hold the new one's:
-                            // a changed value is as many allocations fewer.
-                            let (mut spare_glyphs, mut spare_quads) = (Vec::new(), Vec::new());
-                            if let Some(old) = self.shapes.remove(&item.id) {
-                                self.shaped_bytes -= old.bytes();
-                                (spare_glyphs, spare_quads) = (old.glyphs, old.quads);
-                                spare_glyphs.clear();
-                                spare_quads.clear();
-                            }
-                            let mut fonts = self.fonts.borrow_mut();
-                            // Default-option rich text: the prepared lines layout
-                            // measured with, laid out at this width, no reshaping.
-                            let prepared = rich
-                                .as_ref()
-                                .filter(|rich| prepared::TextCache::handles(rich));
-                            let plain = rich.is_none()
-                                && item.text_options == Default::default()
-                                && prepared::TextCache::handles_plain(text, font_size);
-                            // Text the prepared cache doesn't lay out (with clamping
-                            // or an ellipsis): another node's shape of the same
-                            // inputs, copied rather than shaped again (a list moved
-                            // by a row shows in each what the next showed).
-                            let content = (!plain && prepared.is_none()).then(|| {
-                                use std::hash::{Hash, Hasher};
-                                let mut hasher = rustc_hash::FxHasher::default();
-                                text.hash(&mut hasher);
-                                font_size.to_bits().hash(&mut hasher);
-                                wrap.to_bits().hash(&mut hasher);
-                                bounds.height.to_bits().hash(&mut hasher);
-                                hasher.finish()
-                            });
-                            // (A twin's quads come with whether they hold colour glyphs,
-                            // and its glyphs with how they are thickened.)
-                            let mut twin_colored = false;
-                            #[cfg(target_os = "macos")]
-                            let mut twin_smoothing = (None, None);
-                            let twin = content
-                                .and_then(|content| self.shaped_like.get(&content))
-                                .and_then(|id| self.shapes.get(id))
-                                .filter(|twin| {
-                                    twin.text == *text
-                                        && twin.size == font_size
-                                        && twin.width == wrap
-                                        && twin.height == bounds.height
-                                        && twin.scale == self.scale
-                                        && twin.text_options == item.text_options
-                                        && twin.font == *item.font
-                                        && twin.rich == rich
-                                })
-                                .map(|twin| {
-                                    spare_glyphs.extend_from_slice(&twin.glyphs);
-                                    #[cfg(target_os = "macos")]
-                                    {
-                                        twin_smoothing = (twin.smoothing, twin.smoothed_for);
-                                    }
-                                    let placed = twin.atlas_epoch == self.atlas_epoch;
-                                    if placed {
-                                        spare_quads.extend_from_slice(&twin.quads);
-                                        twin_colored = twin.colored;
-                                    }
-                                    (twin.decorations.clone(), placed.then_some(twin.atlas_epoch))
-                                });
-                            let b = if let Some((decorations, epoch)) = twin {
-                                Err((std::mem::take(&mut spare_glyphs), decorations, None, epoch))
-                            } else if plain {
-                                let mut cache = self.text_cache.borrow_mut();
-                                let laid = cache.layout_plain(
-                                    &mut fonts,
-                                    text,
-                                    font_size,
-                                    item.font,
-                                    Some(wrap),
-                                );
-                                // Plain text has one run: no line starts to find it by.
-                                let glyphs = glyphs_of::<CURVES>(
-                                    std::mem::take(&mut spare_glyphs),
-                                    laid.runs(Some(bounds.height)),
-                                    &[],
-                                    None,
-                                    self.scale,
-                                    self.fine,
-                                );
-                                let underlines =
-                                    item.font.underline.map_or_else(Vec::new, |line| {
-                                        text::plain_underlines(
-                                            laid.runs(Some(bounds.height)),
-                                            font_size,
-                                            line,
-                                            self.scale,
-                                        )
-                                    });
-                                Err((glyphs, underlines, Some(laid.key()), None))
-                            } else if let Some(rich) = prepared {
-                                let mut cache = self.text_cache.borrow_mut();
-                                let laid = cache.layout(&mut fonts, rich, Some(wrap));
-                                let starts = laid.line_starts();
-                                let glyphs = glyphs_of::<CURVES>(
-                                    std::mem::take(&mut spare_glyphs),
-                                    laid.runs(Some(bounds.height)),
-                                    &starts,
-                                    Some(rich),
-                                    self.scale,
-                                    self.fine,
-                                );
-                                let decorations = text::rich_decorations_in(
-                                    laid.runs(Some(bounds.height)),
-                                    &starts,
-                                    rich,
-                                    &mut fonts,
-                                    self.scale,
-                                );
-                                Err((glyphs, decorations, Some(laid.key()), None))
-                            } else if let Some(rich) = &rich {
-                                Ok(text::rich_buffer(
-                                    &mut fonts,
-                                    rich,
-                                    Some(wrap),
-                                    Some(bounds.height),
-                                ))
-                            } else if item.text_options != Default::default() {
-                                Ok(text::display_buffer(
-                                    &mut fonts,
-                                    text,
-                                    item.font,
-                                    font_size,
-                                    Some(wrap),
-                                    Some(bounds.height),
-                                    item.text_options,
-                                ))
-                            } else {
-                                let mut b = Buffer::new_empty(Metrics::new(
-                                    font_size.max(1.),
-                                    text::line_pitch(&mut fonts, item.font, font_size),
-                                ));
-                                b.set_size(text::wrap_width(Some(wrap)), Some(bounds.height));
-                                text::set_buffer_text(
-                                    &mut fonts,
-                                    &mut b,
-                                    text,
-                                    item.font,
-                                    font_size.max(1.),
-                                );
-                                b.shape_until_scroll(&mut fonts, false);
-                                Ok(b)
-                            };
-                            let (glyphs, decorations, prepared, epoch) = match b {
-                                Err(made) => made,
-                                Ok(b) => (
-                                    glyphs_of::<CURVES>(
-                                        std::mem::take(&mut spare_glyphs),
-                                        b.layout_runs(),
-                                        &text::line_starts(&b),
-                                        rich.as_deref(),
-                                        self.scale,
-                                        self.fine,
-                                    ),
-                                    match (&rich, item.font.underline) {
-                                        (Some(rich), _) => {
-                                            text::rich_decorations(&b, rich, &mut fonts, self.scale)
-                                        }
-                                        (None, Some(line)) => text::plain_underlines(
-                                            b.layout_runs(),
-                                            font_size,
-                                            line,
-                                            self.scale,
-                                        ),
-                                        (None, None) => Vec::new(),
-                                    },
-                                    None,
-                                    None,
-                                ),
-                            };
-                            let shaped = Shaped {
-                                decorations,
-                                rich: rich.clone(),
-                                text_options: item.text_options,
-                                font: item.font.clone(),
-                                text: text.clone(),
-                                size: font_size,
-                                width: wrap,
-                                height: bounds.height,
-                                scale: self.scale,
-                                glyphs,
-                                quads: spare_quads,
-                                colored: twin_colored,
-                                #[cfg(target_os = "macos")]
-                                smoothing: twin_smoothing.0,
-                                #[cfg(target_os = "macos")]
-                                smoothed_for: twin_smoothing.1,
-                                atlas_epoch: epoch.unwrap_or(0),
-                                last_used: self.frame,
-                                prepared,
-                            };
-                            fresh = Some(shaped);
-                            stats.shaped_nodes += 1;
-                            if let Some(content) = content {
-                                if self.shaped_like.len() >= SHAPED_LIKE {
-                                    self.shaped_like.clear();
-                                }
-                                insert_in::<MODE, _, _>(&mut self.shaped_like, content, item.id);
-                            }
-                        }
-                        // On macOS, its glyphs thickened as its colour has macOS's
-                        // own text thickened: a new colour, new glyphs. Compiled
-                        // only there, so elsewhere this function is as it was.
-                        #[cfg(target_os = "macos")]
-                        {
-                            let held = match fresh.as_mut() {
-                                Some(shaped) => Some(shaped),
-                                None => self.shapes.get_mut(&item.id),
-                            };
-                            if let Some(shaped) = held {
-                                smooth_glyphs(shaped, color);
-                            }
-                        }
-                        let snap = |value: f32| (value * self.scale).round() / self.scale;
-                        // Its box's origin, and its glyphs': right of its box's,
-                        // its lines balanced and centred or right-aligned. In a
-                        // layer turned and rasterized finer, on the pixels it
-                        // shows on (`on_fine_grid`).
-                        let (x, y, glyph_x) = match CURVES && self.fine > 1. {
-                            false => (snap(bounds.x), snap(bounds.y), snap(bounds.x + inset)),
-                            true => self.on_fine_grid(bounds, inset),
-                        };
-                        // Partly outside its clip (a long document scrolled in a
-                        // view): its lines that reach the clip, as quads made this
-                        // frame (`visible_glyphs`), rather than every glyph's.
-                        // (Its box against its clip and the viewport, not their
-                        // intersection with it: an edge worked out again can be
-                        // a rounding off the box's.)
-                        let holds = |outer: Rect| {
-                            outer.x <= bounds.x
-                                && outer.y <= bounds.y
-                                && outer.x + outer.width >= bounds.x + bounds.width
-                                && outer.y + outer.height >= bounds.y + bounds.height
-                        };
-                        let whole =
-                            !self.cull_glyphs || (holds(viewport) && item.clip.is_none_or(holds));
-                        // Find's marks, under the selection.
-                        let marks = scene.text_marks(item.id);
-                        if !marks.is_empty() {
-                            let cull = (!whole).then(|| snap_out(clip, self.scale));
-                            push_marks(&mut quads, scene, &item, bounds, (x, y), self.scale, cull);
-                        }
-                        // A text selection, under the glyphs.
-                        let highlight = scene.text_highlight(item.id);
-                        if let Some(highlight) = highlight {
-                            let cull = (!whole).then(|| snap_out(clip, self.scale));
-                            if highlight.radius > 0. {
-                                push_highlight(
-                                    &mut quads,
-                                    highlight,
-                                    (x, y),
-                                    self.scale,
-                                    item.effects.opacity,
-                                    item.effects.edge_fade,
-                                    cull,
-                                );
-                            } else {
-                                quads.extend(highlight.rects.iter().filter_map(|r| {
-                                    let rect = Rect::new(
-                                        bounds.x + r.x,
-                                        bounds.y + r.y,
-                                        r.width,
-                                        r.height,
-                                    );
-                                    if let Some(limit) = cull
-                                        && rect_outside(rect, limit)
-                                    {
-                                        return None;
-                                    }
-                                    Some(Quad {
-                                        rect: [rect.x, rect.y, rect.width, rect.height],
-                                        uv: [0.; 4],
-                                        color: rgba(highlight.color, item.effects.opacity),
-                                        fade,
-                                        options: [item.effects.edge_fade, 0., 0., 0.],
-                                        shape: [0.; 4],
-                                        border: [0.; 4],
-                                        mask: NO_MASK,
-                                    })
-                                }));
-                            }
-                        }
-                        // Its selected glyphs, in the selected-text colour.
-                        let selected = highlight.filter(|h| h.text_color.is_some());
-                        // On whole device pixels, as a browser draws text: an
-                        // atlas bitmap drawn a fraction off is sampled between
-                        // its texels, and a hinted one-pixel stroke (a minus
-                        // sign) turns into two rows at half strength.
-                        // Plain text's one colour, worked out once for its glyphs.
-                        let plain_color = rgba(color, item.effects.opacity);
-                        // Its quads from the shape's, placed and coloured.
-                        // (One extend, written straight into the room it makes: a
-                        // push a glyph would check that room each time.)
-                        // Its shadows, under it: the last lowest (CSS's list),
-                        // each its glyphs again, moved on whole device pixels.
-                        let shadows = scene.text_shadows(item.id);
-                        let scale = self.scale;
-                        // Blurred: all its shadows placed after, under its glyphs
-                        // (`place_blurred_shadows`), from where they start.
-                        let blurred = shadows.iter().any(|shadow| shadow.blur > 0.);
-                        // Where its shadows' quads went, to be drawn apart.
-                        let shadows_at = std::cell::Cell::new((usize::MAX, 0));
-                        // Rounded span backgrounds (inline code chips): each
-                        // piece rounds on its own box (`round_own_boxes`).
-                        let rounded_spans = rich
-                            .as_ref()
-                            .is_some_and(|rich| rich.runs().iter().any(|run| run.radius > 0.));
-                        // Holding colour glyphs (`COLOR_GLYPH`): its shadows are
-                        // their alphas, as blurred ones are (`place_blurred_shadows`).
-                        let colored_at = std::cell::Cell::new(false);
-                        // Filled with a gradient, as its layer's root: its glyphs
-                        // a mask, its selected ones again above (`gradient_text_quads`).
-                        let filled = match scene.has_text_gradients()
-                            && self.layer_root == Some(item.id)
-                            && item.effects.blur_radius <= 0.
-                        {
-                            true => self.gradient_text_image(scene, item.id, &mut stats)?,
-                            false => None,
-                        };
-                        let glyphs_from = std::cell::Cell::new(0);
-                        let selected_glyphs = std::cell::RefCell::new(Vec::new());
-                        let place = |quads: &mut Vec<Quad>, source: &[TextQuad], colored: bool| {
-                            let from = quads.len();
-                            colored_at.set(colored);
-                            if !shadows.is_empty() {
-                                shadows_at.set((quads.len(), quads.len()));
-                            }
-                            for shadow in shadows.iter().rev().filter(|_| !blurred && !colored) {
-                                let shadow_color = rgba(shadow.color, item.effects.opacity);
-                                place_text_quads(
-                                    quads,
-                                    source,
-                                    x + (shadow.offset.x * scale).round() / scale,
-                                    y + (shadow.offset.y * scale).round() / scale,
-                                    fade,
-                                    item.effects.edge_fade,
-                                    |_| shadow_color,
-                                );
-                            }
-                            if !shadows.is_empty() {
-                                shadows_at.set((shadows_at.get().0, quads.len()));
-                            }
-                            glyphs_from.set(quads.len());
-                            if filled.is_some() {
-                                let mask = [1., 1., 1., item.effects.opacity];
-                                let edge_fade = item.effects.edge_fade;
-                                place_text_quads(
-                                    quads,
-                                    source,
-                                    glyph_x,
-                                    y,
-                                    fade,
-                                    edge_fade,
-                                    |_| mask,
-                                );
-                                if let Some(highlight) = selected {
-                                    let mut chosen = selected_glyphs.borrow_mut();
-                                    place_text_quads(
-                                        &mut chosen,
-                                        source,
-                                        glyph_x,
-                                        y,
-                                        fade,
-                                        edge_fade,
-                                        |cached| {
-                                            (cached.paint[1] > 0.5)
-                                                .then(|| {
-                                                    highlight.glyph_color(
-                                                        inset
-                                                            + cached.rect[0]
-                                                            + cached.rect[2] * 0.5,
-                                                        cached.rect[1] + cached.rect[3] * 0.5,
-                                                    )
-                                                })
-                                                .flatten()
-                                                .map_or([0.; 4], |color| {
-                                                    rgba(color, item.effects.opacity)
-                                                })
-                                        },
-                                    );
-                                    chosen.retain(|quad| quad.color[3] > 0.);
-                                }
-                            // Plain and unselected: one colour, chosen once.
-                            } else if selected.is_none() && rich.is_none() && !colored {
-                                place_text_quads(
-                                    quads,
-                                    source,
-                                    glyph_x,
-                                    y,
-                                    fade,
-                                    item.effects.edge_fade,
-                                    |_| plain_color,
-                                );
-                            } else {
-                                place_text_quads(
-                                    quads,
-                                    source,
-                                    glyph_x,
-                                    y,
-                                    fade,
-                                    item.effects.edge_fade,
-                                    |cached| {
-                                        // A colour glyph keeps its colours, selected
-                                        // or not, with its text's alpha.
-                                        if cached.paint[2] == COLOR_GLYPH {
-                                            let alpha = match rich.is_some() {
-                                                true => cached.color[3] * item.effects.opacity,
-                                                false => plain_color[3],
-                                            };
-                                            return [1., 1., 1., alpha];
-                                        }
-                                        let recolor = selected
-                                            .filter(|_| cached.paint[1] > 0.5)
-                                            .and_then(|h| {
-                                                h.glyph_color(
-                                                    inset + cached.rect[0] + cached.rect[2] * 0.5,
-                                                    cached.rect[1] + cached.rect[3] * 0.5,
-                                                )
-                                            });
-                                        if let Some(color) = recolor {
-                                            rgba(color, item.effects.opacity)
-                                        } else if rich.is_some() {
-                                            [
-                                                cached.color[0],
-                                                cached.color[1],
-                                                cached.color[2],
-                                                cached.color[3] * item.effects.opacity,
-                                            ]
-                                        } else {
-                                            plain_color
-                                        }
-                                    },
-                                );
-                            }
-                            if rounded_spans {
-                                round_own_boxes(&mut quads[from..]);
-                            }
-                        };
-                        // Its shape as it was, inside its clip and with the atlas it
-                        // was placed in: its quads, borrowed where they are kept.
-                        if whole
-                            && let Some(mut shaped) =
-                                fresh.take_if(|shaped| shaped.atlas_epoch == self.atlas_epoch)
-                        {
-                            // (A twin's, placed in this atlas already.)
-                            place(&mut quads, &shaped.quads, shaped.colored);
-                            glyphs_alone = marks.is_empty()
-                                && highlight.is_none()
-                                && shaped.decorations.is_empty();
-                            shaped.last_used = self.frame;
-                            self.shaped_bytes += shaped.bytes();
-                            self.shapes.insert(item.id, shaped);
-                        } else if whole
-                            && fresh.is_none()
-                            && let Some(shaped) = self.shapes.get_mut(&item.id)
-                            && shaped.atlas_epoch == self.atlas_epoch
-                        {
-                            place(&mut quads, &shaped.quads, shaped.colored);
-                            glyphs_alone = marks.is_empty()
-                                && highlight.is_none()
-                                && shaped.decorations.is_empty();
-                            shaped.last_used = self.frame;
-                        } else {
-                            let mut shaped = match fresh {
-                                Some(shaped) => shaped,
-                                None => {
-                                    let shaped = self.shapes.remove(&item.id).unwrap();
-                                    self.shaped_bytes -= shaped.bytes();
-                                    shaped
-                                }
-                            };
-                            let partial = !whole
-                                && self.visible_lines(
-                                    &shaped,
-                                    clip,
-                                    (x, glyph_x, y, bounds),
-                                    shadows,
-                                    font_size,
-                                    &mut stats,
-                                )?;
-                            if !partial && shaped.atlas_epoch != self.atlas_epoch {
-                                shaped.quads.clear();
-                                shaped.quads.extend(
-                                    shaped
-                                        .decorations
-                                        .iter()
-                                        .filter(|d| d.background)
-                                        .map(rich_decoration_quad),
-                                );
-                                shaped.quads.reserve(shaped.glyphs.len());
-                                shaped.colored = false;
-                                #[cfg(target_os = "macos")]
-                                self.end_ahead();
-                                for glyph in &shaped.glyphs {
-                                    #[cfg(target_os = "macos")]
-                                    let ahead = glyphs_after(&shaped.glyphs, glyph);
-                                    #[cfg(not(target_os = "macos"))]
-                                    let ahead = ();
-                                    if let Some(a) =
-                                        self.glyph::<MODE>(glyph.key, ahead, &mut stats)?
-                                    {
-                                        shaped.colored |= a.color;
-                                        shaped.quads.push(TextQuad {
-                                            rect: [
-                                                (glyph.x + a.left as f32) / self.scale,
-                                                (glyph.y - a.top as f32) / self.scale,
-                                                a.width as f32 / self.scale,
-                                                a.height as f32 / self.scale,
-                                            ],
-                                            uv: [
-                                                a.x as f32 / self.atlas_size as f32,
-                                                a.y as f32 / self.atlas_size as f32,
-                                                a.width as f32 / self.atlas_size as f32,
-                                                a.height as f32 / self.atlas_size as f32,
-                                            ],
-                                            color: shaped.rich.as_ref().map_or([0.; 4], |rich| {
-                                                rgba(rich.runs()[glyph.run].color, 1.)
-                                            }),
-                                            paint: [
-                                                0.,
-                                                glyph_texture(a.color, self.scale),
-                                                if a.color { COLOR_GLYPH } else { 0. },
-                                                0.,
-                                            ],
-                                        });
-                                    }
-                                }
-                                #[cfg(target_os = "macos")]
-                                self.end_ahead();
-                                for decoration in
-                                    shaped.decorations.iter().filter(|d| !d.background)
-                                {
-                                    self.line_quads(
-                                        decoration,
-                                        shaped.rich.as_deref(),
-                                        &mut shaped.quads,
-                                        &mut stats,
-                                    )?;
-                                }
-                                shaped.atlas_epoch = self.atlas_epoch;
-                                stats.geometry_rebuilds += 1;
-                            }
-                            let visible = std::mem::take(&mut self.visible_glyphs);
-                            let colored = match partial {
-                                true => self.visible_colored,
-                                false => shaped.colored,
-                            };
-                            place(
+                        if !TEXT {
+                            let Some((alone, shadows, gradient)) = self.text_item::<MODE, CURVES>(
+                                scene,
+                                &item,
+                                kind,
+                                (bounds, clip, viewport, fade),
                                 &mut quads,
-                                if partial { &visible } else { &shaped.quads },
-                                colored,
-                            );
-                            glyphs_alone = marks.is_empty()
-                                && highlight.is_none()
-                                && shaped.decorations.is_empty();
-                            self.visible_glyphs = visible;
-                            shaped.last_used = self.frame;
-                            let bytes = shaped.bytes();
-                            if bytes <= SHAPE_BUDGET {
-                                let mut used = self.shaped_bytes;
-                                while self.shapes.len() >= 1024 || used + bytes > SHAPE_BUDGET {
-                                    let Some(id) = self
-                                        .shapes
-                                        .iter()
-                                        .min_by_key(|(_, s)| s.last_used)
-                                        .map(|(id, _)| *id)
-                                    else {
-                                        break;
-                                    };
-                                    used -= self.shapes.remove(&id).unwrap().bytes();
-                                }
-                                self.shaped_bytes = used + bytes;
-                                self.shapes.insert(item.id, shaped);
-                            }
-                        }
-                        let (at, mut end) = shadows_at.get();
-                        if at != usize::MAX {
-                            if blurred || colored_at.get() {
-                                end = at
-                                    + self.place_blurred_shadows(
-                                        &mut quads,
-                                        at,
-                                        (item.id, stale),
-                                        shadows,
-                                        (x, y, fade),
-                                        (item.effects.edge_fade, item.effects.opacity),
-                                        &mut stats,
-                                    )?;
-                            }
-                            shadow_quads = (at as u32, end as u32);
-                        }
-                        if let Some(image) = filled {
-                            // (Blurred shadows went in where its glyphs started.)
-                            let glyphs = match shadow_quads.1 > shadow_quads.0 {
-                                true => shadow_quads.1 as usize,
-                                false => glyphs_from.get(),
+                                &mut stats,
+                            )?
+                            else {
+                                continue;
                             };
-                            gradient_text = Some((image, glyphs, selected_glyphs.into_inner()));
-                            glyphs_alone = false;
+                            (glyphs_alone, shadow_quads, gradient_text) =
+                                (alone, shadows, gradient);
+                        } else {
+                            text_arm!(
+                                self,
+                                scene,
+                                item,
+                                kind,
+                                bounds,
+                                clip,
+                                viewport,
+                                fade,
+                                quads,
+                                stats,
+                                glyphs_alone,
+                                shadow_quads,
+                                gradient_text,
+                                continue
+                            );
                         }
                     }
                     NodeKind::Container(_) => {}
@@ -17025,8 +17364,17 @@ impl GpuRenderer {
     /// The bytes image textures may hold: four of this window's frames, and
     /// at least `IMAGE_TEXTURES`. With images held at the size they are
     /// drawn, what shows at once is bounded by the window, not the files.
+    /// And as much as kept files' decoded copies may hold, once a host bounds
+    /// them (`zgx::image::set_decoded_budget`): a scroll through more pictures
+    /// than four frames show draws them again from their textures, not
+    /// uploading each again from its copy. At rest the textures go back to
+    /// those near the window (`trim_images`), as the copies go.
     fn image_budget(&self) -> usize {
-        (self.width as usize * self.height as usize * 4 * 4).max(IMAGE_TEXTURES)
+        let frames = (self.width as usize * self.height as usize * 4 * 4).max(IMAGE_TEXTURES);
+        match zgx::image::decoded_budget() {
+            usize::MAX => frames,
+            decoded => frames.max(decoded),
+        }
     }
     /// Whether a frame's budget has anything to share (`images_to_share`).
     fn images_share(&mut self) {
@@ -17620,13 +17968,11 @@ impl GpuRenderer {
             .map(|e| u64::from(e.width + 2) * u64::from(e.height + 2))
             .sum()
     }
-    /// macOS: whether most of the atlas's glyphs no text holds are those of
-    /// glyphs it does hold at another font smoothing level (a colour
-    /// animating through the levels, its text the same): given back, they
-    /// leave the room they took, as no new text would. Off macOS there are
-    /// no levels.
+    /// macOS, Windows and Linux: whether most of the atlas's glyphs no text
+    /// holds are those of glyphs it does hold at another smoothing level (a
+    /// colour animating through the levels, its text the same): given back,
+    /// they leave the room they took, as no new text would.
     fn levels_replaced(&self) -> bool {
-        #[cfg(target_os = "macos")]
         {
             let level = |key: &AtlasKey| AtlasKey {
                 words: [
@@ -17653,8 +17999,6 @@ impl GpuRenderer {
             }
             replaced * 2 >= unheld && unheld > 0
         }
-        #[cfg(not(target_os = "macos"))]
-        false
     }
     /// The glyphs of the text the renderer holds (`shapes`).
     fn held_glyphs(&self) -> FxHashSet<AtlasKey> {
@@ -18140,6 +18484,34 @@ impl GpuRenderer {
         ahead: Ahead<'_>,
         stats: &mut GpuStats,
     ) -> Result<Option<AtlasEntry>, GpuError> {
+        // Glyphs' coverage kept for their other classes (`text::glyph_coverage`),
+        // out of the swash cache while one is lent from it; once glyphs of
+        // two classes are drawn (`glyph_classes`): text all in one keeps none.
+        let level = (key.flags & cosmic_text::CacheKeyFlags::SMOOTHING).bits() >> 6;
+        self.glyph_classes |= 1 << (level & 31);
+        let mut kept = (!self.glyph_classes.is_power_of_two())
+            .then(|| std::mem::take(&mut self.swash.image_cache));
+        let entry = self.raster_glyph_from(key, ahead, stats, kept.as_mut());
+        if let Some(kept) = kept {
+            self.swash.image_cache = kept;
+        }
+        entry
+    }
+    /// `raster_glyph` with its kept coverage.
+    #[inline(always)]
+    fn raster_glyph_from(
+        &mut self,
+        key: CacheKey,
+        ahead: Ahead<'_>,
+        stats: &mut GpuStats,
+        kept: Option<
+            &mut std::collections::HashMap<
+                CacheKey,
+                Option<cosmic_text::SwashImage>,
+                impl std::hash::BuildHasher,
+            >,
+        >,
+    ) -> Result<Option<AtlasEntry>, GpuError> {
         if self.entries.len() >= 8192 {
             self.warn("more than 8192 glyphs in a frame: the rest aren't drawn");
             return Ok(None);
@@ -18152,16 +18524,18 @@ impl GpuRenderer {
         }
         #[cfg(target_os = "macos")]
         let image = match self.drawn_ahead.remove(&AtlasKey::from(key)) {
-            Some(drawn) => drawn,
-            None => text::glyph_image(&mut self.swash, &mut self.fonts.borrow_mut(), key),
+            Some(drawn) => drawn.map(|image| (std::borrow::Cow::Owned(image), None)),
+            None => text::glyph_coverage(&mut self.swash, &mut self.fonts.borrow_mut(), key, kept),
         };
-        // Elsewhere one at a time, as they're met.
+        // Elsewhere one at a time, as they're met. (A mask's coverage comes
+        // with the table giving it Chrome's contrast, taken as it's copied
+        // into the atlas: `text::glyph_coverage`.)
         #[cfg(not(target_os = "macos"))]
         let (image, ()) = (
-            text::glyph_image(&mut self.swash, &mut self.fonts.borrow_mut(), key),
+            text::glyph_coverage(&mut self.swash, &mut self.fonts.borrow_mut(), key, kept),
             ahead,
         );
-        let Some(image) = image else {
+        let Some((image, contrast)) = image else {
             self.entries.insert(AtlasKey::from(key), None);
             return Ok(None);
         };
@@ -18176,16 +18550,12 @@ impl GpuRenderer {
         let cell = self.atlas_cell(p.width, p.height, |rgba| {
             let row_start = |row: u32| ((row + 1) * cell_width + 1) as usize * 4;
             match image.content {
-                SwashContent::Mask => {
-                    for (row, alphas) in image.data.chunks_exact(p.width as usize).enumerate() {
-                        let start = row_start(row as u32);
-                        for (texel, alpha) in
-                            rgba[start..].as_chunks_mut::<4>().0.iter_mut().zip(alphas)
-                        {
-                            texel.copy_from_slice(&[255, 255, 255, *alpha]);
-                        }
+                SwashContent::Mask => match contrast {
+                    Some(table) => {
+                        mask_texels(rgba, &image.data, p.width, |a| table[usize::from(a)]);
                     }
-                }
+                    None => mask_texels(rgba, &image.data, p.width, |a| a),
+                },
                 SwashContent::Color => {
                     let bytes = p.width as usize * 4;
                     for (row, texels) in image.data.chunks_exact(bytes).enumerate() {
@@ -20146,6 +20516,48 @@ impl GpuRenderer {
         }
         Ok(PresentationStatus::Presented)
     }
+    /// At rest, give back the textures of pictures no node shows within
+    /// `margin` of being seen (a screen past the window, each way): a list
+    /// scrolled through keeps its pictures' textures while it scrolls (up
+    /// to their budget), and only those a scroll would come back to first
+    /// stay once it stops. One shown again uploads again (decoded again
+    /// first, once its pixels went too). The bytes given back.
+    #[doc(hidden)]
+    pub fn trim_images(&mut self, scene: &Scene, margin: f32) -> usize {
+        // Walked here, once a rest: what nodes show now, wherever they are.
+        let mut near = FxHashSet::default();
+        let mut shown = FxHashSet::default();
+        for item in scene.paint_items() {
+            let Some(id) = shown_image(item.kind) else {
+                continue;
+            };
+            shown.insert(id);
+            if !near.contains(&id)
+                && scene.layout_visible(item.id)
+                && scene.shows_within(item.id, margin)
+            {
+                near.insert(id);
+            }
+        }
+        let far: Vec<u64> = (self.images.keys())
+            .filter(|id| shown.contains(*id) && !near.contains(*id))
+            .filter(|id| !self.images_outgoing.contains_key(*id))
+            .copied()
+            .collect();
+        let mut freed = 0;
+        for id in far {
+            self.image_drawn.remove(&id);
+            if let Some(entry) = self.images.remove(&id) {
+                freed += entry.1;
+            }
+        }
+        if freed > 0 {
+            let images = &self.images;
+            self.images_softer.retain(|id, _| images.contains_key(id));
+            self.images_share();
+        }
+        freed
+    }
     /// Release memory that only animation needs: filter scratch textures,
     /// idle vertex buffers and, on macOS, Core Animation's pool of window-sized
     /// drawables (two of three, ~13 MB each at 5K). The window keeps showing
@@ -20154,8 +20566,10 @@ impl GpuRenderer {
     pub fn trim(&mut self) {
         // Glyphs no text holds any more: given up, their cells free.
         self.free_glyphs();
-        // Hinted outlines, kept for a glyph rasterized again.
+        // Hinted outlines, kept for a glyph rasterized again, and glyphs'
+        // coverage, kept for their other colours' (`text::glyph_image`).
         self.swash.release_hinted();
+        self.swash.image_cache = Default::default();
         self.backdrop = None;
         #[cfg(d3d11)]
         if let Some(state) = &mut self.d3d11 {
@@ -20286,6 +20700,9 @@ impl GpuRenderer {
         // Core Text's fonts, and the glyphs it keeps with them.
         #[cfg(target_os = "macos")]
         zgx_text::rest_core_text_glyphs();
+        // DirectWrite's faces.
+        #[cfg(windows)]
+        zgx_text::rest_direct_write_glyphs();
         self.text_cache
             .borrow_mut()
             .rest(self.shapes.values().filter_map(|shaped| shaped.prepared));
@@ -22145,7 +22562,50 @@ fn ramp_image(key: &RampKey) -> Result<zgx::image::ImageData, GpuError> {
     let (width, height) = if key.vertical { (1, RAMP) } else { (RAMP, 1) };
     zgx::image::ImageData::new(width, height, pixels).map_err(|e| GpuError(e.into()))
 }
+/// The box laid out at `layout` (`Scene::layout_bounds`), moved as the
+/// walk moved it to `bounds`: where the walk snapped it to whole device
+/// pixels at `pixels` (`Scene::snapped_bounds`), the box before that.
+fn laid_box(bounds: Rect, layout: Rect, pixels: f32) -> Rect {
+    let (left, top) = (on_pixel(layout.x, pixels), on_pixel(layout.y, pixels));
+    let (right, bottom) = (
+        on_pixel(layout.x + layout.width, pixels),
+        on_pixel(layout.y + layout.height, pixels),
+    );
+    // Snapped to `bounds`' size: moved by its translations since.
+    match right - left == bounds.width && bottom - top == bounds.height {
+        true => Rect::new(
+            bounds.x - left + layout.x,
+            bounds.y - top + layout.y,
+            layout.width,
+            layout.height,
+        ),
+        false => bounds,
+    }
+}
+/// `at` on its nearest device pixel at `pixels`, half a pixel going right
+/// or down, as Blink rounds an edge (`LayoutUnit::Round`); on its pixel
+/// already, as it is.
+fn on_pixel(at: f32, pixels: f32) -> f32 {
+    let pixel = (at * pixels + 0.5).floor();
+    match (at * pixels - pixel).abs() < 1e-3 {
+        true => at,
+        false => pixel / pixels,
+    }
+}
+/// Node `id`'s background `image`, fitted, in its box at `bounds` (as the
+/// walk painted it), as Blink places a background that doesn't repeat
+/// (`BackgroundImageGeometry::SetNoRepeatX`): its size from the painted
+/// box. Along a side it fits in, it is moved in from the box as laid out
+/// (by what's left of that box's length) and its edges then snapped to
+/// whole device pixels; along one it overflows, it lies under the painted
+/// box, cropped. Moved in from the
+/// painted box instead, a picture centred in a box 10 points in at 1.25x
+/// lay half a pixel off Chrome's, resampled.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn background_quad(
+    scene: &Scene,
+    id: NodeId,
     image: &zgx::image::ImageData,
     fit: zgx::style::ObjectFit,
     style: &zgx::scene::QuadStyle,
@@ -22171,12 +22631,26 @@ fn background_quad(
             (source_w * scale, source_h * scale)
         }
     };
-    let placed = Rect::new(
-        bounds.x + (bounds.width - width) / 2.,
-        bounds.y + (bounds.height - height) / 2.,
-        width,
-        height,
-    );
+    let pixels = scene.pixel_scale();
+    let laid = match pixels > 0. {
+        true => laid_box(bounds, scene.layout_bounds(id), pixels),
+        false => bounds,
+    };
+    // Along one side, from the painted box's start and length and the laid
+    // out box's: where it starts, and its length.
+    let side = |painted: (f32, f32), laid: (f32, f32), length: f32| {
+        let offset = (laid.1 - length) / 2.;
+        match offset > 0. && pixels > 0. {
+            true => {
+                let start = on_pixel(laid.0 + offset, pixels);
+                (start, on_pixel(laid.0 + offset + length, pixels) - start)
+            }
+            false => (painted.0 + (painted.1 - length) / 2., length),
+        }
+    };
+    let (x, width) = side((bounds.x, bounds.width), (laid.x, laid.width), width);
+    let (y, height) = side((bounds.y, bounds.height), (laid.y, laid.height), height);
+    let placed = Rect::new(x, y, width, height);
     let shown = placed.intersection(bounds)?;
     let fade = [bounds.x, bounds.y, bounds.width, bounds.height];
     Some(Quad {
@@ -22932,7 +23406,8 @@ fn push_insets(
     ]) {
         *corner = (*corner - inset).max(0.);
     }
-    for s in shadows.iter().filter(|s| s.color.3 > 0) {
+    // CSS's order: the first on top, so it draws last.
+    for s in shadows.iter().rev().filter(|s| s.color.3 > 0) {
         let spread = if s.spread.is_finite() { s.spread } else { 0. };
         let fade = [bounds.x, bounds.y, bounds.width, bounds.height];
         if s.blur_radius > 0. && s.blur_radius.is_finite() {
@@ -24451,7 +24926,9 @@ pub fn plain_glyph_places(
         return None;
     }
     let laid = cache.layout_plain(fonts, text, font_size, font, Some(wrap));
-    let glyphs = styled_glyphs::<false>(Vec::new(), laid.runs(Some(height)), scale, 1., |_, _| 0);
+    let glyphs = styled_glyphs::<false>(Vec::new(), laid.runs(Some(height)), scale, 1., |_, _| {
+        (0, 0)
+    });
     let underlines = font.underline.map_or_else(Vec::new, |line| {
         text::plain_underlines(laid.runs(Some(height)), font_size, line, scale)
             .into_iter()
@@ -24505,6 +24982,7 @@ pub fn rich_glyph_places(
             Some(rich),
             scale,
             1.,
+            None,
         );
         let decorations =
             text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts, scale);
@@ -24518,6 +24996,7 @@ pub fn rich_glyph_places(
         Some(rich),
         scale,
         1.,
+        None,
     );
     let decorations = text::rich_decorations(&buffer, rich, fonts, scale);
     (places(glyphs), decorations, None)
@@ -26551,10 +27030,10 @@ mod atlas_glyph_errors_tests {
                 .collect(),
             quads: Vec::new(),
             colored: false,
+            smoothing: UNKEYED,
+            smoothed_for: 0,
             #[cfg(target_os = "macos")]
-            smoothing: None,
-            #[cfg(target_os = "macos")]
-            smoothed_for: None,
+            phase: 0,
             atlas_epoch: 0,
             last_used: 0,
             prepared: None,

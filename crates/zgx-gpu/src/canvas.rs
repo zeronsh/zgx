@@ -1,6 +1,7 @@
 //! Shared bounded vector raster cache. Rasterization only follows changed content,
 //! allocated size or device scale; GPU upload uses ordinary retained image identity.
 use crate::GpuError;
+use crate::decoration::Attached;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock, Weak},
@@ -37,6 +38,10 @@ struct Entry {
     /// How long it took to make on the frame: a change to a drawing slower
     /// than a frame waits is made off it (`get_panned`).
     took: std::time::Duration,
+    /// For a decoration with a layer laid over the window or its scroll
+    /// content (`BackgroundAttachment::Fixed`, `Local`), their boxes from
+    /// its own, as drawn (`attached_area`).
+    attached: Option<Attached>,
 }
 /// A raster drawn to be panned: a region of the drawing under one zoom, in
 /// the box's device pixels under the view it was first drawn under.
@@ -183,6 +188,13 @@ struct Zoom {
     /// drawing changing every frame still shows anew as each lands.
     change: bool,
 }
+/// A raster's side `points` long at `scale`: its device pixels, rounded up.
+/// A whole number a hair over (f32's error in a box snapped to pixels:
+/// 44.800003 points at 1.25x are 56.000004) is that number, not one pixel
+/// more, which the raster drawn over the box would be squeezed out of.
+fn device_pixels(points: f32, scale: f32) -> f32 {
+    (points * scale - 1e-3).ceil()
+}
 impl Zoom {
     /// `canvas`'s raster under `view` in a `width` by `height` box at
     /// `scale`, made off the frame from `due` on (in its own rasterizer, in
@@ -196,8 +208,8 @@ impl Zoom {
         fonts: CanvasFonts,
     ) -> Self {
         let size = [
-            (width * scale).ceil() as i32,
-            (height * scale).ceil() as i32,
+            device_pixels(width, scale) as i32,
+            device_pixels(height, scale) as i32,
         ];
         let done: Arc<Mutex<Option<Made>>> = Arc::default();
         let cancel: Arc<std::sync::atomic::AtomicBool> = Arc::default();
@@ -596,6 +608,13 @@ fn commands_bounds(commands: &[Draw]) -> Option<[f32; 4]> {
                 (0., 0.),
             ),
             Draw::Image { rect, .. } => within(&Path::rectangle(*rect), 0., (0., 0.)),
+            Draw::ImagePattern {
+                tile, repeat, area, ..
+            } => {
+                if let Some(cover) = zgx::canvas::pattern_cover(*tile, *repeat, *area) {
+                    within(&Path::rectangle(cover), 0., (0., 0.));
+                }
+            }
             // Grown by its spread and blurred three sigmas out.
             Draw::Shadow {
                 path,
@@ -609,6 +628,7 @@ fn commands_bounds(commands: &[Draw]) -> Option<[f32; 4]> {
                 (offset.x, offset.y),
             ),
             Draw::Clip { .. } | Draw::Restore => {}
+            _ => {}
         }
     }
     out
@@ -880,6 +900,10 @@ pub struct CanvasCache {
     issues: Vec<String>,
     /// What one that didn't draw is drawn with: a pixel, placed nowhere.
     nothing: Option<Arc<ImageData>>,
+    /// Decorations with a layer laid over the window or their scroll
+    /// content, by node, and those boxes from theirs as drawn: what
+    /// `attached_moved` checks.
+    attached: HashMap<NodeId, Attached>,
 }
 impl CanvasCache {
     /// Draw the text of canvases that draw it into their raster
@@ -997,55 +1021,83 @@ impl CanvasCache {
         height: f32,
         scale: f32,
     ) -> Result<Raster, GpuError> {
-        self.clock = self.clock.wrapping_add(1);
-        if let Some(entry) = self.entries.get_mut(&node)
-            && entry.decoration.as_ref() == Some(style)
-            && entry.width == width
-            && entry.height == height
-            && entry.scale == scale
-        {
-            entry.used = self.clock;
-            return Ok(entry.raster());
-        }
-        let canvas = Arc::new(crate::decoration::canvas_at(style, width, height, scale)?);
-        let image = self.get(node, &canvas, width, height, scale)?;
-        if let Some(entry) = self.entries.get_mut(&node) {
-            entry.decoration = Some(style.clone());
-        }
-        Ok(image)
+        self.get_decoration_on(node, style, None, width, height, scale, None)
     }
-    /// `get_decoration`, its corners on `curve`: for frames of scenes with
-    /// continuous corners. (`forget_curved` drops what it drew on another
-    /// curve, for `get_decoration` once none are left.)
+    /// `get_decoration`, its corners on `curve` if given (for frames of
+    /// scenes with continuous corners; `forget_curved` drops what it drew on
+    /// another curve, for `get_decoration` once none are left), and a layer
+    /// laid over the window or its scroll content laid over `scene`'s
+    /// (`attached_area`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_decoration_on(
         &mut self,
         node: NodeId,
         style: &zgx::scene::QuadStyle,
-        curve: zgx::decoration::CornerCurve,
+        curve: Option<zgx::decoration::CornerCurve>,
         width: f32,
         height: f32,
         scale: f32,
+        scene: Option<&Scene>,
     ) -> Result<Raster, GpuError> {
         self.clock = self.clock.wrapping_add(1);
         if let Some(entry) = self.entries.get_mut(&node)
             && entry.decoration.as_ref() == Some(style)
-            && entry.curve == curve
+            && curve.is_none_or(|curve| entry.curve == curve)
             && entry.width == width
             && entry.height == height
             && entry.scale == scale
+            && (entry.attached.is_none() || entry.attached == attached_area(scene, node, style))
         {
             entry.used = self.clock;
             return Ok(entry.raster());
         }
+        let attached = attached_area(scene, node, style);
+        let curve = curve.unwrap_or_default();
         let canvas = Arc::new(crate::decoration::canvas_on(
-            style, curve, width, height, scale,
+            style, curve, width, height, scale, attached,
         )?);
         let image = self.get(node, &canvas, width, height, scale)?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
             entry.curve = curve;
+            entry.attached = attached;
         }
+        match attached {
+            Some(area) => self.attached.insert(node, area),
+            None => self.attached.remove(&node),
+        };
         Ok(image)
+    }
+    /// `damage` and the boxes whose decoration lays a layer over the window
+    /// or their scroll content and that have moved against it since drawn
+    /// (scrolled), each where it is now: what a frame draws, as their layer
+    /// stays put while they move, or moves with what they hold. Those gone
+    /// from `scene` are forgotten.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn attached_moved(
+        &mut self,
+        scene: &Scene,
+        damage: &[zgx::scene::Rect],
+    ) -> Vec<zgx::scene::Rect> {
+        let mut moved = damage.to_vec();
+        self.attached.retain(|&node, drawn| {
+            if !scene.contains(node) {
+                return false;
+            }
+            let bounds = scene.bounds(node);
+            if attached_from(scene, node, bounds) != *drawn {
+                moved.push(bounds);
+            }
+            true
+        });
+        moved
+    }
+    /// Whether any decoration lays a layer over the window or its scroll
+    /// content (`attached_moved`).
+    #[inline]
+    pub(crate) fn has_attached(&self) -> bool {
+        !self.attached.is_empty()
     }
     /// `canvas` rasterized for `node` at `width` by `height` logical points and
     /// `scale`, from the cache while unchanged.
@@ -1165,8 +1217,8 @@ impl CanvasCache {
             ));
         }
         let size = [
-            (width * scale).ceil() as i32,
-            (height * scale).ceil() as i32,
+            device_pixels(width, scale) as i32,
+            device_pixels(height, scale) as i32,
         ];
         self.clock = self.clock.wrapping_add(1);
         if !wait {
@@ -1587,6 +1639,7 @@ impl CanvasCache {
                 used: self.clock,
                 panned,
                 took,
+                attached: None,
             },
         );
         self.rasterizations += 1;
@@ -1595,6 +1648,61 @@ impl CanvasCache {
             pixels: Some(image),
         }
     }
+}
+/// The window's box and `node`'s scroll content's from `node`'s (in its own
+/// points: where its top left corner is the origin), if `style` lays a
+/// layer over either (`BackgroundAttachment::Fixed`, `Local`) and `scene`
+/// says where they are.
+fn attached_area(
+    scene: Option<&Scene>,
+    node: NodeId,
+    style: &zgx::scene::QuadStyle,
+) -> Option<Attached> {
+    let scene = scene?;
+    let Some(zgx::decoration::Background::Layers(layers)) =
+        style.decoration.as_deref()?.background.as_ref()
+    else {
+        return None;
+    };
+    let scrolls = zgx::decoration::BackgroundAttachment::Scroll;
+    if layers
+        .layers
+        .iter()
+        .all(|layer| layer.attachment == scrolls)
+        || !scene.contains(node)
+    {
+        return None;
+    }
+    Some(attached_from(scene, node, scene.bounds(node)))
+}
+/// The window's box (its root's) and `node`'s scroll content's, if it has
+/// one, from `bounds`' (`node`'s, in the window's points, as
+/// `Scene::bounds` gives them).
+fn attached_from(scene: &Scene, node: NodeId, bounds: zgx::scene::Rect) -> Attached {
+    let window = scene.layout_bounds(scene.root());
+    let from = |rect: zgx::scene::Rect| {
+        zgx::scene::Rect::new(
+            rect.x - bounds.x,
+            rect.y - bounds.y,
+            rect.width,
+            rect.height,
+        )
+    };
+    Attached {
+        window: from(window),
+        content: scroll_content(scene, node).map(|content| from(scene.bounds(content))),
+    }
+}
+/// What `node` scrolls, if it's a scroll view: the scroll content
+/// (`Scene::is_scroll_content`) among its children or theirs (a view's
+/// viewport holds it).
+fn scroll_content(scene: &Scene, node: NodeId) -> Option<NodeId> {
+    let children = scene.children(node);
+    children
+        .iter()
+        .chain(children.iter().flat_map(|&child| scene.children(child)))
+        .copied()
+        .find(|&child| scene.is_scroll_content(child))
 }
 /// Whether `node` is in the scene, a canvas or a decorated box.
 fn draws_raster(scene: &Scene, node: NodeId) -> bool {
@@ -1773,6 +1881,80 @@ fn path(path: &Path) -> Option<sk::Path> {
     }
     builder.finish()
 }
+/// `image`'s pixels, premultiplied, as tiny-skia draws them.
+fn premultiplied(image: &ImageData) -> Result<sk::Pixmap, GpuError> {
+    let mut premultiplied = image.pixels().to_vec();
+    if !image.is_premultiplied() {
+        for p in premultiplied.as_chunks_mut::<4>().0 {
+            let alpha = u16::from(p[3]);
+            for channel in &mut p[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+        }
+    }
+    let size = sk::IntSize::from_wh(image.width(), image.height())
+        .ok_or_else(|| GpuError("invalid canvas image".into()))?;
+    sk::Pixmap::from_vec(premultiplied, size).ok_or_else(|| GpuError("invalid canvas image".into()))
+}
+/// `image` stretched to `tile` and repeated over `area` as `repeat` says
+/// (`Draw::ImagePattern`): one pattern, sampled where each pixel falls, so
+/// copies meet without a seam. A picture with no pixels to read draws
+/// nothing.
+fn draw_image_pattern(
+    pixmap: &mut sk::Pixmap,
+    image: &ImageData,
+    (tile, repeat, area, opacity): (zgx::scene::Rect, (bool, bool), zgx::scene::Rect, f32),
+    transform: sk::Transform,
+    clip: Option<&sk::Mask>,
+) -> Result<(), GpuError> {
+    if ![tile.x, tile.y, tile.width, tile.height, opacity]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err(GpuError("invalid canvas image".into()));
+    }
+    let Some(cover) = zgx::canvas::pattern_cover(tile, repeat, area) else {
+        return Ok(());
+    };
+    if tile.width <= 0.
+        || tile.height <= 0.
+        || opacity <= 0.
+        || image.pixels().len() != image.width() as usize * image.height() as usize * 4
+    {
+        return Ok(());
+    }
+    let picture = premultiplied(image)?;
+    let (source_w, source_h) = (image.width() as f32, image.height() as f32);
+    // (One spread both ways: where it lies once, `cover` keeps to its row
+    // or column.)
+    let spread = match repeat {
+        (false, false) => sk::SpreadMode::Pad,
+        _ => sk::SpreadMode::Repeat,
+    };
+    let paint = sk::Paint {
+        shader: sk::Pattern::new(
+            picture.as_ref(),
+            spread,
+            sk::FilterQuality::Bilinear,
+            opacity.min(1.),
+            sk::Transform::from_row(
+                tile.width / source_w,
+                0.,
+                0.,
+                tile.height / source_h,
+                tile.x,
+                tile.y,
+            ),
+        ),
+        ..Default::default()
+    };
+    let shown = sk::PathBuilder::from_rect(
+        sk::Rect::from_xywh(cover.x, cover.y, cover.width, cover.height)
+            .ok_or_else(|| GpuError("invalid canvas image".into()))?,
+    );
+    pixmap.fill_path(&shown, &paint, sk::FillRule::Winding, transform, clip);
+    Ok(())
+}
 /// `image` drawn in `rect` as `fit` fills it, centred, cut to `rect`
 /// rounded by `radius`, at `opacity` (`Draw::Image`). A picture with no
 /// pixels to read (a GPU view's frame) draws nothing.
@@ -1822,19 +2004,7 @@ fn draw_image(
     let Some(shown) = placed.intersection(rect) else {
         return Ok(());
     };
-    let mut premultiplied = pixels.to_vec();
-    if !image.is_premultiplied() {
-        for p in premultiplied.as_chunks_mut::<4>().0 {
-            let alpha = u16::from(p[3]);
-            for channel in &mut p[..3] {
-                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
-            }
-        }
-    }
-    let size = sk::IntSize::from_wh(image.width(), image.height())
-        .ok_or_else(|| GpuError("invalid canvas image".into()))?;
-    let picture = sk::Pixmap::from_vec(premultiplied, size)
-        .ok_or_else(|| GpuError("invalid canvas image".into()))?;
+    let picture = premultiplied(image)?;
     // Sampled linearly, as the GPU samples `ui.image`'s pixels (bicubic took
     // three times as long here).
     let paint = sk::Paint {
@@ -2333,6 +2503,14 @@ fn draw_label(
         true => 1.,
         false => crate::SUPERSAMPLED,
     };
+    let upright = label.transform == zgx::affine::Affine::IDENTITY;
+    // An upright text's glyphs placed as the GPU renderer places them: on
+    // macOS a quarter of a pixel along by their place within it
+    // (`text_origin`). A turned one's, finer, as laid out.
+    let (left, phase) = match upright {
+        true => crate::text_origin((view.x + x * view.scale) * scale),
+        false => (0., 0),
+    };
     let glyphs = rasterize_scaled(
         text,
         &label.text.text,
@@ -2343,6 +2521,7 @@ fn draw_label(
         zoom * fine,
         fine,
         label.text.color,
+        phase,
     );
     // An upright text wholly within its clip's box (inside its corners)
     // needs no mask; one wholly past it, no drawing.
@@ -2397,8 +2576,8 @@ fn draw_label(
         }
         Some(mask)
     });
-    if label.transform == zgx::affine::Affine::IDENTITY {
-        let left = whole((view.x + x * view.scale) * scale) - origin.0;
+    if upright {
+        let left = whole(left) - origin.0;
         let top = whole((view.y + y * view.scale) * scale) - origin.1;
         blend_glyphs(
             pixmap,
@@ -2505,10 +2684,13 @@ fn blend_glyphs(
     mask: Option<&sk::Mask>,
 ) {
     // A mask's coverage firmed below 2x by how light the text is, as
-    // `draw.wgsl`'s `firm` does (not on Linux: `FIRMS_GLYPHS`).
+    // `draw.wgsl`'s `firm` does (not on Linux or
+    // Windows, whose masks came with Chrome's contrast: `rasterize_scaled`).
     let (r, g, b) = (label.color.0, label.color.1, label.color.2);
     let light = (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)) / 255.;
-    let firmness = if !cfg!(target_os = "linux") && zoom < crate::SHARP_TEXT_BELOW {
+    let firmness = if !cfg!(any(target_os = "linux", target_os = "windows"))
+        && zoom < crate::SHARP_TEXT_BELOW
+    {
         (light * 2.).clamp(0., 1.)
     } else {
         0.
@@ -2580,8 +2762,9 @@ fn label_box(label: &CanvasText, text: &mut crate::text::CpuTextRaster) -> (f32,
 }
 /// `text` rasterized by `raster` at `scale` device pixels a point, each
 /// glyph placed as the GPU renderer places it (`styled_glyphs`: below 2x on
-/// whole pixels) and thickened as it does for `color` (macOS's font
-/// smoothing): its position and image in pixels.
+/// whole pixels), `phase` quarters of a pixel past its origin's whole one
+/// (`text_origin`), and thickened as it does for `color` (macOS's font
+/// smoothing, Windows' text contrast): its position and image in pixels.
 #[allow(clippy::too_many_arguments)]
 fn rasterize_scaled(
     raster: &mut crate::text::CpuTextRaster,
@@ -2593,17 +2776,19 @@ fn rasterize_scaled(
     scale: f32,
     fine: f32,
     color: zgx::scene::Color,
+    phase: u8,
 ) -> Vec<(i32, i32, Arc<cosmic_text::SwashImage>)> {
     // Laid out in points once, placed at this scale each time.
     let lines = raster.layout(text, size, width, height, font);
     let runs = crate::text::LaidRuns::new(&lines);
-    let glyphs = crate::styled_glyphs::<true>(Vec::new(), runs, scale, fine, |_, _| 0);
+    let glyphs = crate::styled_glyphs::<true>(Vec::new(), runs, scale, fine, |_, _| (0, 0));
     let smoothing = crate::text::smoothing(color);
     glyphs
         .into_iter()
         .filter_map(|glyph| {
-            let key = crate::text::smoothed(glyph.key, smoothing);
-            Some((glyph.x as i32, glyph.y as i32, raster.glyph(key)?))
+            let (key, x) = crate::phase_glyph(glyph.key, glyph.x, phase);
+            let key = crate::text::smoothed(key, smoothing);
+            Some((x as i32, glyph.y as i32, raster.glyph(key)?))
         })
         .collect()
 }
@@ -2689,8 +2874,8 @@ fn paint_up_to(
             "invalid canvas dimensions or command count".into(),
         ));
     }
-    let w = (width * scale).ceil() as u32;
-    let h = (height * scale).ceil() as u32;
+    let w = device_pixels(width, scale) as u32;
+    let h = device_pixels(height, scale) as u32;
     if w == 0
         || h == 0
         || (u64::from(w) * u64::from(h))
@@ -2961,6 +3146,22 @@ fn paint_commands<'a>(
                 )?;
                 continue;
             }
+            Draw::ImagePattern {
+                image,
+                tile,
+                repeat,
+                area,
+                opacity,
+            } => {
+                draw_image_pattern(
+                    &mut pixmap,
+                    image,
+                    (*tile, *repeat, *area, *opacity),
+                    transform,
+                    mask,
+                )?;
+                continue;
+            }
             Draw::Shadow {
                 path,
                 color,
@@ -3008,6 +3209,7 @@ fn paint_commands<'a>(
                 check_stops(stops)?;
                 sk::RadialGradient::new(
                     sk::Point::zero(),
+                    0.,
                     sk::Point::zero(),
                     1.,
                     premultiplied_stops(stops),

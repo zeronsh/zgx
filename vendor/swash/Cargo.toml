@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "zgx-swash"
-version = "0.2.12"
+version = "0.2.13"
 authors = ["Chad Brokaw <cbrokaw@gmail.com>"]
 build = false
 autolib = false
