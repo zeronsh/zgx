@@ -24,14 +24,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: cc96-lt-wip
+          ref: cc96-ds-wip
       - run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build -p zgx-desktop --example fractional_scale --locked
-      - name: Large Text probe
+      - run: cargo build -p zgx-desktop --example desktop_settings --locked
+      - name: GTK 4
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends gir1.2-gtk-4.0 > /dev/null
+      - name: Desktop settings probe
         run: |
-          python3 scripts/large_text_smoke.py target/debug/examples/fractional_scale \
+          python3 scripts/desktop_settings_smoke.py target/debug/examples/desktop_settings \
             --output "$RUNNER_TEMP/fractional"
       - uses: actions/upload-artifact@v4
         if: always()
