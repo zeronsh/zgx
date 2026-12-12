@@ -230,6 +230,7 @@ func step(_ name: String, _ target: String, _ body: (AXUIElement) -> AXError) {
         return
     }
     heard.removeAll()
+    openedMenu = nil
     let result = body(element)
     pump(0.8)
     var out: [String: Any] = ["step": name, "result": result.rawValue, "heard": heard]
@@ -248,8 +249,15 @@ step("focus the entry", "Survey entry", set(kAXFocusedAttribute, kCFBooleanTrue)
 step("select the entry's first word", "Survey entry", set("AXSelectedTextRange", range(0, 5)))
 step("set the entry's value", "Survey entry",
      set(kAXValueAttribute, "Hello world. Second sentence here!" as NSString))
+step("type over the entry's first word", "Survey entry", { element in
+    _ = AXUIElementSetAttributeValue(element, "AXSelectedTextRange" as CFString, range(0, 5))
+    return AXUIElementSetAttributeValue(element, "AXSelectedText" as CFString, "Howdy" as NSString)
+})
+step("confirm the entry", "Survey entry", perform(kAXConfirmAction))
 step("focus the text view", "Survey text view", set(kAXFocusedAttribute, kCFBooleanTrue))
 step("move the text view's caret", "Survey text view", set("AXSelectedTextRange", range(25, 0)))
+step("select in the text view by its ranges", "Survey text view",
+     set("AXSelectedTextRanges", [range(6, 4)] as CFArray))
 step("focus the password", "Survey password", set(kAXFocusedAttribute, kCFBooleanTrue))
 // What a focused secure field tells of its text: its frame, and where its
 // first character and all of it are.
@@ -272,14 +280,12 @@ step("expand the combo box", "Survey combo", set("AXExpanded", kCFBooleanTrue))
 if let combo = byName["Survey combo"] { steps[steps.count - 1]["expanded after"] = describe(attribute(combo, "AXExpanded")) }
 step("collapse the combo box", "Survey combo", set("AXExpanded", kCFBooleanFalse))
 if let combo = byName["Survey combo"] { steps[steps.count - 1]["expanded after"] = describe(attribute(combo, "AXExpanded")) }
-step("open the drop-down", "Survey drop down", perform(kAXPressAction))
-// Close what opened: Escape's AXCancel on the open menu, the focused
-// element's (its item's) or its ancestor.
-// The open menu: the one AXMenuOpened told of, the drop-down's child
-// (AppKit's), or the focused item's ancestor, looked for until it shows.
-func openMenu() -> (AXUIElement?, [String]) {
+// Close what opened: Escape's AXCancel on the open menu.
+// The open menu: the one AXMenuOpened told of, `owner`'s child (AppKit's
+// drop-down's), or the focused item's ancestor, looked for until it shows.
+func openMenu(_ owner: String) -> (AXUIElement?, [String]) {
     if let openedMenu { return (openedMenu, []) }
-    let children = byName["Survey drop down"].flatMap { attribute($0, kAXChildrenAttribute) as? [AXUIElement] } ?? []
+    let children = byName[owner].flatMap { attribute($0, kAXChildrenAttribute) as? [AXUIElement] } ?? []
     if let child = children.first(where: { attribute($0, kAXRoleAttribute) as? String == kAXMenuRole }) {
         return (child, [])
     }
@@ -293,22 +299,29 @@ func openMenu() -> (AXUIElement?, [String]) {
     }
     return (nil, walked)
 }
-var (menu, walked) = openMenu()
-for _ in 0..<10 where menu == nil {
-    pump(0.2)
-    (menu, walked) = openMenu()
-}
-if let menu {
+func closeMenu(_ name: String, _ owner: String) {
+    var (menu, walked) = openMenu(owner)
+    for _ in 0..<10 where menu == nil {
+        pump(0.2)
+        (menu, walked) = openMenu(owner)
+    }
+    guard let menu else {
+        steps.append(["step": name, "error": "no open menu: focus \(walked)"])
+        return
+    }
     heard.removeAll()
     let result = AXUIElementPerformAction(menu, kAXCancelAction as CFString)
     pump(0.8)
-    var out: [String: Any] = ["step": "close the drop-down", "heard": heard, "result": result.rawValue,
+    var out: [String: Any] = ["step": name, "heard": heard, "result": result.rawValue,
                               "menu actions": actions(menu)]
-    if let drop = byName["Survey drop down"] { out["expanded after"] = describe(attribute(drop, "AXExpanded")) }
+    if let element = byName[owner] { out["expanded after"] = describe(attribute(element, "AXExpanded")) }
     steps.append(out)
-} else {
-    steps.append(["step": "close the drop-down", "error": "no open menu: focus \(walked)"])
 }
+
+step("show the entry's menu", "Survey entry", perform(kAXShowMenuAction))
+closeMenu("close the entry's menu", "Survey entry")
+step("open the drop-down", "Survey drop down", perform(kAXPressAction))
+closeMenu("close the drop-down", "Survey drop down")
 
 let report: [String: Any] = [
     "elements": elements, "steps": steps, "registered": registered,
