@@ -4752,7 +4752,15 @@ fn styled(
                     view = view.pixel_snap();
                 }
                 let scalar = anim::drive(need(&mut cx), spec);
-                fitted(&mut dynamic).push((*prop, resolve_owned(source), Some(scalar)));
+                let owned = match (&spec.from, &spec.to) {
+                    (Some(a @ Value::Str(_)), Some(b @ Value::Str(_)))
+                        if is_css_transform(*prop) =>
+                    {
+                        Owned::CssAnim(*prop, a.clone(), b.clone())
+                    }
+                    _ => resolve_owned(source),
+                };
+                fitted(&mut dynamic).push((*prop, owned, Some(scalar)));
             }
             _ => fitted(&mut dynamic).push((*prop, resolve_owned(source), None)),
         }
@@ -7439,6 +7447,9 @@ enum Owned {
     State(Signal<Value>),
     Computed(mlua::Function, std::cell::Cell<Option<CachedHex>>),
     Anim(Option<Value>, Option<Value>),
+    /// A CSS transform property tweened from one string to another
+    /// (`styled`), as CSS interpolates it.
+    CssAnim(Prop, Value, Value),
     Variant(Rc<crate::variants::Selection>, Prop),
     /// `ui.map`: computed in Rust from the states it reads, no script run.
     Map(Rc<crate::node::MapSpec>),
@@ -7473,14 +7484,6 @@ fn resolve_style(source: &Owned, prop: Prop, scalar: Option<&Signal<f32>>, vm: &
                 return None;
             }
         }
-        return Some(lit);
-    }
-    // A CSS transform tweened from one string to another, as CSS
-    // interpolates it.
-    if let Owned::Anim(Some(a), Some(b)) = source
-        && is_css_transform(prop)
-        && let Some(lit) = css_between(prop, a, b, scalar)
-    {
         return Some(lit);
     }
     resolve(source, prop.ty(), scalar, vm)
@@ -8668,6 +8671,22 @@ fn resolve(source: &Owned, ty: Ty, scalar: Option<&Signal<f32>>, vm: &Vm) -> Opt
                 _ => Some(Lit::Num(t)),
             }
         }
+        Owned::CssAnim(prop, a, b) => css_anim(*prop, a, b, ty, scalar),
+    }
+}
+/// `resolve` for a CSS transform property tweened between strings: as CSS
+/// interpolates them, else as any other animated style.
+#[cold]
+#[inline(never)]
+fn css_anim(prop: Prop, a: &Value, b: &Value, ty: Ty, scalar: Option<&Signal<f32>>) -> Option<Lit> {
+    if let Some(lit) = css_between(prop, a, b, scalar) {
+        return Some(lit);
+    }
+    let t = scalar?.get();
+    let (a, b) = (lit(a, ty)?, lit(b, ty)?);
+    match ty {
+        Ty::Color => mixed(&a, &b, t),
+        _ => lerp(&a, &b, t),
     }
 }
 fn resolve_value(source: &Owned, vm: &Vm) -> Value {
@@ -10901,6 +10920,10 @@ pub(crate) fn apply_in(styles: &mut Styles, lits: &[(Prop, Lit)]) {
             false => {
                 apply(&mut *styles, *prop, lit);
             }
+            // A transform's CSS text (`rotate = "x 45deg"`) is a style's own.
+            true if matches!(lit, Lit::Str(_)) => {
+                apply(&mut *styles, *prop, lit);
+            }
             true => transforms = true,
         }
     }
@@ -10909,25 +10932,10 @@ pub(crate) fn apply_in(styles: &mut Styles, lits: &[(Prop, Lit)]) {
         refine_corners(styles, lits);
     }
     if transforms {
-        lits_transformed(styles, lits);
-    }
-}
-/// `lits`' transforms, set on `styles`: out of line, and only for literals
-/// with some (`literal_transform`'s result, moved about in `styled` before
-/// it was tested, cost every node).
-#[inline(never)]
-fn lits_transformed(styles: &mut Styles, lits: &[(Prop, Lit)]) {
-    // A transform's CSS text (`rotate = "x 45deg"`) is a style's own.
-    for (prop, lit) in lits {
-        if let Lit::Str(_) = lit
-            && is_transform(*prop)
-        {
-            apply(&mut *styles, *prop, lit);
+        let (translate, local) = literal_transform(lits);
+        if translate.is_some() || local.is_some() {
+            transformed(styles, translate, local);
         }
-    }
-    let (translate, local) = literal_transform(lits);
-    if translate.is_some() || local.is_some() {
-        transformed(styles, translate, local);
     }
 }
 #[cold]
