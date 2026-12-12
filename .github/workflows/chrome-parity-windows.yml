@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tree: [cc96-p2x-c, cc96-p2x-d1, cc96-p2x-d2]
+        tree: [cc96-p2x-a, cc96-p2x-e]
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/zeronsh/zgx-ci-linux:d4919c88b452ef59
