@@ -367,7 +367,8 @@ sounded :: proc() -> string {
 	wav := ui.wav_bytes(samples, context.temp_allocator)
 	return fmt.aprintf("sound %d samples, level %.2f then %.2f, peaks %.2f %.2f, wav %d bytes", len(samples), ui.video_level(s, 0.05), ui.video_level(s, 0.2), peaks[0], peaks[1], len(wav))
 }
-// The compositions `video.luau` declares, and a format a name says.
+// The compositions `video.luau` declares, a format a name says, and the
+// file the script starts at, its folder given or itself.
 listed :: proc() -> string {
 	names := make([dynamic]string, context.temp_allocator)
 	why := ui.video_compositions(VIDEO, proc(c: ui.Video_Composition_Info, data: rawptr) {
@@ -375,7 +376,11 @@ listed :: proc() -> string {
 	}, &names)
 	if why != "" {return fmt.aprintf("compositions: %s", why)}
 	webm, _ := ui.video_format_named("webm")
-	return fmt.aprintf("compositions %s, webm alpha %v", strings.join(names[:], ", ", context.temp_allocator), ui.video_format_has_alpha(webm))
+	entry, ew := ui.video_entry_of(VIDEO)
+	itself, iw := ui.video_entry_of(entry)
+	_, none := ui.video_entry_of(VIDEO + "/nowhere")
+	starts := strings.trim_prefix(entry, VIDEO + "/") if ew == "" && iw == "" && itself == entry && none != "" else fmt.tprintf("%s %s %s %s", entry, ew, iw, none)
+	return fmt.aprintf("compositions %s, webm alpha %v, starts at %s", strings.join(names[:], ", ", context.temp_allocator), ui.video_format_has_alpha(webm), starts)
 }
 // What the player tells: the frame it shows, and what it opened.
 heard_player :: proc(e: ui.Player_Event, _: rawptr) {
