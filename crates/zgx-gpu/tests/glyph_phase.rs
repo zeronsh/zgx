@@ -56,10 +56,26 @@ fn ink_middle_at(text: &str, x: f32, from: usize, scale: f32) -> f32 {
     let damage = scene.flush().damage;
     gpu.render(&scene, &damage).unwrap();
     let pixels = gpu.readback().unwrap();
+    // The glyph's own coverage, with Chrome's contrast for white text taken
+    // back off where zgx gives it (Linux): the contrast lifts faint edges
+    // more than whole columns, moving the ink's middle (0.63 px for 0.75)
+    // where the glyph's place didn't.
+    let coverage = |drawn: u8| -> f32 {
+        use zgx_gpu::text::{ChromeText, chrome_contrast, luminance_class};
+        match ChromeText::HERE {
+            Some(platform) => {
+                let level = luminance_class(Color(255, 255, 255, 255));
+                (0..=255u8)
+                    .find(|&a| chrome_contrast(a, level, platform) >= drawn)
+                    .unwrap_or(255) as f32
+            }
+            None => drawn as f32,
+        }
+    };
     let (mut sum, mut weighed) = (0., 0.);
     for row in 0..h as usize {
         for column in from..w as usize {
-            let ink = pixels[(row * w as usize + column) * 4 + 1] as f32;
+            let ink = coverage(pixels[(row * w as usize + column) * 4 + 1]);
             sum += ink;
             weighed += ink * (column as f32 + 0.5);
         }

@@ -228,27 +228,26 @@ fn a_text_input_a_percent_of_a_height_sized_by_content_keeps_its_natural_height(
     assert_eq!(height, 36.);
 }
 
-/// A sideways scroll in a parent its content sizes reads as it does in any
-/// other: the size it's had stands, and what it holds doesn't size the parent.
+/// A sideways scroll a percent of a parent its content sizes: as CSS treats
+/// a percentage it can't resolve yet, the scroll gives the parent its
+/// content's width, then takes its percent of it. Chrome: 900 and 900.
 #[test]
-fn a_sideways_scroll_a_percent_of_a_content_sized_parent_stays_as_wide() {
+fn a_sideways_scroll_a_percent_of_a_content_sized_parent_gives_it_its_width() {
     let mut ui = Ui::new(1000., 500.);
     let offset = ui.signal(0.);
     let mounted = ui.mount(
-        column()
-            .id("column")
-            .items_start()
-            .child(scroll_x(offset).w_full().child(div().w(900.).h(30.))),
+        column().id("column").items_start().child(
+            scroll_x(offset)
+                .id("strip")
+                .w_full()
+                .child(div().w(900.).h(30.)),
+        ),
     );
     for _ in 0..4 {
         ui.prepare_frame();
     }
-    let width = ui
-        .scene
-        .borrow()
-        .bounds(mounted.find("column").unwrap())
-        .width;
-    assert_eq!(width, 0.);
+    let width = |id: &str| ui.scene.borrow().bounds(mounted.find(id).unwrap()).width;
+    assert_eq!((width("column"), width("strip")), (900., 900.));
 }
 
 /// An absolute box's text wraps at the width its insets give, not the width
