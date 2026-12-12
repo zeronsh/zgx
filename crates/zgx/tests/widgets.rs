@@ -425,6 +425,11 @@ fn empty_ime_preedit_cancels_without_hiding_selected_committed_text() {
         .dispatch_to(&ui.scene, editor.node, InputEvent::Focus);
     assert_eq!(editor.copy(), "original");
     assert_eq!(ui.input.focused(), Some(editor.node));
+    // Its text still selected: no caret beside it, but on Windows.
+    let shown = if cfg!(windows) { 1. } else { 0. };
+    assert_eq!(ui.scene.borrow().effects(editor.caret).opacity, shown);
+    editor.editor.borrow_mut().set_selection(8, 8);
+    editor.refresh();
     assert_eq!(ui.scene.borrow().effects(editor.caret).opacity, 1.);
 }
 

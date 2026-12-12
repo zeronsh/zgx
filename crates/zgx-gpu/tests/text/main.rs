@@ -3,6 +3,8 @@
 //! listed here.
 #[path = "../aat_caches_lazy.rs"]
 mod aat_caches_lazy;
+#[path = "../caret_place.rs"]
+mod caret_place;
 #[cfg(target_os = "macos")]
 #[path = "../cjk_cascade.rs"]
 mod cjk_cascade;
@@ -20,6 +22,8 @@ mod direct_write_glyphs;
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
 mod editor_selection;
+#[path = "../emoji_presentation.rs"]
+mod emoji_presentation;
 #[path = "../fallback_baseline.rs"]
 mod fallback_baseline;
 #[path = "../fallback_per_character.rs"]
@@ -61,6 +65,8 @@ mod rtl_editors;
 mod span_box;
 #[path = "../span_corners.rs"]
 mod span_corners;
+#[path = "../strike_scaled.rs"]
+mod strike_scaled;
 #[path = "../text_scripts.rs"]
 mod text_scripts;
 #[path = "../text_selection.rs"]

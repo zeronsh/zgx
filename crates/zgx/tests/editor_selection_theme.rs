@@ -108,3 +108,63 @@ fn a_selection_running_past_the_edge_is_not_rounded_off_there() {
     let top = highlight.rects.iter().map(|r| r.y).fold(f32::MAX, f32::min);
     assert!(top < -1., "the line above the view: {top}");
 }
+
+/// The highlights drawn inside `node`.
+fn highlights(ui: &Ui, node: NodeId) -> Vec<zgx::scene::TextHighlight> {
+    let scene = ui.scene.borrow();
+    let mut stack = vec![node];
+    let mut shown = Vec::new();
+    while let Some(id) = stack.pop() {
+        if let Some(highlight) = scene.text_highlight(id) {
+            shown.push(highlight.clone());
+        }
+        stack.extend(scene.children(id).iter().copied());
+    }
+    shown
+}
+
+/// A field styled as CSS's `input::selection` is: its highlight, its
+/// glyphs' colour and its corners its view's, kept through a theme change
+/// and following what they read.
+#[test]
+fn a_fields_own_selection_colours_are_its_selection_look() {
+    let mut ui = Ui::new(400., 200.);
+    let value = ui.signal("select me".to_string());
+    let wash = ui.signal(Color(191, 219, 254, 255));
+    let shown_wash = wash.clone();
+    let view = ui.mount(
+        column().child(
+            text_input("Field", value)
+                .id("field")
+                .w(300.)
+                .h(30.)
+                .selection_color_when(move || shown_wash.get())
+                .selected_text_color(Color(24, 24, 27, 255))
+                .selection_radius(0.),
+        ),
+    );
+    let field = view.find("field").unwrap();
+    ui.prepare_frame();
+    let editor = ui.editor(field).unwrap();
+    editor.set_selection(0, 6);
+    ui.input.focus(&ui.scene, Some(field));
+    ui.prepare_frame();
+    let look = |ui: &Ui| {
+        let shown = highlights(ui, field);
+        assert_eq!(shown.len(), 1, "one selection drawn");
+        (shown[0].color, shown[0].text_color, shown[0].radius)
+    };
+    let own = (Color(191, 219, 254, 255), Some(Color(24, 24, 27, 255)), 0.);
+    assert_eq!(look(&ui), own, "its own look, not the theme's");
+    ui.theme()
+        .set_system_tokens([(tok::SELECTION.0, Color(255, 0, 0, 0x66).into())]);
+    ui.prepare_frame();
+    assert_eq!(look(&ui), own, "kept through a theme change");
+    wash.set(Color(254, 240, 138, 255));
+    ui.prepare_frame();
+    assert_eq!(
+        look(&ui).0,
+        Color(254, 240, 138, 255),
+        "following its signal"
+    );
+}
