@@ -71,6 +71,8 @@ mod text_scripts;
 mod text_selection;
 #[path = "../text_services.rs"]
 mod text_services;
+#[path = "../text_shadow_place.rs"]
+mod text_shadow_place;
 #[path = "../undrawable_fonts.rs"]
 mod undrawable_fonts;
 #[path = "../variable_advances.rs"]
