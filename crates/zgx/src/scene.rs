@@ -19906,6 +19906,28 @@ impl Scene {
             *bounds = self.snapped_bounds(node, *bounds);
         }
     }
+    /// `rounded_clip` about `bounds`, a node's box as a walk from `root`
+    /// translated it, as its item paints: on whole device pixels where
+    /// that walk snaps it (`snap_items`). What a box holds is then cut where
+    /// its own fill and border are drawn: a circle at 210.5, snapped to
+    /// 211, clipped its picture half a pixel short of the right and bottom
+    /// of its fill, as Chrome's doesn't. For a box layout put off the grid
+    /// (`OFF_GRID`) alone: cold and out of line, the walk as it was.
+    #[cold]
+    #[inline(never)]
+    fn rounded_clip_as_painted(
+        &self,
+        inherited: RoundedClip,
+        node: &Node,
+        bounds: Rect,
+        root: Option<NodeId>,
+    ) -> RoundedClip {
+        let shown = match self.snap_needed() && self.walk_snaps(root) {
+            true => self.snapped_bounds(node, bounds),
+            false => bounds,
+        };
+        rounded_clip(inherited, node, shown)
+    }
     /// Whether a kept frame's item (`item_in`, `box_in`) is snapped: as
     /// the walk that recorded it was (`walk_snaps`), its ancestors being
     /// the walk's root's.
@@ -20062,12 +20084,12 @@ impl Scene {
         from: Option<(NodeId, &Inherited)>,
         around: Option<NodeId>,
     ) -> Vec<PaintItem<'_>> {
-        let mut items = if self.scroll_exact.is_empty() {
+        let mut items = if self.scroll_exact.is_empty() && !self.snap_needed() {
             self.layer_items_walk_body::<POPUPS, RECORD, CLIPS, AROUND, LONG>(
                 root, damage, inherited, from, around,
             )
         } else {
-            self.layer_items_walk_body_exact::<POPUPS, RECORD, CLIPS, AROUND, LONG>(
+            self.layer_items_walk_rare::<POPUPS, RECORD, CLIPS, AROUND, LONG>(
                 root, damage, inherited, from, around,
             )
         };
@@ -20097,6 +20119,37 @@ impl Scene {
     ) -> Vec<PaintItem<'_>> {
         layer_items_walk_impl!(
             self, root, damage, inherited, from, around, POPUPS, RECORD, CLIPS, AROUND, LONG,
+            false, Transform
+        )
+    }
+    /// `layer_items_walk`'s walk where some box may be put on device pixels
+    /// (`snap_needed`) or a scroll holds a translation `f32` can't: out of
+    /// the way of the walk most frames take, compiled as though neither were.
+    /// Snapping, a box's rounded clip is cut about its box as painted
+    /// (`rounded_clip_as_painted`).
+    #[cold]
+    #[inline(never)]
+    fn layer_items_walk_rare<
+        const POPUPS: bool,
+        const RECORD: bool,
+        const CLIPS: bool,
+        const AROUND: bool,
+        const LONG: bool,
+    >(
+        &self,
+        root: Option<NodeId>,
+        damage: Option<&[Rect]>,
+        inherited: &mut Vec<Inherited>,
+        from: Option<(NodeId, &Inherited)>,
+        around: Option<NodeId>,
+    ) -> Vec<PaintItem<'_>> {
+        if !self.scroll_exact.is_empty() {
+            return self.layer_items_walk_body_exact::<POPUPS, RECORD, CLIPS, AROUND, LONG>(
+                root, damage, inherited, from, around,
+            );
+        }
+        layer_items_walk_impl!(
+            self, root, damage, inherited, from, around, POPUPS, RECORD, CLIPS, AROUND, LONG, true,
             Transform
         )
     }
@@ -20128,6 +20181,7 @@ impl Scene {
             CLIPS,
             AROUND,
             LONG,
+            true,
             (f64, f64)
         )
     }
@@ -20831,6 +20885,7 @@ macro_rules! layer_items_walk_impl {
         $clips:expr,
         $around_flag:expr,
         $long:expr,
+        $snaps:expr,
         $acc:ty
     ) => {{
         type Acc = $acc;
@@ -21017,6 +21072,11 @@ macro_rules! layer_items_walk_impl {
                     scene.painted_fades.set(true);
                 }
                 let mut child_rounded = rounded_clip(rounded, node, bounds);
+                // Off the grid: about its box as its item paints it.
+                if $snaps && node.boxed & OFF_GRID != 0 {
+                    let walked = from.map(|(id, _)| id).or(root);
+                    child_rounded = scene.rounded_clip_as_painted(rounded, node, bounds, walked);
+                }
                 // Its clip inset: on its item and descendants here, on the
                 // composite of an untransformed layer (after its effect), and
                 // inside a transformed one, where its own space is.
@@ -21458,6 +21518,63 @@ mod tests {
         // A sliver keeps a pixel.
         let sliver = snap_box(Rect::new(3.6, 0., 0.2, 1.), 1.);
         assert_eq!((sliver.x, sliver.width), (4., 1.));
+    }
+    /// A rounded box off the grid clips what it holds about itself as it
+    /// paints, on whole device pixels: a circle at 210.5 is drawn from
+    /// 211, and so is what it cuts (Chrome's clip is its painted box's).
+    #[test]
+    fn a_rounded_clip_is_cut_about_its_box_as_painted() {
+        use super::*;
+        let mut scene = Scene::new(400., 200.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        scene.set_pixel_scale(1.);
+        let root = scene.root();
+        let circle = scene.append(
+            root,
+            NodeKind::Panel {
+                layout: Layout::Overlay,
+                quad: QuadStyle {
+                    fill: Color(0, 0, 0, 255),
+                    radius: 45.,
+                    ..Default::default()
+                },
+            },
+            Style {
+                width: Some(90.),
+                height: Some(90.),
+                clip: true,
+                absolute: true,
+                // Placed by layout, as `left` and `top` place it.
+                layout_options: Some(Arc::new(crate::layout::LayoutOptions {
+                    inset: crate::layout::EdgeLengths {
+                        left: Some(crate::layout::Length::Px(210.5)),
+                        top: Some(crate::layout::Length::Px(10.5)),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        );
+        let inside = scene.append(
+            circle,
+            NodeKind::Rect(Color(255, 0, 0, 255)),
+            Style {
+                width: Some(90.),
+                height: Some(90.),
+                ..Default::default()
+            },
+        );
+        scene.flush();
+        let items = scene.layer_items(None);
+        let item = |id| items.iter().find(|item| item.id == id).unwrap();
+        let painted = Rect::new(211., 11., 90., 90.);
+        assert_eq!(item(circle).bounds, painted);
+        assert_eq!(item(inside).bounds, painted);
+        let [Some(cut), None] = item(inside).rounded() else {
+            panic!("one rounded clip: {:?}", item(inside).rounded());
+        };
+        assert_eq!((cut.rect, cut.radii), (painted, [45.; 4]));
     }
     /// A box layout moves after the flush that noted it off the grid, and
     /// paints before the next (a layout outside a flush, as a host's frame
