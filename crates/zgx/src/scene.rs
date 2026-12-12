@@ -2433,7 +2433,7 @@ struct ColdMaps {
     /// Masks made at the flush for their boxes (`set_mask_gradient`,
     /// `set_clip_path`), each with the size (and a clip's scale) its image
     /// was last made at.
-    mask_gradients: NodeMap<(MadeMask, (f32, f32, f32))>,
+    mask_gradients: NodeMap<(MadeMask, [f32; 5])>,
     /// The languages nodes say their text is in (`set_language`), for what
     /// they hold.
     languages: NodeMap<Arc<str>>,
@@ -10473,6 +10473,7 @@ impl Scene {
         clip: &crate::decoration::CssClipPath,
         size: (f32, f32),
         scale: f32,
+        shift: (f32, f32),
     ) -> Option<ImageMask> {
         let (borders, corners) = match &self.node(id).kind {
             NodeKind::Quad(q) | NodeKind::Panel { quad: q, .. } => (
@@ -10485,7 +10486,7 @@ impl Scene {
             _ => (Insets::default(), crate::decoration::Corners::all(0.)),
         };
         let padding = self.padding(id);
-        let mask = clip.mask(size, borders, padding, corners, scale);
+        let mask = clip.mask(size, borders, padding, corners, scale, shift);
         mask.or_else(|| {
             let image = crate::image::ImageData::new(1, 1, vec![0; 4]).ok()?;
             Some(ImageMask {
@@ -10494,6 +10495,17 @@ impl Scene {
                 size: (1., 1.),
             })
         })
+    }
+    /// How far node `id`'s box as laid out lies from where the walk draws
+    /// it on whole device pixels (`snapped_bounds`), in points: none where
+    /// it isn't snapped.
+    fn snap_shift(&self, id: NodeId) -> (f32, f32) {
+        if !self.kept_snaps(id) {
+            return (0., 0.);
+        }
+        let node = self.node(id);
+        let snapped = self.snapped_bounds(node, node.bounds);
+        (node.bounds.x - snapped.x, node.bounds.y - snapped.y)
     }
     /// Gradient masks' images (`set_mask_gradient`) and clip paths'
     /// (`set_clip_path`), and gradient text's (`set_text_gradient`), made
@@ -10516,8 +10528,11 @@ impl Scene {
             let bounds = self.world_bounds(*id);
             let size = (bounds.width, bounds.height);
             let key = match of {
-                MadeMask::Gradient(_) => (size.0, size.1, 0.),
-                MadeMask::Clip(_) => (size.0, size.1, scale),
+                MadeMask::Gradient(_) => [size.0, size.1, 0., 0., 0.],
+                MadeMask::Clip(_) => {
+                    let shift = self.snap_shift(*id);
+                    [size.0, size.1, scale, shift.0, shift.1]
+                }
             };
             if *made == key {
                 continue;
@@ -10531,7 +10546,7 @@ impl Scene {
                         size,
                     })
                 }
-                MadeMask::Clip(clip) => self.clip_mask(*id, clip, size, scale),
+                MadeMask::Clip(clip) => self.clip_mask(*id, clip, size, scale, (key[3], key[4])),
             };
             self.set_mask(*id, mask);
         }
@@ -19275,6 +19290,27 @@ impl Scene {
             *bounds = self.snapped_bounds(node, *bounds);
         }
     }
+    /// `fade_mask` for node `id`: a fade of its own lies on whole device
+    /// pixels where the walk snaps the boxes it fades, as Chrome lays a mask
+    /// on its box as drawn (at 1.25x, a box laid out from 12.5 pixels fades
+    /// from 13, where it is drawn). Only nodes that fade reach it.
+    #[inline(never)]
+    fn fade_mask_of(
+        &self,
+        id: NodeId,
+        inherited: Option<FadeMask>,
+        clip: Option<Rect>,
+        style: &Style,
+        overflow: Option<[f32; 4]>,
+    ) -> Option<FadeMask> {
+        let mask = fade_mask(inherited, clip, style, overflow);
+        match mask {
+            Some((rect, bands)) if mask != inherited && self.kept_snaps(id) => {
+                Some((snap_box(rect, self.pixel_scale), bands))
+            }
+            _ => mask,
+        }
+    }
     /// Whether a kept frame's item (`item_in`, `box_in`) is snapped: as
     /// the walk that recorded it was (`walk_snaps`), its ancestors being
     /// the walk's root's.
@@ -20376,7 +20412,8 @@ macro_rules! layer_items_walk_impl {
                 let rounded = inherited.map_or_else(RoundedClip::default, |c| c.rounded);
                 let parent_color = inherited.and_then(|c| c.color);
                 let color = compose_color(parent_color, own_color);
-                let child_mask = fade_mask(mask, clip, &node.style, scene.overflow_of(id, node));
+                let child_mask =
+                    scene.fade_mask_of(id, mask, clip, &node.style, scene.overflow_of(id, node));
                 // A fade of its own: the one it replaces fades its children too.
                 let child_outer_mask = match child_mask != mask {
                     true => mask,
@@ -20708,7 +20745,8 @@ impl<'a> Iterator for PaintIter<'a> {
         }
         effects.opacity *= parent_opacity;
         let clip = clipped_bounds(Some(parent_clip), bounds, &node.style).unwrap_or(parent_clip);
-        let child_mask = fade_mask(
+        let child_mask = self.scene.fade_mask_of(
+            id,
             mask,
             Some(clip),
             &node.style,
