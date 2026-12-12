@@ -1464,8 +1464,8 @@ impl Raster {
         };
         let (x0, y0, x1, y1) = self.region(clip);
         // Its origin on a whole pixel, as the GPU renderer snaps it; its
-        // glyphs' as it places them (on macOS, a quarter of a pixel along by
-        // their place within it).
+        // glyphs' as it places them (on macOS and Windows, a quarter of a
+        // pixel along by their place within it).
         let (ox, oy) = (bounds.x.round() as i32, bounds.y.round() as i32);
         let (gx, phase) = zgx_gpu::text_origin(bounds.x);
         let gx = gx as i32;
@@ -1601,8 +1601,8 @@ impl Raster {
         };
         let region = self.region(clip);
         // Its origin on a whole pixel, as the GPU renderer snaps it; its
-        // glyphs' as it places them (on macOS, a quarter of a pixel along by
-        // their place within it).
+        // glyphs' as it places them (on macOS and Windows, a quarter of a
+        // pixel along by their place within it).
         let (ox, oy) = (bounds.x.round() as i32, bounds.y.round() as i32);
         let (gx, phase) = zgx_gpu::text_origin(bounds.x);
         let gx = gx as i32;

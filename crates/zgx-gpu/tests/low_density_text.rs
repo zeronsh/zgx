@@ -122,6 +122,102 @@ fn a_glyph_keeps_its_quarter_pixel_place_at_1x() {
     }
 }
 
+/// A text keeps the place within its pixel of the box it lies in at 1.25x,
+/// as Chrome's does on macOS and Windows: a box moved along a quarter of a
+/// device pixel at a time moves its ink a quarter at a time (on Windows by
+/// DirectWrite's sixths: 0, 1/6, 1/2, 2/3). A box 12.4 CSS pixels in lies
+/// 15.5 device pixels in at 1.25x; rounded to 16, every glyph in it drew
+/// half a pixel right of Chrome's. On Linux text starts on a whole pixel.
+#[test]
+fn a_text_keeps_its_boxs_place_within_a_pixel_at_1_25x() {
+    use zgx::text_layout::FontStyle;
+    let (width, height) = (100usize, 38usize);
+    let mut gpu = GpuRenderer::new(width as u32, height as u32).expect("a GPU adapter");
+    gpu.set_scale_factor(1.25);
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
+    let mut centres = Vec::new();
+    for step in 0..5 {
+        let mut scene = Scene::new(80., 30.);
+        gpu.install_text(&mut scene);
+        let box_ = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Overlay),
+            Style {
+                width: Some(80.),
+                height: Some(30.),
+                padding_edges: Some(Insets {
+                    top: 0.,
+                    right: 0.,
+                    bottom: 0.,
+                    left: 12. + step as f32 * 0.2,
+                }),
+                ..Default::default()
+            },
+        );
+        let node = scene.append(
+            box_,
+            NodeKind::Text {
+                text: "o".into(),
+                font_size: 13.,
+                color: Color(255, 255, 255, 255),
+            },
+            Style {
+                width: Some(40.),
+                height: Some(30.),
+                ..Default::default()
+            },
+        );
+        scene.set_font(
+            node,
+            FontStyle {
+                family: "Geist".into(),
+                ..Default::default()
+            },
+        );
+        let damage = scene.flush().damage;
+        gpu.render(&scene, &damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let (mut sum, mut ink) = (0., 0.);
+        for y in 0..height {
+            for x in 0..width {
+                let v = f32::from(pixels[(y * width + x) * 4]);
+                sum += v * x as f32;
+                ink += v;
+            }
+        }
+        centres.push(sum / ink);
+    }
+    if cfg!(target_os = "linux") {
+        let moved = centres[4] - centres[0];
+        assert!((moved - 1.).abs() < 0.06, "{centres:?}");
+        for pair in centres.windows(2) {
+            let moved = pair[1] - pair[0];
+            assert!(
+                moved.abs() < 0.06 || (moved - 1.).abs() < 0.06,
+                "{centres:?}"
+            );
+        }
+        return;
+    }
+    let place = |step: usize| {
+        let quarter = step as f32 * 0.25;
+        match cfg!(windows) {
+            true => (quarter * 6.).floor() / 6.,
+            false => quarter,
+        }
+    };
+    for (step, pair) in centres.windows(2).enumerate() {
+        let (moved, want) = (pair[1] - pair[0], place(step + 1) - place(step));
+        assert!(
+            (moved - want).abs() < 0.06,
+            "step {step} to {}: ink moved {moved}, not {want} ({centres:?})",
+            step + 1
+        );
+    }
+}
+
 /// A line of Geist in `text` on `ground` at `scale`: each pixel's share of
 /// the way from `ground` to `text`, summed.
 fn ink(scale: f32, ground: Color, text: Color) -> f32 {

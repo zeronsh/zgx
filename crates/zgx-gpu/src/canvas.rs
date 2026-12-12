@@ -2599,7 +2599,7 @@ fn draw_label(
     };
     let upright = label.transform == zgx::affine::Affine::IDENTITY;
     // An upright text's glyphs placed as the GPU renderer places them: on
-    // macOS a quarter of a pixel along by their place within it
+    // macOS and Windows a quarter of a pixel along by their place within it
     // (`text_origin`). A turned one's, finer, as laid out.
     let (left, phase) = match upright {
         true => crate::text_origin((view.x + x * view.scale) * scale),

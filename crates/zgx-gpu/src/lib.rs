@@ -2349,8 +2349,8 @@ struct Shaped {
     /// `colored` and `smoothing`, in the room `colored` left.)
     smoothed_for: u32,
     /// The quarter of a device pixel its glyphs' keys are shifted by, its
-    /// origin's on the pixel grid (`phase_glyphs`, macOS).
-    #[cfg(target_os = "macos")]
+    /// origin's on the pixel grid (`phase_glyphs`, macOS and Windows).
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     phase: u8,
     atlas_epoch: u64,
     last_used: u64,
@@ -2446,19 +2446,22 @@ fn mask_texels(rgba: &mut [u8], mask: &[u8], width: u32, alpha: impl Fn(u8) -> u
         }
     }
 }
-/// A text's glyph origin in device pixels, `at`, as macOS's Chrome places
-/// its glyphs: within the pixel, by quarters (Skia's subpixel glyphs), the
-/// text's place along the line kept rather than rounded to a whole pixel.
+/// A text's glyph origin in device pixels, `at`, as Chrome places its glyphs
+/// on macOS and Windows: within the pixel, by quarters (Skia's subpixel
+/// glyphs), the text's place along the line kept rather than rounded to a
+/// whole pixel. (On Windows a box at 12.5 CSS pixels lies at 15.625 device
+/// pixels at 1.25x: rounded to 16, every glyph drew half a pixel right of
+/// Chrome's.)
 /// The whole pixel its glyphs are placed from, and the quarter past it
 /// their keys are shifted by (`phase_glyphs`).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn glyph_phase(at: f32) -> (f32, u8) {
     let quarters = (at * 4.).round();
     ((quarters * 0.25).floor(), quarters.rem_euclid(4.) as u8)
 }
 /// A glyph's key and x (whole pixels) moved `by` quarters of a pixel:
 /// its subpixel bin moved on, a pixel along where it passes the last.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn shift_glyph(mut key: cosmic_text::CacheKey, x: f32, by: i32) -> (cosmic_text::CacheKey, f32) {
     use cosmic_text::SubpixelBin;
     let bin = match key.x_bin {
@@ -2477,15 +2480,15 @@ fn shift_glyph(mut key: cosmic_text::CacheKey, x: f32, by: i32) -> (cosmic_text:
 }
 /// Where a renderer of its own (the desktop raster, a canvas picture) draws
 /// a text whose glyph origin is `at` device pixels, as this one does: the
-/// whole pixel its glyphs are placed from, and on macOS the quarter past it
-/// they keep (`glyph_phase`; none elsewhere). Its glyphs then go through
+/// whole pixel its glyphs are placed from, and on macOS and Windows the
+/// quarter past it they keep (`glyph_phase`; none on Linux). Its glyphs then go through
 /// `phase_glyph`.
 #[doc(hidden)]
 #[inline]
 pub fn text_origin(at: f32) -> (f32, u8) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     return glyph_phase(at);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     (at.round(), 0)
 }
 /// A glyph's key and x (whole pixels) at `phase` quarters past its text's
@@ -2493,7 +2496,7 @@ pub fn text_origin(at: f32) -> (f32, u8) {
 #[doc(hidden)]
 #[inline]
 pub fn phase_glyph(key: cosmic_text::CacheKey, x: f32, phase: u8) -> (cosmic_text::CacheKey, f32) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     if phase != 0 {
         return shift_glyph(key, x, i32::from(phase));
     }
@@ -2504,7 +2507,7 @@ pub fn phase_glyph(key: cosmic_text::CacheKey, x: f32, phase: u8) -> (cosmic_tex
 /// origin's whole pixel (`glyph_phase`), unless they are already: each
 /// glyph's subpixel bin moved on, a pixel along where it passes the last.
 /// Its quads then hold other glyphs, placed again from the new ones.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn phase_glyphs(shaped: &mut Shaped, phase: u8) {
     if shaped.phase == phase {
         return;
@@ -6451,11 +6454,11 @@ macro_rules! text_arm {
         // shows on (`on_fine_grid`).
         let (x, y, glyph_x) = match CURVES && $this.fine > 1. {
             false => {
-                // Its glyphs' on macOS within the pixel by
-                // quarters (`glyph_phase`).
-                #[cfg(not(target_os = "macos"))]
+                // Its glyphs' on macOS and Windows within the
+                // pixel by quarters (`glyph_phase`).
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                 let glyph_x = snap($bounds.x + inset);
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 let glyph_x = {
                     let (whole, phase) = glyph_phase(($bounds.x + inset) * $this.scale);
                     let held = match fresh.as_mut() {
@@ -6471,7 +6474,7 @@ macro_rules! text_arm {
             }
             true => {
                 // Its glyphs as laid out, on the finer grid.
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 {
                     let held = match fresh.as_mut() {
                         Some(shaped) => Some(shaped),
@@ -11968,10 +11971,10 @@ impl GpuRenderer {
             })
             .map(|twin| {
                 spare_glyphs.extend_from_slice(&twin.glyphs);
-                // No phase off macOS (`text_origin`).
-                #[cfg(target_os = "macos")]
+                // No phase on Linux (`text_origin`).
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 let phase = twin.phase;
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                 let phase = 0;
                 twin_smoothing = (twin.smoothing, twin.smoothed_for, phase);
                 let placed = twin.atlas_epoch == self.atlas_epoch;
@@ -12086,7 +12089,7 @@ impl GpuRenderer {
             colored: twin_colored,
             smoothing: twin_smoothing.0,
             smoothed_for: twin_smoothing.1,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             phase: twin_smoothing.2,
             atlas_epoch: epoch.unwrap_or(0),
             last_used: self.frame,
@@ -27037,7 +27040,7 @@ mod atlas_glyph_errors_tests {
             colored: false,
             smoothing: UNKEYED,
             smoothed_for: 0,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             phase: 0,
             atlas_epoch: 0,
             last_used: 0,
