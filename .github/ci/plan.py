@@ -185,6 +185,7 @@ CRATE_JOBS = {
     "comparisons/workload": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
     "crates/zgx": ALL,
     "crates/zgx-3d": WORKSPACE + ("linux-gpu", "linux-probes", "perf"),
+    "crates/zgx-aaa": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
     "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-probes", "linux-odin", "perf"),
     "crates/zgx-c": WORKSPACE + ("linux-odin", "perf"),
     "crates/zgx-components": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
