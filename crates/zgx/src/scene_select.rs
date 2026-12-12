@@ -428,7 +428,7 @@ impl Scene {
     /// and its gap evened out; a rounded one round its middle, its gap
     /// evened out round it. Its dots (`BorderStyle::DOTTED`) are square up
     /// to 3 device pixels wide, round past that; CSS's dashes
-    /// (`BorderStyle::CSS_DASHED`) in its ratio for the width on screen.
+    /// (`BorderStyle::CssDashed`) in its ratio for the width on screen.
     pub fn set_outline_style(&mut self, id: NodeId, style: crate::decoration::BorderStyle) {
         let held = self
             .cold

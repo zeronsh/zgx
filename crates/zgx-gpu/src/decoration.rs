@@ -817,7 +817,7 @@ pub fn canvas(style: &QuadStyle, width: f32, height: f32) -> Result<Canvas, GpuE
     canvas_on(style, CornerCurve::Circular, width, height, 1., None)
 }
 /// `canvas` for drawing at `scale` device pixels a point: a border's CSS
-/// dashes or dots (`BorderStyle::CSS_DASHED`, `BorderStyle::DOTTED`) laid
+/// dashes or dots (`BorderStyle::CssDashed`, `BorderStyle::DOTTED`) laid
 /// out in its device pixels, as Blink lays them.
 #[doc(hidden)]
 pub fn canvas_at(
@@ -961,7 +961,7 @@ pub(crate) fn canvas_on(
         // CSS's dashes, or its dots, as Blink lays a border's out (as an
         // outline's, `css_line`), in device pixels.
         let css = match border_style {
-            style if style.is_css_dashed() => Some(false),
+            BorderStyle::CssDashed => Some(false),
             style => (style == BorderStyle::DOTTED).then_some(true),
         };
         match css {
@@ -1280,15 +1280,15 @@ fn styled_ring(
     style: BorderStyle,
     color: zgx::scene::Color,
 ) -> Result<(), GpuError> {
-    let BorderStyle::Dashed { length, gap } = style else {
-        canvas.fill_rule(ring, color, FillRule::EvenOdd);
-        return Ok(());
-    };
-    // CSS's dashes, in its ratio for the width (in points, its scale on
-    // screen not known here).
-    let (length, gap) = match style.is_css_dashed() {
-        true => BorderStyle::dash_ratio(width),
-        false => (length, gap),
+    let (length, gap) = match style {
+        BorderStyle::Dashed { length, gap } => (length, gap),
+        // CSS's dashes, in its ratio for the width (in points, its scale on
+        // screen not known here).
+        BorderStyle::CssDashed => BorderStyle::dash_ratio(width),
+        _ => {
+            canvas.fill_rule(ring, color, FillRule::EvenOdd);
+            return Ok(());
+        }
     };
     if !length.is_finite()
         || !gap.is_finite()
@@ -1664,7 +1664,7 @@ pub(crate) fn outline_canvas_at(
     // its width whole too.
     let blink = match outline_style {
         // CSS's dashes, in its ratio for the width on screen.
-        style if style.is_css_dashed() => Some(Some(BorderStyle::dash_ratio(
+        BorderStyle::CssDashed => Some(Some(BorderStyle::dash_ratio(
             (outline.width * scale).round().max(1.),
         ))),
         BorderStyle::Dashed { length, gap } => match (length > 0., gap > 0.) {

@@ -308,7 +308,7 @@ fn changes(data: &[u8], width: usize, row: usize, x0: usize, x1: usize) -> (usiz
 
 /// A dotted border (`BorderStyle::DOTTED`) is round dots as wide as the
 /// border, as far apart, along its middle: its top edge alternates dot and
-/// gap, where a solid one is one run. CSS's dashes (`CSS_DASHED`) take
+/// gap, where a solid one is one run. CSS's dashes (`CssDashed`) take
 /// their ratio from its width.
 #[test]
 fn dotted_borders_draw_dots_along_the_border() {
@@ -350,7 +350,7 @@ fn dotted_borders_draw_dots_along_the_border() {
         "{line:?}"
     );
     // CSS's dashes, 4 wide: 8 on and 4 off, about seven over 80 points.
-    let (dashed, line) = changes(&draw(BorderStyle::CSS_DASHED), 120, 12, 20, 100);
+    let (dashed, line) = changes(&draw(BorderStyle::CssDashed), 120, 12, 20, 100);
     assert!((10..=16).contains(&dashed), "{dashed} changes: {line:?}");
 }
 
@@ -411,7 +411,7 @@ fn css_dashes_and_dots_fall_as_chromes() {
     // 1 pixel dashed along 100: dashes 3 long, 20 of them 2.1 apart, the
     // first from the left corner and the last to the right.
     let width = 120;
-    let pixels = css_border(BorderStyle::CSS_DASHED, 1., (100., 50.), 0.);
+    let pixels = css_border(BorderStyle::CssDashed, 1., (100., 50.), 0.);
     let top: Vec<u8> = (10..110).map(|x| pixels[(10 * width + x) * 4]).collect();
     assert_eq!(runs(&top), 20, "{top:?}");
     assert!(top[0] > 230 && top[2] > 230 && top[99] > 230, "{top:?}");
@@ -425,7 +425,7 @@ fn css_dashes_and_dots_fall_as_chromes() {
     // 3 pixels dashed round a pill 100 by 65: its middle line inset by 1,
     // not 1.5, 267 long: 30 dashes of 6, not the 29 of a line 264 long.
     let (w, h, inset) = (100_f32, 65_f32, 1.5_f32);
-    let pixels = css_border(BorderStyle::CSS_DASHED, 3., (w, h), 32.5);
+    let pixels = css_border(BorderStyle::CssDashed, 3., (w, h), 32.5);
     let width = (w + 20.) as usize;
     let (x0, y0) = (10. + inset, 10. + inset);
     let (rw, rh, r) = (w - 2. * inset, h - 2. * inset, 31_f32);
@@ -931,7 +931,7 @@ fn a_big_box_shadow_is_its_rounded_box_blurred() {
     }
 }
 
-/// CSS's dashes (`BorderStyle::CSS_DASHED`) are in the ratio Chrome draws
+/// CSS's dashes (`BorderStyle::CssDashed`) are in the ratio Chrome draws
 /// for the outline's width on screen: 2 points wide, three widths on and two
 /// off at 1x (6 and 4 pixels) and two on and one off at 2x, where it is 4
 /// pixels wide (8 and 4). These rows are Chrome's own; lengths in points
@@ -973,7 +973,7 @@ fn css_dashes_follow_the_width_on_screen() {
             },
         );
         scene.set_transform(node, Transform { x: 15., y: 15. });
-        scene.set_outline_style(node, BorderStyle::CSS_DASHED);
+        scene.set_outline_style(node, BorderStyle::CssDashed);
         let s = scale as usize;
         let mut gpu = GpuRenderer::new(100 * s as u32, 70 * s as u32).unwrap();
         gpu.set_scale_factor(scale);
