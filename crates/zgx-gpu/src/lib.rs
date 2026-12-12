@@ -16402,13 +16402,15 @@ impl GpuRenderer {
                     };
                     band(area, edges, near, far)
                 };
+                // Past the area too, its pixels mirrored there (`fs_reduce`):
+                // the blur mirrors at the area's edges, not at its slot's.
                 let reach = ((3. * level / factor).ceil() + 1.) * factor;
                 let [x0, y0, x1, y1] = region.map_or([area[0], area[1], area[0], area[1]], |r| {
                     [
-                        (r[0] - reach).max(area[0]).floor(),
-                        (r[1] - reach).max(area[1]).floor(),
-                        (r[2] + reach).min(area[2]).ceil(),
-                        (r[3] + reach).min(area[3]).ceil(),
+                        (r[0] - reach).floor(),
+                        (r[1] - reach).floor(),
+                        (r[2] + reach).ceil(),
+                        (r[3] + reach).ceil(),
                     ]
                 });
                 let size = (

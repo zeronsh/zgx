@@ -3,6 +3,8 @@
 //! area, listed here.
 #[path = "../affine_images.rs"]
 mod affine_images;
+#[path = "../backdrop_blur_edges.rs"]
+mod backdrop_blur_edges;
 #[path = "../background_image.rs"]
 mod background_image;
 #[path = "../baseline_chrome.rs"]
