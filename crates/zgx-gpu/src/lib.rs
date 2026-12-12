@@ -124,6 +124,8 @@ pub use surface::{
 /// drawing one uses it, not a wgpu of its own, whose types would not be
 /// these. A new major version of wgpu is a new major version of zgx-gpu.
 pub use wgpu;
+#[doc(hidden)]
+pub use zgx_text::generic_families;
 pub use zgx_text::set_desktop_sans_serif;
 
 /// Whether all of `clip`'s edges (logical) fall on whole device pixels.
