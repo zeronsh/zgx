@@ -596,6 +596,8 @@ jobs:
           # isn't one: Chrome is told to let it (no other args are given).
           echo '{"goog:chromeOptions":{"args":["--autoplay-policy=no-user-gesture-required"]}}' > crates/zgx-dom/webdriver.json
           cargo clippy -p zgx-dom --features luau --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
+          # C and Odin apps' library in the browser (it links zgx-script's Luau).
+          cargo clippy -p zgx-c --target wasm32-unknown-unknown --locked -- -D warnings
           cargo clippy -p zgx-dom --features audio-effects,audio-vorbis,audio-mp3,audio-opus,audio-streams --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
           # The audio tests wait out real sound (holds, stalls, a context
           # suspending between tests): past the runner's 20 s for a whole run.
@@ -603,6 +605,33 @@ jobs:
             CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$HOME/.local/wasm-bindgen-$WASM_BINDGEN/bin/wasm-bindgen-test-runner" \
             WASM_BINDGEN_TEST_TIMEOUT=120 \
             cargo test --profile wasm-test -p zgx-dom --features audio --test luau --test fetch --test luau_memory --test audio --target wasm32-unknown-unknown --locked -- --nocapture
+      # Odin apps in a page: zgx-c built for it (its crates the Luau tests'
+      # above, `wasm-test`), and counter built against it with Odin's
+      # js_wasm32 and wasm-bindgen's glue (docs/odin.md, "In a browser").
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/odin-dev-2026-11a
+          key: ${{ env.ZGX_CACHE_KIND }}odin-dev-2026-11a-linux-amd64
+      - name: Odin apps in a page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WASM_BINDGEN: ${{ steps.wasm-bindgen.outputs.version }}
+        run: |
+          set -eu
+          start=$SECONDS
+          dir="$HOME/.local/odin-dev-2026-11a"
+          if [ ! -x "$dir/odin" ]; then
+            scripts/fetch_release.sh odin-lang/Odin dev-2026-11a odin-linux-amd64-dev-2026-11a.tar.gz "$dir.tar.gz"
+            echo "65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618  $dir.tar.gz" | sha256sum --check --strict -
+            mkdir -p "$dir"
+            tar xzf "$dir.tar.gz" -C "$dir" --strip-components=1
+            rm "$dir.tar.gz"
+          fi
+          WASI_SDK="$HOME/.local/wasi-sdk-34.0" ZGX_C_PROFILE=dev bindings/odin/build.sh --web target/odin-web-foreign
+          ODIN="$dir/odin" WASM_BINDGEN="$HOME/.local/wasm-bindgen-$WASM_BINDGEN/bin/wasm-bindgen" \
+            bindings/odin/web/build.sh bindings/odin/examples/counter target/odin-web-counter \
+            -collection:lib=bindings/odin -collection:foreign=target/odin-web-foreign
+          echo "### Odin in a page: $((SECONDS - start)) s" >> "$GITHUB_STEP_SUMMARY"
       - name: Remote compile cache
         if: always() && env.RUSTC_WRAPPER != ''
         shell: bash
