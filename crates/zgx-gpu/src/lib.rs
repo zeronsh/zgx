@@ -13099,47 +13099,32 @@ impl GpuRenderer {
                                 let before = self.canvases.rasterizations();
                                 let (width, height, scale) =
                                     (bounds.width, bounds.height, self.scale);
-                                // Where its gradients' dither starts, against
-                                // its raster: the page's pixels, or its own
-                                // (`decoration::dither_origin`).
-                                let origin = match decoration::dither_origin(&drawn, width, height)
-                                {
-                                    Some((x, y)) => {
-                                        (-(x * scale).round() as i32, -(y * scale).round() as i32)
-                                    }
-                                    None => (
-                                        (bounds.x * scale).round() as i32,
-                                        (bounds.y * scale).round() as i32,
-                                    ),
-                                };
                                 let id = match continuous {
                                     false => self.canvas_texture(item.id, &mut stats, |cache| {
-                                        canvas::placed_at(origin, || {
-                                            cache.get_decoration_on(
-                                                item.id,
-                                                &drawn,
-                                                None,
-                                                width,
-                                                height,
-                                                scale,
-                                                Some(scene),
-                                            )
-                                        })
+                                        cache.get_decoration_on(
+                                            item.id,
+                                            &drawn,
+                                            None,
+                                            width,
+                                            height,
+                                            scale,
+                                            Some(scene),
+                                            (bounds.x, bounds.y),
+                                        )
                                     })?,
                                     true => {
                                         let curve = scene.corner_curve(item.id);
                                         self.canvas_texture(item.id, &mut stats, |cache| {
-                                            canvas::placed_at(origin, || {
-                                                cache.get_decoration_on(
-                                                    item.id,
-                                                    &drawn,
-                                                    Some(curve),
-                                                    width,
-                                                    height,
-                                                    scale,
-                                                    Some(scene),
-                                                )
-                                            })
+                                            cache.get_decoration_on(
+                                                item.id,
+                                                &drawn,
+                                                Some(curve),
+                                                width,
+                                                height,
+                                                scale,
+                                                Some(scene),
+                                                (bounds.x, bounds.y),
+                                            )
                                         })?
                                     }
                                 };

@@ -1021,13 +1021,16 @@ impl CanvasCache {
         height: f32,
         scale: f32,
     ) -> Result<Raster, GpuError> {
-        self.get_decoration_on(node, style, None, width, height, scale, None)
+        self.get_decoration_on(node, style, None, width, height, scale, None, (0., 0.))
     }
     /// `get_decoration`, its corners on `curve` if given (for frames of
     /// scenes with continuous corners; `forget_curved` drops what it drew on
     /// another curve, for `get_decoration` once none are left), and a layer
     /// laid over the window or its scroll content laid over `scene`'s
-    /// (`attached_area`).
+    /// (`attached_area`). Its gradients dither in phase with the page's
+    /// pixels, its box at `at` (logical points), or from their own tile
+    /// (`decoration_origin`): worked out only as it rasterizes, so a frame
+    /// drawing it from the cache does nothing more for it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_decoration_on(
         &mut self,
@@ -1038,6 +1041,7 @@ impl CanvasCache {
         height: f32,
         scale: f32,
         scene: Option<&Scene>,
+        at: (f32, f32),
     ) -> Result<Raster, GpuError> {
         self.clock = self.clock.wrapping_add(1);
         if let Some(entry) = self.entries.get_mut(&node)
@@ -1053,10 +1057,13 @@ impl CanvasCache {
         }
         let attached = attached_area(scene, node, style);
         let curve = curve.unwrap_or_default();
-        let canvas = Arc::new(crate::decoration::canvas_on(
-            style, curve, width, height, scale, attached,
-        )?);
-        let image = self.get(node, &canvas, width, height, scale)?;
+        let origin = decoration_origin(style, width, height, scale, at);
+        let image = placed_at(origin, || {
+            let canvas = Arc::new(crate::decoration::canvas_on(
+                style, curve, width, height, scale, attached,
+            )?);
+            self.get(node, &canvas, width, height, scale)
+        })?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
             entry.curve = curve;
@@ -1779,6 +1786,21 @@ thread_local! {
     /// The device pixel the raster this thread is making starts at, where a
     /// gradient's dither (`dither`) takes its phase from.
     static DITHER_ORIGIN: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
+}
+/// The device pixel a box's decoration dithers from (`placed_at`), its
+/// box at `at` and `width` by `height` logical points: its gradients' own
+/// tile's (`decoration::dither_origin`), else the page's.
+fn decoration_origin(
+    style: &zgx::scene::QuadStyle,
+    width: f32,
+    height: f32,
+    scale: f32,
+    at: (f32, f32),
+) -> (i32, i32) {
+    match crate::decoration::dither_origin(style, width, height) {
+        Some((x, y)) => (-(x * scale).round() as i32, -(y * scale).round() as i32),
+        None => ((at.0 * scale).round() as i32, (at.1 * scale).round() as i32),
+    }
 }
 /// `make` with the rasters it makes placed at device pixel `origin`, so
 /// their gradients dither in phase with the frame's pixels (as Chrome's,
