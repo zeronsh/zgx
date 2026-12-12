@@ -1,0 +1,10 @@
+# The previous release's apps a release breaks on purpose, each a ruling of
+# that release with its reason (scripts/previous_scripts.py, docs/releasing.md):
+#
+#     release | app | reason
+#
+# `app` is a template (`plugins`, `plugins--i18n`) or `examples/<name>`, as the
+# script names it. An entry counts only for the release it names; its
+# migration is in that release's CHANGELOG.md section.
+0.3.0 | plugins | every script is equal: zgx.json's `plugins` is `scripts`, with no grants; the error says how to migrate (CHANGELOG 0.3.0, "Breaking: every script is equal")
+0.3.0 | plugins--i18n | the plugins template with i18n: zgx.json's `plugins` is `scripts`, as for `plugins`

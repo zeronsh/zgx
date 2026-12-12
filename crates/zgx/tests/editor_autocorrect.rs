@@ -155,3 +155,36 @@ fn an_editor_without_them_asks_the_system_nothing() {
     assert_eq!(editor.text(), "teh \"x\"");
     assert!(system.asked.borrow().is_empty());
 }
+
+#[test]
+fn an_input_method_may_check_what_is_checked_or_corrected_alone() {
+    // What a Wayland input method is told (text-input-v3's spellcheck hint),
+    // as Chrome's text fields say it: spellchecked or corrected, not a field
+    // with neither, nor a password's.
+    let checked = |make: fn(View) -> View| field(make).1.0.spelling_checked();
+    assert!(checked(|v| v.spellcheck(true)));
+    assert!(checked(|v| v.autocorrect(true)));
+    assert!(!checked(|v| v));
+    assert!(!checked(|v| v.spellcheck(false).smart_punctuation(true)));
+    assert!(!checked(|v| v
+        .secure(true)
+        .spellcheck(true)
+        .autocorrect(true)));
+    // Turned off as it is used, it says so.
+    let mut ui = Ui::new(400., 200.);
+    let setting = ui.signal(true);
+    let value = ui.signal(String::new());
+    let read = setting.clone();
+    let view = ui.mount(provide(
+        PlatformService(Rc::new(System::default())),
+        text_area("Notes", value)
+            .id("field")
+            .spellcheck_when(move || read.get()),
+    ));
+    ui.prepare_frame();
+    let editor = ui.editor(view.find("field").unwrap()).unwrap();
+    assert!(editor.spelling_checked());
+    setting.set(false);
+    ui.prepare_frame();
+    assert!(!editor.spelling_checked());
+}

@@ -188,11 +188,16 @@ Anime_Value :: union {
 	Path_Value,
 }
 // One tween of a property: where it goes (and from where), when and how.
-// A duration or delay below 0 is the animation's.
+// A duration or delay below 0 is the animation's; `composition` and
+// `modifier`, when set, are this tween's own rather than the animation's.
+
+// A duration or delay left 0 is the animation's.
 Tween :: struct {
 	to, from:        Anime_Scalar,
 	duration, delay: f64,
 	ease:            string,
+	composition:     string,
+	modifier:        Modifier,
 }
 Anime_Scalar :: union {
 	f64,
@@ -212,11 +217,13 @@ Anime_Prop :: struct {
 }
 // How an animation plays. Times are milliseconds; `duration` and `delay`
 // may vary by target (a `Per_Target`), and nil is anime's (1000, 0).
-// `loop` -1 repeats forever. Callbacks get the animation, lent for the
-// call: `on_update` and `on_render` each frame it changes.
+// `loop` -1 repeats forever; `playback_ease` eases the whole of each pass
+// (anime's `playbackEase`), over each property's own. Callbacks get the
+// animation, lent for the call: `on_update` and `on_render` each frame it
+// changes.
 Animate :: struct {
 	duration, delay:                        Anime_Value,
-	ease:                                   string,
+	ease, playback_ease:                    string,
 	loop:                                   int,
 	loop_delay:                             f64,
 	alternate, reversed:                    bool,
@@ -231,6 +238,20 @@ Animate :: struct {
 	// Played as the page scrolls rather than as it's made (anime's
 	// `autoplay = onScroll(…)`): `ui.on_scroll`.
 	scroll:                                 Maybe(On_Scroll),
+	// Property sets in turn, or by percentage of the duration where any
+	// has an `at` (anime's `keyframes`), after the properties animated.
+	keyframes:                              []Keyframe,
+}
+// One of `Animate.keyframes`: the properties it sets and how it gets
+// there. In turn, each takes `duration` (the animation's shared among them
+// at 0) after `delay`; placed by `at` (0 to 100: `{at = 50}` is anime's
+// `["50%"]`), each runs from the stop before, the first at 0 where the
+// properties start.
+Keyframe :: struct {
+	props:           []Anime_Prop,
+	at:              Maybe(f64),
+	duration, delay: f64,
+	ease:            string,
 }
 
 @(private)
@@ -335,9 +356,11 @@ anime_raw :: proc(v: Anime_Value) -> Raw_Anime_Value {
 		t := zgx_anime_table_new()
 		if e.to != nil {anime_put(t, "to", anime_scalar(e.to))}
 		if e.from != nil {anime_put(t, "from", anime_scalar(e.from))}
-		if e.duration >= 0 {anime_put(t, "duration", {tag = ANIME_NUM, num = e.duration})}
+		if e.duration > 0 {anime_put(t, "duration", {tag = ANIME_NUM, num = e.duration})}
 		if e.delay > 0 {anime_put(t, "delay", {tag = ANIME_NUM, num = e.delay})}
 		if e.ease != "" {anime_put(t, "ease", anime_text(e.ease))}
+		if e.composition != "" {anime_put(t, "composition", anime_text(e.composition))}
+		if e.modifier != nil {anime_put(t, "modifier", anime_modifier(e.modifier))}
 		return {tag = ANIME_TABLE, ptr = t}
 	case Per_Target:
 		return {tag = ANIME_TARGET_FN, ptr = rawptr(anime_per_target), data = rawptr(e.f), user = e.data}
@@ -380,6 +403,7 @@ anime_params :: proc(props: []Anime_Prop, opts: Animate) -> rawptr {
 	if opts.duration != nil {anime_put(t, "duration", anime_raw(opts.duration))}
 	if opts.delay != nil {anime_put(t, "delay", anime_raw(opts.delay))}
 	if opts.ease != "" {anime_put(t, "ease", anime_text(opts.ease))}
+	if opts.playback_ease != "" {anime_put(t, "playbackEase", anime_text(opts.playback_ease))}
 	if opts.loop != 0 {
 		anime_put(t, "loop", {tag = 1, num = 1} if opts.loop < 0 else {tag = ANIME_NUM, num = f64(opts.loop)})
 	}
@@ -405,6 +429,32 @@ anime_params :: proc(props: []Anime_Prop, opts: Animate) -> rawptr {
 	callback(t, "onBeforeUpdate", opts.on_before_update)
 	callback(t, "onRender", opts.on_render)
 	if scroll, ok := opts.scroll.?; ok {anime_put(t, "autoplay", {tag = ANIME_SCROLL, ptr = scroll_params(scroll)})}
+	if len(opts.keyframes) > 0 {anime_put(t, "keyframes", {tag = ANIME_TABLE, ptr = anime_keyframes(opts.keyframes)})}
+	return t
+}
+// `Animate.keyframes` as anime takes them: a list, or stops by percentage
+// once any has an `at`.
+@(private)
+anime_keyframes :: proc(frames: []Keyframe) -> rawptr {
+	placed := false
+	for f in frames {placed ||= f.at != nil}
+	t := zgx_anime_table_new()
+	for f in frames {
+		frame := zgx_anime_table_new()
+		for p in f.props {anime_put(frame, p.name, anime_raw(p.value))}
+		if f.duration > 0 {anime_put(frame, "duration", {tag = ANIME_NUM, num = f.duration})}
+		if f.delay > 0 {anime_put(frame, "delay", {tag = ANIME_NUM, num = f.delay})}
+		if f.ease != "" {anime_put(frame, "ease", anime_text(f.ease))}
+		if !placed {
+			anime_put(t, "", {tag = ANIME_TABLE, ptr = frame})
+			continue
+		}
+		buf: [40]u8
+		key := strings.builder_from_bytes(buf[:])
+		strings.write_float(&key, f.at.? or_else 0, 'g', -1, 64)
+		strings.write_byte(&key, '%')
+		anime_put(t, strings.to_string(key), {tag = ANIME_TABLE, ptr = frame})
+	}
 	return t
 }
 
@@ -517,7 +567,8 @@ round :: proc(decimals: int) -> Modifier {return Round(decimals)}
 // An ease by its name and parameters, as anime's `eases.<name>(...)`
 // makes: `ui.ease("outElastic", 1, 0.5)` is `"outElastic(1,0.5)"` (each
 // number as it reads back exactly), in the temporary allocator. Any `ease`
-// takes the name itself too.
+// takes the name itself too, and its text: `"steps(4, true)"` jumps at
+// each step's start.
 ease :: proc(name: string, params: ..f64) -> string {
 	if len(params) == 0 {return name}
 	b := strings.builder_make(context.temp_allocator)
@@ -769,8 +820,27 @@ engine_paused :: proc() -> bool {return zgx_anime_engine(7, 0) == 1}
 engine_pause :: proc() {zgx_anime_engine(8, 0)}
 engine_resume :: proc() {zgx_anime_engine(9, 0)}
 
-// anime's `utils` an app's elements need (the arithmetic, `lerp`, `clamp`,
-// `remap` and the rest, is core:math's).
+// anime's `utils` an app's elements need, and its arithmetic core:math
+// lacks (`lerp`, `clamp`, `remap`, `to_radians` and its random numbers,
+// core:math/rand's, are core's).
+
+// `value` rounded to `decimals` (anime's `utils.round(value, decimals)`).
+utils_round :: proc(value, decimals: f64) -> f64 {
+	s := math.pow(10, decimals)
+	return math.round(value * s) / s
+}
+// `value` at the nearest multiple of `step` (itself for no step).
+utils_snap :: proc(value, step: f64) -> f64 {return math.round(value / step) * step if step > 0 else value}
+// `value` wrapped into `min` up to `max`, as anime's `utils.wrap`.
+utils_wrap :: proc(value, min, max: f64) -> f64 {
+	r := max - min
+	if r == 0 {return min}
+	w := math.mod(value - min, r)
+	return min + (w + r if w < 0 else w)
+}
+// `a` moved toward `b` over `dt` milliseconds at `factor` (anime's
+// `utils.damp`): the same however the time is split into frames.
+utils_damp :: proc(a, b, dt, factor: f64) -> f64 {return a + (b - a) * (1 - math.exp(-factor * dt / 1000))}
 
 @(private)
 Anime_Got :: struct {

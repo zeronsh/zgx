@@ -64,6 +64,9 @@ pub struct Font {
     /// zgx: whether its glyphs' shapes are only in a table swash can't draw
     /// (Apple's `hvgl`), for the platform's rasterizer.
     platform_outlines: bool,
+    /// zgx: whether it has color glyphs (`is_color`): 0 until asked, then
+    /// `COLOR` or `NOT_COLOR`.
+    color: core::sync::atomic::AtomicU8,
     /// zgx: its ascent, descent and line gap in ems, as `line_metrics` gives.
     line_metrics: [f32; 3],
 }
@@ -125,9 +128,24 @@ impl Font {
     }
 
     /// zgx: whether it has color glyphs (`COLR`, `CBDT` or `sbix`), as an
-    /// emoji font does. Looked up when asked, which only text asking for
-    /// emoji presentation does.
+    /// emoji font does. Looked up when first asked, which only text asking
+    /// for emoji presentation does, and kept: fallback for an emoji asks it
+    /// of every face it passes.
     pub fn is_color(&self) -> bool {
+        use core::sync::atomic::Ordering::Relaxed;
+        match self.color.load(Relaxed) {
+            0 => {
+                let color = self.has_color_tables();
+                self.color.store(if color { COLOR } else { NOT_COLOR }, Relaxed);
+                color
+            }
+            known => known == COLOR,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn has_color_tables(&self) -> bool {
         #[cfg(feature = "swash")]
         {
             let font = self.as_swash();
@@ -331,6 +349,7 @@ impl Font {
             optical: has_optical,
             tracked,
             platform_outlines,
+            color: core::sync::atomic::AtomicU8::new(0),
             line_metrics,
             monospace_fallback,
             #[cfg(feature = "swash")]
@@ -366,6 +385,10 @@ impl Font {
         })
     }
 }
+
+/// zgx: `Font::color` once looked up.
+const COLOR: u8 = 1;
+const NOT_COLOR: u8 = 2;
 
 /// zgx patch: the tables a glyph's image can come from, for swash: outlines
 /// (TrueType, CFF, CFF2), bitmaps (sbix, CBDT, EBDT) or color layers (COLR).

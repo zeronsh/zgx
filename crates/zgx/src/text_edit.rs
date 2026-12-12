@@ -237,6 +237,84 @@ pub enum AtomChange {
     /// away), with the range it had before in characters, and its label.
     Removed(Atom, Range<usize>, String),
 }
+/// A caret move or a deletion, as its key does it (`TextEditor::apply`,
+/// `EditorHandle::edit`): what an app's own command or shortcut runs on a
+/// field, by the name scripts give it.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EditAction {
+    /// Back a grapheme (`move_left`).
+    Left,
+    /// Forward a grapheme (`move_right`).
+    Right,
+    /// To the start of a word (`move_left` by word).
+    WordLeft,
+    /// To the end of a word (`move_right` by word).
+    WordRight,
+    /// To the start of the line (`move_home`).
+    LineStart,
+    /// To the end of the line (`move_end`).
+    LineEnd,
+    /// To the start of the paragraph, or the one before (`move_paragraph`).
+    ParagraphUp,
+    /// To the end of the paragraph, or the one after (`move_paragraph`).
+    ParagraphDown,
+    /// To the start of the paragraph, or the one before
+    /// (`move_paragraph_start`).
+    ParagraphStartUp,
+    /// To the start of the next paragraph (`move_paragraph_start`).
+    ParagraphStartDown,
+    /// To the start of the text (`move_document_start`).
+    DocumentStart,
+    /// To the end of the text (`move_document_end`).
+    DocumentEnd,
+    /// The selection, or what Backspace takes (`backspace`).
+    Backspace,
+    /// The selection, or back to a word's start (`delete_backward`).
+    DeleteWordBackward,
+    /// The selection, or the grapheme after the caret (`delete_forward`).
+    DeleteForward,
+    /// The selection, or on to a word's end (`delete_next`).
+    DeleteWordForward,
+    /// To the start of the line (`delete_to_line_start`).
+    DeleteToLineStart,
+    /// To the end of the line (`delete_to_line_end`).
+    DeleteToLineEnd,
+    /// The graphemes either side of the caret swapped (`transpose`).
+    Transpose,
+}
+impl EditAction {
+    /// Each, in order, by the name scripts give it.
+    pub const ALL: [(&'static str, EditAction); 19] = [
+        ("left", EditAction::Left),
+        ("right", EditAction::Right),
+        ("word_left", EditAction::WordLeft),
+        ("word_right", EditAction::WordRight),
+        ("line_start", EditAction::LineStart),
+        ("line_end", EditAction::LineEnd),
+        ("paragraph_up", EditAction::ParagraphUp),
+        ("paragraph_down", EditAction::ParagraphDown),
+        ("paragraph_start_up", EditAction::ParagraphStartUp),
+        ("paragraph_start_down", EditAction::ParagraphStartDown),
+        ("document_start", EditAction::DocumentStart),
+        ("document_end", EditAction::DocumentEnd),
+        ("backspace", EditAction::Backspace),
+        ("delete_word_backward", EditAction::DeleteWordBackward),
+        ("delete_forward", EditAction::DeleteForward),
+        ("delete_word_forward", EditAction::DeleteWordForward),
+        ("delete_to_line_start", EditAction::DeleteToLineStart),
+        ("delete_to_line_end", EditAction::DeleteToLineEnd),
+        ("transpose", EditAction::Transpose),
+    ];
+    /// The one named `name`.
+    pub fn parse(name: &str) -> Option<EditAction> {
+        Self::ALL.iter().find(|(n, _)| *n == name).map(|&(_, e)| e)
+    }
+    /// Whether it changes the text, not only the selection.
+    pub fn changes_text(self) -> bool {
+        self as u8 >= EditAction::Backspace as u8
+    }
+}
 /// What kind of text an editor takes, as HTML's `inputmode` says it: a
 /// hint to the platform's input (which touch keyboard Windows shows, what
 /// a Wayland input method offers), never a check of what is typed.
@@ -2099,6 +2177,34 @@ impl TextEditor {
         let killed = self.text.slice(focus..end).into_owned();
         self.run = None;
         self.delete_to(end, Run::DeletingForward).then_some(killed)
+    }
+    /// Run `edit`, a move extending the selection with `extend`: whether
+    /// the selection or the text changed.
+    #[doc(hidden)]
+    pub fn apply(&mut self, edit: EditAction, extend: bool) -> bool {
+        let before = (self.selection, self.revision());
+        match edit {
+            EditAction::Left => self.move_left(false, extend),
+            EditAction::Right => self.move_right(false, extend),
+            EditAction::WordLeft => self.move_left(true, extend),
+            EditAction::WordRight => self.move_right(true, extend),
+            EditAction::LineStart => self.move_home(extend),
+            EditAction::LineEnd => self.move_end(extend),
+            EditAction::ParagraphUp => self.move_paragraph(true, extend),
+            EditAction::ParagraphDown => self.move_paragraph(false, extend),
+            EditAction::ParagraphStartUp => self.move_paragraph_start(true, extend),
+            EditAction::ParagraphStartDown => self.move_paragraph_start(false, extend),
+            EditAction::DocumentStart => self.move_document_start(extend),
+            EditAction::DocumentEnd => self.move_document_end(extend),
+            EditAction::Backspace => return self.backspace(),
+            EditAction::DeleteWordBackward => return self.delete_backward(true),
+            EditAction::DeleteForward => return self.delete_forward(),
+            EditAction::DeleteWordForward => return self.delete_next(true),
+            EditAction::DeleteToLineStart => return self.delete_to_line_start(),
+            EditAction::DeleteToLineEnd => return self.delete_to_line_end(),
+            EditAction::Transpose => return self.transpose(),
+        }
+        (self.selection, self.revision()) != before
     }
     /// Return selected text and remove it in one undoable operation. The host owns the OS clipboard.
     pub fn cut(&mut self) -> String {

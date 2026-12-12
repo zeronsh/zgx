@@ -38,12 +38,20 @@ impl Hinted {
 
     /// The key `cache_key`'s outline is kept by, if it is kept at all.
     fn key(cache_key: CacheKey) -> Option<CacheKey> {
+        // (A `SMOOTHING` level thickens the outline on macOS alone: elsewhere
+        // every level's is the same, kept once.)
+        let thickened = if cfg!(target_os = "macos") {
+            CacheKeyFlags::SMOOTHING
+        } else {
+            CacheKeyFlags::empty()
+        };
         let plain = !cache_key
             .flags
-            .intersects(CacheKeyFlags::FAKE_ITALIC | CacheKeyFlags::PIXEL_FONT | CacheKeyFlags::SMOOTHING);
+            .intersects(CacheKeyFlags::FAKE_ITALIC | CacheKeyFlags::PIXEL_FONT | thickened);
         plain.then_some(CacheKey {
             x_bin: SubpixelBin::Zero,
             y_bin: SubpixelBin::Zero,
+            flags: cache_key.flags - CacheKeyFlags::SMOOTHING,
             ..cache_key
         })
     }
@@ -200,11 +208,90 @@ fn swash_image(
     .render(&mut scaler, cache_key.glyph_id)
 }
 
+/// zgx: `cache_key`'s glyph through `matrix` (`[a, b, c, d]`: a point at
+/// `(x, y)`, y down, goes to `(a x + c y, b x + d y)`), then moved `offset`
+/// pixels (y down), as Skia draws a glyph under a transform in device
+/// space: its outline at the key's size taken through the matrix, and
+/// unhinted where that turns it or shears it down (hinted in y, Skia keeps
+/// a shear across hinted), and thickened as its `SMOOTHING` says. Its subpixel bins are the caller's,
+/// for keeping it; `offset` places it.
+fn swash_image_transformed(
+    font_system: &mut FontSystem,
+    context: &mut ScaleContext,
+    cache_key: CacheKey,
+    [a, b, c, d]: [f32; 4],
+    offset: (f32, f32),
+) -> Option<SwashImage> {
+    let font = font_system.get_font(cache_key.font_id, cache_key.font_weight)?;
+    let variable_width = font
+        .as_swash()
+        .variations()
+        .find_by_tag(swash::Tag::from_be_bytes(*b"wght"));
+    // Hinted where the map keeps its lines level or turns them a quarter:
+    // Skia hints in y (light hinting, as Linux's fontconfig asks) and then
+    // takes the outline across, so a shear across keeps an upright glyph's
+    // rows; a turn or a shear down does not.
+    let aligned = b == 0. || (a == 0. && d == 0.);
+    let mut scaler = context
+        .builder(font.as_swash())
+        .size(f32::from_bits(cache_key.font_size_bits))
+        .hint(aligned && !cache_key.flags.contains(CacheKeyFlags::DISABLE_HINTING));
+    if let Some(variation) = variable_width {
+        let wght = (
+            swash::Tag::from_be_bytes(*b"wght"),
+            crate::clamp_to_axis(
+                f32::from(cache_key.font_weight.0),
+                variation.min_value(),
+                variation.max_value(),
+            ),
+        );
+        let opsz = (cache_key.font_optical > 0).then(|| {
+            (swash::Tag::from_be_bytes(*b"opsz"), f32::from(cache_key.font_optical))
+        });
+        scaler = scaler.normalized_coords(
+            font.as_swash()
+                .variations()
+                .normalized_coords(std::iter::once(wght).chain(opsz)),
+        );
+    } else if cache_key.font_optical > 0 {
+        scaler = scaler.normalized_coords(font.as_swash().variations().normalized_coords([(
+            swash::Tag::from_be_bytes(*b"opsz"),
+            f32::from(cache_key.font_optical),
+        )]));
+    }
+    let mut scaler = scaler.build();
+    // Outlines are y up: the matrix as it maps them.
+    let mut transform = Transform {
+        xx: a,
+        xy: -b,
+        yx: -c,
+        yy: d,
+        x: 0.,
+        y: 0.,
+    };
+    if cache_key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+        transform = Transform::skew(Angle::from_degrees(14.0), Angle::from_degrees(0.0))
+            .then(&transform);
+    }
+    Render::new(&[
+        Source::ColorOutline(0),
+        Source::ColorBitmap(StrikeWith::BestFit),
+        Source::Outline,
+    ])
+    .format(Format::Alpha)
+    .offset(Vector::new(offset.0, -offset.1))
+    .transform(Some(transform))
+    // Thickened in device space, as macOS's smoothing thickens it there.
+    .dilate_box(smoothing_dilation(cache_key))
+    .render(&mut scaler, cache_key.glyph_id)
+}
+
 /// zgx: the dilation `cache_key`'s `SMOOTHING` level asks for, in pixels:
-/// 0 at level 0.
+/// 0 at level 0, and off macOS (Windows' levels are a contrast zgx-text
+/// gives the mask, not a thicker outline).
 fn smoothing_dilation(cache_key: CacheKey) -> f32 {
     let level = (cache_key.flags & CacheKeyFlags::SMOOTHING).bits() >> 6;
-    if level == 0 {
+    if level == 0 || !cfg!(target_os = "macos") {
         return 0.;
     }
     let lq = (level.min(5) - 1) as f32 / 4.;
@@ -342,6 +429,18 @@ impl SwashCache {
             self.keeps_hinted.then_some(&mut self.hinted),
             cache_key,
         )
+    }
+
+    /// zgx: `cache_key`'s glyph drawn through `matrix` and moved `offset`
+    /// pixels (`swash_image_transformed`), uncached.
+    pub fn get_image_transformed(
+        &mut self,
+        font_system: &mut FontSystem,
+        cache_key: CacheKey,
+        matrix: [f32; 4],
+        offset: (f32, f32),
+    ) -> Option<SwashImage> {
+        swash_image_transformed(font_system, &mut self.context, cache_key, matrix, offset)
     }
 
     /// Create a swash Image from a cache key, caching results

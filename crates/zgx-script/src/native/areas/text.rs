@@ -60,6 +60,7 @@ pub(super) const AREA: Area = Area {
         ("MARKDOWN_AUTOLINKS", extra::MARKDOWN_AUTOLINKS),
         ("MARKDOWN_COPY", extra::MARKDOWN_COPY),
         ("ON_SELECTION_COPY", extra::ON_SELECTION_COPY),
+        ("ON_LINK_OPEN", extra::ON_LINK_OPEN),
     ],
 };
 
@@ -135,6 +136,38 @@ pub mod extra {
     /// [`super::SelectionCopyFn`]): its text and HTML, the ids its text
     /// nodes are in and the list rows it spans.
     pub const ON_SELECTION_COPY: u16 = AT + 21;
+    /// Asked before a link in the subtree's text opens (a
+    /// [`super::LinkOpenFn`]): false leaves it unopened.
+    pub const ON_LINK_OPEN: u16 = AT + 22;
+}
+
+/// `ON_LINK_OPEN`'s function: told the URL (lent for the call), whether it
+/// may open.
+pub type LinkOpenFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, url: crate::native::RawStr) -> bool;
+
+/// `ON_LINK_OPEN`'s view: a link guard over it, asked with any further out
+/// (both must let a link open).
+#[cold]
+#[inline(never)]
+fn link_guarded(view: View, f: LinkOpenFn, data: *mut c_void, user: *mut c_void) -> View {
+    use zgx::platform::LinkGuard;
+    zgx::compose::provide_with(
+        move |cx| {
+            let outer = cx.try_service::<LinkGuard>();
+            LinkGuard(std::rc::Rc::new(move |url: &str| {
+                let raw = crate::native::RawStr {
+                    at: url.as_ptr(),
+                    len: url.len(),
+                };
+                // SAFETY: the function given with its words; the URL lent
+                // for the call.
+                let own = unsafe { f(data, user, raw) };
+                own && outer.as_ref().is_none_or(|outer| (outer.0)(url))
+            }))
+        },
+        view,
+    )
 }
 
 /// A copy out of a selectable region, as `ON_SELECTION_COPY` hears it, lent
@@ -785,6 +818,13 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
                     unsafe { std::mem::transmute::<usize, SelectionCopyFn>(p.a as usize) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 view = selection_copy(view, f, data, user);
+            }
+            extra::ON_LINK_OPEN if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: LinkOpenFn =
+                    unsafe { std::mem::transmute::<usize, LinkOpenFn>(p.a as usize) };
+                let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                view = link_guarded(view, f, data, user);
             }
             extra::SELECTION_RADIUS => {
                 if let Some(r) = number(p) {

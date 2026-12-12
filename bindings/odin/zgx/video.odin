@@ -760,6 +760,101 @@ ffmpeg_path :: proc() -> (string, bool) {
 	found := zgx_video_ffmpeg(video_error, nil, nil)
 	return video_why(), found
 }
+// Pixels premultiplied by their alpha (as `stage_draw` and `film_draw`
+// give them) made straight, in place.
+straighten_pixels :: proc(pixels: []u8) {
+	for i := 0; i + 3 < len(pixels); i += 4 {
+		alpha := u32(pixels[i + 3])
+		if alpha == 0 || alpha == 255 {continue}
+		for c in 0 ..< 3 {
+			pixels[i + c] = u8(min((u32(pixels[i + c]) * 255 + alpha / 2) / alpha, 255))
+		}
+	}
+}
+// Whether `path` names a frame pattern (holding "%04d") or a directory (its
+// name with no extension) rather than a file: where `render_video` writes
+// a PNG a frame.
+video_is_sequence :: proc(path: string) -> bool {
+	if strings.contains(path, "%04d") {return true}
+	name := strings.trim_right(path, "/")
+	when ODIN_OS == .Windows {name = strings.trim_right(name, "\\/")}
+	if at := strings.last_index_any(name, "/\\" when ODIN_OS == .Windows else "/"); at >= 0 {name = name[at + 1:]}
+	if name == ".." {return true}
+	return strings.last_index_byte(name, '.') <= 0
+}
+// Joins `parts` (segments of one encoding in `format`, in order) into
+// `output` without encoding them again, muxing the WAV at `audio` in if
+// given; why not, if ffmpeg couldn't.
+concat_encoded :: proc(parts: []string, output: string, format: Video_Format, audio := "") -> string {
+	video_calls()
+	raw := make([]Raw_Str, len(parts), context.temp_allocator)
+	for p, i in parts {raw[i] = raw_str(p)}
+	if zgx_video_concat(raw_data(raw), uint(len(raw)), raw_str(output), u32(format), raw_str(audio), video_error, nil, nil) {return ""}
+	return video_why()
+}
+@(private)
+video_text :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	(^string)(data)^ = strings.clone(string(at[:len]), context.temp_allocator)
+}
+// The file the script at `path` starts at (in the temporary allocator):
+// `path` if a file, else its directory's video.luau, app.luau, main.luau
+// or init.luau; why not, with none.
+video_entry_of :: proc(path: string) -> (entry: string, err: string) {
+	video_calls()
+	if zgx_video_entry_of(raw_str(path), video_text, video_error, &entry, nil) {return entry, ""}
+	return "", video_why()
+}
+
+// A script followed as it's saved: loaded again, showing nothing, when a
+// file of it changes, as the system says (nothing polls), on this thread's
+// tasks (an app's, or a headless interface's once it mounts), until
+// `release_script_watch`.
+Video_Script_Watch :: distinct rawptr
+@(private)
+Script_Watch_Calls :: struct {
+	changed: proc(data: rawptr),
+	failed:  proc(why: string, data: rawptr),
+	data:    rawptr,
+}
+@(private)
+call_watch_changed :: proc "c" (data, _: rawptr) {
+	context = handler_context
+	c := (^Script_Watch_Calls)(data)
+	if c.changed != nil {c.changed(c.data)}
+}
+@(private)
+call_watch_failed :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	c := (^Script_Watch_Calls)(data)
+	if c.failed != nil {c.failed(string(at[:len]), c.data)}
+}
+@(private)
+call_watch_free :: proc "c" (data, _: rawptr) {
+	context = handler_context
+	free((^Script_Watch_Calls)(data))
+}
+// Follows the script at `script` (a file, or a directory holding
+// video.luau): `changed` is told as each load lists its compositions
+// (`script_watch_compositions` reads them), the first before this returns,
+// and `failed` a load's error. Why not, with no script there.
+video_script_watch :: proc(script: string, changed: proc(data: rawptr), failed: proc(why: string, data: rawptr) = nil, data: rawptr = nil) -> (Video_Script_Watch, string) {
+	video_calls()
+	calls := new(Script_Watch_Calls)
+	calls^ = {changed, failed, data}
+	w := zgx_video_watch_new(raw_str(script), call_watch_changed, call_watch_failed, video_error, calls, nil, call_watch_free)
+	if w == nil {return nil, video_why()}
+	return Video_Script_Watch(w), ""
+}
+// What the script last declared, each to `each`; how many.
+script_watch_compositions :: proc(w: Video_Script_Watch, each: proc(c: Video_Composition_Info, data: rawptr), data: rawptr = nil) -> int {
+	video_calls()
+	e := Video_Each{each, data}
+	return int(zgx_video_watch_compositions(rawptr(w), video_each, &e, nil))
+}
+// Stops following it, and lets it go.
+release_script_watch :: proc(w: Video_Script_Watch) {zgx_video_watch_release(rawptr(w))}
+
 // How to write a video: its format (by `output`'s extension unsaid), where,
 // its size in pixels, frames a second, constant quality (16, lower
 // better), a WAV to mux in, and the number a PNG sequence's first frame

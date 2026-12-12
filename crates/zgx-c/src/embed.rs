@@ -675,7 +675,9 @@ pub extern "C" fn zgx_term_processes_changed() {
 /// How a page is made: `profile` empty for the default store, "ephemeral",
 /// or a store's name; `user_agent` empty for the platform's; each of
 /// `inspectable`, `messages`, `new_windows`, `accelerated` 0 for its
-/// default, 1 off, 2 on; `engine` 0 the platform's, 1 Ladybird.
+/// default, 1 off, 2 on; `engine` 0 the platform's, 1 Ladybird; `scripts`
+/// run in each page before its own, `schemes` the app serves (both may be
+/// null with a count of 0).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RawWebOptions {
@@ -688,6 +690,55 @@ pub struct RawWebOptions {
     pub new_windows: u8,
     pub accelerated: u8,
     pub engine: u32,
+    pub scripts: *const RawUserScript,
+    pub script_count: usize,
+    pub schemes: *const RawScheme,
+    pub scheme_count: usize,
+}
+
+/// A script run in each page before the page's own: in every frame, or
+/// the top one alone with `main_frame_only`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawUserScript {
+    pub source: RawStr,
+    pub main_frame_only: bool,
+}
+
+/// A request for a URL in a scheme the app serves: `headers` one
+/// `Name: value` a line.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawSchemeRequest {
+    pub web_view: u64,
+    pub url: RawStr,
+    pub main_document_url: RawStr,
+    pub method: RawStr,
+    pub headers: RawStr,
+    pub body: *const u8,
+    pub body_len: usize,
+}
+
+/// Serves a request (lent for the call): answer `responder` once, now or
+/// later from any thread, with [`zgx_scheme_respond`] or
+/// [`zgx_scheme_fail`].
+pub type SchemeFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    request: *const RawSchemeRequest,
+    responder: *mut c_void,
+);
+
+/// A scheme the app serves (`myapp`, without `:`), by `f` with `data` and
+/// `user` (`free` once the page has gone).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawScheme {
+    pub scheme: RawStr,
+    pub f: SchemeFn,
+    pub data: *mut c_void,
+    pub user: *mut c_void,
+    pub free: Option<Callback>,
 }
 
 /// An event a page tells: `kind` 0 a navigation started, 1 committed, 2
@@ -788,6 +839,55 @@ pub unsafe extern "C" fn zgx_web_new(
         },
         ..WebViewOptions::default()
     };
+    if raw.script_count > 0 && !raw.scripts.is_null() {
+        // SAFETY: the caller's: `script_count` scripts.
+        let scripts = unsafe { std::slice::from_raw_parts(raw.scripts, raw.script_count) };
+        options.scripts = scripts
+            .iter()
+            .map(|script| zgx::web_view::UserScript {
+                // SAFETY: the caller's.
+                source: unsafe { owned(script.source) },
+                main_frame_only: script.main_frame_only,
+            })
+            .collect();
+    }
+    if raw.scheme_count > 0 && !raw.schemes.is_null() {
+        // SAFETY: the caller's: `scheme_count` schemes.
+        let schemes = unsafe { std::slice::from_raw_parts(raw.schemes, raw.scheme_count) };
+        options.schemes = schemes
+            .iter()
+            .map(|scheme| {
+                let told = Told {
+                    f: scheme.f,
+                    data: scheme.data,
+                    user: scheme.user,
+                    free: scheme.free,
+                };
+                // SAFETY: the caller's.
+                let name = unsafe { owned(scheme.scheme) };
+                zgx::web_view::SchemeHandler::new(name, move |request, responder| {
+                    let headers: String = request
+                        .headers
+                        .iter()
+                        .map(|(name, value)| format!("{name}: {value}\n"))
+                        .collect();
+                    let raw = RawSchemeRequest {
+                        web_view: request.web_view,
+                        url: RawStr::of(&request.url),
+                        main_document_url: RawStr::of(&request.main_document_url),
+                        method: RawStr::of(&request.method),
+                        headers: RawStr::of(&headers),
+                        body: request.body.as_ptr(),
+                        body_len: request.body.len(),
+                    };
+                    let responder = Box::into_raw(Box::new(responder)).cast::<c_void>();
+                    // SAFETY: the function given with its words; the request
+                    // lent for the call, the responder the app's to answer.
+                    unsafe { (told.f)(told.data, told.user, &raw, responder) };
+                })
+            })
+            .collect();
+    }
     for (given, field) in [
         (raw.inspectable, &mut options.inspectable),
         (raw.messages, &mut options.messages),
@@ -1036,7 +1136,8 @@ pub unsafe extern "C" fn zgx_web_favicon(
 /// What it does: 0 back, 1 forward, 2 reload, 3 stop, 4 focus, 5 blur, 6
 /// open its inspector, 7 end its full screen, 8 close, 9 reload ignoring
 /// its cache; then editing: 10 copy, 11 cut, 12 paste, 13 select all, 14
-/// undo, 15 redo. False where its engine can't.
+/// undo, 15 redo; 16 print (the platform's dialog), 17 end a find (its
+/// highlights go). False where its engine can't.
 ///
 /// # Safety
 /// `w` is a live page.
@@ -1063,6 +1164,8 @@ pub unsafe extern "C" fn zgx_web_do(w: *const c_void, what: u32) -> bool {
         13 => return edit(EditCommand::SelectAll),
         14 => return edit(EditCommand::Undo),
         15 => return edit(EditCommand::Redo),
+        16 => w.print(),
+        17 => w.clear_find(),
         _ => return false,
     }
     true
@@ -1093,6 +1196,192 @@ pub unsafe extern "C" fn zgx_web_send(w: *const c_void, how: u32, text: RawStr, 
 pub unsafe extern "C" fn zgx_web_zoom(w: *const c_void, zoom: f64) {
     // SAFETY: the caller's.
     unsafe { web(w) }.web.set_zoom(zoom);
+}
+
+/// Answers a scheme's request (`zgx_web_options`' `schemes`) with an HTTP
+/// response: `status` (200 for OK), `headers` one `Name: value` a line,
+/// `len` bytes of body. The responder is gone after.
+///
+/// # Safety
+/// `responder` is one a scheme's function was given, not yet answered;
+/// `headers` and `body` are as long as they say, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scheme_respond(
+    responder: *mut c_void,
+    status: u16,
+    headers: RawStr,
+    body: *const u8,
+    len: usize,
+) {
+    // SAFETY: the caller's: a responder given, answered once.
+    let responder = unsafe { Box::from_raw(responder.cast::<zgx::web_view::SchemeResponder>()) };
+    // SAFETY: the caller's.
+    let headers = unsafe { owned(headers) };
+    let body = if len == 0 || body.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: the caller's: `len` bytes.
+        unsafe { std::slice::from_raw_parts(body, len) }.to_vec()
+    };
+    responder.respond(zgx::web_view::SchemeResponse {
+        status,
+        headers: headers
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
+            .collect(),
+        body,
+    });
+}
+
+/// Fails a scheme's request (as a network error does). The responder is
+/// gone after.
+///
+/// # Safety
+/// As [`zgx_scheme_respond`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scheme_fail(responder: *mut c_void) {
+    // SAFETY: the caller's: a responder given, answered once.
+    drop(unsafe { Box::from_raw(responder.cast::<zgx::web_view::SchemeResponder>()) });
+}
+
+/// Goes `n` pages through its history (-1 back, 1 forward).
+///
+/// # Safety
+/// `w` is a live page.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_web_go_to_history(w: *const c_void, n: i32) {
+    // SAFETY: the caller's.
+    unsafe { web(w) }.web.go_to_history(n);
+}
+
+/// A page of its history: its URL and title, lent for the call.
+pub type HistoryFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, url: RawStr, title: RawStr);
+
+/// The pages back from this one (`forward` false) or forward, nearest
+/// first, each to `f` (with `data` and `user`) during the call: how many
+/// (reactive).
+///
+/// # Safety
+/// `w` is a live page; `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_web_history(
+    w: *const c_void,
+    forward: bool,
+    f: HistoryFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> usize {
+    // SAFETY: the caller's.
+    let w = &unsafe { web(w) }.web;
+    let pages = if forward {
+        w.forward_list()
+    } else {
+        w.back_list()
+    };
+    for page in &pages {
+        // SAFETY: the caller's.
+        unsafe { f(data, user, RawStr::of(&page.url), RawStr::of(&page.title)) };
+    }
+    pages.len()
+}
+
+/// Finds `text` in the page as a browser's find bar does (the previous
+/// match with `backwards`; case counting with `case_sensitive`) and tells
+/// `f` once, later, whether there is one (`ok`) and how many (`text`, empty
+/// where the platform doesn't count); `free` after.
+///
+/// # Safety
+/// As [`zgx_web_eval`].
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn zgx_web_find(
+    w: *const c_void,
+    text: RawStr,
+    backwards: bool,
+    case_sensitive: bool,
+    f: ReplyFn,
+    data: *mut c_void,
+    user: *mut c_void,
+    free: Option<Callback>,
+) {
+    let reply = Reply(Told {
+        f,
+        data,
+        user,
+        free,
+    });
+    // SAFETY (each): the caller's.
+    let (w, text) = unsafe { (&web(w).web, owned(text)) };
+    let options = zgx::web_view::FindOptions::default()
+        .backwards(backwards)
+        .case_sensitive(case_sensitive);
+    w.find(&text, options, move |found| {
+        let count = found.matches.map(|n| n.to_string()).unwrap_or_default();
+        reply.give(found.found, &count);
+    });
+}
+
+/// Decides each navigation before it starts: `f` (with `data` and `user`,
+/// on the interface's thread, answering at once) gets where it goes, whether
+/// the top frame goes, what started it (`kind`: 0 a link, 1 a form, 2 back
+/// or forward, 3 a reload, 4 a form again, 5 anything else) and the page
+/// that started it; false cancels it. Null lets every navigation go; `free`
+/// once replaced or the page has gone.
+pub type NavigationFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    url: RawStr,
+    main_frame: bool,
+    kind: u32,
+    source: RawStr,
+) -> bool;
+/// # Safety
+/// `w` is a live page; `f` may be called with `data` and `user` until
+/// `free` is.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_web_navigation_policy(
+    w: *const c_void,
+    f: Option<NavigationFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+    free: Option<Callback>,
+) {
+    use zgx::web_view::NavigationKind;
+    // SAFETY: the caller's.
+    let w = &unsafe { web(w) }.web;
+    let Some(f) = f else {
+        w.set_navigation_policy(|_| true);
+        return;
+    };
+    let told = Told {
+        f,
+        data,
+        user,
+        free,
+    };
+    w.set_navigation_policy(move |request| {
+        let kind = match request.kind {
+            NavigationKind::Link => 0,
+            NavigationKind::FormSubmission => 1,
+            NavigationKind::BackForward => 2,
+            NavigationKind::Reload => 3,
+            NavigationKind::FormResubmission => 4,
+            NavigationKind::Other => 5,
+        };
+        // SAFETY: the function given with its words, until `free`.
+        unsafe {
+            (told.f)(
+                told.data,
+                told.user,
+                RawStr::of(&request.url),
+                request.main_frame,
+                kind,
+                RawStr::of(&request.source_url),
+            )
+        }
+    });
 }
 
 /// A reply to `f`, once, then `free`.

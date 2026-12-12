@@ -60,8 +60,9 @@ zgx-components = { path = "../zgx-components" }
 # The window an app runs in.
 zgx-desktop = { path = "../zgx-desktop" }
 # Sound: sounds, voices, buses and effects (`src/embed/audio.rs`); the
-# system's output only with `audio`.
-zgx-audio = { path = "../zgx-audio" }
+# system's output only with `audio`. Binaural sound (`hrtf`) has no
+# dependencies of its own.
+zgx-audio = { path = "../zgx-audio", features = ["hrtf"] }
 # 3D scenes (`src/embed/scene3d.rs`), with `scene3d`.
 zgx-3d = { path = "../zgx-3d", features = ["gltf"], optional = true }
 # Videos (`src/embed/video.rs`), with `video`; its props are JSON.

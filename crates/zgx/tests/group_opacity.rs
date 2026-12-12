@@ -358,6 +358,28 @@ fn a_box_growing_under_what_it_holds_groups() {
 }
 
 #[test]
+fn a_clear_box_filled_in_place_under_what_it_holds_groups() {
+    let mut scene = Scene::new(300., 100.);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    let card = scene.append(scene.root(), filled(Color(0, 0, 0, 0)), placed(0., 0., 80.));
+    scene.append(card, NodeKind::Rect(BLUE), placed(10., 10., 20.));
+    let beside = scene.append(scene.root(), NodeKind::Rect(RED), placed(100., 0., 20.));
+    scene.set_effects(card, faded(0.5));
+    scene.flush();
+    assert!(!scene.is_layer(card), "a clear box paints nothing under it");
+    // Laid out again as what's beside it changes, nothing of it changing.
+    for size in [30., 40.] {
+        scene.set_style(beside, placed(100., 0., size));
+        scene.flush();
+        assert!(!scene.is_layer(card));
+    }
+    // Filled where it is: the same box, and what it holds as it was.
+    scene.set_kind(card, filled(RED));
+    scene.flush();
+    assert!(scene.is_layer(card), "its fill under its child now");
+}
+
+#[test]
 fn a_group_repaints_its_layer_for_what_it_holds_not_for_its_own_fade() {
     let mut scene = Scene::new(240., 130.);
     let group = scene.append(
@@ -397,4 +419,89 @@ fn a_group_repaints_its_layer_for_what_it_holds_not_for_its_own_fade() {
     scene.flush();
     assert!(scene.is_grouped(inner));
     assert_ne!(scene.layer_revision(group), revision);
+}
+
+/// A blended node in a translucent one mixes with what the group holds,
+/// as CSS's opacity isolates it: a group though nothing overlaps, its
+/// child alone in it; and where a blend is set later, two levels down.
+#[test]
+fn a_blended_node_inside_makes_a_group() {
+    use zgx::scene::BlendMode;
+    let (mut scene, group, [a, b]) = pair(100.);
+    scene.set_effects(group, faded(0.5));
+    scene.flush();
+    assert!(!scene.is_layer(group), "apart: no layer");
+    scene.set_blend(b, BlendMode::Multiply);
+    scene.flush();
+    assert!(
+        scene.is_layer(group) && scene.is_grouped(group),
+        "a blended child groups it"
+    );
+    assert!(item(&scene, group).unwrap().isolated);
+    assert!(
+        item(&scene, a).is_none(),
+        "the window paints the layer alone"
+    );
+
+    let mut scene = Scene::new(240., 130.);
+    let outer = scene.append(
+        scene.root(),
+        NodeKind::Container(Layout::Overlay),
+        placed(0., 0., 200.),
+    );
+    let inner = scene.append(
+        outer,
+        NodeKind::Container(Layout::Overlay),
+        placed(0., 0., 200.),
+    );
+    let lone = scene.append(inner, NodeKind::Rect(RED), placed(0., 0., 70.));
+    scene.set_effects(outer, faded(0.5));
+    scene.flush();
+    assert!(!scene.is_layer(outer));
+    scene.set_blend(lone, BlendMode::Screen);
+    scene.flush();
+    assert!(scene.is_layer(outer), "a blend two levels down reaches it");
+    scene.set_effects(outer, faded(1.));
+    scene.flush();
+    assert!(!scene.is_layer(outer), "opaque again: no group");
+}
+
+/// A colour filter (`Effects::color_matrix`) over a blended node isolates
+/// it, as CSS's filter does: a group though it's opaque and nothing
+/// overlaps, the blend mixing with what it holds and the filter taking
+/// the group's colours. The blend gone, so is the group; a layer between
+/// bounds the blend itself, so the filtered node above stays as it was.
+#[test]
+fn a_colour_filter_over_a_blended_node_makes_a_group() {
+    use zgx::scene::BlendMode;
+    let (mut scene, group, [_, b]) = pair(100.);
+    let dimmed = Effects {
+        brightness: 0.8,
+        ..Effects::default()
+    };
+    scene.set_effects(group, dimmed);
+    scene.flush();
+    assert!(!scene.is_layer(group), "a filter alone: per part, no layer");
+    scene.set_blend(b, BlendMode::Multiply);
+    scene.flush();
+    assert!(scene.is_layer(group) && scene.is_grouped(group));
+    assert!(item(&scene, group).unwrap().isolated);
+    scene.set_blend(b, BlendMode::Normal);
+    scene.flush();
+    assert!(!scene.is_layer(group), "no blend inside: no group");
+    // The blend set again, then the filter taken away.
+    scene.set_blend(b, BlendMode::Screen);
+    scene.flush();
+    assert!(scene.is_layer(group));
+    scene.set_effects(group, Effects::default());
+    scene.flush();
+    assert!(!scene.is_layer(group), "no filter: no group");
+
+    let (mut scene, group, [a, _]) = pair(100.);
+    scene.set_effects(group, dimmed);
+    scene.set_isolated(a, true);
+    let inner = scene.append(a, NodeKind::Rect(BLUE), placed(0., 0., 10.));
+    scene.set_blend(inner, BlendMode::Multiply);
+    scene.flush();
+    assert!(!scene.is_layer(group), "an isolated child bounds the blend");
 }

@@ -1,6 +1,14 @@
 # The `events` area (bindings/odin/zgx/events.odin).
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
+KeyEvent.alt                       Event.held
+KeyEvent.cmd                       Event.held
+KeyEvent.code                      Event.code
+KeyEvent.ctrl                      Event.held
+KeyEvent.editing                   Event.held
+KeyEvent.key                       Event.key
+KeyEvent.meta                      Event.held
+KeyEvent.shift                     Event.held
 NodeProps.capture_keys             capture_keys
 NodeProps.drag_export              drag_export
 NodeProps.drag_moves_window        drag_moves_window
@@ -30,6 +38,7 @@ NodeProps.on_focus                 on_focus
 NodeProps.on_hover                 on_hover
 NodeProps.on_key                   on_key
 NodeProps.on_key_up                on_key_up
+NodeProps.on_link_open             on_link_open
 NodeProps.on_mount                 on_mount
 NodeProps.on_navigate              on_navigate
 NodeProps.on_pinch                 on_pinch
@@ -44,6 +53,19 @@ NodeProps.pointer_events           pointer_events
 NodeProps.visible_margin           visible_margin
 NodeProps.window_drag              window_drag
 NodeProps.zoomable                 zoomable
+PointerEvent.alt                   Event.held
+PointerEvent.clicks                Event.clicks
+PointerEvent.cmd                   Event.held
+PointerEvent.ctrl                  Event.held
+PointerEvent.dx                    Event.dx
+PointerEvent.dy                    Event.dy
+PointerEvent.local_x               Event.local_x
+PointerEvent.local_y               Event.local_y
+PointerEvent.locked                Event.held
+PointerEvent.meta                  Event.held
+PointerEvent.shift                 Event.held
+PointerEvent.x                     Event.x
+PointerEvent.y                     Event.y
 rust:View::at_caret                at_caret
 rust:View::capture_keys            capture_keys
 rust:View::drag_export             drag_export
@@ -80,5 +102,80 @@ rust:View::trigger                 submenu
 rust:View::trigger_id              trigger_id
 rust:View::window_drag             window_drag
 rust:zgx::compose::FocusHold       Focus_Hold
+rust:zgx::compose::FocusHold::release                      free_focus_hold
+rust:zgx::compose::FocusHold::take                         take_focus
 rust:zgx::compose::Keys            each
 ui.shortcut_owner                  shortcut_owner
+
+rust:zgx::actions                  keymap
+rust:zgx::actions::Action                      on_action
+rust:zgx::actions::Action::downcast_ref        on_action
+rust:zgx::actions::Action::new                 Key_Binding.action
+rust:zgx::actions::ContextParseError           Key_Binding.scope
+rust:zgx::actions::ContextPredicate            Key_Binding.scope
+rust:zgx::actions::ContextPredicate::matches   Key_Binding.scope
+rust:zgx::actions::ContextPredicate::parse     Key_Binding.scope
+rust:zgx::actions::KeyBinding                  Key_Binding
+rust:zgx::actions::KeyBinding::code            Key_Binding.code
+rust:zgx::actions::KeyBinding::new             Key_Binding.keys
+rust:zgx::actions::KeyBinding::reserved        Key_Binding.reserved
+rust:zgx::actions::KeyBinding::when            Key_Binding.scope
+rust:zgx::actions::KeyBinding::when_predicate  Key_Binding.scope
+rust:zgx::actions::KeyContext                  key_context
+rust:zgx::actions::KeyContext::attribute       key_context
+rust:zgx::actions::KeyContext::flag            key_context
+rust:zgx::actions::KeyContext::new             key_context
+rust:zgx::actions::Keymap                      keymap
+rust:zgx::actions::Keymap::bind                keymap
+rust:zgx::actions::Keymap::context             key_context
+rust:zgx::actions::Keymap::key_context         key_context
+rust:zgx::actions::Keymap::new                 keymap
+rust:zgx::actions::KeymapBinding               keymap
+rust:zgx::actions::Keystroke                   Key_Binding.keys
+rust:zgx::actions::Keystroke::new              Key_Binding.keys
+rust:zgx::actions::NoAction                    Key_Binding.action
+rust:zgx::input                                on_event
+rust:zgx::input::DispatchResult                            not-for-apps: what dispatching an event did, which the host reads as it hands the platform's events on
+rust:zgx::input::DragEnded                                 on_drag_end
+rust:zgx::input::DragEvent                                 Drag
+rust:zgx::input::DragItem                                  on_drop
+rust:zgx::input::DragPhase                                 on_drag
+rust:zgx::input::DragState                                 not-for-apps: the drag under way as the host draws its preview and tells the platform of it
+rust:zgx::input::DraggedText                               export_text
+rust:zgx::input::DraggedText::new                          export_text
+rust:zgx::input::DraggedText::text                         export_text
+rust:zgx::input::EventContext                              Event
+rust:zgx::input::EventContext::accept_drag                 on_drag_over
+rust:zgx::input::EventContext::capture_pointer             not-for-apps: a Rust widget holding the pointer through its own gesture, which an element's on_press, on_drag and draggable do for it
+rust:zgx::input::EventContext::click_count                 Event.clicks
+rust:zgx::input::EventContext::default_prevented           on_event
+rust:zgx::input::EventContext::drag_threshold              on_drag
+rust:zgx::input::EventContext::focus                       focus
+rust:zgx::input::EventContext::key_code                    Event.code
+rust:zgx::input::EventContext::pointer_modifiers           Event.held
+rust:zgx::input::EventContext::prevent_default             on_event
+rust:zgx::input::EventContext::release_pointer             not-for-apps: a Rust widget letting go of the pointer it held through its own gesture, which an element's on_press, on_drag and draggable do for it
+rust:zgx::input::EventContext::set_drag_export             drag_export
+rust:zgx::input::EventContext::set_drag_moves_window       drag_moves_window
+rust:zgx::input::EventContext::start_drag                  on_drag
+rust:zgx::input::EventContext::start_drag_from             on_drag
+rust:zgx::input::EventContext::stop_immediate_propagation  on_event
+rust:zgx::input::EventContext::stop_propagation            on_event
+rust:zgx::input::EventPhase                                on_event
+rust:zgx::input::FileDropError                             on_file_drop
+rust:zgx::input::FocusGroup                                Focus_Axis
+rust:zgx::input::InputBinding                              on_event
+rust:zgx::input::InputDispatcher                           not-for-apps: the dispatcher the host routes the platform's events through (focus scopes, hover, sequences, the system's click and drag settings); apps act on it through focus, blur, lock_pointer, capture_keys, focus_group, unfocused_keys, keymap and the on_ handlers
+rust:zgx::input::InputEvent                                Event
+rust:zgx::input::Key                                       Event.key
+rust:zgx::input::Modifiers                                 Held
+rust:zgx::input::Modifiers::primary_shortcut               Held
+rust:zgx::input::Modifiers::word_navigation                Held
+rust:zgx::input::Navigation                                on_navigate
+rust:zgx::input::NodeInput                                 not-for-apps: how a node takes input, which the scene keeps from an element's focusable, pointer_events and on_ handlers
+rust:zgx::input::POINTER_LOCK_ACTIVATION                   not-for-apps: how soon after a person's press or key lock_pointer may take the pointer, a rule zgx keeps as browsers do
+rust:zgx::input::PointerButton                             Event.button
+rust:zgx::input::SPRING_DELAY                              on_drag_spring
+rust:zgx::input::ScrollGesture                             not-for-apps: a trackpad's scroll phases, which the host gives the scroll views to ease and bounce
+rust:zgx::input::held_modifiers                            modifiers
+rust:zgx::input::set_held_modifiers                        not-for-apps: the desktop host reporting the modifier keys held, which modifiers reads

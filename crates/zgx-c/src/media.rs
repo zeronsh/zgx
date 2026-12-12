@@ -27,7 +27,9 @@ use zgx::{
     style::ObjectFit,
     text_layout::{FontFamily, FontFeatures, FontStyle, LetterSpacing, LineHeight, TextAlign},
 };
-use zgx_script::native::areas::media::{DrawFn, Drawing, layer_shader, load_image, shader};
+use zgx_script::native::areas::media::{
+    DrawFn, Drawing, layer_shader, layer_shader_with, load_image, shader,
+};
 
 pub mod fx;
 
@@ -66,7 +68,8 @@ pub unsafe extern "C" fn zgx_bitmap_alpha(
             // SAFETY: the caller's.
             let a = unsafe { alpha(data, user, x, y) };
             let a = (a.clamp(0., 1.) * 255.).round() as u8;
-            pixels.extend_from_slice(&[a, a, a, a]);
+            // White, straight: what `ImageData::new` takes.
+            pixels.extend_from_slice(&[255, 255, 255, a]);
         }
     }
     ImageData::new(w, h, pixels).map_or(std::ptr::null(), |image| {
@@ -131,6 +134,28 @@ pub unsafe extern "C" fn zgx_bitmap_size(bitmap: *const c_void, out: *mut u32) {
     let image = unsafe { &*bitmap.cast::<ImageData>() };
     // SAFETY: the caller's.
     unsafe { *out.cast::<[u32; 2]>() = [image.width(), image.height()] };
+}
+
+/// A bitmap's straight RGBA (four bytes a pixel, row by row) into `out`,
+/// if it holds them all (`zgx_bitmap_size`'s width times height times 4).
+///
+/// # Safety
+/// `bitmap` is a live handle; `out` holds `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_bitmap_pixels(
+    bitmap: *const c_void,
+    out: *mut u8,
+    len: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    let image = unsafe { &*bitmap.cast::<ImageData>() };
+    let pixels = zgx_script::native::areas::media::bitmap_pixels(image);
+    if out.is_null() || len < pixels.len() {
+        return false;
+    }
+    // SAFETY: the caller's: `len` bytes, at least these.
+    unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), out, pixels.len()) };
+    true
 }
 
 /// Lets go of the caller's count of a bitmap (views showing it keep theirs).
@@ -213,6 +238,150 @@ pub unsafe extern "C" fn zgx_shader_new(
             unsafe { told(why, data, user, &e) };
             std::ptr::null()
         }
+    }
+}
+
+/// A pass of [`zgx_layer_shader_with`]: drawn each frame into a texture the
+/// shader samples by `name` (`ShaderPass`). `width` and `height` of 0 make
+/// it `scale` (0: 1) of its box; `format` 0 is rgba8, 1 rgba16float;
+/// `steps` 0 is one.
+#[repr(C)]
+pub struct RawShaderPass {
+    pub name: *const u8,
+    pub name_len: usize,
+    pub source: *const u8,
+    pub source_len: usize,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub format: u32,
+    pub steps: u32,
+    pub feedback: bool,
+    pub once: bool,
+}
+/// A picture (`zgx_bitmap_*`) a layer shader samples by `name`.
+#[repr(C)]
+pub struct RawShaderImage {
+    pub name: *const u8,
+    pub name_len: usize,
+    pub bitmap: *const c_void,
+}
+/// A GPU view (`zgx_gpu_view_new`) a layer shader samples by `name`, drawn
+/// into a texture of its box's size before each frame. The caller keeps it.
+#[repr(C)]
+pub struct RawShaderView {
+    pub name: *const u8,
+    pub name_len: usize,
+    pub view: *const gpu_view::NativeView,
+}
+
+/// `len` entries at `at` (none if null).
+unsafe fn list<'a, T>(at: *const T, len: usize) -> &'a [T] {
+    match at.is_null() {
+        true => &[],
+        // SAFETY: the caller's.
+        false => unsafe { std::slice::from_raw_parts(at, len) },
+    }
+}
+/// A layer shader of its own reading passes, pictures and GPU views besides
+/// its layer, and the rounded boxes tagged `geometry` (empty: none):
+/// `ui.layer_shader(source, { passes, images, geometry })`. Null, and `why`
+/// told, if it doesn't compile or a name is wrong.
+///
+/// # Safety
+/// Each list is its count of entries, their strings, bitmaps and views live
+/// for the call (bitmaps are counted again); `why` may be called with
+/// `data` and `user` during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_layer_shader_with(
+    source: *const u8,
+    len: usize,
+    fps: f32,
+    passes: *const RawShaderPass,
+    passes_len: usize,
+    images: *const RawShaderImage,
+    images_len: usize,
+    views: *const RawShaderView,
+    views_len: usize,
+    geometry: *const u8,
+    geometry_len: usize,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    use zgx::decoration::{PassFormat, PassSize, ShaderInputs, ShaderPass};
+    let fail = |e: &str| {
+        // SAFETY: the caller's.
+        unsafe { told(why, data, user, e) };
+        std::ptr::null()
+    };
+    // SAFETY: the caller's.
+    let Some(source) = (unsafe { crate::text(source, len) }) else {
+        return fail("the source isn't UTF-8");
+    };
+    // SAFETY: the caller's, for each list.
+    let (passes, images, views) = unsafe {
+        (
+            list(passes, passes_len),
+            list(images, images_len),
+            list(views, views_len),
+        )
+    };
+    // SAFETY: the caller's.
+    let name = |at, len| unsafe { crate::text(at, len) }.map(str::to_owned);
+    let mut inputs = ShaderInputs::default();
+    for pass in passes {
+        let (Some(name), Some(source)) = (
+            name(pass.name, pass.name_len),
+            name(pass.source, pass.source_len),
+        ) else {
+            return fail("ui.layer_shader: a pass needs a `name` and a `shader`");
+        };
+        inputs.passes.push(ShaderPass {
+            name,
+            source,
+            size: match (pass.width, pass.height) {
+                (0, _) | (_, 0) => PassSize::OfBox(match pass.scale {
+                    0. => 1.,
+                    scale => scale.clamp(0.01, 4.),
+                }),
+                (width, height) => PassSize::Pixels(width, height),
+            },
+            format: match pass.format {
+                1 => PassFormat::Rgba16Float,
+                _ => PassFormat::Rgba8,
+            },
+            feedback: pass.feedback,
+            steps: pass.steps.clamp(1, 128),
+            once: pass.once,
+        });
+    }
+    for image in images {
+        let Some(name) = name(image.name, image.name_len).filter(|_| !image.bitmap.is_null())
+        else {
+            return fail("ui.layer_shader: an image needs a `name` and a bitmap");
+        };
+        // SAFETY: a live bitmap of `zgx_bitmap_*`; this count is the shader's.
+        let bitmap = unsafe {
+            Arc::increment_strong_count(image.bitmap.cast::<ImageData>());
+            Arc::from_raw(image.bitmap.cast::<ImageData>())
+        };
+        inputs.images.push((name, bitmap));
+    }
+    for view in views {
+        let Some(name) = name(view.name, view.name_len).filter(|_| !view.view.is_null()) else {
+            return fail("ui.layer_shader: a view needs a `name` and a GPU view");
+        };
+        // SAFETY: a live view of `zgx_gpu_view_new`.
+        inputs.views.push((name, unsafe { &*view.view }.id()));
+    }
+    // SAFETY: the caller's.
+    inputs.geometry = unsafe { crate::text(geometry, geometry_len) }
+        .filter(|tag| !tag.is_empty())
+        .map(zgx::decoration::geometry_tag);
+    match layer_shader_with(source, (fps > 0.).then_some(fps), inputs) {
+        Ok(shader) => Arc::into_raw(shader).cast(),
+        Err(e) => fail(&e),
     }
 }
 
@@ -387,6 +556,37 @@ pub unsafe extern "C" fn zgx_path_close(path: *mut PathHandle) {
     });
 }
 
+/// Adds `other`'s segments (`other` is built, as drawing it would build
+/// it).
+///
+/// # Safety
+/// `path` and `other` are live, and not the same path.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_path_append(path: *mut PathHandle, other: *mut PathHandle) {
+    // SAFETY: the caller's.
+    let Some(other) = (unsafe { path_of(other) }).path() else {
+        return;
+    };
+    // SAFETY: the caller's.
+    unsafe { path_of(path) }.with(|b| {
+        b.append(&other);
+    });
+}
+/// Maps every point, those added before too, by `m` (`{ a, b, c, d, e, f }`:
+/// x' = a x + c y + e) as it's built, after any transform already given.
+///
+/// # Safety
+/// `path` is live, `m` six floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_path_transform(path: *mut PathHandle, m: *const f32) {
+    // SAFETY: the caller's.
+    let m = unsafe { matrix(m) };
+    // SAFETY: the caller's.
+    unsafe { path_of(path) }.with(|b| {
+        b.transform(m);
+    });
+}
+
 // Brushes.
 
 /// `n` colours (`0xRRGGBBAA`) spread evenly from 0 to 1.
@@ -486,6 +686,38 @@ pub unsafe extern "C" fn zgx_brush_conic(
         .then(Affine::translation(cx, cy))
         .then(transform);
     brush_handle(Brush::conic(placed, stops))
+}
+/// Places a gradient's colours at `offsets` (0 to 1, in order, one a
+/// colour) in place of evenly: false, and it as it was, if they aren't, or
+/// it's no gradient.
+///
+/// # Safety
+/// `brush` is live; `offsets` holds `n` floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_brush_at(brush: *mut Brush, offsets: *const f32, n: usize) -> bool {
+    // SAFETY: the caller's.
+    let (brush, offsets) = (unsafe { &mut *brush }, unsafe { list(offsets, n) });
+    let at = |stops: &[GradientStop]| {
+        (stops.len() == offsets.len()).then(|| {
+            let placed = stops.iter().zip(offsets);
+            placed
+                .map(|(s, &offset)| GradientStop { offset, ..*s })
+                .collect::<Vec<_>>()
+        })
+    };
+    let made = match brush {
+        Brush::Linear { start, end, stops } => at(stops).map(|s| Brush::linear(*start, *end, s)),
+        Brush::Radial { transform, stops } => at(stops).map(|s| Brush::radial(**transform, s)),
+        Brush::Conic { transform, stops } => at(stops).map(|s| Brush::conic(**transform, s)),
+        _ => None,
+    };
+    match made {
+        Some(Ok(made)) => {
+            *brush = made;
+            true
+        }
+        _ => false,
+    }
 }
 /// # Safety
 /// `brush` came from this area, released once.
@@ -979,6 +1211,49 @@ pub struct RawRender {
     pub background: RawPaint,
 }
 
+/// `draw`'s drawing (called once, now, `width` by `height`) as `r` asks,
+/// on the calling thread with no window; why not, if it couldn't be.
+///
+/// # Safety
+/// As [`zgx_render_canvas`]'s.
+unsafe fn rendered(
+    runtime: &Runtime,
+    r: &RawRender,
+    draw: DrawFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> Result<ImageData, String> {
+    if !(r.width.is_finite() && r.width > 0. && r.height.is_finite() && r.height > 0.) {
+        return Err("ui.render_canvas: `width` and `height` are sizes in points, over 0".into());
+    }
+    let theme = zgx::theme::Themes::of(runtime).root().clone();
+    let mut drawing = Drawing::new(Some(theme));
+    let scene = crate::text::measuring();
+    zgx::canvas::drawing_for(&scene, || {
+        // SAFETY: the caller's.
+        unsafe { draw(data, user, (&raw mut drawing).cast(), r.width, r.height) }
+    });
+    let background = (r.background.tag != 0).then(|| color_of(&drawing, &r.background));
+    let view = zgx::scene::CanvasView {
+        scale: 1.,
+        x: -r.x,
+        y: -r.y,
+    };
+    let scale = if r.scale > 0. { r.scale } else { 1. };
+    crate::text::with_raster(|text| {
+        zgx_gpu::canvas::picture(
+            &drawing.canvas,
+            view,
+            r.width,
+            r.height,
+            scale,
+            background,
+            text,
+        )
+    })
+    .map_err(|e| e.0)
+}
+
 /// `draw`'s drawing (called once, now, `width` by `height`) as a picture
 /// file, made on the calling thread with no window (`ui.render_canvas`):
 /// its bytes lent to `done` for the call. False, and `why` told, if it
@@ -1004,37 +1279,10 @@ pub unsafe extern "C" fn zgx_render_canvas(
         unsafe { told(why, data, user, e) };
         false
     };
-    if !(r.width.is_finite() && r.width > 0. && r.height.is_finite() && r.height > 0.) {
-        return fail("ui.render_canvas: `width` and `height` are sizes in points, over 0");
-    }
-    let theme = zgx::theme::Themes::of(runtime).root().clone();
-    let mut drawing = Drawing::new(Some(theme));
-    let scene = crate::text::measuring();
-    zgx::canvas::drawing_for(&scene, || {
-        // SAFETY: the caller's.
-        unsafe { draw(data, user, (&raw mut drawing).cast(), r.width, r.height) }
-    });
-    let background = (r.background.tag != 0).then(|| color_of(&drawing, &r.background));
-    let view = zgx::scene::CanvasView {
-        scale: 1.,
-        x: -r.x,
-        y: -r.y,
-    };
-    let scale = if r.scale > 0. { r.scale } else { 1. };
-    let made = crate::text::with_raster(|text| {
-        zgx_gpu::canvas::picture(
-            &drawing.canvas,
-            view,
-            r.width,
-            r.height,
-            scale,
-            background,
-            text,
-        )
-    });
-    let image = match made {
+    // SAFETY: the caller's.
+    let image = match unsafe { rendered(runtime, r, draw, data, user) } {
         Ok(image) => image,
-        Err(e) => return fail(&e.0),
+        Err(e) => return fail(&e),
     };
     let bytes = match r.format {
         1 => zgx_gpu::canvas::jpeg(
@@ -1055,5 +1303,33 @@ pub unsafe extern "C" fn zgx_render_canvas(
             true
         }
         Err(e) => fail(&e.0),
+    }
+}
+
+/// `draw`'s drawing as [`zgx_render_canvas`] makes it, kept as a bitmap
+/// (`format` and `quality` unread) to show in an image or draw again; null,
+/// and `why` told, if it couldn't be made.
+///
+/// # Safety
+/// As [`zgx_render_canvas`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_render_canvas_bitmap(
+    runtime: *const Runtime,
+    render: *const RawRender,
+    draw: DrawFn,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    // SAFETY: the caller's.
+    let (runtime, r) = unsafe { (&*runtime, &*render) };
+    // SAFETY: the caller's.
+    match unsafe { rendered(runtime, r, draw, data, user) } {
+        Ok(image) => Arc::into_raw(Arc::new(image)).cast(),
+        Err(e) => {
+            // SAFETY: the caller's.
+            unsafe { told(why, data, user, &e) };
+            std::ptr::null()
+        }
     }
 }

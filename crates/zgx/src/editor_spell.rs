@@ -24,7 +24,9 @@ pub(crate) fn mount(
         {
             let (editor, checked) = (editor.clone(), checked.clone());
             Rc::new(move |all: bool| {
-                if !(on.borrow_mut())() {
+                let checks = (on.borrow_mut())();
+                editor.set_spellchecked(checks);
+                if !checks {
                     // Off: no marks, and a fresh check when on again.
                     if checked.borrow_mut().take().is_some() {
                         editor.set_misspellings(Vec::new());

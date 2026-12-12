@@ -122,6 +122,15 @@ pub unsafe extern "C" fn zgx_anime_put(
     unsafe { table_put(table, key, key_len, &*value) }
 }
 
+/// Makes the showing interface's animation engine now if it has none, so
+/// what is built after names elements animations find at once (a list
+/// whose rows play an exit, built before its first animation). Whether one
+/// is there: none before an interface shows.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_anime_ready() -> bool {
+    zgx_script::native::areas::anim::anime::engine_ready()
+}
+
 /// Animates what `targets` (`len` bytes: `#id`, `.class`, comma-separated)
 /// names by `params` (taken), as `anime.animate` does: the animation's
 /// handle, the caller's until `zgx_animation_release` (it plays on without
