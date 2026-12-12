@@ -179,7 +179,8 @@ fn a_shaped_line_breaks_between_ascii_as_blink() {
 
 /// A word Blink keeps whole and UAX #14 breaks, new to the shape cache, is
 /// shaped as its pieces were when each was a word: their glyphs, from the
-/// cache, one after another, kerned only within a piece.
+/// cache, one after another, kerned only within a piece; and so alone, as
+/// zgx's word cache shapes a line's words (`ShapeWord::plain`).
 #[test]
 fn a_path_is_shaped_in_its_pieces() {
     let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
@@ -225,6 +226,12 @@ fn a_path_is_shaped_in_its_pieces() {
             at += piece.len();
         }
         assert_eq!(whole[0], expected, "{text:?}");
+        let list = cosmic_text::AttrsList::new(&attrs);
+        let alone = cosmic_text::ShapeWord::plain(&mut fonts, text, &list, false);
+        let alone: Vec<_> = (alone.glyphs.iter())
+            .map(|glyph| (glyph.glyph_id, glyph.x_advance, glyph.start))
+            .collect();
+        assert_eq!(alone, expected, "{text:?} alone");
     }
 }
 

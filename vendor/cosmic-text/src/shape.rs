@@ -1796,7 +1796,12 @@ impl ShapeWord {
         // the word no inline box. Otherwise as a line's word is, the run
         // key's attributes found again for this list (`build_spans`): the
         // last list's address could be this one's, its attributes another's.
-        if !attrs_list.spans.is_empty() || word.contains('\u{FFFC}') {
+        // A word Blink keeps whole where UAX #14 breaks (a path) as a line's
+        // is shaped too, in its pieces (`build`), for the glyphs it has there.
+        if !attrs_list.spans.is_empty()
+            || word.contains('\u{FFFC}')
+            || word.bytes().any(|b| WORD_BYTES[b as usize] & WORD_PIECES != 0)
+        {
             #[cfg(feature = "shape-run-cache")]
             {
                 font_system.shape_buffer.run_key_line = 0;
