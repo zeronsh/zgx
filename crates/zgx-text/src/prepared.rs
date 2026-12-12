@@ -2725,6 +2725,36 @@ mod tests {
     use crate::text::ShapedText;
     use zgx::{rich_text::TextRun, text_layout::LineHeight};
 
+    /// `words::qualifies` looks at a feature's first byte: each tag that
+    /// keeps a text from its words is one of zgx's own, all of which begin
+    /// with `_`, and a font's feature or zgx's other tags leave it be.
+    #[test]
+    fn a_tag_that_keeps_text_from_its_words_is_one_of_zgxs_own() {
+        use zgx::text_layout::FontFeatures;
+        let with = |tag: [u8; 4]| FontStyle {
+            features: FontFeatures::default().with_feature(tag, 1),
+            ..FontStyle::default()
+        };
+        for tag in [
+            FontFeatures::HYPHENS,
+            FontFeatures::KEEP_WORDS,
+            FontFeatures::RTL,
+            FontFeatures::TEXT_TRANSFORM,
+            FontFeatures::WHITE_SPACE,
+        ] {
+            assert_eq!(tag[0], b'_', "{tag:?}");
+            assert!(!words::qualifies(&with(tag)), "{tag:?}");
+        }
+        for tag in [
+            *b"tnum",
+            *b"_xyz",
+            FontFeatures::HAN,
+            FontFeatures::BOX_SPAN,
+        ] {
+            assert!(words::qualifies(&with(tag)), "{tag:?}");
+        }
+    }
+
     fn rich(text: &str, runs: &[(usize, FontStyle, f32)]) -> RichText {
         let mut start = 0;
         let runs: Vec<TextRun> = runs
