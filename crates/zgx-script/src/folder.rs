@@ -215,6 +215,10 @@ pub struct Folder {
     name: String,
     /// Kept past the run under this key, by this host.
     kept: RefCell<Option<(String, Rc<Access>)>>,
+    /// The platform keeping it itself (a page's folder, in its origin's
+    /// private file system), which reads, writes and lists it; none for a
+    /// folder on disk.
+    platform: Option<zgx::platform::PlatformService>,
     /// Ends the access a kept grant began, when the handle goes.
     release: Option<(zgx::platform::PlatformService, PathBuf)>,
 }
@@ -265,7 +269,11 @@ impl Access {
         let name: String = key.bytes().map(|b| format!("{b:02x}")).collect();
         Some(self.persist.dir()?.join(".folders").join(name))
     }
-    fn keep(&self, key: &str, grant: Vec<u8>) {
+    fn keep(&self, key: &str, grant: Vec<u8>, platform: &zgx::platform::PlatformService) {
+        // No folder of the host's (a page's): the platform's storage.
+        if self.file(key).is_none() && platform.0.keep(&kept_key(key), Some(&grant)) {
+            return;
+        }
         match self.file(key) {
             Some(file) => {
                 let written = file
@@ -281,13 +289,18 @@ impl Access {
             }
         }
     }
-    fn grant(&self, key: &str) -> Option<Vec<u8>> {
+    fn grant(&self, key: &str, platform: &zgx::platform::PlatformService) -> Option<Vec<u8>> {
         match self.file(key) {
             Some(file) => fs::read(file).ok(),
-            None => self.memory.borrow().get(key).cloned(),
+            None => {
+                (self.memory.borrow().get(key).cloned()).or_else(|| platform.0.kept(&kept_key(key)))
+            }
         }
     }
-    fn forget(&self, key: &str) {
+    fn forget(&self, key: &str, platform: Option<&zgx::platform::PlatformService>) {
+        if let (None, Some(platform)) = (self.file(key), platform) {
+            platform.0.keep(&kept_key(key), None);
+        }
         match self.file(key) {
             Some(file) => {
                 let _ = fs::remove_file(file);
@@ -299,6 +312,23 @@ impl Access {
     }
 }
 
+/// Where the platform keeps `key`'s grant (`Platform::keep`).
+fn kept_key(key: &str) -> String {
+    format!("folder:{key}")
+}
+
+/// The folder at `path`, as a handle reaches it: its own path, where the
+/// platform keeps it (and the platform), else its path on disk resolved.
+fn rooted(
+    path: &Path,
+    platform: &zgx::platform::PlatformService,
+) -> std::io::Result<(PathBuf, Option<zgx::platform::PlatformService>)> {
+    match platform.0.file_size(path) {
+        Some(_) => Ok((path.to_path_buf(), Some(platform.clone()))),
+        None => fs::canonicalize(path).map(|root| (root, None)),
+    }
+}
+
 /// The folder `key`'s grant names, if it still resolves, its access begun
 /// (until the handle goes); nil otherwise.
 fn kept_folder(
@@ -306,16 +336,16 @@ fn kept_folder(
     key: String,
     platform: zgx::platform::PlatformService,
 ) -> Value {
-    let Some(grant) = access.grant(&key) else {
+    let Some(grant) = access.grant(&key, &platform) else {
         return Value::Nil;
     };
     let Some(found) = platform.0.resolve_folder(&grant) else {
         return Value::Nil;
     };
     if let Some(renewed) = &found.renewed {
-        access.keep(&key, renewed.clone());
+        access.keep(&key, renewed.clone(), &platform);
     }
-    let Ok(root) = fs::canonicalize(&found.path) else {
+    let Ok((root, keeps)) = rooted(&found.path, &platform) else {
         platform.0.release_folder(&found.path);
         return Value::Nil;
     };
@@ -326,6 +356,7 @@ fn kept_folder(
         root: root.into(),
         name,
         kept: RefCell::new(Some((key, access.clone()))),
+        platform: keeps,
         release: Some((platform, found.path)),
     }
     .value()
@@ -371,12 +402,65 @@ fn off_thread<T: Send + 'static>(
     Ok(PromiseUd(promise))
 }
 
+/// `path` within a folder the platform keeps, refused as on disk.
+fn within(root: &Path, path: &str) -> Result<PathBuf, Trouble> {
+    Ok(parts(path)?
+        .iter()
+        .fold(root.to_path_buf(), |at, part| at.join(part)))
+}
+
+/// Work on a folder the platform keeps (a page's): a promise of what it
+/// gives, the platform's own reads and writes awaited.
+fn kept_work<T: 'static>(
+    lua: &Lua,
+    name: String,
+    work: impl std::future::Future<Output = Result<T, Trouble>> + 'static,
+    done: impl FnOnce(T) -> Value + 'static,
+) -> mlua::Result<PromiseUd> {
+    let promise = pending(lua, name)?;
+    settle_failing(lua, &promise, async move {
+        work.await.map(done).map_err(Trouble::failure)
+    })?;
+    Ok(PromiseUd(promise))
+}
+
+/// The entries the platform lists in the folder at `at`, `path` within
+/// the handle's root.
+async fn kept_list(
+    platform: &zgx::platform::PlatformService,
+    at: &Path,
+    path: &str,
+    recursive: bool,
+    limit: usize,
+) -> Result<Vec<Entry>, Trouble> {
+    let gone = || Trouble::Failed(format!("{path}: no longer kept here"));
+    let listed = platform
+        .0
+        .list_folder(at, recursive, limit)
+        .ok_or_else(gone)?;
+    let entries = listed.await.map_err(Trouble::Failed)?;
+    Ok(entries
+        .into_iter()
+        .map(|e| Entry {
+            name: e.path.rsplit('/').next().unwrap_or_default().to_owned(),
+            path: match path.is_empty() {
+                true => e.path.clone(),
+                false => format!("{path}/{}", e.path),
+            },
+            folder: e.folder,
+            size: e.size,
+            modified: 0.,
+            full: at.join(&e.path),
+        })
+        .collect())
+}
+
 /// An entry as a script reads it; with `picked`, a file's `File` too, which
 /// the script may then read, show and hand on as it does a dialog's.
 fn entry_value(entry: Entry, picked: Option<&crate::io::Picked>) -> Value {
     let file = match picked {
         Some(picked) if !entry.folder => {
-            let file = crate::io::file_value(&entry.full);
+            let file = crate::io::sized_file_value(&entry.full, Some(entry.size));
             picked.borrow_mut().insert(entry.full);
             file
         }
@@ -404,7 +488,12 @@ impl UserData for FolderUd {
         // `ui.remembered_folder` is nil. This run's handle still reaches it.
         methods.add_method("forget", |_, folder, ()| {
             if let Some((key, access)) = folder.0.kept.borrow_mut().take() {
-                access.forget(&key);
+                let platform = (folder.0.platform.as_ref()).or(folder
+                    .0
+                    .release
+                    .as_ref()
+                    .map(|(platform, _)| platform));
+                access.forget(&key, platform);
             }
             Ok(())
         });
@@ -425,19 +514,29 @@ impl UserData for FolderUd {
                     .then(|| crate::node::env(lua).map(|env| env.picked.clone()))
                     .transpose()?;
                 let root = folder.0.root.clone();
+                let limit = limit.unwrap_or(LIST_LIMIT);
+                let listed = move |entries: Vec<Entry>| {
+                    let picked = picked.as_ref();
+                    Value::List(
+                        entries
+                            .into_iter()
+                            .map(|e| entry_value(e, picked))
+                            .collect(),
+                    )
+                };
+                if let Some(platform) = folder.0.platform.clone() {
+                    let name = format!("list {path}");
+                    let work = async move {
+                        let at = within(&root, &path)?;
+                        kept_list(&platform, &at, &path, recursive, limit).await
+                    };
+                    return kept_work(lua, name, work, listed);
+                }
                 off_thread(
                     lua,
                     format!("list {path}"),
-                    move || list(&root, &path, recursive, limit.unwrap_or(LIST_LIMIT)),
-                    move |entries| {
-                        let picked = picked.as_ref();
-                        Value::List(
-                            entries
-                                .into_iter()
-                                .map(|e| entry_value(e, picked))
-                                .collect(),
-                        )
-                    },
+                    move || list(&root, &path, recursive, limit),
+                    listed,
                 )
             },
         );
@@ -446,6 +545,26 @@ impl UserData for FolderUd {
         methods.add_method("file", |lua, folder, path: String| {
             let root = folder.0.root.clone();
             let picked = crate::node::env(lua)?.picked.clone();
+            if let Some(platform) = folder.0.platform.clone() {
+                let name = format!("file {path}");
+                let work = async move {
+                    let full = within(&root, &path)?;
+                    let (Some(parent), Some(file)) = (full.parent(), full.file_name()) else {
+                        return Err(Trouble::Refused("a file's path is needed".into()));
+                    };
+                    let file = file.to_string_lossy().into_owned();
+                    let entries = kept_list(&platform, parent, "", false, LIST_LIMIT).await?;
+                    match entries.into_iter().find(|e| e.path == file && !e.folder) {
+                        Some(entry) => Ok((full, entry.size)),
+                        None => Err(Trouble::Failed(format!("{path}: not a file"))),
+                    }
+                };
+                return kept_work(lua, name, work, move |(full, size)| {
+                    let file = crate::io::sized_file_value(&full, Some(size));
+                    picked.borrow_mut().insert(full);
+                    file
+                });
+            }
             off_thread(
                 lua,
                 format!("file {path}"),
@@ -466,6 +585,18 @@ impl UserData for FolderUd {
         });
         methods.add_method("read", |lua, folder, path: String| {
             let root = folder.0.root.clone();
+            if let Some(platform) = folder.0.platform.clone() {
+                let name = format!("read {path}");
+                let work = async move {
+                    let full = within(&root, &path)?;
+                    let gone = || Trouble::Failed(format!("{path}: no longer kept here"));
+                    let bytes = platform.0.read_file(&full).ok_or_else(gone)?;
+                    let bytes = bytes.await.map_err(Trouble::Failed)?;
+                    String::from_utf8(bytes)
+                        .map_err(|_| Trouble::Failed(format!("{path}: not text")))
+                };
+                return kept_work(lua, name, work, |text| Value::Str(text.into()));
+            }
             off_thread(
                 lua,
                 format!("read {path}"),
@@ -480,6 +611,19 @@ impl UserData for FolderUd {
         });
         methods.add_method("write", |lua, folder, (path, text): (String, String)| {
             let root = folder.0.root.clone();
+            if let Some(platform) = folder.0.platform.clone() {
+                let name = format!("write {path}");
+                let work = async move {
+                    if parts(&path)?.is_empty() {
+                        return Err(Trouble::Refused("a file's path is needed".into()));
+                    }
+                    let full = within(&root, &path)?;
+                    let gone = || Trouble::Failed(format!("{path}: no longer kept here"));
+                    let written = platform.0.write_file(&full, text.into_bytes(), false);
+                    written.ok_or_else(gone)?.await.map_err(Trouble::Failed)
+                };
+                return kept_work(lua, name, work, |()| Value::Nil);
+            }
             off_thread(
                 lua,
                 format!("write {path}"),
@@ -545,7 +689,7 @@ pub(crate) fn install(
                 let Some(path) = picked else {
                     return Ok(Value::Nil);
                 };
-                let root = fs::canonicalize(&path)
+                let (root, keeps) = rooted(&path, &platform)
                     .map_err(|e| Failure::new(Kind::Io, format!("{}: {e}", path.display())))?;
                 let name = root
                     .file_name()
@@ -553,13 +697,14 @@ pub(crate) fn install(
                 // Kept past the run, if asked and the platform can.
                 let kept = remember.and_then(|key| {
                     let grant = platform.0.bookmark_folder(&root)?;
-                    access.keep(&key, grant);
+                    access.keep(&key, grant, &platform);
                     Some((key, access))
                 });
                 Ok(Folder {
                     root: root.into(),
                     name,
                     kept: RefCell::new(kept),
+                    platform: keeps,
                     release: None,
                 }
                 .value())

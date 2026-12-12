@@ -1,13 +1,15 @@
 //! Compositions written in Luau: `require("@video")` (`luau/video.luau`),
 //! read and staged here.
+#[cfg(feature = "render")]
 use crate::film::{Film, Player, Ticks, Timing};
+#[cfg(feature = "render")]
 use crate::stage::{Setting, Stage, StageOptions};
 use serde_json::{Value as Json, json};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use zgx_script::{ScriptHost, Shared, Value};
+use zgx_script::{Code, MemoryFiles, ScriptFiles, ScriptHost, Shared, Value};
 
 /// A composition a script declares.
 #[derive(Clone, Debug, PartialEq)]
@@ -119,6 +121,7 @@ fn write_packages() -> std::io::Result<(PathBuf, PathBuf)> {
 /// The fonts in the `fonts` folder beside a composition's script (`.ttf`,
 /// `.otf`, `.ttc`), for its text to name by family. One that isn't a font is
 /// said on stderr and left out.
+#[cfg(feature = "render")]
 pub fn fonts_beside(entry: &Path) -> Vec<zgx_gpu::text::FontData> {
     let Some(dir) = entry.parent().map(|dir| dir.join("fonts")) else {
         return Vec::new();
@@ -149,12 +152,50 @@ pub fn fonts_beside(entry: &Path) -> Vec<zgx_gpu::text::FontData> {
         .collect()
 }
 
+/// The fonts beside a script's entry ([`fonts_beside`]), on the disk or
+/// among its files.
+#[cfg(feature = "render")]
+fn fonts_of(script: &Script) -> Result<Vec<zgx_gpu::text::FontData>, String> {
+    let (files, entry) = match script {
+        Script::Path(path) => return Ok(fonts_beside(&entry_of(path)?)),
+        Script::Files { files, entry, .. } => (files, entry),
+    };
+    let folder = match entry.rfind('/') {
+        Some(at) => format!("{}fonts/", &entry[..=at]),
+        None => "fonts/".to_owned(),
+    };
+    let mut fonts: Vec<&(String, Vec<u8>)> = files
+        .iter()
+        .filter(|(path, _)| {
+            path.strip_prefix(&folder).is_some_and(|name| {
+                !name.contains('/')
+                    && name.rsplit_once('.').is_some_and(|(_, ext)| {
+                        matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc")
+                    })
+            })
+        })
+        .collect();
+    fonts.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(fonts
+        .into_iter()
+        .filter_map(|(path, bytes)| {
+            zgx_gpu::text::FontData::new(bytes.clone())
+                .map_err(|error| eprintln!("zgx-video: {path}: {error}"))
+                .ok()
+        })
+        .collect())
+}
+
+/// The files a folder's script starts at, the first there.
+#[doc(hidden)]
+pub const ENTRIES: [&str; 4] = ["video.luau", "app.luau", "main.luau", "init.luau"];
+
 /// The file a directory's app starts at: `app.luau` or `main.luau`, or a file itself.
 pub fn entry_of(path: &Path) -> Result<PathBuf, String> {
     if path.is_file() {
         return Ok(path.to_owned());
     }
-    for name in ["video.luau", "app.luau", "main.luau", "init.luau"] {
+    for name in ENTRIES {
         let file = path.join(name);
         if file.is_file() {
             return Ok(file);
@@ -166,13 +207,100 @@ pub fn entry_of(path: &Path) -> Result<PathBuf, String> {
     ))
 }
 
+/// A script's files: on the disk, or given (a page has no disk: the app's
+/// own files, say).
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub enum Script {
+    /// The script at this path: a file, or a folder [`entry_of`] starts in.
+    Path(PathBuf),
+    /// Files held in memory, each `(path, bytes)` with a `/`-separated path
+    /// from `root` (where they seem to be, for the paths scripts name),
+    /// starting at `entry` among them: if empty, `video.luau`, `app.luau`,
+    /// `main.luau` or `init.luau`, as in a folder.
+    Files {
+        /// Where they seem to be.
+        root: String,
+        /// Each file's path from `root`, and its bytes.
+        files: Rc<[(String, Vec<u8>)]>,
+        /// The one it starts at.
+        entry: String,
+    },
+}
+
+/// How a host reads the files its script names (sounds, captions).
+type Reader = Rc<dyn Fn(&Path) -> Result<Vec<u8>, String>>;
+
+impl Script {
+    /// A host for it on `runtime`, `require("@video")` and `@fx` given, its
+    /// entry's path, and how the files it names are read.
+    fn open(
+        &self,
+        runtime: &zgx::reactive::Runtime,
+    ) -> Result<(ScriptHost, PathBuf, Reader), String> {
+        match self {
+            Script::Path(path) => {
+                let entry = entry_of(path)?;
+                let (video, fx) =
+                    packages().map_err(|error| format!("writing zgx-video's scripts: {error}"))?;
+                let host = ScriptHost::new(runtime, &entry)
+                    .package("video", video)
+                    .package("fx", fx);
+                let read: Reader = Rc::new(|path: &Path| {
+                    std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
+                });
+                Ok((host, entry, read))
+            }
+            Script::Files { root, files, entry } => {
+                let root = root.trim_end_matches('/').to_owned();
+                let has = |name: &str| files.iter().any(|(path, _)| path == name);
+                let entry = match entry.as_str() {
+                    "" => ENTRIES
+                        .into_iter()
+                        .find(|name| has(name))
+                        .ok_or_else(|| format!("{root} has no video.luau or app.luau to start at"))?
+                        .to_owned(),
+                    named if has(named) => named.to_owned(),
+                    named => return Err(format!("{root}/{named}: no such file")),
+                };
+                let mut all = files.to_vec();
+                for (name, code) in [("video", VIDEO_LUAU), ("fx", FX_LUAU)] {
+                    all.push((
+                        format!(".packages/{name}/init.luau"),
+                        code.as_bytes().to_vec(),
+                    ));
+                }
+                let memory = MemoryFiles::new_at(root.clone(), all);
+                let host = ScriptHost::from_files(
+                    runtime,
+                    ScriptFiles::Memory(std::sync::Arc::new(memory)),
+                    &entry,
+                    Code::Source,
+                );
+                let (held, under) = (files.clone(), root.clone());
+                let read: Reader = Rc::new(move |path: &Path| {
+                    // Joined on Windows with `\`; the files are named with `/`.
+                    let name = (path.to_str())
+                        .and_then(|path| path.strip_prefix(under.as_str()))
+                        .map(|name| name.replace('\\', "/"));
+                    let name = name.as_deref().map(|name| name.trim_start_matches('/'));
+                    name.and_then(|name| held.iter().find(|(path, _)| path == name))
+                        .map(|(_, bytes)| bytes.clone())
+                        .ok_or_else(|| format!("{}: not among the script's files", path.display()))
+                });
+                Ok((host, PathBuf::from(format!("{root}/{entry}")), read))
+            }
+        }
+    }
+}
+
 type Listener = Rc<dyn Fn(&[Composition])>;
 
 /// What the script tells a stage's host as it runs.
 #[derive(Default)]
 pub(crate) struct Told {
-    compositions: Vec<Composition>,
-    tracks: Vec<Track>,
+    pub(crate) compositions: Vec<Composition>,
+    pub(crate) tracks: Vec<Track>,
     audio: Vec<AudioClip>,
     holds: BTreeMap<String, String>,
     /// Video files shown, by id.
@@ -182,10 +310,10 @@ pub(crate) struct Told {
 }
 
 /// A script's host, its video's states and what it tells kept.
-struct Hosted {
-    host: ScriptHost,
-    frame: Shared,
-    told: Rc<RefCell<Told>>,
+pub(crate) struct Hosted {
+    pub(crate) host: ScriptHost,
+    pub(crate) frame: Shared,
+    pub(crate) told: Rc<RefCell<Told>>,
 }
 /// A render's scripts' limits. A window's time budgets stop a script that
 /// would stall it; a render stalls nothing, and a composition may mount a
@@ -201,20 +329,17 @@ pub const RENDER_LIMITS: zgx_script::Limits = zgx_script::Limits {
     count_state: false,
 };
 
-fn host(
+pub(crate) fn host(
     runtime: &zgx::reactive::Runtime,
-    entry: &Path,
+    script: &Script,
     selected: Option<&str>,
     input: &Json,
     scale: f32,
 ) -> Result<Hosted, String> {
-    let (video, fx) =
-        packages().map_err(|error| format!("writing zgx-video's scripts: {error}"))?;
+    let (host, entry, read) = script.open(runtime)?;
+    let entry = entry.as_path();
     let base = entry.parent().map(Path::to_owned).unwrap_or_default();
-    let host = ScriptHost::new(runtime, entry)
-        .package("video", video)
-        .package("fx", fx)
-        .limits(RENDER_LIMITS);
+    let host = host.limits(RENDER_LIMITS);
     host.lint_strip(false);
     let told: Rc<RefCell<Told>> = Rc::default();
     let setting = json!({ "selected": selected, "input": input }).to_string();
@@ -288,17 +413,21 @@ fn host(
     });
     // A caption file's cues (`video.captions_of`).
     let caption_dir = entry.parent().map(Path::to_owned).unwrap_or_default();
+    let reads = read.clone();
     host.function("zgx.video.captions", move |arg| {
         let arg = json_of(&arg);
         let src = caption_dir.join(arg["src"].as_str().unwrap_or_default());
-        let answer = match std::fs::read_to_string(&src) {
+        let text = reads(&src).and_then(|bytes| {
+            String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", src.display()))
+        });
+        let answer = match text {
             Ok(text) => json!(
                 crate::captions::parse(&text)
                     .into_iter()
                     .map(|cue| json!({ "start": cue.start, "end": cue.end, "text": cue.text }))
                     .collect::<Vec<_>>()
             ),
-            Err(error) => json!({ "error": format!("{}: {error}", src.display()) }),
+            Err(error) => json!({ "error": error }),
         };
         Value::from_json(&answer.to_string()).unwrap_or_default()
     });
@@ -355,7 +484,7 @@ fn host(
         let kept = sounds.borrow().get(&src).cloned();
         let sound = match kept {
             Some(sound) => sound,
-            None => match crate::audio::decode(&src) {
+            None => match decode_with(&read, &src) {
                 Ok(sound) => {
                     let sound = Rc::new(sound);
                     sounds.borrow_mut().insert(src.clone(), sound.clone());
@@ -408,6 +537,15 @@ fn host(
     });
     Ok(Hosted { host, frame, told })
 }
+/// The sound at `src`: a file on the disk as [`crate::audio::decode`] reads
+/// it, any other `read` gives as WAV.
+fn decode_with(read: &Reader, src: &Path) -> Result<crate::audio::Sound, String> {
+    if src.exists() {
+        return crate::audio::decode(src);
+    }
+    crate::audio::decode_bytes(&read(src)?, src)
+}
+
 fn json_of(value: &Value) -> Json {
     serde_json::from_str(&value.to_json()).unwrap_or(Json::Null)
 }
@@ -419,15 +557,30 @@ pub fn compositions(
     selected: Option<&str>,
     input: &Json,
 ) -> Result<Vec<Composition>, String> {
-    let entry = entry_of(path)?;
+    compositions_of(&Script::Path(path.to_owned()), selected, input)
+}
+
+/// [`compositions`], of a script on the disk or held in memory.
+#[doc(hidden)]
+pub fn compositions_of(
+    script: &Script,
+    selected: Option<&str>,
+    input: &Json,
+) -> Result<Vec<Composition>, String> {
     let ui = zgx::widgets::Ui::new(1., 1.);
-    let hosted = host(&ui.runtime, &entry, selected, input, 1.)?;
+    let hosted = host(&ui.runtime, script, selected, input, 1.)?;
     hosted.host.reload().map_err(|error| error.to_string())?;
+    declared(&hosted)
+}
+
+/// What a loaded host's script declared, or why it declared nothing.
+fn declared(hosted: &Hosted) -> Result<Vec<Composition>, String> {
     let list = std::mem::take(&mut hosted.told.borrow_mut().compositions);
     if list.is_empty() {
+        let name = hosted.host.script_path().unwrap_or_default();
         return Err(format!(
             "{} declares no compositions: it should return video.compositions {{ … }}",
-            entry.display()
+            name.display()
         ));
     }
     Ok(list)
@@ -448,9 +601,19 @@ impl ScriptWatch {
         listed: impl Fn(&[Composition]) + 'static,
         failed: impl Fn(&str) + 'static,
     ) -> Result<Self, String> {
-        let entry = entry_of(path)?;
+        Self::of(&Script::Path(entry_of(path)?), listed, failed)
+    }
+    /// [`ScriptWatch::new`], of a script on the disk or held in memory: a
+    /// page's, which follows the page's app files as `zgx serve` says they
+    /// change.
+    #[doc(hidden)]
+    pub fn of(
+        script: &Script,
+        listed: impl Fn(&[Composition]) + 'static,
+        failed: impl Fn(&str) + 'static,
+    ) -> Result<Self, String> {
         let ui = zgx::widgets::Ui::new(1., 1.);
-        let Hosted { host, told, .. } = self::host(&ui.runtime, &entry, None, &json!({}), 1.)?;
+        let Hosted { host, told, .. } = self::host(&ui.runtime, script, None, &json!({}), 1.)?;
         told.borrow_mut().listening = Some(Rc::new(listed));
         host.on_error(failed);
         if let Err(error) = host.reload() {
@@ -474,6 +637,7 @@ impl ScriptWatch {
 }
 
 /// One composition of a script on a [`Stage`] of its own: step it and draw it.
+#[cfg(feature = "render")]
 pub struct ScriptStage {
     /// What it plays on.
     pub film: Film,
@@ -481,17 +645,20 @@ pub struct ScriptStage {
     told: Rc<RefCell<Told>>,
     composition: Composition,
 }
+#[cfg(feature = "render")]
 impl std::ops::Deref for ScriptStage {
     type Target = Film;
     fn deref(&self) -> &Film {
         &self.film
     }
 }
+#[cfg(feature = "render")]
 impl std::ops::DerefMut for ScriptStage {
     fn deref_mut(&mut self) -> &mut Film {
         &mut self.film
     }
 }
+#[cfg(feature = "render")]
 impl ScriptStage {
     /// Composition `id` (the first, if `None`) of the script at `path`, given
     /// `input` over its props, `scale` pixels a point, its background `background`.
@@ -503,7 +670,27 @@ impl ScriptStage {
         background: zgx::scene::Color,
         timing: Timing,
     ) -> Result<Self, String> {
-        let list = compositions(path, id, input)?;
+        Self::of(
+            &Script::Path(path.to_owned()),
+            id,
+            input,
+            scale,
+            background,
+            timing,
+        )
+    }
+    /// [`ScriptStage::new`], of a script on the disk or held in memory (a
+    /// page's).
+    #[doc(hidden)]
+    pub fn of(
+        script: &Script,
+        id: Option<&str>,
+        input: &Json,
+        scale: f32,
+        background: zgx::scene::Color,
+        timing: Timing,
+    ) -> Result<Self, String> {
+        let list = compositions_of(script, id, input)?;
         let composition = match id {
             Some(id) => list.iter().find(|comp| comp.id == id).ok_or_else(|| {
                 let names: Vec<&str> = list.iter().map(|comp| comp.id.as_str()).collect();
@@ -512,7 +699,7 @@ impl ScriptStage {
             None => &list[0],
         }
         .clone();
-        Self::with(path, composition, input, scale, background, timing)
+        Self::with_script(script, composition, input, scale, background, timing)
     }
     /// `composition`, as [`compositions`] listed it.
     pub fn with(
@@ -524,6 +711,25 @@ impl ScriptStage {
         timing: Timing,
     ) -> Result<Self, String> {
         let entry = entry_of(path)?;
+        Self::with_script(
+            &Script::Path(entry),
+            composition,
+            input,
+            scale,
+            background,
+            timing,
+        )
+    }
+    /// [`ScriptStage::with`], of a script on the disk or held in memory.
+    #[doc(hidden)]
+    pub fn with_script(
+        script: &Script,
+        composition: Composition,
+        input: &Json,
+        scale: f32,
+        background: zgx::scene::Color,
+        timing: Timing,
+    ) -> Result<Self, String> {
         let ticks = Ticks::of(timing, composition.fps);
         let options = StageOptions {
             width: composition.width,
@@ -531,12 +737,12 @@ impl ScriptStage {
             fps: ticks.stage_fps(),
             scale,
             background,
-            fonts: fonts_beside(&entry),
+            fonts: fonts_of(script)?,
         };
         let mut hosted = None;
         let id = composition.id.clone();
         let stage = Stage::new(options, |setting: Setting<'_>| {
-            let made = host(setting.runtime, &entry, Some(&id), input, scale)?;
+            let made = host(setting.runtime, script, Some(&id), input, scale)?;
             made.host.reload().map_err(|error| error.to_string())?;
             let view = made.host.view();
             hosted = Some(made);

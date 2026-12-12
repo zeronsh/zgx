@@ -10,7 +10,10 @@
 //! Animations read [`now`] where they'd read `Instant::now()`. Code measuring
 //! itself (a slice of work, a profile, a script's time budget) goes on reading
 //! the wall clock: its time isn't the interface's.
-use crate::time::{Instant, SystemTime};
+/// The clock's instants: std's, or in a page the browser's.
+#[doc(hidden)]
+pub use crate::time::Instant;
+use crate::time::SystemTime;
 use crate::timer::Driver;
 use std::{
     cell::RefCell,
