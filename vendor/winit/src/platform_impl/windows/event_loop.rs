@@ -1214,14 +1214,17 @@ mod mouse_modifier_tests {
     use crate::platform::windows::EventLoopBuilderExtWindows;
     use crate::window::{Window, WindowId};
 
+    /// A hidden window's mouse events: its wheels with whether Shift was
+    /// down, and its moves and presses.
     #[derive(Default)]
-    struct Wheels {
+    struct Mouse {
         window: Option<Window>,
         shift: bool,
-        seen: Vec<(MouseScrollDelta, bool)>,
+        wheels: Vec<(MouseScrollDelta, bool)>,
+        presses: Vec<String>,
     }
 
-    impl ApplicationHandler for Wheels {
+    impl ApplicationHandler for Mouse {
         fn resumed(&mut self, event_loop: &ActiveEventLoop) {
             if self.window.is_none() {
                 let attributes = Window::default_attributes().with_visible(false);
@@ -1234,18 +1237,30 @@ mod mouse_modifier_tests {
                 WindowEvent::ModifiersChanged(modifiers) => {
                     self.shift = modifiers.state().shift_key()
                 },
-                WindowEvent::MouseWheel { delta, .. } => self.seen.push((delta, self.shift)),
+                WindowEvent::MouseWheel { delta, .. } => self.wheels.push((delta, self.shift)),
+                WindowEvent::CursorMoved { position, .. } => {
+                    self.presses.push(format!("moved {},{}", position.x, position.y))
+                },
+                WindowEvent::MouseInput { state, .. } => self.presses.push(format!("{state:?}")),
                 _ => {},
             }
         }
     }
 
-    // A hidden window never has focus, so the thread's key state has no
-    // Shift: only the message says it is down, as for a window behind another.
+    // One test: winit makes one event loop a process, and a second
+    // `build()` in the same test binary fails (`RecreationAttempt`).
+    //
+    // A wheel: a hidden window never has focus, so the thread's key state has
+    // no Shift: only the message says it is down, as for a window behind
+    // another.
+    //
+    // zgx patch: a press with no move before it (posted here, as Windows
+    // delivers one queued before its lazily made WM_MOUSEMOVE) is told at
+    // its own place first, and a release at the same place adds no move.
     #[test]
-    fn a_wheel_with_shift_down_has_shift_without_focus() {
+    fn a_wheel_and_a_press_are_read_from_their_messages() {
         let mut event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
-        let mut app = Wheels::default();
+        let mut app = Mouse::default();
         for _ in 0..100 {
             event_loop.pump_app_events(Some(Duration::ZERO), &mut app);
             if app.window.is_some() {
@@ -1260,53 +1275,13 @@ mod mouse_modifier_tests {
         }
         for _ in 0..100 {
             event_loop.pump_app_events(Some(Duration::from_millis(1)), &mut app);
-            if app.seen.len() == 2 {
+            if app.wheels.len() == 2 {
                 break;
             }
         }
         let line = MouseScrollDelta::LineDelta(0.0, -1.0);
-        assert_eq!(app.seen, [(line, true), (line, false)]);
-    }
+        assert_eq!(app.wheels, [(line, true), (line, false)]);
 
-    #[derive(Default)]
-    struct Presses {
-        window: Option<Window>,
-        seen: Vec<String>,
-    }
-
-    impl ApplicationHandler for Presses {
-        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-            if self.window.is_none() {
-                let attributes = Window::default_attributes().with_visible(false);
-                self.window = Some(event_loop.create_window(attributes).unwrap());
-            }
-        }
-
-        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-            match event {
-                WindowEvent::CursorMoved { position, .. } => {
-                    self.seen.push(format!("moved {},{}", position.x, position.y))
-                },
-                WindowEvent::MouseInput { state, .. } => self.seen.push(format!("{state:?}")),
-                _ => {},
-            }
-        }
-    }
-
-    // zgx patch: a press with no move before it (posted here, as Windows
-    // delivers one queued before its lazily made WM_MOUSEMOVE) is told at
-    // its own place first, and a release at the same place adds no move.
-    #[test]
-    fn a_press_is_told_where_it_is() {
-        let mut event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
-        let mut app = Presses::default();
-        for _ in 0..100 {
-            event_loop.pump_app_events(Some(Duration::ZERO), &mut app);
-            if app.window.is_some() {
-                break;
-            }
-        }
-        let window = u64::from(app.window.as_ref().expect("a window").id()) as HWND;
         let at = (40 << 16) | 30;
         unsafe {
             PostMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON as usize, at);
@@ -1314,11 +1289,11 @@ mod mouse_modifier_tests {
         }
         for _ in 0..100 {
             event_loop.pump_app_events(Some(Duration::from_millis(1)), &mut app);
-            if app.seen.iter().any(|e| e == "Released") {
+            if app.presses.iter().any(|e| e == "Released") {
                 break;
             }
         }
-        assert_eq!(app.seen, ["moved 30,40", "Pressed", "Released"]);
+        assert_eq!(app.presses, ["moved 30,40", "Pressed", "Released"]);
     }
 }
 
