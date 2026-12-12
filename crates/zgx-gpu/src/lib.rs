@@ -2185,6 +2185,37 @@ fn shadow_hole_radius(own: [f32; 4], corners: [f32; 4]) -> f32 {
         .filter(|(_, shadow)| *shadow <= 0.)
         .fold(0., |most, (own, _)| most.max(*own))
 }
+/// A text's clip where some text paints past its box (`texts_past_box`):
+/// its box reaching as far below and above as its underlines and overlines
+/// can draw (`Scene::line_reach`), as CSS's draw past it, then where its
+/// shadows
+/// paint (`shadowed`). Out of line: most scenes have neither.
+#[cold]
+#[inline(never)]
+fn past_box(
+    scene: &Scene,
+    item: &zgx::scene::PaintItem,
+    clip: Rect,
+    own: Rect,
+    own_clip: &mut Option<Rect>,
+) -> Rect {
+    let reach = scene.line_reach(item.id);
+    let own = match reach > 0. {
+        true => {
+            let reaching = Rect {
+                y: item.bounds.y - reach,
+                height: item.bounds.height + 2. * reach,
+                ..item.bounds
+            };
+            clip.intersection(reaching).unwrap_or_default()
+        }
+        false => own,
+    };
+    match scene.has_text_shadows() {
+        true => shadowed(scene, item.id, item.bounds, clip, own, own_clip),
+        false => own,
+    }
+}
 /// A shadowed text's clip: `clip` (its ancestors') over its box and where
 /// its shadows paint, each its box moved by the shadow's offset and grown by
 /// three sigmas (as the scene counts their damage). Its own clip, `own`,
@@ -12317,8 +12348,8 @@ impl GpuRenderer {
                 {
                     let clip = item.clip.unwrap_or(viewport);
                     let own = clip.intersection(item.bounds).unwrap_or_default();
-                    match scene.has_text_shadows() {
-                        true => shadowed(scene, item.id, item.bounds, clip, own, &mut own_clip),
+                    match scene.texts_past_box() {
+                        true => past_box(scene, &item, clip, own, &mut own_clip),
                         false => own,
                     }
                 } else {
@@ -17993,12 +18024,14 @@ impl GpuRenderer {
         };
         match style {
             // The second line a device pixel past the first, as Blink's
-            // `ComputeLineData` puts it (its thickness and a pixel on).
+            // `ComputeLineData` puts it (its thickness and a pixel on), or
+            // before it for an overline.
             LineStyle::Double => {
                 out.push(rich_decoration_quad(d));
+                let step = b.height + 1. / s;
                 out.push(rich_decoration_quad(&text::RichDecoration {
                     bounds: Rect {
-                        y: b.y + b.height + 1. / s,
+                        y: b.y + if d.over { -step } else { step },
                         ..b
                     },
                     ..*d
@@ -18080,10 +18113,17 @@ impl GpuRenderer {
                 // control points half along and `reach` above and below its
                 // middle, stroked `thick` wide, its middle a half pixel down
                 // the row past the line's thickness and a pixel (an
-                // underline's `wavy_offset`), or on its row (a line-through's).
+                // underline's `wavy_offset`; an overline's as far before it),
+                // or on its row (a line-through's).
                 let period = 1. + 2. * (2. * thick + 0.5).round();
                 let reach = 0.5 + (3. * thick + 0.5).round();
-                let middle = top + 0.5 + if d.strike { 0. } else { thick + 1. };
+                let middle = top
+                    + 0.5
+                    + match (d.strike, d.over) {
+                        (true, _) => 0.,
+                        (_, true) => -(thick + 1.),
+                        _ => thick + 1.,
+                    };
                 // An odd number of rows round the middle, which is half a
                 // pixel down one, so the tile starts on a whole row.
                 let rows = 2 * ((0.29 * reach + thick / 2.).ceil() as u32 + 1) + 1;

@@ -4296,6 +4296,10 @@ pub struct RichDecoration {
     pub run: usize,
     /// A line decoration: strikethrough rather than underline.
     pub strike: bool,
+    /// A line decoration: an overline (its run's `underline`, which
+    /// `Decoration::lines` says draws one), rather than an underline.
+    #[doc(hidden)]
+    pub over: bool,
 }
 impl RichDecoration {
     /// How this line is drawn under `rich`; solid for a background.
@@ -4363,6 +4367,15 @@ fn underline_below(offset: Option<f32>, thick: f32, scale: f32) -> f32 {
         Some(points) => round_px(points * scale),
     }
 }
+/// Where an overline `thick` device pixels thick starts, in device pixels,
+/// over text whose font reaches `ascent` device pixels above `baseline`, as
+/// Blink puts it (`ComputeUnderlineOffsetForUnder` at `TextTop`): its
+/// thickness in whole pixels above the text's top, its ascent rounded above
+/// the baseline (Blink rounds a font's ascent, `AscentDescentWithHacks`, so
+/// the top and the ascent it measures from agree).
+fn overline_top(baseline: f32, ascent: f32, thick: f32) -> f32 {
+    baseline - round_px(ascent) - thick.floor()
+}
 /// A line's box in points from `top` and `thick`, both in device pixels at
 /// `scale`, on whole rows as Blink fills it (`SnapYAxis`): its top on the
 /// nearest pixel, its thickness rounded down, a pixel at least.
@@ -4405,6 +4418,7 @@ pub fn plain_underlines<'a>(
                 radius: 0.,
                 run: 0,
                 strike: false,
+                over: false,
             });
         }
     }
@@ -4579,6 +4593,7 @@ pub fn rich_decorations_in<'a>(
                         radius: run.radius,
                         run: index,
                         strike: false,
+                        over: false,
                     });
                 }
                 // Edge padding (`TextRun::padding` negative down: an atom's
@@ -4591,7 +4606,14 @@ pub fn rich_decorations_in<'a>(
                 } else {
                     (left, right)
                 };
-                for (decoration, strike) in [(run.underline, false), (run.strikethrough, true)] {
+                // A run's `underline` draws under its text, over it, or
+                // both (`Decoration::lines`).
+                let lines = [
+                    (run.underline.filter(|d| d.has_underline()), false, false),
+                    (run.underline.filter(|d| d.has_overline()), false, true),
+                    (run.strikethrough, true, false),
+                ];
+                for (decoration, strike, over) in lines {
                     if let Some(style) = decoration {
                         let baseline =
                             *drawn.get_or_insert_with(|| baselines.of(&line, &runs, scale));
@@ -4599,8 +4621,9 @@ pub fn rich_decorations_in<'a>(
                         // An underline below the baseline (Blink's
                         // `ComputeUnderlineOffsetAuto`); a line-through
                         // centred two thirds down the font's ascent, in whole
-                        // pixels (`ComputeLineThroughLineData`).
-                        let top = if strike {
+                        // pixels (`ComputeLineThroughLineData`); an overline
+                        // above the text's top (`ComputeOverlineLineData`).
+                        let top = if strike || over {
                             let ascent = glyphs
                                 .clone()
                                 .next()
@@ -4609,9 +4632,14 @@ pub fn rich_decorations_in<'a>(
                                     let m = font.metrics();
                                     Some(m.ascent / f32::from(m.units_per_em.max(1)))
                                 })
-                                .unwrap_or(0.9);
-                            let ascent = round_px(ascent * run.font_size * scale);
-                            baseline - ascent / 3. - thick / 2.
+                                .unwrap_or(0.9)
+                                * run.font_size
+                                * scale;
+                            if over {
+                                overline_top(baseline, ascent, thick)
+                            } else {
+                                baseline - round_px(ascent) / 3. - thick / 2.
+                            }
                         } else {
                             baseline + underline_below(style.offset_px(), thick, scale)
                         };
@@ -4622,6 +4650,7 @@ pub fn rich_decorations_in<'a>(
                             radius: 0.,
                             run: index,
                             strike,
+                            over,
                         });
                     }
                 }
