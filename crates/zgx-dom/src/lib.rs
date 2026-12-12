@@ -82,6 +82,7 @@ pub fn drag_scroll_pending() -> bool {
 /// A Luau app of the page's app files, reloading as `zgx serve` says they
 /// change (`luau`).
 #[cfg(feature = "luau")]
+#[doc(hidden)]
 pub use served::app_script;
 #[cfg(feature = "luau")]
 #[doc(hidden)]
