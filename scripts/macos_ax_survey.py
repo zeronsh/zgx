@@ -39,6 +39,9 @@ control gives (exit 1 on a failure):
             AXRTFForRange; the entry has AXConfirm (Return, not AXPress) and
             AXShowMenu, its context menu, which AXCancel closes (before,
             none of them).
+  heading   The heading reads as text, as WebKit's does: its characters,
+            strings and style runs, its value still its level (before, its
+            title alone).
 
 VoiceOver stays off. Both windows show on screen and take focus, so this
 refuses to run unless the Mac has been idle (HIDIdleTime) for 20 minutes.
@@ -262,7 +265,26 @@ def check_text(zgx):
     return failures
 
 
-CHECKS = {"font": check_font, "menu": check_menu, "secure": check_secure, "stepper": check_stepper,
+def check_heading(zgx):
+    """The heading reads as text, as WebKit's heading's text does: its
+    characters, strings and style runs (VoiceOver reads it a character or
+    word at a time), its value still its level."""
+    heading = next((e for e in zgx["elements"] if e["attributes"].get("AXRole") == "AXHeading"), None)
+    if heading is None:
+        return ["no heading"]
+    failures = []
+    title = str(heading["attributes"].get("AXTitle") or "")
+    text = heading.get("text") or {}
+    if text.get("characters") != len(title) or text.get("AXStringForRange 0,5") != title[:5]:
+        failures.append(f"its text is {text.get('characters')} characters, {text.get('AXStringForRange 0,5')!r}, not {title!r}")
+    if not text.get("style runs"):
+        failures.append("it has no style runs")
+    if heading["attributes"].get("AXValue") != 1:
+        failures.append(f"its value is {heading['attributes'].get('AXValue')!r}, not its level 1")
+    return failures
+
+
+CHECKS = {"font": check_font, "heading": check_heading, "menu": check_menu, "secure": check_secure, "stepper": check_stepper,
           "text": check_text}
 
 
