@@ -858,6 +858,10 @@ foreign lib {
 	zgx_video_watch_release :: proc(watch: rawptr) ---
 	zgx_video_sink_start :: proc(options: ^Raw_Encode_Options, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
 	zgx_video_sink_push :: proc(sink: rawptr, pixels: [^]u8, len: uint, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_sink_start_then :: proc(options: ^Raw_Encode_Options, done: proc "c" (data, user: rawptr, sink: rawptr), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
+	zgx_video_sink_push_then :: proc(sink: rawptr, pixels: [^]u8, len: uint, done: proc "c" (data, user: rawptr), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
+	zgx_video_sink_finish_then :: proc(sink: rawptr, done: proc "c" (data, user: rawptr), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
+	zgx_video_concat_then :: proc(parts: [^]Raw_Str, len: uint, output: Raw_Str, format: u32, audio: Raw_Str, done: proc "c" (data, user: rawptr), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
 	zgx_video_sink_finish :: proc(sink: rawptr, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
 	zgx_video_sound_decode :: proc(path: Raw_Str, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
 	zgx_video_sound_new :: proc(samples: [^]f32, len: uint) -> rawptr ---
