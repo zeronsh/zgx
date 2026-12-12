@@ -5077,12 +5077,14 @@ mod line_pitch_tests {
             family: FontFamily::Named(name.into()),
             ..Default::default()
         };
-        let before = line_pitch(&mut fonts, &named("Geist"), 13.);
+        // (At 13 px alone, Windows' Segoe UI in its place is Geist's 17 too;
+        // at 20 it is 27.)
+        let before = [13., 20.].map(|size| line_pitch(&mut fonts, &named("Geist"), size));
         crate::text::FontData::new(GEIST)
             .unwrap()
             .install(&mut fonts);
         assert_eq!(line_pitch(&mut fonts, &named("Geist"), 13.), 17.);
-        assert_ne!(before, 17., "Geist itself only once installed");
+        assert_ne!(before, [17., 26.], "Geist itself only once installed");
         let style = named("Geist");
         for copy in [style.clone(), named("Geist"), style] {
             assert_eq!(line_pitch(&mut fonts, &copy, 13.), 17.);

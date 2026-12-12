@@ -3707,13 +3707,18 @@ mod tests {
                     // rounding's worth, its lines break again.
                     // (A line's trailing blanks may run past its width, and a
                     // line ending in them holds under its width too: pinned
-                    // where lines end in words.)
-                    assert_eq!(
-                        fresh(&text, size.0),
-                        size,
-                        "{text:?} at its widest {}",
-                        size.0
-                    );
+                    // where lines end in words. Widest by its blanks, past the
+                    // width, a line ending in a word may take the next at
+                    // that width: Segoe UI's "s   and" at 40.89, its
+                    // "ones   ".)
+                    if size.0 <= width {
+                        assert_eq!(
+                            fresh(&text, size.0),
+                            size,
+                            "{text:?} at its widest {}",
+                            size.0
+                        );
+                    }
                     if size.0 <= width && !text.contains("  ") {
                         let broken = (0..=40)
                             .map(|step| size.0 - step as f32 * 5e-5)
