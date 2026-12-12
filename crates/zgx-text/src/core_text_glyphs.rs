@@ -143,6 +143,9 @@ unsafe extern "C" {
     fn CGContextSetAllowsFontSubpixelQuantization(context: CFTypeRef, on: bool);
     fn CGContextSetShouldSubpixelQuantizeFonts(context: CFTypeRef, on: bool);
     fn CGContextClearRect(context: CFTypeRef, rect: CGRect);
+    fn CGContextSaveGState(context: CFTypeRef);
+    fn CGContextRestoreGState(context: CFTypeRef);
+    fn CGContextConcatCTM(context: CFTypeRef, transform: CGAffineTransform);
 }
 /// `kCGImageAlphaOnly`: a context of one alpha byte a pixel.
 const ALPHA_ONLY: u32 = 7;
@@ -596,6 +599,25 @@ fn draw(
     CANVAS.with_borrow_mut(|kept| draw_on(font, key, kept))
 }
 
+/// `key`'s glyph drawn through `matrix` from `offset` (`draw_transformed_on`),
+/// where Core Text draws it (`glyph_image` says where).
+pub(crate) fn glyph_image_transformed(
+    fonts: &mut FontSystem,
+    key: CacheKey,
+    matrix: [f32; 4],
+    offset: (f32, f32),
+) -> Option<SwashImage> {
+    if key.flags.contains(CacheKeyFlags::INLINE_BOX) {
+        return None;
+    }
+    let face = fonts.get_font(key.font_id, key.font_weight)?;
+    if face.is_color() {
+        return None;
+    }
+    let font = CACHE.with_borrow_mut(|cache| font_for(cache, fonts, &face, key))?;
+    CANVAS.with_borrow_mut(|kept| draw_transformed_on(font, key, matrix, offset, kept))
+}
+
 /// The glyphs of `keys` that Core Text draws, in `drawn` by index (none
 /// where swash's are wanted, as `glyph_image` says), drawn on the system's
 /// threads: the fonts are found here, and Core Text's fonts may be drawn
@@ -703,6 +725,99 @@ fn draw_on(font: CFTypeRef, key: CacheKey, kept: &mut Option<Canvas>) -> Option<
     let right = (rect.origin.x + rect.size.width + dx).ceil() as i32 + 1;
     let bottom = (rect.origin.y + dy).floor() as i32 - 1;
     let top = (rect.origin.y + rect.size.height + dy).ceil() as i32 + 1;
+    drawn((left, right, bottom, top), kept, |context| {
+        // SAFETY: the canvas's context, cleared where it draws.
+        unsafe {
+            smoothed(context, key);
+            // The pen where its offset puts it, from the box's corner.
+            let at = CGPoint {
+                x: dx - f64::from(left),
+                y: dy - f64::from(bottom),
+            };
+            CTFontDrawGlyphs(font, &glyph, &at, 1, context);
+        }
+    })
+}
+/// `key`'s glyph in `font` drawn through `matrix` (a, b, c, d: the window's
+/// device space, y down) from its quarter-pixel `offset`, on `kept`, as
+/// `draw_on` draws it upright: Chrome draws a turned text's glyphs through
+/// Core Text with the turn (Skia's `SkScalerContext_Mac`), smoothed as
+/// upright ones are, not as outlines filled flat.
+fn draw_transformed_on(
+    font: CFTypeRef,
+    key: CacheKey,
+    matrix: [f32; 4],
+    (dx, dy): (f32, f32),
+    kept: &mut Option<Canvas>,
+) -> Option<SwashImage> {
+    let glyph = key.glyph_id;
+    let mut rect = CGRect::default();
+    // SAFETY: one glyph, one rect.
+    unsafe { CTFontGetBoundingRectsForGlyphs(font, HORIZONTAL, &glyph, &mut rect, 1) };
+    if rect.size.width <= 0. || rect.size.height <= 0. {
+        return None;
+    }
+    // y up, as Core Graphics draws: the map flipped, its offset too.
+    let [a, b, c, d] = matrix.map(f64::from);
+    let (b, c, tx, ty) = (-b, -c, f64::from(dx), -f64::from(dy));
+    let (x0, y0) = (rect.origin.x, rect.origin.y);
+    let (x1, y1) = (x0 + rect.size.width, y0 + rect.size.height);
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+        .map(|(x, y)| (a * x + c * y + tx, b * x + d * y + ty));
+    let most = |f: fn(f64, f64) -> f64, pick: fn(&(f64, f64)) -> f64| {
+        corners.iter().map(pick).reduce(f).unwrap_or_default()
+    };
+    // Whole pixels round its turned box, a pixel of room each side.
+    let left = most(f64::min, |p| p.0).floor() as i32 - 1;
+    let right = most(f64::max, |p| p.0).ceil() as i32 + 1;
+    let bottom = most(f64::min, |p| p.1).floor() as i32 - 1;
+    let top = most(f64::max, |p| p.1).ceil() as i32 + 1;
+    drawn((left, right, bottom, top), kept, |context| {
+        // SAFETY: the canvas's context, cleared where it draws; its state
+        // as it was after.
+        unsafe {
+            smoothed(context, key);
+            CGContextSaveGState(context);
+            CGContextConcatCTM(
+                context,
+                CGAffineTransform {
+                    a,
+                    b,
+                    c,
+                    d,
+                    tx: tx - f64::from(left),
+                    ty: ty - f64::from(bottom),
+                },
+            );
+            CTFontDrawGlyphs(font, &glyph, &CGPoint::default(), 1, context);
+            CGContextRestoreGState(context);
+        }
+    })
+}
+/// Font smoothing thickens strokes, the more the lighter the fill, as
+/// macOS's own text is thickened by its colour's (four steps, plus one:
+/// `text::smoothing`; 0 not smoothed). An alpha-only context keeps only the
+/// coverage, so the fill colour says how much.
+///
+/// # Safety
+/// `context` is a canvas's.
+unsafe fn smoothed(context: CFTypeRef, key: CacheKey) {
+    let smoothing = (key.flags & CacheKeyFlags::SMOOTHING).bits() >> 6;
+    // SAFETY: as the caller says.
+    unsafe {
+        CGContextSetShouldSmoothFonts(context, smoothing > 0);
+        let level = smoothing.saturating_sub(1).min(4);
+        CGContextSetGrayFillColor(context, f64::from(level) * 0.25, 1.);
+    }
+}
+/// A glyph's image from what `paint` draws on a canvas (`kept`, grown to
+/// fit, or one of its own past `KEPT_CANVAS`) in the box `left`, `right`,
+/// `bottom`, `top` (whole pixels, y up), cut to its ink.
+fn drawn(
+    (left, right, bottom, top): (i32, i32, i32, i32),
+    kept: &mut Option<Canvas>,
+    paint: impl FnOnce(CFTypeRef),
+) -> Option<SwashImage> {
     let (width, height) = ((right - left) as u32, (top - bottom) as u32);
     let (w, h) = (width as usize, height as usize);
     let data = {
@@ -729,22 +844,8 @@ fn draw_on(font: CFTypeRef, key: CacheKey, kept: &mut Option<Canvas>) -> Option<
                 },
             };
             CGContextClearRect(context, corner);
-            // Font smoothing thickens strokes, the more the lighter the
-            // fill, as macOS's own text is thickened by its colour's (four
-            // steps, plus one: `text::smoothing`; 0 not smoothed). An
-            // alpha-only context keeps only the coverage, so the fill
-            // colour says how much.
-            let smoothing = (key.flags & CacheKeyFlags::SMOOTHING).bits() >> 6;
-            CGContextSetShouldSmoothFonts(context, smoothing > 0);
-            let level = smoothing.saturating_sub(1).min(4);
-            CGContextSetGrayFillColor(context, f64::from(level) * 0.25, 1.);
-            // The pen where its offset puts it, from the box's corner.
-            let at = CGPoint {
-                x: dx - f64::from(left),
-                y: dy - f64::from(bottom),
-            };
-            CTFontDrawGlyphs(font, &glyph, &at, 1, context);
         }
+        paint(context);
         // Its rows, top first: the corner's are the canvas's last `h`,
         // cut to its ink (the room left for antialiasing and smoothing
         // took a third more of the atlas than swash's glyphs).
