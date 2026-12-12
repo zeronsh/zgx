@@ -80,4 +80,27 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
    `fontName` and `displayName` (".AppleSystemUIFontBold", "System Font
    Bold").
 
+10. A `Role::PasswordInput` (`src/node.rs`) tells of its text what an
+    NSSecureTextField does and no more: its value is AppKit's mask, a U+F79A
+    a character; it has its selection (not settable), `AXBoundsForRange` and
+    `AXReplaceRangeWithText`, and no character count, selected text, lines,
+    style runs or strings (`is_secure_hidden`). AppKit lists an element's
+    attributes, parameterized attributes and settable ones from the methods
+    it responds to, so `respondsToSelector:` answers no for those, besides
+    `isAccessibilitySelectorAllowed:`. `NSAccessibilityElement` has no
+    `accessibilityIsAttributeSettable:` to call on: overriding it aborts.
+
+11. A text field's text interface is an NSTextField's and NSTextView's
+    (`src/node.rs`): `setAccessibilitySelectedText:` types over the
+    selection (`Action::ReplaceSelectedText`); a `MultilineTextInput` has
+    `AXSelectedTextRanges` (its one selection), settable;
+    `AXVisibleCharacterRange` is the characters from its top left to its
+    bottom right; `AXRTFForRange` is the range in each run's font
+    (`ns_font`) and colour. `AXShowMenu` asks for `Action::ShowContextMenu`
+    where a node has it, before `Action::Expand`; a one-line field's
+    `Action::Click` is `AXConfirm` (Return in it, as an NSTextField sends
+    its action), not `AXPress` (`confirms`). `AXRangeForLine` past the last
+    line still gives [0, 0]: AppKit's own field gives an error there, which
+    the protocol method cannot.
+
 Drop the patch when an upstream release does the same.
