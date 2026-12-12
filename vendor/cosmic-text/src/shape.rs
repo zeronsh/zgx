@@ -2140,7 +2140,7 @@ impl ShapeSpan {
                 // zgx: a word before a space, ending in a glyph its face
                 // kerns into one, is shaped with it
                 // (`FontSystem::space_kerned`).
-                if start_lb < end_lb {
+                if font_system.space_kerning() && start_lb < end_lb {
                     let last = match level.is_rtl() {
                         true => word.glyphs.first(),
                         false => word.glyphs.last(),

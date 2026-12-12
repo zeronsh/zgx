@@ -360,7 +360,11 @@ impl WordCache {
             self.bytes = 0;
         }
         self.bytes += bytes;
-        self.shapes.insert(hash, (id, word.into(), shape.clone()));
+        // (`entry`, not a second call of `insert`: the words' own stays
+        // inlined where they're shaped.)
+        self.shapes
+            .entry(hash)
+            .insert_entry((id, word.into(), shape.clone()));
         Some(shape)
     }
     /// `text`'s words in its `runs` (in order, the last ending at its end),
@@ -487,7 +491,9 @@ impl WordCache {
                         give_back(spare, kept);
                         return None;
                     }
-                    let kerns_space = !blank && self.kerns_space(fonts, id, &shaped.glyphs);
+                    let kerns_space = !blank
+                        && fonts.space_kerning()
+                        && self.kerns_space(fonts, id, &shaped.glyphs);
                     let shape = Arc::new(Shape {
                         width: shaped.width(size),
                         blank: shaped.blank,

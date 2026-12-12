@@ -224,6 +224,11 @@ pub struct FontSystem {
     /// once a face asked for.
     space_kerned: HashMap<fontdb::ID, Arc<[u16]>>,
 
+    /// zgx: whether a face loaded so far kerns a glyph into a space
+    /// (`space_kerning`), worked out as each loads: until one does, no word
+    /// is looked at for it.
+    space_kerning: bool,
+
     /// Sorted unique ID's of all Monospace fonts in DB
     monospace_font_ids: Vec<fontdb::ID>,
 
@@ -505,6 +510,7 @@ impl FontSystem {
             per_script_monospace_font_ids,
             font_cache: HashMap::default(),
             space_kerned: HashMap::default(),
+            space_kerning: false,
             font_matches_cache: HashMap::default(),
             first_font: Vec::new(),
             first_fallback: Vec::new(),
@@ -829,6 +835,14 @@ impl FontSystem {
     /// 24 px): a word ending in one before a space is shaped with the space
     /// (`ShapeWord::build_spaced`), as Blink shapes such a face's runs whole
     /// rather than word by word (`HasSpaceInLigaturesOrKerning`).
+    /// zgx: whether any face loaded so far kerns a glyph into a space after
+    /// it (`space_kerned`): where none does, words are shaped alone without
+    /// looking at their last glyphs.
+    #[inline]
+    pub fn space_kerning(&self) -> bool {
+        self.space_kerning
+    }
+
     pub fn space_kerned(&mut self, id: fontdb::ID) -> Option<Arc<[u16]>> {
         let db = &self.db;
         let glyphs = self
@@ -879,7 +893,15 @@ impl FontSystem {
             self.db.make_shared_face_data(id);
         }
         let font = match Font::new_at(&self.db, id, weight, optical) {
-            Some(font) => Some(Arc::new(font)),
+            Some(font) => {
+                // Its `GPOS` read for pairs into a space as it loads
+                // (`space_kerned`, once a face): a word's glyphs are in
+                // faces loaded before it is looked at.
+                if !self.space_kerning {
+                    self.space_kerning = self.space_kerned(id).is_some();
+                }
+                Some(Arc::new(font))
+            }
             None => {
                 log::warn!(
                     "failed to load font '{}'",

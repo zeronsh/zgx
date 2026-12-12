@@ -379,7 +379,7 @@ const DRAWABLE: [&[u8; 4]; 7] = [b"glyf", b"CFF ", b"CFF2", b"sbix", b"CBDT", b"
 /// pair starting with the space, or a ligature taking one, isn't looked for:
 /// shaping a word with the space after it catches only what kerns into one.
 pub(crate) fn kerns_into_space(font: &FontRef<'_>) -> Arc<[u16]> {
-    use skrifa::raw::tables::gpos::{PairPos, PositionSubtables, ValueRecord};
+    use skrifa::raw::tables::gpos::{PairPos, PositionSubtables};
     let Some(space) = font.charmap().map(' ') else {
         return Arc::from([]);
     };
@@ -387,12 +387,9 @@ pub(crate) fn kerns_into_space(font: &FontRef<'_>) -> Arc<[u16]> {
     let Ok(lookups) = font.gpos().and_then(|gpos| gpos.lookup_list()) else {
         return Arc::from([]);
     };
-    let moves = |value: &ValueRecord| {
-        value.x_advance().is_some_and(|x| x != 0)
-            || value.x_placement().is_some_and(|x| x != 0)
-            || !value.x_advance_device.get().is_null()
-            || !value.x_placement_device.get().is_null()
-    };
+    // Read from the table's bytes, not parsed record by record (a font
+    // with thousands of pairs read each in full as it loads): a pair set's
+    // second glyphs, then one value's x fields.
     let mut glyphs = Vec::new();
     for lookup in lookups.lookups().iter().flatten() {
         let Ok(PositionSubtables::Pair(pairs)) = lookup.subtables() else {
@@ -400,19 +397,23 @@ pub(crate) fn kerns_into_space(font: &FontRef<'_>) -> Arc<[u16]> {
         };
         for pair in pairs.iter().flatten() {
             match pair {
-                // Each set's records in the order of their second glyphs.
+                // Each set's records in the order of their second glyphs:
+                // its count, then each record's second glyph and values.
                 PairPos::Format1(pair) => {
                     let Ok(coverage) = pair.coverage() else { continue };
+                    let format = pair.value_format1();
+                    let record = 2 + format.record_byte_len() + pair.value_format2().record_byte_len();
                     for (first, set) in coverage.iter().zip(pair.pair_sets().iter()) {
                         let Ok(set) = set else { continue };
-                        let records = set.pair_value_records();
-                        let (mut low, mut high) = (0, records.len());
+                        let data = set.offset_data();
+                        let second = |at: usize| data.read_at::<u16>(2 + at * record).ok();
+                        let (mut low, mut high) = (0, usize::from(set.pair_value_count()));
                         while low < high {
                             let middle = (low + high) / 2;
-                            let Ok(record) = records.get(middle) else { break };
-                            match record.second_glyph().to_u32() {
+                            let Some(second) = second(middle) else { break };
+                            match u32::from(second) {
                                 second if second == space => {
-                                    if moves(record.value_record1()) {
+                                    if moves_x(data.as_bytes(), 4 + middle * record, format) {
                                         glyphs.push(first.to_u16());
                                     }
                                     break;
@@ -423,22 +424,24 @@ pub(crate) fn kerns_into_space(font: &FontRef<'_>) -> Arc<[u16]> {
                         }
                     }
                 }
+                // After its 16-byte header, each first class's values for
+                // every second class, in order.
                 PairPos::Format2(pair) => {
                     let (Ok(coverage), Ok(first), Ok(second)) =
                         (pair.coverage(), pair.class_def1(), pair.class_def2())
                     else {
                         continue;
                     };
-                    let class = second.get(GlyphId::new(space));
+                    let class = usize::from(second.get(GlyphId::new(space)));
                     if class == 0 {
                         continue;
                     }
-                    let kerned: Vec<u16> = (pair.class1_records().iter().enumerate())
-                        .filter_map(|(at, record)| {
-                            let record = record.ok()?;
-                            let value = record.class2_records().get(usize::from(class)).ok()?;
-                            moves(value.value_record1()).then_some(at as u16)
-                        })
+                    let format = pair.value_format1();
+                    let value = format.record_byte_len() + pair.value_format2().record_byte_len();
+                    let row = usize::from(pair.class2_count()) * value;
+                    let data = pair.offset_data().as_bytes();
+                    let kerned: Vec<u16> = (0..pair.class1_count())
+                        .filter(|&at| moves_x(data, 16 + usize::from(at) * row + class * value, format))
                         .collect();
                     if kerned.is_empty() {
                         continue;
@@ -456,6 +459,32 @@ pub(crate) fn kerns_into_space(font: &FontRef<'_>) -> Arc<[u16]> {
     glyphs.sort_unstable();
     glyphs.dedup();
     Arc::from(glyphs)
+}
+
+/// zgx: whether the value record at `at` in `data`, in `format`, moves its
+/// glyph along x: a placement or an advance not 0, or a device or variation
+/// table for either (SF's grows with `opsz` from 0). Its fields lie in their
+/// bits' order, each two bytes.
+fn moves_x(data: &[u8], at: usize, format: skrifa::raw::tables::gpos::ValueFormat) -> bool {
+    // X placement, x advance and their device tables.
+    const ALONG_X: u16 = 0x01 | 0x04 | 0x10 | 0x40;
+    let bits = format.bits();
+    let mut field = at;
+    for bit in 0..8 {
+        let flag = 1u16 << bit;
+        if bits & flag == 0 {
+            continue;
+        }
+        if flag & ALONG_X != 0 {
+            match data.get(field..field + 2) {
+                Some(&[high, low]) if high | low != 0 => return true,
+                Some(_) => {}
+                None => return false,
+            }
+        }
+        field += 2;
+    }
+    false
 }
 
 /// zgx patch: whether `font` has any of `DRAWABLE`.
