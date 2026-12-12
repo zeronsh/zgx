@@ -1007,6 +1007,15 @@ fn shading(quad: &Quad, scale: f32) -> Shading {
         Shading::Basic
     }
 }
+/// A gradient text in its own layer: its gradient's image and where that
+/// lies, where its glyphs start, and its selected glyphs
+/// (`gradient_text_quads`).
+type GradientText = ((u64, [f32; 4]), usize, Vec<Quad>);
+/// `GpuRenderer::text_gradients`.
+type TextGradients = FxHashMap<NodeId, ((u64, [u32; 4], u32), Arc<zgx::image::ImageData>)>;
+/// The most device pixels a side a gradient text's dithered gradient has
+/// (`GpuRenderer::dithered_text_gradient`): past it, the scene's image.
+const MAX_TEXT_GRADIENT: u32 = 4096;
 /// The quad pipelines, each compiled on first use: a software rasterizer
 /// compiles a pipeline into megabytes of code, and plain interfaces never
 /// need the full shader there.
@@ -6352,6 +6361,10 @@ pub struct GpuRenderer {
     /// `Shading::Continuous`'s pipeline, compiled off the frame when a box
     /// first asks for it (`prepare_continuous`).
     continuous_pipeline: std::cell::OnceCell<compile::Slot<wgpu::RenderPipeline>>,
+    /// Gradient texts' gradients at device pixels, dithered
+    /// (`dithered_text_gradient`), by node: what each was made from (the
+    /// scene's image, its box, the scale), and it.
+    text_gradients: Option<Box<TextGradients>>,
     /// Whether the last frame's scene had continuous corners (`curves_changed`).
     drew_curves: bool,
     /// Whether a layer prepared this frame or the last is turned and
@@ -6663,7 +6676,7 @@ macro_rules! text_arm {
             && $this.layer_root == Some($item.id)
             && $item.effects.blur_radius <= 0.
         {
-            true => $this.gradient_text_image($scene, $item.id, &mut $stats)?,
+            true => $this.gradient_text_image($scene, $item.id, $bounds, &mut $stats)?,
             false => None,
         };
         let glyphs_from = std::cell::Cell::new(0);
@@ -7646,6 +7659,7 @@ impl GpuRenderer {
             backdrops: FxHashMap::default(),
             image_effect_pipeline: Default::default(),
             continuous_pipeline: Default::default(),
+            text_gradients: None,
             drew_curves: false,
             turned: false,
             turned_frame: 0,
@@ -9218,6 +9232,9 @@ impl GpuRenderer {
     fn prune(&mut self, scene: &Scene) {
         self.node_images.retain(|id, _| scene.contains(*id));
         self.node_ramps.retain(|id, _| scene.contains(*id));
+        if let Some(made) = &mut self.text_gradients {
+            made.retain(|id, _| scene.contains(*id));
+        }
         self.shapes.retain(|id, _| {
             scene.contains(*id)
                 && matches!(
@@ -9299,6 +9316,9 @@ impl GpuRenderer {
             if kind.is_none() {
                 self.node_images.remove(&id);
                 self.node_ramps.remove(&id);
+                if let Some(made) = &mut self.text_gradients {
+                    made.remove(&id);
+                }
             }
             if !matches!(
                 kind,
@@ -9530,6 +9550,9 @@ impl GpuRenderer {
             && cache.placement().seen.grids.is_none()
             && cache.revision == scene.layer_revision(id)
             && !cache.incomplete
+            // Gradient text's, on the window's pixels: planned, drawn again
+            // when what holds it moves it within a pixel.
+            && !(scene.has_text_gradients() && scene.text_gradient(id).is_some())
         {
             let exact = exact_around && local.is_identity();
             let step = raster_step(magnification, Some(cache.step));
@@ -12287,11 +12310,11 @@ impl GpuRenderer {
         (bounds, clip, viewport, fade): (Rect, Rect, Rect, [f32; 4]),
         quads_out: &mut Vec<Quad>,
         stats_out: &mut GpuStats,
-    ) -> Result<Option<(bool, (u32, u32), Option<(u64, usize, Vec<Quad>)>)>, GpuError> {
+    ) -> Result<Option<(bool, (u32, u32), Option<GradientText>)>, GpuError> {
         let (mut quads, mut stats) = (std::mem::take(quads_out), std::mem::take(stats_out));
         let mut glyphs_alone;
         let mut shadow_quads = (0u32, 0u32);
-        let mut gradient_text: Option<(u64, usize, Vec<Quad>)> = None;
+        let mut gradient_text: Option<GradientText> = None;
         text_arm!(
             self,
             scene,
@@ -12843,7 +12866,7 @@ impl GpuRenderer {
                 let mut glyphs_alone = false;
                 // A gradient text in its own layer: its gradient's image, where
                 // its glyphs start and its selected glyphs (`gradient_text_quads`).
-                let mut gradient_text: Option<(u64, usize, Vec<Quad>)> = None;
+                let mut gradient_text: Option<GradientText> = None;
                 // A canvas drawn in tiles: each tile's image and where its
                 // quads end (`canvas_tiles`, in `tile_runs`).
                 let mut canvas_tiled = false;
@@ -13684,20 +13707,23 @@ impl GpuRenderer {
                 // it would cut, transformed quads and filters keep the scissor.
                 // (The kept quads' bounds, when the clip culls on the CPU.)
                 // A gradient text's runs, in their order (under the scissor).
-                let filled_runs = gradient_text.take().map(|(image, glyphs, selected)| {
-                    let gradient = Quad {
-                        rect: fade,
-                        uv: [0., 0., 1., 1.],
-                        color: [1.; 4],
-                        fade,
-                        options: [item.effects.edge_fade, 2., 0., 0.],
-                        shape: [0.; 4],
-                        border: [0.; 4],
-                        mask: NO_MASK,
-                    };
-                    let runs = gradient_text_quads(&mut quads, (start, glyphs), gradient, selected);
-                    (image, runs)
-                });
+                let filled_runs = gradient_text
+                    .take()
+                    .map(|((image, rect), glyphs, selected)| {
+                        let gradient = Quad {
+                            rect,
+                            uv: [0., 0., 1., 1.],
+                            color: [1.; 4],
+                            fade: rect,
+                            options: [item.effects.edge_fade, 2., 0., 0.],
+                            shape: [0.; 4],
+                            border: [0.; 4],
+                            mask: NO_MASK,
+                        };
+                        let runs =
+                            gradient_text_quads(&mut quads, (start, glyphs), gradient, selected);
+                        (image, runs)
+                    });
                 let (draw_clip, culled_bounds) = match item.effects.blur_radius <= 0. {
                     true if filled_runs.is_some() || canvas_tiled => (clip, None),
                     true if glyphs_alone => text_glyphs_clip(
@@ -17121,23 +17147,116 @@ impl GpuRenderer {
         };
         Ok((found.id, quad))
     }
-    /// Gradient text `node`'s gradient image (`Scene::text_gradient_image`),
-    /// uploaded if it is new, the one it replaced let go: its id, or `None`
-    /// to draw the text as plain text. Out of line: plain text never comes
-    /// here.
+    /// Gradient text `node`'s gradient image over its box `bounds`, uploaded
+    /// if it is new, the one it replaced let go: its id and where it lies,
+    /// or `None` to draw the text as plain text. At device pixels, dithered
+    /// as Chrome's (`dithered_text_gradient`), where it can be; else the
+    /// scene's (`Scene::text_gradient_image`), a texel a point. Out of line:
+    /// plain text never comes here.
     #[cold]
     #[inline(never)]
     fn gradient_text_image(
         &mut self,
         scene: &Scene,
         node: NodeId,
+        bounds: Rect,
         stats: &mut GpuStats,
-    ) -> Result<Option<u64>, GpuError> {
-        let Some(image) = scene.text_gradient_image(node) else {
+    ) -> Result<Option<(u64, [f32; 4])>, GpuError> {
+        let Some(source) = scene.text_gradient_image(node) else {
             return Ok(None);
         };
+        let (image, rect) = match scene
+            .text_gradient(node)
+            .and_then(|gradient| self.dithered_text_gradient(node, gradient, source.id(), bounds))
+        {
+            Some(made) => made,
+            None => (
+                source.clone(),
+                [bounds.x, bounds.y, bounds.width, bounds.height],
+            ),
+        };
         self.retire_node_image(node, image.id());
-        Ok(self.ensure_image(image, None, stats)?.then(|| image.id()))
+        Ok(self
+            .ensure_image(&image, None, stats)?
+            .then(|| (image.id(), rect)))
+    }
+    /// Gradient text `node`'s `gradient` over its box `bounds`, at the
+    /// device pixels the box touches: each pixel's colour at its centre,
+    /// dithered (`canvas::dithered_pixels`) in phase with the pixel its
+    /// box's corner rounds to (where its glyphs start, `root_on_pixels`),
+    /// as Chrome draws a `background-clip: text` gradient (into a layer of
+    /// the box's), where the scene's
+    /// image (a texel a point, `source` its id) rounds every texel and is
+    /// sampled between them. Made again when the gradient, the box or its
+    /// place changes; `None` past `MAX_TEXT_GRADIENT` pixels a side, and for
+    /// a radial gradient.
+    #[cold]
+    #[inline(never)]
+    fn dithered_text_gradient(
+        &mut self,
+        node: NodeId,
+        gradient: &zgx::decoration::Gradient,
+        source: u64,
+        bounds: Rect,
+    ) -> Option<(Arc<zgx::image::ImageData>, [f32; 4])> {
+        let scale = self.scale;
+        let (x0, y0) = ((bounds.x * scale).floor(), (bounds.y * scale).floor());
+        let (x1, y1) = (
+            ((bounds.x + bounds.width) * scale).ceil(),
+            ((bounds.y + bounds.height) * scale).ceil(),
+        );
+        let (width, height) = (x1 - x0, y1 - y0);
+        if !(width >= 1. && height >= 1.)
+            || width > MAX_TEXT_GRADIENT as f32
+            || height > MAX_TEXT_GRADIENT as f32
+        {
+            return None;
+        }
+        let rect = [x0 / scale, y0 / scale, width / scale, height / scale];
+        let key = (
+            source,
+            [bounds.x, bounds.y, bounds.width, bounds.height].map(f32::to_bits),
+            scale.to_bits(),
+        );
+        let made = self.text_gradients.get_or_insert_default();
+        if let Some((held, image)) = made.get(&node)
+            && *held == key
+        {
+            return Some((image.clone(), rect));
+        }
+        // As `Gradient::colors` lays it over the box: from its centre
+        // along the angle, over half the box's extent that way each side,
+        // at device pixel (x, y) `at + across * x + down * y`. (A radial
+        // one keeps the scene's image: its stops aren't zgx-gpu's to read.)
+        let zgx::decoration::Gradient::Linear { angle, stops } = gradient else {
+            return None;
+        };
+        let (w, h) = (bounds.width, bounds.height);
+        let (sin, cos) = angle.sin_cos();
+        let span = w * cos.abs() + h * sin.abs();
+        if span.is_nan() || span <= 0. || stops.len() < 2 {
+            return None;
+        }
+        let (centre_x, centre_y) = (bounds.x + w * 0.5, bounds.y + h * 0.5);
+        let plane = (
+            0.5 - (centre_x * cos + centre_y * sin) / span,
+            cos / (scale * span),
+            sin / (scale * span),
+        );
+        // (From the pixel its corner rounds to: at 1.25x, 0.24 of mean off
+        // Chrome's where its first pixel, half a pixel up, is 0.27.)
+        let phase = ((bounds.x * scale).round(), (bounds.y * scale).round());
+        let pixels = canvas::dithered_pixels(
+            stops,
+            (x0 as i32, y0 as i32, x1 as i32, y1 as i32),
+            plane,
+            (phase.0 as i32, phase.1 as i32),
+        );
+        let image = Arc::new(
+            zgx::image::ImageData::new_premultiplied(width as u32, height as u32, pixels).ok()?,
+        );
+        made.insert(node, (key, image.clone()));
+        Some((image, rect))
     }
     /// A canvas drawn in tiles (`canvas_tiles`): a draw a tile, each of its
     /// own image, as `draw` would be. Out of line, as `canvas_tiles`.

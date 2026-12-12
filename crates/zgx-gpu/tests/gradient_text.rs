@@ -327,3 +327,78 @@ fn a_boxed_text_fills_its_glyphs() {
     assert!(red > 100 && blue > 100, "red {red}, blue {blue}");
     assert!(green > 1000, "its background behind: {green}");
 }
+
+/// Its gradient dithered as Chrome's `background-clip: text`, which draws
+/// it into a layer of the box's: in phase with its box, not the window, so
+/// moved by whole pixels its pixels move with it, the pattern too.
+#[test]
+fn gradient_texts_dither_moves_with_its_box() {
+    let _gpu = gpu_fixture();
+    // A level apart: every pixel within its glyphs one or the other.
+    let stop = |offset, color| GradientStop { offset, color };
+    let fill = Gradient::Linear {
+        angle: 0.,
+        stops: vec![
+            stop(0., Color(200, 0, 0, 255)),
+            stop(1., Color(201, 0, 0, 255)),
+        ]
+        .into(),
+    };
+    let frame = |top: f32| {
+        let mut gpu = GpuRenderer::new(WIDTH, HEIGHT).unwrap();
+        let (ui, _) = mount_at(&mut gpu, Some(fill.clone()), top);
+        render(&ui, &mut gpu)
+    };
+    let (here, moved) = (frame(10.), frame(13.));
+    let (mut levels, mut lit) = ([0usize; 2], 0);
+    for y in 0..HEIGHT - 3 {
+        for x in 0..WIDTH {
+            let p = at(&here, WIDTH, x, y);
+            assert_eq!(p, at(&moved, WIDTH, x, y + 3), "at ({x}, {y})");
+            match p {
+                [200, 0, 0] => levels[0] += 1,
+                [201, 0, 0] => levels[1] += 1,
+                _ => {}
+            }
+            lit += usize::from(p[0] > 0);
+        }
+    }
+    assert!(lit > 1000, "{lit}");
+    // Dithered: both levels, all along it.
+    assert!(levels.iter().all(|n| *n > lit / 8), "{levels:?} of {lit}");
+}
+
+/// At 1.25x, moved a point (1.25 pixels) by what holds it, its layer
+/// draws again: on the pixels a fresh frame puts it (its corner on the
+/// pixel plain text's would be, `gradient_text_lands_on_the_pixels_plain_text_does_at_a_fractional_scale`),
+/// not its old raster slid between them. Moved four points (five pixels),
+/// it is the same raster, moved.
+#[test]
+fn gradient_text_moved_off_its_pixels_draws_as_a_fresh_frame() {
+    let _gpu = gpu_fixture();
+    let scale = 1.25;
+    let (width, height) = (WIDTH * 5 / 4, HEIGHT * 5 / 4);
+    let mut gpu = GpuRenderer::new(width, height).unwrap();
+    gpu.set_scale_factor(scale);
+    let (ui, node) = mount(&mut gpu, Some(red_to_blue()));
+    render(&ui, &mut gpu);
+    // Its panel's translation moves it, its layer as it was drawn.
+    let panel = ui.scene.borrow().parent(node).unwrap();
+    for (by, repaints) in [(1., 1), (5., 0), (6., 1)] {
+        ui.scene
+            .borrow_mut()
+            .set_transform(panel, zgx::scene::Transform { x: by, y: by });
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        let scene = ui.scene.borrow();
+        let stats = gpu.render(&scene, &damage).unwrap();
+        assert_eq!(stats.layer_repaints, repaints, "moved by {by}");
+        let mut fresh = GpuRenderer::new_with_context(width, height, &gpu.context()).unwrap();
+        fresh.set_scale_factor(scale);
+        fresh.render(&scene, &[scene.bounds(scene.root())]).unwrap();
+        assert!(
+            gpu.readback().unwrap() == fresh.readback().unwrap(),
+            "moved by {by}: as a fresh frame"
+        );
+    }
+}

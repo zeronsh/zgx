@@ -1871,20 +1871,88 @@ fn gradient_tile(
                 Gradient::Radial(_) => (p.x * p.x + p.y * p.y).sqrt(),
                 Gradient::Conic(_) => (p.y.atan2(p.x) / std::f32::consts::TAU).rem_euclid(1.),
             };
-            let at = offset.clamp(0., 1.) * RAMP_STEPS as f32;
-            let i = (at as usize).min(RAMP_STEPS - 1);
-            let f = at - i as f32;
-            let (a, b) = (colors[i], colors[i + 1]);
-            let mix: [f32; 4] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * f);
-            let alpha = (mix[3] + 0.5).floor().clamp(0., 255.);
-            let d = dither(ox + dx, oy + dy);
-            let [r, g, b] = [0, 1, 2].map(|k| (mix[k] + d + 0.5).floor().clamp(0., alpha) as u8);
-            pixels[(y * tw + x) as usize] =
-                sk::PremultipliedColorU8::from_rgba(r, g, b, alpha as u8)
-                    .unwrap_or(sk::PremultipliedColorU8::TRANSPARENT);
+            let [r, g, b, a] = dithered(&colors, offset, (ox + dx, oy + dy));
+            pixels[(y * tw + x) as usize] = sk::PremultipliedColorU8::from_rgba(r, g, b, a)
+                .unwrap_or(sk::PremultipliedColorU8::TRANSPARENT);
         }
     }
     Ok(Some(((x0, y0), tile)))
+}
+/// The colour at `offset` along a gradient's ramp (`ramp`), dithered at
+/// device pixel `at` (`dither`) and rounded: premultiplied RGBA, as Skia's
+/// GPU shaders give it.
+#[inline]
+fn dithered(colors: &[[f32; 4]], offset: f32, at: (i32, i32)) -> [u8; 4] {
+    rounded(mixed(colors, offset), dither(at.0, at.1))
+}
+/// The colour at `offset` along a gradient's ramp (`ramp`), unrounded.
+#[inline]
+fn mixed(colors: &[[f32; 4]], offset: f32) -> [f32; 4] {
+    let at_ramp = offset.clamp(0., 1.) * RAMP_STEPS as f32;
+    let i = (at_ramp as usize).min(RAMP_STEPS - 1);
+    let f = at_ramp - i as f32;
+    let (a, b) = (colors[i], colors[i + 1]);
+    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * f)
+}
+/// `mix` with dither `d` added and rounded (`dithered`).
+#[inline]
+fn rounded(mix: [f32; 4], d: f32) -> [u8; 4] {
+    let alpha = (mix[3] + 0.5).floor().clamp(0., 255.);
+    let [r, g, b] = [0, 1, 2].map(|k| (mix[k] + d + 0.5).floor().clamp(0., alpha) as u8);
+    [r, g, b, alpha as u8]
+}
+/// A gradient's pixels over device pixels `x0..x1`, `y0..y1`: each the
+/// colour at its centre's offset (`at + across * x + down * y`, the
+/// centre in device pixels, as a linear gradient's lies) unrounded
+/// (`mixed`), dithered in phase with device pixel `phase` (`dithered`), as
+/// Chrome's `background-clip: text`,
+/// whose gradient draws into a layer of the box's. Premultiplied RGBA, row
+/// by row: gradient text's (`GpuRenderer::dithered_text_gradient`).
+pub(crate) fn dithered_pixels(
+    stops: &[zgx::canvas::GradientStop],
+    (x0, y0, x1, y1): (i32, i32, i32, i32),
+    (at, across, down): (f32, f32, f32),
+    phase: (i32, i32),
+) -> Vec<u8> {
+    let colors = ramp(stops);
+    let offset = |x: i32, y: i32| {
+        let t = at + across * (x as f32 + 0.5) + down * (y as f32 + 0.5);
+        if t.is_finite() { t } else { 0. }
+    };
+    // Along one axis (as most are), its colours mixed once a column or a
+    // row, and the dither's period (8 pixels) copied along the other: a
+    // row 8 rows up, or a row's first 8 pixels.
+    let columns: Vec<[f32; 4]> = match down == 0. {
+        true => (x0..x1).map(|x| mixed(&colors, offset(x, 0))).collect(),
+        false => Vec::new(),
+    };
+    let row_bytes = ((x1 - x0) * 4).max(0) as usize;
+    let mut pixels = Vec::with_capacity(row_bytes * (y1 - y0).max(0) as usize);
+    for y in y0..y1 {
+        let from = pixels.len();
+        if !columns.is_empty() && y - y0 >= 8 {
+            pixels.extend_from_within(from - 8 * row_bytes..from - 7 * row_bytes);
+            continue;
+        }
+        let row = (across == 0.).then(|| mixed(&colors, offset(0, y)));
+        let made = match row {
+            Some(_) => x1.min(x0 + 8),
+            None => x1,
+        };
+        for x in x0..made {
+            let mix = match (columns.get((x - x0) as usize), row) {
+                (Some(mix), _) => *mix,
+                (None, Some(mix)) => mix,
+                (None, None) => mixed(&colors, offset(x, y)),
+            };
+            pixels.extend(rounded(mix, dither(x - phase.0, y - phase.1)));
+        }
+        while pixels.len() < from + row_bytes {
+            let more = (from + row_bytes - pixels.len()).min(pixels.len() - from);
+            pixels.extend_from_within(from..from + more);
+        }
+    }
+    pixels
 }
 fn path(path: &Path) -> Option<sk::Path> {
     let mut builder = sk::PathBuilder::new();
@@ -3826,5 +3894,66 @@ mod budget_tests {
         assert!(area(at) <= REGION_PIXELS && at[0] < 0 && at[2] > at[0]);
         // Coarser than an eighth of the display's scale: refused.
         assert_eq!(coarser(1., [0, 0, 100_000, 100_000]), None);
+    }
+}
+
+#[cfg(test)]
+mod dithered_pixels_tests {
+    use super::*;
+    use zgx::{canvas::GradientStop, scene::Color};
+    /// Its dither in phase with the pixel it is given (its first here),
+    /// wherever that lies (as Chrome's `background-clip: text`, drawn into
+    /// a layer of the box's):
+    /// 0.4 of the way from one level to the next, its first pixel, where
+    /// Skia's pattern is lowest, rounds down, and (7, 7), where it is
+    /// highest, up; moved, the same 8×8 pixels.
+    #[test]
+    fn dithered_pixels_dither_from_their_first_pixel() {
+        let stop = |offset, green| GradientStop {
+            offset,
+            color: Color(0, green, 0, 255),
+        };
+        let stops = [stop(0., 200), stop(1., 201)];
+        let greens = |(x, y): (i32, i32)| -> Vec<u8> {
+            dithered_pixels(&stops, (x, y, x + 8, y + 8), (0.4, 0., 0.), (x, y))
+                .chunks(4)
+                .map(|p| p[1])
+                .collect()
+        };
+        let pattern = greens((0, 0));
+        assert_eq!((pattern[0], pattern[63]), (200, 201), "{pattern:?}");
+        for from in [(1, 0), (5, 3), (-7, 12)] {
+            assert_eq!(greens(from), pattern, "from {from:?}");
+        }
+    }
+    /// Along one axis, its rows or columns copied along the other (the
+    /// dither's period) are the pixels each worked out alone would be.
+    #[test]
+    fn dithered_pixels_along_an_axis_are_each_pixels_own() {
+        let stop = |offset, color| GradientStop { offset, color };
+        let stops = [
+            stop(0., Color(220, 38, 38, 255)),
+            stop(0.5, Color(236, 72, 153, 200)),
+            stop(1., Color(37, 99, 235, 255)),
+        ];
+        let colors = ramp(&stops);
+        let rect = (3, 5, 3 + 37, 5 + 21);
+        for plane in [
+            (0.1, 1. / 37., 0.),
+            (-0.2, 0., 1. / 21.),
+            (0., 0.6 / 37., 0.4 / 21.),
+        ] {
+            let own: Vec<u8> = (rect.1..rect.3)
+                .flat_map(|y| (rect.0..rect.2).map(move |x| (x, y)))
+                .flat_map(|(x, y)| {
+                    let t = plane.0 + plane.1 * (x as f32 + 0.5) + plane.2 * (y as f32 + 0.5);
+                    dithered(&colors, t, (x - rect.0, y - rect.1))
+                })
+                .collect();
+            assert!(
+                dithered_pixels(&stops, rect, plane, (rect.0, rect.1)) == own,
+                "{plane:?}"
+            );
+        }
     }
 }
