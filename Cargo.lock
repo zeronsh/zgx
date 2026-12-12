@@ -5525,17 +5525,22 @@ dependencies = [
 name = "zgx-c"
 version = "0.3.0"
 dependencies = [
+ "js-sys",
  "polling",
  "rustls",
  "serde_json",
  "tungstenite",
  "ureq",
+ "wasm-bindgen",
+ "web-sys",
+ "web-time",
  "webpki-roots",
  "zgx",
  "zgx-3d",
  "zgx-audio",
  "zgx-components",
  "zgx-desktop",
+ "zgx-dom",
  "zgx-fingerprint",
  "zgx-fx",
  "zgx-gpu",
@@ -5678,6 +5683,7 @@ name = "zgx-fx"
 version = "0.3.0"
 dependencies = [
  "image",
+ "web-time",
  "zgx",
  "zgx-gpu",
  "zgx-script",

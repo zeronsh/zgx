@@ -89,6 +89,78 @@ running app (windows opened and closed, a page's and a session's events)
 is `bindings/odin/tests/app`, a program of its own that `run.sh` builds
 and runs offscreen.
 
+### In a browser
+
+The same app runs in a page, drawn by zgx-dom as a Luau or Rust app is
+there. `bindings/odin/build.sh --web` builds the library for it (wasm32,
+with [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) 34 or later for the
+script engine's C++), and `bindings/odin/web/build.sh` builds an app into a
+folder to serve:
+
+```sh
+WASI_SDK=/opt/wasi-sdk bindings/odin/build.sh --web bindings/odin/zgx/foreign
+bindings/odin/web/build.sh bindings/odin/examples/counter site \
+  -collection:lib=bindings/odin -collection:foreign=bindings/odin/zgx/foreign
+python3 -m http.server -d site   # then open http://localhost:8000
+```
+
+The app is built with Odin's `-target:js_wasm32` and the library linked
+into it at its own link, never whole, with `--fatal-warnings`: a function
+defined twice with two signatures (compiler_builtins' and Odin's f16
+helpers would be, if both were linked) fails the link instead of trapping
+where it's called. `wasm-bindgen` (Cargo.lock's version) then writes the
+glue for the browser calls zgx-dom makes. The page loads Odin's `odin.js`,
+gives it to that glue as the `odin_env` module (`odin_env.js`, through the
+page's import map), and `zgx.js` runs the app's `main`; zgx keeps it
+running with the page. `ui.run`'s window is the page: its title is the
+page's, and it opens no other.
+
+A page has no disk: `web/build.sh` puts the app's folder in it, every file
+but its Odin source (`files.js`, which `zgx.js` hands to zgx before `main`
+runs). What reads a folder reads those, by the path the app was built at
+(`#directory + "/locales"`) or one relative to the app's folder: `ui.i18n`
+loads its locale files from them as from the disk. A folder outside the
+app's isn't in the page, and says so.
+
+A page has one thread, and Odin's js_wasm32 has no `core:thread`: threads
+in a page would take wasm's shared memory, which Rust's standard library
+has only when rebuilt on nightly, and headers the page's server has to
+send. `ui.background` is work off the app's thread on both: a thread of
+its own on the desktop, and in a page the page's next turn (a task the
+browser runs after what it has queued, a frame drawn first), so the work
+mustn't wait there. It comes back by `ui.post` either way, as notes' peer
+does. Luau's `ui.background` is the same on both, a module run in a VM of
+its own.
+
+CI builds counter, tasks and notes for a page (linux-wasm), and runs
+`bindings/odin/tests/web` in headless Chrome (`scripts/odin_web_smoke.py`):
+its text, an f16 round trip through Odin's helpers, a press of its button,
+a message from its locale files in English, then in French, and work given
+`ui.background` posting back after `main` returned. It checks that
+each C function Odin's package declares is in a page's library, or is a
+gap `bindings/odin/web/not-in-a-page.txt` lists (`scripts/odin_web_exports.py`:
+3D and video's, now), and `odin_parity` lists zgx-dom's API as it does
+zgx-desktop's (`bindings/odin/parity/web.txt`). Counter, messages,
+composed, tasks and notes run in a page as they do on the desktop.
+
+#### What a page doesn't do yet
+
+Each of these works on the desktop and has to come to the page under the
+same API, as it does for Luau there:
+
+| | On the desktop | In a page, for now |
+| --- | --- | --- |
+| `ui.replace_font` | the family is shaped with the new font | the font is added, as `ui.load_font` adds it |
+| A headless interface's clipboard (`ui.headless`), given a PNG with its types | decoded and kept | not decoded: the write says false |
+| `ui.decode_image`, `ui.render_canvas` | an image, a picture file | an error: "not in the browser yet" |
+| `ui.show_context_menu` | a native pop-up menu | none (false) |
+| `ui.on_close_request`, `ui.on_window_closed` | asked and told as the window closes | a page isn't closed by the app: false |
+| Other windows, menus, native prompts | as the platform has them | none, as for a headless interface |
+| `ui.remember_folder` and the rest of kept folders | a grant kept in a file | no folder is given to a page: false |
+| 3D scenes and video | `scene3d`, `video` | not in the page's build |
+| Sound (`ui.audio_*`) | the app's engine on the system's output | plays nothing, as a desktop build without `audio` (zgx-dom's engine on the page's AudioContext is given to Luau hosts only) |
+| Struct sizes | asserted against zgx-c's (64-bit) | laid out by the same C rules, unasserted |
+
 ## The library
 
 The `foreign` collection holds the library for each platform, one folder
@@ -269,8 +341,8 @@ All in `bindings/odin/examples`, built in CI, each with a test driving it
 headless in `bindings/odin/tests`:
 
 - `counter`: tokens of the app's own and a two-tone button recipe.
-- `messages` and `notes`: text input, a growing list, a thread posting
-  to the app's (`ui.post`).
+- `messages` and `notes`: text input, a growing list, work off the app's
+  thread posting to it (`ui.background`, `ui.post`).
 - `composed`: three empty regions filled by two owners.
 - `tasks`: a real app: states and computed states, a keyed virtual list,
   a menu, a confirming modal and tooltips, markdown and messages in two
