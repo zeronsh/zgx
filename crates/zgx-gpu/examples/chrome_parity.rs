@@ -40,6 +40,8 @@ mod clips;
 mod filters;
 #[path = "chrome_parity/groups.rs"]
 mod groups;
+#[path = "chrome_parity/masks.rs"]
+mod masks;
 #[path = "chrome_parity/text_breadth.rs"]
 mod text_breadth;
 #[path = "chrome_parity/transforms.rs"]
@@ -243,7 +245,10 @@ fn radial(
     )
 }
 /// A box with any number of radial stops, through a brush (`bg_fill`):
-/// the same farthest-corner ellipse about `center`.
+/// the same farthest-corner ellipse about `center`. A brush lies in points
+/// from the box's corner as drawn (whole pixels), not stretched with its
+/// edges: CSS's gradient in lengths, not percentages (which Chrome lays on
+/// the box as drawn, a pixel shorter at 1.25x than as laid out).
 fn radial_brush(
     (x, y, w, h): (f32, f32, f32, f32),
     center: (f32, f32),
@@ -266,9 +271,7 @@ fn radial_brush(
     (
         v.bg_fill(brush),
         el(&format!(
-            "{s}background:radial-gradient(ellipse farthest-corner at {}% {}%,{css_stops})",
-            center.0 * 100.,
-            center.1 * 100.
+            "{s}background:radial-gradient(ellipse {rx}px {ry}px at {cx}px {cy}px,{css_stops})"
         )),
     )
 }
@@ -1264,6 +1267,7 @@ fn scenes() -> Vec<Scene> {
     .chain(filters::scenes())
     .chain(groups::scenes())
     .chain(clips::scenes())
+    .chain(masks::scenes())
     .chain(text_breadth::scenes())
     .chain(transforms::scenes())
     .chain(backgrounds::scenes())
