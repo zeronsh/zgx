@@ -1,6 +1,14 @@
 # Every style (zgx-script's property table): a proc in styles.odin, or ui.style(.Name, v) once its value kind has one.
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
+BackgroundLayer.bg_attachment Background_Layer.bg_attachment
+BackgroundLayer.bg_clip     Background_Layer.bg_clip
+BackgroundLayer.bg_image    Background_Layer.bg_image
+BackgroundLayer.bg_origin   Background_Layer.bg_origin
+BackgroundLayer.bg_position Background_Layer.bg_position
+BackgroundLayer.bg_repeat   Background_Layer.bg_repeat
+BackgroundLayer.bg_size     Background_Layer.bg_size
+BackgroundLayer.gradient    Background_Layer.stops
 style.absolute          absolute
 style.align             align
 style.area              area
@@ -9,14 +17,25 @@ style.aspect            aspect
 style.backdrop_blur     backdrop_blur
 style.basis             basis
 style.bg                bg
+style.bg_attachment     bg_attachment
+style.bg_clip           bg_clip
 style.bg_fit            bg_fit
 style.bg_image          bg_image
+style.bg_layers         bg_layers
+style.bg_origin         bg_origin
+style.bg_position       bg_position
+style.bg_repeat         bg_repeat
+style.bg_size           bg_size
 style.blend             blend
 style.blur              blur
 style.bold              bold
 style.border            border
 style.border_color      border_color
 style.border_dash       border_dash
+style.border_image      border_image
+style.border_image_repeat border_image_repeat
+style.border_image_slice border_image_slice
+style.border_image_width border_image_width
 style.border_over       border_over
 style.border_sides      border_sides
 style.border_style      border_style
@@ -74,6 +93,7 @@ style.inset_shadow      inset_shadow
 style.inset_start       inset_start
 style.invert            invert
 style.invisible         invisible
+style.isolation         isolation
 style.italic            italic
 style.items             items
 style.justify           justify
