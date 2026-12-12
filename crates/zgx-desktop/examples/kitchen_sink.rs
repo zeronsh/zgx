@@ -280,6 +280,7 @@ fn spawn_heartbeat(
 fn sidebar(section: &Signal<usize>, page: &Signal<f32>, log: &Log) -> View {
     column()
         .w(220.)
+        .shrink_0()
         .h_full()
         .px(12.)
         .gap(2.)
@@ -342,6 +343,7 @@ fn log_panel(log: &Log, offset: Signal<f32>) -> View {
     let (lines, clear) = (log.lines.clone(), log.lines.clone());
     column()
         .w(300.)
+        .shrink_0()
         .h_full()
         .pt(20.)
         .gap(10.)

@@ -1,0 +1,58 @@
+name: UI Automation survey (Windows)
+# Manual only: what UI Automation (Narrator) gets from zgx's text fields and
+# controls against Win32's own and WPF's, the tree and the keys
+# (scripts/windows_uia_survey.py, docs/validation.md). The surveys and their
+# comparisons are the run's `uia-survey-windows` artifact. Not a check:
+# nothing fails on a difference, only on a survey that couldn't run.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  PYTHONUTF8: "1"
+jobs:
+  survey:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: false
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: windows
+      - run: cargo build -p zgx-desktop --example atspi_text --locked
+      # UI Automation's COM client, for what the managed one can't read.
+      - run: python -m pip install --disable-pip-version-check comtypes==1.4.8
+      # The tests of what the survey found: the vendored adapter's (alone:
+      # they move the foreground window) and winit's. CI's windows job runs
+      # them too.
+      - run: cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --target-dir target --locked -- heading password
+      - run: cargo test -p winit --lib --locked -- a_wheel_and_a_press_are_read_from_their_messages
+      - name: Surveys
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\survey"
+          $failed = 0
+          python scripts/windows_uia_survey.py --app zgx --binary target/debug/examples/atspi_text.exe --output "$out\zgx"
+          if ($LASTEXITCODE) { $failed = 1 }
+          foreach ($app in 'win32', 'wpf') {
+            python scripts/windows_uia_survey.py --app $app --output "$out\$app"
+            if ($LASTEXITCODE) { $failed = 1 }
+            if ((Test-Path "$out\zgx\survey.json") -and (Test-Path "$out\$app\survey.json")) {
+              python scripts/windows_uia_survey.py --compare "$out\zgx\survey.json" "$out\$app\survey.json" | Tee-Object "$out\compare-$app.txt"
+            }
+          }
+          exit $failed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: uia-survey-windows
+          path: ${{ runner.temp }}/survey
+          retention-days: 14

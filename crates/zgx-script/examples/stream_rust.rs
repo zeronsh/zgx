@@ -117,6 +117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     row()
                         .w_full()
                         .h(TITLEBAR)
+                        .shrink_0()
                         .items_center()
                         .justify_center()
                         .window_drag()

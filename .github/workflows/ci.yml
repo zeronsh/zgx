@@ -1862,13 +1862,14 @@ jobs:
             $t::powershell_runs_completes_and_recalls $t::cmd_runs_commands $t::git_bash_runs_and_pages \
             2>&1 | tee programs.txt
           grep -q "test result: ok. 3 passed" programs.txt
-      - run: cargo test -p winit --lib --locked -- occlusion_area hwnd_dpi_keeps_no_gdi_handles a_deadline_already_armed_isnt_armed_again a_wheel_with_shift_down_has_shift_without_focus
+      - run: cargo test -p winit --lib --locked -- occlusion_area hwnd_dpi_keeps_no_gdi_handles a_deadline_already_armed_isnt_armed_again a_wheel_and_a_press_are_read_from_their_messages
       # The vendored accesskit_windows' tests of zgx's patches (UIA's
-      # HeadingLevel, and a grid cell named by its text for Narrator;
+      # HeadingLevel and Level, a grid cell named by its text for Narrator,
+      # FindText, a font size in points, a password's value refused;
       # vendor/accesskit_windows/ZGX_PATCH.md), alone: its other tests move
       # the foreground window. Built in the workspace's target, which shares
       # what it can of the build above.
-      - run: cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --target-dir target --locked -- heading cell_name find_text
+      - run: cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --target-dir target --locked -- heading cell_name find_text font_size password
       # Direct3D 12 on WARP (no GPU on the runner): standalone process-isolated
       # binaries with empty shader cache so every shader compiles fresh, then
       # filtered area-binary tests (text_scripts, editor_selection, patched_wgpu_hal,
