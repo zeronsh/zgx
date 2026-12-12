@@ -18,6 +18,7 @@ mod bands;
 mod compile;
 #[cfg(all(windows, feature = "composition"))]
 mod composition;
+mod device_text;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use zgx_text::{
@@ -2966,6 +2967,11 @@ pub(crate) const SUPERSAMPLED: f32 = 2.;
 /// (`SQRT_2.powi(2)` is a ULP under 2, and a layer magnified 2 times then
 /// read its texels a hair from their centres, which some GPUs' sampling
 /// rounds into the next texel).
+/// A still, shrunk layer's raster scale: its own, no smaller than the
+/// steps go (`RASTER_STEPS`).
+fn shrunk_scale(magnification: f32) -> f32 {
+    magnification.max(step_scale(*RASTER_STEPS.start()))
+}
 fn step_scale(step: i32) -> f32 {
     let twos = 2_f32.powi(step.div_euclid(2));
     match step.rem_euclid(2) {
@@ -6245,6 +6251,9 @@ pub struct GpuRenderer {
     turned: bool,
     /// The last frame (`layer_frame`) a layer was turned (`turned`).
     turned_frame: u64,
+    /// Layers whose texts draw in device space, over their composite
+    /// (`device_text`): none in most windows.
+    device_texts: Option<Box<device_text::DeviceTexts>>,
     fill_shaders: FxHashMap<u64, Arc<zgx::decoration::FillShader>>,
     /// Layer shaders' pipelines by shader id (`None`: it failed to compile).
     filter_pipelines: FxHashMap<u64, compile::Compiled<wgpu::RenderPipeline>>,
@@ -7502,6 +7511,7 @@ impl GpuRenderer {
             drew_curves: false,
             turned: false,
             turned_frame: 0,
+            device_texts: None,
             fill_shaders: FxHashMap::default(),
             filter_shaders: FxHashMap::default(),
             plane: None,
@@ -8980,6 +8990,10 @@ impl GpuRenderer {
                 }
             }
         }
+        // Turned layers that held still out of the damage (`device_text`).
+        if self.device_texts.is_some() {
+            self.rest_device_texts(&mut shifted);
+        }
         // The frame again with those damaged too: its layers are current
         // now, drawn from the same corners, so it goes this way once (a
         // layer drawn again there, waiting on a picture, draws from the
@@ -8991,8 +9005,10 @@ impl GpuRenderer {
             let again = self.render_once(scene, &damage);
             self.redrawing_shifted = false;
             let mut stats = again?;
+            // (`add_layer_stats` counts one repaint more, taken back: the
+            // first pass may have drawn none, its layers still out of view.)
             add_layer_stats(&mut stats, &layer_stats);
-            stats.layer_repaints += layer_stats.layer_repaints - 1;
+            stats.layer_repaints = stats.layer_repaints - 1 + layer_stats.layer_repaints;
             stats.layer_partial_repaints += layer_stats.layer_partial_repaints;
             stats.layer_texture_allocations += layer_stats.layer_texture_allocations;
             return Ok(stats);
@@ -9052,6 +9068,9 @@ impl GpuRenderer {
     /// Drop cached shapes, canvases, SVGs and textures of nodes that are gone,
     /// looking over all it keeps.
     fn prune(&mut self, scene: &Scene) {
+        if self.device_texts.is_some() {
+            self.prune_device_texts(scene);
+        }
         self.node_images.retain(|id, _| scene.contains(*id));
         self.node_ramps.retain(|id, _| scene.contains(*id));
         self.shapes.retain(|id, _| {
@@ -9359,7 +9378,11 @@ impl GpuRenderer {
         let zoom = scene.zoom(id);
         let magnification = magnified * local.magnification() * zoom;
         let magnifying = magnification > 1. && magnification.is_finite();
+        // Shown smaller, planned: at its scale exactly and on its target's
+        // pixels while still (`prepare_layer_planned`).
+        let shrinking = magnification < 1. && magnification > 0.;
         if !magnifying
+            && !shrinking
             && let Some(cache) = self.layers.get_mut(&id)
             && !cache.placement().cropped
             && cache.placement().seen.grids.is_none()
@@ -9459,6 +9482,10 @@ impl GpuRenderer {
         // there, rather than a smaller raster stretched soft. Smaller, it
         // keeps to steps: sampled down, a near scale shows as sharp.
         let magnifying = magnification > 1. && magnification.is_finite();
+        // Smaller, as Chrome draws it too while still: at the scale it
+        // shows at, on its target's pixels, rather than a step's raster
+        // sampled down by up to a sixth, soft. Moving, it keeps to steps.
+        let shrinking = magnification < 1. && magnification > 0. && !exact;
         // Moving (scaled, moved or turned since the frame before, or what
         // holds it was), it keeps the raster it has while that is fine
         // enough, and its texels where they were: its content drawn again
@@ -9477,6 +9504,7 @@ impl GpuRenderer {
         // when it was, or placed the frame before. Any other is planned as
         // a layer always was, at no cost of this.
         let placing_read = magnifying
+            || shrinking
             || cropped
             || cached.is_some_and(|cache| cache.placement().seen.grids.is_some());
         let (placed, moving, kept, seen) = match placing_read {
@@ -9484,7 +9512,7 @@ impl GpuRenderer {
                 placing,
                 cached,
                 magnification,
-                magnifying || cropped,
+                magnifying || shrinking || cropped,
                 serial,
             ),
             false => {
@@ -9509,7 +9537,14 @@ impl GpuRenderer {
                 )
             }
         };
+        // Turned or scaled unevenly, a layer of the window's own: its texts
+        // drawn in device space while it holds still (`device_text`).
+        let device_changed = match device_text::askew(&local) && shown.is_some() {
+            true => self.choose_device_texts(scene, placing.item, moving),
+            false => self.device_texts.is_some() && self.set_device_texts(id, None),
+        };
         let mut step = raster_step(magnification, current);
+        let shrunk = shrinking && !moving;
         let mut factor = match (exact || magnifying) && magnification != 1. {
             true if exact || !moving => magnification,
             true => match kept {
@@ -9524,6 +9559,7 @@ impl GpuRenderer {
                 // Else the next √2 step at or above it: room to grow into.
                 _ => step_scale((2. * magnification.log2() - 1e-3).ceil() as i32),
             },
+            false if shrunk => shrunk_scale(magnification),
             false => step_scale(step),
         };
         if magnifying && !exact {
@@ -9548,7 +9584,8 @@ impl GpuRenderer {
         let frame = self.layer_frame;
         // Still and at its scale, its texels on its target's pixels: drawn
         // again if they moved off them (it moved, and stopped).
-        let aligned_scale = (magnifying && !exact && !moving).then_some(self.scale * factor);
+        let aligned_scale =
+            ((magnifying || shrunk) && !exact && !moving).then_some(self.scale * factor);
         let off_pixels = |cache: &LayerCache| {
             let Some(grid) =
                 aligned_scale.and_then(|scale| placed.and_then(|placed| placed.aligned(scale)))
@@ -9565,6 +9602,7 @@ impl GpuRenderer {
         if let Some(cache) = self.layers.get_mut(&id)
             && cache.revision == revision
             && !cache.incomplete
+            && !device_changed
             && cache.step == step
             && cache.factor == drawn_factor(factor, fine)
             && !off_pixels(cache)
@@ -9641,7 +9679,7 @@ impl GpuRenderer {
         }
         let fits = |factor: f32| fits(factor, area);
         // Too large at the scale it shows at: the finest step that fits.
-        let at_scale = (exact || magnifying) && fits(factor);
+        let at_scale = (exact || magnifying || shrunk) && fits(factor);
         let exact = exact && at_scale;
         let mut coarser = false;
         if !at_scale {
@@ -9755,6 +9793,7 @@ impl GpuRenderer {
             .and_then(|shown| {
                 let cache = self.layers.get(&id)?;
                 let kept = !cache.parked
+                    && !device_changed
                     && cache.watched.is_some()
                     && cache.step == step
                     && cache.factor == drawn_factor(factor, fine)
@@ -9785,6 +9824,9 @@ impl GpuRenderer {
         let mut items = scene.layer_items(Some(id));
         let banding = self.band_capable() && scene.take_painted_fades();
         self.plane_filter(&mut items);
+        if self.device_texts.is_some() {
+            self.leave_device_texts(id, &mut items);
+        }
         // A layer nested in it drawn from another corner differs anywhere
         // in it, and so does it.
         let mut shifted = false;
@@ -9836,7 +9878,10 @@ impl GpuRenderer {
             ) != (bounds.x - root.x, bounds.y - root.y)
                 && !(moving && cache.factor != drawn_factor(factor, fine))
         });
-        self.layer_shifted = shifted;
+        // Its texts come out of it or go back in (`device_text`): the window
+        // shows it otherwise wherever it lies, damaged there as when drawn
+        // from another corner.
+        self.layer_shifted = shifted | device_changed;
         self.prepare_effects(scene, &items, (0., 0.))?;
         if let Some(damage) = partial {
             let mut cache = self.layers.remove(&id).expect("kept above");
@@ -12552,6 +12597,17 @@ impl GpuRenderer {
                             ))
                         }),
                     });
+                    // Its texts drawn in device space, over it (`device_text`).
+                    if self.device_texts.is_some() {
+                        self.push_device_texts(
+                            item.id,
+                            item.bounds,
+                            m,
+                            clip,
+                            (&mut quads, &mut draws),
+                            &mut stats,
+                        )?;
+                    }
                     continue;
                 }
                 let bounds = item.bounds;
