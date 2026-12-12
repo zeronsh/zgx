@@ -10766,6 +10766,12 @@ pub(crate) fn apply_in(styles: &mut Styles, lits: &[(Prop, Lit)]) {
             apply(&mut *styles, *prop, lit);
         }
     }
+    apply_whole(styles, lits);
+}
+/// What `apply_in` sets of `lits` once the rest is applied: single corners
+/// refining the radius or corners set with them, and the transform of its
+/// parts. Given the transforms, corners and radii alone, the same.
+pub(crate) fn apply_whole(styles: &mut Styles, lits: &[(Prop, Lit)]) {
     // Single corners refine the radius or corners set with them.
     if lits.iter().any(|(p, _)| is_corner(*p)) {
         refine_corners(styles, lits);
