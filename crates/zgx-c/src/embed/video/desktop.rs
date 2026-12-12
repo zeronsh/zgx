@@ -204,8 +204,6 @@ unsafe fn render_view(
     made
 }
 
-/// A still: a composition's frame, drawn.
-pub struct Still(zgx_video::Still);
 /// Frame `frame` of the script's composition `options` names, drawn as a
 /// render of the whole would draw it, encoding nothing; with `max_width`
 /// above 0, no wider than that many pixels. Null, and why to `error`, if it
@@ -233,26 +231,6 @@ pub unsafe extern "C" fn zgx_video_render_still(
         }
     }
 }
-/// Its size in pixels, and its pixels (RGBA, a row at a time, `width * 4`
-/// bytes a row), lent while it lives.
-///
-/// # Safety
-/// `still` is live; `size` holds two.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn zgx_video_still_pixels(
-    still: *const Still,
-    size: *mut [u32; 2],
-    len: *mut usize,
-) -> *const u8 {
-    // SAFETY: the caller's.
-    let still = unsafe { &(*still).0 };
-    // SAFETY: the caller's.
-    unsafe {
-        *size = [still.width, still.height];
-        *len = still.pixels.len();
-    }
-    still.pixels.as_ptr()
-}
 /// Writes it as a PNG at `path`; false, and why to `error`, if it couldn't.
 ///
 /// # Safety
@@ -275,13 +253,53 @@ pub unsafe extern "C" fn zgx_video_still_write_png(
         }
     }
 }
+/// [`zgx_video_render_still`], the still (the caller's to let go) told to
+/// `done`, or why not to `error`, rather than returned. Here, before it
+/// returns; in a page (`video-render`), whose frame is drawn at its later
+/// turns, once drawn.
+///
 /// # Safety
-/// `still` came from `zgx_video_render_still`, let go once.
+/// As `zgx_video_render_then`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn zgx_video_still_release(still: *mut Still) {
+pub unsafe extern "C" fn zgx_video_render_still_then(
+    options: *const RawRenderOptions,
+    frame: u64,
+    max_width: u32,
+    done: Option<StillFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let still = unsafe { zgx_video_render_still(options, frame, max_width, error, data, user) };
     if !still.is_null() {
-        // SAFETY: the caller's.
-        drop(unsafe { Box::from_raw(still) });
+        // SAFETY: the caller's: once.
+        unsafe { told_still(still, done, data, user) }
+    }
+}
+/// [`zgx_video_still_write_png`], `done` told once it's written (or why
+/// not, `error`). Here, before it returns; in a page, whose files are
+/// written at its later turns, once written. `still` may be let go once
+/// the call returns.
+///
+/// # Safety
+/// `still` is live; `path` is live for the call; `done` and `error` may be
+/// called with `data` and `user` until one of them has been, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_still_write_png_then(
+    still: *const Still,
+    path: RawStr,
+    done: Option<WrittenFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    if unsafe { zgx_video_still_write_png(still, path, error, data, user) }
+        && let Some(done) = done
+    {
+        // SAFETY: the caller's: once.
+        unsafe { done(data, user) }
     }
 }
 

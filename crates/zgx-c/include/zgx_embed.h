@@ -603,6 +603,15 @@ zgx_video_still *zgx_video_render_still(const zgx_render_options *options, uint6
 const uint8_t *zgx_video_still_pixels(const zgx_video_still *still, uint32_t size[2], size_t *len);
 bool zgx_video_still_write_png(const zgx_video_still *still, zgx_str path, zgx_text_fn error, void *data, void *user);
 void zgx_video_still_release(zgx_video_still *still);
+/* zgx_video_render_still and zgx_video_still_write_png, told rather than
+ * returned: on the desktop before they return; in a page (the library's
+ * `video-render`), once drawn or written at the page's later turns. The
+ * still `done` hears is the caller's to let go; one written may be let go
+ * once the call returns. */
+typedef void (*zgx_video_still_fn)(void *data, void *user, zgx_video_still *still);
+typedef void (*zgx_written_fn)(void *data, void *user);
+void zgx_video_render_still_then(const zgx_render_options *options, uint64_t frame, uint32_t max_width, zgx_video_still_fn done, zgx_text_fn error, void *data, void *user);
+void zgx_video_still_write_png_then(const zgx_video_still *still, zgx_str path, zgx_written_fn done, zgx_text_fn error, void *data, void *user);
 /* A script's composition, its texts lent for the call. */
 typedef struct {
     zgx_str id;

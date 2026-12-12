@@ -18,7 +18,8 @@ captured as it shows, has the red cube in the scene's middle on its dark
 gray background. And a composition exports to a WebM in the page's
 folder, drawn through WebGPU and encoded by WebCodecs, which the page
 plays back: its frames' colours, and its sound; and a view's composition
-to PNGs there, its sequence showing in its time.
+to PNGs there, its sequence showing in its time; and a still drawn and
+written as a PNG there.
 
     python3 scripts/odin_web_smoke.py <site>
 
@@ -183,6 +184,7 @@ def main() -> int:
                    lambda: "folder a.txt 11 | in a folder | kept true" in driver.text(), end) and ok
         ok = exported(driver, end) and ok
         ok = view_exported(driver, end) and ok
+        ok = still_drawn(driver, end) and ok
         driver.call("POST", "/url", {"url": page})
         until("the page loads again", lambda: "Hello from Odin" in driver.text(), end)
         driver.click("Find folder")
@@ -420,6 +422,28 @@ def view_exported(driver, end):
     return until("its frames are red to frame 3 and blue from frame 4, as its sequence says",
                  lambda: isinstance(frames, list) and red(frames[0]) and red(frames[1])
                  and blue(frames[2]) and blue(frames[3]), end)
+
+
+def still_drawn(driver, end):
+    """A still of `Tone`'s frame 3, no wider than 32 pixels
+    (`ui.render_still_then`): drawn through WebGPU, its left red and its
+    right blue, and written as a PNG in the page's folder
+    (`ui.write_still_png_then`), which the page finds there."""
+    driver.click("Still")
+    said = "still 32x24 red true blue true, written"
+    ok = until("a still is drawn and written as a PNG in the page's folder",
+               lambda: said in driver.text() or "still failed" in driver.text(), end)
+    if not (ok and said in driver.text()):
+        return False
+    size = driver.call("POST", "/execute/async", {"script": """
+        const done = arguments[arguments.length - 1];
+        navigator.storage.getDirectory()
+          .then((root) => root.getDirectoryHandle("notes"))
+          .then((dir) => dir.getFileHandle("still.png"))
+          .then((file) => file.getFile())
+          .then((file) => done(file.size), (e) => done(String(e)));""", "args": []})
+    print(f"odin_web_smoke: the still's PNG is {size} bytes")
+    return isinstance(size, int) and size > 0
 
 
 def scene(driver: Driver, end: float) -> bool:

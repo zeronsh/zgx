@@ -98,6 +98,165 @@ pub unsafe extern "C" fn zgx_video_render_view(
     false
 }
 
+/// A page can't wait for a still: null, and that
+/// `zgx_video_render_still_then` draws one here, to `error`.
+///
+/// # Safety
+/// As the desktop's.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_render_still(
+    _options: *const RawRenderOptions,
+    _frame: u64,
+    _max_width: u32,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *mut Still {
+    let why = "a page can't wait for a still: zgx_video_render_still_then draws it, telling it once drawn";
+    tell(error, data, user, why);
+    std::ptr::null_mut()
+}
+
+/// [`zgx_video_render_still`] in a page: the frame drawn through WebGPU at
+/// the page's later turns, as a render draws it, and told to `done` (the
+/// caller's to let go), or why not to `error`.
+///
+/// # Safety
+/// As `zgx_video_render_then`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_render_still_then(
+    options: *const RawRenderOptions,
+    frame: u64,
+    max_width: u32,
+    done: Option<StillFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let options = unsafe { render_options(&*options) };
+    let (data, user) = (data as usize, user as usize);
+    spawn(async move {
+        let made = match options {
+            Ok(options) => still(&options, frame, (max_width > 0).then_some(max_width)).await,
+            Err(why) => Err(why),
+        };
+        let (data, user) = (data as *mut c_void, user as *mut c_void);
+        match made {
+            // SAFETY: the caller's: once.
+            Ok(made) => unsafe {
+                told_still(Box::into_raw(Box::new(Still(made))), done, data, user)
+            },
+            Err(message) => tell(error, data, user, &message),
+        }
+    });
+}
+
+/// A page can't wait for a file to be written: false, and that
+/// `zgx_video_still_write_png_then` writes it here, to `error`.
+///
+/// # Safety
+/// As the desktop's.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_still_write_png(
+    _still: *const Still,
+    _path: RawStr,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    let why =
+        "a page can't wait for a file to be written: zgx_video_still_write_png_then writes it";
+    tell(error, data, user, why);
+    false
+}
+
+/// [`zgx_video_still_write_png`] in a page: encoded now (`still` may be let
+/// go once the call returns), written where the page may write (a folder
+/// the person opened, a file they saved to) at its later turns, and
+/// `done` told then, or why not `error`.
+///
+/// # Safety
+/// As the desktop's.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_still_write_png_then(
+    still: *const Still,
+    path: RawStr,
+    done: Option<WrittenFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let (still, path) = unsafe { (&(*still).0, PathBuf::from(string(path))) };
+    let mut bytes = Vec::new();
+    let encoded = png(&mut bytes, &still.pixels, (still.width, still.height));
+    let (data, user) = (data as usize, user as usize);
+    spawn(async move {
+        let written = match encoded {
+            Ok(()) => write(&path, bytes).await,
+            Err(why) => Err(why),
+        };
+        let (data, user) = (data as *mut c_void, user as *mut c_void);
+        match (written, done) {
+            // SAFETY: the caller's: once.
+            (Ok(()), Some(done)) => unsafe { done(data, user) },
+            (Ok(()), None) => {}
+            (Err(message), _) => tell(error, data, user, &message),
+        }
+    });
+}
+
+/// Frame `frame` of the script's composition `options` names, drawn as a
+/// render draws it (zgx-video's `render_still`), in a page.
+async fn still(
+    options: &RenderOptions,
+    frame: u64,
+    max_width: Option<u32>,
+) -> Result<zgx_video::Still, String> {
+    zgx_dom::webgpu::context().await?;
+    let script = script_at(&options.script.to_string_lossy())?;
+    let mut scale = options.scale;
+    if let Some(widest) = max_width {
+        let list =
+            zgx_video::compositions_of(&script, options.composition.as_deref(), &options.props)?;
+        let width = match &options.composition {
+            Some(id) => list.iter().find(|c| &c.id == id).map(|c| c.width),
+            None => list.first().map(|c| c.width),
+        }
+        .ok_or("no such composition")?;
+        scale = scale.min(widest as f32 / width.max(1.));
+    }
+    let background = match options.transparent {
+        true => Color(0, 0, 0, 0),
+        false => Color(0, 0, 0, 255),
+    };
+    let mut stage = ScriptStage::of(
+        &script,
+        options.composition.as_deref(),
+        &options.props,
+        scale,
+        background,
+        options.timing(),
+    )?;
+    let last = stage.film.output_frames().saturating_sub(1);
+    if frame > last {
+        return Err(format!("no frame {frame}; it has {} frames", last + 1));
+    }
+    let mut pixels = Vec::new();
+    let draw = stage
+        .film
+        .draw_output_async(frame, &mut pixels, options.hold_timeout);
+    draw.await?;
+    straighten(&mut pixels);
+    let (width, height) = stage.film.stage.pixel_size();
+    Ok(zgx_video::Still {
+        width,
+        height,
+        pixels,
+    })
+}
+
 /// What a page renders.
 enum Source {
     /// A script's composition, `options` saying which.
