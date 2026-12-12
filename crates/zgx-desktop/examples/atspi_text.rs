@@ -93,23 +93,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .child(radio("One", choice.clone(), 1))
                             .child(radio("Two", choice, 2)),
                     )
-                    .child(
-                        row()
+                    .child({
+                        // Each tab controls its page (`aria-controls`), as
+                        // a GtkNotebook's tab does: the page that shows.
+                        let pages = [(0, "Tab one", "page-1"), (1, "Tab two", "page-2")];
+                        let shown = tab.clone();
+                        column()
                             .gap(4.)
-                            .role(Role::TabList)
-                            .accessible_label("Survey tabs")
-                            .children([(0, "Tab one"), (1, "Tab two")].map(|(index, name)| {
-                                let (shown, chosen) = (tab.clone(), tab.clone());
-                                button()
-                                    .h(28.)
-                                    .role(Role::Tab)
-                                    .selected_when(move || shown.get() == index)
-                                    .on_click(move || {
-                                        chosen.set(index);
-                                    })
-                                    .child(name)
-                            })),
-                    )
+                            .child(
+                                row()
+                                    .gap(4.)
+                                    .role(Role::TabList)
+                                    .accessible_label("Survey tabs")
+                                    .children(pages.map(|(index, name, page)| {
+                                        let (shown, chosen) = (tab.clone(), tab.clone());
+                                        button()
+                                            .h(28.)
+                                            .role(Role::Tab)
+                                            .selected_when(move || shown.get() == index)
+                                            .controls([page])
+                                            .on_click(move || {
+                                                chosen.set(index);
+                                            })
+                                            .child(name)
+                                    })),
+                            )
+                            .child_when(
+                                move || Some(shown.get()),
+                                move |index, _| {
+                                    let (_, name, page) = pages[usize::from(index)];
+                                    column()
+                                        .id(page)
+                                        .role(Role::TabPanel)
+                                        .accessible_label(format!("Page {}", index + 1))
+                                        .child(format!("{name} page"))
+                                },
+                            )
+                    })
                     .child(select(
                         "Survey drop down",
                         fruit,

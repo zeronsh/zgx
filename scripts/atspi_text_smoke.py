@@ -61,7 +61,7 @@ import sys
 import time
 from platform_smoke import private_runtime, stop, wait_for_wm
 
-CHECKS = ("password", "text", "editable", "activate", "drop-down", "combo", "attributes", "rich", "heading", "states", "orca-keys")
+CHECKS = ("password", "text", "editable", "activate", "drop-down", "combo", "attributes", "rich", "heading", "controls", "states", "orca-keys")
 
 
 class Session:
@@ -488,6 +488,45 @@ def check_heading(s, report):
         failures.append(f"the heading's level is {attributes.get('level')!r}, not '1': {dict(attributes)}")
     if not text or text != heading.get_name():
         failures.append(f"the heading's Text is {text!r}, not its name {heading.get_name()!r}")
+    assert not failures, "; ".join(failures)
+
+
+def check_controls(s, report):
+    """GTK4: a notebook's tab is controller-for its page, and the page
+    controlled-by the tab, which Orca follows (GTK3 and Chrome's
+    `aria-controls` alike). zgx points at the page that shows, as Chrome
+    does: GTK4 at the hidden one too."""
+    Atspi, failures, seen = s.Atspi, [], {}
+
+    def related(name, kind):
+        node = s.find(name)
+        if node is None:
+            return None
+        return sorted(f"{target.get_role_name()}:{target.get_name()}"
+                      for relation in node.get_relation_set()
+                      if relation.get_relation_type() == getattr(Atspi.RelationType, kind)
+                      for target in (relation.get_target(i) for i in range(relation.get_n_targets())))
+
+    def expect(name, kind, targets):
+        got = related(name, kind)
+        seen[f"{name} {kind.lower()}"] = got
+        if got != targets:
+            failures.append(f"{name} is {kind.lower()} {got}, not {targets}")
+
+    expect("Tab one", "CONTROLLER_FOR", ["scroll pane:Page 1"])
+    expect("Tab two", "CONTROLLER_FOR", [])
+    expect("Page 1", "CONTROLLED_BY", ["page tab:Tab one"])
+    two = s.find("Tab two")
+    s.step(lambda: Atspi.Action.do_action(two, 0))
+    try:
+        s.wait_for(lambda: s.find("Page 2"), "page 2 shown", 5)
+    except AssertionError as error:
+        failures.append(str(error))
+    expect("Tab two", "CONTROLLER_FOR", ["scroll pane:Page 2"])
+    expect("Tab one", "CONTROLLER_FOR", [])
+    expect("Page 2", "CONTROLLED_BY", ["page tab:Tab two"])
+    s.step(lambda: Atspi.Action.do_action(s.find("Tab one"), 0))
+    report.update(controls=seen)
     assert not failures, "; ".join(failures)
 
 

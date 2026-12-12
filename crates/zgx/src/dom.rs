@@ -2028,6 +2028,10 @@ fn primitive(
             if let Some(description) = a.description {
                 attrs.push(("aria-description", description));
             }
+            // The views it controls by their ids, which are the DOM's.
+            if let Some(controls) = &a.controls {
+                attrs.push(("aria-controls", controls.join(" ")));
+            }
             if a.hidden {
                 attrs.push(("aria-hidden", "true".into()));
             }
