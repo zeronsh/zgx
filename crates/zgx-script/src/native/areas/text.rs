@@ -13,7 +13,8 @@
 //! area's own, so it grows without touching another's.
 use super::{Area, Made, first_extra, first_kind};
 use crate::native::{
-    Callback, Called, RawNode, RawProp, RawTree, RowFn, Tree, called, held, lit, str_of, tag, token,
+    Callback, Called, RawNode, RawProp, RawTree, RowFn, StyleFn, Tree, called, given_text, held,
+    lit, str_of, tag, token,
 };
 use crate::node::{Lit, Prop};
 use std::{ffi::c_void, rc::Rc, sync::Arc};
@@ -430,6 +431,7 @@ enum Part {
     Int(Signal<i64>),
     Num(Signal<f64>),
     Text(Signal<String>),
+    Given(Called<StyleFn>),
 }
 
 /// A number written, or a theme's.
@@ -540,6 +542,11 @@ impl Run {
                     tag::STATE_INT => Part::Int(unsafe { held(p.a) }),
                     tag::STATE_NUM => Part::Num(unsafe { held(p.a) }),
                     tag::STATE_STR => Part::Text(unsafe { held(p.a) }),
+                    // SAFETY: a function of this type, the caller's.
+                    tag::FN if p.a != 0 => Part::Given(called(
+                        unsafe { std::mem::transmute::<usize, StyleFn>(p.a as usize) },
+                        p,
+                    )),
                     _ => continue,
                 }),
                 crate::native::extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
@@ -661,6 +668,7 @@ impl Run {
                     let _ = write!(out, "{}", crate::Value::Num(n.get()));
                 }
                 Part::Text(t) => t.with(|t| out.push_str(t)),
+                Part::Given(f) => given_text(&mut out, f),
             }
         }
         out

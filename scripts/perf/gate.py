@@ -146,6 +146,11 @@ SCENES = [
     ('micro-vscroll-fixed', 'zgx-desktop', 'micro_bench', {'SCENE': 'vscroll-fixed', 'OPS': '300', 'WARMUP': '50', 'RENDER': '0'}),
     ('micro-vscroll-variable', 'zgx-desktop', 'micro_bench', {'SCENE': 'vscroll-variable', 'OPS': '300', 'WARMUP': '50',
                                                               'RENDER': '0'}),
+    # The fixed list again, each row's label made by a closure reading a
+    # state an operation also sets (`text_signal`): a row's text worked out
+    # from its record.
+    ('micro-vscroll-derived', 'zgx-desktop', 'micro_bench', {'SCENE': 'vscroll-derived', 'OPS': '300', 'WARMUP': '50',
+                                                             'RENDER': '0', 'READS': 'vscroll-derived'}),
     # A long text area scrolled a little a frame, as a wheel or a trackpad
     # does (editor_scroll_bench): 2,000 lines of code, 12 points a step, laid
     # out with the lines coming into view shaped and nothing drawn.
@@ -169,6 +174,9 @@ SCENES = [
     ('micro-vscroll-variable-c', 'zgx-c', 'micro_c_bench', {'SCENE': 'vscroll-variable', 'OPS': '300',
                                                             'WARMUP': '50', 'RENDER': '0',
                                                             'READS': 'vscroll-variable'}),
+    # Its labels as text procs (`ui.reactive_text`).
+    ('micro-vscroll-derived-c', 'zgx-c', 'micro_c_bench', {'SCENE': 'vscroll-derived', 'OPS': '300', 'WARMUP': '50',
+                                                           'RENDER': '0', 'READS': 'vscroll-derived'}),
     # The three again with every element named (`IDS=named`: an id, marked
     # as the Odin bindings mark one): what ids cost an app with no plugin
     # owner, which should be nothing next to the cells above.
@@ -474,6 +482,10 @@ def runs_scene(checkout, env, package=None, example=None):
     if 'READS' in env and package and example:
         # An app scene's settings are read by `apps.rs`, its bench's.
         sources = [checkout / 'crates' / package_in(checkout, package) / 'examples' / f'{example}.rs']
+        # And the modules it takes in by path (`micro_harness.rs`, where
+        # micro_bench's scenes are).
+        if sources[0].exists():
+            sources += [sources[0].parent / m for m in re.findall(r'#\[path = "([^"]+)"\]', sources[0].read_text())]
         if 'APP' in env:
             sources.append(apps)
         if not any(s.exists() and f'"{env["READS"]}"' in s.read_text() for s in sources):
