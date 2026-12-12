@@ -1817,7 +1817,8 @@ fn in_text_box(line: &str, attrs_list: &AttrsList, word_range: &Range<usize>) ->
 
 /// zgx patch: a line's words as `ShapeSpan::build` finds them in a line
 /// that `ShapeLine::build` shapes as one left-to-right span: each word's
-/// byte range and whether it is a blank, in order. False, whatever it told,
+/// byte range, whether it is a blank, and whether it is glued to the word
+/// before (a piece of one: `ShapeSpan::build`), in order. False, whatever it told,
 /// for a line that is not one such span or that `build` treats otherwise: a
 /// tab (its stop), a soft hyphen, a line that may need the bidi analysis
 /// or a language hint (`classify`), or a break between two ASCII
@@ -1826,7 +1827,7 @@ fn in_text_box(line: &str, attrs_list: &AttrsList, word_range: &Range<usize>) ->
 /// Each word shaped alone (`ShapeWord::new` over its own text) has the
 /// glyphs it has in the line: the shape-run cache already shapes runs
 /// without their context.
-pub fn plain_words(line: &str, word: impl FnMut(Range<usize>, bool)) -> bool {
+pub fn plain_words(line: &str, word: impl FnMut(Range<usize>, bool, bool)) -> bool {
     plain_line(line) && line_words(line, word)
 }
 
@@ -1859,76 +1860,18 @@ pub fn plain_line(line: &str) -> bool {
     !line.is_empty() && (ascii || classify(bytes) == 0)
 }
 
-/// zgx: whether a line may break between `before` and `after`, both
-/// printable ASCII, as Blink's table of them says (`FillAscii`, read by
-/// `LazyLineBreakIterator`'s fast path): after '-' and '?', and before an
-/// opening bracket after punctuation, but never after '/', '.' or ':'
-/// as in a URL, nor after a letter or digit. UAX #14 breaks more: after
-/// a URL's '/', and after '!', '|', '}' or ')' before a letter.
-#[inline]
-pub fn ascii_breaks(before: u8, after: u8) -> bool {
-    if matches!(
-        before,
-        b'$' | b'\'' | b'(' | b'/' | b'0'..=b'9' | b'<' | b'@' | b'A'..=b'Z' | b'['
-            | b'^'..=b'`' | b'a'..=b'z' | b'{' | 0x7F
-    ) || matches!(
-        after,
-        b'!' | b')' | b',' | b'.' | b'/' | b':' | b';' | b'?' | b']' | b'}'
-    ) {
-        return false;
-    }
-    match before {
-        b'-' => !matches!(after, b'$' | b'0'..=b'9'),
-        b'?' => !matches!(after, b'"' | b'\''),
-        _ => matches!(after, b'(' | b'<' | b'[' | b'{'),
-    }
-}
-
-/// zgx: whether Blink keeps a line whole between `before` and `after`,
-/// printable ASCII each, where UAX #14 may break: `ascii_breaks` says no.
-/// The two differ only past punctuation (DEL, a control character, aside),
-/// so a break loop asks it, out of line, where it already reads a
-/// punctuation mark before its break. A plain line's words ask only
-/// between two marks, and inline after one before a letter or digit
-/// (`ascii_keeps_word`).
-#[cold]
-#[inline(never)]
-pub fn ascii_keeps_after(before: u8, after: char) -> bool {
-    matches!(after, '!'..='\x7f') && !ascii_breaks(before, after as u8)
-}
-
-/// zgx: whether Blink keeps `before`, punctuation, with `after`, not
-/// punctuation, where UAX #14 breaks: a letter or digit after '!', '/', '|'
-/// or '}' (a URL's path, "a!b"). Every other pair of a mark and what isn't
-/// one breaks, or doesn't, in both.
-#[inline(always)]
-pub fn ascii_keeps_word(before: char, after: char) -> bool {
-    matches!(before, '!' | '/' | '|' | '}') && after.is_ascii_alphanumeric()
-}
-
 /// zgx patch: `plain_words` for a line `plain_line` accepted: its words,
 /// or false at a break between two ASCII punctuation marks.
-pub fn line_words(line: &str, mut word: impl FnMut(Range<usize>, bool)) -> bool {
+pub fn line_words(line: &str, mut word: impl FnMut(Range<usize>, bool, bool)) -> bool {
     let mut start_word = 0;
-    for (end_lb, _) in unicode_linebreak::linebreaks(line) {
+    let mut glue = false;
+    for (end_lb, glued) in unicode_linebreak::pieces(line) {
         if end_lb > 0 && end_lb < line.len() {
             let before = line[..end_lb].chars().next_back();
             let after = line[end_lb..].chars().next();
             if let (Some(a), Some(b)) = (before, after) {
-                if a.is_ascii_punctuation() {
-                    // Two marks: none between them where Chrome's has none
-                    // (zgx), else shaping's path, which may keep them as one
-                    // (a ligature).
-                    if b.is_ascii_punctuation() {
-                        if ascii_keeps_after(a as u8, b) {
-                            continue;
-                        }
-                        return false;
-                    }
-                    // zgx: no break where Chrome's has none.
-                    if ascii_keeps_word(a, b) {
-                        continue;
-                    }
+                if a.is_ascii_punctuation() && b.is_ascii_punctuation() {
+                    return false;
                 }
             }
         }
@@ -1941,12 +1884,13 @@ pub fn line_words(line: &str, mut word: impl FnMut(Range<usize>, bool)) -> bool 
             }
         }
         if start_word < start_lb {
-            word(start_word..start_lb, false);
+            word(start_word..start_lb, false, glue);
         }
         for (i, c) in line[start_lb..end_lb].char_indices() {
-            word(start_lb + i..start_lb + i + c.len_utf8(), true);
+            word(start_lb + i..start_lb + i + c.len_utf8(), true, false);
         }
         start_word = end_lb;
+        glue = glued;
     }
     true
 }
@@ -2041,8 +1985,22 @@ impl ShapeSpan {
         }
         .into_iter()
         .peekable();
+        // zgx: a piece glued to the word before (`unicode_linebreak::pieces`,
+        // where UAX #14 breaks and Blink doesn't) is shaped alone, as a word
+        // is in the shape-run cache, and its glyphs go to that word.
+        let mut glue = false;
+        fn push(words: &mut Vec<ShapeWord>, spare: &mut Vec<ShapeWord>, word: ShapeWord, glue: bool) {
+            match words.last_mut() {
+                Some(last) if glue => {
+                    let mut word = word;
+                    last.glyphs.append(&mut word.glyphs);
+                    spare.push(word);
+                }
+                _ => words.push(word),
+            }
+        }
         let mut start_word = 0;
-        for (end_lb, _) in unicode_linebreak::linebreaks(span) {
+        for (end_lb, glued) in unicode_linebreak::pieces(span) {
             // A word before an atom's lead ends there.
             while let Some(at) = leads.next_if(|&at| at < end_lb) {
                 if at > start_word {
@@ -2056,7 +2014,8 @@ impl ShapeSpan {
                         false,
                         shaping,
                     );
-                    words.push(word);
+                    push(&mut words, &mut cached_words, word, glue);
+                    glue = false;
                     start_word = at;
                 }
             }
@@ -2067,10 +2026,6 @@ impl ShapeSpan {
                 let post_char = span[end_lb..].chars().next();
 
                 if let (Some(c1), Some(c2)) = (pre_char, post_char) {
-                    // zgx: no break where Chrome's has none (`ascii_keeps_after`).
-                    if c1.is_ascii_punctuation() && ascii_keeps_after(c1 as u8, c2) {
-                        continue;
-                    }
                     // Only probe if both are punctuation (optimization for coding ligatures)
                     if c1.is_ascii_punctuation() && c2.is_ascii_punctuation() {
                         let probe_text = format!("{}{}", c1, c2);
@@ -2155,7 +2110,7 @@ impl ShapeSpan {
                     false,
                     shaping,
                 );
-                words.push(word);
+                push(&mut words, &mut cached_words, word, glue);
             }
             if start_lb < end_lb {
                 for (i, c) in span[start_lb..end_lb].char_indices() {
@@ -2175,6 +2130,7 @@ impl ShapeSpan {
                 }
             }
             start_word = end_lb;
+            glue = glued;
         }
 
         // Reverse glyphs in RTL lines

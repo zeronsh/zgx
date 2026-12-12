@@ -69,6 +69,33 @@ pub(super) struct Shape {
     pub width: f32,
 }
 
+impl Shape {
+    /// This word and `piece`, `offset` bytes on, glued to it as one
+    /// (`cosmic_text::plain_words`): its glyphs then the piece's, their
+    /// ranges from this word's start, and their width added as one word's
+    /// in `font_size`.
+    fn glued(&self, piece: &Shape, offset: usize, font_size: f32) -> Shape {
+        let mut width = self.width;
+        let glyphs = self
+            .glyphs
+            .iter()
+            .cloned()
+            .chain(piece.glyphs.iter().map(|glyph| {
+                width += glyph.width(font_size);
+                ShapeGlyph {
+                    start: glyph.start + offset,
+                    end: glyph.end + offset,
+                    ..glyph.clone()
+                }
+            }));
+        Shape {
+            glyphs: glyphs.collect(),
+            blank: false,
+            width,
+        }
+    }
+}
+
 /// A plain paragraph's words: where each starts, and its shape.
 pub(super) struct Words {
     // Shared by `Arc`: a `TextCache` is `Send` and `Sync`, as before words.
@@ -191,8 +218,9 @@ pub(super) struct WordCache {
     ranges: Ranges,
 }
 
-/// A paragraph's words' byte ranges, each with whether it is blank.
-type Ranges = smallvec::SmallVec<[(usize, usize, bool); 16]>;
+/// A paragraph's words' byte ranges, each with whether it is blank and
+/// whether it is glued to the word before.
+type Ranges = smallvec::SmallVec<[(usize, usize, bool, bool); 16]>;
 /// The room `WordCache::ranges` keeps past a sweep: a long paragraph's (a
 /// thousand words and their blanks), 48 KB.
 const RANGES_KEPT: usize = 2048;
@@ -308,8 +336,8 @@ impl WordCache {
         // where the words it grew from stop holding.
         let (grew, taken) = match grew {
             None => {
-                if !cosmic_text::line_words(text, |range, blank| {
-                    ranges.push((range.start, range.end, blank));
+                if !cosmic_text::line_words(text, |range, blank, glued| {
+                    ranges.push((range.start, range.end, blank, glued));
                 }) {
                     return None;
                 }
@@ -317,8 +345,8 @@ impl WordCache {
             }
             Some((grew, at)) => {
                 let from = grew.words[at].0;
-                if !cosmic_text::line_words(&text[from..], |range, blank| {
-                    ranges.push((from + range.start, from + range.end, blank));
+                if !cosmic_text::line_words(&text[from..], |range, blank, glued| {
+                    ranges.push((from + range.start, from + range.end, blank, glued));
                 }) {
                     give_back(spare, grew);
                     return None;
@@ -354,7 +382,7 @@ impl WordCache {
         words.truncate(taken);
         words.reserve(ranges.len());
         let mut run = 0;
-        for (start, end, blank) in ranges.drain(..) {
+        for (start, end, blank, glued) in ranges.drain(..) {
             while runs[run].end <= start {
                 run += 1;
             }
@@ -398,7 +426,14 @@ impl WordCache {
                 }
             };
             kept.glyphs += shape.glyphs.len();
-            kept.words.push((start, shape));
+            // A piece glued to the word before (where UAX #14 breaks and
+            // Blink doesn't) shaped alone, as cached, and one word with it.
+            match kept.words.last_mut() {
+                Some((at, word)) if glued => {
+                    *word = Arc::new(word.glued(&shape, start - *at, size))
+                }
+                _ => kept.words.push((start, shape)),
+            }
         }
         let align = crate::text::alignment(base);
         if let Some(stream) = &mut kept.stream {

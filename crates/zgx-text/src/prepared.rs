@@ -4378,8 +4378,8 @@ mod tests {
         let reference = |line: &str| {
             !line.is_empty()
                 && !line.contains(['\t', '\n', '\r', '\u{1C}', '\u{1D}', '\u{1E}', '\u{AD}'])
-                && cosmic_text::plain_words(line, |_, _| {})
-                    == cosmic_text::line_words(line, |_, _| {})
+                && cosmic_text::plain_words(line, |_, _, _| {})
+                    == cosmic_text::line_words(line, |_, _, _| {})
         };
         for inserted in [
             "\t", "\n", "\r", "\u{1E}", "\u{AD}", "é", "漢", "א", " ", "x",

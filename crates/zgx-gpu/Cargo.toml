@@ -137,8 +137,8 @@ harfrust = { package = "zgx-harfrust", version = "0.5.6", path = "../../vendor/h
 wgpu = { version = "29.0.4", default-features = false, features = ["counters"] }
 # A fallback list's scripts, for a test of its own lists (tests/text_scripts.rs).
 unicode-script = "0.5.8"
-# UAX #14's breaks, under which Blink's ASCII table is checked (tests/ascii_breaks.rs).
-unicode-linebreak = "0.1.5"
+# UAX #14's breaks and Blink's, glued (tests/ascii_breaks.rs).
+unicode-linebreak = { package = "zgx-unicode-linebreak", version = "0.1.5", path = "../../vendor/unicode-linebreak" }
 # The modules parsed at build, checked against a parse now (`parsed_tests`).
 naga = { version = "29.0.4", default-features = false, features = ["wgsl-in", "serialize"] }
 

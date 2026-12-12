@@ -2,7 +2,9 @@
 //! table of them (`FillAscii`) breaks after '-' and '?' and before an
 //! opening bracket after punctuation, never after a URL's '/', '.' or ':'.
 //! zgx took UAX #14's opportunities, which break after '/', so a URL broke
-//! at each of its slashes where Chrome kept it whole.
+//! at each of its slashes where Chrome kept it whole. Its line-break tables
+//! (zgx-unicode-linebreak) now hold Blink's, and UAX #14's pieces of a word
+//! are still shaped apart, glued.
 use std::sync::Arc;
 use zgx::text_layout::{FontFamily, FontStyle};
 use zgx_gpu::{GpuRenderer, text::FontData};
@@ -10,18 +12,7 @@ use zgx_gpu::{GpuRenderer, text::FontData};
 const GEIST: &[u8] = include_bytes!("fonts/GeistVariable-subset.ttf");
 
 #[test]
-fn zgx_and_its_text_engine_break_ascii_alike() {
-    for before in b'!'..=0x7F {
-        for after in b'!'..=0x7F {
-            assert_eq!(
-                zgx::text_layout::ascii_breaks(before, after),
-                cosmic_text::ascii_breaks(before, after),
-                "{:?} then {:?}",
-                before as char,
-                after as char
-            );
-        }
-    }
+fn ascii_breaks_as_blinks_table() {
     // Pairs as Blink's table (`FillAscii`) has them.
     for (pair, breaks) in [
         ("a-b", true),
@@ -38,7 +29,7 @@ fn zgx_and_its_text_engine_break_ascii_alike() {
         let bytes = pair.as_bytes();
         let at = pair.len() - 1;
         assert_eq!(
-            zgx::text_layout::ascii_breaks(bytes[at - 1], bytes[at]),
+            unicode_linebreak::ascii_breaks(bytes[at - 1], bytes[at]),
             breaks,
             "{pair}"
         );
@@ -77,13 +68,24 @@ fn a_path_moves_to_the_next_line_whole() {
     let y = |c: usize| places[c].2;
     assert!(y(3) > y(0), "\"path/to\" below \"xx\"");
     assert_eq!(y(8), y(3), "\"to\" with \"path/\", unbroken");
+    // Shaped as UAX #14's pieces, "path/" and "to", one word: glyph after
+    // glyph along one line, as the line shaped whole by cosmic-text has them.
+    let (wide, ..) =
+        zgx_gpu::plain_glyph_places(&mut fonts, &mut cache, &text, 13., &font, 1000., 100., 1.)
+            .expect("plain text");
+    let pens: Vec<(f32, f32)> = wide.iter().map(|&(_, x, y)| (x, y)).collect();
+    assert_eq!(pens.len(), text.len());
+    assert!(
+        pens.windows(2).all(|p| p[1].0 > p[0].0 && p[1].1 == p[0].1),
+        "{pens:?}"
+    );
 }
 
 /// Every printable ASCII pair in a few contexts: the breaks UAX #14 finds
-/// there, less those between two printable ASCII characters Blink's table
-/// doesn't break (`ascii_breaks`), each as the byte it breaks before. The
-/// engines ask the table only after punctuation, where the two differ.
-fn reference_breaks() -> Vec<(String, Vec<usize>)> {
+/// there (`pieces`), less those between two printable ASCII characters
+/// Blink's table doesn't break (`ascii_breaks`), each as the byte it breaks
+/// before; and those it doesn't, where a word is glued.
+fn reference_breaks() -> Vec<(String, Vec<usize>, Vec<usize>)> {
     let mut cases = Vec::new();
     for pre in ["", "a", "1", "a ", "x/", "-"] {
         for post in ["", "a", "1", " a", "."] {
@@ -92,16 +94,15 @@ fn reference_breaks() -> Vec<(String, Vec<usize>)> {
                     let text = format!("{pre}{}{}{post}", a as char, b as char);
                     let bytes = text.as_bytes();
                     let printable = |c: u8| (b'!'..0x7F).contains(&c);
-                    let breaks = unicode_linebreak::linebreaks(&text)
+                    let (breaks, glued) = unicode_linebreak::pieces(&text)
                         .map(|(end, _)| end)
-                        .filter(|&end| {
+                        .partition(|&end| {
                             end == 0
                                 || end == bytes.len()
                                 || !(printable(bytes[end - 1]) && printable(bytes[end]))
-                                || zgx::text_layout::ascii_breaks(bytes[end - 1], bytes[end])
-                        })
-                        .collect();
-                    cases.push((text, breaks));
+                                || unicode_linebreak::ascii_breaks(bytes[end - 1], bytes[end])
+                        });
+                    cases.push((text, breaks, glued));
                 }
             }
         }
@@ -111,19 +112,21 @@ fn reference_breaks() -> Vec<(String, Vec<usize>)> {
 
 #[test]
 fn every_break_between_ascii_is_blinks() {
-    for (text, breaks) in reference_breaks() {
+    for (text, breaks, glued) in reference_breaks() {
         let found: Vec<usize> = zgx::text_layout::break_opportunities(&text).collect();
         assert_eq!(found, breaks, "zgx, {text:?}");
         // cosmic-text's plain words: a word (not blank) starts at each break
-        // but the end; a line it leaves to shaping (two punctuation marks a
+        // but the end, and a piece glued to it where UAX #14 breaks and
+        // Blink doesn't; a line it leaves to shaping (two punctuation marks a
         // break apart), none.
-        let mut starts = Vec::new();
-        let plain = cosmic_text::line_words(&text, |range, blank| {
-            if !blank {
-                starts.push(range.start);
-            }
+        let (mut starts, mut pieces) = (Vec::new(), Vec::new());
+        let plain = cosmic_text::line_words(&text, |range, blank, glue| match (blank, glue) {
+            (false, false) => starts.push(range.start),
+            (false, true) => pieces.push(range.start),
+            (true, _) => assert!(!glue, "a blank glued, {text:?}"),
         });
         if plain {
+            assert_eq!(pieces, glued, "cosmic-text's glued pieces, {text:?}");
             let ends: Vec<usize> = breaks
                 .iter()
                 .copied()
@@ -144,7 +147,7 @@ fn a_shaped_line_breaks_between_ascii_as_blink() {
     let fonts = gpu.text_system();
     let mut fonts = fonts.borrow_mut();
     let attrs = cosmic_text::Attrs::new().family(cosmic_text::Family::Name("Geist"));
-    for (text, breaks) in reference_breaks() {
+    for (text, breaks, _) in reference_breaks() {
         // Between letters: the contexts whose shaping (font fallback) is
         // cheap, every pair still met.
         if !(text.starts_with('a') && text.ends_with('a') && !text.ends_with(" a")) {
