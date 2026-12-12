@@ -2232,7 +2232,9 @@ pub fn aria_role(role: Role) -> Option<&'static str> {
 
 /// The CSS every element of a kind starts from, before its styles: zgx's
 /// layout defaults, which are mostly CSS flexbox's. Elements also carry the
-/// stylesheet's base class (`zgx-dom`'s `BASE_CSS`).
+/// stylesheet's base class (`zgx-dom`'s `BASE_CSS`). A scroll view has no
+/// size of its own: a scroll container, as large as what it holds where
+/// nothing sizes it, as on the desktop.
 fn kind_css(kind: &ElementKind) -> &'static str {
     match kind {
         ElementKind::Box(Layout::Row) => "flex-direction:row;",
@@ -2241,10 +2243,10 @@ fn kind_css(kind: &ElementKind) -> &'static str {
         ElementKind::Button => "flex-direction:row;",
         ElementKind::Scroll {
             horizontal: false, ..
-        } => "overflow:hidden auto;width:320px;height:240px;",
+        } => "overflow:hidden auto;",
         ElementKind::Scroll {
             horizontal: true, ..
-        } => "flex-direction:row;overflow:auto hidden;width:320px;height:240px;",
+        } => "flex-direction:row;overflow:auto hidden;",
         ElementKind::Editor { .. } => "width:240px;",
         _ => "",
     }
@@ -2605,6 +2607,13 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     if let Some(blur) = o.blur.get() {
         let _ = write!(css, "backdrop-filter:blur({}px);", num(blur));
     }
+    // An isolated subtree is CSS's isolated group: a blend inside mixes
+    // within it, as it does natively.
+    match o.isolated {
+        Some(true) => css.push_str("isolation:isolate;"),
+        Some(false) => css.push_str("isolation:auto;"),
+        None => {}
+    }
     if let Some(options) = &s.layout_options {
         layout_css(options, css);
     }
@@ -2905,6 +2914,9 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if let Some(repeat) = background.repeat {
             let _ = write!(css, "background-repeat:{};", repeat.css());
         }
+        if let Some(attachment) = background.attachment {
+            let _ = write!(css, "background-attachment:{};", attachment.css());
+        }
         if let Some(layers) = &cold.background_layers {
             layers_css(css, layers, background);
         }
@@ -3055,6 +3067,9 @@ fn layers_css(
     });
     list(css, "background-repeat", &|own| {
         own.repeat.unwrap_or_default().css()
+    });
+    list(css, "background-attachment", &|own| {
+        own.attachment.unwrap_or_default().css().into()
     });
 }
 

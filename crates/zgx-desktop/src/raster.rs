@@ -1470,7 +1470,7 @@ impl Raster {
         let (gx, phase) = zgx_gpu::text_origin(bounds.x);
         let gx = gx as i32;
         // Thickened for its colour as the GPU renderer keys its glyphs
-        // (macOS's font smoothing, Windows' text contrast; none on Linux).
+        // (macOS's font smoothing, Chrome's text contrast on Windows and Linux).
         let smoothing = zgx_gpu::text::smoothing(color);
         for (key, x, y) in places {
             let (key, x) = zgx_gpu::phase_glyph(key, x, phase);

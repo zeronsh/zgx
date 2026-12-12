@@ -103,6 +103,15 @@ WebView2 set it. 0.35.1 and upstream main still leave it out.
      zgx window.
    - Kept here: zgx maintains its forks for now and sends this upstream only
      if that changes. It uses only the crate's own range and position API.
+8. A text's font size is in points (`UIA_FontSizeAttributeId`, `text.rs`),
+   as UIA's is: AccessKit's size is in pixels, and upstream passed it on
+   unchanged, so a 16-pixel field read as 16 points (Narrator's and NVDA's
+   font reports said 16 where Word's and Edge's say 12).
+   - Pixels at 96 to the inch (×0.75), to the half point, as Chromium's
+     `GetFontSizeInPoints` gives it to UIA. AT-SPI's `size` is in points
+     too (vendor/accesskit_unix/ZGX_PATCH.md, item 12).
+   - Tested by `tests::font_size` (16 pixels read through the UIA client as
+     12 points, and the rounding).
 
 Run the crate's tests on Windows with
 `cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --locked`.
