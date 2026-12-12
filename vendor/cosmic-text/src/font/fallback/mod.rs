@@ -431,7 +431,8 @@ impl<'a> FontFallbackIter<'a> {
         // (ASCII the run's face holds: it is asked only for what the faces
         // before it lack, as Chrome asks it.)
         for c in self.word.chars().filter(|c| !c.is_whitespace() && !c.is_ascii()) {
-            let Some((id, wght)) = self.font_system.platform_face(c, weight, size, base) else {
+            let said = self.font_system.shape_buffer.said;
+            let Some((id, wght)) = self.font_system.platform_face(c, weight, size, base, said) else {
                 continue;
             };
             if seen.contains(&id) {
