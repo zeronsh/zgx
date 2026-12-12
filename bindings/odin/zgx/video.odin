@@ -909,7 +909,7 @@ VIDEO_SAMPLE_RATE :: 48_000
 // Decoded sound: interleaved stereo at 48 kHz.
 Video_Sound :: distinct rawptr
 // The sound file at `path`, decoded (WAV; others through ffmpeg, or
-// macOS's afconvert); or why not.
+// macOS's afconvert; in a page, a WAV among the app's files); or why not.
 decode_video_sound :: proc(path: string) -> (Video_Sound, string) {
 	video_calls()
 	s := zgx_video_sound_decode(raw_str(path), video_error, nil, nil)
@@ -958,11 +958,29 @@ mix_video_audio :: proc(clips: []Video_Audio_Clip, fps: f64, frames: int) -> Vid
 	}
 	return Video_Sound(zgx_video_mix(raw_data(raw), uint(len(raw)), fps, u64(max(frames, 0))))
 }
-// Interleaved stereo samples at 48 kHz written as a 16-bit WAV at `path`.
+// Interleaved stereo samples at 48 kHz written as a 24-bit WAV at `path`.
+// A page has no disk to write at once: `wav_bytes`, then `write_file`.
 write_wav :: proc(path: string, samples: []f32) -> string {
 	video_calls()
 	if zgx_video_write_wav(raw_str(path), raw_data(samples), uint(len(samples)), video_error, nil, nil) {return ""}
 	return video_why()
+}
+// Interleaved stereo samples at 48 kHz as a 24-bit WAV file's bytes (in
+// `allocator`).
+wav_bytes :: proc(samples: []f32, allocator := context.allocator) -> []u8 {
+	out := Video_Bytes{allocator = allocator}
+	zgx_video_wav_bytes(raw_data(samples), uint(len(samples)), proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+			context = handler_context
+			out := (^Video_Bytes)(data)
+			out.bytes = make([]u8, len, out.allocator)
+			copy(out.bytes, at[:len])
+		}, &out, nil)
+	return out.bytes
+}
+@(private)
+Video_Bytes :: struct {
+	bytes:     []u8,
+	allocator: runtime.Allocator,
 }
 
 // A caption: shown from `start` to `end` seconds, saying `text` (its lines
@@ -993,7 +1011,10 @@ delete_cues :: proc(cues: []Video_Cue, allocator := context.allocator) {
 // A composition playing live: its frames made on a thread of its own, on
 // that thread's virtual clock, through the film a render uses, so what
 // plays is what a render writes. `player_view` shows it. Nothing runs
-// while it's neither playing nor asked for a frame.
+// while it's neither playing nor asked for a frame. In a page (no GPU to
+// draw frames with, no thread to draw them on) it's a live preview: its
+// view is the composition itself, placed at each frame as it plays, and
+// what moves on the clock (a tween, a timer) moves on the app's.
 Video_Player :: struct {
 	raw:     rawptr,
 	on:      proc(e: Player_Event, data: rawptr),
@@ -1027,7 +1048,8 @@ Raw_Player_Event :: struct {
 	text:          Raw_Str,
 }
 // A player of the script at `path` (a file, or a directory holding
-// `video.luau`), drawing `scale` pixels a point (no wider than 1280),
+// `video.luau`; in a page, among the app's files), drawing `scale` pixels
+// a point (no wider than 1280; in a page, shown `scale` times its size),
 // showing nothing until `player_open`; or why not.
 video_player :: proc(path: string, scale: f32 = 1) -> (^Video_Player, string) {
 	video_calls()

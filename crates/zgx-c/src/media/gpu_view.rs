@@ -2,10 +2,22 @@
 //! own Metal, Vulkan or Direct3D 12 commands into a texture zgx composites
 //! as an image, zgx-gpu's `native_view` with the app's functions as its
 //! painter. The contract (when each function runs, what it may keep) is
-//! the header's.
+//! the header's. In a browser there is no GPU device to draw with: a view
+//! shows nothing, its backend says so, and its functions are never called
+//! (`free` is, as it goes).
 use std::{cell::Cell, ffi::c_void, rc::Rc};
 use zgx::gpu_view::GpuView;
+#[cfg(not(target_arch = "wasm32"))]
 use zgx_gpu::native_view::{self, NativeFrame, NativePainter, backend};
+
+/// A frame to draw (zgx_media.h's `zgx_gpu_frame`): none in a browser.
+#[cfg(target_arch = "wasm32")]
+pub enum NativeFrame {}
+#[cfg(target_arch = "wasm32")]
+mod backend {
+    /// zgx-gpu's `native_view::backend::UNSUPPORTED`.
+    pub const UNSUPPORTED: u32 = 4;
+}
 
 /// Draws a frame, or retires what was made with the device
 /// (`zgx_gpu_frame`, lent for the call).
@@ -27,6 +39,7 @@ impl NativeView {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct Painter {
     paint: GpuFrameFn,
     retire: Option<GpuFrameFn>,
@@ -35,6 +48,7 @@ struct Painter {
     user: *mut c_void,
     backend: Rc<Cell<u32>>,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl NativePainter for Painter {
     fn paint(&mut self, frame: &NativeFrame) {
         self.backend.set(frame.backend);
@@ -74,15 +88,22 @@ pub extern "C" fn zgx_gpu_view_new(
     let Some(paint) = paint else {
         return std::ptr::null_mut();
     };
+    #[cfg(not(target_arch = "wasm32"))]
     let backend = Rc::new(Cell::new(backend::NONE));
-    let view = native_view::view(Painter {
+    #[cfg(target_arch = "wasm32")]
+    let backend = Rc::new(Cell::new(backend::UNSUPPORTED));
+    let painter = Painter {
         paint,
         retire,
         free,
         data,
         user,
         backend: backend.clone(),
-    });
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let view = native_view::view(painter);
+    #[cfg(target_arch = "wasm32")]
+    let view = GpuView::new(painter);
     Box::into_raw(Box::new(NativeView { view, backend }))
 }
 
