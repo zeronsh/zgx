@@ -9,8 +9,8 @@ use zgx::decoration::Background;
 use zgx::scene::{BoxShadow, Color, NodeId, NodeKind, QuadStyle, Transform};
 use zgx::widgets::Ui;
 use zgx_script::native::{
-    RawBackgroundLayer, RawNode, RawProp, RawShadow, RawStop, RawStr, RawTree, kind, prop_names,
-    tag,
+    RawBackgroundLayer, RawNode, RawProp, RawShadow, RawStop, RawStr, RawTree, extra, kind,
+    prop_names, tag,
 };
 
 fn style(name: &str) -> u16 {
@@ -460,4 +460,77 @@ fn transforms_combine_and_corners_refine_the_radius_in_a_native_tree() {
         "{refined:?} {turned:?}"
     );
     assert_eq!(scene.local_transform(filled[1].0).scale, (1., 1.));
+}
+
+/// Each element's children, made in place in it, in the order its tree
+/// lists them: one or several, a node given twice made twice, and one at
+/// or after its parent (which would make a tree without end) left out.
+#[test]
+fn a_native_trees_children_are_its_listed_earlier_nodes_in_order() {
+    let words = ["a", "b", "c", "late"];
+    let text = |word: &str| RawProp {
+        prop: extra::TEXT,
+        tag: tag::STR,
+        slot: 0,
+        word: 0,
+        a: word.as_ptr() as u64,
+        b: word.len() as u64,
+        c: 0,
+    };
+    let props: Vec<RawProp> = words.iter().map(|w| text(w)).collect();
+    let leaf = |at: u32| RawNode {
+        kind: kind::TEXT,
+        flags: 0,
+        props: at,
+        props_len: 1,
+        kids: 0,
+        kids_len: 0,
+    };
+    let holding = |kind: u16, kids: u32, kids_len: u32| RawNode {
+        kind,
+        flags: 0,
+        props: 0,
+        props_len: 0,
+        kids,
+        kids_len,
+    };
+    // 0..3: "a", "b", "c"; 3: a row of "a", "b" and node 5 (after it: left
+    // out); 4: a column of "c" alone; 5: "late"; 6: the root, of the row,
+    // the column, "a" again and itself (left out).
+    let kids = [0u32, 1, 5, 2, 3, 4, 0, 6];
+    let nodes = [
+        leaf(0),
+        leaf(1),
+        leaf(2),
+        holding(kind::ROW, 0, 3),
+        holding(kind::COLUMN, 3, 1),
+        leaf(3),
+        holding(kind::COLUMN, 4, 4),
+    ];
+    let raw = RawTree {
+        nodes: nodes.as_ptr(),
+        nodes_len: nodes.len(),
+        props: props.as_ptr(),
+        props_len: props.len(),
+        kids: kids.as_ptr(),
+        kids_len: kids.len(),
+    };
+    let mut ui = Ui::new(400., 300.);
+    // SAFETY: a whole tree, its arrays live through the call.
+    ui.mount(unsafe { zgx_script::native::build(&raw) });
+    ui.prepare_frame();
+    let scene = ui.scene.borrow();
+    let texts: Vec<String> = nodes(&ui)
+        .into_iter()
+        .filter_map(|at| match scene.kind(at) {
+            NodeKind::Text { text, .. } => Some(text.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["a", "b", "c", "a"]);
+    // The root's own node holds the row, the column and the text.
+    let root = scene.children(scene.root())[0];
+    assert_eq!(scene.children(root).len(), 3);
+    assert_eq!(scene.children(scene.children(root)[0]).len(), 2);
+    assert_eq!(scene.children(scene.children(root)[1]).len(), 1);
 }

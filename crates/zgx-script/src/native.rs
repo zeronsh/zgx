@@ -885,6 +885,26 @@ impl Plain<'_> {
     /// # Safety
     /// As [`build`]'s.
     unsafe fn made(&self, at: usize) -> View {
+        // SAFETY: the caller's.
+        unsafe { self.node(at) }
+    }
+    /// Node `at`'s view, with its children's, pushed onto `out`: made where
+    /// it is pushed, where a view returned and then pushed would move
+    /// (hundreds of bytes) twice.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    #[inline(never)]
+    unsafe fn made_into(&self, at: usize, out: &mut Vec<View>) {
+        // SAFETY: the caller's.
+        out.push(unsafe { self.node(at) });
+    }
+    /// What [`made`](Self::made) and [`made_into`](Self::made_into) make.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    #[inline(always)]
+    unsafe fn node(&self, at: usize) -> View {
         let (raw, props, kids) = (&self.nodes[at], self.props, self.kids);
         if raw.flags & (flag::AREA | flag::NAMED) != 0 {
             if raw.flags & flag::AREA != 0 {
@@ -954,25 +974,18 @@ impl Plain<'_> {
             }
         }
         let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
-        match kids.get(range).unwrap_or(&[]) {
-            [] => {}
-            &[kid] => {
+        let kids = kids.get(range).unwrap_or(&[]);
+        if !kids.is_empty() {
+            // Each child made in place in the view's own children: through
+            // `child`, the view (hundreds of bytes) would move in and out
+            // for each, and a child returned would move again as it's added.
+            let into = view.children_mut();
+            into.reserve_exact(kids.len());
+            for &kid in kids {
                 if (kid as usize) < at {
                     // SAFETY: the caller's.
-                    view = view.child(unsafe { self.made(kid as usize) });
+                    unsafe { self.made_into(kid as usize, into) };
                 }
-            }
-            // Made into one vector the view takes whole: through `child`,
-            // the view (hundreds of bytes) would move in and out for each.
-            several => {
-                let mut made = Vec::with_capacity(several.len());
-                for &kid in several {
-                    if (kid as usize) < at {
-                        // SAFETY: the caller's.
-                        made.push(unsafe { self.made(kid as usize) });
-                    }
-                }
-                view = view.children_vec(made);
             }
         }
         view
@@ -1153,10 +1166,17 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         true => 0..0,
         false => raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize),
     };
-    for &kid in kids.get(range).unwrap_or(&[]) {
-        if (kid as usize) < at {
-            // SAFETY: the caller's.
-            view = view.child(unsafe { made::<COMPOSED>(tree, kid as usize) });
+    let kids_given = kids.get(range).unwrap_or(&[]);
+    if !kids_given.is_empty() {
+        // Added in place: through `child`, the view would move in and out
+        // for each.
+        let into = view.children_mut();
+        into.reserve_exact(kids_given.len());
+        for &kid in kids_given {
+            if (kid as usize) < at {
+                // SAFETY: the caller's.
+                into.push(unsafe { made::<COMPOSED>(tree, kid as usize) });
+            }
         }
     }
     // After its children: what wraps it (a tooltip) wraps it whole.
