@@ -1202,13 +1202,19 @@ function dragUp(event) {
   document.removeEventListener("pointerup", dragUp, true);
   document.removeEventListener("pointercancel", dragUp, true);
   elementEvent(handler, 17 | (1 << 8), 1, x, y, accepted, 0, undefined);
-  // The press ended in a drag, not a click.
+  // The press ended in a drag, not a click: the click its release brings,
+  // where it was released, is eaten. None comes if it was released over
+  // another element, so any other click (one with no press behind it, one
+  // elsewhere) is left alone until the eater goes at the page's next task.
+  if (event.type !== "pointerup") return;
   const eat = (click) => {
+    if (click.clientX !== x || click.clientY !== y) return;
+    document.removeEventListener("click", eat, true);
     click.stopPropagation();
     click.preventDefault();
   };
-  document.addEventListener("click", eat, { capture: true, once: true });
-  setTimeout(() => document.removeEventListener("click", eat, { capture: true }), 0);
+  document.addEventListener("click", eat, true);
+  setTimeout(() => document.removeEventListener("click", eat, true), 0);
 }
 
 // A drag held near a scroll view's edge scrolls it, as the core's

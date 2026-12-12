@@ -605,10 +605,13 @@ jobs:
           cargo clippy -p zgx-dom --features audio-effects,audio-vorbis,audio-mp3,audio-opus,audio-streams --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
           # The audio tests wait out real sound (holds, stalls, a context
           # suspending between tests): past the runner's 20 s for a whole run.
+          # The DOM tests again, with GPU views and codecs on: a page-wide
+          # leftover (a listener, a host) shows here in the order these
+          # features give them, as an app with them would meet it.
           CHROMEDRIVER="$(command -v chromedriver || echo "$CHROMEWEBDRIVER/chromedriver")" \
             CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$HOME/.local/wasm-bindgen-$WASM_BINDGEN/bin/wasm-bindgen-test-runner" \
             WASM_BINDGEN_TEST_TIMEOUT=120 \
-            cargo test --profile wasm-test -p zgx-dom --features audio,webgpu,codecs --test luau --test fetch --test luau_memory --test audio --test webgpu --test codecs --target wasm32-unknown-unknown --locked -- --nocapture
+            cargo test --profile wasm-test -p zgx-dom --features audio,webgpu,codecs --test luau --test fetch --test luau_memory --test audio --test webgpu --test codecs --test dom --target wasm32-unknown-unknown --locked -- --nocapture
       # Odin apps in a page: zgx-c built for it (its crates the Luau tests'
       # above, `wasm-test`), counter and the hello app built against it with
       # Odin's js_wasm32 and wasm-bindgen's glue (docs/odin.md, "In a
