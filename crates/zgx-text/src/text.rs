@@ -3427,6 +3427,46 @@ mod rich_tests {
         }
         FontSystem::new_with_locale_and_db("en-US".into(), db)
     }
+    /// A tab takes at least half a space, as Blink's does
+    /// (`Font::TabWidth`): a tab stop nearer than that is passed for the
+    /// next. "Size" ending a hair before a stop ran into "Kind" after it.
+    #[test]
+    fn a_tab_stop_nearer_than_half_a_space_is_passed() {
+        let mut fonts = bundled_test_fonts();
+        let attrs = Attrs::new().family(Family::Name("zgx test first"));
+        let mut advances = |text: &str, size: f32| {
+            let mut buffer = Buffer::new_empty(Metrics::new(size, size * 1.2));
+            buffer.set_text(text, &attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(&mut fonts, false);
+            let run = buffer.layout_runs().next().expect("a line");
+            run.glyphs
+                .iter()
+                .map(|g| (g.start, g.x, g.w))
+                .collect::<Vec<_>>()
+        };
+        let words = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let mut passed = 0;
+        for size in 10..=40 {
+            let size = size as f32;
+            let space = advances(" ", size)[0].2;
+            let stop = 8. * space;
+            for n in 1..words.len() {
+                let text = format!("{}\tx", &words[..n]);
+                let glyphs = advances(&text, size);
+                let &(_, x, w) = glyphs.iter().find(|g| g.0 == n).expect("the tab");
+                let mut want = (x / stop).floor() * stop + stop - x;
+                if want < space / 2. {
+                    want += stop;
+                    passed += 1;
+                }
+                assert!(
+                    (w - want).abs() < 1e-3,
+                    "{text:?} at {size}: {w} for {want}"
+                );
+            }
+        }
+        assert!(passed > 0, "no text ended within half a space of a stop");
+    }
     /// A family without the weight asked for draws in its own nearest
     /// face, as CSS's font matching does: Medium text in a family with
     /// Regular alone stays in that family rather than taking another's
@@ -5037,12 +5077,14 @@ mod line_pitch_tests {
             family: FontFamily::Named(name.into()),
             ..Default::default()
         };
-        let before = line_pitch(&mut fonts, &named("Geist"), 13.);
+        // (At 13 px alone, Windows' Segoe UI in its place is Geist's 17 too;
+        // at 20 it is 27.)
+        let before = [13., 20.].map(|size| line_pitch(&mut fonts, &named("Geist"), size));
         crate::text::FontData::new(GEIST)
             .unwrap()
             .install(&mut fonts);
         assert_eq!(line_pitch(&mut fonts, &named("Geist"), 13.), 17.);
-        assert_ne!(before, 17., "Geist itself only once installed");
+        assert_ne!(before, [17., 26.], "Geist itself only once installed");
         let style = named("Geist");
         for copy in [style.clone(), named("Geist"), style] {
             assert_eq!(line_pitch(&mut fonts, &copy, 13.), 17.);
