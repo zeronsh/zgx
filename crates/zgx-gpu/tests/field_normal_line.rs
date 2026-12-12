@@ -3,7 +3,8 @@
 //! Geist is 21 points at 1x, 20.8 at 1.25x, 20.5 at 2x. The caret and the
 //! line centred in the field are that line. The editor laid its text out at
 //! 21 at every scale, so at 2x its text stood half a point above Chrome's
-//! and its caret was a device pixel taller.
+//! and its caret was a device pixel taller. Where the caret is drawn, on
+//! device pixels, is `caret_place`'s.
 use zgx::compose::prelude::*;
 use zgx::scene::{NodeId, NodeKind, Rect, Scene};
 use zgx::widgets::Ui;
@@ -65,19 +66,18 @@ fn a_fields_normal_line_is_its_text_nodes_at_the_pixel_scale() {
             (text.height - line).abs() < 1e-3,
             "{scale}x: text {text:?}, a {line} line"
         );
-        assert!(
-            (caret.height - line).abs() < 1e-3,
-            "{scale}x: caret {caret:?}, a {line} line"
-        );
         // Centred in the field's 34 points inside its border.
         let top = 11. + (34. - line) / 2.;
         assert!(
             (text.y - top).abs() < 1e-3,
             "{scale}x: text {text:?} at {top}"
         );
+        // The caret is that line tall. Where it is drawn, its edges on
+        // device pixels as Blink snaps them, `caret_place` checks against
+        // Chrome's rows.
         assert!(
-            (caret.y - top).abs() < 1e-3,
-            "{scale}x: caret {caret:?} at {top}"
+            (caret.height - line).abs() < 1e-3,
+            "{scale}x: caret {caret:?}, a {line} line"
         );
     }
 }
