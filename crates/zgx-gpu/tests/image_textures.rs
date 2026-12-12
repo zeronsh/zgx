@@ -511,6 +511,73 @@ fn an_image_drawn_smaller_too_samples_a_mip_level() {
     }
 }
 
+/// An image drawn at its size, at 40 and at 30 of 64 in one frame samples
+/// as Chrome's draws do: from its mip level at least the size drawn, half a
+/// level down, leaning towards the next. At 30 (2.13 times smaller) its
+/// first level, an even grey of one-pixel columns, alone; at 40 (1.6
+/// times) its own pixels leaning 18% towards that grey, so none is as dark
+/// or as light as its own pixels blended. Either way round: drawn first,
+/// the smaller draws sample the levels the larger one holds it with.
+#[test]
+fn an_image_drawn_smaller_samples_between_levels_as_chrome() {
+    let _decoded = decoded_kept();
+    let columns = Arc::new(
+        ImageData::new(
+            64,
+            64,
+            (0..64 * 64)
+                .flat_map(|at| match at % 2 {
+                    0 => [0, 0, 0, 255],
+                    _ => [255, 255, 255, 255],
+                })
+                .collect::<Vec<u8>>(),
+        )
+        .unwrap(),
+    );
+    for smaller_first in [false, true] {
+        let mut scene = Scene::new(134., 64.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Row));
+        let sides = match smaller_first {
+            false => [64., 40., 30.],
+            true => [30., 40., 64.],
+        };
+        for side in sides {
+            scene.append(
+                scene.root(),
+                NodeKind::Image(columns.clone()),
+                Style {
+                    width: Some(side),
+                    height: Some(side),
+                    ..Default::default()
+                },
+            );
+        }
+        let (forty, thirty) = match smaller_first {
+            false => (64, 104),
+            true => (30, 0),
+        };
+        let mut gpu = GpuRenderer::new(134, 64).unwrap();
+        let damage = scene.flush().damage;
+        gpu.render(&scene, &damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let row = |from: usize, side: usize| {
+            (from + 2..from + side - 2)
+                .map(|x| pixels[(10 * 134 + x) * 4])
+                .collect::<Vec<u8>>()
+        };
+        let grey = row(thirty, 30);
+        assert!(
+            grey.iter().all(|v| (118..=138).contains(v)),
+            "smaller first {smaller_first}: its first level alone at 30 ({grey:?})"
+        );
+        let leaning = row(forty, 40);
+        assert!(
+            leaning.iter().all(|v| (36..=220).contains(v)),
+            "smaller first {smaller_first}: leaning towards its first level at 40 ({leaning:?})"
+        );
+    }
+}
+
 /// An image drawn pixelated and smaller, then smooth at the same size beside
 /// it, in that order: the pixelated draw takes the nearest of its own
 /// pixels and the smooth one an even grey, not the nearest texels the first

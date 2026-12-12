@@ -564,7 +564,7 @@ fragment fsOutput fs(
         metal::r_address::clamp_to_edge,
         metal::mag_filter::linear,
         metal::min_filter::linear,
-        metal::mip_filter::nearest,
+        metal::mip_filter::linear,
         metal::coord::normalized
     );
     const Out v_1 = { position_2, varyings_1.uv, {}, varyings_1.color, varyings_1.point, {}, varyings_1.fade, varyings_1.options, varyings_1.shape, varyings_1.border, varyings_1.mask };
@@ -600,7 +600,7 @@ fragment fs_plainOutput fs_plain(
         metal::r_address::clamp_to_edge,
         metal::mag_filter::linear,
         metal::min_filter::linear,
-        metal::mip_filter::nearest,
+        metal::mip_filter::linear,
         metal::coord::normalized
     );
     const Out v_2 = { position_3, varyings_2.uv, {}, varyings_2.color, varyings_2.point, {}, varyings_2.fade, varyings_2.options, varyings_2.shape, varyings_2.border, varyings_2.mask };
@@ -637,7 +637,7 @@ fragment fs_bothOutput fs_both(
         metal::r_address::clamp_to_edge,
         metal::mag_filter::linear,
         metal::min_filter::linear,
-        metal::mip_filter::nearest,
+        metal::mip_filter::linear,
         metal::coord::normalized
     );
     const Out v_3 = { position_4, varyings_3.uv, {}, varyings_3.color, varyings_3.point, {}, varyings_3.fade, varyings_3.options, varyings_3.shape, varyings_3.border, varyings_3.mask };
@@ -706,7 +706,7 @@ fragment fs_basicOutput fs_basic(
         metal::r_address::clamp_to_edge,
         metal::mag_filter::linear,
         metal::min_filter::linear,
-        metal::mip_filter::nearest,
+        metal::mip_filter::linear,
         metal::coord::normalized
     );
     const Basic v_4 = { position_5, varyings_5.uv, {}, varyings_5.color, varyings_5.texture, varyings_5.firmness };
@@ -736,7 +736,7 @@ fragment fs_basic_bothOutput fs_basic_both(
         metal::r_address::clamp_to_edge,
         metal::mag_filter::linear,
         metal::min_filter::linear,
-        metal::mip_filter::nearest,
+        metal::mip_filter::linear,
         metal::coord::normalized
     );
     const Basic v_5 = { position_6, varyings_6.uv, {}, varyings_6.color, varyings_6.texture, varyings_6.firmness };
