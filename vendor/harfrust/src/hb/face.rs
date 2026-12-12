@@ -282,6 +282,25 @@ impl Clone for AdvanceCache {
 /// No advance is `i32::MIN`.
 #[cfg(feature = "std")]
 const UNKNOWN: i32 = i32::MIN;
+/// zgx: on macOS a kept advance's low bits hold what its variation's delta
+/// was rounded off by, in 1024ths of a unit offset by two units (under a
+/// unit either way: two rounded phantom points), its whole units above
+/// them. Only zgx-cosmic-text on macOS asks (Core Text's advances keep it);
+/// elsewhere a slot holds the advance alone, as before.
+#[cfg(feature = "std")]
+const FRACTION_BITS: u32 = if cfg!(target_os = "macos") { 12 } else { 0 };
+#[cfg(feature = "std")]
+fn pack_advance(advance: i32, fraction: f32) -> i32 {
+    if FRACTION_BITS == 0 {
+        return advance;
+    }
+    (advance << FRACTION_BITS) | (fraction_steps(fraction) + 2048)
+}
+/// A fraction of a unit in the 1024ths a kept advance holds.
+#[cfg(feature = "std")]
+fn fraction_steps(fraction: f32) -> i32 {
+    ((fraction * 1024.).round() as i32).clamp(-2048, 2047)
+}
 /// zgx: whether variable instances keep what they work out
 /// (`AdvanceCache`, `ot::DeltaCache`).
 #[cfg(feature = "std")]
@@ -395,6 +414,33 @@ impl<'a> crate::Shaper<'a> {
         self.charmap.map_variant(c, vs)
     }
 
+    /// zgx: what a variable instance's advance for `glyph` (a glyph shaped
+    /// by it) had rounded off its variation's delta, in font units (under
+    /// one): add it to the glyph's advance for the advance Core Text gives,
+    /// as Chrome shapes with on macOS. Read from the advances the instance
+    /// keeps, worked out for a glyph they don't hold; 0 for a static font.
+    #[cfg(feature = "std")]
+    pub fn zgx_advance_fraction(&self, glyph: u32) -> f32 {
+        if FRACTION_BITS == 0 {
+            return 0.;
+        }
+        let slot = self
+            .advances
+            .advances
+            .get()
+            .and_then(|kept| kept.get(glyph as usize));
+        match slot.map(|slot| slot.load(core::sync::atomic::Ordering::Relaxed)) {
+            Some(UNKNOWN) | None => {
+                let coords = self.ot_tables.coords;
+                let (_, fraction) = self
+                    .glyph_metrics
+                    .populated_advance_and_fraction(GlyphId::new(glyph), coords);
+                fraction_steps(fraction) as f32 / 1024.
+            }
+            Some(packed) => ((packed & ((1 << FRACTION_BITS) - 1)) - 2048) as f32 / 1024.,
+        }
+    }
+
     pub(crate) fn glyph_h_advance(&self, glyph: GlyphId) -> i32 {
         self.glyph_metrics
             .advance_width(glyph, self.ot_tables.coords)
@@ -416,11 +462,13 @@ impl<'a> crate::Shaper<'a> {
                 pos.x_advance = match kept.get(info.glyph_id as usize) {
                     Some(slot) => match slot.load(Relaxed) {
                         UNKNOWN => {
-                            let advance = self.glyph_metrics.populated_advance_width(glyph, coords);
-                            slot.store(advance, Relaxed);
+                            let (advance, fraction) = self
+                                .glyph_metrics
+                                .populated_advance_and_fraction(glyph, coords);
+                            slot.store(pack_advance(advance, fraction), Relaxed);
                             advance
                         }
-                        advance => advance,
+                        packed => packed >> FRACTION_BITS,
                     },
                     None => self.glyph_metrics.populated_advance_width(glyph, coords),
                 };

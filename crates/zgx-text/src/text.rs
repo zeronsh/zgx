@@ -4907,6 +4907,86 @@ mod wash_tests {
 }
 
 #[cfg(test)]
+mod variable_advance_tests {
+    use super::*;
+    use zgx::text_layout::{FontFamily, FontStyle};
+
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+
+    /// On macOS a variable instance's advances keep their variation's
+    /// fraction of a unit, as Core Text's do (Chrome's there;
+    /// `CTFontGetAdvancesForGlyphs` at 1000 px): Geist's W, 914 units at
+    /// weight 100 and 945 at 400, is 924.3346 at 200 and 934.6673 at 300.
+    /// Rounded to whole units, as HarfBuzz takes the delta, a line of Geist
+    /// 300 at 15 px ran 0.07 px past Chrome's. Elsewhere they're rounded,
+    /// as FreeType's are (Chrome's on Linux).
+    #[test]
+    fn a_variable_instances_advances_keep_their_fraction() {
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        for (text, weight, advance) in [
+            ("W", 100, 914.),
+            ("W", 200, 924.3346),
+            ("W", 300, 934.6673),
+            ("W", 400, 945.),
+            ("e", 200, 553.6671),
+            ("e", 300, 557.3336),
+            ("e", 500, 575.8009),
+            ("e", 600, 590.6018),
+        ] {
+            let style = FontStyle {
+                family: FontFamily::Named("Geist".into()),
+                weight,
+                ..Default::default()
+            };
+            let shaped = ShapedText::with_font(&mut fonts, text, 1000., None, &style);
+            let run = shaped.buffer.layout_runs().next().expect("a line");
+            let width = run.glyphs[0].w;
+            let advance = if cfg!(target_os = "macos") {
+                advance
+            } else {
+                f32::round(advance)
+            };
+            assert!(
+                (width - advance).abs() < 0.01,
+                "{text} of Geist {weight} at 1000 px: {width}, Core Text's {advance}"
+            );
+        }
+    }
+
+    /// A tracked face's (`trak`: SF, system-ui) are rounded on macOS too:
+    /// Chrome takes them from HarfBuzz there, not Core Text. SF's W is
+    /// 1860.9243 units at weight 300 in Core Text, 1861 in Chrome.
+    #[test]
+    fn a_tracked_variable_instances_advances_are_whole_units() {
+        let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") else {
+            return;
+        };
+        let mut fonts = FontSystem::new();
+        let data = crate::text::FontData::new(bytes).unwrap();
+        let family = data.families()[0].clone();
+        data.install(&mut fonts);
+        for weight in [300, 500, 600] {
+            let style = FontStyle {
+                family: FontFamily::Named(family.clone().into()),
+                weight,
+                ..Default::default()
+            };
+            let shaped = ShapedText::with_font(&mut fonts, "W", 1000., None, &style);
+            let run = shaped.buffer.layout_runs().next().expect("a line");
+            let units = run.glyphs[0].w * 2048. / 1000.;
+            assert!(
+                (units - units.round()).abs() < 0.01,
+                "W of SF {weight}: {units} units"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod line_pitch_tests {
     use super::*;
     use zgx::text_layout::{FontFamily, FontStyle, LineHeight};

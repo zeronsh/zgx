@@ -308,9 +308,15 @@ fn shape_fallback(
         }
     };
 
-    let glyph_buffer = font
-        .shaper()
-        .shape_with_plan(shape_plan, buffer, &rb_font_features);
+    let shaper = font.shaper();
+    let glyph_buffer = shaper.shape_with_plan(shape_plan, buffer, &rb_font_features);
+    // zgx: on macOS a variable instance's advances as Core Text gives them,
+    // its variation's delta not rounded to a whole unit
+    // (`zgx_advance_fraction`), as Chrome takes them there through Skia;
+    // except a tracked face's, which Chrome takes from HarfBuzz, rounded
+    // (SF), as FreeType's are elsewhere.
+    let variable =
+        cfg!(target_os = "macos") && !font.tracked() && !shaper.coords().is_empty();
     let glyph_infos = glyph_buffer.glyph_infos();
     let glyph_positions = glyph_buffer.glyph_positions();
 
@@ -334,8 +340,11 @@ fn shape_fallback(
             glyph_attrs = attrs_list.get_span(start_glyph);
             &glyph_attrs
         };
-        let x_advance = pos.x_advance as f32 / font_scale
+        let mut x_advance = pos.x_advance as f32 / font_scale
             + attrs.letter_spacing_opt.map_or(0.0, |spacing| spacing.0);
+        if variable && pos.x_advance != 0 {
+            x_advance += shaper.zgx_advance_fraction(info.glyph_id) / font_scale;
+        }
         let y_advance = pos.y_advance as f32 / font_scale;
         let x_offset = pos.x_offset as f32 / font_scale;
         let y_offset = pos.y_offset as f32 / font_scale;
