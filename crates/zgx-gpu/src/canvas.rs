@@ -1944,12 +1944,20 @@ fn conic_tile(
             )];
             to_gradient.map_points(&mut at);
             let turn = at[0].y.atan2(at[0].x) / std::f32::consts::TAU;
-            let offset = turn.rem_euclid(1.);
+            let offset = match seam(at[0]) {
+                true => 1.,
+                false => turn.rem_euclid(1.),
+            };
             pixels[(y * tw + x) as usize] =
                 colors[((offset * (STEPS - 1) as f32).round() as usize).min(STEPS - 1)];
         }
     }
     Ok(Some(((x0, y0), tile)))
+}
+/// Whether `at` lies on a sweep's seam, its start's ray, within what
+/// mapping it there rounds by: it takes the sweep's end, as Chrome's does.
+fn seam(at: sk::Point) -> bool {
+    at.x > 0. && at.y.abs() <= at.x * 1e-5
 }
 fn point(point: Point) -> sk::Point {
     sk::Point::from_xy(point.x, point.y)
