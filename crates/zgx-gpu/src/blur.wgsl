@@ -20,8 +20,11 @@
 // box (x, y, width, height; negative width, none) and its radii, in px: they cut
 // it along their curves, as they cut what's painted.
 // `effect`: opacity, fade, sigma (px), and the last level's sigma. `slots`:
-// the first level's slot, the number of levels, and the slot holding the
-// area's original pixels (where mixed over a copy).
+// the first level's slot, the number of levels, the slot holding the
+// area's original pixels (where mixed over a copy), and its colour maps
+// after the blur (CSS's colour functions after a backdrop's blur, each
+// map's colours clamped as CSS clamps them): the first one's record in
+// `slots` (its three rows, `colored`) times eight, plus how many.
 struct Blur { bounds:vec4<f32>, effect:vec4<f32>, area:vec4<f32>, shape:vec4<f32>, slots:vec4<u32>, round0:vec4<f32>, radii0:vec4<f32>, round1:vec4<f32>, radii1:vec4<f32> }
 // `atlas`: the slot's texels (x, y, width, height); `region`: the target
 // pixel its first texel starts at, its factor, and its sigma in texels;
@@ -156,16 +159,37 @@ fn blurred(b:Blur, p:vec2<f32>)->Blend{
  let octave=log2(b.effect.z/s);let k=u32(min(floor(octave),f32(n-2u)));
  return Blend(mix(level(b,k,p),level(b,k+1u,p),clamp(octave-f32(k),0.,1.)),1.);
 }
+// Premultiplied `c` through the filter's colour maps (`slots.w`): each a
+// record of `slots` whose fields are its rows, the third's bits floats.
+// Drawn only by the entry points named without `_plain`, which batches
+// with colour maps take: the plain ones, as fast as before there were any.
+fn colored(b:Blur, c:vec4<f32>)->vec4<f32>{
+ let w=b.slots.w;
+ if w==0u||c.a<=0.{return c;}
+ var rgb=c.rgb/c.a;
+ for(var k=w>>3u;k<(w>>3u)+(w&7u);k++){
+  let m=slots[k];let blue=bitcast<vec4<f32>>(m.owner);
+  rgb=saturate(vec3(dot(m.atlas.xyz,rgb)+m.atlas.w,dot(m.region.xyz,rgb)+m.region.w,dot(blue.xyz,rgb)+blue.w));
+ }
+ return vec4(rgb*c.a,c.a);
+}
 // Without dual-source blending: the area's pixels as they were, from their slot.
-fn composite(b:Blur, p:vec4<f32>)->vec4<f32>{
+// `colors`: through its colour maps (`colored`).
+fn composite(b:Blur, p:vec4<f32>, colors:bool)->vec4<f32>{
  let s=slots[b.slots.z];
  let before=textureLoad(original,vec2<i32>(s.atlas.xy)+vec2<i32>(p.xy-s.region.xy),0);
  let blend=blurred(b,p.xy);
- return mix(before,blend.color,amount(b,p.xy)*blend.weight);
+ var color=blend.color;
+ if colors{color=colored(b,color);}
+ return mix(before,color,amount(b,p.xy)*blend.weight);
 }
-@fragment fn fs(v:Vertex)->@location(0) vec4<f32>{return composite(blurs[v.index],v.p);}
+@fragment fn fs(v:Vertex)->@location(0) vec4<f32>{return composite(blurs[v.index],v.p,true);}
+@fragment fn fs_plain(v:Vertex)->@location(0) vec4<f32>{return composite(blurs[v.index],v.p,false);}
 // Drawn at presentation: the retained target and the drawable.
 struct Both { @location(0) retained:vec4<f32>, @location(1) drawable:vec4<f32> }
 @fragment fn fs_both(v:Vertex)->Both{
- let color=composite(blurs[v.index],v.p);return Both(color,color);
+ let color=composite(blurs[v.index],v.p,true);return Both(color,color);
+}
+@fragment fn fs_both_plain(v:Vertex)->Both{
+ let color=composite(blurs[v.index],v.p,false);return Both(color,color);
 }

@@ -1,6 +1,8 @@
 //! Layers, kept frames, blurs and partial-damage passes. One test binary for
 //! the area (see AGENTS.md): a test file goes in the group for its area,
 //! listed here.
+#[path = "../colour_filters.rs"]
+mod colour_filters;
 #[path = "../colour_layers.rs"]
 mod colour_layers;
 #[path = "../kept_frames.rs"]
@@ -13,6 +15,8 @@ mod kept_under_blur;
 mod layer_redraw;
 #[path = "../layer_shader.rs"]
 mod layer_shader;
+#[path = "../layer_snap.rs"]
+mod layer_snap;
 #[path = "../popup_backdrop.rs"]
 mod popup_backdrop;
 #[path = "../scroll_jump.rs"]

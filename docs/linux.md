@@ -345,7 +345,36 @@ extension. Also open: drawing a frame later in the refresh, as macOS does,
 would cut the animating case toward the at-rest one. On Wayland that needs
 the compositor's refresh phase, from `wp_presentation` feedback.
 
-## Input method candidates while scrolling
+## Input methods on X11
+
+zgx picks its input method on X11 as GTK picks its module. `ZGX_IME`
+(`ibus` or `xim`) decides first. Otherwise IBus is used when
+`GTK_IM_MODULE` is `ibus`, or when it is unset and `XMODIFIERS` names IBus
+(`@im=ibus`) or no input method at all, IBus being GTK's default where it
+is installed. Any other input method (Fcitx's `@im=fcitx`) goes through XIM.
+IBus is used only when its daemon is running (`IBUS_ADDRESS`, or the address
+file it wrote for the display); otherwise zgx uses XIM, as before.
+
+With IBus, zgx talks to it over D-Bus as GTK's and Qt's IBus modules do
+(`ibus.rs`), and winit opens no XIM. Each window that has an editor gets an
+input context, served on a thread of its own that sleeps on IBus's socket.
+- **Keys** go to IBus first. Each one is held until IBus says whether it
+  took it, and the answers are applied in the order the keys were sent, so a
+  fast burst keeps its order and a shortcut in it fires once, where it came.
+- **Timeout:** a key IBus never answers goes on as untaken after D-Bus's
+  default 25 s, the timeout GTK's module waits too (it passes -1 to GDBus).
+- **Preedit:** an engine's background (or its selection hint) is drawn as
+  the clause being converted, with the thick underline, and its underlines
+  as thin clauses.
+- **Surrounding text:** an engine that asks is told the text around the
+  caret, and may delete from it (`DeleteSurroundingText`). XIM carries
+  neither.
+- **Forwarded keys:** keys the engine sends back (`ForwardKeyEvent`) reach
+  the app as keys.
+
+`scripts/x11_ibus_smoke.py` checks all of this with an engine of its own;
+`native_ime_smoke.py --xim` keeps XIM, the fallback, checked.
+
 
 zgx gives the input method the caret's rectangle on every frame the caret
 moves, scrolling included, so the candidate window opens at the caret

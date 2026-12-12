@@ -1758,7 +1758,8 @@ impl View {
     }
     /// `children`, already a vector: taken as it is when this view has none,
     /// where `children` would move each view (hundreds of bytes) again.
-    #[inline]
+    /// Always inlined: out of line, each call moves this view in and out.
+    #[inline(always)]
     pub fn children_vec(mut self, mut children: Vec<View>) -> Self {
         match self.children.is_empty() {
             true => self.children = children,
@@ -6580,6 +6581,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                             width,
                             structure: length as u64,
                             settled: false,
+                            revision: u64::from(row_height.to_bits()),
                             focus_goes: keyboard_navigation,
                         },
                         row_height,
@@ -8125,7 +8127,7 @@ fn paragraph_effect<const LOCATING: bool>(
                                 ),
                             ),
                             None if icon.svg.follows_text_color() => {
-                                std::sync::Arc::new(icon.svg.tinted(color))
+                                std::sync::Arc::new(icon.svg.in_text_color(color))
                             }
                             None => icon.svg,
                         },
@@ -9523,7 +9525,9 @@ fn open_element(
             let mut data = source();
             // `currentColor`: the text colour here, as it changes.
             if data.follows_text_color() {
-                data = std::sync::Arc::new(data.tinted(typography.get().color_in(Some(&theme))));
+                data = std::sync::Arc::new(
+                    data.in_text_color(typography.get().color_in(Some(&theme))),
+                );
             }
             let mut scene = scene.borrow_mut();
             scene.set_kind(child, NodeKind::Svg(data));
@@ -10067,6 +10071,7 @@ fn mount_flagged(
             },
             corrections: flags & AUTOCORRECT != 0,
         };
+        editor.set_corrected(asked.corrections);
         crate::editor_autocorrect::mount(ui, editor.clone(), platform, asked);
     }
     if flags & WINDOW_DRAG != 0 {

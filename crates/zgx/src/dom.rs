@@ -2365,6 +2365,7 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
             TextAlign::Center => "text-align:center;",
             TextAlign::Right => "text-align:right;",
             TextAlign::End => "text-align:end;",
+            TextAlign::Justify => "text-align:justify;",
             #[allow(unreachable_patterns)]
             _ => "",
         });
@@ -2495,11 +2496,33 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     } else if !filter.is_empty() {
         let _ = write!(css, "filter:{};", filter.trim_end());
     }
-    // CSS's own `backdrop-filter`, as given: what the blur was made from.
+    // Its blur, then its colour functions (`Styled::backdrop_colors`).
+    let colors = (s.rare.as_ref())
+        .and_then(|rare| rare.cold.as_deref())
+        .and_then(|cold| cold.backdrop_colors.as_deref())
+        .unwrap_or_default();
+    // CSS's own `backdrop-filter`, as given (`Styled::css_backdrop_filter`):
+    // what the blur and colours were made from.
     if let Some(given) = (s.rare.as_ref()).and_then(|r| r.cold.as_ref()?.backdrop_filter()) {
         let _ = write!(css, "backdrop-filter:{};", given.css());
-    } else if let Some(blur) = o.blur.get() {
-        let _ = write!(css, "backdrop-filter:blur({}px);", num(blur));
+    } else if o.blur.get().is_some() || !colors.is_empty() {
+        css.push_str("backdrop-filter:");
+        if let Some(blur) = o.blur.get() {
+            let _ = write!(css, "blur({}px) ", num(blur));
+        }
+        for function in colors {
+            css.push_str(&function.css());
+            css.push(' ');
+        }
+        css.pop();
+        css.push(';');
+    }
+    // An isolated subtree is CSS's isolated group: a blend inside mixes
+    // within it, as it does natively.
+    match o.isolated {
+        Some(true) => css.push_str("isolation:isolate;"),
+        Some(false) => css.push_str("isolation:auto;"),
+        None => {}
     }
     if let Some(options) = &s.layout_options {
         layout_css(options, css);
@@ -2778,7 +2801,106 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if cold.text_balance == Some(true) {
             css.push_str("text-wrap:balance;");
         }
+        let background = &cold.background;
+        if let Some(clip) = background.clip {
+            let _ = write!(css, "background-clip:{};", clip.css());
+        }
+        if let Some(origin) = background.origin {
+            let _ = write!(css, "background-origin:{};", origin.css());
+        }
+        if let Some(size) = background.size {
+            let _ = write!(css, "background-size:{};", size.css());
+        }
+        if let Some(position) = background.position {
+            let _ = write!(css, "background-position:{};", position.css());
+        }
+        if let Some(repeat) = background.repeat {
+            let _ = write!(css, "background-repeat:{};", repeat.css());
+        }
+        if let Some(attachment) = background.attachment {
+            let _ = write!(css, "background-attachment:{};", attachment.css());
+        }
+        if let Some(layers) = &cold.background_layers {
+            layers_css(css, layers, background);
+        }
+        if let Some(paint) = &cold.border_image {
+            border_image_css(css, cold.border_image_css.with(paint.clone()));
+        }
     }
+}
+
+/// `border_image` as CSS's `border-image-*` (after the `border` shorthand,
+/// which resets them). An image is `none`, as a background layer's is.
+#[cold]
+fn border_image_css(css: &mut String, image: crate::decoration::BorderImage) {
+    let _ = write!(
+        css,
+        "border-image-source:{};border-image-slice:{};border-image-width:{};border-image-repeat:{};",
+        paint_css(&image.paint),
+        image.slice.css(),
+        image.width.css(),
+        image.repeat.css()
+    );
+}
+
+/// A layer's paint as CSS's `<image>`: a gradient, or `none` for an image
+/// (the DOM draws no `bg_image` yet).
+fn paint_css(paint: &crate::decoration::LayerPaint) -> String {
+    match paint {
+        // zgx's angle is clockwise from +x; CSS's from up.
+        crate::decoration::LayerPaint::Linear { angle, stops } => {
+            let stops: Vec<String> = stops
+                .iter()
+                .map(|stop| format!("{} {}%", color_value(stop.color), num(stop.offset * 100.)))
+                .collect();
+            format!(
+                "linear-gradient({}deg,{})",
+                num(angle.to_degrees() + 90.),
+                stops.join(",")
+            )
+        }
+        crate::decoration::LayerPaint::Image(_) => "none".into(),
+    }
+}
+
+/// `bg_layers` as CSS's lists, a value a layer (after what the box's own
+/// properties wrote, which they replace). An image layer is `none`: the
+/// DOM draws no `bg_image` yet.
+fn layers_css(
+    css: &mut String,
+    layers: &[crate::decoration::LayerStyle],
+    box_wide: &crate::decoration::CssBackground,
+) {
+    use crate::decoration::BackgroundBox;
+    let list = |css: &mut String,
+                name: &str,
+                value: &dyn Fn(&crate::decoration::CssBackground) -> String| {
+        let values: Vec<String> = layers
+            .iter()
+            .map(|layer| value(&layer.css.or(*box_wide)))
+            .collect();
+        let _ = write!(css, "{name}:{};", values.join(","));
+    };
+    let images: Vec<String> = layers.iter().map(|layer| paint_css(&layer.paint)).collect();
+    let _ = write!(css, "background-image:{};", images.join(","));
+    list(css, "background-clip", &|own| {
+        own.clip.unwrap_or(BackgroundBox::Border).css().into()
+    });
+    list(css, "background-origin", &|own| {
+        own.origin.unwrap_or(BackgroundBox::Padding).css().into()
+    });
+    list(css, "background-size", &|own| {
+        own.size.unwrap_or_default().css()
+    });
+    list(css, "background-position", &|own| {
+        own.position.unwrap_or_default().css()
+    });
+    list(css, "background-repeat", &|own| {
+        own.repeat.unwrap_or_default().css()
+    });
+    list(css, "background-attachment", &|own| {
+        own.attachment.unwrap_or_default().css().into()
+    });
 }
 
 fn blend_css(blend: crate::scene::BlendMode) -> String {

@@ -2,7 +2,11 @@
 package zgx_test
 
 import "core:fmt"
+import "core:slice"
+import "core:strings"
+import "core:os"
 import "core:testing"
+import "core:time"
 import ui "lib:zgx"
 
 Effect_Seen :: struct {
@@ -350,4 +354,305 @@ rows_read_what_the_nodes_above_their_builder_provided :: proc(t: ^testing.T) {
 	ui.wait(h, 50)
 	testing.expect(t, ui.has_text(h, "switch 2: dark"))
 	testing.expect(t, ui.has_text(h, "hidden: dark"))
+}
+
+@(test)
+a_debounced_state_follows_once_its_source_rests :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	query := ui.state("a")
+	settled := ui.debounced(query, 100)
+	defer ui.release_computed(settled)
+	ui.mount(h, ui.column({ui.text({settled})}))
+	ui.set(query, "ab")
+	ui.wait(h, 60)
+	ui.set(query, "abc")
+	ui.wait(h, 60)
+	// Typing again began the wait again.
+	testing.expect_value(t, ui.peek(settled), "a")
+	ui.wait(h, 80)
+	testing.expect_value(t, ui.peek(settled), "abc")
+	testing.expect(t, ui.has_text(h, "abc"))
+	// `every`: told at a rest at the value it held.
+	offset := ui.state(10)
+	rested := ui.debounced(offset, 50, every = true)
+	defer ui.release_computed(rested)
+	debounced_rested = rested
+	told := ui.effect(proc() {_ = ui.get(debounced_rested); debounced_rests += 1})
+	defer ui.release_effect(told)
+	debounced_rests = 0
+	ui.set(offset, 20)
+	ui.set(offset, 10)
+	ui.wait(h, 100)
+	testing.expect_value(t, debounced_rests, 1)
+	testing.expect_value(t, ui.peek(rested), 10)
+}
+debounced_rested: ui.Int
+debounced_rests: int
+
+sorted_prices := [?]f64{30, 10, 20, 10, 40}
+sorted_cheap_only: ui.Bool
+
+@(test)
+a_sorted_list_keeps_its_order_as_its_source_changes :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	rows := ui.items_of(0, 1, 2, 3)
+	defer ui.release_items(rows)
+	sorted_cheap_only = ui.state(false)
+	by_price := ui.sorted_items(rows, proc(a, b: u64) -> bool {return sorted_prices[a] < sorted_prices[b]}, proc(w: u64) -> bool {
+		return !ui.get(sorted_cheap_only) || sorted_prices[w] < 25
+	})
+	defer ui.release_sorted(by_price)
+	// Equal prices (1 and 3) keep the source's order.
+	testing.expect(t, slice.equal(ui.read_items(by_price.items, context.temp_allocator), []u64{1, 3, 2, 0}))
+	ui.push(rows, 4)
+	ui.remove_at(rows, 1)
+	ui.wait(h, 1)
+	testing.expect(t, slice.equal(ui.read_items(by_price.items, context.temp_allocator), []u64{3, 2, 0, 4}))
+	// A state `keep` reads filters it again.
+	ui.set(sorted_cheap_only, true)
+	ui.wait(h, 1)
+	testing.expect(t, slice.equal(ui.read_items(by_price.items, context.temp_allocator), []u64{3, 2}))
+	ui.set(sorted_cheap_only, false)
+	descending := ui.sorted_items(rows, proc(a, b: u64) -> bool {return sorted_prices[a] < sorted_prices[b]}, descending = true)
+	defer ui.release_sorted(descending)
+	ui.push(rows, 1)
+	ui.wait(h, 1)
+	// Last first, equal prices (3, then 1) still in the source's order.
+	testing.expect(t, slice.equal(ui.read_items(descending.items, context.temp_allocator), []u64{4, 0, 2, 3, 1}))
+}
+
+loads_asked: [dynamic]ui.Load
+load_key: ui.Int
+
+@(test)
+a_resource_follows_its_loads_and_drops_stale_answers :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	clear(&loads_asked)
+	load_key = ui.state(1)
+	r := ui.resource(proc(l: ui.Load) {
+		_ = ui.get(load_key)
+		append(&loads_asked, l)
+	})
+	status :: proc(r: ^ui.Resource) -> ui.Load_Status {return ui.Load_Status(ui.peek(r.status))}
+	testing.expect(t, len(loads_asked) == 1 && ui.peek(r.loading) && status(r) == .Loading)
+	// What it read changed: it loads again, and the first answer, late, is dropped.
+	ui.set(load_key, 2)
+	ui.wait(h, 1)
+	testing.expect_value(t, len(loads_asked), 2)
+	testing.expect(t, !ui.answer(loads_asked[0]) && ui.peek(r.loading))
+	testing.expect(t, ui.fail(loads_asked[1], "offline"))
+	testing.expect(t, !ui.peek(r.loading) && status(r) == .Failed && ui.peek(r.error) == "offline")
+	// Tried again: loading again, then ready.
+	ui.reload(r)
+	ui.wait(h, 1)
+	testing.expect(t, len(loads_asked) == 3 && status(r) == .Loading)
+	testing.expect(t, ui.answer(loads_asked[2]))
+	testing.expect(t, status(r) == .Ready && ui.peek(r.error) == "" && !ui.peek(r.loading))
+	// Loading again once ready stays ready, what it showed kept meanwhile.
+	ui.reload(r)
+	ui.wait(h, 1)
+	testing.expect(t, ui.peek(r.loading) && status(r) == .Ready)
+	// Released, an answer still out is dropped.
+	last := loads_asked[3]
+	ui.release_resource(r)
+	testing.expect(t, !ui.answer(last))
+	delete(loads_asked)
+	loads_asked = nil
+}
+
+Page_Asked :: struct {
+	l:      ui.Page_Load,
+	cursor: string,
+}
+pages_asked: [dynamic]Page_Asked
+page_query: ui.Str
+
+@(test)
+pages_load_one_at_a_time_and_again_from_the_start :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	clear(&pages_asked)
+	page_query = ui.state("")
+	p := ui.paged(proc(l: ui.Page_Load, cursor: string) {
+		if l.first {_ = ui.get(page_query)}
+		append(&pages_asked, Page_Asked{l, strings.clone(cursor, context.temp_allocator)})
+	})
+	defer ui.release_paged(p)
+	words :: proc(p: ^ui.Paged) -> []u64 {return ui.read_items(p.items, context.temp_allocator)}
+	testing.expect(t, len(pages_asked) == 1 && pages_asked[0].cursor == "")
+	testing.expect(t, ui.answer(pages_asked[0].l, {1, 2}, "c2"))
+	testing.expect(t, slice.equal(words(p), []u64{1, 2}) && !ui.peek(p.done) && ui.Load_Status(ui.peek(p.status)) == .Ready)
+	ui.more(p)
+	ui.more(p) // one is out: nothing
+	testing.expect(t, len(pages_asked) == 2 && pages_asked[1].cursor == "c2")
+	testing.expect(t, ui.fail(pages_asked[1].l, "timeout"))
+	// A later page failing keeps what loaded.
+	testing.expect(t, ui.Load_Status(ui.peek(p.status)) == .Ready && ui.peek(p.error) == "timeout")
+	ui.more(p)
+	testing.expect(t, ui.answer(pages_asked[2].l, {3}, ""))
+	testing.expect(t, slice.equal(words(p), []u64{1, 2, 3}) && ui.peek(p.done) && ui.peek(p.error) == "")
+	ui.more(p) // done: nothing
+	testing.expect_value(t, len(pages_asked), 3)
+	// A new query loads from the start; a page asked before it is dropped.
+	ui.set(page_query, "x")
+	ui.wait(h, 1)
+	testing.expect(t, len(pages_asked) == 4 && pages_asked[3].cursor == "" && ui.Load_Status(ui.peek(p.status)) == .Loading)
+	testing.expect(t, !ui.answer(pages_asked[2].l, {7}, ""))
+	testing.expect(t, ui.answer(pages_asked[3].l, {9}, "c9"))
+	testing.expect(t, slice.equal(words(p), []u64{9}) && !ui.peek(p.done))
+	delete(pages_asked)
+	pages_asked = nil
+}
+
+@(test)
+optimistic_writes_settle_as_their_saves_answer :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	liked := ui.state(false)
+	ui.settle(ui.optimistic(liked, true), false)
+	testing.expect_value(t, ui.peek(liked), false)
+	count := ui.state(0)
+	// Overlapping: an older failing leaves the newer showing, which then
+	// goes back past both.
+	a := ui.optimistic(count, 1)
+	b := ui.optimistic(count, 2)
+	ui.settle(a, false)
+	testing.expect_value(t, ui.peek(count), 2)
+	ui.settle(b, false)
+	testing.expect_value(t, ui.peek(count), 0)
+	// A newer kept settles the older: its failure puts nothing back.
+	c := ui.optimistic(count, 5)
+	d := ui.optimistic(count, 6)
+	ui.settle(d, true)
+	ui.settle(c, false)
+	testing.expect_value(t, ui.peek(count), 6)
+	name := ui.state("draft")
+	e := ui.optimistic(name, "saved")
+	testing.expect_value(t, ui.peek(name), "saved")
+	ui.settle(e, false)
+	testing.expect_value(t, ui.peek(name), "draft")
+}
+
+@(test)
+persisted_states_are_saved_across_interfaces :: proc(t: ^testing.T) {
+	temp, _ := os.temp_directory(context.temp_allocator)
+	dir := fmt.tprintf("%s/zgx-odin-persist-%d", temp, os.get_pid())
+	defer os.remove_all(dir)
+	testing.expect(t, ui.persist_storage(dir = dir))
+	testing.expect(t, !ui.persist_storage(app_id = "../elsewhere"))
+	{
+		h := ui.headless()
+		ui.mount(h, ui.column({ui.text({"settings"})}))
+		count := ui.persist("count", 1)
+		name := ui.persist("name", "café")
+		testing.expect_value(t, ui.peek(count), 1)
+		// The same key is the same state; another type's is none.
+		testing.expect(t, ui.persist("count", 7) == count && ui.persist("count", "seven") == nil)
+		ui.set(count, 5)
+		ui.wait(h, 300)
+		// Saved within 250 ms of the change, the interface still up (by
+		// the writer's thread: looked for until it has written).
+		saved: []u8
+		for _ in 0 ..< 200 {
+			saved, _ = os.read_entire_file_from_path(fmt.tprintf("%s/count.json", dir), context.temp_allocator)
+			if string(saved) == "5" {break}
+			time.sleep(5 * time.Millisecond)
+		}
+		testing.expect_value(t, string(saved), "5")
+		ui.set(name, "naïve \"quoted\"")
+		// The rest as the interface ends.
+		ui.destroy(h)
+	}
+	{
+		h := ui.headless()
+		defer ui.destroy(h)
+		testing.expect_value(t, ui.peek(ui.persist("count", 1)), 5)
+		testing.expect_value(t, ui.peek(ui.persist("name", "")), "naïve \"quoted\"")
+		// A file that isn't the type: its initial value.
+		_ = os.write_entire_file(fmt.tprintf("%s/flag.json", dir), transmute([]u8)string(`"yes"`))
+		testing.expect_value(t, ui.peek(ui.persist("flag", true)), true)
+		on := ui.persist("ratio", 0.5)
+		ui.set(on, 0.25)
+		ui.save_persisted()
+		saved, _ := os.read_entire_file_from_path(fmt.tprintf("%s/ratio.json", dir), context.temp_allocator)
+		testing.expect_value(t, string(saved), "0.25")
+	}
+	ui.persist_storage()
+}
+
+// What the test below reads: this test's alone.
+handle_layouts: int
+handle_width: ui.Num
+handle_seen: ui.Int
+handle_followed: int
+handle_box: ui.Ref
+handle_widths: f32
+handle_runs: int
+
+@(test)
+a_component_reads_its_node_as_rusts_do :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	outer, field := ui.ref(), ui.ref()
+	defer ui.release_ref(outer)
+	defer ui.release_ref(field)
+	handle_width = ui.state(40.0)
+	handle_box = ui.ref()
+	defer ui.release_ref(handle_box)
+	ui.mount(h, ui.column({ui.ref(outer), ui.column({ui.ref(handle_box), ui.w(handle_width), ui.h(10), ui.text({"box"})}), ui.input({ui.ref(field)})}))
+	testing.expect(t, ui.ref_holds(outer, field) && !ui.ref_holds(field, outer))
+	testing.expect(t, !ui.editing(outer))
+	testing.expect(t, ui.focus_ref(field) && ui.editing(outer))
+	_ = ui.assistive_technology(outer)
+	ms := ui.refresh_interval(outer)
+	testing.expect(t, ms >= 0 && ms < 1000)
+	handle_layouts = 0
+	testing.expect(t, ui.on_layout(outer, proc() {handle_layouts += 1}))
+	@(static) after: int
+	after = 0
+	testing.expect(t, ui.after_layout(outer, proc() {after += 1}))
+	ui.set(handle_width, 80.0)
+	ui.wait(h, 50)
+	ui.set(handle_width, 120.0)
+	ui.wait(h, 50)
+	testing.expect_value(t, after, 1)
+	testing.expect(t, handle_layouts >= 2)
+	r, _ := ui.headless_bounds(h, "box", 1)
+	testing.expect_value(t, r[2], 120)
+	// Followed bounds: an effect reading them runs again as layout moves.
+	handle_widths = 0
+	sized := ui.effect(proc() {
+		if b, ok := ui.layout_bounds(handle_box); ok {handle_widths = b[2]}
+	})
+	defer ui.release_effect(sized)
+	ui.wait(h, 50)
+	testing.expect_value(t, handle_widths, 120)
+	ui.set(handle_width, 60.0)
+	ui.wait(h, 50)
+	testing.expect_value(t, handle_widths, 60)
+	_ = ui.text_geometry(handle_box)
+	// Untracked reads: setting what they read runs nothing again.
+	handle_seen = ui.state(1)
+	handle_runs = 0
+	e := ui.effect(proc() {
+		handle_runs += 1
+		ui.untracked(proc() {_ = ui.get(handle_seen)})
+	})
+	defer ui.release_effect(e)
+	ui.set(handle_seen, 2)
+	ui.wait(h, 1)
+	testing.expect_value(t, handle_runs, 1)
+	// flush_sync: inside a batch, what follows a state runs now.
+	follows := ui.effect(proc() {handle_followed = 2 * ui.get(handle_seen)})
+	defer ui.release_effect(follows)
+	@(static) inside: int
+	ui.batch(proc() {
+		ui.set(handle_seen, 5)
+		ui.flush_sync()
+		inside = handle_followed
+	})
+	testing.expect_value(t, inside, 10)
 }

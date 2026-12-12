@@ -69,6 +69,36 @@ fn bound_text_updates_its_node_alone() {
     assert_eq!(live - zgx_dom::live_nodes(), 5);
 }
 
+/// A backdrop blur and the colour functions after it are one
+/// `backdrop-filter`, in their order.
+#[wasm_bindgen_test]
+fn backdrop_colours_follow_the_blur_in_one_backdrop_filter() {
+    use zgx::scene::ColorFunction;
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column().child(
+            column()
+                .w(40.)
+                .h(40.)
+                .backdrop_blur(4.)
+                .backdrop_colors(&[ColorFunction::Saturate(1.8), ColorFunction::HueRotate(90.)]),
+        ),
+    );
+    let pane = first(&host).children().item(0).unwrap();
+    let style = web_sys::window()
+        .unwrap()
+        .get_computed_style(&pane)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        style.get_property_value("backdrop-filter").unwrap(),
+        "blur(4px) saturate(1.8) hue-rotate(90deg)"
+    );
+}
+
 #[wasm_bindgen_test]
 fn styles_become_shared_classes_and_css() {
     let runtime = Runtime::new();
@@ -108,6 +138,34 @@ fn styles_become_shared_classes_and_css() {
     );
     assert_eq!(row_style.get_property_value("column-gap").unwrap(), "8px");
     assert_eq!(row_style.get_property_value("padding-top").unwrap(), "4px");
+}
+
+/// An isolated view (`isolated`, CSS's `isolation` string) is CSS's
+/// isolated group, as natively: a blended node inside mixes within it.
+#[wasm_bindgen_test]
+fn an_isolated_view_is_an_isolated_group() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        row()
+            .child(column().w(40.).isolated(true))
+            .child(column().w(40.).css_isolation("isolate"))
+            .child(column().w(40.).css_isolation("auto")),
+    );
+    let view = first(&host);
+    let isolation = |i: u32| {
+        let child = view.children().item(i).unwrap();
+        (web_sys::window().unwrap().get_computed_style(&child))
+            .unwrap()
+            .unwrap()
+            .get_property_value("isolation")
+            .unwrap()
+    };
+    assert_eq!(isolation(0), "isolate");
+    assert_eq!(isolation(1), "isolate");
+    assert_eq!(isolation(2), "auto");
 }
 
 #[wasm_bindgen_test]

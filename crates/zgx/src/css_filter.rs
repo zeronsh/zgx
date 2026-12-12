@@ -193,36 +193,6 @@ impl CssFilter {
     }
 }
 
-/// What a node paints with to look as a `CssFilter` does as its
-/// `backdrop-filter` (`Styled::css_backdrop_filter`): its backdrop blur's
-/// deviation, and its colour steps and opacity as `backdrop_shader`'s
-/// uniforms (`None` without any). A drop shadow draws nothing behind.
-pub(crate) fn backdrop_plan(filter: &CssFilter) -> (f32, Option<[[f32; 4]; 4]>) {
-    let mut blur = 0f32;
-    let mut opacity = 1f32;
-    let mut steps: Vec<(u8, f32)> = Vec::new();
-    for f in filter.functions.iter() {
-        match *f {
-            FilterFunction::Blur(r) => blur = blur.hypot(r.max(0.)),
-            FilterFunction::Opacity(a) => opacity *= a.clamp(0., 1.),
-            f => steps.extend(step(f)),
-        }
-    }
-    steps.truncate(STEPS - usize::from(opacity < 1.));
-    if opacity < 1. {
-        steps.push((8, opacity));
-    }
-    if steps.is_empty() {
-        return (blur, None);
-    }
-    let mut params = [[0f32; 4]; 4];
-    for (i, (kind, amount)) in steps.iter().enumerate() {
-        params[i / 2][(i % 2) * 2] = f32::from(*kind);
-        params[i / 2][(i % 2) * 2 + 1] = *amount;
-    }
-    (blur, Some(params))
-}
-
 /// What a node paints with to look as a `CssFilter` does.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FilterPlan {
@@ -337,27 +307,7 @@ pub(crate) fn apply((kind, a): (u8, f32), [r, g, b]: [f32; 3]) -> [f32; 3] {
 pub(crate) fn filter_shader() -> Arc<crate::decoration::FillShader> {
     thread_local! {
         static SHADER: Arc<crate::decoration::FillShader> = crate::decoration::FillShader::new(
-            [STEP_WGSL, FILTER_LAYER_WGSL, STEPS_WGSL].concat(),
-            None,
-        );
-    }
-    SHADER.with(Arc::clone)
-}
-/// The layer shader `Styled::css_backdrop_filter` composites through: what
-/// lies behind the node (`zgx_backdrop`) through `filter_shader`'s steps,
-/// cut to the box's rounded corners, under the node's own paint. One for a
-/// thread: its pipeline is made once.
-pub(crate) fn backdrop_shader() -> Arc<crate::decoration::FillShader> {
-    thread_local! {
-        static SHADER: Arc<crate::decoration::FillShader> = crate::decoration::FillShader::new(
-            [STEP_WGSL, BACKDROP_LAYER_WGSL, STEPS_WGSL].concat(),
-            None,
-        );
-    }
-    SHADER.with(Arc::clone)
-}
-/// One colour step (`filter_shader`), clamped to 0 to 1 as CSS's are.
-const STEP_WGSL: &str = r#"fn zgx_filter_step(kind: f32, a: f32, c: vec3<f32>) -> vec3<f32> {
+            "fn zgx_filter_step(kind: f32, a: f32, c: vec3<f32>) -> vec3<f32> {
     let k = i32(kind + 0.5);
     var o = c;
     let luma = vec3(0.2126, 0.7152, 0.0722);
@@ -391,9 +341,7 @@ const STEP_WGSL: &str = r#"fn zgx_filter_step(kind: f32, a: f32, c: vec3<f32>) -
     }
     return clamp(o, vec3(0.0), vec3(1.0));
 }
-"#;
-/// `filter_shader`'s `layer`: the layer's pixel through the steps.
-const FILTER_LAYER_WGSL: &str = r#"fn layer(input: LayerInput) -> vec4<f32> {
+fn layer(input: LayerInput) -> vec4<f32> {
     var c = input.color;
     for (var i = 0; i < 4; i++) {
         let p = input.params[i];
@@ -408,42 +356,17 @@ const FILTER_LAYER_WGSL: &str = r#"fn layer(input: LayerInput) -> vec4<f32> {
     }
     return c;
 }
-"#;
-/// `backdrop_shader`'s `layer`: the backdrop through the steps, its
-/// coverage of the box's rounded corners antialiased over a pixel, and the
-/// layer's pixel over it (straight alpha).
-const BACKDROP_LAYER_WGSL: &str = r#"fn layer(input: LayerInput) -> vec4<f32> {
-    var c = zgx_backdrop(input.p);
-    for (var i = 0; i < 4; i++) {
-        let p = input.params[i];
-        if p.x < 0.5 {
-            break;
-        }
-        c = zgx_filter_steps(p.xy, c);
-        if p.z < 0.5 {
-            break;
-        }
-        c = zgx_filter_steps(p.zw, c);
-    }
-    let half = input.size * 0.5;
-    let q = input.p - half;
-    let r = select(select(input.radii.w, input.radii.z, q.x > 0.0), select(input.radii.x, input.radii.y, q.x > 0.0), q.y < 0.0);
-    let d = abs(q) - half + vec2(r);
-    let sdf = length(max(d, vec2(0.0))) + min(max(d.x, d.y), 0.0) - r;
-    let under = c.a * clamp(0.5 - sdf * input.scale, 0.0, 1.0);
-    let top = input.color;
-    let a = top.a + under * (1.0 - top.a);
-    let rgb = (top.rgb * top.a + c.rgb * under * (1.0 - top.a)) / max(a, 0.00001);
-    return vec4(rgb, a);
-}
-"#;
-/// The steps `filter_shader` and `backdrop_shader` take from their uniforms.
-const STEPS_WGSL: &str = r#"fn zgx_filter_steps(step: vec2<f32>, c: vec4<f32>) -> vec4<f32> {
+fn zgx_filter_steps(step: vec2<f32>, c: vec4<f32>) -> vec4<f32> {
     if step.x > 7.5 {
         return vec4(c.rgb, c.a * step.y);
     }
     return vec4(zgx_filter_step(step.x, step.y, c.rgb), c.a);
-}"#;
+}",
+            None,
+        );
+    }
+    SHADER.with(Arc::clone)
+}
 
 /// The index of the `)` closing the `(` at `open`.
 fn closing(text: &str, open: usize) -> Option<usize> {
@@ -697,25 +620,6 @@ mod tests {
         assert_eq!(before.color, Color(255, 0, 0, 255));
         let after = shadow("drop-shadow(2px 3px 8px #ff0000) invert(1) opacity(0.5)");
         assert_eq!(after.color, Color(0, 255, 255, 128));
-    }
-
-    /// As a backdrop filter: its blur the backdrop blur, every colour step
-    /// in the shader's uniforms (brightness alone too: there's no layer to
-    /// spare), its opacity last, a drop shadow nothing.
-    #[test]
-    fn a_backdrop_filter_plans_its_blur_and_steps() {
-        let plan = |css: &str| backdrop_plan(&CssFilter::parse(css).unwrap());
-        assert_eq!(plan("blur(3px)"), (3., None));
-        assert_eq!(plan("drop-shadow(2px 3px 8px #ff0000)"), (0., None));
-        let (blur, params) = plan("opacity(0.5) blur(2px) brightness(0.5) invert(1)");
-        assert_eq!(blur, 2.);
-        assert_eq!(
-            params,
-            Some([[1., 0.5, 6., 1.], [8., 0.5, 0., 0.], [0.; 4], [0.; 4]])
-        );
-        // The shader's source reads what lies behind.
-        assert!(backdrop_shader().reads_backdrop());
-        assert!(!filter_shader().reads_backdrop());
     }
 
     /// Each step clamps before the next, as CSS's do.
