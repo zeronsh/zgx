@@ -147,6 +147,12 @@ pub struct ShapeBuffer {
     /// reads for Han's fonts: written only where a run has Han.
     pub(crate) han: u32,
 
+    /// zgx: the language the run being shaped says it is in, where its text
+    /// says one (`FontFeatures::said_language`, HTML's `lang`), for the
+    /// platform's fallback (`FontSystem::platform_face`): its script's
+    /// standard font first. Written for each run beyond ASCII.
+    pub(crate) said: u32,
+
     /// zgx: whether the line being shaped holds an inline box
     /// (`BufferLine::set_inline_boxes`), for its words: false outside
     /// `BufferLine::shape`.
@@ -451,6 +457,7 @@ fn hinted(attrs_list: &AttrsList, han: u32) -> Option<AttrsList> {
         let mut features = attrs.font_features.clone();
         if features.han() == HAN_NONE {
             features.set(FontFeatures::HAN, han);
+            features.set(FontFeatures::HAN_HINTED, 1);
         }
         AttrsOwned::new(&attrs.as_attrs().font_features(features))
     };
@@ -894,6 +901,7 @@ fn shape_run(
     let run = &line[start_run..end_run];
     let emoji = !run.is_ascii() && {
         font_system.shape_buffer.family = true;
+        font_system.shape_buffer.said = attrs_list.get_span(start_run).font_features.said_language();
         run_scripts(
             run,
             &mut scripts,

@@ -316,7 +316,7 @@ pub(crate) struct Platform {
     /// How many of its faces for a word's characters the search under way
     /// has given (`FontFallbackIter::next_platform`).
     pub(crate) next: usize,
-    faces: HashMap<(char, u16, u16, Option<fontdb::ID>), Option<(fontdb::ID, u16)>>,
+    faces: HashMap<(char, u16, u16, Option<fontdb::ID>, u32), Option<(fontdb::ID, u16)>>,
 }
 
 /// zgx patch: a face the platform's fallback picked (`set_platform_fallback`).
@@ -723,8 +723,10 @@ impl FontSystem {
     }
 
     /// zgx patch: the face the platform's fallback gives `c` at `weight` and
-    /// `size` (pixels), from the run's face `base`, loaded into the database
-    /// if it isn't, and the weight to instance it at; asked once each.
+    /// `size` (pixels), from the run's face `base`, in a text saying it is in
+    /// language `said` (`FontFeatures::said_language`, 0 for none), loaded
+    /// into the database if it isn't, and the weight to instance it at;
+    /// asked once each.
     #[cfg(feature = "std")]
     pub(crate) fn platform_face(
         &mut self,
@@ -732,25 +734,29 @@ impl FontSystem {
         weight: u16,
         size: u16,
         base: Option<fontdb::ID>,
+        said: u32,
     ) -> Option<(fontdb::ID, u16)> {
-        if let Some(known) = self.platform.as_ref()?.faces.get(&(c, weight, size, base)) {
+        let key = (c, weight, size, base, said);
+        if let Some(known) = self.platform.as_ref()?.faces.get(&key) {
             return *known;
         }
         // (Out while the database may load a file, then back.)
         let mut platform = self.platform.take()?;
-        // The locale's standard font first, as Chrome tries its per-script
-        // standard font (`webkit.webprefs.fonts.standard.<script>`, by the
-        // content's language) before the platform's; matched by family at
-        // the weight as CSS matches it. The locale is the font system's own,
-        // made with it, so what is kept stands for it.
-        let standard = ((platform.standard)(&self.locale).iter()).find_map(|family| {
+        // The language's standard font first, as Chrome tries its
+        // per-script standard font (`webkit.webprefs.fonts.standard.<script>`,
+        // by the content's language) before the platform's; matched by family
+        // at the weight as CSS matches it. The language is the text's own
+        // where it says one (`lang`), else the font system's, made with it,
+        // so what is kept stands for it.
+        let locale = said_locale(said).unwrap_or(&self.locale);
+        let standard = ((platform.standard)(locale).iter()).find_map(|family| {
             let id = self.query_face(Family::Name(family), fontdb::Weight(weight), Style::Normal)?;
             let mut one = [0; 4];
             let holds = self.family_face_covers_in_word(id, fontdb::Weight(weight), c.encode_utf8(&mut one));
             (holds == Some(1)).then_some((id, weight))
         });
         if standard.is_some() {
-            platform.faces.insert((c, weight, size, base), standard);
+            platform.faces.insert(key, standard);
             self.platform = Some(platform);
             return standard;
         }
@@ -783,7 +789,7 @@ impl FontSystem {
             })?;
             Some((id, face.weight))
         });
-        platform.faces.insert((c, weight, size, base), found);
+        platform.faces.insert(key, found);
         self.platform = Some(platform);
         found
     }
@@ -1375,5 +1381,20 @@ mod han_locale_tests {
         ] {
             assert_eq!(han_locale(locale), han, "{locale}");
         }
+    }
+}
+
+/// zgx: the locale a text saying it is in language `said` stands for
+/// (`FontFeatures::HAN`: 1 Japanese, 2 Korean, 4 simplified, 5 traditional
+/// and 6 Hong Kong Chinese), for its script's standard font; none for
+/// another language or none said.
+fn said_locale(said: u32) -> Option<&'static str> {
+    match said {
+        1 => Some("ja"),
+        2 => Some("ko"),
+        4 => Some("zh-Hans"),
+        5 => Some("zh-Hant"),
+        6 => Some("zh-HK"),
+        _ => None,
     }
 }
