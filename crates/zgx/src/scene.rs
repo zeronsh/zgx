@@ -2462,8 +2462,11 @@ fn viewed_map(node: &Node, bounds: Rect) -> crate::affine::Projective {
 }
 /// `Scene::raster_transform` of a node seen past its own transform: as
 /// its own, unless a CSS transform maps it (`Seen::own`), then its map's
-/// scale where its centre lands, where that magnifies (drawn smaller or turned, its raster is the box's own, as
-/// Chrome's is).
+/// scale where its centre lands, where that magnifies, or either way with
+/// depth that flattens to an upright scale (`Scene::composited_in_depth`): Chrome
+/// rasterizes such a layer at the scale it shows at. Drawn smaller in the
+/// plane, turned or in perspective, its raster is the box's own, as
+/// Chrome's is.
 #[cold]
 #[inline(never)]
 fn seen_raster(node: &Node) -> LocalTransform {
@@ -2474,6 +2477,7 @@ fn seen_raster(node: &Node) -> LocalTransform {
     {
         return local;
     }
+    let deep = in_depth(node);
     let b = node.bounds;
     let map = node.projective(b);
     let (cx, cy) = (b.x + b.width / 2., b.y + b.height / 2.);
@@ -2491,13 +2495,25 @@ fn seen_raster(node: &Node) -> LocalTransform {
     };
     let magnification = crate::css_transform::decompose(derivative)
         .map_or(1., |parts| parts.scale.0.abs().max(parts.scale.1.abs()));
-    match magnification > 1. && magnification.is_finite() {
+    // With depth that flattens to a scale, upright with nothing of
+    // perspective left (`translateZ`, `scale3d`): at its scale smaller too,
+    // as Chrome rasterizes it; turned or in perspective, its own.
+    let flat = deep && map.px == 0. && map.py == 0. && map.b == 0. && map.c == 0.;
+    match (magnification > 1. || flat && magnification > 0.) && magnification.is_finite() {
         true => LocalTransform {
             scale: (magnification, magnification),
             ..LocalTransform::IDENTITY
         },
         false => local,
     }
+}
+/// Whether a CSS transform with depth maps `node` (`Seen::own`, not
+/// planar: `translateZ`, `perspective()`, a turn about x or y).
+fn in_depth(node: &Node) -> bool {
+    (node.local.as_deref())
+        .and_then(|local| local.seen.as_deref())
+        .and_then(|seen| seen.own)
+        .is_some_and(|own| !own.is_planar())
 }
 /// What maps a node shown as nothing (`Local::hides`): all of it to its
 /// origin, as a scale of 0 does, so it and what it holds paint nothing and
@@ -10399,6 +10415,13 @@ impl Scene {
     pub(crate) fn has_css_transforms(&self) -> bool {
         (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
             .is_some_and(|seen| !seen.css.is_empty())
+    }
+    /// Whether a CSS transform with depth maps `id`: Chrome composites its
+    /// layer apart, rasterized at the scale it shows at (`raster_transform`)
+    /// and its texels counted from its own box, not the window's pixels.
+    #[doc(hidden)]
+    pub fn composited_in_depth(&self, id: NodeId) -> bool {
+        in_depth(self.node(id))
     }
     /// Its CSS transform (`set_css_transform`).
     #[doc(hidden)]

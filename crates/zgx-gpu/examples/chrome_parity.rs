@@ -1487,6 +1487,15 @@ fn render(dir: &std::path::Path, scale: f32) {
         let damage = ui.scene.borrow_mut().flush().damage;
         gpu.render(&ui.scene.borrow(), &damage).unwrap();
         let pixels = gpu.readback().unwrap();
+        // `ZGX_PARITY_LAYERS=1`: what its layers' textures hold, to weigh a
+        // change of how finely they rasterize.
+        if std::env::var_os("ZGX_PARITY_LAYERS").is_some() {
+            let stats = gpu.debug_cache_stats();
+            eprintln!(
+                "layers {}@{scale}x: {} textures, {} bytes",
+                scene.name, stats.layer_textures, stats.layer_bytes
+            );
+        }
         std::fs::write(
             dir.join(format!("{}@{scale}x.zgx.json", scene.name)),
             geometry(
