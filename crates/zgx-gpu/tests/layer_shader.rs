@@ -289,6 +289,41 @@ fn css_clip_paths_cut_to_their_shapes() {
     assert_eq!(pixel(&p, 10, 10)[3], 0);
 }
 
+/// A clip path's shape lies on its box as laid out, not as drawn on whole
+/// pixels (as Chrome's reference box keeps its fractions): a box 10 points
+/// in at 1.25x lies from 12.5 pixels, drawn from 13; cut 25 points in, its
+/// edge is at 43.75, a quarter of pixel 43, not at 44.25.
+#[test]
+fn a_clip_path_lies_on_its_box_as_laid_out() {
+    use zgx::compose::prelude::*;
+    use zgx::decoration::CssClipPath;
+    use zgx::widgets::Ui;
+    let _gpu = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    gpu.set_scale_factor(1.25);
+    let mut ui = Ui::new(SIZE as f32 / 1.25, SIZE as f32 / 1.25);
+    ui.scene.borrow_mut().set_pixel_scale(1.25);
+    ui.mount(
+        div().pl(10.).pt(10.).child(
+            div()
+                .bg(RED)
+                .size(80., 40.)
+                .css_clip_path(CssClipPath::parse("inset(0 0 0 25px)").unwrap()),
+        ),
+    );
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let p = gpu.readback().unwrap();
+    let row: Vec<u8> = (41..47).map(|x| pixel(&p, x, 40)[3]).collect();
+    assert!(
+        (54..=74).contains(&row[2]),
+        "a quarter of pixel 43: {row:?}"
+    );
+    assert_eq!(&row[3..], [255; 3], "all of 44 on: {row:?}");
+    assert_eq!(&row[..2], [0; 2], "{row:?}");
+}
+
 /// Its pixels what lies behind it, moved along by `params[0].x` points (a
 /// shift of the backdrop), or as it is where that's 0.
 const SHIFTED_BACKDROP: &str = "

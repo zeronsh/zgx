@@ -151,8 +151,10 @@ impl CssClipPath {
     /// The mask showing what it keeps of a node `size` large, its border
     /// `borders` and padding `padding` wide and its corners `corners`, a
     /// texel to a device pixel at `scale`: where the shape lies, its edges'
-    /// coverage exact (as Chrome's are antialiased). `None` where it keeps
-    /// nothing.
+    /// coverage exact (as Chrome's are antialiased). Its shape lies `shift`
+    /// from the node's corner as drawn: where the box was laid out, off the
+    /// whole pixels it is drawn on, as Chrome keeps a clip path's reference
+    /// box. `None` where it keeps nothing.
     pub(crate) fn mask(
         &self,
         size: (f32, f32),
@@ -160,8 +162,14 @@ impl CssClipPath {
         padding: Insets,
         corners: Corners,
         scale: f32,
+        shift: (f32, f32),
     ) -> Option<crate::scene::ImageMask> {
-        let (rings, even_odd) = self.rings(size, borders, padding, corners, scale)?;
+        let (mut rings, even_odd) = self.rings(size, borders, padding, corners, scale)?;
+        if shift != (0., 0.) {
+            for (x, y) in rings.iter_mut().flatten() {
+                (*x, *y) = (*x + shift.0, *y + shift.1);
+            }
+        }
         // Its texels: where the rings lie, on the device's pixels, no
         // further than a box's size past the node's.
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -1106,6 +1114,7 @@ mod tests {
                     Insets::all(10.),
                     Corners::all(0.),
                     scale,
+                    (0., 0.),
                 )
                 .unwrap()
         };
@@ -1137,7 +1146,8 @@ mod tests {
                     Insets::default(),
                     Insets::default(),
                     Corners::all(0.),
-                    1.
+                    1.,
+                    (0., 0.),
                 )
                 .is_none()
         );
