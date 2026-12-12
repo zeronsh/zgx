@@ -80,4 +80,58 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
    `fontName` and `displayName` (".AppleSystemUIFontBold", "System Font
    Bold").
 
+10. A `Role::PasswordInput` (`src/node.rs`) tells of its text what an
+    NSSecureTextField does and no more: its value is AppKit's mask, a U+F79A
+    a character; it has its selection (not settable), `AXBoundsForRange` and
+    `AXReplaceRangeWithText`, and no character count, selected text, lines,
+    style runs or strings (`is_secure_hidden`). AppKit lists an element's
+    attributes, parameterized attributes and settable ones from the methods
+    it responds to, so `respondsToSelector:` answers no for those, besides
+    `isAccessibilitySelectorAllowed:`. `NSAccessibilityElement` has no
+    `accessibilityIsAttributeSettable:` to call on: overriding it aborts.
+
+11. A text field's text interface is an NSTextField's and NSTextView's
+    (`src/node.rs`): `setAccessibilitySelectedText:` types over the
+    selection (`Action::ReplaceSelectedText`); a `MultilineTextInput` has
+    `AXSelectedTextRanges` (its one selection), settable;
+    `AXVisibleCharacterRange` is the characters from its top left to its
+    bottom right; `AXRTFForRange` is the range in each run's font
+    (`ns_font`) and colour. `AXShowMenu` asks for `Action::ShowContextMenu`
+    where a node has it, before `Action::Expand`; a one-line field's
+    `Action::Click` is `AXConfirm` (Return in it, as an NSTextField sends
+    its action), not `AXPress` (`confirms`). `AXRangeForLine` past the last
+    line still gives [0, 0]: AppKit's own field gives an error there, which
+    the protocol method cannot.
+
+12. An element tells what AppKit's own controls do and no more (`src/node.rs`,
+    `allows`, which `isAccessibilitySelectorAllowed:` asks): a subrole,
+    orientation, minimum and maximum, requirement, selected children, linked
+    elements and value only where it has them (no selected children on a
+    radio group, pop-up or combo box, which tell their choice by value); a
+    placeholder on a one-line text field (as an NSTextField has, empty or
+    not; not a stepper); text attributes on text alone; a radio button's
+    state by its value, not `AXSelected`. AppKit lists parameterized
+    attributes and settable ones from the methods an element responds to,
+    never asking `isAccessibilitySelectorAllowed:`, so `respondsToSelector:`
+    asks `allows` for those (`gated`: selectors taking an argument alone),
+    reading the tree with `try_borrow`: an element asked during an update
+    answers as its class does. A plain attribute's getter must not be gated
+    there: AppKit asks `respondsToSelector:` of it once for the class, of
+    the first element it meets (the window), so a text getter gated there
+    left every text field without it. Every element had
+    told an unknown subrole and orientation, empty bounds and the rest, and
+    a button or check box a settable value.
+
+13. Values are AppKit's types (`src/node.rs`, `Value::State`): a toggle's and
+    a tab's state an integer, 0 off, 1 on, 2 mixed, as NSButton's
+    `NSControlStateValue` (they were booleans); a spin button's value its
+    number ahead of its field's text, as an NSStepper's is.
+14. A typed key is told as AppKit's field editor tells it
+    (`src/event.rs`, `node_updated`): a field whose own value changed with
+    its runs raises one `AXValueChanged`, not one for its runs and another
+    for itself (zgx gives a field its value as well as its runs; upstream's
+    fields have runs alone); a secure field raises no
+    `AXSelectedTextChanged`, as an NSSecureTextField raises none. AppKit's
+    field editor raises no userInfo with either (the survey's `echo`).
+
 Drop the patch when an upstream release does the same.
