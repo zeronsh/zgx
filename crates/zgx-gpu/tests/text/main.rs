@@ -68,6 +68,8 @@ mod strike_scaled;
 #[cfg(target_os = "macos")]
 #[path = "../synthetic_bold.rs"]
 mod synthetic_bold;
+#[path = "../tab_stops.rs"]
+mod tab_stops;
 #[path = "../text_scripts.rs"]
 mod text_scripts;
 #[path = "../text_selection.rs"]
