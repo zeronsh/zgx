@@ -871,11 +871,16 @@ fn a_shadow_list_lies_first_on_top() {
 /// A square box 100 points wide at (20, 20) on a clear page, its `insets`
 /// and its `shadow`, rendered.
 fn shadowed_box(insets: &[BoxShadow], shadow: Option<BoxShadow>) -> Vec<u8> {
+    rounded_shadowed_box(insets, shadow, 0.)
+}
+/// `shadowed_box` rounded `radius`.
+fn rounded_shadowed_box(insets: &[BoxShadow], shadow: Option<BoxShadow>, radius: f32) -> Vec<u8> {
     let mut scene = Scene::new(140., 140.);
     scene.append(
         scene.root(),
         NodeKind::Quad(QuadStyle {
             fill: Color(255, 255, 255, 255),
+            radius,
             shadow,
             decoration: Some(Arc::new(Decoration {
                 inset_shadows: Some(Arc::from(insets)),
@@ -928,6 +933,56 @@ fn an_inset_shadow_lies_where_its_hole_leaves_the_box() {
     let spread = |spread| grey(&shadowed_box(&[black(0., 0., 4., spread)], None), 70, 20);
     let (none, less) = (spread(0.), spread(-4.));
     assert!(less > none + 40, "{less} vs {none}");
+}
+
+/// A blurred inset shadow is its box less the hole blurred, as Chrome
+/// blurs it: near a square box's corner, both sides' shadow (one less the
+/// product of the hole's two blurred spans), and round a rounded one's, the
+/// hole's shape blurred. The hole's distance alone gave a pixel only its
+/// nearer side's, lighter by up to a tenth.
+#[test]
+fn a_blurred_inset_shadow_is_the_hole_blurred() {
+    let _gpu_fixture = gpu_fixture();
+    let sigma = 8_f64;
+    let gaussian = |d: f64| {
+        (-d * d / (2. * sigma * sigma)).exp() / (sigma * (2. * std::f64::consts::PI).sqrt())
+    };
+    // What of the hole (the box, rounded `radius`) a Gaussian about the
+    // pixel at (`x`, `y`) covers, summed over a fine grid.
+    let covered = |radius: f64, x: usize, y: usize| {
+        let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
+        let inside = |qx: f64, qy: f64| {
+            let (dx, dy) = (
+                (qx - 70.).abs() - (50. - radius),
+                (qy - 70.).abs() - (50. - radius),
+            );
+            dx.max(0.).hypot(dy.max(0.)) + dx.max(dy).min(0.) - radius <= 0.
+        };
+        let step = 0.25;
+        let mut sum = 0.;
+        let reach = (4. * sigma / step) as i32;
+        for j in -reach..reach {
+            for i in -reach..reach {
+                let (qx, qy) = (px + (i as f64 + 0.5) * step, py + (j as f64 + 0.5) * step);
+                if inside(qx, qy) {
+                    sum += gaussian(qx - px) * gaussian(qy - py) * step * step;
+                }
+            }
+        }
+        sum
+    };
+    for radius in [0., 30.] {
+        let pixels = rounded_shadowed_box(&[black(0., 0., sigma as f32, 0.)], None, radius);
+        // (Inside the rounded box's curve too.)
+        for (x, y) in [(32, 32), (40, 26), (70, 23), (26, 45), (45, 30), (24, 70)] {
+            let expected = 255. * covered(radius as f64, x, y);
+            let grey = f64::from(pixels[(y * 140 + x) * 4 + 1]);
+            assert!(
+                (grey - expected).abs() <= 2.5,
+                "rounded {radius}, ({x}, {y}): {grey}, the hole blurred {expected:.1}"
+            );
+        }
+    }
 }
 
 /// A sharp shadow's edge half across a pixel covers half of it, on its far
