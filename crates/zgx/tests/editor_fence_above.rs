@@ -312,7 +312,8 @@ fn a_fence_typed_above_lines_makes_them_its_block() {
             (start + 20, start + 20),
         );
         let caret = e.scene.borrow().transformed_bounds(editor.caret);
-        checks.near("the caret is drawn at it", caret.x, r.x);
+        // The bar centred on its place.
+        checks.near("the caret is drawn at it", caret.x + caret.width / 2., r.x);
         checks.near("the caret is drawn on its row", caret.y, r.y);
     }
     reference.set_group_scroll(GROUP, 24.);
@@ -422,7 +423,8 @@ fn a_fence_deleted_above_lines_makes_them_prose() {
             (start + 20, start + 20),
         );
         let caret = e.scene.borrow().transformed_bounds(editor.caret);
-        checks.near("the caret is drawn at it", caret.x, r.x);
+        // The bar centred on its place.
+        checks.near("the caret is drawn at it", caret.x + caret.width / 2., r.x);
     }
     editor.scroll_to_line(22, zgx::compose::RowAlign::Start);
     reference.scroll_to_line(22, zgx::compose::RowAlign::Start);

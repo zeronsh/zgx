@@ -2785,9 +2785,10 @@ impl View {
         self.rare_mut().selectable = Some(selectable);
         self
     }
-    /// The highlight behind this selectable region's selected text, in place
-    /// of the theme's `selection` (and `selection.inactive`), as CSS's
-    /// `::selection { background }` does. For a selectable view.
+    /// The highlight behind this selectable region's or editor's selected
+    /// text, in place of the theme's `selection` (and `selection.inactive`),
+    /// as CSS's `::selection { background }` does. For a selectable view or
+    /// an editor.
     pub fn selection_color(self, color: crate::scene::Color) -> Self {
         self.selection_color_when(move || color)
     }
@@ -2802,7 +2803,7 @@ impl View {
             .background = Some(Box::new(color));
         self
     }
-    /// The colour of this selectable region's selected text, in place of
+    /// The colour of this selectable region's or editor's selected text, in place of
     /// the theme's `selection.text`, as CSS's `::selection { color }` does;
     /// transparent keeps each glyph's own. Glyphs recolour as they are laid
     /// out: nothing is shaped again.
@@ -2817,9 +2818,10 @@ impl View {
         self.rare_mut().selection_style.get_or_insert_default().text = Some(Box::new(color));
         self
     }
-    /// The corner radius of this selectable region's highlight, in place of
-    /// the theme's `selection.radius`, at most half a line; 0 draws its lines
-    /// as plain rectangles. For a selectable view.
+    /// The corner radius of this selectable region's or editor's highlight,
+    /// in place of the theme's `selection.radius`, at most half a line; 0
+    /// draws its lines as plain rectangles. For a selectable view or an
+    /// editor.
     pub fn selection_radius(self, radius: f32) -> Self {
         self.selection_radius_when(move || radius)
     }
@@ -9299,6 +9301,12 @@ fn open_element(
         ),
         Some(false) => ui.scene.borrow_mut().set_user_select(root, Some(false)),
         None => {}
+    }
+    // An editor's own selection colours (CSS's `::selection` on a field).
+    if let Some(editor) = &editor
+        && let Some(style) = rare.as_deref_mut().and_then(|r| r.selection_style.take())
+    {
+        crate::selection::style_editor(ui, root, editor.clone(), *style);
     }
     let own_focusable = rare.as_deref().and_then(|r| r.focusable);
     let focusable =
