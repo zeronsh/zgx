@@ -574,10 +574,14 @@ impl NodeWrapper<'_> {
         if index != 0 {
             return String::new();
         }
-        String::from(if self.0.is_clickable(&filter) {
-            "click"
-        } else {
+        // zgx patch: a text field's one action is "activate" (Return in
+        // it), as a GtkEntry's is.
+        String::from(if !self.0.is_clickable(&filter) {
             ""
+        } else if self.0.is_text_input() {
+            "activate"
+        } else {
+            "click"
         })
     }
 
