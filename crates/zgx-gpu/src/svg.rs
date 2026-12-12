@@ -267,6 +267,157 @@ mod tests {
         assert!(Arc::ptr_eq(&third, &fourth));
         assert_eq!(cache.rasterizations(), 1);
     }
+    /// An SVG's gradients dithered as Chrome's (Skia's 8×8 ordered dither),
+    /// in phase with its raster's own pixels: halfway between two levels,
+    /// its first pixel, where the pattern is lowest, rounds down, (7, 7),
+    /// where it is highest, up, and the pattern repeats every 8.
+    #[test]
+    fn svg_gradients_dither_from_their_rasters_first_pixel() {
+        let mut scene = Scene::new(100., 100.);
+        // Across 200000 units, three levels apart: half a level over 200 here.
+        let source = Arc::new(
+            SvgData::new(
+                &b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>\
+                <linearGradient id='g' gradientUnits='userSpaceOnUse' x1='0' y1='-100000' x2='0' y2='100000'>\
+                <stop offset='0' stop-color='rgb(199,0,0)'/><stop offset='1' stop-color='rgb(202,0,0)'/>\
+                </linearGradient><rect width='16' height='16' fill='url(#g)'/></svg>"[..],
+            )
+            .unwrap(),
+        );
+        let node = scene.append(
+            scene.root(),
+            NodeKind::Svg(source.clone()),
+            Default::default(),
+        );
+        let image = SvgCache::default()
+            .get(node, &source, 16., 16., 1.)
+            .unwrap();
+        let red = |x: usize, y: usize| image.pixels()[(y * 16 + x) * 4];
+        assert_eq!((red(0, 0), red(7, 7)), (200, 201));
+        let (mut low, mut high) = (0, 0);
+        for y in 0..16 {
+            for x in 0..16 {
+                assert_eq!(red(x, y), red(x % 8, y % 8), "at ({x}, {y})");
+                match red(x, y) {
+                    200 => low += 1,
+                    201 => high += 1,
+                    other => panic!("{other} at ({x}, {y})"),
+                }
+            }
+        }
+        assert!(low >= 96 && high >= 96, "dithered: {low} and {high}");
+    }
+    /// A gradient of one colour, dithered, is tiny-skia's fill of that
+    /// colour, pixel for pixel: covering what it covers and blended over
+    /// what is there as it blends (the dither never moves a whole level).
+    /// Filled, radial, a dashed stroke, a hairline, and translucent over the
+    /// rest.
+    #[test]
+    fn svg_gradients_cover_and_blend_as_tiny_skias_fills() {
+        let draw = |paint: [&str; 3]| {
+            let doc = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'>\
+                <linearGradient id='a'><stop offset='0' stop-color='rgb(200,40,90)'/>\
+                <stop offset='1' stop-color='rgb(200,40,90)'/></linearGradient>\
+                <radialGradient id='b' fx='0.3'><stop offset='0' stop-color='rgb(200,40,90)'/>\
+                <stop offset='1' stop-color='rgb(200,40,90)'/></radialGradient>\
+                <linearGradient id='t' x2='0' y2='1'>\
+                <stop offset='0' stop-color='rgb(200,40,90)' stop-opacity='0.6'/>\
+                <stop offset='1' stop-color='rgb(200,40,90)' stop-opacity='0.6'/></linearGradient>\
+                <rect x='1' y='1.3' width='10.5' height='7.3' fill='{0}'/>\
+                <circle cx='20' cy='8' r='6.3' fill='{1}'/>\
+                <path d='M2 14C8 24 16 10 28 20' fill='none' stroke='{0}' stroke-width='2.5' stroke-dasharray='3 2'/>\
+                <path d='M2 26L28 30' stroke='{0}' stroke-width='0.5'/>\
+                <rect x='4.5' y='4.2' width='20' height='20' fill='{2}'/></svg>",
+                paint[0], paint[1], paint[2]
+            );
+            let mut scene = Scene::new(100., 100.);
+            let source = Arc::new(SvgData::new(doc.as_bytes()).unwrap());
+            let node = scene.append(
+                scene.root(),
+                NodeKind::Svg(source.clone()),
+                Default::default(),
+            );
+            let image = SvgCache::default()
+                .get(node, &source, 48., 48., 1.)
+                .unwrap();
+            image.pixels().to_vec()
+        };
+        let solid = draw([
+            "rgb(200,40,90)",
+            "rgb(200,40,90)",
+            "rgb(200,40,90)' fill-opacity='0.6",
+        ]);
+        let dithered = draw(["url(#a)", "url(#b)", "url(#t)"]);
+        let lit = solid.chunks(4).filter(|p| p[3] > 0).count();
+        assert!(lit > 1000, "{lit}");
+        let premultiplied = |p: &[u8]| -> [u32; 4] {
+            std::array::from_fn(|k| match k {
+                3 => p[3] as u32,
+                _ => (p[k] as u32 * p[3] as u32 + 127) / 255,
+            })
+        };
+        for (i, (s, d)) in solid.chunks(4).zip(dithered.chunks(4)).enumerate() {
+            let (x, y) = (i % 48, i / 48);
+            // The hairline (from row 38) a level apart at most: tiny-skia
+            // scales its paint by its width before its coverage, rounding
+            // twice, where its coverage drawn opaque holds both at once.
+            match y < 38 {
+                true => assert_eq!(s, d, "at ({x}, {y})"),
+                false => {
+                    let (s, d) = (premultiplied(s), premultiplied(d));
+                    let apart = s.iter().zip(&d).map(|(s, d)| s.abs_diff(*d)).max();
+                    assert!(apart <= Some(1), "at ({x}, {y}): {s:?}, dithered {d:?}");
+                }
+            }
+        }
+    }
+    /// Dithered, a gradient is tiny-skia's undithered one but for its
+    /// rounding (tiny-skia's integer pipeline a level off the exact colour
+    /// itself in places): within two levels everywhere, and seldom past
+    /// one, across stops (three, unevenly placed, one translucent), spread
+    /// by reflecting and repeating, and radial from a focal point off its
+    /// centre.
+    #[test]
+    fn svg_gradients_dithered_are_tiny_skias_within_a_level() {
+        let doc = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'>\
+            <linearGradient id='r' x2='0.3' spreadMethod='reflect'>\
+            <stop offset='0.1' stop-color='#f59e0b'/><stop offset='0.35' stop-color='#10b981'/>\
+            <stop offset='0.9' stop-color='#7c3aed' stop-opacity='0.5'/></linearGradient>\
+            <radialGradient id='p' fx='0.3' fy='0.35' r='0.3' spreadMethod='repeat'>\
+            <stop offset='0' stop-color='#fef3c7'/><stop offset='0.6' stop-color='#1e3a8a'/>\
+            <stop offset='1' stop-color='#be185d'/></radialGradient>\
+            <rect width='40' height='18' fill='url(#r)'/>\
+            <rect y='20' width='40' height='20' fill='url(#p)'/></svg>";
+        let tree =
+            resvg::usvg::Tree::from_data(doc.as_bytes(), &Default::default(), &Default::default())
+                .unwrap();
+        let transform = tiny_skia::Transform::from_scale(2., 2.);
+        let draw = |dithered: bool| {
+            let mut pixmap = tiny_skia::Pixmap::new(80, 80).unwrap();
+            match dithered {
+                true => resvg::render_dithered(&tree, transform, &mut pixmap.as_mut(), (0, 0)),
+                false => resvg::render(&tree, transform, &mut pixmap.as_mut()),
+            }
+            pixmap.take()
+        };
+        let (plain, dithered) = (draw(false), draw(true));
+        let (mut apart, mut far) = (0, 0);
+        for (i, (p, d)) in plain.chunks(4).zip(dithered.chunks(4)).enumerate() {
+            let most = p.iter().zip(d).map(|(p, d)| p.abs_diff(*d)).max().unwrap();
+            assert!(
+                most <= 2,
+                "at ({}, {}): {p:?}, dithered {d:?}",
+                i % 80,
+                i / 80
+            );
+            apart += usize::from(most > 0);
+            far += usize::from(most > 1);
+        }
+        // Dithered: many a level off tiny-skia's rounding, few two.
+        assert!(apart > 80 * 80 / 8, "{apart}");
+        assert!(far < 80 * 80 / 50, "{far} two levels apart");
+    }
     /// A box snapped to whole pixels (24 points at 1.25x: 30 pixels, in
     /// floats a hair over) is rasterized at those pixels, not one more.
     #[test]
