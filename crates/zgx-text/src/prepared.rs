@@ -49,6 +49,11 @@ const UNDRAWN_BUDGET: usize = 64 * 1024;
 /// put it just past the budget again (a 54-character label: every frame, and
 /// once in 7 with this).
 const UNDRAWN_KEPT: usize = UNDRAWN_BUDGET / 2;
+/// Of undrawn paragraphs past `UNDRAWN_KEPT` (`Entry::wrapped`), the
+/// measurements kept (compacts, or a mixed-direction paragraph's `Mixed`,
+/// with `Entry::compact_bytes`): about 8 bytes a character, so some 30
+/// paragraphs of 1000 characters, at rest too.
+const UNDRAWN_MEASURED: usize = 256 * 1024;
 /// Estimated bytes per character of shaped lines: a shape glyph and a layout
 /// glyph (96 + 88 bytes), and words and line text.
 const SHAPED_BYTES_PER_CHAR: usize = 190;
@@ -412,7 +417,9 @@ struct Compact {
     end: u32,
     words: u32,
     /// Every line's spans, as ranges of `words` (inline for the usual one:
-    /// a compact is made for every new text).
+    /// a compact is made for every new text). A span whose direction is
+    /// not its line's has its range backwards (`end..start`): cosmic-text
+    /// fits its words last to first.
     spans: smallvec::SmallVec<[Range<u32>; 1]>,
     /// Per line: its spans, as a range of `spans`, and the height it takes
     /// when empty.
@@ -469,11 +476,33 @@ impl Compact {
         }
     }
     /// The measurements of shaped `lines`, or None where arithmetic over them
-    /// would not match cosmic-text: right-to-left or mixed-direction lines,
-    /// justified lines, lines holding inline boxes (CSS's line box), or a
-    /// word whose glyphs set different line heights.
+    /// would not match cosmic-text: right-to-left or mixed-direction lines
+    /// (`of_bidi`), justified lines, lines holding inline boxes (CSS's line
+    /// box), or a word whose glyphs set different line heights.
     /// Its words and advances go at the end of `slab`'s lists.
+    #[inline(always)]
     fn of(lines: &[BufferLine], font_size: f32, slab: &mut Slab) -> Option<Self> {
+        Self::of_with::<false>(lines, font_size, slab)
+    }
+    /// `of` for lines holding right-to-left text, None if they hold none:
+    /// made only where a paragraph keeps its measurements past a trim
+    /// (`TextCache::trim`), so text made every frame does not try twice.
+    #[cold]
+    #[inline(never)]
+    fn of_bidi(lines: &[BufferLine], font_size: f32, slab: &mut Slab) -> Option<Self> {
+        let rtl = |shape: &cosmic_text::ShapeLine| {
+            shape.rtl || shape.spans.iter().any(|span| span.level.is_rtl())
+        };
+        match lines.iter().filter_map(BufferLine::shape_opt).any(rtl) {
+            true => Self::of_with::<true>(lines, font_size, slab),
+            false => None,
+        }
+    }
+    fn of_with<const BIDI: bool>(
+        lines: &[BufferLine],
+        font_size: f32,
+        slab: &mut Slab,
+    ) -> Option<Self> {
         // Counted first, the lists grow once: a text changing every frame
         // (a stream's) is prepared every frame.
         let (mut spans, mut words, mut glyphs) = (0, 0, 0);
@@ -481,7 +510,7 @@ impl Compact {
             let shape = line.shape_opt()?;
             // (The box test here, not in `TextCache::prepare`: there it cost
             // every call into the cache a larger frame.)
-            if shape.rtl || shape.boxes || line.align() == Some(Align::Justified) {
+            if (!BIDI && shape.rtl) || shape.boxes || line.align() == Some(Align::Justified) {
                 return None;
             }
             spans += shape.spans.len();
@@ -524,7 +553,7 @@ impl Compact {
                 let shape = line.shape_opt()?;
                 let first_span = compact.spans.len() as u32;
                 for span in &shape.spans {
-                    if span.level.is_rtl() {
+                    if !BIDI && span.level.is_rtl() {
                         return None;
                     }
                     let first = word_at as u32;
@@ -551,7 +580,13 @@ impl Compact {
                         .pack();
                         word_at += 1;
                     }
-                    compact.spans.push(first..word_at as u32);
+                    // A span against its line's direction, its range
+                    // backwards (`Compact::spans`).
+                    if BIDI && span.level.is_rtl() != shape.rtl {
+                        compact.spans.push(word_at as u32..first);
+                    } else {
+                        compact.spans.push(first..word_at as u32);
+                    }
                 }
                 compact.lines.push((
                     first_span..compact.spans.len() as u32,
@@ -776,6 +811,105 @@ impl Compact {
         }
         (widest, height)
     }
+    /// `size_with` for a paragraph with spans backwards (`Mixed::size`),
+    /// fitted as they run. A loop of its own: `size_with` is compiled as it
+    /// was, a generic one costing its loop a register move a word.
+    fn size_backwards(
+        &self,
+        all_words: &[Packed],
+        glyphs: &[u32],
+        width: Option<f32>,
+        line_height: f32,
+        one: Option<Option<f32>>,
+    ) -> (f32, f32) {
+        let limit = crate::text::wrap_width(width).unwrap_or(f32::INFINITY);
+        let (mut widest, mut height) = (0_f32, 0_f32);
+        for (spans, empty) in &self.lines {
+            let spans = &self.spans[spans.start as usize..spans.end as usize];
+            let mut line = Visual::of(one);
+            let mut any = false;
+            let mut push = |line: &mut Visual| {
+                if line.nonempty {
+                    widest = widest.max(line.w);
+                    height += line.height.unwrap_or(line_height);
+                    any = true;
+                }
+                line.reset();
+            };
+            for span in spans {
+                if span.start > span.end {
+                    let (offset, end) = (span.end as usize, span.start as usize);
+                    let words = &all_words[offset..end];
+                    let at = (offset, limit);
+                    Self::fit_backwards(all_words, glyphs, words, at, &mut line, &mut push);
+                    continue;
+                }
+                let offset = span.start as usize;
+                let words = &all_words[offset..span.end as usize];
+                #[cfg(test)]
+                words::worked(|w| w.measured += words.len());
+                // Where the words not yet added start: (word, glyph).
+                let mut fitting = (0, 0);
+                let mut range_width = 0_f32;
+                let mut before_last_blank = 0_f32;
+                for (i, packed) in words.iter().enumerate() {
+                    let word = Word::of(packed);
+                    if line.w + (range_width + word.width) <= limit
+                        || (word.blank && line.w + range_width <= limit)
+                    {
+                        if word.blank {
+                            before_last_blank = range_width;
+                        }
+                        range_width += word.width;
+                    } else if word.width > limit {
+                        // Too wide for any line: finish the line, then break
+                        // the word between glyphs.
+                        if range_width > 0. {
+                            line.add(words, fitting, (i, 0), range_width);
+                            push(&mut line);
+                            range_width = 0.;
+                            fitting = (i, 0);
+                        }
+                        let advances = Self::advances(all_words, glyphs, offset + i);
+                        for (glyph, advance) in advances.iter().enumerate() {
+                            let advance = f32::from_bits(*advance);
+                            if line.w + (range_width + advance) <= limit {
+                                range_width += advance;
+                            } else {
+                                line.add(words, fitting, (i, glyph), range_width);
+                                push(&mut line);
+                                range_width = advance;
+                                fitting = (i, glyph);
+                            }
+                        }
+                    } else {
+                        if range_width > 0. {
+                            // A blank before the break is left out.
+                            if i > 0 && Word::of(&words[i - 1]).blank {
+                                line.add(words, fitting, (i - 1, 0), before_last_blank);
+                            } else {
+                                line.add(words, fitting, (i, 0), range_width);
+                            }
+                        }
+                        push(&mut line);
+                        if word.blank {
+                            range_width = 0.;
+                            fitting = (i + 1, 0);
+                        } else {
+                            range_width = word.width;
+                            fitting = (i, 0);
+                        }
+                    }
+                }
+                line.add(words, fitting, (words.len(), 0), range_width);
+            }
+            push(&mut line);
+            if !any {
+                height += empty.unwrap_or(line_height);
+            }
+        }
+        (widest, height)
+    }
     /// `size`, with the widths it holds for: its size, and the width up to
     /// which (from its widest line's) its lines break as they do here, or 0
     /// if it does not know one (`TextCache::measure_plain_reach`).
@@ -908,6 +1042,74 @@ impl Compact {
         };
         ((widest, height), reach)
     }
+    /// A span against its line's direction (`spans`), `words` at `offset`
+    /// of `all_words`, fitted into `line` last word to first as
+    /// cosmic-text's incongruent branch does it: `size_with`'s loop
+    /// mirrored, to the positions it adds (where a word too wide breaks, it
+    /// marks the line from the word's start, as cosmic-text does).
+    #[inline(never)]
+    fn fit_backwards(
+        all_words: &[Packed],
+        glyphs: &[u32],
+        words: &[Packed],
+        (offset, limit): (usize, f32),
+        line: &mut Visual,
+        push: &mut impl FnMut(&mut Visual),
+    ) {
+        // Where the words not yet added end: (word, glyph).
+        let mut fitting = (words.len(), 0);
+        let mut range_width = 0_f32;
+        let mut before_last_blank = 0_f32;
+        for (i, packed) in words.iter().enumerate().rev() {
+            let word = Word::of(packed);
+            if line.w + (range_width + word.width) <= limit
+                || (word.blank && line.w + range_width <= limit)
+            {
+                if word.blank {
+                    before_last_blank = range_width;
+                }
+                range_width += word.width;
+            } else if word.width > limit {
+                if range_width > 0. {
+                    line.add(words, (i + 1, 0), fitting, range_width);
+                    push(line);
+                    range_width = 0.;
+                    fitting = (i, 0);
+                }
+                let advances = Self::advances(all_words, glyphs, offset + i);
+                for (glyph, advance) in advances.iter().enumerate().rev() {
+                    let advance = f32::from_bits(*advance);
+                    if line.w + (range_width + advance) <= limit {
+                        range_width += advance;
+                    } else {
+                        line.add(words, (i, glyph + 1), fitting, range_width);
+                        push(line);
+                        range_width = advance;
+                        fitting = (i, glyph + 1);
+                    }
+                }
+            } else {
+                if range_width > 0. {
+                    // A blank after the break (before it, in this order) is
+                    // left out.
+                    if words.get(i + 1).is_some_and(|next| Word::of(next).blank) {
+                        line.add(words, (i + 2, 0), fitting, before_last_blank);
+                    } else {
+                        line.add(words, (i + 1, 0), fitting, range_width);
+                    }
+                }
+                push(line);
+                if word.blank {
+                    range_width = 0.;
+                    fitting = (i, 0);
+                } else {
+                    range_width = word.width;
+                    fitting = (i + 1, 0);
+                }
+            }
+        }
+        line.add(words, (0, 0), fitting, range_width);
+    }
 }
 
 /// Every compact's words and glyph advances, in chunks of a fixed size
@@ -923,6 +1125,43 @@ struct Slab {
     chunks: Vec<Option<Chunk>>,
     /// Where texts go while it has room.
     newest: Option<usize>,
+    /// Paragraphs with a span against their line's direction that `trim`
+    /// kept past dropping their lines, by their entry's hash, and their
+    /// bytes: apart from compacts, so measuring every other text runs as it
+    /// did (`Mixed`).
+    mixed: Hashed<Mixed>,
+    mixed_bytes: usize,
+}
+/// A paragraph with a span against its line's direction kept past a trim:
+/// its compact (`Compact::of_bidi`) with words and advances of its own,
+/// measured out of line from the entry's (`Entry::size`), which holds no
+/// compact.
+struct Mixed {
+    compact: Compact,
+    data: Box<[u32]>,
+    /// `Compact::one_height`, found as it was made.
+    one: Option<Option<f32>>,
+}
+impl Mixed {
+    /// `lines`' measurements, if they hold right-to-left text arithmetic
+    /// follows.
+    fn of(lines: &[BufferLine], font_size: f32) -> Option<Self> {
+        let mut slab = Slab::default();
+        let mut compact = Compact::of_bidi(lines, font_size, &mut slab)?;
+        let (words, glyphs) = slab.of(&compact);
+        let one = compact.one_height(words);
+        let data = words.as_flattened().iter().chain(glyphs).copied().collect();
+        Some(Self { compact, data, one })
+    }
+    fn bytes(&self) -> usize {
+        size_of::<Self>() + self.compact.bytes()
+    }
+    /// `Compact::size`, its spans backwards fitted last word to first.
+    fn size(&self, width: Option<f32>, line_height: f32) -> (f32, f32) {
+        let (words, glyphs) = self.data.split_at(3 * self.compact.words as usize);
+        let words = words.as_chunks().0;
+        (self.compact).size_backwards(words, glyphs, width, line_height, self.one)
+    }
 }
 struct Chunk {
     data: Vec<u32>,
@@ -934,6 +1173,19 @@ struct Chunk {
 /// given back whole.
 const CHUNK: usize = 16 * 1024;
 impl Slab {
+    /// Whether it keeps a paragraph for entry `hash` (`Mixed`).
+    #[cold]
+    #[inline(never)]
+    fn holds_mixed(&self, hash: u64) -> bool {
+        self.mixed.contains_key(&hash)
+    }
+    /// The size of the paragraph `Mixed` keeps for entry `hash` at `width`,
+    /// if it keeps one.
+    #[cold]
+    #[inline(never)]
+    fn mixed_size(&self, hash: u64, width: Option<f32>, line_height: f32) -> Option<(f32, f32)> {
+        Some(self.mixed.get(&hash)?.size(width, line_height))
+    }
     /// `compact`'s words and glyph advances.
     fn of(&self, compact: &Compact) -> (&[Packed], &[u32]) {
         let chunk = self.chunks[compact.chunk()].as_ref().expect("live chunk");
@@ -1106,6 +1358,28 @@ struct Entry {
     drawn: u64,
 }
 impl Entry {
+    /// `drawn` of an entry `trim` kept only the measurements of.
+    const MEASURED: u64 = u64::MAX;
+    /// Whether it broke into more lines than its own at the width it was
+    /// last measured at: a paragraph whose size follows the width. Text on
+    /// one line is not measured again as the width moves past it
+    /// (`TextCache::measure_plain_reach`), and a value that changed is not
+    /// measured again at all.
+    fn wrapped(&self) -> bool {
+        let own = match (&self.compact, &self.lines) {
+            (Some(compact), _) => compact.lines.len(),
+            (None, Some(lines)) => lines.len(),
+            (None, None) => return false,
+        };
+        self.wraps(own)
+    }
+    /// `wrapped`, of `own` lines.
+    fn wraps(&self, own: usize) -> bool {
+        let own = own as f32 + 0.5;
+        self.sizes.last().is_some_and(|(width, (_, height))| {
+            width.is_some() && *height > own * self.metrics.line_height
+        })
+    }
     fn shaped_bytes(&self) -> usize {
         match (&self.lines, &self.words) {
             (Some(_), _) => self.key.text.len() * SHAPED_BYTES_PER_CHAR + 512,
@@ -1272,7 +1546,13 @@ impl Entry {
         }
         (next == words.len()).then_some((widest, height))
     }
-    fn size(&mut self, fonts: &mut FontSystem, slab: &Slab, width: Option<f32>) -> (f32, f32) {
+    fn size(
+        &mut self,
+        fonts: &mut FontSystem,
+        slab: &Slab,
+        width: Option<f32>,
+        hash: u64,
+    ) -> (f32, f32) {
         if let Some((_, size)) = self.sizes.iter().find(|(w, _)| *w == width) {
             return *size;
         }
@@ -1281,6 +1561,14 @@ impl Entry {
             // A stream's paragraph, grown from its last state: measured
             // from its words, from the lines its new words can change.
             (None, Some(words)) => words.measure(width, self.metrics.line_height).0,
+            // Lines dropped: a mixed-direction paragraph kept past a trim
+            // (`Mixed`), or shaped again.
+            (None, None)
+                if self.lines.is_none()
+                    && let Some(size) = slab.mixed_size(hash, width, self.metrics.line_height) =>
+            {
+                size
+            }
             (None, None) => {
                 self.lay_out(fonts, width);
                 let lines = self.lines.as_deref().expect("laid out");
@@ -1404,6 +1692,10 @@ pub struct TextCache {
     drawn_bytes: usize,
     /// `trim`s so far: drawn entries are marked with the latest.
     trims: u64,
+    /// At least the bytes undrawn paragraphs keep measured
+    /// (`Entry::MEASURED`): what each needed as `trim` measured it, until
+    /// `fit_measured` counts them again.
+    measured_upper: usize,
     /// Texts shaped, and requests served without shaping, for tests and stats.
     pub shaped: u64,
     /// Requests served without shaping.
@@ -1936,7 +2228,7 @@ impl TextCache {
     fn sized(&mut self, fonts: &mut FontSystem, hash: u64, width: Option<f32>) -> (f32, f32) {
         // Measuring changes no compact (`update` is not needed).
         let entry = self.entries.get_mut(&hash).expect("prepared");
-        let size = entry.size(fonts, &self.slab, width);
+        let size = entry.size(fonts, &self.slab, width, hash);
         self.evict(hash);
         size
     }
@@ -1965,8 +2257,12 @@ impl TextCache {
     }
     /// Keep the texts `drawn` (glyphs a renderer holds), and of the rest the
     /// most recently used within a small budget: text that changed or left
-    /// the screen goes, keeping memory to what is shown. Measurements of
-    /// text that is not drawn (`measure_detached`) are kept apart.
+    /// the screen goes, keeping memory to what is shown. Of what goes, the
+    /// newest paragraphs keep what breaking their lines again needs (their
+    /// compact: words' widths, no glyphs) within `UNDRAWN_MEASURED`, so
+    /// text laid out off screen at a new width (a window dragged) is
+    /// measured again without shaping it. Measurements of text that is not drawn
+    /// (`measure_detached`) are kept apart.
     pub fn trim(&mut self, drawn: impl IntoIterator<Item = u64>) {
         // Each drawn entry marked where it is, once (two nodes may draw
         // one text), rather than a set of them looked up for every entry.
@@ -1995,9 +2291,23 @@ impl TextCache {
             let entry = &self.entries[&hash];
             kept += entry.shaped_bytes();
             if kept > UNDRAWN_KEPT {
-                let entry = self.remove(hash);
-                self.retire(entry);
+                // A paragraph keeps what breaking its lines again needs.
+                if entry.wrapped() {
+                    self.measure_undrawn(hash);
+                } else {
+                    let entry = self.remove(hash);
+                    self.retire(entry);
+                }
             }
+        }
+        // Of the paragraphs measured alone, the newest within theirs: looked
+        // at only once they may be past it, not listed on every trim.
+        if self.measured_upper > UNDRAWN_MEASURED {
+            self.fit_measured();
+        }
+        // Mixed paragraphs of entries gone or measured otherwise since.
+        if !self.slab.mixed.is_empty() {
+            Self::sweep_mixed(&mut self.slab, &self.entries);
         }
         // Words no text holds go, every eighth trim (as cosmic-text's run
         // cache is swept): a stream's words would otherwise stay to the
@@ -2044,7 +2354,10 @@ impl TextCache {
     }
     /// Estimated bytes held: shaped lines, and compact measurements.
     pub fn bytes(&self) -> (usize, usize) {
-        (self.shaped_bytes, self.compact_bytes)
+        (
+            self.shaped_bytes,
+            self.compact_bytes + self.slab.mixed_bytes,
+        )
     }
     /// Plain text's words shaped and kept (`words::WordCache`): how many,
     /// and their estimated bytes.
@@ -2106,11 +2419,20 @@ impl TextCache {
         };
         let hash = hashed.unwrap_or_else(|| key.hash());
         debug_assert_eq!(hash, key.hash_unread());
-        let cached = self.entries.get_mut(&hash).filter(|entry| entry.key == key);
+        let mut cached = self.entries.get_mut(&hash).filter(|entry| entry.key == key);
         if let Some(entry) = &cached
             && (entry.shaped() || (need != Need::Layout && entry.compact.is_some()))
         {
             let entry = cached.expect("cached");
+            entry.used = self.clock;
+            self.hits += 1;
+            return hash;
+        }
+        // A mixed-direction paragraph kept past a trim, measured (`Mixed`).
+        if let Some(entry) = &mut cached
+            && need != Need::Layout
+            && self.slab.holds_mixed(hash)
+        {
             entry.used = self.clock;
             self.hits += 1;
             return hash;
@@ -2566,6 +2888,107 @@ impl TextCache {
                 self.retire(entry);
             }
         }
+    }
+    /// An undrawn paragraph past what is kept shaped: it keeps what
+    /// breaking its lines again needs (its compact, or its `Mixed`), or
+    /// goes.
+    #[inline(never)]
+    fn measure_undrawn(&mut self, hash: u64) {
+        let entry = self.entries.get_mut(&hash).expect("listed");
+        if let Some(needs) = Self::measured_needs(entry, hash, &mut self.slab) {
+            self.measured_upper += needs;
+            self.shaped_bytes -= entry.shaped_bytes();
+            let (lines, words) = (entry.lines.take(), entry.words.take());
+            entry.laid = None;
+            entry.drawn = Entry::MEASURED;
+            self.recycle(lines);
+            self.recycle_words(words);
+        } else {
+            self.drop_undrawn(hash);
+        }
+    }
+    /// What breaking an entry's lines again needs kept, if it is a
+    /// paragraph: its compact, or a mixed-direction paragraph's `Mixed`.
+    fn measured_needs(entry: &Entry, hash: u64, slab: &mut Slab) -> Option<usize> {
+        match entry.compact {
+            Some(_) => entry.wrapped().then(|| entry.compact_bytes()),
+            None => Self::keep_mixed(entry, hash, slab),
+        }
+    }
+    /// The paragraphs measured alone (`measure_undrawn`), newest first,
+    /// within `UNDRAWN_MEASURED`: older ones, and any no longer wrapping,
+    /// go whole.
+    #[cold]
+    #[inline(never)]
+    fn fit_measured(&mut self) {
+        let mut measured: Vec<(u64, u64)> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.drawn == Entry::MEASURED && !entry.shaped())
+            .map(|(hash, entry)| (entry.used, *hash))
+            .collect();
+        measured.sort_unstable_by(|a, b| b.cmp(a));
+        let mut kept = 0;
+        for (_, hash) in measured {
+            let entry = &self.entries[&hash];
+            if let Some(needs) = Self::measured_needs(entry, hash, &mut self.slab)
+                && kept + needs <= UNDRAWN_MEASURED
+            {
+                kept += needs;
+                continue;
+            }
+            self.drop_undrawn(hash);
+        }
+        self.measured_upper = kept;
+    }
+    fn drop_undrawn(&mut self, hash: u64) {
+        let entry = self.remove(hash);
+        self.retire(entry);
+        if !self.slab.mixed.is_empty()
+            && let Some(mixed) = self.slab.mixed.remove(&hash)
+        {
+            self.slab.mixed_bytes -= mixed.bytes();
+        }
+    }
+    /// What a paragraph refused a compact as it was shaped (`Compact::of`)
+    /// needs kept to break its lines again past a trim, if it is one with
+    /// right-to-left text: its `Mixed`, made from its lines (again, where it
+    /// was shaped again), and its bytes.
+    #[cold]
+    #[inline(never)]
+    fn keep_mixed(entry: &Entry, hash: u64, slab: &mut Slab) -> Option<usize> {
+        let own = match (&entry.lines, slab.mixed.get(&hash)) {
+            (Some(lines), _) => lines.len(),
+            (None, Some(mixed)) => mixed.compact.lines.len(),
+            (None, None) => return None,
+        };
+        if !entry.wraps(own) {
+            return None;
+        }
+        if let Some(lines) = &entry.lines {
+            let mixed = Mixed::of(lines, entry.metrics.font_size);
+            slab.mixed_bytes += mixed.as_ref().map_or(0, Mixed::bytes);
+            let old = match mixed {
+                Some(mixed) => slab.mixed.insert(hash, mixed),
+                None => slab.mixed.remove(&hash),
+            };
+            slab.mixed_bytes -= old.as_ref().map_or(0, Mixed::bytes);
+        }
+        Some(entry.compact_bytes() + slab.mixed.get(&hash)?.bytes())
+    }
+    /// `Slab::mixed` without paragraphs whose entry went, or has a compact.
+    #[cold]
+    #[inline(never)]
+    fn sweep_mixed(slab: &mut Slab, entries: &Hashed<Entry>) {
+        let mut bytes = 0;
+        slab.mixed.retain(|hash, mixed| {
+            let keep = entries
+                .get(hash)
+                .is_some_and(|entry| entry.compact.is_none());
+            bytes += if keep { mixed.bytes() } else { 0 };
+            keep
+        });
+        slab.mixed_bytes = bytes;
     }
     fn remove(&mut self, hash: u64) -> Entry {
         let entry = self.entries.remove(&hash).expect("cached");
@@ -3379,11 +3802,55 @@ mod tests {
                 "one\u{1e}two\u{1e}",
                 &[(4, bold.clone(), 18.), (8, body.clone(), 14.)],
             ),
-            rich("אבג abc", &[(10, body, 16.)]),
+            rich("אבג abc", &[(10, body.clone(), 16.)]),
         ];
+        // Bidi text, each span fitted in its own direction against its
+        // paragraph's: Hebrew and Arabic in a left-to-right paragraph and
+        // the other way, blanks at a span's ends and runs of them, a word
+        // too wide for any line in each direction, and two sizes.
+        let bidi = [
+            "The meeting moved: הפגישה נדחתה ליום חמישי אחר הצהריים, then back to English words.",
+            "תודה! אני אבדוק את זה מחר בבוקר ואחזור אליך, with English inside it, ואז שוב עברית.",
+            "تم نقل الاجتماع إلى يوم الخميس بعد الظهر في الساعة الثالثة.",
+            "Quick note: the Arabic label reads «إعدادات» and the Hebrew one «הגדרות».",
+            "abc   אבגדהוזחטיכלמנסעפצקרשתאבגדהוזחטיכלמנסעפצקרשת   xyz supercalifragilistic",
+            "אבג supercalifragilisticexpialidocious דהו  זחט  ",
+            "  leading אבג דהו  trailing  ",
+            "one\nשתיים שלוש\nfour אבג five\n\nשש",
+        ];
+        let mut texts = texts.to_vec();
+        for text in bidi {
+            texts.push(rich(text, &[(text.len(), body.clone(), 15.)]));
+        }
+        let mixed = bidi[0];
+        texts.push(rich(
+            mixed,
+            &[
+                (19, bold.clone(), 15.),
+                (40, body.clone(), 22.),
+                (mixed.len(), body.clone(), 13.),
+            ],
+        ));
         let mut cache = TextCache::default();
+        // Shaped, then right-to-left text kept as a trim keeps a paragraph
+        // it drops the lines of (`Mixed`).
         for text in &texts {
-            for width in [
+            cache.measure(&mut fonts, text, None);
+        }
+        for (hash, entry) in &mut cache.entries {
+            if entry.compact.is_none()
+                && let Some(lines) = entry.lines.take()
+            {
+                match Mixed::of(&lines, entry.metrics.font_size) {
+                    Some(mixed) => drop(cache.slab.mixed.insert(*hash, mixed)),
+                    None => entry.lines = Some(lines),
+                }
+                entry.laid = None;
+            }
+            entry.sizes.clear();
+        }
+        for text in &texts {
+            let widths = [
                 None,
                 Some(900.),
                 Some(333.3),
@@ -3391,7 +3858,11 @@ mod tests {
                 Some(41.7),
                 Some(9.),
                 Some(0.),
-            ] {
+            ];
+            // And every width from 0 to 700 in steps of 7.3, for bidi text.
+            let steps = (0..96).map(|step| Some(step as f32 * 7.3));
+            let bidi = text.text().chars().any(|c| c >= '\u{590}');
+            for width in widths.into_iter().chain(steps.filter(|_| bidi)) {
                 assert_eq!(
                     cache.measure(&mut fonts, text, width),
                     ShapedText::with_runs(&mut fonts, text, width).size(),
@@ -3400,15 +3871,37 @@ mod tests {
                 );
             }
         }
-        // Left-to-right text measures by arithmetic; bidi from shaped lines.
-        assert!(
-            cache
-                .entries
-                .values()
-                .filter(|e| e.compact.is_some())
-                .count()
-                >= 3
-        );
+        // Bidi text measures by arithmetic too, and right-to-left text has no
+        // compact as it is shaped (one size each: the text in three splits a
+        // word between two, its glyphs then setting two line heights).
+        let mut plain = TextCache::default();
+        for text in bidi {
+            plain.measure(
+                &mut fonts,
+                &rich(text, &[(text.len(), body.clone(), 15.)]),
+                None,
+            );
+            assert!(
+                plain.entries.values().all(|e| e.compact.is_none()),
+                "{text:?}"
+            );
+            let mut entries = cache.entries.iter().filter(|(_, e)| &*e.key.text == text);
+            assert!(
+                entries.any(|(hash, e)| e.lines.is_none() && cache.slab.mixed.contains_key(hash)),
+                "{text:?}"
+            );
+        }
+        // Spans against their line's direction run backwards: in each
+        // direction of paragraph.
+        for text in [bidi[0], bidi[1]] {
+            let mut entries = cache.entries.iter().filter(|(_, e)| &*e.key.text == text);
+            let backwards = |(hash, _): (&u64, &Entry)| {
+                cache.slab.mixed.get(hash).is_some_and(|mixed| {
+                    mixed.compact.spans.iter().any(|span| span.start > span.end)
+                })
+            };
+            assert!(entries.any(backwards), "{text:?}");
+        }
         assert_eq!(cache.shaped, texts.len() as u64);
     }
 
@@ -4185,6 +4678,74 @@ mod tests {
             cache.entries.capacity(),
             cache.entries.len()
         );
+    }
+
+    /// Paragraphs laid out but not drawn (below a window's fold) keep what
+    /// breaking their lines needs past a trim: measured at a new width, as
+    /// a window is dragged, they are not shaped again, and measure as
+    /// shaped text does. What they keep is bounded: past `UNDRAWN_MEASURED`
+    /// the oldest go whole, and text on one line keeps nothing.
+    #[test]
+    fn undrawn_paragraphs_keep_their_breaks_past_a_trim() {
+        let mut fonts = FontSystem::new();
+        let font = FontStyle::default();
+        let mut cache = TextCache::default();
+        let sentences = [
+            "The build on the release branch is green again, so I tagged it.",
+            "הפגישה נדחתה ליום חמישי אחר הצהריים, בשעה שלוש.",
+            "Le rendez-vous est déplacé à jeudi, à quatorze heures.",
+            "تم نقل الاجتماع إلى يوم الخميس بعد الظهر.",
+        ];
+        let paragraph = |i: usize| -> Arc<str> {
+            let mut text = format!("{i}. ");
+            for k in 0..12 {
+                text.push_str(sentences[(i + k) % sentences.len()]);
+                text.push(' ');
+            }
+            text.into()
+        };
+        let held =
+            |cache: &TextCache, text: &str| cache.entries.values().any(|e| &*e.key.text == text);
+        let label: Arc<str> = "a value on one line".into();
+        let texts: Vec<Arc<str>> = (0..8).map(paragraph).collect();
+        // The label first: the newest undrawn text within the budget stays
+        // whole.
+        for text in [&label].into_iter().chain(&texts) {
+            cache.measure_plain_reach(&mut fonts, text, 15., &font, Some(480.));
+        }
+        // None drawn: past the budget for undrawn text, the paragraphs keep
+        // their measurements alone, the label nothing.
+        cache.trim([]);
+        assert_eq!(cache.bytes().0, 0, "no shaped lines kept");
+        assert!(!held(&cache, &label));
+        let shaped = cache.shaped;
+        for width in [470., 300., 1000., 41.] {
+            for text in &texts {
+                let size = ShapedText::with_font(&mut fonts, text.clone(), 15., Some(width), &font);
+                assert_eq!(
+                    cache
+                        .measure_plain_reach(&mut fonts, text, 15., &font, Some(width))
+                        .0,
+                    size.size(),
+                    "{text:?} at {width}"
+                );
+            }
+        }
+        assert_eq!(cache.shaped, shaped, "measured again without shaping");
+        // Kept past the next trim too, with no lines to measure them from.
+        cache.trim([]);
+        assert!(texts.iter().all(|text| held(&cache, text)));
+        // Bounded: the newest paragraphs' measurements stay, within the
+        // budget; older ones go whole.
+        for i in 8..120 {
+            cache.measure_plain_reach(&mut fonts, &paragraph(i), 15., &font, Some(480.));
+        }
+        cache.trim([]);
+        let kept: usize = cache.entries.values().map(Entry::compact_bytes).sum();
+        let kept = kept + cache.slab.mixed_bytes;
+        assert!(kept <= UNDRAWN_MEASURED, "{kept} bytes kept");
+        assert!(held(&cache, &paragraph(119)));
+        assert!(!held(&cache, &paragraph(8)));
     }
 
     #[test]
