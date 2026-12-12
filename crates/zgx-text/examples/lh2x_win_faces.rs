@@ -71,8 +71,7 @@ fn main() -> windows::core::Result<()> {
             for i in 0..family.GetFontCount() {
                 let font = family.GetFont(i)?;
                 let names = font.GetFaceNames()?;
-                let mut len = 0u32;
-                names.GetStringLength(0, &mut len)?;
+                let len = names.GetStringLength(0)?;
                 let mut buf = vec![0u16; len as usize + 1];
                 names.GetString(0, &mut buf)?;
                 println!(
