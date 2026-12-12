@@ -5898,6 +5898,32 @@ impl Scene {
         let (_, bounds, clip, placement) = self.descend(id, transform, clip, placement);
         (bounds, clip, placement)
     }
+    /// `node`'s map for its box at `bounds` (`Node::projective`), its laid
+    /// out place first put on a whole device pixel at `pixel_scale`
+    /// (rounded, half away from zero), as Blink rounds a transformed box's
+    /// paint offset (`PaintOffsetTranslation`) and keeps its transform's own
+    /// translation: what it holds lands where Chrome's does.
+    #[inline(never)]
+    fn on_pixel_map(&self, node: &Node, bounds: Rect) -> crate::affine::Projective {
+        let map = node.projective(bounds);
+        let scale = self.pixel_scale;
+        if scale <= 0. {
+            return map;
+        }
+        // Its box as laid out, its own translation (a transform's, kept as
+        // it is) left out.
+        let snap = |v: f32| (v * scale).round() / scale - v;
+        let (dx, dy) = (
+            snap(bounds.x - node.transform.x),
+            snap(bounds.y - node.transform.y),
+        );
+        if dx == 0. && dy == 0. {
+            return map;
+        }
+        map.then(crate::affine::Projective::from(
+            crate::affine::Affine::translation(dx, dy),
+        ))
+    }
     /// `id`'s scale, rotation, skew and origin.
     pub fn local_transform(&self, id: NodeId) -> LocalTransform {
         self.node(id).local()
@@ -7933,7 +7959,7 @@ impl Scene {
                 (point, inherited_clip)
             } else {
                 // Clipped around it, or flattened to nothing, nothing in it is hit.
-                let Some(inverse) = node.projective(bounds).inverse() else {
+                let Some(inverse) = self.on_pixel_map(node, bounds).inverse() else {
                     continue;
                 };
                 if !inside(inherited_clip, point) {
@@ -8109,7 +8135,7 @@ impl Scene {
                         Some(own) if own.hides(&local) => hidden_map(&local, bounds).into(),
                         _ => local.projective(bounds),
                     },
-                    _ => node.projective(bounds),
+                    _ => self.on_pixel_map(node, bounds),
                 };
                 // Clipped around it, or flattened to nothing, nothing in it is hit.
                 let Some(inverse) = projective.inverse() else {
@@ -14537,7 +14563,7 @@ impl Scene {
         // A content blur starts a layer as a transform does: it spreads
         // what the layer paints, in the layer's space, and its own clip
         // applies inside, before the blur.
-        let matrix = node.projective(bounds);
+        let matrix = self.on_pixel_map(node, bounds);
         let spread = match node.filtered() {
             true => filter_spread(node.effects.filter_blur) * stretch(matrix),
             false => 0.,
@@ -21217,7 +21243,7 @@ macro_rules! layer_items_walk_impl {
             }
             // A transformed layer clips itself, inside, to its rotated box; a
             // blurred or masked one clips inside, before its effect.
-            let matrix = (isolated && transformed).then(|| node.projective(bounds));
+            let matrix = (isolated && transformed).then(|| scene.on_pixel_map(node, bounds));
             // A border pass (its border and outline over what it holds)
             // isn't cut by its own clip, as CSS doesn't cut an outline.
             let clip = match (isolated && (transformed || effect)) || border {
@@ -30371,6 +30397,59 @@ mod local_transform_tests {
         for t in [transform, corner, skew] {
             assert_eq!(t.projective(bounds).affine(), Some(t.matrix(bounds)));
         }
+    }
+    /// A turned box laid out between device pixels lands on the next whole
+    /// one, as Chrome rounds a transformed box's paint offset; its own
+    /// translation stays as it is, and at a whole-pixel place, or a scale
+    /// that puts it on one, nothing moves.
+    #[test]
+    fn a_turned_box_lands_on_a_whole_device_pixel() {
+        let turned = |scale: f32, shift: (f32, f32)| {
+            let mut scene = Scene::new(200., 200.);
+            scene.set_pixel_scale(scale);
+            let holder = scene.append(
+                scene.root(),
+                NodeKind::Container(Layout::Overlay),
+                fixed(200., 200.),
+            );
+            let id = scene.append(
+                holder,
+                NodeKind::Container(Layout::Overlay),
+                fixed(40., 20.),
+            );
+            scene.set_transform(holder, Transform { x: 10., y: 25. });
+            scene.set_transform(
+                id,
+                Transform {
+                    x: shift.0,
+                    y: shift.1,
+                },
+            );
+            scene.set_local_transform(
+                id,
+                LocalTransform {
+                    rotate: 0.2,
+                    ..LocalTransform::IDENTITY
+                },
+            );
+            scene.flush();
+            let item = scene
+                .layer_items(None)
+                .into_iter()
+                .find(|item| item.id == id && item.isolated)
+                .unwrap();
+            // Where its centre lands (the turn's own origin).
+            let (x, y) = (10. + shift.0 + 20., 25. + shift.1 + 10.);
+            let (px, py) = item.projective().unwrap().point(x, y);
+            let hundredths = |v: f32| (v * 100.).round() / 100.;
+            (hundredths(px - x), hundredths(py - y))
+        };
+        // At 1.25x, (10, 25) is at (12.5, 31.25) device pixels: on (13, 31).
+        assert_eq!(turned(1.25, (0., 0.)), (0.4, -0.2));
+        // Its own translation of half a pixel is kept, the box still moved.
+        assert_eq!(turned(1.25, (0.4, 0.)), (0.4, -0.2));
+        assert_eq!(turned(1., (0., 0.)), (0., 0.));
+        assert_eq!(turned(2., (0., 0.)), (0., 0.));
     }
     #[test]
     fn a_layer_in_perspective_has_its_whole_map_beside_the_affine_one() {
