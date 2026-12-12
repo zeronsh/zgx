@@ -45,7 +45,7 @@ TAPES = {"steady": 12, "fling": 6}
 # (zgx: `anime.animate` on `y`; AppKit: a Core Animation position animation),
 # each 9,600 points in 10 s, linear.
 ANIMATIONS = {"anim-scroll": ("anim_scroll", 12), "anim-move": ("anim_move", 12)}
-MEASURES = ["frames", "missed", "torn", "backward", "p2p_p50", "p2p_p99", "lat_p50", "lat_p99", "judder_p50", "judder_p99", "cpu", "ws_cpu"]
+MEASURES = ["frames", "missed", "torn", "backward", "p2p_p50", "p2p_p99", "lat_p50", "lat_p99", "judder_p50", "judder_p99", "cpu", "cpu_p", "minstr", "ws_cpu"]
 
 
 def build(out: Path) -> tuple[Path, Path]:
@@ -79,41 +79,22 @@ def stop(app: subprocess.Popen) -> None:
 own_input_until = float(os.environ.get("ZGX_PROBE_OWN_INPUT_UNTIL", 0))
 
 
-def cpu_seconds(pid: int) -> float:
-    """A process's CPU time so far (`ps`, which reads any user's)."""
-    out = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-    if not out:
-        return 0.0
-    minutes, seconds = out.split(":") if ":" in out else ("0", out)
-    return float(minutes) * 60 + float(seconds)
-
-
-def window_server() -> int:
-    for line in subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True).stdout.splitlines():
-        pid, comm = line.split(None, 1)
-        if comm.endswith("/WindowServer"):
-            return int(pid)
-    return 0
-
-
 def run_probe(probe: Path, pid: int, tape: str, out: Path, extra: list[str], command: list[str]) -> dict:
     global own_input_until
     seconds, tape_path = (ANIMATIONS[tape][1], "-") if tape in ANIMATIONS else (TAPES[tape], str(SCENES / f"{tape}.tape"))
     args = [str(probe), str(pid), str(seconds), tape_path, str(out), *extra, "--", *command]
     env = {**os.environ, "ZGX_PROBE_OWN_INPUT_UNTIL": repr(own_input_until)}
-    # The app's CPU and the window server's over the probe's run, in % of a core.
-    ws = window_server()
-    began, app0, ws0 = time.monotonic(), cpu_seconds(pid), cpu_seconds(ws)
-    run = subprocess.run(args, capture_output=True, text=True, env=env)
-    wall = time.monotonic() - began
-    app_cpu, ws_cpu = (cpu_seconds(pid) - app0) / wall * 100, (cpu_seconds(ws) - ws0) / wall * 100
+    try:
+        # A run takes its seconds and a few more; one far past them is stuck.
+        run = subprocess.run(args, capture_output=True, text=True, env=env, timeout=seconds + 60)
+    except subprocess.TimeoutExpired:
+        return {"error": f"the probe ran past {seconds + 60} s"}
     line = run.stdout.strip().splitlines()
     result = json.loads(line[-1]) if line else {"error": "the probe printed nothing"}
     if run.returncode == 4:
         return {"error": "someone used the machine during the run"}
     if "error" not in result:
         own_input_until = result["own_input_until"]
-        result["cpu"], result["ws_cpu"] = app_cpu, ws_cpu
     if "error" not in result and result.get("frames", 0) < 10:
         # A run that never scrolled measures nothing.
         result = {"error": f"only {result.get('frames')} frames moved"}

@@ -30,6 +30,14 @@ import ScreenCaptureKit
 //   lat_p50/p99       input to present: a frame's display time after the
 //              event that asked for its position (ms; display time, not
 //              scan-out, which adds up to a refresh alike for every app)
+//   cpu, ws_cpu   the app's and the window server's CPU while the rows
+//              moved, in % of a core: CPU time from the command's start to
+//              the capture's end over the time from the first new position
+//              to the last. The app's from its own counters
+//              (proc_pid_rusage); the window server's, not this user's to
+//              read, from ps (setuid) at the same moments
+//   cpu_p      the share of the app's CPU on performance cores, %
+//   minstr     the app's instructions per new position, millions
 //   judder_p50/p99    how far each new position stands from a steady
 //              motion's (a line through them all, the first and last half
 //              second left out), in ms of that motion: a frame drawn for
@@ -62,6 +70,41 @@ args = Array(args[..<dash])
 let pid = pid_t(args[0])!, seconds = Double(args[1])!, tapePath = args[2], outPath = args[3]
 let startLog = args.firstIndex(of: "--start-log").map { args[$0 + 1] }
 let ownInput = args.contains("--own-input")
+
+// A process's CPU so far: (time on any core, on performance cores,
+// instructions), times in seconds; nil if not this user's to read.
+func usage(_ pid: pid_t) -> (Double, Double, Double)? {
+    var info = rusage_info_v6()
+    let read = withUnsafeMutablePointer(to: &info) { p in
+        p.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V6, $0) }
+    }
+    guard read == 0 else { return nil }
+    // Mach time units (Apple silicon's 24 MHz), not nanoseconds.
+    var tb = mach_timebase_info_data_t()
+    mach_timebase_info(&tb)
+    let s = { (t: UInt64) in Double(t) * Double(tb.numer) / Double(tb.denom) / 1e9 }
+    return (s(info.ri_user_time + info.ri_system_time), s(info.ri_user_ptime + info.ri_system_ptime), Double(info.ri_instructions))
+}
+func shell(_ args: [String]) -> String {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: args[0])
+    p.arguments = Array(args.dropFirst())
+    let out = Pipe()
+    p.standardOutput = out
+    try? p.run()
+    // Read to the end before waiting: a pipe holds 64 KB, and a command
+    // writing more blocks until it is read.
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return String(data: data, encoding: .utf8) ?? ""
+}
+// The window server's CPU time so far (`ps`: minutes:seconds), seconds.
+let windowServer = pid_t(shell(["/usr/bin/pgrep", "-x", "WindowServer"]).split(separator: "\n").first ?? "")
+func windowServerSeconds() -> Double {
+    guard let pid = windowServer else { return 0 }
+    let parts = shell(["/bin/ps", "-o", "time=", "-p", String(pid)]).trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":")
+    return parts.reduce(0.0) { $0 * 60 + (Double($1) ?? 0) }
+}
 
 func fail(_ why: String) -> Never {
     print("{\"error\":\"\(why)\"}")
@@ -164,6 +207,8 @@ SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) {
 }
 ready.wait()
 Thread.sleep(forTimeInterval: 1)
+guard let appBefore = usage(pid) else { fail("can't read \(pid)'s CPU (proc_pid_rusage)") }
+let wsBefore = windowServerSeconds()
 let process = Process()
 process.executableURL = URL(fileURLWithPath: command[0])
 process.arguments = Array(command.dropFirst())
@@ -175,6 +220,8 @@ let launched = secs(mach_absolute_time())
 Thread.sleep(forTimeInterval: seconds)
 running?.stopCapture { _ in ready.signal() }
 ready.wait()
+let appAfter = usage(pid) ?? appBefore
+let wsAfter = windowServerSeconds()
 process.waitUntilExit()
 let said = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
 
@@ -251,7 +298,13 @@ func pct(_ v: [Double], _ q: Double) -> Double {
     let s = v.sorted()
     return s.isEmpty ? -1 : s[min(s.count - 1, Int(q * Double(s.count)))]
 }
+// CPU while the rows moved.
+let moving = max(1e-3, (changes.last?.0 ?? 0) - (changes.first?.0 ?? 0))
+let appTime = appAfter.0 - appBefore.0
 let summary: [String: Any] = [
+    "cpu": appTime / moving * 100, "ws_cpu": (wsAfter - wsBefore) / moving * 100,
+    "cpu_p": appTime > 0 ? (appAfter.1 - appBefore.1) / appTime * 100 : 0,
+    "minstr": (appAfter.2 - appBefore.2) / Double(max(1, changes.count)) / 1e6,
     "frames": changes.count, "torn": torn, "backward": backward, "missed": missed,
     "p2p_p50": pct(gaps, 0.5), "p2p_p99": pct(gaps, 0.99), "p2p_max": gaps.max() ?? 0,
     "lat_p50": pct(latency, 0.5), "lat_p99": pct(latency, 0.99),
