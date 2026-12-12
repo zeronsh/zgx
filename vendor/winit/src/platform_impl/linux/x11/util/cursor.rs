@@ -23,6 +23,54 @@ impl XConnection {
         self.update_cursor(window, cursor).expect("Failed to set cursor");
     }
 
+    /// zgx patch: the cursor theme and size GTK takes on X11, from
+    /// XSETTINGS (`Gtk/CursorThemeName`, `Gtk/CursorThemeSize`), given to
+    /// libXcursor as GTK gives them (`XcursorSetTheme`,
+    /// `XcursorSetDefaultSize`). Without them libXcursor goes by the
+    /// `Xcursor.theme` resource as it was when it first read it (GNOME's
+    /// settings daemon sets that too, but a change never reached it) and by
+    /// `XCURSOR_THEME`. Whether they changed: the cursors made before are
+    /// then forgotten, to be made again in the new theme
+    /// (`UnownedWindow::refresh_cursor`).
+    pub fn apply_cursor_settings(&self) -> bool {
+        let Some(screen) = self.xsettings_screen() else {
+            return false;
+        };
+        let (theme, size) = match self.xsettings_cursor(screen) {
+            Ok(settings) => settings,
+            Err(err) => {
+                tracing::warn!("failed to fetch XSettings: {err}");
+                return false;
+            },
+        };
+        let mut changed = false;
+        unsafe {
+            if let Some(theme) = theme.filter(|t| !t.is_empty()).and_then(|t| CString::new(t).ok())
+            {
+                let now = (self.xcursor.XcursorGetTheme)(self.display);
+                if now.is_null() || std::ffi::CStr::from_ptr(now) != theme.as_c_str() {
+                    (self.xcursor.XcursorSetTheme)(self.display, theme.as_ptr());
+                    changed = true;
+                }
+            }
+            if let Some(size) = size.filter(|&s| s > 0) {
+                if (self.xcursor.XcursorGetDefaultSize)(self.display) != size {
+                    (self.xcursor.XcursorSetDefaultSize)(self.display, size);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            let mut cache = self.cursor_cache.lock().unwrap();
+            for (_, cursor) in cache.drain() {
+                if cursor != 0 {
+                    unsafe { (self.xlib.XFreeCursor)(self.display, cursor) };
+                }
+            }
+        }
+        changed
+    }
+
     pub(crate) fn set_custom_cursor(&self, window: xproto::Window, cursor: &CustomCursor) {
         self.update_cursor(window, cursor.inner.cursor).expect("Failed to set cursor");
     }

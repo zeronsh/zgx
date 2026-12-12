@@ -2043,6 +2043,13 @@ impl EventProcessor {
         let wt = Self::window_target(&self.target);
         wt.xconn.reload_database().expect("failed to reload Xft database");
 
+        // zgx patch: the cursor theme and size, as GTK follows them.
+        if wt.xconn.apply_cursor_settings() {
+            for window in wt.windows.borrow().iter().filter_map(|(_, w)| w.upgrade()) {
+                window.refresh_cursor();
+            }
+        }
+
         // In the future, it would be quite easy to emit monitor hotplug events.
         let prev_list = {
             let prev_list = wt.xconn.invalidate_cached_monitor_list();

@@ -1593,6 +1593,18 @@ impl UnownedWindow {
         result
     }
 
+    /// zgx patch: the window's cursor made again (in a cursor theme or size
+    /// changed since: `XConnection::apply_cursor_settings`).
+    pub(crate) fn refresh_cursor(&self) {
+        #[allow(clippy::mutex_atomic)]
+        if !*self.cursor_visible.lock().unwrap() {
+            return;
+        }
+        if let SelectedCursor::Named(icon) = *self.selected_cursor.lock().unwrap() {
+            self.xconn.set_cursor_icon(self.xwindow, Some(icon));
+        }
+    }
+
     #[inline]
     pub fn set_cursor_visible(&self, visible: bool) {
         #[allow(clippy::mutex_atomic)]
