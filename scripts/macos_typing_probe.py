@@ -41,8 +41,15 @@ TAPES = {
 }
 
 
-def tape_of(name: str) -> tuple[str, str]:
-    return TAPES.get(name) or tuple(name.split("-", 1))
+def tape_of(name: str) -> tuple[str, str, list[str]]:
+    """The control, the probe's tape, and the app's arguments: a number in
+    the name (`editor-burst-words-mid-8000`) starts the control with that many
+    characters of words, its caret in the middle."""
+    if name in TAPES:
+        return (*TAPES[name], [])
+    mode, *parts = name.split("-")
+    count = [part for part in parts if part.isdigit()]
+    return mode, "-".join(part for part in parts if not part.isdigit()), count
 MEASURES = ["keys", "shown", "lat_p50", "lat_p99", "lat_max", "late", "merged", "cpu", "cpu_p", "minstr", "ws_cpu"]
 
 
@@ -131,11 +138,11 @@ def main() -> int:
         for app in order:
             for tape in args.tapes.split(","):
                 path = out / f"{app}-{tape}-{round}.txt"
-                mode = tape_of(tape)[0]
+                mode, _, extra = tape_of(tape)
                 if app == "appkit":
-                    argv = [str(ref), mode]
+                    argv = [str(ref), mode, *extra]
                 else:
-                    argv = [str(bins_for.get(app, args.bins) / "zgx-run"), str(SCENES / mode)]
+                    argv = [str(bins_for.get(app, args.bins) / "zgx-run"), str(SCENES / mode), *extra]
                 result = run_app(argv, probe, tape, path, envs[app])
                 print(f"round {round} {app} {tape}: {json.dumps(result)}", flush=True)
                 if "error" in result:
