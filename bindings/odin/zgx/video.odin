@@ -253,6 +253,48 @@ render_video :: proc(options: Video_Render_Options, progress: proc(done, total: 
 	if !zgx_video_render(&o, video_progress, video_error, &run, nil, &raw) {return {}, video_why()}
 	return report_of(raw), ""
 }
+// `render_video`, what it did told to `done` (or why it failed: `err`,
+// temporary) rather than returned. In a page (the library's
+// `video-render`), its frames are drawn through the browser's WebGPU and
+// encoded by its WebCodecs at the page's later turns, the call returning
+// at once, and the file is written where the page may write (a folder
+// `open_folder` gave, a file `save_file` gave); on the desktop, before it
+// returns. `progress` (if given) hears after each frame, and stops it by
+// returning false.
+render_video_then :: proc(options: Video_Render_Options, done: proc(report: Video_Render_Report, err: string), progress: proc(done, total: int) -> bool = nil) {
+	video_calls()
+	o := raw_render_options(options)
+	then := new_clone(Video_Then{done = done, progress = progress, allocator = context.allocator})
+	zgx_video_render_then(&o, video_then_progress, video_then_done, video_then_error, then, nil)
+}
+@(private)
+Video_Then :: struct {
+	done:      proc(report: Video_Render_Report, err: string),
+	progress:  proc(done, total: int) -> bool,
+	allocator: runtime.Allocator,
+}
+@(private)
+video_then_progress :: proc "c" (data, _: rawptr, done, total: u64) -> bool {
+	context = handler_context
+	then := (^Video_Then)(data)
+	return then.progress == nil || then.progress(int(done), int(total))
+}
+@(private)
+video_then_done :: proc "c" (data, _: rawptr, r: ^Raw_Render_Report) {
+	context = handler_context
+	then := (^Video_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done(report_of(r^), "")
+}
+@(private)
+video_then_error :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	then := (^Video_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done({}, strings.clone(string(at[:len]), context.temp_allocator))
+}
 // Renders `c`, `build`'s view at each frame, to `options`' output, as
 // `render_video` does a script's.
 render_view :: proc(c: Video_Composition, options: Video_Render_Options, build: Video_Build, data: rawptr = nil, progress: proc(done, total: int) -> bool = nil) -> (report: Video_Render_Report, err: string) {
@@ -909,7 +951,7 @@ VIDEO_SAMPLE_RATE :: 48_000
 // Decoded sound: interleaved stereo at 48 kHz.
 Video_Sound :: distinct rawptr
 // The sound file at `path`, decoded (WAV; others through ffmpeg, or
-// macOS's afconvert); or why not.
+// macOS's afconvert; in a page, a WAV among the app's files); or why not.
 decode_video_sound :: proc(path: string) -> (Video_Sound, string) {
 	video_calls()
 	s := zgx_video_sound_decode(raw_str(path), video_error, nil, nil)
@@ -958,11 +1000,29 @@ mix_video_audio :: proc(clips: []Video_Audio_Clip, fps: f64, frames: int) -> Vid
 	}
 	return Video_Sound(zgx_video_mix(raw_data(raw), uint(len(raw)), fps, u64(max(frames, 0))))
 }
-// Interleaved stereo samples at 48 kHz written as a 16-bit WAV at `path`.
+// Interleaved stereo samples at 48 kHz written as a 24-bit WAV at `path`.
+// A page has no disk to write at once: `wav_bytes`, then `write_file`.
 write_wav :: proc(path: string, samples: []f32) -> string {
 	video_calls()
 	if zgx_video_write_wav(raw_str(path), raw_data(samples), uint(len(samples)), video_error, nil, nil) {return ""}
 	return video_why()
+}
+// Interleaved stereo samples at 48 kHz as a 24-bit WAV file's bytes (in
+// `allocator`).
+wav_bytes :: proc(samples: []f32, allocator := context.allocator) -> []u8 {
+	out := Video_Bytes{allocator = allocator}
+	zgx_video_wav_bytes(raw_data(samples), uint(len(samples)), proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+			context = handler_context
+			out := (^Video_Bytes)(data)
+			out.bytes = make([]u8, len, out.allocator)
+			copy(out.bytes, at[:len])
+		}, &out, nil)
+	return out.bytes
+}
+@(private)
+Video_Bytes :: struct {
+	bytes:     []u8,
+	allocator: runtime.Allocator,
 }
 
 // A caption: shown from `start` to `end` seconds, saying `text` (its lines
@@ -993,7 +1053,10 @@ delete_cues :: proc(cues: []Video_Cue, allocator := context.allocator) {
 // A composition playing live: its frames made on a thread of its own, on
 // that thread's virtual clock, through the film a render uses, so what
 // plays is what a render writes. `player_view` shows it. Nothing runs
-// while it's neither playing nor asked for a frame.
+// while it's neither playing nor asked for a frame. In a page (no GPU to
+// draw frames with, no thread to draw them on) it's a live preview: its
+// view is the composition itself, placed at each frame as it plays, and
+// what moves on the clock (a tween, a timer) moves on the app's.
 Video_Player :: struct {
 	raw:     rawptr,
 	on:      proc(e: Player_Event, data: rawptr),
@@ -1027,7 +1090,8 @@ Raw_Player_Event :: struct {
 	text:          Raw_Str,
 }
 // A player of the script at `path` (a file, or a directory holding
-// `video.luau`), drawing `scale` pixels a point (no wider than 1280),
+// `video.luau`; in a page, among the app's files), drawing `scale` pixels
+// a point (no wider than 1280; in a page, shown `scale` times its size),
 // showing nothing until `player_open`; or why not.
 video_player :: proc(path: string, scale: f32 = 1) -> (^Video_Player, string) {
 	video_calls()

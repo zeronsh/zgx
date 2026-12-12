@@ -570,6 +570,12 @@ typedef struct {
 } zgx_render_report;
 typedef bool (*zgx_render_progress_fn)(void *data, void *user, uint64_t done, uint64_t total);
 bool zgx_video_render(const zgx_render_options *options, zgx_render_progress_fn progress, zgx_text_fn error, void *data, void *user, zgx_render_report *out);
+/* zgx_video_render, what it did told to `done` (or why not to `error`)
+ * rather than returned: on the desktop before it returns; in a page (the
+ * library's `video-render`), once the file is written, its frames drawn
+ * and encoded at the page's later turns. */
+typedef void (*zgx_render_done_fn)(void *data, void *user, const zgx_render_report *report);
+void zgx_video_render_then(const zgx_render_options *options, zgx_render_progress_fn progress, zgx_render_done_fn done, zgx_text_fn error, void *data, void *user);
 typedef struct {
     float width, height;
     double fps;
@@ -713,6 +719,9 @@ float zgx_video_level(const zgx_video_sound *sound, double seconds, float floor_
 void zgx_video_waveform(const zgx_video_sound *sound, double seconds, double span, float *out, size_t count);
 zgx_video_sound *zgx_video_mix(const zgx_audio_clip *clips, size_t count, double fps, uint64_t frames);
 bool zgx_video_write_wav(zgx_str path, const float *samples, size_t len, zgx_text_fn error, void *data, void *user);
+/* The same as a WAV file's bytes, lent to `f` for the call (a page has no
+   disk: write them with zgx_write_file). */
+void zgx_video_wav_bytes(const float *samples, size_t len, zgx_text_fn f, void *data, void *user);
 typedef void (*zgx_cue_fn)(void *data, void *user, double start, double end, const uint8_t *text, size_t len);
 size_t zgx_video_captions(zgx_str text, zgx_cue_fn f, void *data, void *user);
 

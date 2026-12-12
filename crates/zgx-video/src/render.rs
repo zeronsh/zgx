@@ -385,7 +385,13 @@ fn mix_range(
     end: u64,
 ) -> Result<Option<PathBuf>, String> {
     let (skip, frames) = mixed_frames(fps, output_fps, first, end);
-    let clips: Vec<_> = clips
+    crate::audio::mixed_file(&shifted(clips, skip), fps, frames)
+}
+
+/// `clips` placed from the composition's frame `skip` on: one before it
+/// starts there, trimmed by what's gone.
+fn shifted(clips: Vec<AudioClip>, skip: i64) -> Vec<AudioClip> {
+    clips
         .into_iter()
         .map(|mut clip| {
             let start = clip.from as i64 - skip;
@@ -400,8 +406,36 @@ fn mix_range(
             }
             clip
         })
-        .collect();
-    crate::audio::mixed_file(&clips, fps, frames)
+        .collect()
+}
+
+/// A page's render's sound: what `stage` heard placed over frames `first`
+/// to `end` of a file at `output_fps` (stepping on, drawing nothing, to the
+/// last frame their mix covers), mixed in memory, each file as `sound`
+/// decodes it (none: silent). A stage that skips frames may never mount a
+/// sound placed on one: a pass of their own, on the stage `again` makes,
+/// places them, as [`placed_audio`] does on a thread.
+#[doc(hidden)]
+pub fn heard_mixed(
+    stage: &mut ScriptStage,
+    again: impl FnOnce() -> Result<ScriptStage, String>,
+    output_fps: f64,
+    first: u64,
+    end: u64,
+    sound: impl Fn(&Path) -> Option<std::rc::Rc<crate::audio::Sound>>,
+) -> Result<Vec<f32>, String> {
+    let (clips, fps) = if stage.film.skips_frames() {
+        let mut pass = again()?;
+        let (fps, frames) = (pass.composition().fps, pass.composition().duration);
+        pass.film.step_to(frames.saturating_sub(1))?;
+        (pass.audio(), fps)
+    } else {
+        stage
+            .heard(output_fps, first, end)?
+            .expect("a script's stage hears")
+    };
+    let (skip, frames) = mixed_frames(fps, output_fps, first, end);
+    Ok(crate::audio::mix(&shifted(clips, skip), fps, frames, sound))
 }
 
 /// The first frame of the composition a mix over frames `first` to `end` of
