@@ -43,3 +43,35 @@ fn a_generic_family_keeps_what_its_face_has() {
         "the letters in the Hebrew face, the space in sans-serif's: {drawn:?}"
     );
 }
+
+/// Serif text on macOS is drawn in Times, as Chrome draws CSS's `serif`
+/// there (its default serif font): zgx's serif family was DejaVu Serif,
+/// which no Mac has, and its text fell back to the interface's sans face.
+/// The last glyph's pen x of 13 px "Sphinx of black quartz 0123", as
+/// Chrome 158 places it (pens snap to whole device pixels; in the sans face
+/// it was 20 px further).
+#[cfg(target_os = "macos")]
+#[test]
+fn serif_text_is_times_on_macos() {
+    let gpu = zgx_gpu::GpuRenderer::new(16, 16).expect("a GPU adapter");
+    let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
+    let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
+    let font = FontStyle {
+        family: FontFamily::Serif,
+        ..Default::default()
+    };
+    let text: Arc<str> = "Sphinx of black quartz 0123".into();
+    let (places, ..) =
+        zgx_gpu::plain_glyph_places(&mut fonts, &mut cache, &text, 13., &font, 1_000., 100., 1.)
+            .expect("plain text");
+    let face = fonts
+        .db()
+        .face(places[0].0.font_id)
+        .map_or(String::new(), |face| face.families[0].0.clone());
+    assert_eq!(face, "Times");
+    let (_, last, _) = places[places.len() - 1];
+    assert!(
+        (last - 140.797).abs() < 1.,
+        "last glyph at {last}, Chrome's at 140.797"
+    );
+}
