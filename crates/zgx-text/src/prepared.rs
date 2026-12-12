@@ -1692,6 +1692,10 @@ pub struct TextCache {
     drawn_bytes: usize,
     /// `trim`s so far: drawn entries are marked with the latest.
     trims: u64,
+    /// At least the bytes undrawn paragraphs keep measured
+    /// (`Entry::MEASURED`): what each needed as `trim` measured it, until
+    /// `fit_measured` counts them again.
+    measured_upper: usize,
     /// Texts shaped, and requests served without shaping, for tests and stats.
     pub shaped: u64,
     /// Requests served without shaping.
@@ -2277,46 +2281,29 @@ impl TextCache {
         let mut undrawn: Vec<(u64, u64)> = self
             .entries
             .iter()
-            .filter(|(_, entry)| {
-                entry.drawn != mark && (entry.shaped() || entry.drawn == Entry::MEASURED)
-            })
+            .filter(|(_, entry)| entry.shaped() && entry.drawn != mark)
             .map(|(hash, entry)| (entry.used, *hash))
             .collect();
-        // Newest first; keep those within what is kept of the budget, and
-        // of the rest, their measurements within theirs.
+        // Newest first; keep those within what is kept of the budget.
         undrawn.sort_unstable_by(|a, b| b.cmp(a));
-        let (mut kept, mut measured) = (0, 0);
+        let mut kept = 0;
         for (_, hash) in undrawn {
-            let entry = self.entries.get_mut(&hash).expect("listed");
-            if entry.shaped() {
-                kept += entry.shaped_bytes();
-                if kept <= UNDRAWN_KEPT {
-                    continue;
+            let entry = &self.entries[&hash];
+            kept += entry.shaped_bytes();
+            if kept > UNDRAWN_KEPT {
+                // A paragraph keeps what breaking its lines again needs.
+                if entry.wrapped() {
+                    self.measure_undrawn(hash);
+                } else {
+                    let entry = self.remove(hash);
+                    self.retire(entry);
                 }
             }
-            // What breaking its lines again needs: its compact, or a
-            // mixed-direction paragraph's (`Mixed`).
-            let needs = match entry.compact {
-                Some(_) => entry.wrapped().then(|| entry.compact_bytes()),
-                None => Self::keep_mixed(entry, hash, &mut self.slab),
-            };
-            if let Some(needs) = needs
-                && measured + needs <= UNDRAWN_MEASURED
-            {
-                measured += needs;
-                self.shaped_bytes -= entry.shaped_bytes();
-                let (lines, words) = (entry.lines.take(), entry.words.take());
-                entry.laid = None;
-                entry.drawn = Entry::MEASURED;
-                self.recycle(lines);
-                self.recycle_words(words);
-                continue;
-            }
-            let entry = self.remove(hash);
-            self.retire(entry);
-            if let Some(mixed) = self.slab.mixed.remove(&hash) {
-                self.slab.mixed_bytes -= mixed.bytes();
-            }
+        }
+        // Of the paragraphs measured alone, the newest within theirs: looked
+        // at only once they may be past it, not listed on every trim.
+        if self.measured_upper > UNDRAWN_MEASURED {
+            self.fit_measured();
         }
         // Mixed paragraphs of entries gone or measured otherwise since.
         if !self.slab.mixed.is_empty() {
@@ -2900,6 +2887,67 @@ impl TextCache {
                 let entry = self.remove(hash);
                 self.retire(entry);
             }
+        }
+    }
+    /// An undrawn paragraph past what is kept shaped: it keeps what
+    /// breaking its lines again needs (its compact, or its `Mixed`), or
+    /// goes.
+    #[inline(never)]
+    fn measure_undrawn(&mut self, hash: u64) {
+        let entry = self.entries.get_mut(&hash).expect("listed");
+        if let Some(needs) = Self::measured_needs(entry, hash, &mut self.slab) {
+            self.measured_upper += needs;
+            self.shaped_bytes -= entry.shaped_bytes();
+            let (lines, words) = (entry.lines.take(), entry.words.take());
+            entry.laid = None;
+            entry.drawn = Entry::MEASURED;
+            self.recycle(lines);
+            self.recycle_words(words);
+        } else {
+            self.drop_undrawn(hash);
+        }
+    }
+    /// What breaking an entry's lines again needs kept, if it is a
+    /// paragraph: its compact, or a mixed-direction paragraph's `Mixed`.
+    fn measured_needs(entry: &Entry, hash: u64, slab: &mut Slab) -> Option<usize> {
+        match entry.compact {
+            Some(_) => entry.wrapped().then(|| entry.compact_bytes()),
+            None => Self::keep_mixed(entry, hash, slab),
+        }
+    }
+    /// The paragraphs measured alone (`measure_undrawn`), newest first,
+    /// within `UNDRAWN_MEASURED`: older ones, and any no longer wrapping,
+    /// go whole.
+    #[cold]
+    #[inline(never)]
+    fn fit_measured(&mut self) {
+        let mut measured: Vec<(u64, u64)> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.drawn == Entry::MEASURED && !entry.shaped())
+            .map(|(hash, entry)| (entry.used, *hash))
+            .collect();
+        measured.sort_unstable_by(|a, b| b.cmp(a));
+        let mut kept = 0;
+        for (_, hash) in measured {
+            let entry = &self.entries[&hash];
+            if let Some(needs) = Self::measured_needs(entry, hash, &mut self.slab)
+                && kept + needs <= UNDRAWN_MEASURED
+            {
+                kept += needs;
+                continue;
+            }
+            self.drop_undrawn(hash);
+        }
+        self.measured_upper = kept;
+    }
+    fn drop_undrawn(&mut self, hash: u64) {
+        let entry = self.remove(hash);
+        self.retire(entry);
+        if !self.slab.mixed.is_empty()
+            && let Some(mixed) = self.slab.mixed.remove(&hash)
+        {
+            self.slab.mixed_bytes -= mixed.bytes();
         }
     }
     /// What a paragraph refused a compact as it was shaped (`Compact::of`)
