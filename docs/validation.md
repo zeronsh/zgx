@@ -280,10 +280,9 @@ cargo build -p zgx-dom --target wasm32-unknown-unknown --release --example dom_p
 WASM_BINDGEN=<wasm-bindgen 0.2.127> python3 scripts/parity/dom.py --chrome <chrome-headless-shell> [--out DIR] [--scales 1,1.25,2] [--only NAME]
 ```
 
-On macOS 26 (M5), the mean over the 89 scenes is 0.37 at 1x, 0.37 at 1.25x and 0.36 at 2x, beside the GPU renderer's 0.77, 0.93 and 0.71. 76 scenes are under 0.05 at every scale. Most of what is left is text, in four kinds of difference:
+On macOS 26 (M5), the mean over the 89 scenes is 0.25 at 1x, 0.28 at 1.25x and 0.26 at 2x, beside the GPU renderer's 0.77, 0.93 and 0.71. 80 scenes are under 0.05 at every scale, the right-to-left and bidirectional ones among them. Most of what is left is text, in three kinds of difference:
 - zgx breaks a word longer than its line, which Chrome lets overflow (`text_long_words`);
 - zgx has no `text-align: justify` (`text_justify`);
-- the reference pages name the GPU renderer's fallback faces for Hebrew and Arabic (`Arial Hebrew`, `Geeza Pro`), while zgx-dom leaves fallback to Chrome (`text_rtl`, `text_bidi`);
 - for Greek, the reference falls back to Chrome's default serif (`text_scripts_mixed`).
 
 `svg_view_box` differs for another reason. Chrome draws a root `style="background"` when the SVG is an image, as zgx-dom shows it, but the reference page drops that style, and so does the GPU renderer.

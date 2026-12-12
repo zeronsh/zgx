@@ -49,6 +49,9 @@ mod dom;
 #[path = "../events.rs"]
 mod events;
 #[cfg(target_arch = "wasm32")]
+#[path = "../faces.rs"]
+mod faces;
+#[cfg(target_arch = "wasm32")]
 #[path = "../focus.rs"]
 mod focus;
 #[cfg(target_arch = "wasm32")]
