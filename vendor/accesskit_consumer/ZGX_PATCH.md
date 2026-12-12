@@ -26,6 +26,17 @@ the platform a field was invalid or what said why.
    its nodes gives back its room. A hash table only grows by itself, so one
    long page kept its peak for as long as the window lived.
 
+4. `Node::supports_text_ranges` (`src/text.rs`): a `Role::Heading` holding
+   text runs reads as text, as a browser's heading does: AT-SPI's Text,
+   macOS's text attributes (VoiceOver reads it a character or word at a
+   time), UIA's TextPattern. It was a label's alone, so a heading's text
+   was its name only.
+
+5. `Node::controlled_by` (`src/node.rs`): the nodes whose `controls` name
+   this one, for AT-SPI's `ControlledBy` (a notebook's page controlled by
+   its tab). The tree keeps no reverse index, so it walks the nodes; it is
+   asked for only when a relation set is.
+
 The adapters' use of them is in vendor/accesskit_macos, accesskit_windows
 and accesskit_atspi_common's ZGX_PATCH.md. Drop the patch when an
 upstream release does the same.
