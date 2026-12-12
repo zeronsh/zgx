@@ -43,6 +43,9 @@ webgpu = ["dep:zgx-gpu", "dep:wgpu", "web-sys/HtmlCanvasElement"]
 # Luau apps' 3D scenes (`ui.scene3d`), drawn so. Models and environments
 # read from files need a host's files, which a page's Luau host hasn't yet.
 scene3d = ["luau", "webgpu", "zgx-script/scene3d", "zgx-script/gltf"]
+# The browser's video and sound encoders (WebCodecs, js/zgx-codecs.js), for
+# a video exported in the page.
+codecs = ["dep:wasm-bindgen-futures"]
 
 # Built for wasm32 only: elsewhere the crate is empty, and zgx's `dom`
 # feature, enabled only here, stays off in every native build.
@@ -58,7 +61,7 @@ zgx-script = { path = "../zgx-script", version = "0.3.0", default-features = fal
 # GPU views drawn (`webgpu`).
 zgx-gpu = { path = "../zgx-gpu", version = "0.3.0", default-features = false, optional = true }
 wgpu = { version = "29.0.4", default-features = false, features = ["webgpu", "fragile-send-sync-non-atomic-wasm"], optional = true }
-# The fetcher's requests awaited (`luau`).
+# The fetcher's requests awaited (`luau`), and the encoders' (`codecs`).
 wasm-bindgen-futures = { version = "0.4.77", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
@@ -100,6 +103,11 @@ required-features = ["luau"]
 [[test]]
 name = "webgpu"
 required-features = ["webgpu"]
+
+# The browser's encoders (`codecs`).
+[[test]]
+name = "codecs"
+required-features = ["codecs"]
 
 # `ui.fetch` through the page's `fetch` (`install_fetcher`).
 [[test]]

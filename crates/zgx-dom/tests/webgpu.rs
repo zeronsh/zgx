@@ -155,3 +155,93 @@ async fn a_gpu_view_draws_into_its_canvas_when_it_asks() {
     // out unencoded (SwiftShader's), so painters encode themselves.
     assert!(!srgb.get(), "an sRGB view of a page's canvas");
 }
+
+/// Offscreen, on the page's device: a scene drawn by a renderer of its own
+/// (a video's frames) and read back once the browser has mapped the read.
+#[wasm_bindgen_test]
+async fn a_scene_draws_offscreen_on_the_pages_device() {
+    use zgx::scene::{Color, Layout, NodeKind, Rect, Scene, Style};
+    fn at(pixels: &[u8], x: usize, y: usize) -> &[u8] {
+        &pixels[(y * 8 + x) * 4..][..4]
+    }
+    let context = zgx_dom::webgpu::context().await.unwrap();
+    assert!(
+        zgx_gpu::GpuContext::new().is_ok_and(|again| again.same_as(&context)),
+        "the page's context, handed out from then"
+    );
+    let mut gpu = zgx_gpu::GpuRenderer::new_with_context(8, 8, &context).unwrap();
+    let mut scene = Scene::new(8., 8.);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    let size = |w: f32, h: f32| Style {
+        width: Some(w),
+        height: Some(h),
+        ..Default::default()
+    };
+    scene.append(
+        scene.root(),
+        NodeKind::Rect(Color(0, 0, 255, 255)),
+        size(8., 8.),
+    );
+    scene.append(
+        scene.root(),
+        NodeKind::Rect(Color(255, 0, 0, 255)),
+        size(4., 8.),
+    );
+    let report = scene.flush();
+    gpu.render(&scene, &report.damage).unwrap();
+    let mut pixels = Vec::new();
+    let mut staging = zgx_gpu::Readback::default();
+    gpu.readback_into_async(&mut pixels, &mut staging)
+        .await
+        .unwrap();
+    assert_eq!(pixels.len(), 8 * 8 * 4);
+    assert_eq!(at(&pixels, 1, 4), [255, 0, 0, 255], "its left half red");
+    assert_eq!(at(&pixels, 6, 4), [0, 0, 255, 255], "its right half blue");
+    // Read again, through the same staging: a video's next frame.
+    pixels.fill(0);
+    gpu.render(&scene, &[Rect::new(0., 0., 8., 8.)]).unwrap();
+    gpu.readback_into_async(&mut pixels, &mut staging)
+        .await
+        .unwrap();
+    assert_eq!(at(&pixels, 6, 4), [0, 0, 255, 255], "read again");
+}
+
+#[wasm_bindgen_test]
+async fn a_views_task_asks_for_the_pages_gpu() {
+    use zgx::compose::{component, text_signal};
+    // Asked for afresh, as a page's first render does.
+    zgx_gpu::GpuContext::set_page(None);
+    let runtime = Runtime::new();
+    let got = runtime.signal(String::new());
+    let (shown, set) = (got.clone(), got.clone());
+    let document = web_sys::window().unwrap().document().unwrap();
+    let host = document.create_element("div").unwrap();
+    document.body().unwrap().append_child(&host).unwrap();
+    let mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        component(move |cx| {
+            let set = set.clone();
+            // Asked while the page's executor runs this task: making the
+            // page's runner then borrowed that executor, and panicked
+            // ("already mutably borrowed").
+            cx.tasks().spawn(async move {
+                let context = zgx_dom::webgpu::context().await;
+                set.set(match context {
+                    Ok(_) => "a context".to_owned(),
+                    Err(why) => why,
+                });
+            });
+            text_signal(move || shown.get())
+        }),
+    );
+    until("the task has its answer", || {
+        !got.with_untracked(String::is_empty)
+    })
+    .await
+    .unwrap();
+    assert_eq!(got.with_untracked(Clone::clone), "a context");
+    assert!(zgx_gpu::GpuContext::new().is_ok(), "handed out from then");
+    mounted.unmount();
+    host.remove();
+}

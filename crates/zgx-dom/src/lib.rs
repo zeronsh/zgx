@@ -25,6 +25,9 @@ mod atom_editor;
 #[cfg(feature = "audio")]
 mod audio;
 mod canvas;
+#[cfg(feature = "codecs")]
+#[doc(hidden)]
+pub mod codecs;
 #[cfg(feature = "luau")]
 mod fetch;
 mod idle;
@@ -37,7 +40,8 @@ mod sheet;
 mod tasks;
 mod template;
 #[cfg(feature = "webgpu")]
-mod webgpu;
+#[doc(hidden)]
+pub mod webgpu;
 #[cfg(feature = "luau")]
 mod windows;
 

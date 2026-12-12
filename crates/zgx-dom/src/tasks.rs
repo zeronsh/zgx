@@ -25,6 +25,9 @@ use zgx::{
 
 struct Host {
     executor: Rc<RefCell<LocalExecutor>>,
+    /// The runner over `executor`, made once: making one borrows the
+    /// executor, which a task asking for it (`webgpu::context`) runs inside.
+    runner: TaskRunner,
     timers: Hosted,
     /// The deadline the timeout is armed for.
     armed: Cell<Option<Instant>>,
@@ -66,8 +69,10 @@ pub(crate) fn services() -> (TaskRunner, FrameClock) {
             let fire = Closure::<dyn FnMut()>::new(fire);
             let frame = Closure::<dyn FnMut(f64)>::new(frame);
             js::zgx_tasks_init(&run, &fire, &frame);
+            let executor = Rc::new(RefCell::new(LocalExecutor::with_wake(wake)));
             Host {
-                executor: Rc::new(RefCell::new(LocalExecutor::with_wake(wake))),
+                runner: TaskRunner::from_executor(executor.clone()),
+                executor,
                 // A sleep that becomes the earliest while tasks run is armed
                 // after them; any other arms it in a drain of its own.
                 timers: zgx::timer::host(|| {
@@ -86,10 +91,7 @@ pub(crate) fn services() -> (TaskRunner, FrameClock) {
                 _frame: frame,
             }
         });
-        (
-            TaskRunner::from_executor(host.executor.clone()),
-            host.frames.clone(),
-        )
+        (host.runner.clone(), host.frames.clone())
     })
 }
 

@@ -132,6 +132,60 @@ impl Film {
         self.blend.average_into(samples, pixels);
         Ok(())
     }
+    /// [`Film::draw_output`] in a page, whose reads and holds are waited for
+    /// at the page's later turns.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn draw_output_async(
+        &mut self,
+        frame: u64,
+        pixels: &mut Vec<u8>,
+        hold_timeout: std::time::Duration,
+    ) -> Result<(), String> {
+        let first = frame * u64::from(self.ticks.per_frame);
+        let samples = self.ticks.samples;
+        if samples <= 1 {
+            self.step_to_tick(first)?;
+            self.wait_for_holds_async(hold_timeout).await?;
+            return (self.stage.draw_async(pixels).await).map_err(|error| error.to_string());
+        }
+        let mut sample = std::mem::take(&mut self.sample);
+        for at in 0..u64::from(samples) {
+            self.step_to_tick(first + at)?;
+            self.wait_for_holds_async(hold_timeout).await?;
+            (self.stage.draw_async(&mut sample).await).map_err(|error| error.to_string())?;
+            self.blend.add(&sample, at == 0, samples);
+        }
+        self.sample = sample;
+        self.blend.average_into(samples, pixels);
+        Ok(())
+    }
+    /// [`Film::wait_for_holds`] in a page: the page's own turns let what
+    /// the composition holds for run.
+    #[cfg(target_arch = "wasm32")]
+    async fn wait_for_holds_async(&mut self, timeout: std::time::Duration) -> Result<(), String> {
+        let started = zgx::clock::Instant::now();
+        let mut held = false;
+        loop {
+            self.stage.settle();
+            let holds = (self.player.holds)();
+            if holds.is_empty() {
+                return if held {
+                    self.stage.lay_out_again()
+                } else {
+                    Ok(())
+                };
+            }
+            held = true;
+            if started.elapsed() > timeout {
+                return Err(format!(
+                    "frame {} waited {timeout:?} for {}",
+                    self.output_frame(),
+                    holds.join(", ")
+                ));
+            }
+            zgx::timer::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
     /// [`Film::draw_output`] into a pixel buffer for a window (macOS), and
     /// into `pixels` too if `bytes`. A blurred frame, drawn of several
     /// samples as bytes, is uploaded.

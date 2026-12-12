@@ -5014,6 +5014,11 @@ struct SharedDevice {
     /// reads `lost`.
     contexts: LostCells,
 }
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// The page's context (`GpuContext::set_page`).
+    static PAGE_CONTEXT: RefCell<Option<GpuContext>> = const { RefCell::new(None) };
+}
 /// WARP's device, once a context made it (`GpuContext::prepare`): kept for
 /// the process, not only while a context holds it. The last context to go
 /// let go of it before its renderer's buffers and textures, and its queue,
@@ -5139,9 +5144,84 @@ impl GpuContext {
     pub fn same_as(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.inner, &other.inner)
     }
-    /// A context on the system's GPU, found without a window.
+    /// A context on the system's GPU, found without a window. In a page,
+    /// the one on the device the page asked the browser for
+    /// ([`GpuContext::set_page`]): a page can't wait for a device here.
     pub fn new() -> Result<Self, GpuError> {
+        #[cfg(target_arch = "wasm32")]
+        return PAGE_CONTEXT
+            .with(|page| page.borrow().clone())
+            .ok_or_else(|| {
+                GpuError(
+                    "the page has no GPU device yet: none was asked for, or none was given".into(),
+                )
+            });
+        #[cfg(not(target_arch = "wasm32"))]
         Self::create(None)
+    }
+    /// The page's context, which [`GpuContext::new`] then hands out (or none).
+    #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
+    pub fn set_page(context: Option<GpuContext>) {
+        PAGE_CONTEXT.with(|page| *page.borrow_mut() = context);
+    }
+    /// A context on a device the host already has: a page's, asked of the
+    /// browser's WebGPU. No adapter is looked for and no device made; its
+    /// loss and errors are reported as a context's own are.
+    #[doc(hidden)]
+    pub fn on_device(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+    ) -> Self {
+        let info = adapter.get_info();
+        let lost = LostCell::default();
+        {
+            let lost = lost.clone();
+            device.set_device_lost_callback(move |reason, message| {
+                let mut slot = lost.lock().unwrap_or_else(|p| p.into_inner());
+                slot.get_or_insert_with(|| match message.is_empty() {
+                    true => format!("{reason:?}"),
+                    false => message,
+                });
+            });
+        }
+        {
+            let lost = lost.clone();
+            device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+                report_uncaptured_gpu_error(&lost, error);
+            }));
+        }
+        let (texture_layout, viewport_layout, quad_layout) = create_quad_pipelines(&device);
+        let shared = Arc::new(SharedDevice {
+            instance: instance.clone(),
+            adapter: adapter.clone(),
+            device: device.clone(),
+            queue: queue.clone(),
+            lost: lost.clone(),
+            contexts: LostCells::default(),
+        });
+        Self::finish(Prepared {
+            shared,
+            lost,
+            instance,
+            adapter,
+            device,
+            queue,
+            areas: areas_on_gpu(wgpu::Backends::from(info.backend), &Default::default()),
+            info,
+            fonts: font_cache::system_fonts(),
+            texture_layout,
+            viewport_layout,
+            quad_layout,
+            mapped_uploads: false,
+            vertex_ring: false,
+            warm: warm::Warm::default(),
+            dx12_presentation: wgpu::Dx12SwapchainKind::DxgiFromVisual,
+            #[cfg(d3d11)]
+            d3d11: None,
+        })
     }
     fn create(window: Option<Arc<winit::window::Window>>) -> Result<Self, GpuError> {
         Ok(Self::finish(Self::prepare(window, false)?))
@@ -20806,6 +20886,72 @@ impl GpuRenderer {
         staging: &mut Readback,
         swizzle_on_gpu: bool,
     ) -> Result<(), GpuError> {
+        let swizzled = self.submit_read(texture, staging, swizzle_on_gpu);
+        let buffer = staging.buffer.as_ref().expect("made by submit_read");
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+            let _ = tx.send(r);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| GpuError(e.to_string()))?;
+        rx.recv()
+            .map_err(|e| GpuError(e.to_string()))?
+            .map_err(|e| GpuError(e.to_string()))?;
+        self.take_read(texture, buffer, swizzled, pixels);
+        Ok(())
+    }
+    /// [`GpuRenderer::readback_into`] where the read can't be waited for: in
+    /// a page, the browser maps the buffer at a later turn of its loop.
+    #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
+    pub async fn readback_into_async(
+        &self,
+        pixels: &mut Vec<u8>,
+        staging: &mut Readback,
+    ) -> Result<(), GpuError> {
+        if let Some(reason) = self.context.lost() {
+            return Err(GpuError::device_lost(&reason));
+        }
+        self.flush_pending();
+        let swizzled = self.submit_read(&self.target, staging, true);
+        let buffer = staging.buffer.as_ref().expect("made by submit_read");
+        type Mapped = Option<Result<(), wgpu::BufferAsyncError>>;
+        // (Sent, as wgpu asks of a callback, though a page has one thread.)
+        let slot: Arc<std::sync::Mutex<(Mapped, Option<std::task::Waker>)>> = Arc::default();
+        let answer = slot.clone();
+        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+            let mut answer = answer.lock().unwrap_or_else(|p| p.into_inner());
+            answer.0 = Some(r);
+            if let Some(waker) = answer.1.take() {
+                waker.wake();
+            }
+        });
+        std::future::poll_fn(|cx| {
+            let mut slot = slot.lock().unwrap_or_else(|p| p.into_inner());
+            match slot.0.take() {
+                Some(mapped) => std::task::Poll::Ready(mapped),
+                None => {
+                    slot.1 = Some(cx.waker().clone());
+                    std::task::Poll::Pending
+                }
+            }
+        })
+        .await
+        .map_err(|e| GpuError(e.to_string()))?;
+        self.take_read(&self.target, buffer, swizzled, pixels);
+        Ok(())
+    }
+    /// A read's first half: `texture` copied into `staging`'s buffer
+    /// (RGBA first, on the GPU, with `swizzle_on_gpu`), submitted. Whether
+    /// it was swizzled.
+    #[inline(always)]
+    fn submit_read(
+        &self,
+        texture: &wgpu::Texture,
+        staging: &mut Readback,
+        swizzle_on_gpu: bool,
+    ) -> bool {
         let stride = (self.width * 4).div_ceil(256) * 256;
         let size = u64::from(stride) * u64::from(self.height);
         if staging
@@ -20898,16 +21044,19 @@ impl GpuRenderer {
             texture.size(),
         );
         self.queue.submit([encoder.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
-        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
-            let _ = tx.send(r);
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| GpuError(e.to_string()))?;
-        rx.recv()
-            .map_err(|e| GpuError(e.to_string()))?
-            .map_err(|e| GpuError(e.to_string()))?;
+        swizzled
+    }
+    /// A read's second half, its buffer mapped: its rows into `pixels`,
+    /// RGBA, and the buffer unmapped.
+    #[inline(always)]
+    fn take_read(
+        &self,
+        texture: &wgpu::Texture,
+        buffer: &wgpu::Buffer,
+        swizzled: bool,
+        pixels: &mut Vec<u8>,
+    ) {
+        let stride = (self.width * 4).div_ceil(256) * 256;
         let mapped = buffer.get_mapped_range(..);
         let row = self.width as usize * 4;
         let length = row * self.height as usize;
@@ -20947,7 +21096,6 @@ impl GpuRenderer {
         }
         drop(mapped);
         buffer.unmap();
-        Ok(())
     }
 }
 /// A BGRA pixel, as a little-endian word, swapped to RGBA: a few vector
@@ -23165,10 +23313,27 @@ fn parsed_module(
     bytes: &[u8],
     wgsl: impl FnOnce() -> std::borrow::Cow<'static, str>,
 ) -> wgpu::ShaderSource<'static> {
+    // A page's browser takes WGSL: what naga parsed would be written out
+    // again, without `page_wgsl`'s directive.
+    #[cfg(target_arch = "wasm32")]
+    return {
+        let _ = bytes;
+        wgpu::ShaderSource::Wgsl(page_wgsl(&wgsl()))
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     match bincode::deserialize::<naga::Module>(bytes) {
         Ok(module) => wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
         Err(_) => wgpu::ShaderSource::Wgsl(wgsl()),
     }
+}
+/// `source` as a page's browser takes it. Its WGSL compiler (Tint) holds
+/// a sample with implicit derivatives (`textureSampleBias`) to uniform
+/// control flow, which naga doesn't: the quads sample in a branch on the
+/// quad's own kind, the same across a quad, where the derivatives are
+/// those of its texture coordinates as they'd be anywhere.
+#[cfg(target_arch = "wasm32")]
+fn page_wgsl(source: &str) -> std::borrow::Cow<'static, str> {
+    format!("diagnostic(off, derivative_uniformity);\n{source}").into()
 }
 /// A quad pipeline's fragment stage (draw.wgsl's).
 #[derive(Clone, Copy, PartialEq, Eq)]

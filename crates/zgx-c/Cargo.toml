@@ -48,6 +48,10 @@ scene3d = ["dep:zgx-3d", "zgx-script/scene3d", "zgx-script/gltf", "zgx-dom/webgp
 # and a player. Off by default: it links zgx-video. The prebuilt library
 # has it.
 video = ["dep:zgx-video", "dep:serde_json"]
+# Videos rendered to files in a page (`zgx_video_render_then`): frames drawn
+# through the browser's WebGPU and encoded by its WebCodecs. The desktop's
+# `video` has them; a page's are opt-in, as 3D is: they link the renderer.
+video-render = ["video", "zgx-video/render", "zgx-dom/webgpu", "zgx-dom/codecs"]
 
 [dependencies]
 zgx = { path = "../zgx", default-features = false }
@@ -81,7 +85,7 @@ zgx-terminal = { path = "../zgx-terminal" }
 zgx-gpu = { path = "../zgx-gpu", default-features = false }
 # Videos drawn and written (`src/embed/video/desktop.rs`), with `video`:
 # a page has no GPU to draw them with.
-zgx-video = { path = "../zgx-video", default-features = false, features = ["render"], optional = true }
+zgx-video = { path = "../zgx-video", default-features = false, features = ["render", "script-defaults"], optional = true }
 # `zgx_fetch`'s transport (zgx-run's, built as this crate's own): HTTP and
 # HTTPS, TLS by rustls with Mozilla's roots. `~3.5` as zgx-run's.
 ureq = { version = "~3.5", default-features = false, features = ["rustls", "gzip"], optional = true }
