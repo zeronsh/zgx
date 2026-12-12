@@ -3002,6 +3002,39 @@ fn memchr_count(byte: u8, bytes: &[u8]) -> usize {
     bytes.iter().filter(|&&b| b == byte).count()
 }
 
+/// A focused field's caret bar at (`cx`, `cy`) in its text, `width` wide:
+/// centred on its place, as Blink's (`caret_left -= caret_width / 2`), no
+/// further back than the line's start, on a whole device pixel of the
+/// text's own box (`ClampAndRound`), a gap's bar as it is placed; within a
+/// wrapped field's `wrap` width, else moved by its `scroll`; then on whole
+/// device pixels where it lies, as Blink's caret rect is (placed by its
+/// translation, which paint adds unsnapped). Out of line: one field a
+/// window has focused, so every other's draw runs none of it.
+#[cold]
+#[inline(never)]
+fn place_caret(
+    scene: &Scene,
+    caret: NodeId,
+    (cx, cy): (f32, f32),
+    width: f32,
+    gap: bool,
+    wrap: Option<f32>,
+    scroll: (f32, f32),
+) -> Transform {
+    let left = match gap {
+        true => cx,
+        false => crate::scene::device_pixel((cx - width / 2.).max(0.), scene.pixel_scale()),
+    };
+    let at = Transform {
+        x: match wrap {
+            Some(inner_width) => left.min((inner_width - width).max(0.)),
+            None => left - scroll.0,
+        },
+        y: cy - scroll.1,
+    };
+    scene.translation_on_pixels(caret, at)
+}
+
 /// An editor's text style as its text shows: `Start` is its right when the
 /// editor runs right to left. Its inner nodes lay out left to right (they
 /// are placed from this layout), so the scene doesn't resolve it for them.
@@ -8672,30 +8705,28 @@ impl Ui {
                 }
                 drop(pool);
             }
-            // The bar centred on its place, as Blink's (`caret_left -=
-            // caret_width / 2`), no further back than the line's start, on
-            // a whole device pixel of the text's own box (`ClampAndRound`);
-            // a gap's bar as it is placed.
-            let left = match gap_at {
-                Some(_) => cx,
-                None => {
-                    crate::scene::device_pixel((cx - caret_width / 2.).max(0.), s.pixel_scale())
-                }
-            };
-            let at = Transform {
-                x: if draw_wrap.get() {
-                    left.min((inner_width - caret_width).max(0.))
-                } else {
-                    left - scroll.0
+            // Only a focused field shows a caret (`caret_shown`), and focus
+            // draws again: its bar is placed as Blink's (`place_caret`), every
+            // other field's where it was.
+            let focused = *focus.borrow();
+            let placed = match focused {
+                true => place_caret(
+                    &s,
+                    caret,
+                    (cx, cy),
+                    caret_width,
+                    gap_at.is_some(),
+                    draw_wrap.get().then_some(inner_width),
+                    *scroll,
+                ),
+                false => Transform {
+                    x: if draw_wrap.get() {
+                        cx.min((inner_width - caret_width).max(0.))
+                    } else {
+                        cx - scroll.0
+                    },
+                    y: cy - scroll.1,
                 },
-                y: cy - scroll.1,
-            };
-            // On whole device pixels where it lies, as Blink's caret rect is
-            // (placed by its translation, which paint adds unsnapped). Only
-            // a focused field shows one (`caret_shown`): focus draws again.
-            let placed = match *focus.borrow() {
-                true => s.translation_on_pixels(caret, at),
-                false => at,
             };
             s.set_transform(caret, placed);
             let mut effects = s.effects(caret);
@@ -8704,7 +8735,7 @@ impl Ui {
             // GTK's and Chrome's don't: Windows' edit controls keep theirs.
             // Untracked: a window's activity changing shows or hides the
             // caret itself (`caret_blink::window_active_changed`), no draw.
-            let caret_shown = *focus.borrow()
+            let caret_shown = focused
                 && (cfg!(windows) || selection.range().is_empty())
                 && !caret_clipped
                 && draw_window
@@ -8732,11 +8763,9 @@ impl Ui {
             // focus), as AppKit's do: the selection is kept, and shows again when the
             // focus comes back. Read-only text gives its up on blur.
             let away = draw_window_blurred.get();
-            let held = away == AWAY_MENU
-                && !*focus.borrow()
-                && context_menu_holds(&draw_storage, root, true);
-            let shows_selection =
-                *focus.borrow() || away == AWAY_WINDOW || draw_read_only.get() || held;
+            let held =
+                away == AWAY_MENU && !focused && context_menu_holds(&draw_storage, root, true);
+            let shows_selection = focused || away == AWAY_WINDOW || draw_read_only.get() || held;
             // With a line more each way, so the lines in view know what they
             // meet: a selection running on past the edge is not rounded off.
             let rects: Vec<_> =
