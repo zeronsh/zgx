@@ -19940,8 +19940,23 @@ impl Scene {
         }
         // Items share their clips, most in runs: the last one's, snapped.
         let mut last = SnappedClip::NONE;
-        for item in items {
-            self.snap_item(item.id, &mut item.bounds, &mut item.clip, &mut last);
+        // Most scenes place no box by its translation
+        // (`set_placed_by_translation`): their items aren't asked.
+        match self
+            .cold
+            .as_ref()
+            .is_some_and(|cold| !cold.placed.is_empty())
+        {
+            false => {
+                for item in items {
+                    self.snap_item::<false>(item.id, &mut item.bounds, &mut item.clip, &mut last);
+                }
+            }
+            true => {
+                for item in items {
+                    self.snap_item::<true>(item.id, &mut item.bounds, &mut item.clip, &mut last);
+                }
+            }
         }
     }
     /// An item's box (`snapped_bounds`) and its clip on whole device
@@ -19953,9 +19968,10 @@ impl Scene {
     /// the box's own pixel each way, or the part of a pixel its edge
     /// covers past the clip's. A walk leaves out such an item only where
     /// its ink misses its clip, so the walks that leave it out and those
-    /// that keep it paint alike.
+    /// that keep it paint alike. `PLACED`: some node's translation may
+    /// place it (`set_placed_by_translation`).
     #[inline]
-    fn snap_item(
+    fn snap_item<const PLACED: bool>(
         &self,
         id: NodeId,
         bounds: &mut Rect,
@@ -20003,10 +20019,13 @@ impl Scene {
             *clip = Some(last.snapped);
         }
         if moves {
-            *bounds = match self.placed_by_translation(id) {
+            // (One call of `snapped_bounds`, inlined here as it always was:
+            // a placed box's own snap is out of line.)
+            *bounds = match PLACED && self.placed_by_translation(id) {
                 true => self.placed_bounds(node, *bounds),
-                false => self.snapped_bounds(node, *bounds),
-            };
+                false => None,
+            }
+            .unwrap_or_else(|| self.snapped_bounds(node, *bounds));
         }
     }
     /// Whether a kept frame's item (`item_in`, `box_in`) is snapped: as
@@ -20017,19 +20036,17 @@ impl Scene {
     }
     /// `snapped_bounds` for a box its translation places
     /// (`set_placed_by_translation`): each edge of its box as translated on
-    /// its nearest device pixel, as Blink snaps a box laid out there. A
-    /// transformed node, or one that isn't a box, as `snapped_bounds` has it.
+    /// its nearest device pixel, as Blink snaps a box laid out there. None
+    /// for a transformed node, or one that isn't a box: `snapped_bounds`
+    /// has it.
     #[cold]
     #[inline(never)]
-    fn placed_bounds(&self, node: &Node, shown: Rect) -> Rect {
-        match node.transformed()
-            || !matches!(
-                node.kind,
-                NodeKind::Rect(_) | NodeKind::Quad(_) | NodeKind::Panel { .. }
-            ) {
-            true => self.snapped_bounds(node, shown),
-            false => snap_box(shown, self.pixel_scale),
-        }
+    fn placed_bounds(&self, node: &Node, shown: Rect) -> Option<Rect> {
+        let boxed = matches!(
+            node.kind,
+            NodeKind::Rect(_) | NodeKind::Quad(_) | NodeKind::Panel { .. }
+        );
+        (boxed && !node.transformed()).then(|| snap_box(shown, self.pixel_scale))
     }
     /// `node`'s box `shown` (its layout box moved by its translations),
     /// off the grid or perhaps off it, as a walk that snaps paints it: its
@@ -20356,7 +20373,7 @@ extern "C" fn snap_kept_entry(
     clip: &mut Option<Rect>,
 ) {
     if scene.kept_snaps(id) {
-        scene.snap_item(id, bounds, clip, &mut SnappedClip::fresh());
+        scene.snap_item::<true>(id, bounds, clip, &mut SnappedClip::fresh());
     }
 }
 /// `snap_kept_entry`, unwinding, in a debug build.
@@ -20364,7 +20381,7 @@ extern "C" fn snap_kept_entry(
 #[inline(never)]
 fn snap_kept_entry(scene: &Scene, id: NodeId, bounds: &mut Rect, clip: &mut Option<Rect>) {
     if scene.kept_snaps(id) {
-        scene.snap_item(id, bounds, clip, &mut SnappedClip::fresh());
+        scene.snap_item::<true>(id, bounds, clip, &mut SnappedClip::fresh());
     }
 }
 /// The last clip a snapping pass met (`Scene::snap_item`), by its bits,
