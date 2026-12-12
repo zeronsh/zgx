@@ -517,10 +517,16 @@ impl Scene {
                 };
                 let mut size = self.measure(child, constraints);
                 // Taffy's content-size probe (a flex or grid item's automatic
-                // minimum): at min-content with its own size, which taffy
-                // left unknown, set aside, as CSS's content size suggestion.
+                // minimum): at min-content with its own size in points, which
+                // taffy left unknown, set aside, as CSS's content size
+                // suggestion. A percentage (`w_full`) is answered with the
+                // size as before: in a grid's sizing it is cyclic, and a
+                // wrapper filling its parent would lay out all it holds again
+                // at min-content on every change.
                 let probed = |known: Option<f32>, space: t::AvailableSpace, set: t::Dimension| {
-                    known.is_none() && space == t::AvailableSpace::MinContent && !set.is_auto()
+                    known.is_none()
+                        && space == t::AvailableSpace::MinContent
+                        && set.tag() == taffy::style::CompactLength::LENGTH_TAG
                 };
                 let across = probed(known.width, space.width, style.size.width);
                 let down = probed(known.height, space.height, style.size.height);
