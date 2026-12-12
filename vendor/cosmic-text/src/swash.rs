@@ -212,9 +212,18 @@ fn swash_image(
 /// zgx: whether `cache_key`'s glyph is hinted: not where hinting is off,
 /// nor slanted (`FAKE_ITALIC`), as Skia hints no glyph that isn't axis
 /// aligned (its FreeType typeface's `onFilterRec`, fake italic's skew
-/// included): Chrome draws a slanted glyph from its unhinted outline.
+/// included): Chrome draws a slanted glyph from its unhinted outline. Nor,
+/// on macOS, synthetic bold (`FAKE_BOLD`): Chrome draws it there from the
+/// stroked path Core Text gives (`CTFontCreatePathForGlyph`), unhinted at
+/// every scale, where its other glyphs are Core Text's own drawing.
 fn hinted_glyph(cache_key: CacheKey) -> bool {
-    !(cache_key.flags).intersects(CacheKeyFlags::DISABLE_HINTING | CacheKeyFlags::FAKE_ITALIC)
+    let unhinted = if cfg!(target_os = "macos") {
+        CacheKeyFlags::FAKE_BOLD
+    } else {
+        CacheKeyFlags::empty()
+    };
+    !(cache_key.flags)
+        .intersects(CacheKeyFlags::DISABLE_HINTING | CacheKeyFlags::FAKE_ITALIC | unhinted)
 }
 
 /// zgx: the dilation `cache_key`'s `SMOOTHING` level asks for, in pixels:
