@@ -2533,6 +2533,9 @@ struct Host {
     /// matter, so animating geometry need not be hit-tested every frame.
     pointer_inside: bool,
     ime_geometry: Option<Rect>,
+    /// Windows' system caret, at the focused editor's (`sync_ime_area`).
+    #[cfg(windows)]
+    system_caret: crate::system_caret::SystemCaret,
     ime_target: Option<NodeId>,
     /// A password field has the keyboard (`native_ime::password_focused`):
     /// on macOS, secure keyboard entry is on meanwhile.
@@ -2985,6 +2988,8 @@ impl Host {
             cursor_query: None,
             pointer_inside: false,
             ime_geometry: None,
+            #[cfg(windows)]
+            system_caret: Default::default(),
             ime_target: None,
             password: false,
             native,
@@ -4371,6 +4376,29 @@ impl Host {
     /// Tell the input method where the focused editor or page edits.
     fn sync_ime_area(&mut self, window: &Window) {
         let ui = &self.context.ui;
+        // Windows' system caret at any focused editor's caret, read-only
+        // and password fields too, as a Win32 edit has it.
+        #[cfg(windows)]
+        {
+            let caret = self
+                .native_focused
+                .then(|| ui.focused_editor())
+                .flatten()
+                .map(|editor| editor.input_method_area())
+                .filter(|r| r.height > 0.)
+                .map(|r| {
+                    let at = self.logical_to_pointer(r.x, r.y);
+                    let height = f64::from(r.height) * self.pointer_scale.1;
+                    (
+                        at.x.round() as i32,
+                        at.y.round() as i32,
+                        height.round() as i32,
+                    )
+                });
+            if let Some(hwnd) = crate::system_caret::hwnd_of(window) {
+                self.system_caret.place(hwnd, caret);
+            }
+        }
         let editor = crate::native_ime::editable_editor(ui, self.native_focused);
         // The clause an input method converts, else the caret, where they
         // show (zoomed too): where its candidates go, as under a native
@@ -6712,6 +6740,10 @@ impl Host {
             }
             WindowEvent::Focused(false) => {
                 zgx_gpu::present_log::log(|| "window-focus false".into());
+                // The thread's one caret goes with focus, for the window
+                // taking it.
+                #[cfg(windows)]
+                self.system_caret.hide();
                 // The pointer is the system's again, the lock heard ending.
                 self.context.ui.input.unlock_pointer(&self.context.ui.scene);
                 self.sync_pointer_lock();
