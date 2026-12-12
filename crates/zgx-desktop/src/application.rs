@@ -6494,16 +6494,8 @@ impl Host {
                 let step = crate::scrollers::wheel_step(
                     self.context.viewport.with_untracked(|viewport| *viewport),
                 );
-                // A list's line is its row (`Ui::wheel_line_at`), as a table's
-                // is an `NSTableView`'s: measured, 3 lines of 24-point rows
-                // scrolled 72 points where a scroll view's moved 30.
                 #[cfg(target_os = "macos")]
-                let step = match self.context.ui.wheel_line_at(self.cursor.0, self.cursor.1) {
-                    Some(line) if matches!(delta, MouseScrollDelta::LineDelta(..)) => {
-                        (step.0, line)
-                    }
-                    _ => step,
-                };
+                let step = line_step(&self.context.ui, delta, self.cursor, step);
                 let (dx, dy) = shift_wheel(
                     delta,
                     wheel_delta(delta, self.scale_factor, step),
@@ -10863,6 +10855,25 @@ fn wheel_delta(delta: MouseScrollDelta, scale: f64, step: (f32, f32)) -> (f32, f
         }
     }
 }
+/// A wheel's line over a list: its row (`Ui::wheel_line_at`), as a table's
+/// is an `NSTableView`'s: measured, 3 lines of 24-point rows scrolled 72
+/// points where a scroll view's moved 30. Only lines ask what is under the
+/// pointer: a trackpad's pixels, an event every frame of a scroll that
+/// moves what is under it, would walk the scene each time for nothing.
+#[cfg(target_os = "macos")]
+fn line_step(
+    ui: &zgx::widgets::Ui,
+    delta: MouseScrollDelta,
+    (x, y): (f32, f32),
+    step: (f32, f32),
+) -> (f32, f32) {
+    match delta {
+        MouseScrollDelta::LineDelta(..) => {
+            ui.wheel_line_at(x, y).map_or(step, |line| (step.0, line))
+        }
+        MouseScrollDelta::PixelDelta(_) => step,
+    }
+}
 /// Shift with the wheel scrolls across, as in browsers: Windows and Linux
 /// report a vertical wheel with Shift held as vertical (AppKit turns it
 /// horizontal itself). Only lines swap: a touchpad's pixels carry both axes,
@@ -11350,6 +11361,51 @@ fn stale_drawable_tick(
 #[cfg(test)]
 mod tests {
     use zgx::scene::Rect;
+
+    /// A list's line is its row for a mouse's lines; a trackpad's pixels
+    /// ask nothing of where the pointer is, so a scroll's every event walks
+    /// no hit test.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_wheels_lines_look_for_the_list_under_the_pointer() {
+        use winit::{dpi::PhysicalPosition, event::MouseScrollDelta};
+        use zgx::compose::prelude::*;
+        let mut ui = zgx::widgets::Ui::new(300., 200.);
+        let offset = ui.signal(0_f32);
+        ui.mount(
+            virtual_list(
+                offset.clone(),
+                24.,
+                0,
+                || 100,
+                |i| i,
+                |index, _, _| text_signal(move || index.get().to_string()),
+            )
+            .w(300.)
+            .h(200.),
+        );
+        ui.prepare_frame();
+        let step = (30., 30.);
+        let pixels = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., -8.));
+        let walks = ui.scene.borrow().hit_walks();
+        for frame in 1..=10 {
+            offset.set(frame as f32 * 8.);
+            ui.prepare_frame();
+            assert_eq!(super::line_step(&ui, pixels, (50., 50.), step), step);
+        }
+        assert_eq!(
+            ui.scene.borrow().hit_walks(),
+            walks,
+            "pixels hit test nothing"
+        );
+        let lines = MouseScrollDelta::LineDelta(0., -1.);
+        assert_eq!(super::line_step(&ui, lines, (50., 50.), step), (30., 24.));
+        assert_eq!(
+            super::line_step(&ui, lines, (50., 250.), step),
+            step,
+            "off the list"
+        );
+    }
 
     /// A native source ticking at 120 Hz arms the watchdog each frame; its
     /// deadline moves only as it falls due (about four times a second, not
