@@ -229,6 +229,10 @@ pub struct FontSystem {
     /// is looked at for it.
     space_kerning: bool,
 
+    /// zgx: the face last asked about in `kerns_into_space`, with its
+    /// glyphs it kerns into a space.
+    last_kerned: (fontdb::ID, Option<Arc<[u16]>>),
+
     /// Sorted unique ID's of all Monospace fonts in DB
     monospace_font_ids: Vec<fontdb::ID>,
 
@@ -511,6 +515,7 @@ impl FontSystem {
             font_cache: HashMap::default(),
             space_kerned: HashMap::default(),
             space_kerning: false,
+            last_kerned: (fontdb::ID::dummy(), None),
             font_matches_cache: HashMap::default(),
             first_font: Vec::new(),
             first_fallback: Vec::new(),
@@ -672,6 +677,7 @@ impl FontSystem {
         self.line_pitch_keys.clear();
         self.scanned.clear();
         self.space_kerned.clear();
+        self.last_kerned = (fontdb::ID::dummy(), None);
         #[cfg(feature = "std")]
         if let Some(platform) = &mut self.platform {
             platform.faces.clear();
@@ -830,11 +836,6 @@ impl FontSystem {
         (self.locale, self.db)
     }
 
-    /// zgx: the glyphs face `id` kerns into a space after them, in order, if
-    /// any (SF's comma, full stop and ellipsis, closer by up to a pixel at
-    /// 24 px): a word ending in one before a space is shaped with the space
-    /// (`ShapeWord::build_spaced`), as Blink shapes such a face's runs whole
-    /// rather than word by word (`HasSpaceInLigaturesOrKerning`).
     /// zgx: whether any face loaded so far kerns a glyph into a space after
     /// it (`space_kerned`): where none does, words are shaped alone without
     /// looking at their last glyphs.
@@ -843,6 +844,20 @@ impl FontSystem {
         self.space_kerning
     }
 
+    /// zgx: whether face `id` kerns glyph `glyph` into a space after it
+    /// (`space_kerned`), the last face asked about kept.
+    pub fn kerns_into_space(&mut self, id: fontdb::ID, glyph: u16) -> bool {
+        if self.last_kerned.0 != id {
+            self.last_kerned = (id, self.space_kerned(id));
+        }
+        (self.last_kerned.1.as_ref()).is_some_and(|glyphs| glyphs.binary_search(&glyph).is_ok())
+    }
+
+    /// zgx: the glyphs face `id` kerns into a space after them, in order, if
+    /// any (SF's comma, full stop and ellipsis, closer by up to a pixel at
+    /// 24 px): a word ending in one before a space is shaped with the space
+    /// (`shape::respace`), as Blink shapes such a face's runs whole
+    /// rather than word by word (`HasSpaceInLigaturesOrKerning`).
     pub fn space_kerned(&mut self, id: fontdb::ID) -> Option<Arc<[u16]>> {
         let db = &self.db;
         let glyphs = self
