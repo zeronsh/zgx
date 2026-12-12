@@ -94,6 +94,41 @@ pub fn ime_preedit_feedback() -> Vec<(std::ops::Range<usize>, u32)> {
     crate::platform_impl::x11::ime::preedit_feedback()
 }
 
+/// zgx patch: an event loop made after this opens no X input method (XIM),
+/// for an app that talks to its input method another way (IBus over
+/// D-Bus): no key goes through `XFilterEvent` to an XIM server, and
+/// [`Ime`] events never come.
+///
+/// [`Ime`]: crate::event::Ime
+pub fn disable_input_method() {
+    crate::platform_impl::x11::NO_INPUT_METHOD.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// zgx patch: an X key event as the server sent it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct KeyEventX11 {
+    /// Its keysym, with its modifiers (`xkb_state_key_get_one_sym`).
+    pub keysym: u32,
+    /// Its X keycode (evdev's plus 8).
+    pub keycode: u32,
+    /// The X state (modifier and button masks) as the key went down or up.
+    pub state: u32,
+}
+
+/// zgx patch: the X key event a [`WindowEvent::KeyboardInput`] being
+/// handled was made from; `None` outside one, or for a synthetic one.
+///
+/// [`WindowEvent::KeyboardInput`]: crate::event::WindowEvent::KeyboardInput
+pub fn key_event() -> Option<KeyEventX11> {
+    crate::platform_impl::x11::key_event()
+}
+
+/// zgx patch: the named key an X keysym is, as winit names a key event's
+/// (a key an input method forwards); `Key::Unidentified` for a character.
+pub fn keysym_to_key(keysym: u32) -> crate::keyboard::Key {
+    crate::platform_impl::common::xkb::keysym_to_key(keysym)
+}
+
 /// Additional methods on [`ActiveEventLoop`] that are specific to X11.
 pub trait ActiveEventLoopExtX11 {
     /// True if the [`ActiveEventLoop`] uses X11.

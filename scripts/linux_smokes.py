@@ -154,6 +154,8 @@ SMOKES = [
     ("covers-display-wayland", "python3 scripts/covers_display_smoke.py {bin}/agents_intro --output {out}", False),
     ("native-ime", "python3 scripts/native_ime_smoke.py {bin}/native_ime --output {out}", False),
     ("native-ime-atom", "python3 scripts/native_ime_smoke.py {bin}/native_ime --atom --output {out}", False),
+    ("native-ime-xim", "python3 scripts/native_ime_smoke.py {bin}/native_ime --xim --output {out}", False),
+    ("x11-ibus", "python3 scripts/x11_ibus_smoke.py {bin}/native_ime --output {out}", False),
     ("x11-xim-fcitx", "python3 scripts/x11_xim_fcitx_smoke.py {bin}/native_ime --output {out}", False),
     ("x11-xim-preedit-styles", "python3 scripts/x11_xim_fcitx_smoke.py {bin}/native_ime --styles --output {out}", False),
     ("ime-server-gone", "python3 scripts/native_ime_smoke.py {bin}/native_ime --server-gone --output {out}", False),
@@ -225,7 +227,7 @@ def fixtures():
 # pool drains evenly. Unlisted probes count as 10.
 COST = {
     "editor-selection": 24,
-    "effects": 21, "native-ime": 19, "large-document": 15, "external-ime": 12, "readonly-ime": 12,
+    "effects": 21, "native-ime": 19, "native-ime-xim": 19, "x11-ibus": 50, "large-document": 15, "external-ime": 12, "readonly-ime": 12,
     "wayland-ime": 8,
     "wayland-input-modes": 8,
     "wayland-ime-content-hints": 8,

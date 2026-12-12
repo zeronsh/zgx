@@ -370,6 +370,9 @@ enum Event {
     /// A sleep on another thread is now the earliest timer: see `zgx::timer::host`.
     Timers,
     Redraw(u64),
+    /// A window's IBus input context said something (`ibus.rs`).
+    #[cfg(all(target_os = "linux", zgx_winit_patched))]
+    Ibus(u64),
     /// A native display refresh (macOS and Windows; other platforms use timers).
     #[cfg(any(target_os = "macos", windows))]
     Frame(u64, Frame),
@@ -1374,6 +1377,11 @@ impl Application {
                 winit::platform::macos::ActivationPolicy::Accessory,
             );
         }
+        // IBus over D-Bus, where GTK would talk to it: the loop opens no XIM.
+        #[cfg(all(target_os = "linux", zgx_winit_patched))]
+        if crate::ibus::choose() {
+            winit::platform::x11::disable_input_method();
+        }
         let event_loop = event_loop.build()?;
         // zgx reads no device events (raw motion, keys and buttons beside a
         // window's own): asked for, X11 sends each move twice, once raw
@@ -2270,6 +2278,17 @@ struct Host {
     ime_active: bool,
     ime_restart: crate::native_ime::RestartBarrier,
     ime_cancellation: crate::native_ime::CancellationTracker,
+    /// IBus over D-Bus for this window (`ibus.rs`), where the process chose
+    /// it: made as an editor first takes an input method.
+    #[cfg(all(target_os = "linux", zgx_winit_patched))]
+    ibus: Option<crate::ibus::Context>,
+    /// Keys held for IBus's answer, in the order they came.
+    #[cfg(all(target_os = "linux", zgx_winit_patched))]
+    ibus_keys: VecDeque<HeldKey>,
+    /// The engine reads the text around the caret (`RequireSurroundingText`),
+    /// and what it was last told.
+    #[cfg(all(target_os = "linux", zgx_winit_patched))]
+    ibus_surrounding: Option<Option<(String, u32, u32)>>,
     native_focused: bool,
     x11: bool,
     /// The scale its content draws at: the display's times the window's
@@ -2815,6 +2834,12 @@ impl Host {
             ime_active: false,
             ime_restart: Default::default(),
             ime_cancellation: Default::default(),
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            ibus: None,
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            ibus_keys: VecDeque::new(),
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            ibus_surrounding: None,
             native_focused: false,
             x11: false,
             scale_factor: 1.,
@@ -3342,6 +3367,15 @@ impl Host {
             tsf.after_dispatch();
             return;
         }
+        // IBus over D-Bus: its context focused on the editor.
+        #[cfg(all(target_os = "linux", zgx_winit_patched))]
+        if self.window.is_some() && target != self.ime_target {
+            self.ibus_target(
+                self.ime_target.is_some(),
+                target.is_some(),
+                editor.as_ref().filter(|editor| target == Some(editor.node)),
+            );
+        }
         #[cfg(not(windows))]
         let _ = editor;
         if let Some(window) = &self.window
@@ -3378,6 +3412,10 @@ impl Host {
             )
         {
             self.ime_geometry = None;
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            if let Some(ibus) = &self.ibus {
+                ibus.reset();
+            }
             if let Some(window) = &self.window {
                 window.set_ime_allowed(false);
                 crate::native_ime::discard_native_composition(window);
@@ -4344,6 +4382,19 @@ impl Host {
                 #[cfg(target_os = "linux")]
                 if self.x11 {
                     crate::x11_nudge::nudge(window);
+                }
+                // IBus takes the caret in the root window's pixels.
+                #[cfg(all(target_os = "linux", zgx_winit_patched))]
+                if let Some(ibus) = &self.ibus
+                    && let Ok(origin) = window.inner_position()
+                {
+                    let at = self.logical_to_pointer(r.x, r.y);
+                    ibus.cursor([
+                        origin.x + at.x.round() as i32,
+                        origin.y + at.y.round() as i32,
+                        (f64::from(r.width.max(1.)) * self.pointer_scale.0).round() as i32,
+                        (f64::from(r.height) * self.pointer_scale.1).round() as i32,
+                    ]);
                 }
             }
             self.ime_geometry = caret;
@@ -5698,6 +5749,10 @@ impl Host {
         self.ime_active = false;
         self.ime_restart = Default::default();
         self.ime_cancellation = Default::default();
+        #[cfg(all(target_os = "linux", zgx_winit_patched))]
+        if self.ime_target.is_some() {
+            self.ibus_target(true, false, None);
+        }
         if self.ime_target.take().is_some()
             && let Some(window) = &self.window
         {
@@ -6665,6 +6720,9 @@ impl Host {
                     }
                 }
             }
+            // To IBus first, held for its answer (`ibus_signals`).
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            WindowEvent::KeyboardInput { event, .. } if self.ibus_holds(&event) => {}
             WindowEvent::KeyboardInput { event, .. } => {
                 self.key_input(event, true)?;
                 // What it typed is told at once: an input method has its
@@ -6710,15 +6768,29 @@ impl Host {
         }
         #[cfg(not(all(target_os = "linux", feature = "webkitgtk")))]
         let _ = to_page;
+        self.key_to_zgx(
+            key,
+            event.physical_key,
+            event.state == ElementState::Pressed,
+            event.repeat,
+            event.text.map(|text| text.to_string()),
+        )
+    }
+    /// A key's part zgx handles: its key down or up, then what it types.
+    fn key_to_zgx(
+        &mut self,
+        key: Option<Key>,
+        physical_key: PhysicalKey,
+        pressed: bool,
+        repeat: bool,
+        text: Option<String>,
+    ) -> Result<(), Box<dyn Error>> {
         let mut prevented = false;
         if let Some(key) = key
             && !self.ime_active
         {
-            self.context
-                .ui
-                .input
-                .set_key_code(key_code(event.physical_key));
-            if event.state == ElementState::Pressed {
+            self.context.ui.input.set_key_code(key_code(physical_key));
+            if pressed {
                 // Windows' Shift+Delete cuts a selection, before the
                 // editor would only delete it.
                 #[cfg(windows)]
@@ -6733,7 +6805,7 @@ impl Host {
                     || self.dispatch_prevented(InputEvent::KeyDown {
                         key: key.clone(),
                         modifiers: self.modifiers,
-                        repeat: event.repeat,
+                        repeat,
                     })?;
                 if !prevented {
                     prevented = self.clipboard_key(&key);
@@ -6752,15 +6824,15 @@ impl Host {
             }
             self.context.ui.input.set_key_code(None);
         }
-        if event.state == ElementState::Pressed
+        if pressed
             && (!prevented || self.context.ui.input.has_pending_keys())
             && !self.modifiers.control
             && !self.modifiers.meta
             && !self.ime_active
-            && let Some(text) = event.text
+            && let Some(text) = text
             && !text.chars().any(char::is_control)
         {
-            self.dispatch(InputEvent::Text(text.to_string()))?;
+            self.dispatch(InputEvent::Text(text))?;
         }
         Ok(())
     }
@@ -9515,6 +9587,14 @@ impl WindowManager {
                     host.force = true;
                 }
             }
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            Event::Ibus(token) => {
+                if let Some(host) = self.hosts.get_mut(&token)
+                    && let Err(e) = host.ibus_signals()
+                {
+                    self.fail(event_loop, e);
+                }
+            }
             Event::Open => {}
             Event::Accessibility(event) => {
                 if let Some(token) = self.native.get(&event.window_id).copied()
@@ -10176,6 +10256,241 @@ fn key_code(key: PhysicalKey) -> Option<std::rc::Rc<str>> {
         PhysicalKey::Unidentified(_) => None,
     }
 }
+/// A key held for IBus's answer: given back to zgx untaken, with the
+/// modifiers it went with (`ibus_signals`).
+#[cfg(all(target_os = "linux", zgx_winit_patched))]
+struct HeldKey {
+    id: u64,
+    event: winit::event::KeyEvent,
+    modifiers: Modifiers,
+    taken: Option<bool>,
+}
+
+#[cfg(all(target_os = "linux", zgx_winit_patched))]
+impl Host {
+    /// An editor or a page's editable takes the input method (`new`;
+    /// `editor`, the editor), the last (`old`) gives it up: IBus's context
+    /// resets and loses focus, then has it again, made as the first takes it.
+    fn ibus_target(&mut self, old: bool, new: bool, editor: Option<&zgx::widgets::EditorHandle>) {
+        if old && let Some(ibus) = &self.ibus {
+            ibus.reset();
+            ibus.focus_out();
+        }
+        self.ibus_surrounding = None;
+        if !new {
+            return;
+        }
+        if self.ibus.as_ref().is_none_or(crate::ibus::Context::is_gone) && self.x11 {
+            let (proxy, token) = (self.context.tasks.proxy.clone(), self.context.tasks.token);
+            self.ibus = crate::ibus::chosen_address().and_then(|address| {
+                crate::ibus::Context::new(address, move || {
+                    let _ = proxy.send_event(Event::Ibus(token));
+                })
+            });
+        }
+        let Some(ibus) = &self.ibus else {
+            return;
+        };
+        // Its purpose and hints, as GTK's IBus module sends them: spelling
+        // checked where the editor's is (`View::spellcheck`), as a Wayland
+        // input method hears it (`set_ime_spellcheck`).
+        let (purpose, hints) = editor.map_or((0, 0), |editor| {
+            crate::ibus::content_type(
+                editor.input_mode(),
+                editor.spelling_checked(),
+                editor.is_secure(),
+            )
+        });
+        ibus.content_type(purpose, hints);
+        ibus.focus_in();
+        // The caret's place goes again (`sync_ime_area`).
+        self.ime_geometry = None;
+    }
+
+    /// Whether IBus takes `event` first: an editor has the input method
+    /// and IBus a context for it, or keys before it wait on IBus (they go
+    /// in order). Held, it comes back in `ibus_signals`.
+    fn ibus_holds(&mut self, event: &winit::event::KeyEvent) -> bool {
+        let x11 = winit::platform::x11::key_event();
+        let live = self.ime_target.is_some()
+            && self.native_focused
+            && self.ibus.as_ref().is_some_and(|ibus| !ibus.is_gone());
+        let id = match x11 {
+            Some(key) if live => {
+                self.ibus_tell_surrounding();
+                let released = if event.state.is_pressed() {
+                    0
+                } else {
+                    crate::ibus::RELEASE_MASK
+                };
+                self.ibus
+                    .as_mut()
+                    .and_then(|ibus| ibus.key(key.keysym, key.keycode, key.state | released))
+            }
+            _ => None,
+        };
+        if id.is_none() && self.ibus_keys.is_empty() {
+            return false;
+        }
+        self.ibus_keys.push_back(HeldKey {
+            id: id.unwrap_or(0),
+            event: event.clone(),
+            modifiers: self.modifiers,
+            taken: id.is_none().then_some(false),
+        });
+        true
+    }
+
+    /// What the window's IBus context said: keys it answered go on in
+    /// order, untaken ones to zgx; its preedit and commits to the editor.
+    fn ibus_signals(&mut self) -> Result<(), Box<dyn Error>> {
+        use crate::ibus::Signal;
+        use winit::event::Ime;
+        let Some(ibus) = &mut self.ibus else {
+            return Ok(());
+        };
+        for signal in ibus.signals() {
+            match signal {
+                Signal::Key { id, taken } => {
+                    if let Some(key) = self.ibus_keys.iter_mut().find(|key| key.id == id) {
+                        key.taken = Some(taken);
+                    }
+                    self.ibus_release_keys()?;
+                }
+                Signal::Commit(text) => {
+                    if crate::native_ime::composition_target(&self.context.ui).is_some() {
+                        self.ibus_ime(Ime::Preedit(String::new(), None), None)?;
+                    }
+                    self.ibus_ime(Ime::Commit(text), None)?;
+                    self.ibus_tell_surrounding();
+                }
+                Signal::Preedit {
+                    text,
+                    cursor,
+                    attributes,
+                    visible,
+                } => {
+                    if visible && !text.is_empty() {
+                        let clauses = crate::ibus::clauses(&text, &attributes);
+                        let at = crate::ibus::byte_at(&text, cursor);
+                        self.ibus_ime(Ime::Preedit(text, Some((at, at))), clauses)?;
+                    } else {
+                        self.ibus_ime(Ime::Preedit(String::new(), None), None)?;
+                    }
+                }
+                Signal::ShowPreedit => {}
+                Signal::HidePreedit => self.ibus_ime(Ime::Preedit(String::new(), None), None)?,
+                Signal::Forward {
+                    keysym,
+                    keycode,
+                    state,
+                } => {
+                    if let Some(key) = crate::ibus::forwarded(keysym, keycode, state) {
+                        let held = std::mem::replace(&mut self.modifiers, key.modifiers);
+                        let mapped = map_key(&key.logical)
+                            .map(|mapped| shortcut_key(mapped, key.physical, self.modifiers));
+                        let result =
+                            self.key_to_zgx(mapped, key.physical, key.pressed, false, key.text);
+                        self.modifiers = held;
+                        result?;
+                    }
+                }
+                Signal::DeleteSurrounding { offset, chars } => {
+                    if let Some(editor) =
+                        crate::native_ime::editable_editor(&self.context.ui, self.native_focused)
+                    {
+                        let text = editor.editor.borrow().text().into_owned();
+                        let caret = text[..editor.selection().1.min(text.len())].chars().count();
+                        let start = caret.saturating_add_signed(offset as isize);
+                        let range = crate::ibus::byte_at(&text, start)
+                            ..crate::ibus::byte_at(&text, start + chars as usize);
+                        editor.replace_text(range, "");
+                    }
+                    self.ibus_tell_surrounding();
+                }
+                Signal::RequireSurrounding => {
+                    self.ibus_surrounding.get_or_insert(None);
+                    self.ibus_tell_surrounding();
+                }
+                Signal::Gone => {
+                    for key in &mut self.ibus_keys {
+                        key.taken.get_or_insert(false);
+                    }
+                    self.ibus_release_keys()?;
+                    self.ime_active = false;
+                }
+            }
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+        Ok(())
+    }
+
+    /// The held keys IBus has answered, from the first: those it didn't
+    /// take go to zgx with the modifiers they went with.
+    fn ibus_release_keys(&mut self) -> Result<(), Box<dyn Error>> {
+        while self
+            .ibus_keys
+            .front()
+            .is_some_and(|key| key.taken.is_some())
+        {
+            let key = self.ibus_keys.pop_front().unwrap();
+            if key.taken == Some(false) {
+                let held = std::mem::replace(&mut self.modifiers, key.modifiers);
+                let result = self.key_input(key.event, true);
+                self.modifiers = held;
+                result?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ibus_ime(
+        &mut self,
+        event: winit::event::Ime,
+        clauses: Option<Vec<(std::ops::Range<usize>, zgx::text_edit::ClauseStyle)>>,
+    ) -> Result<(), Box<dyn Error>> {
+        // Composing into a page's editable: the page has it.
+        #[cfg(feature = "webkitgtk")]
+        if crate::native_host::webkitgtk::page_ime(&self.context.ui, self.ime_target, &event) {
+            self.ime_active =
+                matches!(&event, winit::event::Ime::Preedit(text, _) if !text.is_empty());
+            return Ok(());
+        }
+        if let Some(composing) = crate::native_ime::dispatch_marked(
+            &mut self.context.ui,
+            self.native_focused,
+            self.ime_target,
+            event,
+            clauses,
+        )? {
+            self.ime_active = composing;
+        }
+        Ok(())
+    }
+
+    /// Tell the engine that reads it the text around the caret, where it
+    /// changed since it was last told.
+    fn ibus_tell_surrounding(&mut self) {
+        let (Some(told), Some(ibus)) = (&mut self.ibus_surrounding, &self.ibus) else {
+            return;
+        };
+        let Some(editor) =
+            crate::native_ime::editable_editor(&self.context.ui, self.native_focused)
+        else {
+            return;
+        };
+        let text = editor.editor.borrow().text().into_owned();
+        let (anchor, caret) = editor.selection();
+        let now = crate::ibus::surrounding(&text, caret.min(text.len()), anchor.min(text.len()));
+        if told.as_ref() != Some(&now) {
+            ibus.surrounding(now.0.clone(), now.1, now.2);
+            *told = Some(now);
+        }
+    }
+}
+
 fn map_key(key: &WKey) -> Option<Key> {
     Some(match key {
         WKey::Character(k) if k.as_str() == " " => Key::Space,
