@@ -198,6 +198,9 @@ mod value;
 mod variants;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub use web::{PageFile, follow_page_files, page_files_changed};
 pub mod window_look;
 mod windows;
 #[cfg(not(target_arch = "wasm32"))]
@@ -4634,6 +4637,21 @@ impl ScriptHost {
         }
         let host = self.clone();
         async move {
+            // In a page, files in memory at the page's app files' root, or
+            // in a folder under it, follow them as `zgx serve` says they
+            // change (zgx-dom tells `page_files_changed`): a reload, its
+            // state kept.
+            #[cfg(target_arch = "wasm32")]
+            if web::page_followed()
+                && let Some(root) = host.memory_root()
+            {
+                let mut seen = web::page_changes();
+                loop {
+                    let (changes, changed) = web::page_files_after(&root, seen).await;
+                    seen = changes;
+                    host.take_page_files(changed);
+                }
+            }
             // A bundle never changes; the scripts beside it (on the disk)
             // are watched as any file is.
             // The kernel says when a file changes; nothing runs meanwhile.
@@ -4689,6 +4707,38 @@ impl ScriptHost {
                 host.reload_if_changed();
                 host.poll_check();
             }
+        }
+    }
+    /// Where its scripts are, if they're files in memory.
+    #[cfg(target_arch = "wasm32")]
+    fn memory_root(&self) -> Option<String> {
+        match &*self.0.files.borrow() {
+            Files::Memory(memory, _) => Some(memory.root_path().to_owned()),
+            _ => None,
+        }
+    }
+    /// The page's app files that changed, `changed` (each by its path
+    /// from its root), over its own files in memory, its app script the
+    /// same: a reload, as `reload_if_changed` does one, its state kept and
+    /// a failure shown (`reload_with` shows it).
+    #[cfg(target_arch = "wasm32")]
+    fn take_page_files(&self, changed: Vec<web::PageFile>) {
+        let (root, files) = match &*self.0.files.borrow() {
+            Files::Memory(memory, _) => (memory.root_path().to_owned(), memory.changed(changed)),
+            _ => return,
+        };
+        let Entry::File(app) = &*self.app() else {
+            return;
+        };
+        let Ok(entry) = app.strip_prefix(&root) else {
+            return;
+        };
+        let entry = entry.to_string_lossy().into_owned();
+        let files = ScriptFiles::Memory(std::sync::Arc::new(files));
+        // What a reload mounts can panic: shown as a script error is.
+        let reloaded = std::panic::AssertUnwindSafe(|| self.retarget(files, &entry));
+        if std::panic::catch_unwind(reloaded).is_err() {
+            report(&self.0.error, "The reload panicked".into());
         }
     }
     /// Every file a reload depends on: the scripts, what they required, the

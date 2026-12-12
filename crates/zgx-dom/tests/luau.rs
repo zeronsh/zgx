@@ -1,6 +1,7 @@
 //! Luau apps (zgx-script) mounted as DOM, in a headless browser: Luau's VM
 //! built for wasm32 with wasi-sdk (`luau-env.sh`), its script compiled and
-//! run there, its state bound to the nodes that show it.
+//! run there, its state bound to the nodes that show it; and one of the
+//! page's app files reloading as they change, as `zgx serve` has them.
 #![cfg(target_arch = "wasm32")]
 
 use wasm_bindgen::{JsCast, JsValue};
@@ -953,4 +954,94 @@ fn ui_editor_inserts_atoms_and_undoes_in_the_browser() {
         out()
     );
     assert_eq!(chips(), 1);
+}
+
+/// The page's app files (`globalThis.zgxAppFiles`), as a page built by
+/// `bindings/odin/web/build.sh` has them: `app.luau` saying `text`.
+fn page_files(root: &str, text: &str) {
+    let files = js_sys::Object::new();
+    let bytes = js_sys::Uint8Array::from(text.as_bytes());
+    js_sys::Reflect::set(&files, &"app.luau".into(), &bytes).unwrap();
+    let app = js_sys::Object::new();
+    js_sys::Reflect::set(&app, &"root".into(), &root.into()).unwrap();
+    js_sys::Reflect::set(&app, &"files".into(), &files).unwrap();
+    js_sys::Reflect::set(&js_sys::global(), &"zgxAppFiles".into(), &app).unwrap();
+}
+
+/// A few of the page's turns, its writes flushed.
+async fn turns(n: usize) {
+    for _ in 0..n {
+        let promise = js_sys::Promise::new(&mut |resolve, _| {
+            web_sys::window()
+                .unwrap()
+                .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 5)
+                .unwrap();
+        });
+        wasm_bindgen_futures::JsFuture::from(promise).await.unwrap();
+        zgx_dom::flush();
+    }
+}
+
+fn counter(word: &str) -> String {
+    format!(
+        r#"
+        local n = ui.state("n", 0)
+        return ui.column {{
+            ui.button {{ on_click = ui.add(n, 1), "Add" }},
+            ui.text {{ "{word} {{n}}" }},
+        }}
+        "#
+    )
+}
+
+#[wasm_bindgen_test]
+async fn an_app_of_the_pages_files_reloads_as_they_change() {
+    // As `zgx serve` has the page change them: the page's files changed,
+    // then what follows them told.
+    page_files("/app/", &counter("one"));
+    zgx_dom::__follow_unserved();
+    let runtime = Runtime::new();
+    let script = zgx_dom::app_script(&runtime, "app.luau").expect("the page has app files");
+    script.reload().expect("the script loads");
+    wasm_bindgen_futures::spawn_local(script.watch(std::time::Duration::from_millis(250)));
+    let host = host();
+    let _mounted = zgx_dom::mount(&runtime, &host, script.view());
+    let text = || host.text_content().unwrap_or_default();
+    let button = || -> web_sys::HtmlElement {
+        host.query_selector("button")
+            .unwrap()
+            .unwrap()
+            .dyn_into()
+            .unwrap()
+    };
+    button().click();
+    button().click();
+    turns(2).await;
+    assert!(text().contains("one 2"), "{}", text());
+
+    let save = async |source: &str| {
+        page_files("/app", source);
+        zgx_dom::__app_files_changed(&["app.luau".to_owned()]);
+        turns(4).await;
+    };
+    // Built again, its state kept.
+    save(&counter("two")).await;
+    assert!(
+        text().contains("two 2"),
+        "a reload keeps the count: {}",
+        text()
+    );
+    // A save that doesn't load leaves the app as it was, and says why.
+    save("return ui.column {").await;
+    assert!(text().contains("two 2"), "{}", text());
+    assert!(
+        script.error().with_untracked(Option::is_some),
+        "the failed load is shown"
+    );
+    // And the next that does loads.
+    save(&counter("three")).await;
+    assert!(text().contains("three 2"), "{}", text());
+    button().click();
+    turns(1).await;
+    assert!(text().contains("three 3"), "{}", text());
 }

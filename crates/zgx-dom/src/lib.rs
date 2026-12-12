@@ -36,6 +36,8 @@ mod keyed;
 mod mount;
 mod ops;
 mod platform;
+#[cfg(feature = "luau")]
+mod served;
 mod sheet;
 mod tasks;
 mod template;
@@ -76,6 +78,14 @@ pub use fetch::{__fetch, __fetches_pending, install_fetcher, install_fetcher_at}
 pub fn drag_scroll_pending() -> bool {
     js::zgx_drag_scroll_pending()
 }
+
+/// A Luau app of the page's app files, reloading as `zgx serve` says they
+/// change (`luau`).
+#[cfg(feature = "luau")]
+pub use served::app_script;
+#[cfg(feature = "luau")]
+#[doc(hidden)]
+pub use served::{__app_files_changed, __follow_unserved, follow_app_files};
 
 /// zgx-script, whose Luau apps zgx-dom mounts (`luau`): a host's `view()`
 /// mounts as any view does.

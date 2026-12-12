@@ -109,3 +109,93 @@ unsafe extern "C" fn __imported_wasi_snapshot_preview1_fd_write(
 extern "C" fn __imported_wasi_snapshot_preview1_proc_exit(_: i32) -> ! {
     std::process::abort()
 }
+
+/// A page's app file as it changed: its bytes, or `None` if it's gone.
+pub type PageFile = (String, Option<Vec<u8>>);
+
+/// A file's last change: the change's number, and what it is now.
+type Changed = (u64, Option<Vec<u8>>);
+
+/// What changed of the page's app files (`page_files_changed`): how many
+/// changes there have been, each file's last change (the change's number,
+/// its root, what it is now), and the watches waiting for the next.
+#[derive(Default)]
+struct PageFiles {
+    changes: u64,
+    files: std::collections::BTreeMap<(String, String), Changed>,
+    waiting: Vec<std::task::Waker>,
+}
+thread_local! {
+    static PAGE_FILES: std::cell::RefCell<PageFiles> = std::cell::RefCell::default();
+    /// Whether anything tells the page's changes (`follow_page_files`).
+    static FOLLOWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The page's app files will be told as they change (zgx-dom says so,
+/// once `zgx serve` serves the page): watching hosts of files in memory
+/// follow them from now on, where they'd otherwise end at once, as a
+/// bundle's do.
+#[doc(hidden)]
+pub fn follow_page_files() {
+    FOLLOWED.set(true);
+}
+
+/// Whether the page's app files are told as they change.
+pub(crate) fn page_followed() -> bool {
+    FOLLOWED.get()
+}
+
+/// The page's app files changed (zgx-dom says so, as `zgx serve` tells
+/// the page): `files` are those under `root` that did, each by its
+/// `/`-separated path from there and its bytes (`None` if it's gone). Each
+/// watching host (`ScriptHost::watch`) whose scripts are files in memory
+/// at `root`, or in a folder under it, takes them over its own, as a
+/// reload on the desktop takes what was saved.
+#[doc(hidden)]
+pub fn page_files_changed(root: &str, files: Vec<PageFile>) {
+    let root = root.trim_end_matches('/');
+    let waiting = PAGE_FILES.with(|page| {
+        let mut page = page.borrow_mut();
+        page.changes += 1;
+        let at = page.changes;
+        for (path, bytes) in files {
+            page.files.insert((root.to_owned(), path), (at, bytes));
+        }
+        std::mem::take(&mut page.waiting)
+    });
+    for waker in waiting {
+        waker.wake();
+    }
+}
+
+/// How many times the page's app files have changed.
+pub(crate) fn page_changes() -> u64 {
+    PAGE_FILES.with(|page| page.borrow().changes)
+}
+
+/// The page's app files under `root` (a host's, which may be a folder
+/// under the page's) that changed after the first `seen` changes, once
+/// some have, each by its path from `root`; and how many changes there
+/// have been.
+pub(crate) async fn page_files_after(root: &str, seen: u64) -> (u64, Vec<PageFile>) {
+    std::future::poll_fn(|cx| {
+        PAGE_FILES.with(|page| {
+            let mut page = page.borrow_mut();
+            let changed: Vec<PageFile> = (page.files.iter())
+                .filter(|(_, (at, _))| *at > seen)
+                .filter_map(|((at, path), (_, bytes))| {
+                    let full = format!("{at}/{path}");
+                    let name = full.strip_prefix(root)?.strip_prefix('/')?;
+                    Some((name.to_owned(), bytes.clone()))
+                })
+                .collect();
+            if changed.is_empty() {
+                page.waiting.push(cx.waker().clone());
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready((page.changes, changed))
+            }
+        })
+    })
+    .await
+}
