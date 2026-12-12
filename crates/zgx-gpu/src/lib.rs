@@ -12372,10 +12372,7 @@ impl GpuRenderer {
                 }
                 // And its drop shadow, from its own slot.
                 let shadow = match item.isolated && scene.has_drop_shadows() {
-                    true => scene
-                        .drop_shadow(item.id)
-                        .copied()
-                        .zip(self.effect_slot(item.id, effects::Purpose::Shadow).copied()),
+                    true => self.cast_shadow(scene, item.id),
                     false => None,
                 };
                 if !damage.iter().any(|d| {
@@ -22289,6 +22286,19 @@ fn round_box(clip: Option<zgx::scene::RoundRect>, scale: f32) -> ([f32; 4], [f32
             clip.radii.map(|radius| radius * scale),
         ),
         None => ([0., 0., -1., -1.], [0.; 4]),
+    }
+}
+/// Where a drop shadow lies from what casts it, at `scale` pixels per
+/// point: on whole pixels, rounded down, as Chrome's is (2 points at 1.25x
+/// are 2 pixels, not 2.5; -3 are -4), rather than between them.
+fn shadow_offset(offset: zgx::scene::Transform, scale: f32) -> zgx::scene::Transform {
+    let on_pixels = |at: f32| match scale > 0. {
+        true => (at * scale + 1e-3).floor() / scale,
+        false => at,
+    };
+    zgx::scene::Transform {
+        x: on_pixels(offset.x),
+        y: on_pixels(offset.y),
     }
 }
 /// A layer's quad grown to hold `reach` too (its layer shader's bleed): its
