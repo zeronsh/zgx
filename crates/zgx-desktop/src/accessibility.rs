@@ -1261,6 +1261,19 @@ impl AccessibilityTree {
             {
                 n.add_action(Action::SetValue);
             }
+            // A field shows its context menu as the Menu key does
+            // (VoiceOver's AXShowMenu, as an NSTextField's). On macOS a
+            // one-line one confirms as Return in it does (AXConfirm, as an
+            // NSTextField sends its action); AT-SPI's and UIA's fields have
+            // no such action (a GTK entry's is its own "activate"). A
+            // Windows edit has no menu action.
+            if field && !cfg!(windows) {
+                n.add_action(Action::ShowContextMenu);
+            }
+            if field && cfg!(target_os = "macos") && one_line_field(semantic) && !semantic.read_only
+            {
+                n.add_action(Action::Click);
+            }
             if matches!(
                 semantic.role,
                 Role::Button
@@ -2723,6 +2736,43 @@ fn color(color: zgx::scene::Color) -> accesskit::Color {
 /// `EditableText`'s copy, cut and paste (`accesskit_atspi_common`'s
 /// `COPY_TEXT`, `CUT_TEXT`, `PASTE_TEXT`), on the range it selected first:
 /// the clipboard command for each, as its key (`c`, `x`, `v`).
+/// Whether `semantic` is a one-line field typed into, whose click (macOS's
+/// AXConfirm) is Return in it: a text input or a combobox's field. A spin
+/// button steps (an NSStepper has no AXConfirm, nor AXPress).
+pub(crate) fn one_line_field(semantic: &SemanticNode) -> bool {
+    semantic.role == Role::TextInput
+        || (semantic.role == Role::ComboBox && semantic.text_selection.is_some())
+}
+
+/// What assistive technology clicking `node` is: Return in a one-line
+/// field (`one_line_field`), else its activation.
+pub(crate) fn click_event(ui: &zgx::widgets::Ui, node: NodeId) -> zgx::input::InputEvent {
+    let field = ui.semantics.borrow().get(node).is_some_and(one_line_field);
+    if field {
+        zgx::input::InputEvent::KeyDown {
+            key: zgx::input::Key::Enter,
+            modifiers: Default::default(),
+            repeat: false,
+        }
+    } else {
+        zgx::input::InputEvent::Activate
+    }
+}
+
+/// Assistive technology showing `node`'s context menu: the Menu key on it,
+/// focused, as a reader's own key would.
+pub(crate) fn show_context_menu(ui: &zgx::widgets::Ui, node: NodeId) {
+    if ui.input.focused() != Some(node) {
+        ui.input.focus(&ui.scene, Some(node));
+    }
+    let key = zgx::input::InputEvent::KeyDown {
+        key: zgx::input::Key::ContextMenu,
+        modifiers: Default::default(),
+        repeat: false,
+    };
+    ui.input.dispatch_to(&ui.scene, node, key);
+}
+
 pub(crate) fn clipboard_action(action: i32) -> Option<&'static str> {
     match action {
         -0x7a67_0001 => Some("c"),
@@ -3101,6 +3151,66 @@ mod editor_text_tests {
             .expect("sent again")
             .1;
         assert_eq!(recoloured.foreground_color().map(|c| c.blue), Some(200));
+    }
+
+    /// A field shows its context menu by assistive technology, as the Menu
+    /// key does (macOS's AXShowMenu); a one-line one confirms as Return in
+    /// it does (AXConfirm, AT-SPI's activate), a text area not.
+    #[test]
+    fn a_field_shows_its_menu_and_confirms_by_assistive_technology() {
+        let mut ui = Ui::new(400., 300.);
+        ui.set_assistive_technology(true);
+        let (name, notes) = (ui.signal("Ada".to_owned()), ui.signal("Hi".to_owned()));
+        let entered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let heard = entered.clone();
+        ui.mount(
+            column()
+                .w(300.)
+                .child(
+                    text_input("Name", name)
+                        .size(200., 30.)
+                        .on_event(move |cx| {
+                            if let zgx::input::InputEvent::KeyDown {
+                                key: zgx::input::Key::Enter,
+                                ..
+                            } = cx.event
+                            {
+                                heard.set(true);
+                            }
+                        }),
+                )
+                .child(text_area("Notes", notes).size(200., 60.)),
+        );
+        let mut adapter = AccessibilityTree::new();
+        ui.prepare_frame();
+        let update = adapter.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "T", 1.);
+        let of = |role| {
+            let (native, node) = update.nodes.iter().find(|(_, n)| n.role() == role).unwrap();
+            let id = *adapter.ids.iter().find(|(_, id)| *id == native).unwrap().0;
+            (id, node.clone())
+        };
+        let (field, entry) = of(accesskit::Role::TextInput);
+        let (area, view) = of(accesskit::Role::MultilineTextInput);
+        let menus = !cfg!(windows);
+        assert_eq!(entry.supports_action(Action::ShowContextMenu), menus);
+        assert_eq!(view.supports_action(Action::ShowContextMenu), menus);
+        let confirms = cfg!(target_os = "macos");
+        assert_eq!(entry.supports_action(Action::Click), confirms, "confirms");
+        assert!(!view.supports_action(Action::Click), "Return is a new line");
+        assert!(matches!(
+            click_event(&ui, area),
+            zgx::input::InputEvent::Activate
+        ));
+        ui.input
+            .dispatch_to(&ui.scene, field, click_event(&ui, field));
+        assert!(entered.get(), "Return in the field");
+        show_context_menu(&ui, field);
+        ui.prepare_frame();
+        let update = adapter.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "T", 1.);
+        assert!(
+            (update.nodes.iter()).any(|(_, n)| n.role() == accesskit::Role::Menu),
+            "its context menu shows"
+        );
     }
 
     #[test]
@@ -6393,6 +6503,8 @@ mod slider_tests {
         for action in [Action::Increment, Action::Decrement, Action::SetValue] {
             assert!(spin.supports_action(action), "{action:?}");
         }
+        // It steps; it is not pressed or confirmed, as an NSStepper isn't.
+        assert!(!spin.supports_action(Action::Click));
         assert_eq!(spin.numeric_value(), Some(3.));
         assert_eq!(spin.numeric_value_step(), Some(1.));
         assert_eq!(
