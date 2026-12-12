@@ -820,6 +820,92 @@ fn an_inset_shadow_round_a_curve_is_its_hole_blurred() {
     }
 }
 
+/// So is one round a pill's ends (paint_shadows_inset's third box): a hole
+/// whose corners meet across it, too small for a corner's tile alone.
+#[test]
+fn an_inset_shadow_round_a_pills_end_is_its_hole_blurred() {
+    let _gpu_fixture = gpu_fixture();
+    let mut scene = Scene::new(140., 150.);
+    scene.append(
+        scene.root(),
+        NodeKind::Quad(QuadStyle {
+            fill: Color(255, 255, 255, 255),
+            radius: 50.,
+            decoration: Some(Arc::new(Decoration {
+                inset_shadows: Some(Arc::from([BoxShadow {
+                    color: Color(0, 0, 0, 255),
+                    offset: Transform { x: 0., y: 0. },
+                    blur_radius: 10.,
+                    spread: 6.,
+                }])),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }),
+        Style {
+            width: Some(100.),
+            height: Some(110.),
+            margin: Insets {
+                left: 20.,
+                top: 20.,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut gpu = GpuRenderer::new(140, 150).unwrap();
+    let damage = scene.flush().damage;
+    gpu.render(&scene, &damage).unwrap();
+    while gpu.images_decoded() {
+        gpu.render(&scene, &[Rect::new(0., 0., 140., 150.)])
+            .unwrap();
+    }
+    let pixels = gpu.readback().unwrap();
+    // The hole, 88 by 98 at (26, 26), its corners 44, blurred at `at`:
+    // summed over it in quarters of a point.
+    let blurred = |at: (f64, f64)| {
+        let sigma = 10f64;
+        let mut total = 0.;
+        for i in 0..352 {
+            for j in 0..392 {
+                let (x, y) = (26. + (i as f64 + 0.5) * 0.25, 26. + (j as f64 + 0.5) * 0.25);
+                let qx = (x - 70.).abs();
+                let qy = ((y - 75.).abs() - 5.).max(0.);
+                if qx * qx + qy * qy > 44f64.powi(2) {
+                    continue;
+                }
+                let d2 = (x - at.0).powi(2) + (y - at.1).powi(2);
+                total += (-d2 / (2. * sigma * sigma)).exp();
+            }
+        }
+        total * 0.0625 / (2. * std::f64::consts::PI * sigma * sigma)
+    };
+    let mut worst = (0f64, 0, 0, 0u8, 0f64);
+    for (x, y) in [
+        (70, 23),
+        (70, 26),
+        (70, 30),
+        (70, 34),
+        (70, 40),
+        (70, 50),
+        (40, 75),
+        (88, 38),
+        (92, 42),
+        (97, 47),
+        (31, 75),
+        (36, 75),
+    ] {
+        let grey = pixels[(y * 140 + x) * 4 + 1];
+        let expected = 255. * blurred((x as f64 + 0.5, y as f64 + 0.5));
+        let off = (f64::from(grey) - expected).abs();
+        if off > worst.0 {
+            worst = (off, x, y, grey, expected);
+        }
+    }
+    let (off, x, y, grey, expected) = worst;
+    assert!(off <= 2.5, "at {x},{y}: {grey} for {expected:.1}");
+}
+
 /// CSS draws an inset shadow inside the border, from the padding edge: a
 /// 1 point ring under a 1 point border shows its whole width just inside it.
 #[test]
