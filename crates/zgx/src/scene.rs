@@ -4145,6 +4145,9 @@ pub struct Scene {
     /// Tests: inks asked for (`ink`), cached or worked out.
     #[cfg(test)]
     pub(crate) inks_asked: std::cell::Cell<u64>,
+    /// Tests: nodes the plain damage walk looked at (`damage_subtree_in`).
+    #[cfg(test)]
+    pub(crate) damage_visits: u64,
     /// The last point hit tested, the revisions it was hit at and what it
     /// hit (`hit_test_all`): a pointer move's dispatch and its cursor ask the
     /// same, and most moves between frames ask where nothing changed.
@@ -4472,6 +4475,8 @@ impl Scene {
             grown_inks: Default::default(),
             #[cfg(test)]
             inks_asked: Default::default(),
+            #[cfg(test)]
+            damage_visits: 0,
             #[cfg(any(test, debug_assertions))]
             hit_walks: Default::default(),
             hit_memo: Default::default(),
@@ -13561,6 +13566,9 @@ impl Scene {
         let parent = self.node(id).parent;
         let context = *context.get_or_insert_with(|| self.damage_context(parent));
         if let Some((transform, clip)) = context {
+            if self.walks_in_view(id) {
+                return self.damage_subtree_in_view(id, transform, clip);
+            }
             self.damage_subtree_in::<false>(id, transform, clip, 0);
         }
     }
@@ -13593,6 +13601,9 @@ impl Scene {
         let parent = self.node(id).parent;
         let context = *context.get_or_insert_with(|| self.damage_context(parent));
         if let Some((transform, clip)) = context {
+            if self.walks_in_view(id) {
+                return self.damage_subtree_in_view(id, transform, clip);
+            }
             self.damage_subtree_in::<false>(id, transform, clip, 0);
         }
     }
@@ -13624,6 +13635,10 @@ impl Scene {
         #[cfg(test)]
         if self.reference_walks {
             return self.damage_subtree_in_reference::<CHECK>(id, parent, parent_clip);
+        }
+        #[cfg(test)]
+        {
+            self.damage_visits += 1;
         }
         let node = match CHECK {
             true => self.tree_node(id),
@@ -13661,6 +13676,91 @@ impl Scene {
                 self.damage_subtree_in::<true>(child, transform, clip, level + 1)
             });
         }
+    }
+    /// `damage_subtree_in::<false>` for a walk's first node holding a long
+    /// list of children (`SEARCHED_CHILDREN`; a column moved behind a
+    /// clip): what a child paints lies in its ink (`Node::ink`), so one
+    /// whose ink misses its clip damages nothing, nor anything it holds,
+    /// as the paint walks skip it: the rows in view walked, not all of
+    /// them. Every other node's walk is `damage_subtree_in`'s.
+    #[cold]
+    #[inline(never)]
+    fn damage_subtree_in_view(&mut self, id: NodeId, parent: Transform, parent_clip: Option<Rect>) {
+        #[cfg(test)]
+        if self.reference_walks {
+            return self.damage_subtree_in_reference::<false>(id, parent, parent_clip);
+        }
+        #[cfg(test)]
+        {
+            self.damage_visits += 1;
+        }
+        // As `damage_subtree_in` damages its first node.
+        let node = self.node(id);
+        let transform = Transform {
+            x: parent.x + node.transform.x,
+            y: parent.y + node.transform.y,
+        };
+        let bounds = node.bounds.translated(transform);
+        let clip = if clip_axes(&node.style) != (false, false) {
+            clipped_bounds(parent_clip, bounds, &node.style)
+        } else {
+            parent_clip
+        };
+        let own = match paints_past_clip_of(node) {
+            true => parent_clip,
+            false => clip,
+        };
+        let painted = self.painted_of(id, node, bounds, node.effects.blur_radius);
+        self.damage_within(painted, own);
+        let children = match clip {
+            Some(reach) => self.damaged_children(id, transform, reach),
+            None => 0..self.children_raw(self.node(id)).len(),
+        };
+        for index in children {
+            // `id`, looked up above: in the scene.
+            let child = self.children_raw(self.node(id))[index];
+            if clip.is_some_and(|reach| self.ink_kept_misses(child, transform, reach)) {
+                continue;
+            }
+            crate::deep(1, || {
+                self.damage_subtree_in::<true>(child, transform, clip, 1)
+            });
+        }
+    }
+    /// Whether a walk from `id` takes `damage_subtree_in_view`: it holds a
+    /// long list of children.
+    #[inline(always)]
+    fn walks_in_view(&self, id: NodeId) -> bool {
+        self.children_raw(self.node(id)).len() >= SEARCHED_CHILDREN
+    }
+    /// Whether `child`'s ink, kept from the paint walks, misses `reach` at
+    /// `transform` (its parent's). Read, never worked out: a damage walk
+    /// runs in the middle of a change, and a kept ink says nothing under
+    /// it changed since (`watched_unchanged`). Not kept: it may meet it.
+    #[inline(always)]
+    fn ink_kept_misses(&self, child: NodeId, transform: Transform, reach: Rect) -> bool {
+        // A child the tree led to: `tree_node`.
+        let held = self.tree_node(child);
+        held.bounds_valid.get() & INK_VALID != 0
+            && !(held.ink.get()).is_some_and(|ink| ink.translated(transform).intersects(reach))
+    }
+    /// Of `id`'s children (`SEARCHED_CHILDREN` or more), as positions in
+    /// its list, those a damage walk at `transform` (its ancestors'
+    /// translation and its own) looks at within `reach`: where they run
+    /// down in order, those `searched` finds; all of them otherwise.
+    #[inline(always)]
+    fn damaged_children(
+        &self,
+        id: NodeId,
+        transform: Transform,
+        reach: Rect,
+    ) -> std::ops::Range<usize> {
+        let node = self.tree_node(id);
+        let all = self.children_raw(node);
+        let found = self.searched(id, node, all, transform, reach);
+        // A run of `all`: where it starts in it.
+        let first = (found.as_ptr() as usize - all.as_ptr() as usize) / size_of::<NodeId>();
+        first..first + found.len()
     }
     /// `damage_subtree_in` where local transforms exist (see `descend`).
     #[inline(never)]
@@ -23290,6 +23390,117 @@ mod tests {
         let (walked, before) = (run(false), run(true));
         assert!(walked.iter().filter(|f| !f.is_empty()).count() > 20);
         assert_eq!(walked, before);
+    }
+    /// A long column moving behind a clip damages, frame to the bit, what
+    /// the walk over every row did (`reference_walks`): rows meeting the
+    /// clip's edges, a shadow reaching into it from a row outside, a row
+    /// hidden, one moved on its own and one widened. It walks the rows in
+    /// view, by the inks the paint walks kept, not all of them.
+    #[test]
+    fn a_long_column_moving_behind_a_clip_damages_the_rows_in_view() {
+        let sized = |w: f32, h: f32, clip: bool| Style {
+            width: Some(w),
+            height: Some(h),
+            clip,
+            ..Style::default()
+        };
+        let run = |reference: bool| {
+            let mut scene = Scene::new(400., 300.);
+            scene.reference_walks = reference;
+            let root = scene.root();
+            scene.set_kind(root, NodeKind::Container(Layout::Overlay));
+            let viewport = scene.append(
+                root,
+                NodeKind::Container(Layout::Overlay),
+                sized(300., 200., true),
+            );
+            scene.set_transform(viewport, Transform { x: 20., y: 30. });
+            let column = scene.append(
+                viewport,
+                NodeKind::Container(Layout::Column),
+                Style::default(),
+            );
+            let rows: Vec<NodeId> = (0..200u8)
+                .map(|n| {
+                    let row = scene.append(
+                        column,
+                        NodeKind::Panel {
+                            layout: Layout::Row,
+                            quad: QuadStyle {
+                                fill: Color(n, 90, 90, 255),
+                                // Every 7th casts a shadow well past its box.
+                                shadow: (n % 7 == 0).then_some(BoxShadow {
+                                    color: Color(0, 0, 0, 128),
+                                    offset: Transform { x: 0., y: 12. },
+                                    blur_radius: 9.,
+                                    spread: 2.,
+                                }),
+                                ..Default::default()
+                            },
+                        },
+                        sized(260., 20., false),
+                    );
+                    scene.append(
+                        row,
+                        NodeKind::Rect(Color(9, 9, n, 255)),
+                        sized(30., 10., false),
+                    );
+                    row
+                })
+                .collect();
+            // Painted, as each frame is: the paint walks keep the inks.
+            let whole = [Rect::new(0., 0., 400., 300.)];
+            scene.flush();
+            scene.layer_items_within(None, Some(&whole));
+            let mut frames = Vec::new();
+            // Nodes each frame's change and its flush walked for damage.
+            let mut asked = Vec::new();
+            let mut last = scene.damage_visits;
+            let mut frame = |scene: &mut Scene| {
+                frames.push(
+                    scene
+                        .flush()
+                        .damage
+                        .iter()
+                        .map(|r| [r.x, r.y, r.width, r.height].map(f32::to_bits))
+                        .collect::<Vec<_>>(),
+                );
+                scene.layer_items_within(None, Some(&whole));
+                asked.push(scene.damage_visits - last);
+                last = scene.damage_visits;
+            };
+            // Whole rows (edges meet the clip's), then parts of one.
+            for y in [-20., -40., -400., -401.5, -2033.25, -3780., -3800.] {
+                scene.set_transform(column, Transform { x: 0., y });
+                frame(&mut scene);
+            }
+            scene.set_transform(column, Transform { x: 0., y: -400. });
+            frame(&mut scene);
+            let hidden = Style {
+                layout_options: Some(Arc::new(crate::layout::LayoutOptions {
+                    visible: Some(false),
+                    ..Default::default()
+                })),
+                ..sized(260., 20., false)
+            };
+            scene.set_style(rows[24], hidden);
+            frame(&mut scene);
+            scene.set_transform(rows[26], Transform { x: 5., y: -3. });
+            frame(&mut scene);
+            scene.set_style(rows[27], sized(290., 20., false));
+            frame(&mut scene);
+            for y in [-390., -2000., -380.5] {
+                scene.set_transform(column, Transform { x: 0., y });
+                frame(&mut scene);
+            }
+            (frames, asked)
+        };
+        let ((walked, asked), (before, _)) = (run(false), run(true));
+        assert!(walked.iter().all(|f| !f.is_empty()), "{walked:?}");
+        assert_eq!(walked, before);
+        // A column moved: the dozen rows in view at each place walked, and
+        // what they hold (some 45 nodes), not all 200 (some 800).
+        assert!(asked[2] < 100, "{asked:?}");
     }
     /// Damage covering the viewport reads as full, and a part of it doesn't,
     /// at each size the viewport takes (its edges are kept for the check).
