@@ -64,6 +64,13 @@ pub struct Font {
     /// of the platform's rules (`fake_bold`, shape.rs): text asking less (most
     /// text, regular of a regular) is shaped with one comparison.
     pub(crate) bold_from: u16,
+    /// zgx: its family's names, and the generic families the database names
+    /// it for (`GENERICS`' bits), for `is_of`: on Linux, where synthetic bold
+    /// differs for a family's own face and a fallback's (`fake_bold`,
+    /// shape.rs). Taken as it loads, so a generic family renamed after
+    /// (`Database::set_sans_serif_family`) isn't seen by fonts already made.
+    families: Box<[Box<str>]>,
+    generics: u8,
     /// zgx: whether it has an optical size axis (`opsz`).
     optical: bool,
     /// zgx: whether its advances follow the size by a tracking table
@@ -131,6 +138,21 @@ impl Font {
     /// Text. Only on macOS; elsewhere such a face gives no font.
     pub fn needs_platform_outlines(&self) -> bool {
         self.platform_outlines
+    }
+
+    /// zgx: whether it is a face of `family` (one of its names, or the
+    /// generic family's as the database named it when it loaded), not a
+    /// fallback's. Only on Linux (`families`); elsewhere false.
+    pub(crate) fn is_of(&self, family: fontdb::Family<'_>) -> bool {
+        match family {
+            fontdb::Family::Name(name) => {
+                self.families.iter().any(|own| own.eq_ignore_ascii_case(name))
+            }
+            generic => GENERICS
+                .iter()
+                .position(|known| *known == generic)
+                .is_some_and(|bit| self.generics & (1 << bit) != 0),
+        }
     }
 
     /// zgx: whether it has color glyphs (`COLR`, `CBDT` or `sbix`), as an
@@ -341,6 +363,7 @@ impl Font {
                 harfrust::ShaperData::new(&font_ref),
             )
         };
+        let (families, generics) = families_of(db, info);
 
         Some(Self {
             id: info.id,
@@ -381,8 +404,35 @@ impl Font {
             italic_or_oblique: info.style == Style::Italic || info.style == Style::Oblique,
             weight: instanced,
             bold_from: crate::shape::bold_from(instanced),
+            families,
+            generics,
         })
     }
+}
+
+/// zgx: the generic families a face may be the database's for, as
+/// `Font::generics`' bits.
+const GENERICS: [fontdb::Family<'static>; 5] = [
+    fontdb::Family::Serif,
+    fontdb::Family::SansSerif,
+    fontdb::Family::Cursive,
+    fontdb::Family::Fantasy,
+    fontdb::Family::Monospace,
+];
+
+/// zgx: `info`'s family names and the generic families `db` names it for
+/// (`Font::families`, `Font::generics`), where synthetic bold asks (Linux);
+/// elsewhere none, kept nowhere.
+fn families_of(db: &fontdb::Database, info: &fontdb::FaceInfo) -> (Box<[Box<str>]>, u8) {
+    if cfg!(any(target_vendor = "apple", windows)) {
+        return (Box::default(), 0);
+    }
+    let named = |name: &str| info.families.iter().any(|(own, _)| own.eq_ignore_ascii_case(name));
+    let generics = (GENERICS.iter().enumerate())
+        .filter(|(_, generic)| named(db.family_name(generic)))
+        .fold(0, |bits, (bit, _)| bits | 1 << bit);
+    let families = info.families.iter().map(|(name, _)| name.as_str().into()).collect();
+    (families, generics)
 }
 
 /// zgx patch: the tables a glyph's image can come from, for swash: outlines
