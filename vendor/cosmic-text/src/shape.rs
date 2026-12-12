@@ -721,7 +721,10 @@ fn emoji_presentation(c: char) -> bool {
 
 /// zgx: `fb_glyphs`' clusters among `missing` and not among `fb_missing`
 /// put in place of `glyphs`' from `glyph_start` (out of `shape_run`'s
-/// fallback loop, for the emoji kept for last too).
+/// fallback loop, for the emoji kept for last too). Inlined: a call each
+/// face the fallback shapes cost more than its work, which is most often
+/// none.
+#[inline(always)]
 fn insert_found(
     glyphs: &mut Vec<ShapeGlyph>,
     glyph_start: usize,
@@ -801,6 +804,9 @@ fn fall_back(
     span_rtl: bool,
 ) {
     let mut plain: Option<(Vec<ShapeGlyph>, Vec<usize>)> = None;
+    // zgx: the clusters faces without color glyphs had and kept missing, as
+    // they ask for emoji presentation.
+    let mut asked: Vec<usize> = Vec::new();
     //TODO: improve performance!
     while !missing.is_empty() {
         if !searched {
@@ -811,6 +817,16 @@ fn fall_back(
         let Some(fb_font) = font_iter.next() else {
             break;
         };
+        // zgx: with all that is missing asking for emoji presentation, a
+        // face without color glyphs keeps it all missing, unless it is the
+        // system's (`is_system_face`): it isn't shaped.
+        if !asked.is_empty()
+            && !fb_font.is_color()
+            && missing.iter().all(|cluster| asked.contains(cluster))
+            && !is_system_face(font_iter.font_system(), &fb_font)
+        {
+            continue;
+        }
 
         log::trace!(
             "Evaluating fallback with font '{}'",
@@ -833,14 +849,16 @@ fn fall_back(
         own_strut(font, &mut fb_glyphs);
         if emoji && !fb_font.is_color() {
             let found = fb_missing.len();
-            let kept = fb_missing.clone();
             let by_default = !is_system_face(font_iter.font_system(), &fb_font);
             emoji_presentation_missing(line, &fb_glyphs, &mut fb_missing, by_default);
             // The first face without color glyphs that has an emoji's,
-            // kept for it should no face with color glyphs have it.
+            // kept for it should no face with color glyphs have it (what
+            // was missing before is `fb_missing`'s first `found`: the
+            // emoji are only pushed after).
             if fb_missing.len() > found && plain.is_none() {
-                plain = Some((fb_glyphs.clone(), kept));
+                plain = Some((fb_glyphs.clone(), fb_missing[..found].to_vec()));
             }
+            asked.extend_from_slice(&fb_missing[found..]);
         }
         insert_found(glyphs, glyph_start, &mut missing, fb_glyphs, &fb_missing);
     }
