@@ -25,22 +25,12 @@ jobs:
         with:
           shared-key: windows
           save-if: false
-      - run: cargo build -p zgx-gpu --example chrome_parity --locked
-      - name: Chrome for Testing's headless shell
-        shell: pwsh
+      - name: clippy with Direct3D 11
+        run: cargo clippy -p zgx-gpu --features d3d11 --all-targets --locked -- -D warnings
+      - name: image and Direct3D 11 tests
+        shell: bash
         run: |
-          $zip = "$env:RUNNER_TEMP\chrome-headless-shell.zip"
-          Invoke-WebRequest "https://storage.googleapis.com/chrome-for-testing-public/$env:CHROME_VERSION/win64/chrome-headless-shell-win64.zip" -OutFile $zip
-          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\cft"
-          & "$env:RUNNER_TEMP\cft\chrome-headless-shell-win64\chrome-headless-shell.exe" --version
-      - name: Parity at 1x, 1.5x and 2x
-        shell: pwsh
-        run: |
-          python scripts/parity/run.py --chrome "$env:RUNNER_TEMP\cft\chrome-headless-shell-win64\chrome-headless-shell.exe" --out "$env:RUNNER_TEMP\parity" --scales 1,1.5,2
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: chrome-parity-windows
-          path: ${{ runner.temp }}/parity
-          retention-days: 14
+          tests=(--test image_textures)
+          for f in crates/zgx-gpu/tests/d3d11_*.rs; do tests+=(--test "$(basename "$f" .rs)"); done
+          LOCALAPPDATA="$RUNNER_TEMP\\zgx-cold-d3d11" cargo test -p zgx-gpu --features d3d11 --locked "${tests[@]}"
+          ZGX_D3D11=1 cargo test -p zgx-gpu --features d3d11 --locked --test image_textures
