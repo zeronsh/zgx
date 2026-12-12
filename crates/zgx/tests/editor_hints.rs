@@ -232,6 +232,74 @@ fn select_on_focus_selects_on_the_first_click_and_places_the_caret_on_the_next()
     assert_eq!(editor.selection(), (0, end));
 }
 
+fn tab(ui: &mut Ui) {
+    ui.dispatch(InputEvent::KeyDown {
+        key: zgx::input::Key::Tab,
+        modifiers: Modifiers::default(),
+        repeat: false,
+    });
+}
+
+// Tab (or an assistive technology, `navigate_focus`) into a single-line
+// field selects its text, as AppKit's, GTK's, a Win32 dialog's and a
+// browser's fields do; a press places the caret, a program's focus keeps
+// it, and a text area keeps its caret however it's reached.
+#[test]
+fn tab_into_a_single_line_field_selects_its_text() {
+    let mut ui = Ui::new(500., 300.);
+    let entry = ui.signal(String::from("Hello world"));
+    let area = ui.signal(String::from("First\nSecond"));
+    let view = ui.mount(
+        column()
+            .child(button().id("before").child(text("Before")).on_click(|| {}))
+            .child(text_input("Entry", entry.clone()).id("entry").w(300.))
+            .child(text_area("Area", area.clone()).id("area").w(300.).h(80.)),
+    );
+    ui.prepare_frame();
+    let (before, node, area_node) = (
+        view.find("before").unwrap(),
+        view.find("entry").unwrap(),
+        view.find("area").unwrap(),
+    );
+    let (editor, area_editor) = (ui.editor(node).unwrap(), ui.editor(area_node).unwrap());
+    editor.set_selection(3, 3);
+    area_editor.set_selection(2, 2);
+
+    ui.input.focus(&ui.scene, Some(before));
+    tab(&mut ui);
+    assert_eq!(ui.input.focused(), Some(node));
+    assert_eq!(editor.selection(), (0, 11), "Tab selects the entry's text");
+    tab(&mut ui);
+    assert_eq!(ui.input.focused(), Some(area_node));
+    assert_eq!(
+        area_editor.selection(),
+        (2, 2),
+        "a text area keeps its caret"
+    );
+
+    // An assistive technology's focus, as Tab's.
+    editor.set_selection(3, 3);
+    ui.input.navigate_focus(&ui.scene, Some(node));
+    assert_eq!(editor.selection(), (0, 11));
+
+    // A program's focus keeps the caret.
+    ui.input.focus(&ui.scene, Some(before));
+    editor.set_selection(4, 4);
+    ui.input.focus(&ui.scene, Some(node));
+    assert_eq!(editor.selection(), (4, 4));
+    assert!(!ui.input.focus_by_navigation(), "only while it moves");
+
+    // A press places the caret where it lands.
+    ui.input.focus(&ui.scene, Some(before));
+    let at = ui.scene.borrow().bounds(node);
+    let (x, y) = (at.x + at.width - 4., at.y + at.height / 2.);
+    ui.dispatch(down(x, y));
+    ui.dispatch(up(x, y));
+    assert_eq!(ui.input.focused(), Some(node));
+    let (anchor, focus) = editor.selection();
+    assert_eq!(anchor, focus, "a press selects nothing");
+}
+
 #[test]
 fn a_drag_region_moves_the_window_except_from_what_takes_input() {
     let mut ui = Ui::new(400., 200.);

@@ -1056,6 +1056,9 @@ struct State {
     /// The last interaction was the pointer (a press), not the keyboard:
     /// what it focuses shows no focus ring (`focus_visible_now`).
     pointer_modality: bool,
+    /// Focus is moving by Tab or an assistive technology
+    /// (`navigate_focus`), not a press or a program.
+    navigating: bool,
     /// The node the pointer is locked to (`lock_pointer`): every pointer
     /// event goes to it, the mouse's own motion as `PointerMotion`.
     pointer_lock: Option<NodeId>,
@@ -2735,6 +2738,28 @@ impl InputDispatcher {
             }
         }
     }
+    /// Focus `target` as Tab or an assistive technology moves focus, not a
+    /// press or a program: a single-line text field it reaches selects its
+    /// text, as AppKit's, GTK's, a Win32 dialog's and a browser's do
+    /// (`focus_by_navigation`). Otherwise `focus`.
+    #[doc(hidden)]
+    pub fn navigate_focus(&self, scene: &Rc<RefCell<Scene>>, target: Option<NodeId>) -> bool {
+        struct Navigating<'a>(&'a RefCell<State>);
+        impl Drop for Navigating<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().navigating = false;
+            }
+        }
+        self.state.borrow_mut().navigating = true;
+        let _navigating = Navigating(&self.state);
+        self.focus(scene, target)
+    }
+    /// Whether the focus moving now came by Tab or an assistive technology
+    /// (`navigate_focus`): read by what takes it, in its `Focus` event.
+    #[doc(hidden)]
+    pub fn focus_by_navigation(&self) -> bool {
+        self.state.borrow().navigating
+    }
     /// Focus `target`, or clear focus with `None`. Returns false, changing
     /// nothing, if `target` can't take focus.
     pub fn focus(&self, scene: &Rc<RefCell<Scene>>, target: Option<NodeId>) -> bool {
@@ -3736,7 +3761,7 @@ impl InputDispatcher {
                         _ => false,
                     };
                     if !taken {
-                        self.focus(scene, next);
+                        self.navigate_focus(scene, next);
                     }
                     prevented = true;
                 }
