@@ -3498,6 +3498,9 @@ pub(crate) struct UiStorage {
     /// Bounds relative to another node (`observe_bounds_within`): told
     /// nothing as a scroll moves both.
     observed_within: RefCell<crate::scene::NodeMap<Within>>,
+    /// Whether any node was ever observed within another: until then a
+    /// frame and a removal pass `observed_within` by with a load.
+    any_within: Cell<bool>,
     observed_visibility: RefCell<crate::scene::NodeMap<Observed<bool, crate::scene::ShownAnchor>>>,
     /// Of those, the ones observed since the frame last told them: a
     /// preparation ahead of the frame's (spare time building rows) tells
@@ -3909,6 +3912,7 @@ impl Ui {
             observed_sizes: RefCell::default(),
             observed_bounds: RefCell::default(),
             observed_within: RefCell::default(),
+            any_within: Cell::new(false),
             observed_visibility: RefCell::default(),
             fresh_visibility: RefCell::default(),
             visibility_margins: RefCell::default(),
@@ -4822,8 +4826,21 @@ impl Ui {
                 kept_within: Cell::new(None),
             },
         );
+        self.storage.any_within.set(true);
         self.storage.bounds_geometry_revision.set(None);
         signal
+    }
+    /// `ids`, removed, observed within another node no more; the map gives
+    /// back its room as `shrink_storage` does the others'. Out of line, for
+    /// the few apps that observe so (`any_within`).
+    #[cold]
+    #[inline(never)]
+    fn forget_within(&self, ids: &[NodeId]) {
+        let mut within = self.storage.observed_within.borrow_mut();
+        for id in ids {
+            within.remove(id);
+        }
+        crate::shrink_sparse(&mut within);
     }
     /// Those observed within another node (`observe_bounds_within`) that
     /// moved in it, onto `bounds`: out of line, where most frames have none.
@@ -6720,7 +6737,7 @@ impl Ui {
                             }
                         }
                     }
-                    if !self.storage.observed_within.borrow().is_empty() {
+                    if self.storage.any_within.get() {
                         self.gather_within(&scene, &mut bounds);
                     }
                 }
@@ -7604,6 +7621,9 @@ impl Ui {
             let mut storage = self.storage.owned.borrow_mut();
             ids.iter().filter_map(|id| storage.remove(id)).collect()
         };
+        if self.storage.any_within.get() {
+            self.forget_within(ids);
+        }
         let mut listeners = Vec::new();
         for id in ids {
             for sizes in [&self.storage.content_sizes, &self.storage.observed_sizes] {
@@ -7613,9 +7633,6 @@ impl Ui {
             }
             if !self.storage.observed_bounds.borrow().is_empty() {
                 self.storage.observed_bounds.borrow_mut().remove(id);
-            }
-            if !self.storage.observed_within.borrow().is_empty() {
-                self.storage.observed_within.borrow_mut().remove(id);
             }
             if !self.storage.observed_visibility.borrow().is_empty() {
                 self.storage.observed_visibility.borrow_mut().remove(id);
@@ -7648,7 +7665,6 @@ impl Ui {
         crate::shrink_sparse(&mut self.storage.content_sizes.borrow_mut());
         crate::shrink_sparse(&mut self.storage.observed_sizes.borrow_mut());
         crate::shrink_sparse(&mut self.storage.observed_bounds.borrow_mut());
-        crate::shrink_sparse(&mut self.storage.observed_within.borrow_mut());
     }
     /// What removing `node` ends before its subtree goes: an interaction
     /// or a cached editor layout in it (the cached layout returned, to be
@@ -7772,11 +7788,13 @@ impl Ui {
         } else {
             self.scene.borrow_mut().remove(node);
         }
+        if self.storage.any_within.get() {
+            self.forget_within(&ids);
+        }
         for id in ids {
             self.storage.content_sizes.borrow_mut().remove(&id);
             self.storage.observed_sizes.borrow_mut().remove(&id);
             self.storage.observed_bounds.borrow_mut().remove(&id);
-            self.storage.observed_within.borrow_mut().remove(&id);
             self.storage.observed_visibility.borrow_mut().remove(&id);
             if !self.storage.layout_listeners.borrow().is_empty() {
                 // Dropped outside the borrow: a listener's captures may reenter.
