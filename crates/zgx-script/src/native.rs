@@ -10,7 +10,7 @@
 //! `HOOK`, `ROLE`, `LABEL`), for the targeting scripts' contributions and
 //! filters use: none of it is read while nothing is registered.
 use crate::{
-    lower::{apply, apply_all, apply_in, is_corner, is_transform},
+    lower::{apply, apply_all, apply_in, apply_whole, is_corner, is_transform},
     node::{Lit, Prop, Ty},
     points::{Filtering, KidIds, Selectable, filtered, mount_point},
     variants::{Layer, Recipe, covers, over},
@@ -30,7 +30,7 @@ use zgx::{
     layout::Length,
     reactive::Signal,
     scene::Color,
-    style::Styled,
+    style::{Styled, Styles},
     theme::TokenId,
     widgets::EditorValue,
 };
@@ -109,7 +109,25 @@ pub mod flag {
     /// It has an area's property (`extra::AREA..`): read by its area
     /// (`areas::apply`). A node without one reads none of them.
     pub const AREA: u16 = 4;
+    /// It is given a style made once (`extra::STYLE`). A node without it
+    /// looks for none.
+    pub const MADE: u16 = 8;
 }
+/// Starts `view` from the style made once its node is given
+/// (`extra::STYLE`): out of line, so a node without one (`flag::MADE`)
+/// builds as it did.
+///
+/// # Safety
+/// The style is one `zgx_style_new` made, live while the tree builds.
+#[inline(never)]
+unsafe fn start_from_made(view: &mut View, own: &[RawProp]) {
+    if let Some(p) = own.iter().find(|p| p.prop == extra::STYLE && p.a != 0) {
+        // SAFETY: the caller's.
+        view.styles_mut()
+            .clone_from(unsafe { &*(p.a as usize as *const Styles) });
+    }
+}
+
 /// When a style applies (`RawProp::slot`): zgx's interaction styles.
 pub mod slot {
     pub const OWN: u8 = 0;
@@ -294,6 +312,11 @@ pub mod extra {
     /// ([`super::flag::STYLED`]), as one given a style's state (`tag::STATE_*`
     /// on a style) is.
     pub const FOLLOW: u16 = 0xF016;
+    /// A style made once (`zgx_style_new`: the [`zgx::style::Styles`] its
+    /// properties gave a node of the same kind), the node's own styles from
+    /// the start; its other properties apply over it, wherever it is
+    /// listed. Its node is [`super::flag::MADE`].
+    pub const STYLE: u16 = 0xF017;
     /// The first area's first property: area `n`'s are `0xF000 + n * 0x100..`
     /// (`areas`).
     pub const AREA: u16 = 0xF100;
@@ -781,6 +804,24 @@ struct Copied {
     props: Box<[RawProp]>,
     kids: Box<[u32]>,
     _text: Box<[u8]>,
+    /// Whether a node is given a style made once (`flag::MADE`), held while
+    /// it is kept.
+    made: bool,
+}
+impl Drop for Copied {
+    fn drop(&mut self) {
+        if !self.made {
+            return;
+        }
+        for p in self
+            .props
+            .iter()
+            .filter(|p| p.prop == extra::STYLE && p.a != 0)
+        {
+            // SAFETY: counted once more as it was copied (`of`).
+            unsafe { std::sync::Arc::decrement_strong_count(p.a as usize as *const Styles) };
+        }
+    }
 }
 impl Copied {
     /// # Safety
@@ -813,11 +854,21 @@ impl Copied {
             let start = at.next().unwrap_or(0);
             p.a = text[start..].as_ptr() as u64;
         }
+        // Its styles made once, held while it is kept (`zgx_style_free`
+        // may come before it builds again).
+        let made = nodes.iter().any(|n| n.flags & flag::MADE != 0);
+        if made {
+            for p in props.iter().filter(|p| p.prop == extra::STYLE && p.a != 0) {
+                // SAFETY: the caller's: a style `zgx_style_new` made, live.
+                unsafe { std::sync::Arc::increment_strong_count(p.a as usize as *const Styles) };
+            }
+        }
         Copied {
             nodes: nodes.into(),
             props,
             kids: kids.into(),
             _text: text,
+            made,
         }
     }
     /// Its `on_cleanup` calls (function, data, user).
@@ -885,6 +936,26 @@ impl Plain<'_> {
     /// # Safety
     /// As [`build`]'s.
     unsafe fn made(&self, at: usize) -> View {
+        // SAFETY: the caller's.
+        unsafe { self.node(at) }
+    }
+    /// Node `at`'s view, with its children's, pushed onto `out`: made where
+    /// it is pushed, where a view returned and then pushed would move
+    /// (hundreds of bytes) twice.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    #[inline(never)]
+    unsafe fn made_into(&self, at: usize, out: &mut Vec<View>) {
+        // SAFETY: the caller's.
+        out.push(unsafe { self.node(at) });
+    }
+    /// What [`made`](Self::made) and [`made_into`](Self::made_into) make.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    #[inline(always)]
+    unsafe fn node(&self, at: usize) -> View {
         let (raw, props, kids) = (&self.nodes[at], self.props, self.kids);
         if raw.flags & (flag::AREA | flag::NAMED) != 0 {
             if raw.flags & flag::AREA != 0 {
@@ -910,18 +981,21 @@ impl Plain<'_> {
             // SAFETY: the caller's.
             _ => return unsafe { self.rare(at) },
         };
+        // A style made once: its styles, before its own apply over them.
+        if raw.flags & flag::MADE != 0 {
+            // SAFETY: the caller's.
+            unsafe { start_from_made(&mut view, own) };
+        }
         if raw.flags & flag::STYLED != 0 {
             // SAFETY: the caller's.
             view = unsafe { styled(view, own) };
         } else {
-            // A transform's parts and single corners combine (`apply_in`);
-            // every other style applies alone, as it is read.
-            let combined = own.iter().any(|p| {
-                Prop::ALL
-                    .get(p.prop as usize)
-                    .is_some_and(|prop| is_transform(*prop) || is_corner(*prop))
-            });
-            let mut lits: smallvec::SmallVec<[(Prop, Lit); 8]> = smallvec::SmallVec::new();
+            // Every style applies as it is read, as `apply_in` applies them,
+            // but a transform's parts, which combine, and what single
+            // corners refine (the radius or corners) are kept for the end
+            // (`apply_whole`).
+            let mut whole: smallvec::SmallVec<[(Prop, Lit); 4]> = smallvec::SmallVec::new();
+            let mut shaped = false;
             for p in own {
                 match p.prop {
                     extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
@@ -936,25 +1010,38 @@ impl Plain<'_> {
                     // Texts, lists' settings and what selectors match: read apart.
                     0xF000.. => {}
                     prop => {
-                        if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
-                            if combined {
-                                lits.push((*prop, lit));
-                            } else {
-                                apply(view.styles_mut(), *prop, &lit);
+                        if let (Some(&prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
+                            if is_transform(prop) {
+                                shaped = true;
+                                whole.push((prop, lit));
+                                continue;
+                            }
+                            apply(view.styles_mut(), prop, &lit);
+                            if is_corner(prop) || matches!(prop, Prop::Rounded | Prop::Corners) {
+                                shaped |= is_corner(prop);
+                                whole.push((prop, lit));
                             }
                         }
                     }
                 }
             }
-            if !lits.is_empty() {
-                apply_in(view.styles_mut(), &lits);
+            if shaped {
+                apply_whole(view.styles_mut(), &whole);
             }
         }
         let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
-        for &kid in kids.get(range).unwrap_or(&[]) {
-            if (kid as usize) < at {
-                // SAFETY: the caller's.
-                view = view.child(unsafe { self.made(kid as usize) });
+        let kids = kids.get(range).unwrap_or(&[]);
+        if !kids.is_empty() {
+            // Each child made in place in the view's own children: through
+            // `child`, the view (hundreds of bytes) would move in and out
+            // for each, and a child returned would move again as it's added.
+            let into = view.children_mut();
+            into.reserve_exact(kids.len());
+            for &kid in kids {
+                if (kid as usize) < at {
+                    // SAFETY: the caller's.
+                    unsafe { self.made_into(kid as usize, into) };
+                }
             }
         }
         view
@@ -1092,6 +1179,11 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         },
         _ => column(),
     };
+    // A style made once: its own styles, before the rest apply over it.
+    if raw.flags & flag::MADE != 0 {
+        // SAFETY: the caller's.
+        unsafe { start_from_made(&mut view, own) };
+    }
     if raw.flags & flag::STYLED != 0 {
         // SAFETY: the caller's.
         view = unsafe { styled(view, own) };
@@ -1135,10 +1227,17 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         true => 0..0,
         false => raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize),
     };
-    for &kid in kids.get(range).unwrap_or(&[]) {
-        if (kid as usize) < at {
-            // SAFETY: the caller's.
-            view = view.child(unsafe { made::<COMPOSED>(tree, kid as usize) });
+    let kids_given = kids.get(range).unwrap_or(&[]);
+    if !kids_given.is_empty() {
+        // Added in place: through `child`, the view would move in and out
+        // for each.
+        let into = view.children_mut();
+        into.reserve_exact(kids_given.len());
+        for &kid in kids_given {
+            if (kid as usize) < at {
+                // SAFETY: the caller's.
+                into.push(unsafe { made::<COMPOSED>(tree, kid as usize) });
+            }
         }
     }
     // After its children: what wraps it (a tooltip) wraps it whole.

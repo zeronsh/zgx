@@ -24,6 +24,8 @@ extern "C" {
 #define ZGX_ABI 6
 #define ZGX_NODE_STYLED 1
 #define ZGX_NODE_NAMED 2
+/* Given a style made once (property 0xF017, zgx_style_new). */
+#define ZGX_NODE_MADE 8
 
 /* A tree: nodes after their children, the last the root. */
 typedef struct {
@@ -110,6 +112,13 @@ typedef struct {
 uint32_t zgx_abi(void);
 zgx_view *zgx_view_build(const zgx_tree *tree);
 void zgx_view_free(zgx_view *view);
+/* A style made once: the styles `props` give a node of `kind` (a row,
+ * column, div, button or text). A node of that kind given it (a property
+ * 0xF017, `a` the style; the node ZGX_NODE_MADE) starts from it,
+ * its other properties applied over it. Counted: free it any time after
+ * the last tree given it is built. */
+const void *zgx_style_new(uint16_t kind, const zgx_prop *props, size_t len);
+void zgx_style_free(const void *style);
 
 const void *zgx_state_int_new(const zgx_runtime *runtime, int64_t value);
 int64_t zgx_state_int_get(const void *state);
