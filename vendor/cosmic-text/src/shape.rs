@@ -1075,15 +1075,26 @@ fn shape_run_cached(
 
     // Fill in cache if not already set
     let mut cache_glyphs = Vec::new();
-    shape_run(
-        &mut cache_glyphs,
-        font_system,
-        line,
-        attrs_list,
-        start_run,
-        end_run,
-        span_rtl,
-    );
+    if span_rtl
+        || !shape_pieces(
+            &mut cache_glyphs,
+            font_system,
+            line,
+            attrs_list,
+            start_run,
+            end_run,
+        )
+    {
+        shape_run(
+            &mut cache_glyphs,
+            font_system,
+            line,
+            attrs_list,
+            start_run,
+            end_run,
+            span_rtl,
+        );
+    }
     glyphs.extend_from_slice(&cache_glyphs);
     for glyph in cache_glyphs.iter_mut() {
         // Adjust glyph start and end to remove run position
@@ -1092,6 +1103,41 @@ fn shape_run_cached(
     }
     font_system.shape_run_cache.insert(key.clone(), cache_glyphs);
     font_system.shape_buffer.run_key = Some(key);
+}
+
+/// zgx patch: a left-to-right run this cache hasn't seen that holds a
+/// break UAX #14 has and Blink doesn't (`unicode_linebreak::pieces`, a
+/// path's "/" before a letter: Blink's lines keep it whole, one word), shaped
+/// in UAX #14's pieces, each through this cache, as each was a word of its
+/// own: a path new to it is most often pieces it has ("src/", "lib/").
+/// Between two punctuation marks the run is shaped whole, as a ligature
+/// ("!=") may take both. False, with nothing shaped, for a run without such
+/// a break.
+#[cfg(feature = "shape-run-cache")]
+#[cold]
+#[inline(never)]
+fn shape_pieces(
+    glyphs: &mut Vec<ShapeGlyph>,
+    font_system: &mut FontSystem,
+    line: &str,
+    attrs_list: &AttrsList,
+    start_run: usize,
+    end_run: usize,
+) -> bool {
+    let run = &line[start_run..end_run];
+    let bytes = run.as_bytes();
+    let mut start = 0;
+    for (at, glued) in unicode_linebreak::pieces(run) {
+        if glued && !(bytes[at - 1].is_ascii_punctuation() && bytes[at].is_ascii_punctuation()) {
+            let (from, to) = (start_run + start, start_run + at);
+            shape_run_cached(glyphs, font_system, line, attrs_list, from, to, false);
+            start = at;
+        }
+    }
+    if start > 0 {
+        shape_run_cached(glyphs, font_system, line, attrs_list, start_run + start, end_run, false);
+    }
+    start > 0
 }
 
 #[cfg(feature = "swash")]
@@ -1817,8 +1863,7 @@ fn in_text_box(line: &str, attrs_list: &AttrsList, word_range: &Range<usize>) ->
 
 /// zgx patch: a line's words as `ShapeSpan::build` finds them in a line
 /// that `ShapeLine::build` shapes as one left-to-right span: each word's
-/// byte range, whether it is a blank, and whether it is glued to the word
-/// before (a piece of one: `ShapeSpan::build`), in order. False, whatever it told,
+/// byte range and whether it is a blank, in order. False, whatever it told,
 /// for a line that is not one such span or that `build` treats otherwise: a
 /// tab (its stop), a soft hyphen, a line that may need the bidi analysis
 /// or a language hint (`classify`), or a break between two ASCII
@@ -1827,7 +1872,7 @@ fn in_text_box(line: &str, attrs_list: &AttrsList, word_range: &Range<usize>) ->
 /// Each word shaped alone (`ShapeWord::new` over its own text) has the
 /// glyphs it has in the line: the shape-run cache already shapes runs
 /// without their context.
-pub fn plain_words(line: &str, word: impl FnMut(Range<usize>, bool, bool)) -> bool {
+pub fn plain_words(line: &str, word: impl FnMut(Range<usize>, bool)) -> bool {
     plain_line(line) && line_words(line, word)
 }
 
@@ -1862,10 +1907,9 @@ pub fn plain_line(line: &str) -> bool {
 
 /// zgx patch: `plain_words` for a line `plain_line` accepted: its words,
 /// or false at a break between two ASCII punctuation marks.
-pub fn line_words(line: &str, mut word: impl FnMut(Range<usize>, bool, bool)) -> bool {
+pub fn line_words(line: &str, mut word: impl FnMut(Range<usize>, bool)) -> bool {
     let mut start_word = 0;
-    let mut glue = false;
-    for (end_lb, glued) in unicode_linebreak::pieces(line) {
+    for (end_lb, _) in unicode_linebreak::linebreaks(line) {
         if end_lb > 0 && end_lb < line.len() {
             let before = line[..end_lb].chars().next_back();
             let after = line[end_lb..].chars().next();
@@ -1884,13 +1928,12 @@ pub fn line_words(line: &str, mut word: impl FnMut(Range<usize>, bool, bool)) ->
             }
         }
         if start_word < start_lb {
-            word(start_word..start_lb, false, glue);
+            word(start_word..start_lb, false);
         }
         for (i, c) in line[start_lb..end_lb].char_indices() {
-            word(start_lb + i..start_lb + i + c.len_utf8(), true, false);
+            word(start_lb + i..start_lb + i + c.len_utf8(), true);
         }
         start_word = end_lb;
-        glue = glued;
     }
     true
 }
@@ -1985,22 +2028,8 @@ impl ShapeSpan {
         }
         .into_iter()
         .peekable();
-        // zgx: a piece glued to the word before (`unicode_linebreak::pieces`,
-        // where UAX #14 breaks and Blink doesn't) is shaped alone, as a word
-        // is in the shape-run cache, and its glyphs go to that word.
-        let mut glue = false;
-        fn push(words: &mut Vec<ShapeWord>, spare: &mut Vec<ShapeWord>, word: ShapeWord, glue: bool) {
-            match words.last_mut() {
-                Some(last) if glue => {
-                    let mut word = word;
-                    last.glyphs.append(&mut word.glyphs);
-                    spare.push(word);
-                }
-                _ => words.push(word),
-            }
-        }
         let mut start_word = 0;
-        for (end_lb, glued) in unicode_linebreak::pieces(span) {
+        for (end_lb, _) in unicode_linebreak::linebreaks(span) {
             // A word before an atom's lead ends there.
             while let Some(at) = leads.next_if(|&at| at < end_lb) {
                 if at > start_word {
@@ -2014,8 +2043,7 @@ impl ShapeSpan {
                         false,
                         shaping,
                     );
-                    push(&mut words, &mut cached_words, word, glue);
-                    glue = false;
+                    words.push(word);
                     start_word = at;
                 }
             }
@@ -2110,7 +2138,7 @@ impl ShapeSpan {
                     false,
                     shaping,
                 );
-                push(&mut words, &mut cached_words, word, glue);
+                words.push(word);
             }
             if start_lb < end_lb {
                 for (i, c) in span[start_lb..end_lb].char_indices() {
@@ -2130,7 +2158,6 @@ impl ShapeSpan {
                 }
             }
             start_word = end_lb;
-            glue = glued;
         }
 
         // Reverse glyphs in RTL lines

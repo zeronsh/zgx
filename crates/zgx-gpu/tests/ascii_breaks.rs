@@ -3,8 +3,8 @@
 //! opening bracket after punctuation, never after a URL's '/', '.' or ':'.
 //! zgx took UAX #14's opportunities, which break after '/', so a URL broke
 //! at each of its slashes where Chrome kept it whole. Its line-break tables
-//! (zgx-unicode-linebreak) now hold Blink's, and UAX #14's pieces of a word
-//! are still shaped apart, glued.
+//! (zgx-unicode-linebreak) now hold Blink's, and a word new to the shape
+//! cache is shaped in UAX #14's pieces, as it was.
 use std::sync::Arc;
 use zgx::text_layout::{FontFamily, FontStyle};
 use zgx_gpu::{GpuRenderer, text::FontData};
@@ -84,8 +84,8 @@ fn a_path_moves_to_the_next_line_whole() {
 /// Every printable ASCII pair in a few contexts: the breaks UAX #14 finds
 /// there (`pieces`), less those between two printable ASCII characters
 /// Blink's table doesn't break (`ascii_breaks`), each as the byte it breaks
-/// before; and those it doesn't, where a word is glued.
-fn reference_breaks() -> Vec<(String, Vec<usize>, Vec<usize>)> {
+/// before.
+fn reference_breaks() -> Vec<(String, Vec<usize>)> {
     let mut cases = Vec::new();
     for pre in ["", "a", "1", "a ", "x/", "-"] {
         for post in ["", "a", "1", " a", "."] {
@@ -94,15 +94,16 @@ fn reference_breaks() -> Vec<(String, Vec<usize>, Vec<usize>)> {
                     let text = format!("{pre}{}{}{post}", a as char, b as char);
                     let bytes = text.as_bytes();
                     let printable = |c: u8| (b'!'..0x7F).contains(&c);
-                    let (breaks, glued) = unicode_linebreak::pieces(&text)
+                    let breaks = unicode_linebreak::pieces(&text)
                         .map(|(end, _)| end)
-                        .partition(|&end| {
+                        .filter(|&end| {
                             end == 0
                                 || end == bytes.len()
                                 || !(printable(bytes[end - 1]) && printable(bytes[end]))
                                 || unicode_linebreak::ascii_breaks(bytes[end - 1], bytes[end])
-                        });
-                    cases.push((text, breaks, glued));
+                        })
+                        .collect();
+                    cases.push((text, breaks));
                 }
             }
         }
@@ -112,21 +113,19 @@ fn reference_breaks() -> Vec<(String, Vec<usize>, Vec<usize>)> {
 
 #[test]
 fn every_break_between_ascii_is_blinks() {
-    for (text, breaks, glued) in reference_breaks() {
+    for (text, breaks) in reference_breaks() {
         let found: Vec<usize> = zgx::text_layout::break_opportunities(&text).collect();
         assert_eq!(found, breaks, "zgx, {text:?}");
         // cosmic-text's plain words: a word (not blank) starts at each break
-        // but the end, and a piece glued to it where UAX #14 breaks and
-        // Blink doesn't; a line it leaves to shaping (two punctuation marks a
+        // but the end; a line it leaves to shaping (two punctuation marks a
         // break apart), none.
-        let (mut starts, mut pieces) = (Vec::new(), Vec::new());
-        let plain = cosmic_text::line_words(&text, |range, blank, glue| match (blank, glue) {
-            (false, false) => starts.push(range.start),
-            (false, true) => pieces.push(range.start),
-            (true, _) => assert!(!glue, "a blank glued, {text:?}"),
+        let mut starts = Vec::new();
+        let plain = cosmic_text::line_words(&text, |range, blank| {
+            if !blank {
+                starts.push(range.start);
+            }
         });
         if plain {
-            assert_eq!(pieces, glued, "cosmic-text's glued pieces, {text:?}");
             let ends: Vec<usize> = breaks
                 .iter()
                 .copied()
@@ -147,7 +146,7 @@ fn a_shaped_line_breaks_between_ascii_as_blink() {
     let fonts = gpu.text_system();
     let mut fonts = fonts.borrow_mut();
     let attrs = cosmic_text::Attrs::new().family(cosmic_text::Family::Name("Geist"));
-    for (text, breaks, _) in reference_breaks() {
+    for (text, breaks) in reference_breaks() {
         // Between letters: the contexts whose shaping (font fallback) is
         // cheap, every pair still met.
         if !(text.starts_with('a') && text.ends_with('a') && !text.ends_with(" a")) {
@@ -175,5 +174,56 @@ fn a_shaped_line_breaks_between_ascii_as_blink() {
             .filter(|&at| at < text.len() && (starts.contains(&at) || !ligature(at)))
             .collect();
         assert_eq!(starts, ends, "{text:?}");
+    }
+}
+
+/// A word Blink keeps whole and UAX #14 breaks, new to the shape cache, is
+/// shaped as its pieces were when each was a word: their glyphs, from the
+/// cache, one after another, kerned only within a piece.
+#[test]
+fn a_path_is_shaped_in_its_pieces() {
+    let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
+    let fonts = gpu.text_system();
+    let mut fonts = fonts.borrow_mut();
+    let attrs = cosmic_text::Attrs::new().family(cosmic_text::Family::Name("Geist"));
+    let glyphs = |fonts: &mut cosmic_text::FontSystem, text: &str| {
+        let line = cosmic_text::ShapeLine::new(
+            fonts,
+            text,
+            &cosmic_text::AttrsList::new(&attrs),
+            cosmic_text::Shaping::Advanced,
+            8,
+        );
+        let words: Vec<Vec<(u16, f32, usize)>> = (line.spans.iter())
+            .flat_map(|span| &span.words)
+            .map(|word| {
+                (word.glyphs.iter())
+                    .map(|glyph| (glyph.glyph_id, glyph.x_advance, glyph.start))
+                    .collect()
+            })
+            .collect();
+        words
+    };
+    for (text, pieces) in [
+        ("Wy/To", &["Wy/", "To"][..]),
+        ("AV!Ty", &["AV!", "Ty"]),
+        ("a/b/Vo", &["a/", "b/", "Vo"]),
+        ("x!=y", &["x!=y"]),
+    ] {
+        let whole = glyphs(&mut fonts, text);
+        assert_eq!(whole.len(), 1, "{text:?} one word");
+        let mut expected = Vec::new();
+        let mut at = 0;
+        for piece in pieces {
+            let [alone] = &glyphs(&mut fonts, piece)[..] else {
+                panic!("{piece:?} one word");
+            };
+            expected.extend(alone.iter().map(|&(id, x, start)| (id, x, start + at)));
+            at += piece.len();
+        }
+        assert_eq!(whole[0], expected, "{text:?}");
     }
 }
