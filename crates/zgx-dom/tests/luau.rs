@@ -3,7 +3,7 @@
 //! run there, its state bound to the nodes that show it.
 #![cfg(target_arch = "wasm32")]
 
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::*;
 use zgx::reactive::Runtime;
 use zgx_script::ScriptHost;
@@ -225,6 +225,250 @@ async fn luau_timers_and_promises_run_in_the_browser() {
     mounted.unmount();
     sleep(40).await;
     assert!(!zgx_dom::timer_armed(), "nothing waits once it's gone");
+}
+
+#[wasm_bindgen_test]
+async fn luau_renders_a_canvas_into_a_picture_file_in_the_browser() {
+    // `ui.render_canvas` in a page: the page's Canvas 2D on a canvas no one
+    // sees, read back, its file written by zgx-decode's encoders (a PNG,
+    // in base64), as on the desktop.
+    let runtime = Runtime::new();
+    let script = ScriptHost::inline(
+        &runtime,
+        "picture.luau",
+        r##"
+        local said = ui.state("said", "none")
+        local function square(c)
+            c:rect(0, 0, 10, 10, "#ff0000")
+        end
+        -- Before a view is mounted the page has none to draw it in.
+        local early = ui.render_canvas(square, { width = 10, height = 10 })
+        -- Once it is: a PNG, and a lossless WebP.
+        ui.after(1, function()
+            ui.task(function()
+                local ok, why = pcall(function()
+                    return early:await()
+                end)
+                local png = ui.render_canvas(square, { width = 10, height = 10, scale = 2 }):await()
+                local webp = ui.render_canvas(square, { width = 10, height = 10, format = "webp" }):await()
+                said:set(`{ok} {why} | {png:sub(1, 11)} {webp:sub(1, 5)}`)
+            end)
+        end)
+        return ui.text { "{said}" }
+        "##,
+    );
+    script.reload().expect("the script loads");
+    let host = host();
+    let _mounted = zgx_dom::mount(&runtime, &host, script.view());
+    let text = || host.text_content().unwrap_or_default();
+    sleep(50).await;
+    // PNG's signature, and a RIFF (WebP) file's, in base64.
+    assert!(text().contains("iVBORw0KGgo UklGR"), "{}", text());
+    assert!(
+        text().contains("false") && text().contains("no page"),
+        "{}",
+        text()
+    );
+}
+
+#[wasm_bindgen_test]
+async fn luau_reads_a_picked_file_and_writes_through_the_save_picker() {
+    // A page's files: one picked in the browser's file picker (its input
+    // given a file here, as a person picking it), read; one chosen in its
+    // save picker (a stand-in for Chromium's), written, appended to and
+    // read back; the picked one read-only.
+    let runtime = Runtime::new();
+    let script = ScriptHost::inline(
+        &runtime,
+        "files.luau",
+        r#"
+        local said = ui.state("said", "none")
+        ui.after(1, function()
+            ui.task(function()
+                local file = ui.open_files({ filters = { { "Text", { "txt" } } } }):await()[1]
+                local text = ui.read_file(file):await()
+                local saved = ui.save_file({ name = "out.txt" }):await()
+                ui.write_file(saved, "head|"):await()
+                ui.write_file(saved, "tail", { append = true }):await()
+                local back = ui.read_file(saved):await()
+                local wrote = pcall(function()
+                    ui.write_file(file, "over"):await()
+                end)
+                said:set(`{file.name} {file.size} {text} | {saved.name} {saved.path:sub(1, 7)} {back} | {wrote}`)
+            end)
+        end)
+        return ui.text { "{said}" }
+        "#,
+    );
+    script.reload().expect("the script loads");
+    js_sys::Function::new_no_args(
+        r#"
+        let content = "";
+        window.showSaveFilePicker = async (options) => ({
+            name: options.suggestedName,
+            getFile: async () => new File([content], options.suggestedName),
+            createWritable: async ({ keepExistingData }) => {
+                if (!keepExistingData) content = "";
+                return {
+                    seek: async () => {},
+                    write: async (bytes) => { content += new TextDecoder().decode(bytes); },
+                    close: async () => {},
+                };
+            },
+        });"#,
+    )
+    .call0(&JsValue::NULL)
+    .unwrap();
+    let host = host();
+    let _mounted = zgx_dom::mount(&runtime, &host, script.view());
+    let text = || host.text_content().unwrap_or_default();
+    sleep(20).await;
+    let accept = js_sys::Function::new_no_args(
+        r#"
+        const input = document.querySelector("input[data-zgx-files]");
+        const files = new DataTransfer();
+        files.items.add(new File(["from a page"], "in.txt"));
+        input.files = files.files;
+        input.dispatchEvent(new Event("change"));
+        return input.accept;"#,
+    )
+    .call0(&JsValue::NULL)
+    .unwrap();
+    assert_eq!(accept.as_string().as_deref(), Some(".txt"));
+    sleep(50).await;
+    assert_eq!(
+        text(),
+        "in.txt 11 from a page | out.txt /saved/ head|tail | false"
+    );
+    js_sys::Reflect::delete_property(&js_sys::global(), &"showSaveFilePicker".into()).unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn luau_keeps_a_folder_of_the_pages_own() {
+    // A page's folder: its own, in the origin's private file system, no
+    // dialog shown; written, listed, read and its file read as a picked
+    // one's; kept, so a later script (a later visit) finds it, until it
+    // is forgotten.
+    let runtime = Runtime::new();
+    let script = ScriptHost::inline(
+        &runtime,
+        "folder.luau",
+        r#"
+        local said = ui.state("said", "none")
+        ui.after(1, function()
+            ui.task(function()
+                local folder = ui.open_folder({ name = "luau-notes", remember = "notes" }):await()
+                folder:write("deep/a.txt", "in a folder"):await()
+                folder:write("b.txt", "beside"):await()
+                local names = {}
+                for _, entry in folder:list("", { recursive = true }):await() do
+                    table.insert(names, `{entry.path}:{entry.kind}:{entry.size}`)
+                end
+                local text = folder:read("deep/a.txt"):await()
+                local file = folder:file("b.txt"):await()
+                local read = ui.read_file(file):await()
+                local outside = pcall(function()
+                    folder:read("../x"):await()
+                end)
+                said:set(`{folder.name} | {table.concat(names, " ")} | {text} | {file.size} {read} | {outside}`)
+            end)
+        end)
+        return ui.text { "{said}" }
+        "#,
+    );
+    script.reload().expect("the script loads");
+    let host = host();
+    let mounted = zgx_dom::mount(&runtime, &host, script.view());
+    let text = || host.text_content().unwrap_or_default();
+    for _ in 0..50 {
+        if text() != "none" {
+            break;
+        }
+        sleep(20).await;
+    }
+    assert_eq!(
+        text(),
+        "luau-notes | b.txt:file:6 deep:folder:0 deep/a.txt:file:11 | in a folder | 6 beside | false"
+    );
+    mounted.unmount();
+    host.remove();
+    // A later script finds it kept, then forgets it.
+    let later = |code: &'static str| {
+        let runtime = Runtime::new();
+        let script = ScriptHost::inline(&runtime, "later.luau", code);
+        script.reload().expect("the script loads");
+        let host = crate::host();
+        let mounted = zgx_dom::mount(&runtime, &host, script.view());
+        (runtime, script, host, mounted)
+    };
+    let (_runtime, _script, host, mounted) = later(
+        r#"
+        local said = ui.state("said", "none")
+        ui.after(1, function()
+            ui.task(function()
+                local folder = ui.remembered_folder("notes"):await()
+                local text = folder:read("deep/a.txt"):await()
+                folder:forget()
+                said:set(`{folder.name} {text} {ui.remembered_folder("notes"):await() == nil}`)
+            end)
+        end)
+        return ui.text { "{said}" }
+        "#,
+    );
+    let text = || host.text_content().unwrap_or_default();
+    for _ in 0..50 {
+        if text() != "none" {
+            break;
+        }
+        sleep(20).await;
+    }
+    assert_eq!(text(), "luau-notes in a folder true");
+    mounted.unmount();
+    host.remove();
+}
+
+#[wasm_bindgen_test]
+async fn luau_background_work_runs_at_the_next_turn() {
+    // One thread in a page: `ui.background` runs its module at the next
+    // turn, after what called it goes on, in a VM of its own.
+    let runtime = Runtime::new();
+    let files = zgx_script::MemoryFiles::new(
+        "page",
+        [
+            (
+                "work.luau",
+                "return function(job) return { sum = job[1] + job[2], had_ui = ui ~= nil } end",
+            ),
+            (
+                "app.luau",
+                r#"
+                local said = ui.state("said", "none")
+                local after = ui.state("after", "no")
+                ui.task(function()
+                    local p = ui.background("work.luau", { 40, 2 })
+                    after:set("yes")
+                    local out = p:await()
+                    said:set(`sum {out.sum} {out.had_ui}`)
+                end)
+                return ui.column { ui.text { "{said}" }, ui.text { "went on {after}" } }
+                "#,
+            ),
+        ]
+        .map(|(path, text)| (path.to_owned(), text.as_bytes().to_vec())),
+    );
+    let script = ScriptHost::from_files(
+        &runtime,
+        zgx_script::ScriptFiles::Memory(std::sync::Arc::new(files)),
+        "app.luau",
+        zgx_script::Code::Source,
+    );
+    script.reload().expect("the script loads");
+    let host = host();
+    let _mounted = zgx_dom::mount(&runtime, &host, script.view());
+    let text = || host.text_content().unwrap_or_default();
+    sleep(50).await;
+    assert!(text().contains("sum 42 false"), "{}", text());
+    assert!(text().contains("went on yes"), "{}", text());
 }
 
 #[wasm_bindgen_test]

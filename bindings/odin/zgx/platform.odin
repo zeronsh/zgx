@@ -15,7 +15,6 @@
 package zgx
 
 import "base:runtime"
-import "core:os"
 import "core:strings"
 
 @(private)
@@ -257,6 +256,90 @@ open_folder :: proc(p: Picker, done: proc(path: string, err: string)) {
 	ask(p, zgx_open_folder, call_path, rawptr(done))
 }
 
+// Reads the file at `path`, one a dialog gave: `done` hears its bytes, or
+// why not, once, each lent for the call. On a desktop it reads the disk
+// (as core:os does); in a page, which has none, the file the person
+// picked, kept by the page: the way that works on both.
+//
+//	ui.open_files({title = "Open"}, proc(paths: []string, _: string) {
+//		if len(paths) > 0 {ui.read_file(paths[0], proc(bytes: []u8, err: string) {fmt.println(len(bytes))})}
+//	})
+read_file :: proc(path: string, done: proc(bytes: []u8, err: string)) {
+	zgx_read_file(raw_str(path), call_bytes, rawptr(done), nil)
+}
+@(private)
+call_bytes :: proc "c" (data, _: rawptr, at: [^]u8, len: uint, error: [^]u8, error_len: uint) {
+	context = handler_context
+	(cast(proc(_: []u8, _: string))data)(at[:len], string(error[:error_len]))
+}
+// Writes `bytes` to the file at `path`, one a dialog gave (`save_file`):
+// in its place whole, or onto its end with `append`. `done`, if given,
+// hears why not ("" once written). On a desktop it writes the disk; in a
+// page, through the browser's save picker's file, or as a download
+// (written whole: appending needs the picker).
+write_file :: proc(path: string, bytes: []u8, done: proc(err: string) = nil, append := false) {
+	if done == nil {
+		zgx_write_file(raw_str(path), raw_data(bytes), uint(len(bytes)), append, nil, nil, nil)
+		return
+	}
+	zgx_write_file(raw_str(path), raw_data(bytes), uint(len(bytes)), append, call_written, rawptr(done), nil)
+}
+@(private)
+call_written :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	(cast(proc(_: string))data)(string(at[:len]))
+}
+
+// What a folder holds (`list_folder`): an entry's path within the folder
+// listed, whether it's a folder, and a file's size in bytes.
+Folder_Entry :: struct {
+	path:   string,
+	folder: bool,
+	size:   u64,
+}
+@(private)
+Raw_Folder_Entry :: struct {
+	path:   Raw_Str,
+	folder: bool,
+	size:   u64,
+}
+// Lists what the folder at `path` holds: `done` hears each entry, its
+// path within it (depth first in name order with `recursive`, each
+// folder before what it holds), or why not, once, lent for the call. On a
+// desktop from disk (as core:os lists it); in a page, the page's own
+// folder (`open_folder` there), from its origin's private file system.
+list_folder :: proc(path: string, done: proc(entries: []Folder_Entry, err: string), recursive := false) {
+	zgx_list_folder(raw_str(path), recursive, call_entries, rawptr(done), nil)
+}
+@(private)
+call_entries :: proc "c" (data, _: rawptr, entries: [^]Raw_Folder_Entry, count: uint, error: [^]u8, error_len: uint) {
+	context = handler_context
+	listed := make([]Folder_Entry, count, context.temp_allocator)
+	for i in 0 ..< int(count) {
+		e := entries[i]
+		listed[i] = {string(e.path.at[:e.path.len]), e.folder, e.size}
+	}
+	(cast(proc(_: []Folder_Entry, _: string))data)(listed, string(error[:error_len]))
+}
+
+@(private)
+Resolved_Into :: struct {
+	path:      string,
+	renewed:   []u8,
+	stale:     bool,
+	allocator: runtime.Allocator,
+}
+@(private)
+resolved_into :: proc "c" (data, _: rawptr, path, renewed: Raw_Str, has_renewed: bool) {
+	context = handler_context
+	into := cast(^Resolved_Into)data
+	into.path = strings.clone(string(path.at[:path.len]), into.allocator)
+	if has_renewed {
+		into.renewed = transmute([]u8)strings.clone(string(renewed.at[:renewed.len]), context.temp_allocator)
+		into.stale = true
+	}
+}
+
 // How serious a prompt is: its icon.
 Prompt_Level :: enum u32 {
 	Info,
@@ -424,7 +507,7 @@ fetch_done :: proc "c" (data, _: rawptr, raw: ^Raw_Response) {
 		f.done({status, status >= 200 && status < 300, headers, str_of(raw.body), str_of(raw.error)}, f.opts.data)
 	}
 	// The heap's: told on whichever context the interface's thread has.
-	free(f, runtime.heap_allocator())
+	free(f, runtime.default_allocator())
 }
 @(private)
 fetch_chunk :: proc "c" (data, _: rawptr, text: Raw_Str) {
@@ -448,7 +531,7 @@ fetch_progress :: proc "c" (data, _: rawptr, sent, total: u64) {
 // Requests `url`: `done` hears the answer once (a cancelled request's too,
 // its error "cancelled"), given `opts.data`. The options' texts are copied.
 fetch :: proc(url: string, done: proc(r: Response, data: rawptr), opts := Fetch_Options{}) -> Fetch {
-	f := new(Fetching, runtime.heap_allocator())
+	f := new(Fetching, runtime.default_allocator())
 	f^ = {done, opts}
 	headers := make([]Raw_Str, 2 * len(opts.headers), context.temp_allocator)
 	for h, i in opts.headers {
@@ -547,49 +630,9 @@ modifiers :: proc() -> bit_set[Held;u32] {return transmute(bit_set[Held;u32])zgx
 // A sandboxed macOS app needs the `com.apple.security.files.bookmarks.app-scope`
 // entitlement to make one. Each needs the interface shown.
 
-// Keeps `folder`'s grant in `file`; whether the platform made one and it
-// was written.
-remember_folder :: proc(folder, file: string) -> bool {
-	grant := Read_Into{allocator = context.temp_allocator}
-	if !zgx_folder_grant(raw_str(folder), read_into, &grant, nil) {return false}
-	return os.write_entire_file(file, transmute([]u8)grant.text) == nil
-}
-
-@(private)
-Resolved_Into :: struct {
-	path:      string,
-	renewed:   []u8,
-	stale:     bool,
-	allocator: runtime.Allocator,
-}
-@(private)
-resolved_into :: proc "c" (data, _: rawptr, path, renewed: Raw_Str, has_renewed: bool) {
-	context = handler_context
-	into := cast(^Resolved_Into)data
-	into.path = strings.clone(string(path.at[:path.len]), into.allocator)
-	if has_renewed {
-		into.renewed = transmute([]u8)strings.clone(string(renewed.at[:renewed.len]), context.temp_allocator)
-		into.stale = true
-	}
-}
-
-// The folder whose grant `file` keeps, made with `allocator`, if it still
-// resolves (not ok: no file, the folder gone, or the grant refused); its
-// access begun until `release_folder`. A stale grant (the folder moved) is
-// renewed in `file`.
-remembered_folder :: proc(file: string, allocator := context.allocator) -> (folder: string, ok: bool) {
-	grant, err := os.read_entire_file(file, context.temp_allocator)
-	if err != nil {return "", false}
-	into := Resolved_Into{allocator = allocator}
-	if !zgx_folder_resolve(raw_data(grant), uint(len(grant)), resolved_into, &into, nil) {return "", false}
-	if into.stale {_ = os.write_entire_file(file, into.renewed)}
-	return into.path, true
-}
-// Ends the access `remembered_folder` began to `folder`.
-release_folder :: proc(folder: string) {zgx_folder_release(raw_str(folder))}
-// Keeps the grant in `file` no more (Luau's `folder:forget()`): a later
-// `remembered_folder(file)` is not ok. This run's access stays.
-forget_folder :: proc(file: string) -> bool {return os.remove(file) == nil}
+// `remember_folder`, `remembered_folder`, `release_folder` and
+// `forget_folder` are platform_folders.odin's (a browser's in
+// platform_folders_js.odin).
 
 @(private)
 Asking :: struct {
@@ -604,7 +647,7 @@ call_ask_download :: proc "c" (data: rawptr, _: rawptr, paths: [^]Raw_Str, count
 	path := string(paths[0].at[:paths[0].len]) if count > 0 else ""
 	if path != "" {save_download(a.download, path, a.status)} else {cancel_download(a.download)}
 	if a.done != nil {a.done(path)}
-	free(a, runtime.heap_allocator())
+	free(a, runtime.default_allocator())
 }
 // Asks the person where to save a download (Luau's `d:ask`): the save
 // dialog, suggesting its name unless `p` names another, then saves it
@@ -618,7 +661,7 @@ ask_download :: proc(
 ) {
 	p := p
 	if p.file_name == "" {p.file_name = d.name}
-	a := new(Asking, runtime.heap_allocator())
+	a := new(Asking, runtime.default_allocator())
 	a^ = {d, status, done}
 	ask(p, zgx_save_file, call_ask_download, a)
 }
@@ -701,7 +744,7 @@ socket_heard :: proc "c" (data, _: rawptr, kind: u32, at: [^]u8, len: uint) {
 @(private)
 socket_free :: proc "c" (data, _: rawptr) {
 	context = handler_context
-	free(cast(^Socket_Options)data, runtime.heap_allocator())
+	free(cast(^Socket_Options)data, runtime.default_allocator())
 }
 
 // Opens a WebSocket to `url`.
@@ -711,7 +754,7 @@ socket :: proc(url: string, opts := Socket_Options{}) -> Socket {
 	r := opts.reconnect
 	if r == {} {r = {500, 30_000, 2, 0.2, max(f64)}}
 	raw := Raw_Socket_Options{raw_str(url), raw_data(protocols), uint(len(protocols)), !opts.no_reconnect, r.min, r.max, r.factor, r.jitter, r.attempts, opts.max_buffered}
-	held := new(Socket_Options, runtime.heap_allocator())
+	held := new(Socket_Options, runtime.default_allocator())
 	held^ = opts
 	held.protocols = nil
 	s := zgx_socket_open(current_runtime, &raw, socket_heard, held, nil, socket_free)

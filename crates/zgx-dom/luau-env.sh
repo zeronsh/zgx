@@ -14,5 +14,8 @@ export AR_wasm32_unknown_unknown="$WASI_SDK/bin/llvm-ar"
 export CFLAGS_wasm32_unknown_unknown="--target=wasm32-wasip1 --sysroot=$zgx_sysroot"
 export CXXFLAGS_wasm32_unknown_unknown="--target=wasm32-wasip1 --sysroot=$zgx_sysroot -fexceptions -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false"
 export CXXSTDLIB_wasm32_unknown_unknown=c++
-export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-L $zgx_sysroot/lib/wasm32-wasip1/eh -L $zgx_sysroot/lib/wasm32-wasip1 -l static=c++abi -l static=unwind -l static=c"
+# Linked where a binary or module is (`-bundle`), not copied into every
+# crate built with these flags: a static library (bindings/odin/build.sh
+# --web) would carry one copy of each a crate, 64 thousand members.
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-L $zgx_sysroot/lib/wasm32-wasip1/eh -L $zgx_sysroot/lib/wasm32-wasip1 -l static:-bundle=c++abi -l static:-bundle=unwind -l static:-bundle=c"
 unset zgx_sysroot

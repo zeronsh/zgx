@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""An Odin app in a page, in headless Chrome: bindings/odin/tests/web built
+for a page (bindings/odin/web/build.sh) shows its text and an f16 round
+trip's result, a press of its button counts, its messages come from the
+locale files build.sh put in the page, in English and then in French, and
+work it gave `ui.background` ran after its `main` returned and posted back,
+a PNG decodes to its size and straight RGBA pixels, a drawing renders to a
+PNG, a menu it opens chooses, a file picked in the browser's file picker
+reads back, a file saves through the save picker's handle and, without
+one, downloads, a prompt shows in the page, answered by a press and by
+Escape, and a folder of the page's own is written, listed and read, kept,
+and found again once the page reloads.
+
+    python3 scripts/odin_web_smoke.py <site>
+
+The site is served from here, and Chrome driven by chromedriver
+(`CHROMEDRIVER`, else the one on PATH; `CHROME` names the browser, else
+chromedriver finds one). Each check is printed; any failing, or an error
+in the page's console, exits 1."""
+
+import functools
+import http.server
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+
+DEADLINE = int(os.environ.get("ODIN_WEB_SMOKE_DEADLINE", 120))  # seconds, for the whole run
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
+                      ".wasm": "application/wasm", ".js": "text/javascript"}
+
+    def log_message(self, *_):
+        pass
+
+
+def serve(site: str) -> int:
+    port = free_port()
+    handler = functools.partial(Quiet, directory=site)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return port
+
+
+class Driver:
+    def __init__(self, port: int):
+        self.base = f"http://127.0.0.1:{port}"
+        self.session = ""
+
+    def call(self, method: str, path: str, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        url = f"{self.base}/session/{self.session}{path}" if self.session else f"{self.base}{path}"
+        req = urllib.request.Request(url, data=data, method=method,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read() or b"{}").get("value")
+
+    def click(self, label: str, what: str = "button"):
+        found = self.call("POST", "/element", {"using": "xpath", "value": f"//{what}[contains(., '{label}')]"})
+        self.call("POST", f"/element/{next(iter(found.values()))}/click", {})
+
+    def script(self, js: str):
+        return self.call("POST", "/execute/sync", {"script": js, "args": []})
+
+    def cdp(self, cmd: str, params: dict):
+        return self.call("POST", "/goog/cdp/execute", {"cmd": cmd, "params": params})
+
+    def keys(self, text: str):
+        """`text` typed into what has focus (`\ue00c` is Escape)."""
+        active = self.call("GET", "/element/active")
+        self.call("POST", f"/element/{next(iter(active.values()))}/value", {"text": text})
+
+    def text(self) -> str:
+        return self.call("POST", "/execute/sync",
+                         {"script": "return document.body ? document.body.innerText : ''", "args": []}) or ""
+
+
+def until(what: str, check, end: float) -> bool:
+    while time.monotonic() < end:
+        if check():
+            print(f"odin_web_smoke: ok: {what}")
+            return True
+        time.sleep(0.2)
+    print(f"odin_web_smoke: FAILED: {what}")
+    return False
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    end = time.monotonic() + DEADLINE
+    site = sys.argv[1]
+    chromedriver = os.environ.get("CHROMEDRIVER") or shutil.which("chromedriver")
+    if not chromedriver:
+        print("odin_web_smoke: no chromedriver (set CHROMEDRIVER)", file=sys.stderr)
+        return 2
+    page = f"http://127.0.0.1:{serve(site)}/"
+    port = free_port()
+    proc = subprocess.Popen([chromedriver, f"--port={port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    driver = Driver(port)
+    try:
+        if not until("chromedriver answers", lambda: _ready(driver), end):
+            return 1
+        options = {"args": ["--headless=new", "--no-sandbox", "--disable-gpu"]}
+        if os.environ.get("CHROME"):
+            options["binary"] = os.environ["CHROME"]
+        made = driver.call("POST", "/session", {"capabilities": {"alwaysMatch": {
+            "browserName": "chrome", "goog:chromeOptions": options,
+            "goog:loggingPrefs": {"browser": "ALL"}}}})
+        driver.session = made["sessionId"]
+        driver.call("POST", "/url", {"url": page})
+        ok = until("the app's text is shown", lambda: "Hello from Odin" in driver.text(), end)
+        ok = until("f16 converts both ways through Odin's helpers", lambda: "half ok" in driver.text(), end) and ok
+        ok = until("the count starts at 0", lambda: "Clicked 0 times" in driver.text(), end) and ok
+        ok = until("background work ran at the page's next turn and posted back",
+                   lambda: "background ok" in driver.text(), end) and ok
+        ok = until("a PNG decodes as on the desktop",
+                   lambda: "decoded 2x1 ff0000ff 0000ff80" in driver.text(), end) and ok
+        ok = until("a drawing renders to a PNG in the page, its view placed",
+                   lambda: "rendered 2x1 0000ffff 00ff00ff" in driver.text(), end) and ok
+        driver.click("Open menu")
+        ok = until("a menu the app opens shows in the page, its shortcut beside its item",
+                   lambda: "Say hi" in driver.text() and "Cmd+Shift+H" in driver.text(), end) and ok
+        driver.click("Say hi", "*[@role='menuitem']")
+        ok = until("its item's action comes to the menu action handler",
+                   lambda: "menu chose hi" in driver.text(), end) and ok
+        ok = files(driver, end) and ok
+        driver.click("Ask")
+        ok = until("a prompt shows in the page", lambda: "Discard changes?" in driver.text(), end) and ok
+        driver.click("Yes", "dialog//button")
+        ok = until("the button pressed answers it", lambda: "answered Yes" in driver.text(), end) and ok
+        driver.click("Ask")
+        until("it shows again", lambda: "Discard changes?" in driver.text(), end)
+        driver.keys("\ue00c")
+        ok = until("closed with Escape, a Yes/No prompt answers No",
+                   lambda: "answered No" in driver.text(), end) and ok
+        if ok:
+            driver.click("Add one")
+            ok = until("a press of its button counts", lambda: "Clicked 1 times" in driver.text(), end)
+        ok = until("its locales folder loads in the page", lambda: "i18n ok" in driver.text(), end) and ok
+        ok = until("a message formats from en.json", lambda: "Messages from 2 files" in driver.text(), end) and ok
+        if ok:
+            driver.click("Français")
+            ok = until("asked for French, it formats from fr.json",
+                       lambda: "Messages de 2 fichiers" in driver.text(), end)
+        driver.click("Use folder")
+        ok = until("a folder of the page's own is written, listed and read, and kept",
+                   lambda: "folder a.txt 11 | in a folder | kept true" in driver.text(), end) and ok
+        driver.call("POST", "/url", {"url": page})
+        until("the page loads again", lambda: "Hello from Odin" in driver.text(), end)
+        driver.click("Find folder")
+        ok = until("after a reload, the kept folder is found",
+                   lambda: "found /opfs/notes" in driver.text(), end) and ok
+        errors = [e["message"] for e in driver.call("POST", "/se/log", {"type": "browser"}) or []
+                  if e.get("level") == "SEVERE"]
+        for e in errors:
+            print(f"odin_web_smoke: console: {e}")
+        if errors:
+            print("odin_web_smoke: FAILED: the page's console has errors")
+        if not ok:
+            print(f"odin_web_smoke: the page showed: {driver.text()!r}")
+        return 0 if ok and not errors else 1
+    finally:
+        if driver.session:
+            try:
+                driver.call("DELETE", "")
+            except OSError:
+                pass
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def files(driver: Driver, end: float) -> bool:
+    """A file picked in the browser's picker read; one saved through the
+    save picker's handle, then, with no save picker, downloaded."""
+    folder = tempfile.mkdtemp(prefix="odin-web-smoke-")
+    picked = os.path.join(folder, "picked.txt")
+    with open(picked, "w") as f:
+        f.write("from a file")
+    # No chooser shows: its files are sent to the page's input, as a
+    # person picking them.
+    driver.cdp("Page.setInterceptFileChooserDialog", {"enabled": True})
+    driver.click("Open file")
+    found = driver.call("POST", "/element", {"using": "css selector", "value": "input[data-zgx-files]"})
+    driver.call("POST", f"/element/{next(iter(found.values()))}/value", {"text": picked})
+    ok = until("a file picked in the browser's file picker reads back",
+               lambda: 'read "from a file"' in driver.text(), end)
+    # Chromium's save picker, its handle a stand-in recording what is written.
+    driver.script("""
+        window.written = [];
+        window.showSaveFilePicker = async (options) => ({
+            name: options.suggestedName,
+            getFile: async () => new File([], options.suggestedName),
+            createWritable: async () => ({
+                seek: async () => {},
+                write: async (bytes) => { window.written.push(new TextDecoder().decode(bytes)); },
+                close: async () => {},
+            }),
+        });""")
+    driver.click("Save file")
+    ok = until("a file saves through the save picker's handle",
+               lambda: driver.script("return window.written.join('|')") == "saved by odin"
+               and "save failed" not in driver.text(), end) and ok
+    driver.cdp("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": folder})
+    driver.script("window.showSaveFilePicker = undefined")
+    driver.click("Save file")
+    saved = os.path.join(folder, "from-odin.txt")
+    ok = until("with no save picker, the file downloads",
+               lambda: os.path.exists(saved) and open(saved).read() == "saved by odin", end) and ok
+    shutil.rmtree(folder, ignore_errors=True)
+    return ok
+
+
+def _ready(driver: Driver) -> bool:
+    try:
+        return bool(driver.call("GET", "/status").get("ready"))
+    except OSError:
+        return False
+
+
+if __name__ == "__main__":
+    sys.exit(main())
