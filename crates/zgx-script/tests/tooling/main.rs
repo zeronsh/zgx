@@ -29,6 +29,8 @@ mod reference_docs;
 mod run_cli;
 #[path = "../scaffold.rs"]
 mod scaffold;
+#[path = "../serve.rs"]
+mod serve;
 #[path = "../test_cli.rs"]
 mod test_cli;
 #[path = "../testing_kit.rs"]

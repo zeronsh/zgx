@@ -48,6 +48,7 @@ const USAGE: &str = "usage: zgx new <name> [--template basic|router|list|form|pl
        zgx inspect [--app PID] [--json] <command> [args]   (zgx inspect help)
        zgx audit [--human] <app.luau-or-dir>
        zgx video render|still|list|studio <dir> …   (zgx video help)
+       zgx serve [--port <n>] [--host <address>] [--app <dir>] <site>
 
 new: writes a Luau app into the directory <name> (empty or new): app.luau,
 components/, a theme, tests/, zgx.json, a README and a CI workflow running
@@ -90,6 +91,13 @@ audit: what assistive technology gets of an app, headless (zgx-run
 pressed and each route, from a fresh start. One line of JSON (each finding's
 rule, target, role, name, detail, source line and state), or a table with
 --human. It exits 1 when it finds any (docs/accessibility-audit.md).
+
+serve: serves a page's site (bindings/odin/web/build.sh's <out>, say) at
+http://127.0.0.1:8000/ (--port, and --host to be reached from elsewhere), and
+follows the app's folder it was built from (its files.js says, or --app) as
+it's saved: each change goes to the page, whose app files change, and what
+follows them (a Luau app's watch, Odin's script watches) reloads, as on the
+desktop.
 
 test: runs the app's tests (files named *.test.luau under <app-dir>, `.` if
 not given), each against the app mounted headless: `test(name, body)`,
@@ -599,6 +607,82 @@ fn build(args: Vec<String>) -> ExitCode {
 
 /// `zgx video …`: handed to zgx-video (beside this binary, or on PATH), which
 /// links the renderer this tool doesn't.
+/// `zgx serve [--port <n>] [--host <address>] [--app <dir>] <site>`
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+fn serve(args: Vec<String>) -> ExitCode {
+    use std::net::ToSocketAddrs;
+    let (mut port, mut host, mut app, mut site) = (8000u16, "127.0.0.1".to_owned(), None, None);
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--port" => match args.next().and_then(|p| p.parse().ok()) {
+                Some(p) => port = p,
+                None => {
+                    eprintln!("zgx serve: --port takes a number\n\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--host" | "--app" if args.len() == 0 => {
+                eprintln!("zgx serve: {arg} takes a value\n\n{USAGE}");
+                return ExitCode::from(2);
+            }
+            "--host" => host = args.next().unwrap_or_default(),
+            "--app" => app = args.next().map(PathBuf::from),
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("zgx serve: unknown option {flag}\n\n{USAGE}");
+                return ExitCode::from(2);
+            }
+            _ if site.is_none() => site = Some(PathBuf::from(arg)),
+            _ => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let Some(site) = site else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let address = match (host.as_str(), port)
+        .to_socket_addrs()
+        .map(|mut a| a.next())
+    {
+        Ok(Some(address)) => address,
+        _ => {
+            eprintln!("zgx serve: no address {host}:{port}");
+            return ExitCode::from(2);
+        }
+    };
+    let options = zgx_script::serve::Options { site, app, address };
+    match zgx_script::serve::start(options) {
+        Ok(server) => {
+            println!("zgx serve: http://{}/", server.address());
+            match server.app() {
+                Some(app) => println!("zgx serve: following {}", app.display()),
+                None => println!(
+                    "zgx serve: following no app (the site's files.js names none; give --app <dir>)"
+                ),
+            }
+            loop {
+                std::thread::park();
+            }
+        }
+        Err(error) => {
+            eprintln!("zgx serve: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+fn serve(_: Vec<String>) -> ExitCode {
+    eprintln!("zgx serve: this system doesn't say when files change");
+    ExitCode::from(2)
+}
+
 fn video(args: Vec<String>) -> ExitCode {
     let name = format!("zgx-video{}", std::env::consts::EXE_SUFFIX);
     let video = std::env::current_exe()
@@ -632,6 +716,7 @@ fn main() -> ExitCode {
         Some("run") => return run(args.collect()),
         Some("build") => return build(args.collect()),
         Some("video") => return video(args.collect()),
+        Some("serve") => return serve(args.collect()),
         Some("-h" | "--help" | "help") => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;

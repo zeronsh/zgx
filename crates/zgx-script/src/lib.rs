@@ -139,6 +139,11 @@ pub mod module_build;
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub mod module_types;
+/// `zgx serve`: a page's site served, its app's folder followed as it's
+/// saved (`serve.rs`).
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[doc(hidden)]
+pub mod serve;
 /// In the browser, which loads no library: no module, and none typed.
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
