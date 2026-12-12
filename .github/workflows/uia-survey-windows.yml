@@ -34,7 +34,7 @@ jobs:
       # they move the foreground window) and winit's. CI's windows job runs
       # them too.
       - run: cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --target-dir target --locked -- heading password
-      - run: cargo test -p winit --lib --locked -- a_press_is_told_where_it_is
+      - run: cargo test -p winit --lib --locked -- a_wheel_and_a_press_are_read_from_their_messages
       - name: Surveys
         shell: pwsh
         run: |
