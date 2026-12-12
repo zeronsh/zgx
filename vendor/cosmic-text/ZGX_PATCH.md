@@ -636,3 +636,9 @@ useStrokeForFakeBold`): shaping sets `CacheKeyFlags::FAKE_BOLD`, and
 36). swash emboldens by half the stroke on each side, centred, before any
 slant; advances stay the face's. A face's `bold` says whether it is bold at
 the weight it is instanced at.
+
+## Tab stops as Chrome's (zgx-cosmic-text 0.20.1)
+
+A tab goes to the next stop at least half a zero's advance past where it
+starts, as Blink's does (a nearer stop is skipped), and a tracked face's
+stops are measured in its untracked space, as Chrome's tab size is.
