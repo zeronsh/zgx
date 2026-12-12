@@ -286,6 +286,7 @@ impl ViewHost {
                 texture: texture11,
                 rtv: None,
                 srv,
+                levels: Vec::new(),
                 width,
                 height,
             },
