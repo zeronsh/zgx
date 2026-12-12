@@ -1434,10 +1434,12 @@ fn settle(gpu: &mut GpuRenderer, ui: &Ui, name: &str) {
         if !gpu.images_decoded() {
             return;
         }
-        // Decoding goes on off this thread: a moment for it.
+        // Decoding goes on off this thread: a moment for it. All of it
+        // again, as a host's next frame is after one went without.
         std::thread::sleep(std::time::Duration::from_millis(5));
-        let damage = ui.scene.borrow_mut().flush().damage;
-        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        let scene = ui.scene.borrow();
+        let whole = [scene.bounds(scene.root())];
+        gpu.render(&scene, &whole).unwrap();
     }
     panic!("{name} still waited for pixels after {FRAMES} frames");
 }
