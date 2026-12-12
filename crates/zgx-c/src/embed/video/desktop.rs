@@ -7,12 +7,11 @@ use crate::take_view;
 use std::time::Duration;
 use zgx::{
     compose::{View, component},
-    reactive::{Runtime, Signal},
+    reactive::Runtime,
     scene::Color,
 };
 use zgx_video::{
-    Film, Progress, Report, ScriptStage, Stage, StageOptions,
-    compose::{self as video, Clock, RustComposition},
+    Film, Progress, Report, ScriptStage, Stage, StageOptions, compose as video,
     encode::{EncodeOptions, Sink},
 };
 
@@ -116,75 +115,6 @@ pub unsafe extern "C" fn zgx_video_render_then(
     }
 }
 
-/// A composition built by the caller: its measure.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct RawComposition {
-    pub width: f32,
-    pub height: f32,
-    pub fps: f64,
-    /// How many frames it has.
-    pub duration: u64,
-}
-fn composition(c: &RawComposition) -> RustComposition {
-    RustComposition {
-        width: c.width,
-        height: c.height,
-        fps: c.fps,
-        duration: c.duration.max(1),
-    }
-}
-/// A sequence's time: `frame` a number state (the composition's frame,
-/// followed where it's read), less `offset`, for `duration` frames, at
-/// `fps`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct RawClock {
-    pub frame: *const c_void,
-    pub offset: f64,
-    pub duration: f64,
-    pub fps: f64,
-}
-/// Builds a composition's view on its stage's `runtime` (live while the
-/// stage is), at the time `clock` gives: a view `zgx_view_build` made.
-pub type ViewFn = unsafe extern "C" fn(
-    data: *mut c_void,
-    user: *mut c_void,
-    runtime: *const Runtime,
-    clock: *const RawClock,
-) -> *mut View;
-
-/// A stage's runtime, boxed where a pointer to it stays put while the stage
-/// lives (the stage itself moves).
-type Kept = Rc<RefCell<Option<Box<Runtime>>>>;
-/// `build`'s view for `clock`, its runtime kept in `kept`.
-fn built(build: ViewFn, data: *mut c_void, user: *mut c_void, kept: Kept, clock: Clock) -> View {
-    component(move |cx| {
-        let runtime = kept
-            .borrow_mut()
-            .get_or_insert_with(|| Box::new(cx.runtime()))
-            .as_ref() as *const Runtime;
-        // The clock's frame, lent to the build while the view lives.
-        struct Lent(*const ());
-        impl Drop for Lent {
-            fn drop(&mut self) {
-                // SAFETY: made by `into_raw` below, given back once.
-                drop(unsafe { Signal::<f64>::from_raw(self.0) });
-            }
-        }
-        let frame = clock.frame_signal().clone().into_raw();
-        cx.retain(Lent(frame));
-        let raw = RawClock {
-            frame: frame.cast(),
-            offset: clock.offset,
-            duration: clock.duration,
-            fps: clock.fps,
-        };
-        // SAFETY: the caller's: a view `zgx_view_build` made, or null.
-        unsafe { take_view(build(data, user, runtime, &raw)) }
-    })
-}
-
 /// Renders `composition`, `build`'s view at each frame, to `options`'
 /// output (its script and composition unused), as `zgx_video_render` does a
 /// script's.
@@ -203,6 +133,57 @@ pub unsafe extern "C" fn zgx_video_render_view(
     user: *mut c_void,
     out: *mut RawReport,
 ) -> bool {
+    // SAFETY: the caller's.
+    let made = unsafe { render_view(c, options, build, progress, data, user) };
+    rendered(made, out, error, data, user)
+}
+
+/// [`zgx_video_render_view`], what it did told to `done` (or why it failed
+/// to `error`) rather than returned, and `enter` (if given) told true
+/// before `build` may be called and false after. Here, before it returns;
+/// in a page (`video-render`), whose frames are drawn and encoded at its
+/// later turns, once the file is written, `enter` told at each turn.
+///
+/// # Safety
+/// As `zgx_video_render_then`; `build` may be called with `data` and `user`
+/// while `enter` has said true.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_render_view_then(
+    c: *const RawComposition,
+    options: *const RawRenderOptions,
+    build: ViewFn,
+    enter: Option<EnterFn>,
+    progress: Option<ProgressFn>,
+    done: Option<RenderDoneFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    tell_entering(enter, data, user, true);
+    // SAFETY: the caller's.
+    let made = unsafe { render_view(c, options, build, progress, data, user) };
+    tell_entering(enter, data, user, false);
+    match made {
+        // SAFETY: the caller's.
+        Ok(r) => {
+            if let Some(done) = done {
+                unsafe { done(data, user, &report(&r)) }
+            }
+        }
+        Err(message) => tell(error, data, user, &message),
+    }
+}
+
+/// # Safety
+/// As `zgx_video_render_view`.
+unsafe fn render_view(
+    c: *const RawComposition,
+    options: *const RawRenderOptions,
+    build: ViewFn,
+    progress: Option<ProgressFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> Result<Report, String> {
     // Its stage's runtime, kept past the stage: the view's own hold on it
     // goes as the stage tears down, which must not be the last.
     let kept = Kept::default();
@@ -220,7 +201,7 @@ pub unsafe extern "C" fn zgx_video_render_view(
         )
     });
     drop(kept);
-    rendered(made, out, error, data, user)
+    made
 }
 
 /// A still: a composition's frame, drawn.

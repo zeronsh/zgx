@@ -591,6 +591,12 @@ typedef struct {
  * zgx_view_build made. */
 typedef zgx_view *(*zgx_video_view_fn)(void *data, void *user, const zgx_runtime *runtime, const zgx_video_clock *clock);
 bool zgx_video_render_view(const zgx_video_composition *c, const zgx_render_options *options, zgx_video_view_fn build, zgx_render_progress_fn progress, zgx_text_fn error, void *data, void *user, zgx_render_report *out);
+/* zgx_video_render_view, told as zgx_video_render_then tells; `enter` (if
+ * given) hears true as the render's work begins and false as it ends, and
+ * `build` is called only in between: around the call on the desktop, and
+ * in a page around each of the page's turns the render takes. */
+typedef void (*zgx_video_enter_fn)(void *data, void *user, bool entering);
+void zgx_video_render_view_then(const zgx_video_composition *c, const zgx_render_options *options, zgx_video_view_fn build, zgx_video_enter_fn enter, zgx_render_progress_fn progress, zgx_render_done_fn done, zgx_text_fn error, void *data, void *user);
 typedef struct zgx_video_still zgx_video_still;
 /* Null, and why to `error`, if it couldn't be drawn. */
 zgx_video_still *zgx_video_render_still(const zgx_render_options *options, uint64_t frame, uint32_t max_width, zgx_text_fn error, void *data, void *user);
