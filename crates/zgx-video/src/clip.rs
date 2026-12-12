@@ -3,9 +3,12 @@
 //! shows exactly the frame of the file its time says, decoded before the
 //! frame is drawn. Played on, a decoder streams; asked for a frame behind
 //! it, it starts again from there.
+#[cfg(feature = "render")]
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
+#[cfg(feature = "render")]
+use std::process::{Child, Stdio};
 
 /// A clip a script has placed.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,7 +29,8 @@ pub struct Clip {
     pub looped: bool,
 }
 
-/// One clip's decoder.
+/// One clip's decoder (a stage's, which draws its frames).
+#[cfg(feature = "render")]
 pub(crate) struct Decoder {
     clip: Clip,
     fps: f64,
@@ -37,6 +41,7 @@ pub(crate) struct Decoder {
     ended: Option<u64>,
     last: Option<(u64, Vec<u8>)>,
 }
+#[cfg(feature = "render")]
 impl Decoder {
     pub(crate) fn new(clip: Clip, fps: f64) -> Self {
         Self {
@@ -141,6 +146,7 @@ impl Decoder {
         }
     }
 }
+#[cfg(feature = "render")]
 impl Drop for Decoder {
     fn drop(&mut self) {
         self.stop();
@@ -177,7 +183,8 @@ pub(crate) fn has_audio(src: &Path) -> bool {
         .is_ok_and(|out| !out.stdout.is_empty())
 }
 
-#[cfg(test)]
+// The decoder's: drawn frames, with `render`.
+#[cfg(all(test, feature = "render"))]
 mod tests {
     use super::*;
     use std::io::Write;

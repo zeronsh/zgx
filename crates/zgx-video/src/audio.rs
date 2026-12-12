@@ -89,11 +89,24 @@ fn resample(stereo: &[f32], rate: u32) -> Vec<f32> {
     mixed
 }
 
+/// `bytes`, a WAV file's (`name`, for errors): other formats need a
+/// converter and a disk ([`decode`]), which a page hasn't.
+#[doc(hidden)]
+pub fn decode_bytes(bytes: &[u8], name: &Path) -> Result<Sound, String> {
+    if !bytes.starts_with(b"RIFF") {
+        return Err(format!(
+            "{}: only WAV files are read without ffmpeg",
+            name.display()
+        ));
+    }
+    read_wav(bytes).map_err(|error| format!("{}: {error}", name.display()))
+}
+
 /// Read `path`, whatever it holds if ffmpeg or afconvert can.
 pub fn decode(path: &Path) -> Result<Sound, String> {
     let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
     if bytes.starts_with(b"RIFF") {
-        return read_wav(&bytes).map_err(|error| format!("{}: {error}", path.display()));
+        return decode_bytes(&bytes, path);
     }
     let converted = std::env::temp_dir().join(format!("zgx-video-{}.wav", std::process::id()));
     let ran = if let Some(ffmpeg) = crate::encode::ffmpeg() {
@@ -188,6 +201,12 @@ pub fn mix(
 
 /// Write interleaved stereo as a 24-bit WAV.
 pub fn write_wav(path: &Path, samples: &[f32]) -> std::io::Result<()> {
+    std::fs::write(path, wav_bytes(samples))
+}
+
+/// Interleaved stereo as a 24-bit WAV file's bytes.
+#[doc(hidden)]
+pub fn wav_bytes(samples: &[f32]) -> Vec<u8> {
     let size = samples.len() as u32 * 3;
     let mut bytes = Vec::with_capacity(44 + size as usize);
     bytes.extend_from_slice(b"RIFF");
@@ -206,7 +225,7 @@ pub fn write_wav(path: &Path, samples: &[f32]) -> std::io::Result<()> {
         let value = (sample.clamp(-1., 1.) * 8_388_607.) as i32;
         bytes.extend_from_slice(&value.to_le_bytes()[..3]);
     }
-    std::fs::write(path, bytes)
+    bytes
 }
 
 /// The sounds `clips` name, mixed into a temporary WAV for an encoder; `None`

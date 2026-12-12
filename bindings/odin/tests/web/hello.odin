@@ -17,7 +17,11 @@
 // (`ui.remember_folder`, `ui.remembered_folder`), and other windows as
 // panels over the page: one opened (`ui.open_window`), renamed, its close
 // asked about and heard (`ui.on_close_request`, `ui.on_window_closed`),
-// and one declared (`ui.window`), open while its state is true.
+// and one declared (`ui.window`), open while its state is true. And video
+// as a page has it: a WAV among its files decoded, measured as a drawing
+// would and made into a WAV's bytes again, a format's name read, a
+// script's compositions listed, and one previewed live: opened, sought
+// and played.
 //
 //	bindings/odin/web/build.sh bindings/odin/tests/web target/odin-web-hello \
 //	  -collection:lib=bindings/odin -collection:foreign=<folder>
@@ -29,6 +33,9 @@ import "core:strings"
 import ui "lib:zgx"
 
 LOCALES :: #directory + "/locales"
+// A composition (`video.luau`) and a sound: a 200 Hz square at half scale
+// for 0.125 seconds, then as long of silence.
+VIDEO :: #directory + "/video"
 // Two pixels: opaque red, then half-transparent blue.
 TWO :: #load("two.png")
 
@@ -47,6 +54,8 @@ notes: ui.Window_Id
 may_close: bool
 settings_open: ui.Bool
 settings_said: ui.Str
+player: ^ui.Video_Player
+player_said: ui.Str
 
 add_one :: proc(n: ui.Int) {ui.add(n, 1)}
 in_french :: proc() {ui.set_locale("fr")}
@@ -161,6 +170,43 @@ settings_window :: proc(w: ui.Window_Id) -> ui.Node {
 // What the declared window's state says, shown.
 say_settings :: proc() {ui.set(settings_said, "settings true" if ui.get(settings_open) else "settings false")}
 
+// The sound among the app's files: its length, loud then quiet, its two
+// halves' peaks, and its samples as a WAV's bytes again.
+sounded :: proc() -> string {
+	s, why := ui.decode_video_sound(VIDEO + "/beep.wav")
+	if s == nil {return fmt.aprintf("sound: %s", why)}
+	defer ui.release_video_sound(s)
+	samples := ui.video_sound_samples(s)
+	peaks: [2]f32
+	ui.video_waveform(s, 0, 0.25, peaks[:])
+	wav := ui.wav_bytes(samples, context.temp_allocator)
+	return fmt.aprintf("sound %d samples, level %.2f then %.2f, peaks %.2f %.2f, wav %d bytes", len(samples), ui.video_level(s, 0.05), ui.video_level(s, 0.2), peaks[0], peaks[1], len(wav))
+}
+// The compositions `video.luau` declares, and a format a name says.
+listed :: proc() -> string {
+	names := make([dynamic]string, context.temp_allocator)
+	why := ui.video_compositions(VIDEO, proc(c: ui.Video_Composition_Info, data: rawptr) {
+		append((^[dynamic]string)(data), fmt.tprintf("%s %vx%v %d frames", c.id, c.width, c.height, c.duration))
+	}, &names)
+	if why != "" {return fmt.aprintf("compositions: %s", why)}
+	webm, _ := ui.video_format_named("webm")
+	return fmt.aprintf("compositions %s, webm alpha %v", strings.join(names[:], ", ", context.temp_allocator), ui.video_format_has_alpha(webm))
+}
+// What the player tells: the frame it shows, and what it opened.
+heard_player :: proc(e: ui.Player_Event, _: rawptr) {
+	#partial switch e.kind {
+	case .Opened:
+		ui.set(player_said, fmt.tprintf("opened %s", e.text))
+	case .Frame:
+		ui.set(player_said, fmt.tprintf("showing %d", e.frame))
+	case .Error:
+		ui.set(player_said, fmt.tprintf("player: %s", e.text))
+	}
+}
+seek_pulse :: proc() {ui.player_seek(player, 30)}
+play_pulse :: proc() {ui.player_play(player)}
+stop_pulse :: proc() {ui.player_play(player, false)}
+
 // Off the app's thread, its result posted back.
 work :: proc() {ui.post(show_work)}
 show_work :: proc() {ui.set(done, "background ok" if main_returned else "background ran in main")}
@@ -223,6 +269,15 @@ app :: proc() -> ui.Node {
 	settings_said = ui.state("settings waits")
 	ui.window(settings_open, {title = "Settings", width = 200, height = 80}, settings_window)
 	ui.effect(say_settings)
+	player_said = ui.state("player waits")
+	if player == nil {
+		why: string
+		if player, why = ui.video_player(VIDEO); player != nil {
+			ui.player_listen(player, heard_player)
+			why = ui.player_open(player, "Pulse")
+		}
+		if why != "" {ui.set(player_said, fmt.tprintf("no player: %s", why))}
+	}
 	ui.on_menu_action(heard_menu)
 	if !ui.background(work) {ui.set(done, "background didn't start")}
 	loaded := "i18n ok"
@@ -256,6 +311,13 @@ app :: proc() -> ui.Node {
 		ui.text({window_said}),
 		ui.button({ui.on_click(open_settings), "Settings"}),
 		ui.text({settings_said}),
+		ui.text({sounded()}),
+		ui.text({listed()}),
+		ui.player_view(player) if player != nil else ui.text({"no preview"}),
+		ui.button({ui.on_click(seek_pulse), "Seek"}),
+		ui.button({ui.on_click(play_pulse), "Play"}),
+		ui.button({ui.on_click(stop_pulse), "Stop"}),
+		ui.text({player_said}),
 	})
 }
 

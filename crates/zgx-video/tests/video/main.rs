@@ -16,6 +16,8 @@ mod heard;
 mod native;
 #[path = "../player.rs"]
 mod player;
+#[path = "../preview.rs"]
+mod preview;
 #[path = "../studio.rs"]
 mod studio;
 #[path = "../time.rs"]

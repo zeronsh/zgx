@@ -24,6 +24,7 @@ import functools
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -33,6 +34,10 @@ import threading
 import time
 import urllib.request
 
+# hello.odin's sound: 0.25 seconds of stereo at 48 kHz, a square at half
+# scale (-3 dB of a full-scale sine, on a -70 dB floor) then silence; as a
+# 24-bit WAV, 3 bytes a sample past its header.
+SOUNDED = "sound 24000 samples, level 0.95 then 0.00, peaks 0.50 0.00, wav 72044 bytes"
 DEADLINE = int(os.environ.get("ODIN_WEB_SMOKE_DEADLINE", 120))  # seconds, for the whole run
 
 
@@ -161,6 +166,7 @@ def main() -> int:
             ok = until("asked for French, it formats from fr.json",
                        lambda: "Messages de 2 fichiers" in driver.text(), end)
         ok = windows(driver, end) and ok
+        ok = video(driver, end) and ok
         driver.click("Use folder")
         ok = until("a folder of the page's own is written, listed and read, and kept",
                    lambda: "folder a.txt 11 | in a folder | kept true" in driver.text(), end) and ok
@@ -254,6 +260,40 @@ def windows(driver: Driver, end: float) -> bool:
     driver.click("", panel + "//button[@aria-label='Close']")
     ok = until("closed by its button, its state turns false",
                lambda: "settings false" in driver.text() and not shows("Settings inside"), end) and ok
+    return ok
+
+
+def video(driver: Driver, end: float) -> bool:
+    """Video as a page has it: a WAV among the app's files read, a
+    script's compositions listed, and one previewed live."""
+    def bar():
+        """The width of the composition's bar, which is its frame's."""
+        return driver.script("""
+            const bar = [...document.querySelectorAll('div')].find(d =>
+                getComputedStyle(d).backgroundColor == 'rgb(0, 255, 0)');
+            return bar ? Math.round(bar.getBoundingClientRect().width) : null;""")
+
+    def shown():
+        m = re.search(r"showing (\d+)", driver.text())
+        return int(m.group(1)) if m else None
+
+    ok = until("a WAV among the app's files decodes, is measured and made a WAV again",
+               lambda: SOUNDED in driver.text(), end)
+    ok = until("a script among the app's files lists its compositions; a format's name reads",
+               lambda: "compositions Pulse 80x40 60 frames, webm alpha true" in driver.text(), end) and ok
+    ok = until("a composition opens in the page's preview at its first frame",
+               lambda: "pulse 0" in driver.text() and "showing 0" in driver.text(), end) and ok
+    driver.click("Seek")
+    ok = until("sought, it shows that frame, its bar as wide",
+               lambda: "pulse 30" in driver.text() and "showing 30" in driver.text()
+               and bar() == 30, end) and ok
+    driver.click("Play")
+    ok = until("playing, its frames follow the page's", lambda: shown() not in (None, 30), end) and ok
+    driver.click("Stop")
+    time.sleep(0.3)
+    stopped = shown()
+    time.sleep(0.5)
+    ok = until("stopped, it stays", lambda: stopped is not None and shown() == stopped, end) and ok
     return ok
 
 
