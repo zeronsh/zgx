@@ -52,12 +52,19 @@ fn sigma(b:Blur, p:vec2<f32>)->f32{
 fn tap(start:vec2<i32>, x:i32, y:i32, size:vec2<f32>)->vec4<f32>{
  return textureSampleLevel(source,linear,(vec2<f32>(start+vec2(x,y))+1.)/size,0.);
 }
+// A slot reaches as far past the area as its taps do; there, and where the
+// area ends inside a square, its pixels are the area's mirrored at its edges
+// (as Chrome mirrors a backdrop), so the blur's edge is the area's, not a
+// texel's.
+fn mirrored(x:vec2<i32>, lo:vec2<i32>, hi:vec2<i32>)->vec2<i32>{
+ let m=select(x,2*lo-1-x,x<lo);return clamp(select(m,2*hi-1-m,m>=hi),lo,hi-1);
+}
 @fragment fn fs_reduce(v:Vertex)->@location(0) vec4<f32>{
  let s=slots[v.index];let b=blurs[s.owner.x];let f=i32(s.region.z);
  let start=vec2<i32>(s.region.xy)+(vec2<i32>(v.p.xy)-vec2<i32>(s.atlas.xy))*f;
- let end=min(start+vec2(f),vec2<i32>(b.area.zw));
+ let lo=vec2<i32>(b.area.xy);let hi=vec2<i32>(b.area.zw);
  var sum=vec4(0.);
- if f>1&&all(end-start==vec2(f)){
+ if f>1&&all(start>=lo)&&all(start+vec2(f)<=hi){
   let size=vec2<f32>(textureDimensions(source));
   // Each factor's taps written out (a loop of a count known only at run
   // time kept each waiting on the last).
@@ -70,8 +77,8 @@ fn tap(start:vec2<i32>, x:i32, y:i32, size:vec2<f32>)->vec4<f32>{
   }
   return sum*4./f32(f*f);
  }
- for(var y=start.y;y<end.y;y++){for(var x=start.x;x<end.x;x++){sum+=textureLoad(source,vec2(x,y),0);}}
- return sum/f32(max((end.x-start.x)*(end.y-start.y),1));
+ for(var y=0;y<f;y++){for(var x=0;x<f;x++){sum+=textureLoad(source,mirrored(start+vec2(x,y),lo,hi),0);}}
+ return sum/f32(f*f);
 }
 // A factor-8 reduce's first half, into the halves texture (rgba16f, as the
 // atlas) at twice the slot's place: each texel the sum of a 4x4 square's four
