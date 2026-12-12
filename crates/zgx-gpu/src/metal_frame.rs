@@ -345,8 +345,9 @@ impl MetalFrame {
         buffer.commit();
     }
 
-    /// Whether polyline strokes can be drawn here: their pipeline, compiled
-    /// now from the same module as wgpu's (`crate::polyline_source`) if new.
+    /// Whether polyline strokes can be drawn here: their pipeline, made now
+    /// if new from the same module as wgpu's (`crate::polyline_source`),
+    /// translated ahead (`POLYLINE_MSL`) and loaded where it was built.
     pub(crate) fn polylines(&self) -> bool {
         self.polyline_pipelines().is_some()
     }
@@ -354,8 +355,12 @@ impl MetalFrame {
     fn polyline_pipelines(&self) -> Option<&Polylines> {
         self.polyline
             .get_or_init(|| {
+                #[cfg(zgx_metallib)]
+                let built = BUILT_FRESH[2].then_some(built::POLYLINE);
+                #[cfg(not(zgx_metallib))]
+                let built = None;
                 let library =
-                    Library::new(&self.device, &crate::polyline_source(true), Kind::Quads).ok()?;
+                    Library::ahead(&self.device, POLYLINE_MSL, Kind::Quads, built).ok()?;
                 let format = MTLPixelFormat::BGRA8Unorm;
                 let plain = library
                     .pipeline(&self.device, "vs", "fs_polyline", format, Blend::Over)
@@ -1255,8 +1260,11 @@ fn entry_points(translated: &str) -> std::collections::HashMap<String, String> {
 /// (`ZGX_BLESS=1 cargo test -p zgx-gpu --lib translated_shaders`).
 const DRAW_MSL: &str = include_str!("draw.metal");
 const COPY_MSL: &str = include_str!("copy_offset.metal");
+/// The polyline strokes' module (`crate::polyline_source`, with areas) so:
+/// a window's first canvas stroke parsed and translated it.
+const POLYLINE_MSL: &str = include_str!("polyline.metal");
 
-/// `DRAW_MSL` and `COPY_MSL` compiled when zgx was built (build.rs, with
+/// `DRAW_MSL`, `COPY_MSL` and `POLYLINE_MSL` compiled when zgx was built (build.rs, with
 /// Xcode's Metal toolchain), and the hashes of the sources they were built
 /// from: a launch whose shader cache misses loads them instead of compiling
 /// them, about 150 ms before its first frame on an M5.
@@ -1265,15 +1273,18 @@ mod built {
     pub(crate) const DRAW: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/draw.metallib"));
     pub(crate) const COPY: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/copy_offset.metallib"));
+    pub(crate) const POLYLINE: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/polyline.metallib"));
     include!(concat!(env!("OUT_DIR"), "/metallib_sources.rs"));
 }
 
 /// Whether the libraries built ahead are of the sources compiled in, read
 /// when zgx is compiled: one edited since is compiled at start instead.
 #[cfg(zgx_metallib)]
-const BUILT_FRESH: [bool; 2] = [
+const BUILT_FRESH: [bool; 3] = [
     fnv1a(DRAW_MSL.as_bytes()) == built::DRAW_SOURCE,
     fnv1a(COPY_MSL.as_bytes()) == built::COPY_OFFSET_SOURCE,
+    fnv1a(POLYLINE_MSL.as_bytes()) == built::POLYLINE_SOURCE,
 ];
 
 /// FNV-1a over `bytes`, as build.rs hashes the sources it compiles.
@@ -1290,7 +1301,7 @@ const fn fnv1a(bytes: &[u8]) -> u64 {
 
 /// The libraries built ahead and in use (whether each source still hashes
 /// as built), or none built: for tests.
-pub(crate) fn built_libraries() -> Option<[bool; 2]> {
+pub(crate) fn built_libraries() -> Option<[bool; 3]> {
     #[cfg(zgx_metallib)]
     return Some(BUILT_FRESH);
     #[cfg(not(zgx_metallib))]
@@ -1530,15 +1541,26 @@ mod tests {
         let bless = std::env::var_os("ZGX_BLESS").is_some_and(|v| v != "0");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         for (wgsl, kind, msl, file) in [
-            (wgsl!("draw.wgsl"), Kind::Quads, DRAW_MSL, "draw.metal"),
             (
-                wgsl!("copy_offset.wgsl"),
+                wgsl!("draw.wgsl").to_owned(),
+                Kind::Quads,
+                DRAW_MSL,
+                "draw.metal",
+            ),
+            (
+                wgsl!("copy_offset.wgsl").to_owned(),
                 Kind::Copies,
                 COPY_MSL,
                 "copy_offset.metal",
             ),
+            (
+                crate::polyline_source(true),
+                Kind::Quads,
+                POLYLINE_MSL,
+                "polyline.metal",
+            ),
         ] {
-            let now = ahead(wgsl, kind);
+            let now = ahead(&wgsl, kind);
             if bless {
                 std::fs::write(dir.join(file), &now).unwrap();
             } else {
