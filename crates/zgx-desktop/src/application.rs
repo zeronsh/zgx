@@ -4403,7 +4403,12 @@ impl Host {
         // The clause an input method converts, else the caret, where they
         // show (zoomed too): where its candidates go, as under a native
         // field's marked text.
+        #[cfg(not(windows))]
         let caret = editor.as_ref().map(|editor| editor.input_method_area());
+        // IMM32's at the composition's start while it is typed (TSF asks
+        // for itself, `GetTextExt`).
+        #[cfg(windows)]
+        let caret = editor.as_ref().map(crate::native_ime::candidate_area);
         #[cfg(all(target_os = "linux", feature = "webkitgtk"))]
         let caret = caret.or_else(|| crate::native_host::webkitgtk::ime_area(ui));
         // Wayland's text input: a new area committed while an input method's
