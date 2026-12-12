@@ -1915,9 +1915,13 @@ pub fn line_words(line: &str, mut word: impl FnMut(Range<usize>, bool)) -> bool 
             let after = line[end_lb..].chars().next();
             if let (Some(a), Some(b)) = (before, after) {
                 if a.is_ascii_punctuation() {
-                    // Two marks: shaping's path, which may keep them as one
-                    // (`ascii_keeps_after`, a ligature).
+                    // Two marks: none between them where Chrome's has none
+                    // (zgx), else shaping's path, which may keep them as one
+                    // (a ligature).
                     if b.is_ascii_punctuation() {
+                        if ascii_keeps_after(a as u8, b) {
+                            continue;
+                        }
                         return false;
                     }
                     // zgx: no break where Chrome's has none.
