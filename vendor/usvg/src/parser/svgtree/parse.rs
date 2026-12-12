@@ -456,12 +456,44 @@ fn write_declaration<'a, 'input>(
                 declaration.value
             );
         }
+    } else if declaration.name == "background" {
+        // zgx: CSS's shorthand sets `background-color` too, which Chrome
+        // paints behind a root `<svg>`: its colour, or none.
+        let color =
+            shorthand_color(val).map_or(roxmltree::StringStorage::Borrowed("transparent"), storage);
+        insert(AId::BackgroundColor, color, imp);
     } else if let Some(aid) = AId::from_str(declaration.name) {
         // Parse only the presentation attributes.
         if aid.is_presentation() {
             insert(aid, storage(val), imp);
         }
     }
+}
+
+/// zgx: the colour a CSS `background` shorthand gives, if any: the whole
+/// value, or one of its words (outside parentheses) that is a colour.
+fn shorthand_color(value: &str) -> Option<&str> {
+    let is_color = |text: &str| text.parse::<svgtypes::Color>().is_ok();
+    let value = value.trim();
+    if is_color(value) {
+        return Some(value);
+    }
+    let (mut depth, mut start, mut found) = (0, 0, None);
+    for (at, c) in value.char_indices().chain([(value.len(), ' ')]) {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            c if c.is_whitespace() && depth == 0 => {
+                let word = &value[start..at];
+                if !word.is_empty() && is_color(word) {
+                    found = Some(word);
+                }
+                start = at + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 fn append_attribute<'input>(
