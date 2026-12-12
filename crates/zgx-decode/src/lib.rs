@@ -40,8 +40,8 @@ pub fn decode_image_kept(bytes: Arc<[u8]>) -> Result<Arc<ImageData>, DecodeError
             .map(Arc::new)
             .map_err(|e| DecodeError(e.into()));
     }
-    let (width, height) = reader
-        .into_dimensions()
+    let (width, height) = decoder_of(reader, image::Limits::default())
+        .map(|decoder| image::ImageDecoder::dimensions(&decoder))
         .map_err(|e| DecodeError(e.to_string()))?;
     if width > 8192 || height > 8192 || width as usize * height as usize * 4 > MAX_BYTES {
         return Err(DecodeError("decoded image exceeds 64 MiB".into()));
@@ -395,7 +395,7 @@ pub fn decode_image(bytes: &[u8]) -> Result<Arc<ImageData>, DecodeError> {
     if bytes.len() > MAX_BYTES {
         return Err(DecodeError("encoded image exceeds 64 MiB".into()));
     }
-    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+    let reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| DecodeError(e.to_string()))?;
     match reader.format() {
@@ -444,9 +444,8 @@ pub fn decode_image(bytes: &[u8]) -> Result<Arc<ImageData>, DecodeError> {
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(MAX_BYTES as u64);
-    reader.limits(limits);
     let failed = |e: image::ImageError| DecodeError(e.to_string());
-    let decoder = reader.into_decoder().map_err(failed)?;
+    let decoder = decoder_of(reader, limits).map_err(failed)?;
     use image::ImageDecoder;
     let (width, height) = decoder.dimensions();
     let pixels = width as usize * height as usize;
@@ -478,6 +477,44 @@ pub fn decode_image(bytes: &[u8]) -> Result<Arc<ImageData>, DecodeError> {
     ImageData::new(width, height, rgba)
         .map(Arc::new)
         .map_err(|e| DecodeError(e.into()))
+}
+/// `reader`'s decoder, as `image`'s `ImageReader::into_decoder` makes it,
+/// errors and all, for the formats that come to one here: a PNG and a still
+/// WebP. JPEGs and GIFs decode apart (`jpeg`, `decode_gif`), so `image`'s
+/// own JPEG decoder, a second zune-jpeg, which `into_decoder` would link
+/// for a JPEG never sent to it, isn't in a binary (a page's 130 KB).
+fn decoder_of(
+    reader: image::ImageReader<Cursor<&[u8]>>,
+    limits: image::Limits,
+) -> image::ImageResult<Box<dyn image::ImageDecoder + '_>> {
+    use image::{
+        ImageDecoder, ImageError,
+        error::{ImageFormatHint, UnsupportedError, UnsupportedErrorKind},
+    };
+    let format = reader.format();
+    let decoder: image::ImageResult<Box<dyn ImageDecoder>> = match format {
+        #[cfg(feature = "png")]
+        Some(image::ImageFormat::Png) => Ok(Box::new(image::codecs::png::PngDecoder::with_limits(
+            reader.into_inner(),
+            limits.clone(),
+        )?)),
+        #[cfg(feature = "webp")]
+        Some(image::ImageFormat::WebP) => Ok(Box::new(image::codecs::webp::WebPDecoder::new(
+            reader.into_inner(),
+        )?)),
+        Some(format) => Err(ImageError::Unsupported(
+            ImageFormatHint::Exact(format).into(),
+        )),
+        None => Err(ImageError::Unsupported(
+            UnsupportedError::from_format_and_kind(
+                ImageFormatHint::Unknown,
+                UnsupportedErrorKind::Format(ImageFormatHint::Unknown),
+            ),
+        )),
+    };
+    let mut decoder = decoder?;
+    decoder.set_limits(limits)?;
+    Ok(decoder)
 }
 /// `pixels` pixels of `channels` bytes each (RGB, grey with alpha, grey) at
 /// the front of `buffer`, widened in place to RGBA, last first: a pixel's
