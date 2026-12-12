@@ -17,6 +17,8 @@ pub mod encode;
 pub mod film;
 #[doc(hidden)]
 pub mod motion;
+#[doc(hidden)]
+pub mod mux;
 #[cfg(target_os = "macos")]
 mod native;
 #[cfg(feature = "render")]

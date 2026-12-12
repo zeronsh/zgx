@@ -570,6 +570,12 @@ typedef struct {
 } zgx_render_report;
 typedef bool (*zgx_render_progress_fn)(void *data, void *user, uint64_t done, uint64_t total);
 bool zgx_video_render(const zgx_render_options *options, zgx_render_progress_fn progress, zgx_text_fn error, void *data, void *user, zgx_render_report *out);
+/* zgx_video_render, what it did told to `done` (or why not to `error`)
+ * rather than returned: on the desktop before it returns; in a page (the
+ * library's `video-render`), once the file is written, its frames drawn
+ * and encoded at the page's later turns. */
+typedef void (*zgx_render_done_fn)(void *data, void *user, const zgx_render_report *report);
+void zgx_video_render_then(const zgx_render_options *options, zgx_render_progress_fn progress, zgx_render_done_fn done, zgx_text_fn error, void *data, void *user);
 typedef struct {
     float width, height;
     double fps;

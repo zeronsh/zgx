@@ -2,15 +2,18 @@
 # each group a prefix and why (docs/odin.md, "What a page doesn't do yet").
 # scripts/odin_web_exports.py fails on one declared, undefined and unlisted,
 # and on a prefix that matches a function the library defines. It reads
-# the library as CI builds it, with 3D scenes (`ZGX_C_WEB_FEATURES=
-# video,scene3d`): without them, a page has no `zgx_scene_*`, `zgx_model_*`,
-# `zgx_environment_*`, `zgx_texture_*` or `zgx_camera_matrices`.
-zgx_video_render      exporting video: no GPU in a page to draw frames, nor a disk to write them
-zgx_video_still_      exporting video: no GPU in a page to draw frames, nor a disk to write them
-zgx_video_stage_      exporting video: no GPU in a page to draw frames, nor a disk to write them
-zgx_video_film_       exporting video: no GPU in a page to draw frames, nor a disk to write them
-zgx_video_concat      exporting video: no GPU in a page to draw frames, nor a disk to write them
+# the library as CI builds it, with 3D scenes and renders
+# (`ZGX_C_WEB_FEATURES=video,scene3d,video-render`): without them, a page
+# has no `zgx_scene_*`, `zgx_model_*`, `zgx_environment_*`, `zgx_texture_*`
+# or `zgx_camera_matrices`, nor `zgx_video_render` and
+# `zgx_video_render_then`.
+zgx_video_render_view a composition built by the app for each stage: a page renders a script's (zgx_video_render_then, `video-render`)
+zgx_video_render_still a still waited for: a page renders a script's whole composition (zgx_video_render_then, `video-render`)
+zgx_video_still_      frames drawn one by one, on the desktop: a page renders a script's whole composition (zgx_video_render_then, `video-render`)
+zgx_video_stage_      frames drawn one by one, on the desktop: a page renders a script's whole composition (zgx_video_render_then, `video-render`)
+zgx_video_film_       frames drawn one by one, on the desktop: a page renders a script's whole composition (zgx_video_render_then, `video-render`)
+zgx_video_concat      files joined or encoded by ffmpeg or macOS, on the desktop: a page encodes with the browser (zgx_video_render_then)
 zgx_video_entry_of    a script on the disk: a page's are the app's files, fixed as it's built
 zgx_video_watch_      a script on the disk: a page's are the app's files, fixed as it's built
-zgx_video_ffmpeg      exporting video: no GPU in a page to draw frames, nor a disk to write them
-zgx_video_sink_       exporting video: no GPU in a page to draw frames, nor a disk to write them
+zgx_video_ffmpeg      files joined or encoded by ffmpeg or macOS, on the desktop: a page encodes with the browser (zgx_video_render_then)
+zgx_video_sink_       files joined or encoded by ffmpeg or macOS, on the desktop: a page encodes with the browser (zgx_video_render_then)

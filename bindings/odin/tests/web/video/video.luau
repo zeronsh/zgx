@@ -1,5 +1,6 @@
--- A composition previewed in a page (hello.odin's player): a bar as wide
--- as the frame, and the frame said.
+-- Compositions in a page: one previewed (hello.odin's player), a bar as
+-- wide as the frame, and the frame said; one exported to a WebM, red on
+-- the left and blue on the right, with the beep.
 local video = require("@video")
 return video.compositions {
 	video.composition {
@@ -27,6 +28,22 @@ return video.compositions {
 						return string.format("pulse %d", f:get())
 					end,
 				},
+			}
+		end,
+	},
+	video.composition {
+		id = "Tone",
+		w = 64,
+		h = 48,
+		fps = 30,
+		duration = 15,
+		render = function()
+			return ui.row {
+				w_full = true,
+				h_full = true,
+				ui.div { w = 32, h_full = true, bg = "#dc1e1e" },
+				ui.div { w = 32, h_full = true, bg = "#1e1edc" },
+				video.audio { src = "beep.wav" },
 			}
 		end,
 	},

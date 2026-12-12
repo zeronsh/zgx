@@ -152,6 +152,40 @@ pub fn fonts_beside(entry: &Path) -> Vec<zgx_gpu::text::FontData> {
         .collect()
 }
 
+/// The fonts beside a script's entry ([`fonts_beside`]), on the disk or
+/// among its files.
+#[cfg(feature = "render")]
+fn fonts_of(script: &Script) -> Result<Vec<zgx_gpu::text::FontData>, String> {
+    let (files, entry) = match script {
+        Script::Path(path) => return Ok(fonts_beside(&entry_of(path)?)),
+        Script::Files { files, entry, .. } => (files, entry),
+    };
+    let folder = match entry.rfind('/') {
+        Some(at) => format!("{}fonts/", &entry[..=at]),
+        None => "fonts/".to_owned(),
+    };
+    let mut fonts: Vec<&(String, Vec<u8>)> = files
+        .iter()
+        .filter(|(path, _)| {
+            path.strip_prefix(&folder).is_some_and(|name| {
+                !name.contains('/')
+                    && name.rsplit_once('.').is_some_and(|(_, ext)| {
+                        matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc")
+                    })
+            })
+        })
+        .collect();
+    fonts.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(fonts
+        .into_iter()
+        .filter_map(|(path, bytes)| {
+            zgx_gpu::text::FontData::new(bytes.clone())
+                .map_err(|error| eprintln!("zgx-video: {path}: {error}"))
+                .ok()
+        })
+        .collect())
+}
+
 /// The file a directory's app starts at: `app.luau` or `main.luau`, or a file itself.
 pub fn entry_of(path: &Path) -> Result<PathBuf, String> {
     if path.is_file() {
@@ -623,7 +657,27 @@ impl ScriptStage {
         background: zgx::scene::Color,
         timing: Timing,
     ) -> Result<Self, String> {
-        let list = compositions(path, id, input)?;
+        Self::of(
+            &Script::Path(path.to_owned()),
+            id,
+            input,
+            scale,
+            background,
+            timing,
+        )
+    }
+    /// [`ScriptStage::new`], of a script on the disk or held in memory (a
+    /// page's).
+    #[doc(hidden)]
+    pub fn of(
+        script: &Script,
+        id: Option<&str>,
+        input: &Json,
+        scale: f32,
+        background: zgx::scene::Color,
+        timing: Timing,
+    ) -> Result<Self, String> {
+        let list = compositions_of(script, id, input)?;
         let composition = match id {
             Some(id) => list.iter().find(|comp| comp.id == id).ok_or_else(|| {
                 let names: Vec<&str> = list.iter().map(|comp| comp.id.as_str()).collect();
@@ -632,7 +686,7 @@ impl ScriptStage {
             None => &list[0],
         }
         .clone();
-        Self::with(path, composition, input, scale, background, timing)
+        Self::with_script(script, composition, input, scale, background, timing)
     }
     /// `composition`, as [`compositions`] listed it.
     pub fn with(
@@ -644,6 +698,25 @@ impl ScriptStage {
         timing: Timing,
     ) -> Result<Self, String> {
         let entry = entry_of(path)?;
+        Self::with_script(
+            &Script::Path(entry),
+            composition,
+            input,
+            scale,
+            background,
+            timing,
+        )
+    }
+    /// [`ScriptStage::with`], of a script on the disk or held in memory.
+    #[doc(hidden)]
+    pub fn with_script(
+        script: &Script,
+        composition: Composition,
+        input: &Json,
+        scale: f32,
+        background: zgx::scene::Color,
+        timing: Timing,
+    ) -> Result<Self, String> {
         let ticks = Ticks::of(timing, composition.fps);
         let options = StageOptions {
             width: composition.width,
@@ -651,13 +724,12 @@ impl ScriptStage {
             fps: ticks.stage_fps(),
             scale,
             background,
-            fonts: fonts_beside(&entry),
+            fonts: fonts_of(script)?,
         };
         let mut hosted = None;
         let id = composition.id.clone();
         let stage = Stage::new(options, |setting: Setting<'_>| {
-            let script = Script::Path(entry.clone());
-            let made = host(setting.runtime, &script, Some(&id), input, scale)?;
+            let made = host(setting.runtime, script, Some(&id), input, scale)?;
             made.host.reload().map_err(|error| error.to_string())?;
             let view = made.host.view();
             hosted = Some(made);

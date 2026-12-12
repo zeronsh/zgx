@@ -599,16 +599,16 @@ jobs:
           # for a canvas to present to (without, the canvas's texture is
           # invalid).
           echo '{"goog:chromeOptions":{"args":["--autoplay-policy=no-user-gesture-required","--enable-unsafe-webgpu","--use-angle=swiftshader","--enable-unsafe-swiftshader"]}}' > crates/zgx-dom/webdriver.json
-          cargo clippy -p zgx-dom --features luau,webgpu --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
+          cargo clippy -p zgx-dom --features luau,webgpu,codecs --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
           # C and Odin apps' library in the browser (it links zgx-script's Luau).
-          cargo clippy -p zgx-c --features video,scene3d --target wasm32-unknown-unknown --locked -- -D warnings
+          cargo clippy -p zgx-c --features video,scene3d,video-render --target wasm32-unknown-unknown --locked -- -D warnings
           cargo clippy -p zgx-dom --features audio-effects,audio-vorbis,audio-mp3,audio-opus,audio-streams --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
           # The audio tests wait out real sound (holds, stalls, a context
           # suspending between tests): past the runner's 20 s for a whole run.
           CHROMEDRIVER="$(command -v chromedriver || echo "$CHROMEWEBDRIVER/chromedriver")" \
             CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$HOME/.local/wasm-bindgen-$WASM_BINDGEN/bin/wasm-bindgen-test-runner" \
             WASM_BINDGEN_TEST_TIMEOUT=120 \
-            cargo test --profile wasm-test -p zgx-dom --features audio,webgpu --test luau --test fetch --test luau_memory --test audio --test webgpu --target wasm32-unknown-unknown --locked -- --nocapture
+            cargo test --profile wasm-test -p zgx-dom --features audio,webgpu,codecs --test luau --test fetch --test luau_memory --test audio --test webgpu --test codecs --target wasm32-unknown-unknown --locked -- --nocapture
       # Odin apps in a page: zgx-c built for it (its crates the Luau tests'
       # above, `wasm-test`), counter and the hello app built against it with
       # Odin's js_wasm32 and wasm-bindgen's glue (docs/odin.md, "In a
@@ -650,12 +650,12 @@ jobs:
           # A page's library has no word dictionaries (zgx's `cjk-thai-words`,
           # 1.6 MB gzipped: native word selection reads them) and no SVG
           # decoding: a crate's default features brought both in once.
-          if cargo tree --locked -p zgx-c --features video,scene3d --target wasm32-unknown-unknown -e features |
+          if cargo tree --locked -p zgx-c --features video,scene3d,video-render --target wasm32-unknown-unknown -e features |
             grep -E 'zgx feature "cjk-thai-words"|zgx-script feature "svg"'; then
             echo "A page's library takes the features above: see which crate turns them on (cargo tree -i)" >&2
             exit 1
           fi
-          WASI_SDK="$HOME/.local/wasi-sdk-34.0" ZGX_C_PROFILE=dev ZGX_C_WEB_FEATURES=video,scene3d \
+          WASI_SDK="$HOME/.local/wasi-sdk-34.0" ZGX_C_PROFILE=dev ZGX_C_WEB_FEATURES=video,scene3d,video-render \
             bindings/odin/build.sh --web target/odin-web-foreign
           # Each C function Odin declares is in it, or a listed gap.
           NM="$HOME/.local/wasi-sdk-34.0/bin/llvm-nm" \

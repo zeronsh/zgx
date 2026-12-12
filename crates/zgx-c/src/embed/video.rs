@@ -38,6 +38,14 @@ pub use desktop::*;
 mod page;
 #[cfg(target_arch = "wasm32")]
 pub use page::*;
+#[cfg(any(not(target_arch = "wasm32"), feature = "video-render"))]
+mod render;
+#[cfg(any(not(target_arch = "wasm32"), feature = "video-render"))]
+pub use render::*;
+#[cfg(all(target_arch = "wasm32", feature = "video-render"))]
+mod export;
+#[cfg(all(target_arch = "wasm32", feature = "video-render"))]
+pub use export::*;
 
 /// The script at `path` (a file, or a directory holding `video.luau`): on
 /// the disk, or in a page among the app's files.
