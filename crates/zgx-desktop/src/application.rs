@@ -4646,11 +4646,14 @@ impl Host {
                 self.accessibility_revealed = true;
             }
             accesskit::Action::Click => {
-                self.context.ui.input.dispatch_to(
-                    &self.context.ui.scene,
-                    node,
-                    InputEvent::Activate,
-                );
+                let event = crate::accessibility::click_event(&self.context.ui, node);
+                self.context
+                    .ui
+                    .input
+                    .dispatch_to(&self.context.ui.scene, node, event);
+            }
+            accesskit::Action::ShowContextMenu => {
+                crate::accessibility::show_context_menu(&self.context.ui, node);
             }
             accesskit::Action::SetValue => match request.data {
                 Some(accesskit::ActionData::Value(value)) => {
