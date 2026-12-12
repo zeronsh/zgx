@@ -78,6 +78,62 @@ Chromium give it:
    built from crates.io, on upstream accesskit_unix, leaves only the text
    out.
 
+8. A window already focused when its tree is first asked for
+   (`accesskit_atspi_common/src/adapter.rs`,
+   `with_wrapped_action_handler`) sends `window:activate` before its
+   focused node's `focused`, as a focus moving into it does. A window
+   manager focuses a window as it maps, before a reader asks for the
+   tree, so AccessKit never said the window was active. libatspi's X11
+   device (Orca's) moves its key grabs onto the focused X window only
+   on `window:activate` and `window:deactivate`, so Orca's commands
+   (keypad Enter's "where am I") reached the app as typing: a newline
+   in a text area. GTK says it on each activation.
+
+9. AT-SPI's older text calls, `GetTextAtOffset`, `GetTextBeforeOffset`
+   and `GetTextAfterOffset` (`accesskit_unix/src/atspi/interfaces/text.rs`),
+   and sentences in `GetStringAtOffset`, answered as GTK 3 answers them
+   (`accesskit_atspi_common/src/boundaries.rs`, a port of `gtkpango.c`
+   over Unicode's word and sentence boundaries). Orca still makes these
+   calls for words and sentences; AccessKit had none of them, and refused
+   sentences. Its tests hold GTK's own answers for an entry and a text
+   view, recorded by `scripts/atspi_text_survey.py`.
+
+10. AT-SPI's `EditableText` (`accesskit_unix/src/atspi/interfaces/editable_text.rs`)
+   on an editor that can be edited, as GTK's editable entries and text
+   views have it (`accesskit_atspi_common/src/node.rs`, `edit_text`).
+   AccessKit has no such interface. Each call becomes the app's actions on
+   the node: the text set as its value (`SetValue`), an insertion or a
+   deletion as the range selected (`SetTextSelection`) then replaced
+   (`ReplaceSelectedText`), and copy, cut and paste as the range selected
+   then a custom action AccessKit has no name for (`COPY_TEXT`, `CUT_TEXT`,
+   `PASTE_TEXT`, which zgx-desktop takes as its clipboard's commands on
+   that editor). A copy puts the selection back.
+
+11. A drop-down's choice (`accesskit_atspi_common/src/node.rs`,
+   `attributes`): a combo box with a value that opens as a button does (a
+   drop-down, not an editable one) has it as its `valuetext` object attribute, as GTK 4's
+   drop-down does. Orca reads a combo box's value from `valuetext` first,
+   then its selected child, then its name. AccessKit's combo box has none
+   of these, so Orca said its name and role but never the choice.
+
+12. A text's size in points (`accesskit_atspi_common/src/text_attributes.rs`,
+   `size`), as ATK's `size` attribute is: AccessKit's font size is in
+   pixels, which went out unchanged, so a 14 px text said "14" where GTK
+   says "10.5".
+
+13. A heading's or a tree item's level (`accesskit_atspi_common/src/node.rs`,
+   `attributes`) as its `level` object attribute, as Chrome and WebKit tell
+   it, which Orca reads for "heading level 2". AccessKit had it on the node
+   but never told AT-SPI.
+
+14. States and relations as GTK's and Chromium's are
+   (`accesskit_atspi_common`): the old node's focus lost before the new
+   one's gained (`adapter.rs`, `focus_moved`), where AccessKit said the
+   new first; a window active but neither focusable nor focused
+   (`node.rs`, `state`), where AccessKit's focus rests on it while nothing
+   in it has focus; and a radio button a member of the radio buttons
+   beside it (`relation_set`, `member-of`).
+
 zgx-desktop's `atspi_tests` (`src/accessibility.rs`, Linux) read a zgx
 data grid and tree, and an invalid field, through the patched adapter.
 Run the vendored tests with
