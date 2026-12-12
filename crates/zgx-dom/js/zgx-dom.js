@@ -1519,16 +1519,30 @@ function picture(r, lo, hi, w, h, ptr, len) {
   return canvas;
 }
 
-function paint(node, width, height, count, r) {
-  const ratio = devicePixelRatio || 1;
-  const w = Math.max(1, Math.round(width * ratio));
-  const h = Math.max(1, Math.round(height * ratio));
+// `at`, for a picture (`zgx_picture`): its size in pixels (`w`, `h`), the
+// drawing placed by its view (`vs`, `vx`, `vy`, as the desktop's
+// `CanvasView`) and laid over `background` (a word, or null). Else the
+// canvas shown, at the screen's pixel ratio.
+function paint(node, width, height, count, r, at = null) {
+  const sx = at ? at.w / width : devicePixelRatio || 1;
+  const sy = at ? at.h / height : sx;
+  const vs = at ? at.vs : 1, vx = at ? at.vx : 0, vy = at ? at.vy : 0;
+  const ratio = sx * vs;
+  const w = at ? at.w : Math.max(1, Math.round(width * sx));
+  const h = at ? at.h : Math.max(1, Math.round(height * sx));
   if (node.width !== w) node.width = w;
   if (node.height !== h) node.height = h;
   const ctx = node.getContext("2d");
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  if (at && at.background !== null) {
+    ctx.fillStyle = rgba(at.background);
+    ctx.fillRect(0, 0, w, h);
+  }
+  const base = [sx * vs, 0, 0, sy * vs, sx * vx, sy * vy];
+  ctx.setTransform(...base);
+  // What of the drawing is on the canvas, in its own units.
+  const x0 = -vx / vs, y0 = -vy / vs, x1 = (width - vx) / vs, y1 = (height - vy) / vs;
   const path = () => {
     const p = new Path2D();
     switch (r.next()) {
@@ -1620,7 +1634,7 @@ function paint(node, width, height, count, r) {
   // brush: the canvas's bounds taken into the brush's unit space and filled.
   const cover = (to, { g, matrix }) => {
     const back = new DOMMatrix(matrix).inverse();
-    const corners = [[0, 0], [width, 0], [0, height], [width, height]].map(([x, y]) => back.transformPoint({ x, y }));
+    const corners = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => back.transformPoint({ x, y }));
     const xs = corners.map((p) => p.x), ys = corners.map((p) => p.y);
     const x = Math.min(...xs), y = Math.min(...ys);
     to.transform(...matrix);
@@ -1640,7 +1654,7 @@ function paint(node, width, height, count, r) {
     s.setTransform(1, 0, 0, 1, 0, 0);
     s.globalCompositeOperation = "source-over";
     s.clearRect(0, 0, w, h);
-    s.setTransform(ratio, 0, 0, ratio, 0, 0);
+    s.setTransform(...base);
     return s;
   };
   const unscaled = (draw) => {
@@ -1766,6 +1780,31 @@ function paint(node, width, height, count, r) {
     ctx.textBaseline = ["top", "middle", "bottom"][baseline];
     ctx.fillText(text, x, y);
   }
+}
+
+// `ui.render_canvas` in a page: a drawing (`src/canvas.rs`'s words, as
+// `PAINT` gives them) painted on a canvas no one sees and read back now,
+// straight RGBA. `words`: where the words and text are, how many commands,
+// the size in pixels, the background and whether there is one; `numbers`:
+// the size in points and the view.
+export function zgx_picture(memory, words, numbers) {
+  const [opsPtr, opsLen, strPtr, strLen, count, w, h, background, hasBackground] = words;
+  const [width, height, vs, vx, vy] = numbers;
+  const ops = new Uint32Array(memory.buffer, opsPtr, opsLen);
+  const floats = new Float32Array(memory.buffer, opsPtr, opsLen);
+  const text = strLen ? decoder.decode(new Uint8Array(memory.buffer, strPtr, strLen)) : "";
+  let i = 0;
+  const str = () => {
+    const at = ops[i++];
+    const n = ops[i++];
+    return text.substring(at, at + n);
+  };
+  const reader = { next: () => ops[i++], num: () => floats[i++], str, memory };
+  const node = document.createElement("canvas");
+  const at = { w, h, vs, vx, vy, background: hasBackground ? background : null };
+  paint(node, width, height, count, reader, at);
+  const pixels = node.getContext("2d").getImageData(0, 0, w, h).data;
+  return new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.length);
 }
 
 // A text's width and height in `font`, as Canvas 2D draws it
