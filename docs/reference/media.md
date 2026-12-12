@@ -42,13 +42,13 @@ With `characters`, its `shader_params` reveal it: `{ { front, band, ragged }, { 
 
 ## svg
 
-An SVG, from a file or from markup, drawn as vectors at every scale; `tint` recolors it. In a box of other proportions than its own it is drawn whole and centred, keeping them (SVG's default `preserveAspectRatio`), so a wide mark in a square box is not squeezed.
+An SVG, from a file or from markup, drawn as vectors at every scale; `tint` recolors it. Its box is its viewport, as an `<img>`'s is in a page: its `viewBox` fits the box by its `preserveAspectRatio`, by default whole and centred, keeping its proportions, so a wide mark in a square box is not squeezed (`none` stretches it, `slice` fills and crops, `xMinYMin` and the rest align it). One with a size but no `viewBox` is stretched to the box.
 
 | Option | Type | Default | |
 | --- | --- | --- | --- |
 | `src` | `Reactive<string>` | `src` or `code` | a path; a state or function swaps it, and may return `"code:" .. markup` |
 | `code` | `string` | | SVG markup |
-| `tint` | `Reactive<Color>` | none | every painted pixel in this color, keeping its alpha (a state or function re-tints); `"currentColor"` takes the text color the node inherits, as CSS's does, so an icon follows its button's `color` and `hover` color |
+| `tint` | `Reactive<Color>` | none | every painted pixel in this color, keeping its alpha (a state or function re-tints); `"currentColor"` takes the text color the node inherits, as CSS's does, so an icon follows its button's `color` and `hover` color; an SVG that names `currentColor` paints it there and keeps its other colors (a two-tone icon), any other is painted in it whole |
 | `label` | `string` | `""` | its accessible name |
 | `w`, `h` | `Length` | the SVG's size | |
 
