@@ -2940,8 +2940,12 @@ pub trait Styled: Sized {
     }
     /// CSS `filter: brightness()`: the view and its subtree, as a group,
     /// with colours scaled (1 leaves them, 0 is black, past 1 brighter), as
-    /// a button brightens on hover. Applied as the GPU writes each colour:
-    /// no layer, and animating it repaints only the view's area.
+    /// a button brightens on hover. At 1 or less (and contrast and
+    /// saturate alike) applied as the GPU writes each colour: no layer, and
+    /// animating it repaints only the view's area. Past 1 it can push a
+    /// colour past white, which the group clamps once, as CSS does: the
+    /// subtree paints as a cached layer filtered at its composite, and
+    /// animating it composites again.
     fn brightness(mut self, value: f32) -> Self {
         self.styles_mut()
             .fields_mut(bit::BRIGHTNESS)

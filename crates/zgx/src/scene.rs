@@ -1244,6 +1244,19 @@ pub struct Effects {
     /// CSS `filter: saturate()`: 0 is greyscale, past 1 more vivid.
     pub saturate: f32,
 }
+impl Effects {
+    /// Whether its subtree paints as a layer the effects apply to as it
+    /// composites: a content blur, or a colour filter that can push a
+    /// colour past white or black (brightness, contrast or saturation past
+    /// 1). Such a filter clamps what the group composited to, as CSS
+    /// filters a group: applied to each primitive before they blend (as a
+    /// filter keeping colours in range is, exactly), a translucent one over
+    /// another would clamp apart from it and its overlap show.
+    #[inline]
+    pub fn paints_layer(&self) -> bool {
+        self.filter_blur > 0. || self.brightness > 1. || self.contrast > 1. || self.saturate > 1.
+    }
+}
 impl Default for Effects {
     fn default() -> Self {
         Self {
@@ -1260,7 +1273,8 @@ impl Default for Effects {
 /// An affine map of straight-alpha RGB: each row the weights of R, G, B
 /// and an offset. Brightness, contrast and saturate filters compose into
 /// one; being affine, it can be applied to each primitive of a subtree
-/// before blending with the same result as to the subtree as a group.
+/// before blending with the same result as to the subtree as a group,
+/// while it keeps colours in range (`Effects::paints_layer`).
 pub type ColorMatrix = [[f32; 4]; 3];
 /// CSS `filter: hue-rotate()`, by the spec's matrix: colours turned `degrees`
 /// round the hue circle, keeping their luma.
@@ -2822,9 +2836,10 @@ impl Node {
             zoom => matrix.then(zoom_about(bounds, zoom)),
         }
     }
-    /// Whether it composites through a content blur.
+    /// Whether it composites through a content blur or a colour filter
+    /// (`Effects::paints_layer`).
     fn filtered(&self) -> bool {
-        self.effects.filter_blur > 0.
+        self.effects.paints_layer()
     }
     /// Whether it paints as a layer for an effect on its content: a content
     /// blur, a mask, a layer shader or a blend mode.
@@ -11661,7 +11676,7 @@ impl Scene {
             self.damage_subtree_with(id, &mut context);
         }
         let old_filter = self.node(id).filtered();
-        if old_filter != (effects.filter_blur > 0.) {
+        if old_filter != effects.paints_layer() {
             if old_filter {
                 self.filtered.set(self.filtered.get() - 1);
             } else {
@@ -12085,7 +12100,7 @@ impl Scene {
     #[inline(always)]
     fn filter_changing(&mut self, id: NodeId, effects: &Effects) {
         let old_filter = self.node(id).filtered();
-        if old_filter != (effects.filter_blur > 0.) {
+        if old_filter != effects.paints_layer() {
             if old_filter {
                 self.filtered.set(self.filtered.get() - 1);
             } else {
