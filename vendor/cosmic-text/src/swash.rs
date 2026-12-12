@@ -475,8 +475,15 @@ fn slanted_bold_image(
     let mut outline = scaler.scale_outline(cache_key.glyph_id)?;
     slanted_bold(&mut outline, bold);
     outline.dilate_box(smoothing_dilation(cache_key));
-    let mut scratch = swash::zeno::Scratch::new();
-    Some(Hinted::image(&mut scratch, (outline.points(), outline.verbs()), offset))
+    // zgx: on Linux filled as Skia fills it, as every other outline glyph
+    // there (`skia_image`).
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    return Some(skia_image((outline.points(), outline.verbs()), offset));
+    #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
+    {
+        let mut scratch = swash::zeno::Scratch::new();
+        Some(Hinted::image(&mut scratch, (outline.points(), outline.verbs()), offset))
+    }
 }
 
 /// zgx: the transform synthetic styles take after `embolden` by `bold`:
