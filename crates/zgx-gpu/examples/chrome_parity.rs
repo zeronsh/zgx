@@ -1380,21 +1380,21 @@ fn geometry(
             let mut glyphs = Vec::new();
             for line in &lines {
                 // Each grapheme's left edge, by where it starts in the text
-                // as the page counts (UTF-16 code units). `carets` holds its
-                // edges in logical order: right to left, its start is its
-                // right. Its end is its own where the direction changes after
-                // it (`ends`), the next caret then being the other run's.
+                // as the page counts (UTF-16 code units): the left of its
+                // selection, as the page's script measures it (a Range's
+                // client rects), whichever way its run goes and wherever a
+                // direction changes beside it; in the window's points, as the
+                // node's box.
                 use unicode_segmentation::UnicodeSegmentation;
                 let start = line.range.start;
-                for (k, (at, _)) in text[line.range.clone()].grapheme_indices(true).enumerate() {
-                    let (Some(&a), Some(&b)) = (
-                        line.carets.get(k),
-                        line.ends.get(k).or(line.carets.get(k + 1)),
-                    ) else {
-                        break;
+                for (at, grapheme) in text[line.range.clone()].grapheme_indices(true) {
+                    let from = start + at;
+                    let rects = laid.selection(from..from + grapheme.len());
+                    let Some(left) = rects.iter().map(|r| r.x).reduce(f32::min) else {
+                        continue;
                     };
-                    let index = text[..start + at].encode_utf16().count();
-                    glyphs.push(format!("\"{index}\":{}", a.min(b) * scale));
+                    let index = text[..from].encode_utf16().count();
+                    glyphs.push(format!("\"{index}\":{}", (b.x + left) * scale));
                 }
             }
             if !g.is_empty() {
