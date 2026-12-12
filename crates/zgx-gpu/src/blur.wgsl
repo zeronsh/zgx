@@ -105,7 +105,11 @@ fn along(v:Vertex, step:vec2<i32>)->vec4<f32>{
   w*=ratio;ratio*=q*q;let wa=w;
   w*=ratio;ratio*=q*q;let wb=select(0.,w,i<r);
   if at-i-1>=0&&at+i+1<extent{
-   let offset=axis*(f32(i)+wb/(wa+wb));
+   // Its fraction on a grid of 1/256 texel, a quarter step in: the sample's
+   // place then sums exactly wherever the slot lies in the atlas, so a
+   // sampler weighting in 1/256ths (WARP's) rounds it alike, or cuts it, for
+   // a filter batched or alone.
+   let offset=axis*(f32(i)+(floor(wb/(wa+wb)*256.)+.25)/256.);
    let center=vec2<f32>(o+l)+.5;
    sum+=(textureSampleLevel(source,linear,(center-offset)/size,0.)+textureSampleLevel(source,linear,(center+offset)/size,0.))*(wa+wb);
   }else{
