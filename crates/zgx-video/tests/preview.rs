@@ -110,6 +110,38 @@ fn a_scripts_files_in_memory_list_its_compositions() {
     assert!(why.contains("no video.luau"), "{why}");
 }
 
+/// A file a script names is found among its files however its path is
+/// joined: with `\` on Windows, the files named with `/`.
+#[test]
+fn a_scripts_file_in_memory_is_found_by_either_separator() {
+    let named = |src: &str| {
+        Script::Files {
+        root: "/app/video".into(),
+        files: Rc::from(vec![
+            (
+                "video.luau".to_owned(),
+                SCRIPT
+                    .replacen(
+                        "local video = require(\"@video\")",
+                        &format!(
+                            "local video = require(\"@video\")\nlocal seconds = video.audio_data({src:?}).seconds"
+                        ),
+                        1,
+                    )
+                    .into_bytes(),
+            ),
+            ("sounds/tone.wav".to_owned(), tone()),
+        ]),
+        entry: String::new(),
+    }
+    };
+    for src in ["sounds/tone.wav", "sounds\\tone.wav"] {
+        compositions_of(&named(src), None, &json!({})).unwrap();
+    }
+    let why = compositions_of(&named("sounds/none.wav"), None, &json!({})).unwrap_err();
+    assert!(why.contains("not among the script's files"), "{why}");
+}
+
 #[test]
 fn a_preview_shows_its_compositions_frame_as_its_own_view() {
     let mut ui = Ui::new(400., 300.);

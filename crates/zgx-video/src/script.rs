@@ -241,9 +241,11 @@ impl Script {
                 );
                 let (held, under) = (files.clone(), root.clone());
                 let read: Reader = Rc::new(move |path: &Path| {
+                    // Joined on Windows with `\`; the files are named with `/`.
                     let name = (path.to_str())
                         .and_then(|path| path.strip_prefix(under.as_str()))
-                        .map(|name| name.trim_start_matches('/'));
+                        .map(|name| name.replace('\\', "/"));
+                    let name = name.as_deref().map(|name| name.trim_start_matches('/'));
                     name.and_then(|name| held.iter().find(|(path, _)| path == name))
                         .map(|(_, bytes)| bytes.clone())
                         .ok_or_else(|| format!("{}: not among the script's files", path.display()))
