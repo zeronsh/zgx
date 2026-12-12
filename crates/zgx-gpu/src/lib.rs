@@ -6506,36 +6506,15 @@ macro_rules! text_arm {
         let highlight = $scene.text_highlight($item.id);
         if let Some(highlight) = highlight {
             let cull = (!whole).then(|| snap_out($clip, $this.scale));
-            if highlight.radius > 0. {
-                push_highlight(
-                    &mut $quads,
-                    highlight,
-                    (x, y),
-                    $this.scale,
-                    $item.effects.opacity,
-                    $item.effects.edge_fade,
-                    cull,
-                );
-            } else {
-                $quads.extend(highlight.rects.iter().filter_map(|r| {
-                    let rect = Rect::new($bounds.x + r.x, $bounds.y + r.y, r.width, r.height);
-                    if let Some(limit) = cull
-                        && rect_outside(rect, limit)
-                    {
-                        return None;
-                    }
-                    Some(Quad {
-                        rect: [rect.x, rect.y, rect.width, rect.height],
-                        uv: [0.; 4],
-                        color: rgba(highlight.color, $item.effects.opacity),
-                        fade: $fade,
-                        options: [$item.effects.edge_fade, 0., 0., 0.],
-                        shape: [0.; 4],
-                        border: [0.; 4],
-                        mask: NO_MASK,
-                    })
-                }));
-            }
+            push_selection(
+                &mut $quads,
+                highlight,
+                $bounds,
+                $this.scale,
+                &$item.effects,
+                $fade,
+                cull,
+            );
         }
         // Its selected glyphs, in the selected-text colour.
         let selected = highlight.filter(|h| h.text_color.is_some());
@@ -23166,6 +23145,45 @@ fn push_highlight(
             return None;
         }
         Some(quad)
+    }));
+}
+/// A text's selection under its glyphs: rounded (`push_highlight`) or
+/// square, its rects' edges each on its own device pixel as Blink snaps a
+/// selection's (`TextHighlight::device_rects`). From where the node lies
+/// (`bounds`), not its glyphs' snapped origin. Out of line: most text shows
+/// none, and its frames run none of it.
+#[cold]
+#[inline(never)]
+fn push_selection(
+    quads: &mut Vec<Quad>,
+    highlight: &zgx::scene::TextHighlight,
+    bounds: Rect,
+    scale: f32,
+    effects: &zgx::scene::Effects,
+    fade: [f32; 4],
+    cull: Option<Rect>,
+) {
+    let (x, y, opacity, edge_fade) = (bounds.x, bounds.y, effects.opacity, effects.edge_fade);
+    if highlight.radius > 0. {
+        return push_highlight(quads, highlight, (x, y), scale, opacity, edge_fade, cull);
+    }
+    let color = rgba(highlight.color, opacity);
+    quads.extend(highlight.device_rects(x, y, scale).filter_map(|rect| {
+        if let Some(limit) = cull
+            && rect_outside(rect, limit)
+        {
+            return None;
+        }
+        Some(Quad {
+            rect: [rect.x, rect.y, rect.width, rect.height],
+            uv: [0.; 4],
+            color,
+            fade,
+            options: [edge_fade, 0., 0., 0.],
+            shape: [0.; 4],
+            border: [0.; 4],
+            mask: NO_MASK,
+        })
     }));
 }
 /// A text node's marks: as shapes, as a selection is, if they were set so
