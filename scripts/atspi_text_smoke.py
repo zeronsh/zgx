@@ -16,6 +16,9 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
   editable  The entry is AT-SPI's EditableText, as GTK's is, and inserts,
             deletes, copies, cuts, pastes and sets its text through it, the
             app's own text changing each time (before, no EditableText).
+  activate  The entry's and the password field's one action is
+            "activate", as a GtkEntry's is, and does what Return in it
+            does (before, no action).
   drop-down The drop-down tells its choice (its `valuetext`, as GTK4's
             does), which Orca says on focus ("combo box, Apple", as for
             GTK3's), and opens by its one action, as GTK's press does
@@ -58,7 +61,7 @@ import sys
 import time
 from platform_smoke import private_runtime, stop, wait_for_wm
 
-CHECKS = ("password", "text", "editable", "drop-down", "combo", "attributes", "rich", "heading", "states", "orca-keys")
+CHECKS = ("password", "text", "editable", "activate", "drop-down", "combo", "attributes", "rich", "heading", "states", "orca-keys")
 
 
 class Session:
@@ -347,6 +350,28 @@ def check_editable(s, report):
             failures.append(f"{name}: the entry reads {s.field_log()!r}, not {want!r}")
             break
     report.update(editable_failures=failures)
+    assert not failures, "; ".join(failures)
+
+
+def check_activate(s, report):
+    """GTK4 and GTK3: an entry's and a password entry's one action is
+    "activate", which does what Return in it does."""
+    Atspi, failures, names = s.Atspi, [], {}
+    for name, which in (("Survey entry", "entry"), ("Survey password", "password")):
+        node = s.find(name)
+        actions = ([Atspi.Action.get_action_name(node, i) for i in range(Atspi.Action.get_n_actions(node))]
+                   if "Action" in node.get_interfaces() else [])
+        names[which] = actions
+        if actions != ["activate"]:
+            failures.append(f"the {which}'s actions are {actions}, not ['activate']")
+            continue
+        s.step(lambda node=node: Atspi.Action.do_action(node, 0))
+        try:
+            s.wait_for(lambda: f"FIELD activated {which}" in s.app_log.read_text(errors="replace"),
+                       f"the {which} activated", 5)
+        except AssertionError as error:
+            failures.append(str(error))
+    report.update(field_actions=names)
     assert not failures, "; ".join(failures)
 
 
