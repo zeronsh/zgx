@@ -35,10 +35,10 @@
 //! every tick, over rows of content: the whole card repaints each frame, as
 //! a settings page's does.
 //!
-//! `ZGX_MODE=images`: four 1024×768 photos, each drawn at 400×300 and as
-//! twelve 96×72 thumbnails over them (held with mip levels, each draw
-//! sampling between two), all moved a pixel every tick: every frame samples
-//! every image again.
+//! `ZGX_MODE=images`: four 1024×768 photos, each drawn at 320×240 and as
+//! twelve 80×60 thumbnails over them (held with mip levels; at 2x each draw
+//! samples between two, 1.6 times a level smaller than its level), all moved
+//! a pixel every tick: every frame samples every image again.
 use std::hash::{Hash, Hasher};
 use zgx::widgets::Ui;
 use zgx_gpu::GpuRenderer;
@@ -433,7 +433,7 @@ fn photos(ui: &Ui) -> (String, Advance) {
     let all = scene.append(root, NodeKind::Container(Layout::Overlay), Style::default());
     let photos: Vec<Arc<ImageData>> = (0..4_u32)
         .map(|i| {
-            let pixels = (0..1024 * 768_u32)
+            let pixels: Vec<u8> = (0..1024 * 768_u32)
                 .flat_map(|p| {
                     let (x, y) = (p % 1024, p / 1024);
                     let wave = ((x * 7 + y * 3 + i * 50) % 256) as u8;
@@ -457,11 +457,11 @@ fn photos(ui: &Ui) -> (String, Advance) {
     };
     for (i, photo) in photos.iter().enumerate() {
         let (x, y) = ((i % 2) as f32 * 440. + 40., (i / 2) as f32 * 340. + 20.);
-        place(photo, (x, y, 400., 300.));
+        place(photo, (x, y, 320., 240.));
     }
     for at in 0..48 {
         let (x, y) = ((at % 8) as f32 * 118. + 8., (at / 8) as f32 * 118. + 8.);
-        place(&photos[at % 4], (x, y, 96., 72.));
+        place(&photos[at % 4], (x, y, 80., 60.));
     }
     drop(scene);
     let advance = move |ui: &Ui, tick: usize| {
