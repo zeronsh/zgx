@@ -92,10 +92,9 @@ impl LayoutGlyph {
     pub fn physical(&self, offset: (f32, f32), scale: f32) -> PhysicalGlyph {
         let x_offset = self.font_size * self.x_offset;
         let y_offset = self.font_size * self.y_offset;
-        // zgx: synthetic bold's stroke follows the size before the scale.
         let mut flags = self.cache_key_flags;
         if flags.contains(CacheKeyFlags::FAKE_BOLD) {
-            flags = flags.with_fake_bold_level(self.font_size);
+            flags = fake_bold_level(flags, self.font_size, scale);
         }
 
         let (cache_key, x, y) = CacheKey::new(
@@ -113,6 +112,18 @@ impl LayoutGlyph {
 
         PhysicalGlyph { cache_key, x, y }
     }
+}
+
+/// zgx: `flags` with synthetic bold's stroke for a glyph of `font_size`
+/// drawn at `scale`: it follows the size Skia is given, the size after the
+/// scale, as Blink zooms the font by the device scale (measured against
+/// Chrome on Linux and macOS; Windows' Blink takes the same path, not
+/// measured). Out of line: few glyphs are synthetic bold, and `physical`
+/// runs for every glyph drawn.
+#[cold]
+#[inline(never)]
+fn fake_bold_level(flags: CacheKeyFlags, font_size: f32, scale: f32) -> CacheKeyFlags {
+    flags.with_fake_bold_level(font_size * scale)
 }
 
 /// A line of laid out glyphs

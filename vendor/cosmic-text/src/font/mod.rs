@@ -55,11 +55,21 @@ pub struct Font {
     id: fontdb::ID,
     monospace_fallback: Option<FontMonospaceFallback>,
     pub(crate) italic_or_oblique: bool,
-    /// zgx: whether it is bold at the weight it is instanced at, 600 or
-    /// more: a static face's own weight, a variable face's `wght` as far as
-    /// its axis reaches. Text asking more than 500 of a face that isn't is
-    /// emboldened (`CacheKeyFlags::FAKE_BOLD`).
-    pub(crate) bold: bool,
+    /// zgx: the weight it is instanced at: a static face's own weight, a
+    /// variable face's `wght` as far as its axis reaches. Text asking more
+    /// than it is emboldened by Blink's rules (`fake_bold`, shape.rs:
+    /// `CacheKeyFlags::FAKE_BOLD`).
+    pub(crate) weight: u16,
+    /// zgx: the least weight asked of it that may be emboldened, by either
+    /// of the platform's rules (`fake_bold`, shape.rs): text asking less (most
+    /// text, regular of a regular) is shaped with one comparison.
+    pub(crate) bold_from: u16,
+    /// zgx: the generic families the database names it for (`GENERICS`'
+    /// bits), for `is_of`: on Linux, where synthetic bold differs for a
+    /// family's own face and a fallback's (`fake_bold`, shape.rs). Taken as it
+    /// loads, so a generic family renamed after
+    /// (`Database::set_sans_serif_family`) isn't seen by fonts already made.
+    generics: u8,
     /// zgx: whether it has an optical size axis (`opsz`).
     optical: bool,
     /// zgx: whether its advances follow the size by a tracking table
@@ -130,6 +140,22 @@ impl Font {
     /// Text. Only on macOS; elsewhere such a face gives no font.
     pub fn needs_platform_outlines(&self) -> bool {
         self.platform_outlines
+    }
+
+    /// zgx: whether it is a face of `family` (one of its names, or the
+    /// generic family's as the database named it when it loaded), not a
+    /// fallback's. Its names are read from its `name` table when asked, as
+    /// fontdb names a face (`family_names`): only text asking for more weight
+    /// than it may have asks (`Font::bold_from`).
+    pub(crate) fn is_of(&self, family: fontdb::Family<'_>) -> bool {
+        match family {
+            fontdb::Family::Name(name) => FontRef::from_index(self.data(), self.data.index)
+                .is_ok_and(|font| family_names(&font, |own| same_name(own, name))),
+            generic => GENERICS
+                .iter()
+                .position(|known| *known == generic)
+                .is_some_and(|bit| self.generics & (1 << bit) != 0),
+        }
     }
 
     /// zgx: whether it has color glyphs (`COLR`, `CBDT` or `sbix`), as an
@@ -229,14 +255,13 @@ impl Font {
         // lifetime of the face data.
         let font_ref = FontRef::from_index((*data).as_ref(), info.index).ok()?;
         let has_optical = font_ref.axes().iter().any(|axis| axis.tag() == Tag::new(b"opsz"));
-        let bold = font_ref
+        let instanced = font_ref
             .axes()
             .iter()
             .find(|axis| axis.tag() == Tag::new(b"wght"))
-            .map_or(f32::from(info.weight.0), |axis| {
-                crate::clamp_to_axis(f32::from(weight.0), axis.min_value(), axis.max_value())
-            })
-            >= 600.;
+            .map_or(info.weight.0, |axis| {
+                crate::clamp_to_axis(f32::from(weight.0), axis.min_value(), axis.max_value()) as u16
+            });
         let location = if optical > 0 {
             font_ref.axes().location([
                 (Tag::new(b"wght"), weight.0 as f32),
@@ -356,6 +381,7 @@ impl Font {
                 harfrust::ShaperData::new(&font_ref),
             )
         };
+        let generics = generics_of(db, info);
 
         Some(Self {
             id: info.id,
@@ -395,9 +421,62 @@ impl Font {
             .ok()?,
             data: FontData::new(Blob::new(data), info.index),
             italic_or_oblique: info.style == Style::Italic || info.style == Style::Oblique,
-            bold,
+            weight: instanced,
+            bold_from: crate::shape::bold_from(instanced),
+            generics,
         })
     }
+}
+
+/// zgx: the generic families a face may be the database's for, as
+/// `Font::generics`' bits.
+const GENERICS: [fontdb::Family<'static>; 5] = [
+    fontdb::Family::Serif,
+    fontdb::Family::SansSerif,
+    fontdb::Family::Cursive,
+    fontdb::Family::Fantasy,
+    fontdb::Family::Monospace,
+];
+
+/// zgx: the generic families `db` names `info` for (`Font::generics`),
+/// where synthetic bold asks (Linux); elsewhere none.
+fn generics_of(db: &fontdb::Database, info: &fontdb::FaceInfo) -> u8 {
+    if cfg!(any(target_vendor = "apple", windows)) {
+        return 0;
+    }
+    let named = |name: &str| info.families.iter().any(|(own, _)| own.eq_ignore_ascii_case(name));
+    (GENERICS.iter().enumerate())
+        .filter(|(_, generic)| named(db.family_name(generic)))
+        .fold(0, |bits, (bit, _)| bits | 1 << bit)
+}
+
+/// zgx: whether `is` holds for one of `font`'s family names as fontdb takes
+/// them (`FaceInfo::families`): its typographic family's (name ID 16), or
+/// its family's (1) if it has none.
+fn family_names(font: &FontRef<'_>, mut is: impl FnMut(skrifa::string::Chars<'_>) -> bool) -> bool {
+    let mut any = false;
+    use skrifa::string::StringId;
+    for id in [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME] {
+        for name in font.localized_strings(id) {
+            any = true;
+            if is(name.chars()) {
+                return true;
+            }
+        }
+        if any {
+            return false;
+        }
+    }
+    false
+}
+
+/// zgx: whether `own` and `name` are the same name, ASCII case aside, as
+/// fontdb matches family names.
+fn same_name(own: impl Iterator<Item = char>, name: &str) -> bool {
+    let mut name = name.chars();
+    own.map(|own| name.next().is_some_and(|other| own.eq_ignore_ascii_case(&other)))
+        .all(|same| same)
+        && name.next().is_none()
 }
 
 /// zgx: `Font::color` once looked up.
