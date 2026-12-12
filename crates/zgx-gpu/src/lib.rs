@@ -1029,6 +1029,17 @@ struct QuadPipelines {
     /// the first is needed.
     warm: warm::Warming<warm::Quads>,
 }
+/// Shadow tiles a frame refused for want of credit (`retry_shadow_tile`).
+#[derive(Default)]
+struct ShadowTileRetry {
+    /// The frame `now` is of.
+    frame: u64,
+    /// Refused the frame before `frame`, and in `frame`.
+    last: Vec<u64>,
+    now: Vec<u64>,
+    /// What `frame`'s retried tiles may still take.
+    credit: u32,
+}
 /// The polyline strokes' module (draw.wgsl and polyline.wgsl), its layout
 /// (the quads' groups, and their points as group 2) and its pipeline into
 /// the retained target: made when a frame first draws one.
@@ -6151,6 +6162,9 @@ pub struct GpuRenderer {
     /// more texels new tiles may take before a frame wants none: a quarter
     /// of the atlas (`shadow_tile`).
     shadow_tile_credit: (u64, u32),
+    /// Tiles refused for want of that credit, made the frame after if still
+    /// wanted (`retry_shadow_tile`): none until one is refused.
+    shadow_tile_retry: Option<Box<ShadowTileRetry>>,
     /// Whether this frame's shadows read a corner tile (`shadow_tile`).
     shadows_tiled: bool,
     /// Frame of the last atlas recycle, to detect thrashing.
@@ -6945,6 +6959,7 @@ impl GpuRenderer {
             blur_pipelines: None,
             image_cells: FxHashMap::default(),
             shadow_tile_credit: (0, 259 * 259),
+            shadow_tile_retry: None,
             shadows_tiled: false,
             // As if last recycled long ago: the first fill recycles.
             atlas_recycled_at: 0_u64.wrapping_sub(ATLAS_THRASH_FRAMES),
@@ -18576,19 +18591,24 @@ impl GpuRenderer {
                 // atlas room): in frames one after another, new tiles take a
                 // quarter of the atlas at most (or one of the largest, 2 × 128
                 // texels and their gutter), and past it shadows take the
-                // erfc's cover (0) until a frame wants none. The atlas never
+                // erfc's cover (0) until a frame wants none, or one wants it
+                // again the frame after (`retry_shadow_tile`). The atlas never
                 // starts over for them, glyphs and all.
                 let (wanted, credit) = self.shadow_tile_credit;
+                let fresh = (self.atlas_size.max(INITIAL_ATLAS).pow(2) / 4).max(259 * 259);
                 let credit = match self.frame.wrapping_sub(wanted) > 1 {
-                    true => (self.atlas_size.max(INITIAL_ATLAS).pow(2) / 4).max(259 * 259),
+                    true => fresh,
                     false => credit,
                 };
                 let texels = (2 * side + 3).pow(2);
                 if texels > credit {
                     self.shadow_tile_credit = (self.frame, 0);
-                    return (0., [0.; 2]);
+                    if !self.retry_shadow_tile(key, texels, fresh) {
+                        return (0., [0.; 2]);
+                    }
+                } else {
+                    self.shadow_tile_credit = (self.frame, credit - texels);
                 }
-                self.shadow_tile_credit = (self.frame, credit - texels);
                 let tile = match small {
                     None => decoration::shadow_tile(corners, sigma, side, false),
                     Some((width, height)) => {
@@ -18627,6 +18647,42 @@ impl GpuRenderer {
         };
         self.shadows_tiled = true;
         ((side - 1) as f32, [-(x as f32 + 0.5), -(y as f32 + 0.5)])
+    }
+    /// Whether a shadow's tile `key` of `texels`, refused new tiles' credit,
+    /// is made all the same: wanted again the frame after it was refused, it
+    /// is a shadow's holding still, not a blur moving frame by frame (each
+    /// frame's a new tile), and such tiles have a credit of their own, as
+    /// much again each frame. Otherwise it is noted for the frame after,
+    /// and a frame is asked for (drawn whole: the shadow's box changed
+    /// nothing) when this is the first frame refusing any, or the tile was
+    /// refused the frame before too: a still scene with more shadows than a
+    /// frame's credit gets them all over a few frames, while a moving blur's
+    /// frames, drawn anyway, ask for none.
+    #[cold]
+    #[inline(never)]
+    fn retry_shadow_tile(&mut self, key: u64, texels: u32, fresh: u32) -> bool {
+        let frame = self.frame;
+        let retry = self.shadow_tile_retry.get_or_insert_default();
+        if retry.frame != frame {
+            retry.last = match retry.frame.wrapping_add(1) == frame {
+                true => std::mem::take(&mut retry.now),
+                false => Vec::new(),
+            };
+            retry.now.clear();
+            retry.credit = fresh;
+            retry.frame = frame;
+        }
+        let again = retry.last.contains(&key);
+        if again && texels <= retry.credit {
+            retry.credit -= texels;
+            return true;
+        }
+        retry.now.push(key);
+        if again || retry.last.is_empty() {
+            self.images_awaited = true;
+            zgx::image::wake_waiting();
+        }
+        false
     }
     /// A cell of the atlas as `atlas_cell` takes one, its texels from an
     /// even column and row: `fill` pushes the cell's texels, its `rows` of
