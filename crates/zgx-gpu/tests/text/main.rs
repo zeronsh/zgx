@@ -59,6 +59,8 @@ mod low_density_text;
 mod nearest_weight;
 #[path = "../no_area_text.rs"]
 mod no_area_text;
+#[path = "../overflow_wrap.rs"]
+mod overflow_wrap;
 #[path = "../rtl_editors.rs"]
 mod rtl_editors;
 #[path = "../span_box.rs"]

@@ -1165,6 +1165,12 @@ outline_style_followed :: #force_inline proc(s: Str) -> Group {return followed(.
 outline_style :: proc {outline_style_text, outline_style_followed}
 
 @(private = "file")
+overflow_wrap_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Overflow_Wrap, v)}
+@(private = "file")
+overflow_wrap_followed :: #force_inline proc(s: Str) -> Group {return followed(.Overflow_Wrap, TAG_STATE_STR, rawptr(s))}
+overflow_wrap :: proc {overflow_wrap_text, overflow_wrap_followed}
+
+@(private = "file")
 wrap_on :: #force_inline proc(on := true) -> Prop {return flag(.Wrap, on)}
 @(private = "file")
 wrap_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Wrap, v)}

@@ -2645,6 +2645,10 @@ export type Styles = {
 	-- below the baseline the line sits.
 	underline: boolean?,
 	underline_offset: Num?,
+	-- Where a word too wide for its line breaks (CSS's `overflow-wrap`,
+	-- inherited): between characters ("break_word", the default), never
+	-- ("normal": it overflows), or anywhere, its min-content a character.
+	overflow_wrap: ("normal" | "break_word" | "anywhere")?,
 	-- The language its text is in (HTML's `lang`): "ja", "zh-TW".
 	lang: string?,
 	-- Its rounded box, where it is each frame, read by layer shaders asking
@@ -2852,6 +2856,8 @@ export type StyleProps = {
 	-- below the baseline the line sits.
 	underline: Reactive<boolean>?,
 	underline_offset: Reactive<Num>?,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Reactive<"normal" | "break_word" | "anywhere">?,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -3374,6 +3380,8 @@ export type Props = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -3834,6 +3842,7 @@ export type Props_tabular = Reactive<boolean>?
 export type Props_font_features = Reactive<string>?
 export type Props_underline = Reactive<boolean>?
 export type Props_underline_offset = Reactive<Num>?
+export type Props_overflow_wrap = Reactive<"normal" | "break_word" | "anywhere">?
 export type Props_lang = Reactive<string>?
 export type Props_geometry = string?
 export type Props_x = Reactive<number>?
@@ -4131,6 +4140,8 @@ export type ContainerProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -4627,6 +4638,8 @@ export type GlassProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -5132,6 +5145,8 @@ export type ScrollProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -5654,6 +5669,8 @@ export type TextProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -6135,6 +6152,8 @@ export type MarkdownViewProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -6718,6 +6737,8 @@ export type RichProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -7193,6 +7214,8 @@ export type ImageProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -7685,6 +7708,8 @@ export type SvgProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -8288,6 +8313,8 @@ export type Scene3DProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -8786,6 +8813,8 @@ export type CanvasProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -9293,6 +9322,8 @@ export type CheckboxProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -9778,6 +9809,8 @@ export type InputProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -10472,6 +10505,8 @@ export type ProgressProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -10948,6 +10983,8 @@ export type SliderProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -11439,6 +11476,8 @@ export type SegmentedProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -11926,6 +11965,8 @@ export type StepperProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -12414,6 +12455,8 @@ export type DisclosureProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -12913,6 +12956,8 @@ export type AccordionProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -13388,6 +13433,8 @@ export type SectionProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -13884,6 +13931,8 @@ export type SeparatorProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -14365,6 +14414,8 @@ export type TabsProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -14868,6 +14919,8 @@ export type TreeProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -15367,6 +15420,8 @@ export type DataGridProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -15862,6 +15917,8 @@ export type CalendarProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -16350,6 +16407,8 @@ export type DatePickerProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -16836,6 +16895,8 @@ export type TimeFieldProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -17321,6 +17382,8 @@ export type ComboboxProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -17814,6 +17877,8 @@ export type CommandPaletteProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -18295,6 +18360,8 @@ export type SelectProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -18783,6 +18850,8 @@ export type SplitProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -19327,6 +19396,8 @@ export type ListProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -19902,6 +19973,8 @@ export type LayerProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -20397,6 +20470,8 @@ export type ModalProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -20910,6 +20985,8 @@ export type PopoverProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -21433,6 +21510,8 @@ export type MenuItemProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -21913,6 +21992,8 @@ export type SubmenuProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -22417,6 +22498,8 @@ export type WebViewProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -22934,6 +23017,8 @@ export type TerminalProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -23410,6 +23495,8 @@ export type HostViewProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -23886,6 +23973,8 @@ export type SlotProps = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -24462,6 +24551,8 @@ export type EachOptions = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
@@ -24953,6 +25044,8 @@ export type PresenceOptions = {
 	-- below the baseline the line sits.
 	underline: Props_underline,
 	underline_offset: Props_underline_offset,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Props_overflow_wrap,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
