@@ -71,6 +71,7 @@ pub(super) const AREA: Area = Area {
         ("CONFINED", kind::CONFINED),
         ("SCROLLBAR", kind::SCROLLBAR),
         ("SIZED_LIST", kind::SIZED_LIST),
+        ("PORTABLE", kind::PORTABLE),
     ],
     extras: &[
         ("SCROLL_OFFSET", extra::SCROLL_OFFSET),
@@ -109,6 +110,7 @@ pub(super) const AREA: Area = Area {
         ("LIST_STICKY", extra::LIST_STICKY),
         ("LIST_STICKY_TOP", extra::LIST_STICKY_TOP),
         ("LIST_ESTIMATE", extra::LIST_ESTIMATE),
+        ("PORTABLE_KEY", extra::PORTABLE_KEY),
     ],
 };
 
@@ -149,6 +151,11 @@ pub mod kind {
     /// (`extra::LIST_ESTIMATE`): a script's `ui.list` with `heights`,
     /// `sticky` or `estimate`.
     pub const SIZED_LIST: u16 = AT + 10;
+    /// Its child, moved with its nodes and state rather than made again
+    /// when a build takes it out and mounts the same key
+    /// (`extra::PORTABLE_KEY`) elsewhere before the next frame
+    /// (`compose::portable`).
+    pub const PORTABLE: u16 = AT + 11;
 }
 /// This area's properties.
 pub mod extra {
@@ -249,6 +256,8 @@ pub mod extra {
     /// [`super::EstimateFn`], asked again for the rows not shown as the
     /// width changes.
     pub const LIST_ESTIMATE: u16 = AT + 35;
+    /// A portable's key (text): one mount per key at a time.
+    pub const PORTABLE_KEY: u16 = AT + 36;
 }
 
 /// A sized list's rows' heights: `count` written at `out`, by place.
@@ -285,6 +294,20 @@ pub(super) fn list_option(prop: u16) -> bool {
             | events::ON_AT_END
             | text::ROW_TEXT
     )
+}
+
+/// A portable `child` under its key (`extra::PORTABLE_KEY`, else none).
+///
+/// # Safety
+/// As [`crate::native::build`]'s.
+#[cold]
+unsafe fn portable_of(own: &[RawProp], child: View) -> View {
+    let key = own
+        .iter()
+        .find(|p| p.prop == extra::PORTABLE_KEY && p.tag == tag::STR)
+        // SAFETY: the caller's.
+        .map_or("", |p| unsafe { str_of(p) });
+    zgx::compose::portable(key, child)
 }
 
 /// The theme a subtree takes now: a `ThemeOverride` zgx-c made, live for
@@ -325,7 +348,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
         kind::EACH => unsafe { each_of(own) },
         kind::SCROLLBAR => unsafe { scrollbar_of(own) },
         kind::SIZED_LIST => unsafe { sized_list_of(own) },
-        kind::CONFINED => {
+        kind::CONFINED | kind::PORTABLE => {
             let kid = (raw.kids_len > 0)
                 .then(|| tree.kids.get(raw.kids as usize).copied())
                 .flatten()
@@ -334,8 +357,13 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
             let child = kid.map_or_else(div, |kid| unsafe {
                 crate::native::made::<COMPOSED>(tree, kid as usize)
             });
+            let view = match raw.kind {
+                kind::CONFINED => confined(child),
+                // SAFETY: the caller's.
+                _ => unsafe { portable_of(own, child) },
+            };
             return Some(Made {
-                view: confined(child),
+                view,
                 kids_made: true,
             });
         }
@@ -676,6 +704,57 @@ unsafe fn switch_of(own: &[RawProp]) -> View {
 /// # Safety
 /// As [`crate::native::build`]'s.
 unsafe fn each_of(own: &[RawProp]) -> View {
+    // SAFETY: the caller's.
+    unsafe { each_through(own, None) }
+}
+
+/// `each_of` for a list selectors name: its words (its items', its keys or
+/// its places) pass through the `items` filters native owners and scripts
+/// add at it, followed, rows made for what they give back.
+///
+/// # Safety
+/// As [`crate::native::build`]'s.
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn each_filtered(own: &[RawProp], filtering: &crate::points::Filtering) -> View {
+    // SAFETY: the caller's.
+    unsafe { each_through(own, Some(filtering.clone())) }
+}
+
+/// `words` through the `items` filters at `filtering`'s mount point, as
+/// numbers: what comes back that is a whole number from 0 is a word.
+#[cold]
+#[inline(never)]
+fn items_through(words: Vec<u64>, filtering: &crate::points::Filtering) -> Vec<u64> {
+    use crate::Value;
+    let entries = filtering.borrow().clone();
+    let Some(entries) = entries else {
+        return words;
+    };
+    let entries = entries();
+    if !crate::points::filters(&entries, crate::node::Filtered::Items) {
+        return words;
+    }
+    let list: Vec<Value> = words.iter().map(|&w| Value::Num(w as f64)).collect();
+    match crate::points::filtered(
+        &entries,
+        crate::node::Filtered::Items,
+        Value::List(list.as_slice().into()),
+    ) {
+        Value::List(back) => back
+            .iter()
+            .filter_map(|v| match v {
+                Value::Num(n) if n.is_finite() && *n >= 0. && n.fract() == 0. => Some(*n as u64),
+                _ => None,
+            })
+            .collect(),
+        _ => words,
+    }
+}
+
+/// # Safety
+/// As [`crate::native::build`]'s.
+unsafe fn each_through(own: &[RawProp], filtering: Option<crate::points::Filtering>) -> View {
     let (mut fixed, mut state, mut row, mut keys, mut keyed_row) = (0, None, None, None, None);
     let mut list = None;
     for p in own {
@@ -704,9 +783,13 @@ unsafe fn each_of(own: &[RawProp]) -> View {
         Some(state) => state.get().max(0) as usize,
         None => fixed,
     };
+    let through = move |words: Vec<u64>| match &filtering {
+        Some(filtering) => items_through(words, filtering),
+        None => words,
+    };
     if let (Some(list), Some(keyed_row)) = (list, keyed_row) {
         // SAFETY: the caller's.
-        return unsafe { each_keyed(move || list.with(Vec::clone), keyed_row) };
+        return unsafe { each_keyed(move || through(list.with(Vec::clone)), keyed_row) };
     }
     match (keys, keyed_row, row) {
         // SAFETY: the caller's.
@@ -716,7 +799,7 @@ unsafe fn each_of(own: &[RawProp]) -> View {
                     let mut now = vec![0; count()];
                     // Room for every key.
                     keys(data, user, now.len() as u64, now.as_mut_ptr());
-                    now
+                    through(now)
                 },
                 keyed_row,
             )
@@ -724,7 +807,7 @@ unsafe fn each_of(own: &[RawProp]) -> View {
         // A row by place: its index its key, so a row stays as others are
         // added after it.
         (_, _, Some(row)) => keyed(
-            move || (0..count() as u64).collect::<Vec<_>>(),
+            move || through((0..count() as u64).collect::<Vec<_>>()),
             // SAFETY: the caller's: the function lives as long as the view.
             move |index, cx| unsafe { row_view(cx, row, index) },
         ),

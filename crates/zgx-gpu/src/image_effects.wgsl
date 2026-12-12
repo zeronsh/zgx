@@ -91,11 +91,25 @@ fn dithered(v:Out)->vec4<f32> {
 // An image effect's draw: its effect quads' texel worked out here, then
 // shaded as any quad (corners, fades, clips, colour filters); its other
 // quads as `shade` draws them.
+// A layer turned off the right angles, rasterized at twice its scale
+// (`tilted`, `options.w` -2): four samples a quarter of a pixel either way
+// of the pixel's centre along the layer's own axes, so an edge drawn in it
+// ramps over one pixel at any angle as Chrome's turned edges do, and its
+// text, rasterized finer, is antialiased once (sampled once at its scale,
+// a glyph's texels blur over two pixels).
+fn supersampled(v:Out)->vec4<f32> {
+ let dx=dpdxFine(v.uv); let dy=dpdyFine(v.uv);
+ let x=vec2(length(vec2(dx.x,dy.x))*.25,0.); let y=vec2(0.,length(vec2(dx.y,dy.y))*.25);
+ let s=textureSampleLevel(atlas,tex_sampler,v.uv-x-y,0.)+textureSampleLevel(atlas,tex_sampler,v.uv+x-y,0.)
+  +textureSampleLevel(atlas,tex_sampler,v.uv-x+y,0.)+textureSampleLevel(atlas,tex_sampler,v.uv+x+y,0.);
+ return s*.25;
+}
 @fragment fn zgx_image_effect(input:Out)->@location(0) vec4<f32> {
  if input.options.y<=2. {return shade(input);}
  var v=input;
  var tex:vec4<f32>;
- if v.options.w<-.5 {tex=characters(v); v.color=vec4(1.,1.,1.,v.color.a);}
+ if v.options.w<-1.5 {tex=supersampled(v);}
+ else if v.options.w<-.5 {tex=characters(v); v.color=vec4(1.,1.,1.,v.color.a);}
  else {tex=dithered(v);}
- return shade_texel(v,tex,true);
+ return shade_texel(v,tex,true,true);
 }

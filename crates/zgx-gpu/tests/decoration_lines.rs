@@ -1,0 +1,304 @@
+//! Underlines and line-throughs are drawn where and as thick as Chrome draws
+//! them, in device pixels at 1x and 2x (the parity harness's decoration
+//! scenes): an underline a pixel below the baseline, or half its thickness
+//! where that is more; a line-through centred a third of the font's ascent
+//! above it; each on whole rows, its thickness rounded down. Before, an
+//! underline sat a tenth of the font size below the baseline and a
+//! line-through three tenths above, at fractions of a pixel, each drawn as
+//! two rows at part strength.
+use std::sync::Arc;
+use zgx::rich_text::{Decoration, LineStyle, RichText, TextRun};
+use zgx::scene::{Color, NodeKind, Scene, Style};
+use zgx::text_layout::{FontFamily, FontStyle, LineHeight, TextUnderline};
+use zgx_gpu::{GpuRenderer, text::FontData};
+
+const GEIST: &[u8] = include_bytes!("fonts/GeistVariable-subset.ttf");
+
+fn geist(line: Option<f32>) -> FontStyle {
+    FontStyle {
+        family: FontFamily::Named("Geist".into()),
+        line_height: line.map_or(LineHeight::default(), LineHeight::px),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn plain_underlines_sit_where_chrome_draws_them() {
+    let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
+    let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
+    let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
+    let text: Arc<str> = "Retained".into();
+    // Size, line height (`None`: normal), scale, offset, and the line's top
+    // row and rows below the text's top, as Chrome draws
+    // `text-decoration: underline` (`text-underline-offset`).
+    for (size, line, scale, offset, top, rows) in [
+        (13., None, 1., None, 14., 1.),
+        (16., None, 1., None, 17., 1.),
+        (28., None, 1., None, 30., 2.),
+        (13., Some(20.), 1., None, 15., 1.),
+        (18., None, 2., None, 38., 3.),
+        (32., Some(40.), 2., None, 66., 6.),
+        (13., None, 1., Some(3.), 16., 1.),
+        (16., None, 2., Some(3.), 38., 3.),
+    ] {
+        let font = FontStyle {
+            underline: Some(TextUnderline::new(offset)),
+            ..geist(line)
+        };
+        let (_, underlines, _) = zgx_gpu::plain_glyph_places(
+            &mut fonts, &mut cache, &text, size, &font, 1_000., 100., scale,
+        )
+        .expect("plain text");
+        let at = |v: f32| (v * scale * 1000.).round() / 1000.;
+        let got: Vec<_> = underlines.iter().map(|r| (at(r.y), at(r.height))).collect();
+        assert_eq!(
+            got,
+            vec![(top, rows)],
+            "{size} px in {line:?} at {scale}x, offset {offset:?}"
+        );
+    }
+}
+
+#[test]
+fn rich_lines_sit_where_chrome_draws_them() {
+    let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
+    let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
+    let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
+    // Size, scale, thickness, strike, and the line's top and rows from the
+    // baseline, as Chrome draws `text-decoration-thickness` px of each.
+    for (size, scale, thickness, strike, top, rows) in [
+        (16., 1., 1., false, 1., 1.),
+        (16., 2., 1., false, 1., 2.),
+        (16., 1., 2., false, 1., 2.),
+        (16., 1., 3., false, 2., 3.),
+        (24., 2., 2., false, 2., 4.),
+        // Geist's ascent is 1.005 em: 16 px is 16 pixels' ascent.
+        (16., 1., 1., true, -6., 1.),
+        (16., 2., 1., true, -12., 2.),
+        (32., 1., 3., true, -12., 3.),
+        (24., 1., 2., true, -9., 2.),
+    ] {
+        let line = Decoration::new(thickness);
+        let rich = RichText::new(
+            "Retained",
+            vec![TextRun {
+                range: 0..8,
+                font: geist(None),
+                font_size: size,
+                underline: (!strike).then_some(line),
+                strikethrough: strike.then_some(line),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let (glyphs, decorations, _) =
+            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., scale);
+        let baseline = glyphs[0].2;
+        let at = |v: f32| (v * scale * 1000.).round() / 1000.;
+        let got: Vec<_> = decorations
+            .iter()
+            .map(|d| (at(d.bounds.y) - baseline, at(d.bounds.height)))
+            .collect();
+        assert_eq!(
+            got,
+            vec![(top, rows)],
+            "{size} px at {scale}x, {thickness} thick, strike {strike}"
+        );
+    }
+}
+
+/// A double line's second line starts a pixel past the first.
+#[test]
+fn a_double_underline_leaves_a_pixel_between_its_lines() {
+    let mut gpu = GpuRenderer::new(120, 40).unwrap();
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
+    let rows = |pixels: &[u8]| {
+        (0..40)
+            .filter(|y| (4..60).all(|x| pixels[(y * 120 + x) * 4 + 3] == 255))
+            .collect::<Vec<usize>>()
+    };
+    let mut scene = Scene::new(120., 40.);
+    gpu.install_text(&mut scene);
+    let rich = RichText::new(
+        "HHHHHHHH",
+        vec![TextRun {
+            range: 0..8,
+            font: geist(None),
+            font_size: 16.,
+            color: Color(255, 255, 255, 255),
+            underline: Some(Decoration::new(1.).line(LineStyle::Double)),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    scene.append(
+        scene.root(),
+        NodeKind::RichText {
+            text: Arc::new(rich),
+        },
+        Style {
+            width: Some(120.),
+            height: Some(40.),
+            ..Default::default()
+        },
+    );
+    let d = scene.flush().damage;
+    gpu.render(&scene, &d).unwrap();
+    let lit = rows(&gpu.readback().unwrap());
+    // Geist's 16 px baseline is row 16 (its ascent rounded): the lines on
+    // rows 17 and 19, whole, a row between.
+    assert_eq!(lit, vec![17, 19], "the two lines' rows, wholly lit");
+}
+
+/// An underline is drawn on whole rows, wholly lit: a line at a fraction
+/// of a pixel came out as two rows at part strength.
+#[test]
+fn an_underline_lights_whole_rows() {
+    for (scale, want) in [(1., vec![17]), (2., vec![34, 35, 36])] {
+        let (w, h) = ((120. * scale) as u32, (40. * scale) as u32);
+        let mut gpu = GpuRenderer::new(w, h).unwrap();
+        gpu.set_scale_factor(scale);
+        FontData::new(GEIST.to_vec())
+            .unwrap()
+            .install(&mut gpu.text_system().borrow_mut());
+        let mut scene = Scene::new(120., 40.);
+        scene.set_pixel_scale(scale);
+        gpu.install_text(&mut scene);
+        let node = scene.append(
+            scene.root(),
+            NodeKind::Text {
+                text: "HHHHHHHH".into(),
+                font_size: 16.,
+                color: Color(255, 255, 255, 255),
+            },
+            Style {
+                width: Some(120.),
+                height: Some(40.),
+                ..Default::default()
+            },
+        );
+        scene.set_font(
+            node,
+            FontStyle {
+                underline: Some(TextUnderline::new(None)),
+                ..geist(None)
+            },
+        );
+        let d = scene.flush().damage;
+        gpu.render(&scene, &d).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let (w, h) = (w as usize, h as usize);
+        let lit: Vec<usize> = (0..h)
+            .filter(|y| {
+                (4 * scale as usize..60 * scale as usize)
+                    .all(|x| pixels[(y * w + x) * 4 + 3] == 255)
+            })
+            .collect();
+        assert_eq!(lit, want, "the underline's rows at {scale}x, wholly lit");
+    }
+}
+
+/// `HHHHHHHH` underlined in `line`, white on black, in Geist 16 at
+/// `scale`: the readback's alpha, and its width.
+fn underlined(line: LineStyle, scale: f32) -> (Vec<u8>, usize) {
+    let (w, h) = ((120. * scale) as u32, (40. * scale) as u32);
+    let mut gpu = GpuRenderer::new(w, h).unwrap();
+    gpu.set_scale_factor(scale);
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
+    let mut scene = Scene::new(120., 40.);
+    scene.set_pixel_scale(scale);
+    gpu.install_text(&mut scene);
+    let rich = RichText::new(
+        "HHHHHHHH",
+        vec![TextRun {
+            range: 0..8,
+            font: geist(None),
+            font_size: 16.,
+            color: Color(255, 255, 255, 255),
+            underline: Some(Decoration::new(1.).line(line)),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    scene.append(
+        scene.root(),
+        NodeKind::RichText {
+            text: Arc::new(rich),
+        },
+        Style {
+            width: Some(120.),
+            height: Some(40.),
+            ..Default::default()
+        },
+    );
+    let d = scene.flush().damage;
+    gpu.render(&scene, &d).unwrap();
+    let pixels = gpu.readback().unwrap();
+    (pixels.chunks(4).map(|p| p[3]).collect(), w as usize)
+}
+
+/// A dotted line up to 3 pixels thick is square dots, wholly lit, as long
+/// and as far apart as it is thick, as Chrome strokes it (round dots only
+/// past 3 pixels).
+#[test]
+fn a_thin_dotted_underline_is_square_dots() {
+    for scale in [1., 2.] {
+        let (alpha, w) = underlined(LineStyle::Dotted, scale);
+        let s = scale as usize;
+        // Below the glyphs (Geist's 16 px baseline is row 16), the line's.
+        let lit: Vec<u8> = (16 * s + 1..alpha.len() / w)
+            .flat_map(|y| (2 * s..80 * s).map(move |x| (y, x)))
+            .map(|(y, x)| alpha[y * w + x])
+            .filter(|&a| a > 0)
+            .collect();
+        let full = lit.iter().filter(|&&a| a == 255).count();
+        assert!(
+            full >= 30 * s * s && full * 10 >= lit.len() * 9,
+            "its dots whole and wholly lit at {scale}x: {full} whole pixels of {}",
+            lit.len()
+        );
+    }
+}
+
+/// A wavy line repeats every `1 + 2 * round(2 * thickness + 0.5)` device
+/// pixels, as Chrome's (`MakeWave`): 7 at 1x, 11 at 2x, a pixel thick.
+#[test]
+fn a_wavy_underline_repeats_as_chromes() {
+    for (scale, period) in [(1., 7), (2., 11)] {
+        let (alpha, w) = underlined(LineStyle::Wavy, scale);
+        let h = alpha.len() / w;
+        let s = scale as usize;
+        // Each column's centre of ink below the glyphs.
+        let below = 17 * s;
+        let centre = |x: usize| {
+            let (mut sum, mut weight) = (0., 0.);
+            for y in below..h {
+                let a = f32::from(alpha[y * w + x]);
+                sum += a * y as f32;
+                weight += a;
+            }
+            sum / weight.max(1.)
+        };
+        let centres: Vec<f32> = (4 * s..100 * s).map(centre).collect();
+        let off = |p: usize| -> f32 {
+            centres
+                .iter()
+                .zip(&centres[p..])
+                .map(|(a, b)| (a - b).abs())
+                .sum::<f32>()
+                / (centres.len() - p) as f32
+        };
+        let best = (4..14).min_by(|&a, &b| off(a).total_cmp(&off(b))).unwrap();
+        assert_eq!(best, period, "the wave's period at {scale}x");
+    }
+}
