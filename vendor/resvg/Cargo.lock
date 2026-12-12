@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-resvg"
-version = "0.51.0"
+version = "0.51.1"
 dependencies = [
  "filtra",
  "gif",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-usvg"
-version = "0.51.0"
+version = "0.51.1"
 dependencies = [
  "base64",
  "data-url",

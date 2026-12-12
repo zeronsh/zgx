@@ -17,7 +17,7 @@ autotests = false
 # feature. Canvases, gradients and shadows need none of them.
 [features]
 default = ["svg", "png", "jpeg", "gif", "webp"]
-svg = ["dep:resvg"]
+svg = ["dep:resvg", "dep:zgx-aaa"]
 png = ["image/png", "dep:png"]
 # (Decoding with zune-jpeg; encoding, as `canvas::jpeg`, with image.)
 jpeg = ["dep:zune-jpeg", "image/jpeg"]
@@ -64,7 +64,9 @@ png = { version = "0.18", default-features = false, optional = true }
 # (vendor/zune-jpeg/ZGX_PATCH.md); `image` reads their format alone.
 zune-jpeg = { package = "zgx-zune-jpeg", version = "0.5.15", path = "../../vendor/zune-jpeg", optional = true }
 # zgx's fork: `vector-effect: non-scaling-stroke` (vendor/resvg/ZGX_PATCH.md).
-resvg = { package = "zgx-resvg", version = "0.51.0", path = "../../vendor/resvg", default-features = false, optional = true }
+resvg = { package = "zgx-resvg", version = "0.51.1", path = "../../vendor/resvg", default-features = false, optional = true }
+# An SVG's paths covered as Chrome's GPU raster covers them (svg_raster.rs).
+zgx-aaa = { path = "../zgx-aaa", version = "0.3.0", default-features = false, features = ["std"], optional = true }
 # Canvas, decoration and image rasterization (what resvg draws with).
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
 unicode-segmentation = "1.12"

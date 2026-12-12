@@ -3995,6 +3995,7 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "log",
+ "png 0.17.16",
  "tiny-skia-path 0.11.4",
 ]
 
@@ -5469,6 +5470,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "zgx-aaa"
+version = "0.3.0"
+dependencies = [
+ "core_maths",
+ "png 0.18.1",
+ "serde_json",
+ "svgtypes",
+ "tiny-skia 0.11.4",
+]
+
+[[package]]
 name = "zgx-alacritty-terminal"
 version = "0.26.8"
 dependencies = [
@@ -5723,6 +5735,7 @@ dependencies = [
  "winit",
  "x11rb",
  "zgx",
+ "zgx-aaa",
  "zgx-cosmic-text",
  "zgx-fx",
  "zgx-harfrust",
@@ -5803,7 +5816,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-resvg"
-version = "0.51.0"
+version = "0.51.1"
 dependencies = [
  "filtra",
  "log",
@@ -5932,7 +5945,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-usvg"
-version = "0.51.0"
+version = "0.51.1"
 dependencies = [
  "data-url",
  "filtra_types",

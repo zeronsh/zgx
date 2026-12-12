@@ -41,3 +41,13 @@ off Chrome on average across such a pane.
 root's `viewBox` (or, without one, its own size, `preserveAspectRatio="none"`;
 a root with no size of its own is drawn unscaled from the corner) maps into
 it (`parser/converter.rs`, `convert_doc`). `None`, the default, is upstream's.
+
+## The shape an element draws
+
+Blink gives Skia a `circle` or an `ellipse` as an oval and a `rect` with
+rounded corners as a rounded rect, which Chrome's GPU raster covers
+analytically, where a `path` of the same outline is a path, multisampled.
+usvg makes each a path alike. `Path::outline` (`tree/mod.rs`, set in
+`parser/converter.rs`'s `convert_path`) says which element it was, for
+`zgx-resvg`'s host raster (`vendor/resvg/ZGX_PATCH.md`): `Ellipse`,
+`RoundedRect`, `Rect` or `Path`.

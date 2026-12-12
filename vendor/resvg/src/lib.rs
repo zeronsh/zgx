@@ -17,7 +17,11 @@
 pub use tiny_skia;
 pub use usvg;
 
+pub use coverage::{Coverage, Dash, Rasterizer, Shape, set_rasterizer};
+
 mod clip;
+// zgx: a host's own raster of paths' coverage.
+mod coverage;
 mod filter;
 mod geom;
 mod image;

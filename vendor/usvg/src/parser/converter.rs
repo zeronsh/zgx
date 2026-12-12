@@ -955,7 +955,7 @@ fn convert_path(
         Box::default()
     };
 
-    let path = Path::new(
+    let mut path = Path::new(
         id,
         visible,
         fill,
@@ -965,6 +965,13 @@ fn convert_path(
         tiny_skia_path,
         path_transform,
     );
+    // zgx: the shape its element draws.
+    path.outline = match node.tag_name() {
+        Some(EId::Circle | EId::Ellipse) => crate::Outline::Ellipse,
+        Some(EId::Rect) if path.data.points().len() > 4 => crate::Outline::RoundedRect,
+        Some(EId::Rect) => crate::Outline::Rect,
+        _ => crate::Outline::Path,
+    };
 
     match (raw_paint_order.order, marker) {
         ([PaintOrderKind::Markers, _, _], Some(markers_node)) => {
