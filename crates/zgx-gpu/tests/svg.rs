@@ -310,3 +310,51 @@ fn an_icon_draws_as_its_artwork_at_its_boxs_size() {
         }
     }
 }
+
+/// An SVG between device pixels lies on the ones Blink snaps its box to,
+/// rasterized at that size: at 1.25x, a 37-point icon 10 points in spans
+/// 12.5 to 58.75 pixels, painted on 13 to 59 as an icon laid out on exactly
+/// those pixels is (it was rasterized 47 pixels wide, for 46.25, and drawn
+/// resampled).
+#[test]
+fn an_svg_between_pixels_paints_as_one_on_the_pixels_it_snaps_to() {
+    let icon = Arc::new(
+        SvgData::new(&br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="#111827" stroke-width="1.5"/><path d="M8 12.5l2.5 2.5L16 9.5" fill="none" stroke="#16a34a" stroke-width="2"/></svg>"##[..]).unwrap(),
+    );
+    let scale = 1.25;
+    let draw = |at: f32, size: f32| {
+        let mut scene = Scene::new(80., 80.);
+        scene.set_pixel_scale(scale);
+        let root = scene.root();
+        scene.set_kind(root, NodeKind::Container(Layout::Overlay));
+        let mut style = scene.style(root);
+        style.padding_edges = Some(Insets {
+            top: at,
+            right: 0.,
+            bottom: 0.,
+            left: at,
+        });
+        scene.set_style(root, style);
+        scene.append(
+            root,
+            NodeKind::Svg(icon.clone()),
+            Style {
+                width: Some(size),
+                height: Some(size),
+                ..Default::default()
+            },
+        );
+        let mut gpu = GpuRenderer::new(100, 100).unwrap();
+        gpu.set_scale_factor(scale);
+        scene.flush();
+        gpu.render(&scene, &[Rect::new(0., 0., 80., 80.)]).unwrap();
+        gpu.readback().unwrap()
+    };
+    let (between, on) = (draw(10., 37.), draw(10.4, 36.8));
+    let differs = between
+        .iter()
+        .zip(&on)
+        .filter(|(a, b)| a.abs_diff(**b) > 2)
+        .count();
+    assert_eq!(differs, 0, "{differs} channels differ");
+}

@@ -10,10 +10,10 @@ Add the crates, from crates.io:
 
 ```toml
 [dependencies]
-zgx = "0.2.1"
-zgx-desktop = "0.2.1"
+zgx = "0.3.0"
+zgx-desktop = "0.3.0"
 # The component library (a data grid, a tree, tabs, toasts…), if you use it.
-zgx-components = "0.2.1"
+zgx-components = "0.3.0"
 ```
 
 Or, for what is not released yet ([the changelog](../CHANGELOG.md) says what), from its repository:

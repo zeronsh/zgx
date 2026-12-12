@@ -139,3 +139,37 @@ fn an_icon_resized_draws_at_its_new_size() {
         report.damage
     );
 }
+
+#[test]
+fn current_color_resolves_where_named_and_tints_the_rest() {
+    let mut ui = Ui::new(160., 120.);
+    let named = Arc::new(
+        SvgData::new(&br##"<svg viewBox="0 0 4 4"><rect width="4" height="4" fill="#fde68a"/><path d="M1 2h2" stroke="currentColor"/></svg>"##[..])
+            .unwrap()
+            .current_color(),
+    );
+    let plain = Arc::new(
+        SvgData::new(&b"<svg viewBox='0 0 4 4'><rect width='4' height='4'/></svg>"[..])
+            .unwrap()
+            .current_color(),
+    );
+    let view = ui.mount(
+        row()
+            .text_color(rgb(0x2563eb))
+            .child(svg("Named", named).id("named"))
+            .child(svg("Plain", plain).id("plain")),
+    );
+    ui.prepare_frame();
+    ui.scene.borrow_mut().flush();
+    let shown = |id: &str| {
+        let scene = ui.scene.borrow();
+        let node = scene.children(view.find(id).unwrap())[0];
+        match scene.kind(node) {
+            NodeKind::Svg(data) => (data.tint(), data.color()),
+            _ => panic!("an SVG"),
+        }
+    };
+    // A source naming currentColor keeps its own colours: no tint.
+    assert_eq!(shown("named"), (None, Some(rgb(0x2563eb))));
+    assert_eq!(shown("plain"), (Some(rgb(0x2563eb)), None));
+}

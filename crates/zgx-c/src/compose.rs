@@ -55,6 +55,19 @@ pub type FilterHandlerFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_
 /// Where a text filter puts what the text becomes.
 pub struct TextOut(Option<String>);
 
+/// A list's items passed through: its words as they are (`n` of them, live
+/// for the call); `zgx_items_out_set(out, …)` gives what shows, in order
+/// (else it stays).
+pub type FilterItemsFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    words: *const u64,
+    n: usize,
+    out: *mut ItemsOut,
+);
+/// Where an items filter puts the words that show.
+pub struct ItemsOut(Option<Vec<u64>>);
+
 /// `zgx_contribute`'s place that wraps the element.
 const WRAP: u32 = 6;
 
@@ -369,6 +382,84 @@ pub unsafe extern "C" fn zgx_filter_handler(
             })
         })
     })
+}
+
+/// What a list shows of its items (`items`) at each element `target` names:
+/// its words passed through `f`, after the filters before it by
+/// `priority`. A native tree's list gives its words (its items', its keys,
+/// or its places from 0); a script's list its numbers where every item is
+/// a whole number from 0, else its items' places from 0, those `f` gives
+/// back shown in that order. As `zgx_contribute`.
+///
+/// # Safety
+/// As `zgx_contribute`'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_filter_items(
+    runtime: *const Runtime,
+    owner: u64,
+    target: *const u8,
+    len: usize,
+    priority: i32,
+    f: FilterItemsFn,
+    data: *mut c_void,
+    user: *mut c_void,
+    free: Option<FreeFn>,
+) -> i32 {
+    use zgx_script::Value;
+    let held = Held { data, user, free };
+    // SAFETY: the caller's.
+    let Some(target) = (unsafe { text(target, len) }) else {
+        return COMPOSE_BAD_TARGET;
+    };
+    let word = |v: &Value| match v {
+        Value::Num(n) if n.is_finite() && *n >= 0. && n.fract() == 0. => Some(*n as u64),
+        _ => None,
+    };
+    guarded(|| {
+        with_owner(runtime, owner, |o| {
+            o.priority(priority).filter(target, "items", move |value| {
+                let Value::List(items) = &value else {
+                    return value;
+                };
+                let words: Option<Vec<u64>> = items.iter().map(word).collect();
+                let (words, numbers) = match words {
+                    Some(words) => (words, true),
+                    None => ((0..items.len() as u64).collect(), false),
+                };
+                let mut out = ItemsOut(None);
+                let held = &held;
+                // SAFETY: the caller's: live until `free`.
+                unsafe { f(held.data, held.user, words.as_ptr(), words.len(), &mut out) };
+                let Some(back) = out.0 else {
+                    return value;
+                };
+                let shown: Vec<Value> = match numbers {
+                    true => back.iter().map(|&w| Value::Num(w as f64)).collect(),
+                    false => back
+                        .iter()
+                        .filter_map(|&at| items.get(at as usize).cloned())
+                        .collect(),
+                };
+                Value::List(shown.as_slice().into())
+            })
+        })
+    })
+}
+
+/// What `zgx_filter_items`' filter gives: the `n` words at `words` (copied),
+/// shown in that order.
+///
+/// # Safety
+/// `out` is the one the filter was called with; `words` holds `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_items_out_set(out: *mut ItemsOut, words: *const u64, n: usize) {
+    let words = match n {
+        0 => Vec::new(),
+        // SAFETY: the caller's.
+        _ => unsafe { std::slice::from_raw_parts(words, n) }.to_vec(),
+    };
+    // SAFETY: the caller's.
+    unsafe { &mut *out }.0 = Some(words);
 }
 
 /// What `zgx_text_out_set`'s filter gives: `text` (UTF-8, `len` long, copied).
