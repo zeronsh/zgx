@@ -617,3 +617,23 @@ and zgx's startup bench made 600 (7% of its start). At 32 it makes 121 (64
 make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
 plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
 held 9 KB. `FontSystem::shape_plans_made` counts them for a test.
+
+## Lines break between ASCII characters as Blink's do (zgx-cosmic-text 0.20.1)
+
+cosmic-text breaks lines with `zgx-unicode-linebreak`, whose tables give
+Blink's breaks between two printable ASCII characters (`FillAscii`): a URL
+kept whole after its '/', "a!b" one word. Its word loops (`line_words`,
+`ShapeSpan::build`) are as before.
+
+A word Blink keeps whole where UAX #14 breaks it ("crates/zgx/src") is shaped
+in UAX #14's pieces, each through the shape-run cache as when each was a word
+of its own ("crates/", "zgx/"), not whole: a path new to the cache is most
+often pieces it holds, and the glyphs are the ones they were. `ShapeWord::
+build`'s one pass over a word's bytes (`WORD_BYTES`, in place of
+`is_ascii` and a pass for control characters, cheaper than the two) says
+whether it holds '!', '/', '|' or '}'; only such a word asks `piece_end`
+where its pieces end (after '!', '|' or '}' before a letter or digit, or '/'
+before a letter; two marks shaped whole, as a ligature, "!=", may take
+both), and its pieces are shaped in a loop at the one call site, room for
+its glyphs reserved at once.
+
