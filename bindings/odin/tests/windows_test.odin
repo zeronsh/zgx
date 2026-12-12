@@ -1,6 +1,7 @@
 // The windows area, headless: the window's states, its popups, host views,
 // and what needs an app answering that none runs. (Windows opened, declared
-// and one for each item run in an app: crates/zgx-c/tests/app_windows.rs.)
+// and one for each item run in an app: crates/zgx-c/tests/app_windows.rs,
+// and as an Odin app drives them, tests/app/app_test.odin.)
 package zgx_test
 
 import "core:testing"

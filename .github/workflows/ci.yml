@@ -941,6 +941,9 @@ jobs:
           grep -q '^## winit ' target/odin-foreign/zgx/linux-amd64/THIRD-PARTY.md
           collections="-collection:lib=bindings/odin -collection:foreign=target/odin-foreign"
           "$dir/odin" test bindings/odin/tests $collections
+          # Windows, a page's and a session's events in a running app, as an
+          # Odin app drives them: a program of its own, under Xvfb.
+          ODIN="$dir/odin" bindings/odin/tests/app/run.sh target/odin-app-test $collections
           "$dir/odin" build bindings/odin/examples/counter $collections -out:target/counter
           "$dir/odin" build bindings/odin/examples/counter $collections -define:ZGX_SHARED=true -out:target/counter-shared
           "$dir/odin" build bindings/odin/examples/messages $collections -out:target/messages
