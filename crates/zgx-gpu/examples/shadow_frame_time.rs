@@ -10,7 +10,9 @@
 //! by the clock round a frame and its readback, which waits for the GPU:
 //! the readback's copy is in every frame's time alike. With `SMALL=1`,
 //! shadows too small for one corner's tile instead: 60 buttons (sigma 6,
-//! corners 6) and 20 round avatars (sigma 10).
+//! corners 6) and 20 round avatars (sigma 10); with `SHARP=1`, those boxes'
+//! shadows sharp instead (no blur): focus rings (a 2 px spread) and the
+//! avatars' drop shadows.
 //!
 //! Run: LAYERS=10 cargo run --release -p zgx-gpu --example shadow_frame_time [scale] [frames]
 mod frame {
@@ -32,6 +34,16 @@ mod frame {
     }
 
     fn small() -> View {
+        let sharp = std::env::var_os("SHARP").is_some_and(|v| v != "0");
+        let shadow = |sigma: f32, y: f32, alpha: u8| match sharp {
+            false => shadow(sigma, y, alpha),
+            true => BoxShadow {
+                color: Color(37, 99, 235, alpha),
+                offset: Transform { x: 0., y: y - 3. },
+                blur_radius: 0.,
+                spread: (6. - y).max(0.) * 2. / 3.,
+            },
+        };
         let buttons = (0..60).map(|i| {
             div()
                 .absolute()
@@ -65,7 +77,10 @@ mod frame {
     }
 
     fn scene() -> View {
-        if std::env::var_os("SMALL").is_some_and(|v| v != "0") {
+        if ["SMALL", "SHARP"]
+            .into_iter()
+            .any(|name| std::env::var_os(name).is_some_and(|v| v != "0"))
+        {
             return small();
         }
         let dialogs = (0..4).map(|i| {

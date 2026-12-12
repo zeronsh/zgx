@@ -62,3 +62,55 @@ fn a_box_edge_on_device_pixels_is_sharp_at_three_times() {
         }
     }
 }
+
+/// A sharp box shadow's edge antialiases over one device pixel as the box's
+/// own does (Chrome's too), not a step on whichever side of a pixel's
+/// centre it falls: a white box at (10, 10), 30 by 30, its black shadow
+/// moved 0.375 right, at 1x and 2x. Its right edge at 40.375 covers 3/8 of
+/// pixel 40 at 1x, and at 2x 3/4 of device pixel 80 and none of 81.
+#[test]
+fn a_sharp_shadow_edge_antialiases_over_a_device_pixel() {
+    for (scale, expected) in [(1., [(40, 159)]), (2., [(80, 64)])] {
+        let size = (W * scale) as u32;
+        let mut gpu = GpuRenderer::new(size, size).unwrap();
+        gpu.set_scale_factor(scale);
+        let mut ui = Ui::new(W, W);
+        ui.scene.borrow_mut().set_pixel_scale(scale);
+        let shape = div()
+            .absolute()
+            .left(10.)
+            .top(10.)
+            .w(30.)
+            .h(30.)
+            .bg(rgb(0xffffff))
+            .shadow(zgx::scene::BoxShadow {
+                color: zgx::scene::Color(0, 0, 0, 255),
+                offset: zgx::scene::Transform { x: 0.375, y: 0. },
+                blur_radius: 0.,
+                spread: 0.,
+            });
+        ui.mount(div().w(W).h(W).bg(rgb(0xffffff)).child(shape));
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        // (Direct3D 11 draws the corners module's quads with draw.hlsl's
+        // shader, `d3d11_left_out`: a step.)
+        #[cfg(d3d11)]
+        if GpuRenderer::debug_d3d11_left_out().contains(&"continuous corners (drawn circular)") {
+            eprintln!("skipped: Direct3D 11 draws sharp shadows stepped (d3d11_left_out)");
+            return;
+        }
+        let y = (25. * scale) as usize;
+        let grey = |x: usize| pixels[(y * size as usize + x) * 4 + 1];
+        let row: Vec<u8> = (0..size as usize).map(grey).collect();
+        for (x, value) in expected {
+            assert!(
+                grey(x).abs_diff(value) <= 6,
+                "{scale}x: pixel {x} {} for {value}: {row:?}",
+                grey(x)
+            );
+            assert_eq!(grey(x + 1), 255, "{scale}x: clear past it: {row:?}");
+        }
+    }
+}
