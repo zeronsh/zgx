@@ -244,7 +244,6 @@ fn chains_clamp_between_steps_as_css_does() {
             ..Default::default()
         },
     ] {
-        assert_eq!(effects.color_matrix(), None, "{effects:?}: steps");
         let (mut scene, panel) = scene(effects);
         assert!(scene.layer_shader(panel).is_some(), "{effects:?}: a chain");
         let pixels = draw(&mut scene);
@@ -424,4 +423,85 @@ fn a_layer_shader_given_a_stepped_node_stays_its_own() {
         (given.shader.clone(), given.uniforms, given.bleed),
         (None, uniforms, 4.)
     );
+}
+
+/// A layer shader passing its layer through unchanged.
+fn plain_layer() -> std::sync::Arc<zgx::decoration::FillShader> {
+    zgx::decoration::FillShader::new(
+        "fn layer(input: LayerInput) -> vec4<f32> { return input.color; }",
+        None,
+    )
+}
+
+#[test]
+fn single_filters_on_a_layer_shader_draw_as_before() {
+    let _gpu_fixture = gpu_fixture();
+    let unit = |c: Color| [c.0, c.1, c.2].map(|v| f32::from(v) / 255.);
+    for effects in [
+        Effects {
+            brightness: 2.,
+            ..Default::default()
+        },
+        Effects {
+            brightness: 0.6,
+            ..Default::default()
+        },
+        Effects {
+            contrast: 1.8,
+            ..Default::default()
+        },
+        Effects {
+            saturate: 0.3,
+            ..Default::default()
+        },
+        Effects {
+            brightness: 0.8,
+            contrast: 1.5,
+            ..Default::default()
+        },
+    ] {
+        let (mut scene, panel) = scene(effects);
+        let shader = plain_layer();
+        scene.set_layer_shader(panel, Some(shader.clone()));
+        // Its own shader, its filters one map at its composite.
+        let shown = scene.layer_shader(panel).unwrap();
+        assert!(
+            shown
+                .shader
+                .as_ref()
+                .is_some_and(|s| std::sync::Arc::ptr_eq(s, &shader))
+        );
+        let pixels = draw(&mut scene);
+        let want = filtered(&effects, unit(PANEL));
+        let got = pixel(&pixels, 65, 65);
+        assert!(
+            got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2),
+            "{effects:?}: the panel {got:?}, want {want:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stepped_chain_on_a_layer_shader_draws_one_map_as_before() {
+    let _gpu_fixture = gpu_fixture();
+    let effects = Effects {
+        brightness: 1.4,
+        contrast: 0.7,
+        ..Default::default()
+    };
+    let (mut scene, panel) = scene(effects);
+    scene.set_kind(
+        panel,
+        NodeKind::Panel {
+            layout: Layout::Column,
+            quad: QuadStyle {
+                fill: Color(255, 255, 255, 255),
+                ..Default::default()
+            },
+        },
+    );
+    scene.set_layer_shader(panel, Some(plain_layer()));
+    // Its shader, then its filters as one map: white 1.13, clamped once.
+    let got = pixel(&draw(&mut scene), 65, 65);
+    assert_eq!(got, [255; 3]);
 }

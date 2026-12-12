@@ -1329,10 +1329,9 @@ pub fn invert_matrix(amount: f32) -> ColorMatrix {
 }
 impl Effects {
     /// Its colour filters as one matrix (brightness, then contrast, then
-    /// saturate, as CSS lists them), or `None` when they change nothing or
-    /// take steps (`stepped`: its layer applies them).
+    /// saturate, as CSS lists them), or `None` when they change nothing.
     pub fn color_matrix(&self) -> Option<ColorMatrix> {
-        if (self.brightness, self.contrast, self.saturate) == (1., 1., 1.) || self.stepped() {
+        if (self.brightness, self.contrast, self.saturate) == (1., 1., 1.) {
             return None;
         }
         let (b, k, s) = (self.brightness, self.contrast, self.saturate);
@@ -6003,6 +6002,24 @@ impl Scene {
             uniforms.time = (uniforms.time * fps).floor() / fps;
         }
         self.set_given_layer(id, LayerShader { uniforms, ..held });
+    }
+    /// `node`'s colour filters as one map (`Effects::color_matrix`), for
+    /// all it paints: `None` where its chain applies them at its composite,
+    /// step by step (`chained_layer`).
+    #[inline(always)]
+    fn own_color(&self, id: NodeId, node: &Node) -> Option<ColorMatrix> {
+        match node.effects.color_matrix() {
+            Some(_) if node.effects.stepped() && self.chains(id) => None,
+            color => color,
+        }
+    }
+    /// Whether stepped `id` composites through its chain: given no shader.
+    #[cold]
+    #[inline(never)]
+    fn chains(&self, id: NodeId) -> bool {
+        (self.cold.as_ref())
+            .and_then(|cold| cold.chained.get(&id))
+            .is_some_and(|given| given.shader.is_none())
     }
     /// The layer `id` was given (`set_layer_shader` and the rest): the one
     /// it composites through, but a stepped node's own (`chained`).
@@ -20436,10 +20453,9 @@ macro_rules! layer_items_walk_impl {
             effects.opacity *= parent_opacity;
             // Its colour filters after its ancestors' (a layer root's own
             // apply at its composite).
-            let own_color = if is_root {
-                None
-            } else {
-                node.effects.color_matrix()
+            let own_color = match is_root {
+                true => None,
+                false => scene.own_color(id, node),
             };
             // Fully transparent subtrees contribute no cached pixels or layer
             // bounds. An explicit layer root keeps opacity external above.
@@ -20841,7 +20857,7 @@ impl<'a> Iterator for PaintIter<'a> {
         {
             child_rounded = round_inset(child_rounded, inset);
         }
-        let color = compose_color(parent_color, node.effects.color_matrix());
+        let color = compose_color(parent_color, self.scene.own_color(id, node));
         let own = if color == parent_color {
             extras
         } else {
