@@ -95,12 +95,15 @@ fn bold_of_a_regular_face_is_stroked_as_chrome_strokes_it() {
     let bold = stems(700);
     assert_eq!(regular.len(), 2, "two stems: {regular:?}");
     assert_eq!(bold.len(), 2, "two stems: {bold:?}");
-    // The stroke's width at 16 px, at 2x.
-    let t = (SIZE - 9.) / 27.;
-    let stroke = SIZE * (1. / 24. + t * (1. / 32. - 1. / 24.)) * SCALE;
+    // The stroke's width at 16 px at 2x: Skia's at 32 px, the size after
+    // the scale, as Blink zooms the font by it (1.05 device pixels; 1.25 at
+    // the size before it).
+    let size = SIZE * SCALE;
+    let t = ((size - 9.) / 27.).clamp(0., 1.);
+    let stroke = size * (1. / 24. + t * (1. / 32. - 1. / 24.));
     for ((width, centre), (bold_width, bold_centre)) in regular.iter().zip(&bold) {
         assert!(
-            (bold_width - width - stroke).abs() < 0.2,
+            (bold_width - width - stroke).abs() < 0.1,
             "a stem {width:.2} device pixels wide at 400 is {bold_width:.2} at 700, \
              {stroke:.2} wider in Chrome"
         );
