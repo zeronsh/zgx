@@ -1862,7 +1862,7 @@ jobs:
             $t::powershell_runs_completes_and_recalls $t::cmd_runs_commands $t::git_bash_runs_and_pages \
             2>&1 | tee programs.txt
           grep -q "test result: ok. 3 passed" programs.txt
-      - run: cargo test -p winit --lib --locked -- occlusion_area hwnd_dpi_keeps_no_gdi_handles a_deadline_already_armed_isnt_armed_again a_wheel_with_shift_down_has_shift_without_focus
+      - run: cargo test -p winit --lib --locked -- occlusion_area hwnd_dpi_keeps_no_gdi_handles a_deadline_already_armed_isnt_armed_again a_wheel_with_shift_down_has_shift_without_focus a_press_is_told_where_it_is
       # The vendored accesskit_windows' tests of zgx's patches (UIA's
       # HeadingLevel, and a grid cell named by its text for Narrator;
       # vendor/accesskit_windows/ZGX_PATCH.md), alone: its other tests move

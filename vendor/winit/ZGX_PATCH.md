@@ -421,6 +421,21 @@ take Shift and Control from `wParam` (`update_mouse_modifiers` in
 and are read as before). `a_wheel_with_shift_down_has_shift_without_focus`
 posts a wheel with `MK_SHIFT` to a hidden window.
 
+## Windows: a press is where its message says
+
+A button message carries its own position (`lParam`), but winit sent
+`MouseInput` alone, so an app pressed where the last `WM_MOUSEMOVE` had put
+the pointer. Windows makes `WM_MOUSEMOVE` lazily, when the queue is read, so
+a press queued after the cursor moved (`SetCursorPos` and synthesized input,
+as assistive tools and test drivers click, or a posted message) can come
+before any move: the UI Automation survey's click on zgx's password field
+focused the text view clicked before it, two runs in five. A button message
+whose position isn't the last one told now sends a `CursorMoved` there
+first (`send_button_position` in `platform_impl/windows/event_loop.rs`), as
+Win32's controls take a press's position from the message.
+`a_press_is_told_where_it_is` posts a press and release to a hidden window
+with no move before them.
+
 
 ## X11: a pointer event's unchanged modifiers aren't worked out again
 

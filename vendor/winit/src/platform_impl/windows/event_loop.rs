@@ -1166,6 +1166,31 @@ fn update_mouse_modifiers(window: HWND, userdata: &WindowData, wparam: WPARAM) {
     send_modifiers(window, userdata, modifiers);
 }
 
+/// zgx patch: a button message's own position (its `lParam`), told as a
+/// `CursorMoved` first where it isn't the last one told. Windows makes
+/// `WM_MOUSEMOVE` lazily, when the queue is read, so a press queued after the
+/// cursor moved (`SetCursorPos`, synthesized or posted input) can come before
+/// any move. `MouseInput` has no position, so the app pressed where the
+/// pointer had been: a click on a field focused the one clicked before it.
+/// Win32's controls read the press's position from the message itself.
+fn send_button_position(window: HWND, userdata: &WindowData, lparam: LPARAM) {
+    let x = super::get_x_lparam(lparam as u32) as i32;
+    let y = super::get_y_lparam(lparam as u32) as i32;
+    let position = PhysicalPosition::new(x as f64, y as f64);
+    let moved = {
+        let mut w = userdata.window_state_lock();
+        let moved = w.mouse.last_position != Some(position);
+        w.mouse.last_position = Some(position);
+        moved
+    };
+    if moved {
+        userdata.send_event(Event::WindowEvent {
+            window_id: RootWindowId(WindowId(window)),
+            event: crate::event::WindowEvent::CursorMoved { device_id: DEVICE_ID, position },
+        });
+    }
+}
+
 /// Whether a mouse message's `wParam` has Shift and Control down.
 fn mouse_keys(wparam: WPARAM) -> (bool, bool) {
     let keys = wparam as u32 & 0xffff;
@@ -1177,8 +1202,10 @@ mod mouse_modifier_tests {
     use std::time::Duration;
 
     use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::System::SystemServices::MK_SHIFT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WHEEL_DELTA, WM_MOUSEWHEEL};
+    use windows_sys::Win32::System::SystemServices::{MK_LBUTTON, MK_SHIFT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, WHEEL_DELTA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL,
+    };
 
     use crate::application::ApplicationHandler;
     use crate::event::{MouseScrollDelta, WindowEvent};
@@ -1239,6 +1266,59 @@ mod mouse_modifier_tests {
         }
         let line = MouseScrollDelta::LineDelta(0.0, -1.0);
         assert_eq!(app.seen, [(line, true), (line, false)]);
+    }
+
+    #[derive(Default)]
+    struct Presses {
+        window: Option<Window>,
+        seen: Vec<String>,
+    }
+
+    impl ApplicationHandler for Presses {
+        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+            if self.window.is_none() {
+                let attributes = Window::default_attributes().with_visible(false);
+                self.window = Some(event_loop.create_window(attributes).unwrap());
+            }
+        }
+
+        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+            match event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    self.seen.push(format!("moved {},{}", position.x, position.y))
+                },
+                WindowEvent::MouseInput { state, .. } => self.seen.push(format!("{state:?}")),
+                _ => {},
+            }
+        }
+    }
+
+    // zgx patch: a press with no move before it (posted here, as Windows
+    // delivers one queued before its lazily made WM_MOUSEMOVE) is told at
+    // its own place first, and a release at the same place adds no move.
+    #[test]
+    fn a_press_is_told_where_it_is() {
+        let mut event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
+        let mut app = Presses::default();
+        for _ in 0..100 {
+            event_loop.pump_app_events(Some(Duration::ZERO), &mut app);
+            if app.window.is_some() {
+                break;
+            }
+        }
+        let window = u64::from(app.window.as_ref().expect("a window").id()) as HWND;
+        let at = (40 << 16) | 30;
+        unsafe {
+            PostMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON as usize, at);
+            PostMessageW(window, WM_LBUTTONUP, 0, at);
+        }
+        for _ in 0..100 {
+            event_loop.pump_app_events(Some(Duration::from_millis(1)), &mut app);
+            if app.seen.iter().any(|e| e == "Released") {
+                break;
+            }
+        }
+        assert_eq!(app.seen, ["moved 30,40", "Pressed", "Released"]);
     }
 }
 
@@ -2043,6 +2123,8 @@ unsafe fn public_window_callback_inner(
 
             update_mouse_modifiers(window, userdata, wparam);
 
+            send_button_position(window, userdata, lparam);
+
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
                 event: MouseInput { device_id: DEVICE_ID, state: Pressed, button: Left },
@@ -2058,6 +2140,8 @@ unsafe fn public_window_callback_inner(
             unsafe { release_mouse(userdata.window_state_lock()) };
 
             update_mouse_modifiers(window, userdata, wparam);
+
+            send_button_position(window, userdata, lparam);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -2075,6 +2159,8 @@ unsafe fn public_window_callback_inner(
 
             update_mouse_modifiers(window, userdata, wparam);
 
+            send_button_position(window, userdata, lparam);
+
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
                 event: MouseInput { device_id: DEVICE_ID, state: Pressed, button: Right },
@@ -2090,6 +2176,8 @@ unsafe fn public_window_callback_inner(
             unsafe { release_mouse(userdata.window_state_lock()) };
 
             update_mouse_modifiers(window, userdata, wparam);
+
+            send_button_position(window, userdata, lparam);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -2107,6 +2195,8 @@ unsafe fn public_window_callback_inner(
 
             update_mouse_modifiers(window, userdata, wparam);
 
+            send_button_position(window, userdata, lparam);
+
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
                 event: MouseInput { device_id: DEVICE_ID, state: Pressed, button: Middle },
@@ -2122,6 +2212,8 @@ unsafe fn public_window_callback_inner(
             unsafe { release_mouse(userdata.window_state_lock()) };
 
             update_mouse_modifiers(window, userdata, wparam);
+
+            send_button_position(window, userdata, lparam);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -2139,6 +2231,8 @@ unsafe fn public_window_callback_inner(
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
             update_mouse_modifiers(window, userdata, wparam);
+
+            send_button_position(window, userdata, lparam);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -2164,6 +2258,8 @@ unsafe fn public_window_callback_inner(
             unsafe { release_mouse(userdata.window_state_lock()) };
 
             update_mouse_modifiers(window, userdata, wparam);
+
+            send_button_position(window, userdata, lparam);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
