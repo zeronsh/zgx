@@ -114,6 +114,11 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
             let _ = write!(family, ",'{name}'");
         }
     }
+    // A named family ends in a generic one, as a page's does: what it lacks
+    // is the browser's fallback from there.
+    if face.family.is_some() {
+        family.push_str(",sans-serif");
+    }
     let mut style = format!(
         "position:absolute;left:{x}px;top:{y}px;width:{w}px;font:{}{} {}px/{}px {family};color:{}",
         if face.italic { "italic " } else { "" },

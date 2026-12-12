@@ -60,6 +60,10 @@ features = ["macros"]
 [dependencies.serde]
 version = "1.0"
 
+[dependencies.unicode-segmentation]
+# zgx patch: words and sentences for `boundaries.rs`.
+version = "1.13"
+
 [dependencies.zvariant]
 version = "5.4"
 default-features = false
