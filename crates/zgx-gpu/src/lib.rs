@@ -12977,6 +12977,12 @@ impl GpuRenderer {
                                 // continuous corner's, which isn't CSS's, and a
                                 // sharp one's (a square box's fits one), whose
                                 // edge its own pipeline ramps (`sharp_box`).
+                                // Under an opaque box, a pixel inside it
+                                // (`opaque_inset`).
+                                let inset = match curved {
+                                    true => 0.,
+                                    false => opaque_inset(style, item.effects.opacity),
+                                };
                                 let (tile, at) = match curved || shadow.blur_radius <= 0. {
                                     true => (0., [0.; 2]),
                                     false => self.shadow_tile(
@@ -13002,9 +13008,14 @@ impl GpuRenderer {
                                     fade: [core.x, core.y, core.width, core.height],
                                     // (Its tile's place, negated, in `options.xy`.)
                                     options: [at[0], at[1], 0., 1.],
-                                    shape: [shadow_hole_radius(own, corners), tile, sigma, 0.],
+                                    shape: [
+                                        (shadow_hole_radius(own, corners) - inset).max(0.),
+                                        tile,
+                                        sigma,
+                                        0.,
+                                    ],
                                     border: corners,
-                                    mask: [0., spread, 0., 0.],
+                                    mask: [0., spread + inset, 0., 0.],
                                 };
                                 let hole = own.iter().copied().fold(0., f32::max);
                                 // (Continuous corners' shadows paint under their
@@ -24674,6 +24685,26 @@ fn push_shadow(
         return;
     }
     push_shadow_bands(quads, quad, (hole, radius), scale);
+}
+/// How far inside its box a box shadow's hole lies: a logical pixel under
+/// a box whose background colour is opaque (and not faded by its opacity),
+/// as Chrome's `PaintNormalBoxShadow` has it, so the shadow runs under the
+/// box's antialiased edge rather than showing what lies under both there
+/// as a light seam; none under one that shows what's under it.
+#[inline(never)]
+fn opaque_inset(style: &zgx::scene::QuadStyle, opacity: f32) -> f32 {
+    let background = match style
+        .decoration
+        .as_deref()
+        .and_then(|d| d.background.as_ref())
+    {
+        Some(zgx::decoration::Background::Brush(zgx::canvas::Brush::Solid(color))) => *color,
+        _ => style.fill,
+    };
+    match background.3 == 255 && opacity >= 1. {
+        true => 1.,
+        false => 0.,
+    }
 }
 /// `push_shadow` for a box large enough to have an interior to leave out.
 #[inline(never)]
