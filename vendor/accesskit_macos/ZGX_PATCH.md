@@ -126,5 +126,12 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
     a tab's state an integer, 0 off, 1 on, 2 mixed, as NSButton's
     `NSControlStateValue` (they were booleans); a spin button's value its
     number ahead of its field's text, as an NSStepper's is.
+14. A typed key is told as AppKit's field editor tells it
+    (`src/event.rs`, `node_updated`): a field whose own value changed with
+    its runs raises one `AXValueChanged`, not one for its runs and another
+    for itself (zgx gives a field its value as well as its runs; upstream's
+    fields have runs alone); a secure field raises no
+    `AXSelectedTextChanged`, as an NSSecureTextField raises none. AppKit's
+    field editor raises no userInfo with either (the survey's `echo`).
 
 Drop the patch when an upstream release does the same.
