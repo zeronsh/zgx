@@ -3513,10 +3513,12 @@ fn text_glyphs_clip(
     }
 }
 /// The clip of a text's glyphs that its own clip cuts (`cull_glyphs`), its
-/// own being its box over the clip it inherits: where they all lie within
-/// its box, the clip it inherits cuts them alike, and the texts beside it
-/// under that clip draw as one (an editor's lines running past its edge,
-/// each of which its own clip, a row apart from the next, kept apart).
+/// own being its box over the clip it inherits: where what of them that
+/// clip holds lies within its box, the clip it inherits cuts them alike,
+/// and the texts beside it under that clip draw as one (an editor's lines
+/// running past its edge, each of which its own clip, a row apart from the
+/// next, kept apart). Ink past the box and the clip it inherits alike (a
+/// "4" reaching left of its line, at the clip's edge) is cut either way.
 #[cold]
 #[inline(never)]
 fn inherited_clip(
@@ -3531,9 +3533,13 @@ fn inherited_clip(
         _ => return (clip, drawn),
     };
     let limit = snap_out(bounds, scale);
+    let held = |rect: Rect| {
+        rect.intersection(wide)
+            .is_none_or(|held| rect_inside(held, limit))
+    };
     let within = match drawn {
-        Some(glyphs) => rect_inside(glyphs, limit),
-        None => quads.iter().all(|quad| inside(quad, limit)),
+        Some(glyphs) => held(glyphs),
+        None => quads.iter().all(|quad| held(quad_rect(quad))),
     };
     match within {
         true => (wide, drawn),
