@@ -1,0 +1,10 @@
+# C functions Odin's package declares that a page's library doesn't define,
+# each group a prefix and why (docs/odin.md, "What a page doesn't do yet").
+# scripts/odin_web_exports.py fails on one declared, undefined and unlisted,
+# and on a prefix that matches a function the library defines.
+zgx_scene_            3D scenes: zgx-c's scene3d isn't in a page's build
+zgx_model_            3D scenes: zgx-c's scene3d isn't in a page's build
+zgx_environment_      3D scenes: zgx-c's scene3d isn't in a page's build
+zgx_texture_          3D scenes: zgx-c's scene3d isn't in a page's build
+zgx_camera_matrices   3D scenes: zgx-c's scene3d isn't in a page's build
+zgx_video_            video: zgx-c's video isn't in a page's build

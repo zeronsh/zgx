@@ -34,11 +34,27 @@ extern "C" {
 /// Gives `host` the page's `fetch` as its transport, relative URLs read
 /// against the page's base URL as it is now (`document.baseURI`).
 pub fn install_fetcher(host: &ScriptHost) {
-    let base = web_sys::window()
+    install_fetcher_at(host, &page_base());
+}
+
+/// The page's base URL as it is now (`document.baseURI`).
+fn page_base() -> String {
+    web_sys::window()
         .and_then(|window| window.document())
         .and_then(|document| document.base_uri().ok().flatten())
-        .unwrap_or_default();
-    install_fetcher_at(host, &base);
+        .unwrap_or_default()
+}
+
+/// One request through the page's `fetch`, its body written to `body` as
+/// it arrives, a relative URL read against the page's base URL as it is
+/// now: C and Odin apps' `zgx_fetch` in the browser. Not API.
+#[doc(hidden)]
+pub fn __fetch(
+    request: Request,
+    body: Body,
+) -> impl std::future::Future<Output = Result<Response, String>> + 'static {
+    let base = page_base();
+    async move { fetch(request, &body, &base).await }
 }
 
 /// Gives `host` the page's `fetch` as its transport, relative URLs read
