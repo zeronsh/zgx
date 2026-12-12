@@ -483,6 +483,48 @@ pub fn luminance_class(color: zgx::scene::Color) -> u8 {
     let luminance = (channel(color.0) * 54 + channel(color.1) * 183 + channel(color.2) * 19) >> 8;
     (luminance >> 5) as u8
 }
+/// `key`'s glyph drawn in device space through `matrix` (`[a, b, c, d]`,
+/// y down) and moved `offset` pixels, as Chrome draws text under a turned
+/// or unevenly scaled transform: its outline taken through the matrix, not
+/// a drawing of it upright resampled. Core Text's on macOS and
+/// DirectWrite's on Windows, as upright glyphs are (`glyph_image`), else
+/// swash's; on Windows given Chrome's contrast, as upright glyphs are.
+#[doc(hidden)]
+pub fn glyph_image_transformed(
+    swash: &mut cosmic_text::SwashCache,
+    fonts: &mut FontSystem,
+    key: cosmic_text::CacheKey,
+    matrix: [f32; 4],
+    offset: (f32, f32),
+) -> Option<cosmic_text::SwashImage> {
+    let size = f32::from_bits(key.font_size_bits);
+    let stretch = matrix.iter().fold(0_f32, |most, v| most.max(v.abs()));
+    if size.is_nan() || size * stretch.max(1.) > MAX_GLYPH_SIZE {
+        return None;
+    }
+    // Core Text's on macOS, as upright glyphs are (`glyph_image`).
+    #[cfg(target_os = "macos")]
+    if let Some(image) =
+        crate::core_text_glyphs::glyph_image_transformed(fonts, key, matrix, offset)
+    {
+        return Some(image);
+    }
+    #[cfg(target_os = "windows")]
+    let image = crate::direct_write_glyphs::glyph_image_transformed(fonts, key, matrix, offset)
+        .or_else(|| swash.get_image_transformed(fonts, key, matrix, offset))
+        .map(|mut image| {
+            let level = ((key.flags & cosmic_text::CacheKeyFlags::SMOOTHING).bits() >> 6) as u8;
+            if image.content == cosmic_text::SwashContent::Mask {
+                for a in &mut image.data {
+                    *a = chrome_contrast(*a, level, ChromeText::Windows);
+                }
+            }
+            image
+        });
+    #[cfg(not(target_os = "windows"))]
+    let image = swash.get_image_transformed(fonts, key, matrix, offset);
+    image
+}
 /// `glyph_image` of each of `keys`, in `images` by index: Core Text's
 /// drawn on the system's threads at once (a page's first frame draws a
 /// thousand or more); one after another if one is too large for it.
@@ -2051,6 +2093,18 @@ impl CpuTextRaster {
         self.glyphs.clear();
         self.layouts.clear();
         (&mut self.fonts, &mut self.swash)
+    }
+    /// `key`'s glyph drawn through `matrix` and moved `offset` pixels
+    /// (`glyph_image_transformed`), not kept: a turned label's, as a
+    /// window draws it in device space.
+    #[doc(hidden)]
+    pub fn glyph_transformed(
+        &mut self,
+        key: cosmic_text::CacheKey,
+        matrix: [f32; 4],
+        offset: (f32, f32),
+    ) -> Option<cosmic_text::SwashImage> {
+        glyph_image_transformed(&mut self.swash, &mut self.fonts, key, matrix, offset)
     }
     /// `key`'s glyph image (`glyph_image`), kept for the next time it is asked.
     #[doc(hidden)]
