@@ -132,6 +132,65 @@ pub(crate) fn encode(ops: &mut Ops, canvas: &zgx::canvas::Canvas) {
     }
 }
 
+/// `canvas` drawn as a page shows a `ui.canvas` (Canvas 2D, these same
+/// commands), on a canvas of its own no one sees, and read back now: what
+/// `ui.render_canvas` makes in a page (`Platform::picture`). Its size in
+/// pixels and its cap are zgx-gpu's (`width * scale`, rounded up), its
+/// pixels straight RGBA.
+#[doc(hidden)]
+pub fn picture(
+    canvas: &zgx::canvas::Canvas,
+    picture: zgx::platform::Picture,
+) -> Result<ImageData, String> {
+    let zgx::platform::Picture {
+        width,
+        height,
+        scale,
+        view,
+        background,
+        budget,
+    } = picture;
+    if ![width, height, scale]
+        .iter()
+        .all(|v| v.is_finite() && *v > 0.)
+        || canvas.commands().len() > 65536
+    {
+        return Err("invalid canvas dimensions or command count".into());
+    }
+    let (w, h) = (
+        (width * scale).ceil() as u32,
+        (height * scale).ceil() as u32,
+    );
+    if w == 0
+        || h == 0
+        || (u64::from(w) * u64::from(h))
+            .checked_mul(4)
+            .is_none_or(|bytes| bytes > budget as u64)
+    {
+        return Err(format!("canvas raster exceeds {} MiB", budget >> 20));
+    }
+    // Its own words, not the frame's: its pictures' pixels kept until read.
+    let mut ops = Ops::default();
+    encode(&mut ops, canvas);
+    let pixels = crate::js::zgx_picture(
+        &wasm_bindgen::memory(),
+        &[
+            ops.words.as_ptr() as u32,
+            ops.words.len() as u32,
+            ops.text.as_ptr() as u32,
+            ops.text.len() as u32,
+            count(canvas),
+            w,
+            h,
+            background.map_or(0, rgba),
+            u32::from(background.is_some()),
+        ],
+        &[width, height, view.scale, view.x, view.y],
+    );
+    drop(ops);
+    ImageData::new(w, h, pixels).map_err(String::from)
+}
+
 /// How many commands `canvas` writes (`PAINT`'s count).
 pub(crate) fn count(canvas: &zgx::canvas::Canvas) -> u32 {
     (canvas.commands().len() + canvas.texts().len()) as u32

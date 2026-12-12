@@ -4,7 +4,9 @@
 //! the window never waits for the network. The body is told as it arrives
 //! (in whole characters, and as server-sent events) or kept whole for the
 //! answer, which is told once on the interface's thread; a cancelled
-//! request closes its connection at once.
+//! request closes its connection at once. In a browser the page's `fetch`
+//! makes it, as it does Luau's there (zgx-dom's), under the page's origin
+//! rules.
 use super::RawStr;
 use crate::{Runtime, bytes, text};
 use std::{
@@ -20,8 +22,13 @@ use zgx_script::{
     Body, Part, Request, Response, TextStream, Upload, native::areas::reactive::spawn, with_upload,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "../../../zgx-run/src/fetch.rs"]
 mod transport;
+#[cfg(target_arch = "wasm32")]
+mod transport {
+    pub(super) use zgx_dom::__fetch as start;
+}
 
 /// A request: its URL; its method (empty: GET); its headers, `header_count`
 /// pairs of name and value in order; its body, if `has_body`, or a file
