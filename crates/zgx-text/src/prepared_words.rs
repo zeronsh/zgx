@@ -8,7 +8,8 @@
 //! as one left-to-right span (`cosmic_text::plain_words` says which, and
 //! where its words are, as `ShapeSpan::build` finds them) keeps its words as
 //! shapes shared by every text holding them (`WordCache`), each shaped once,
-//! alone, by `ShapeWord`. It is measured from them (`Compact::of_words`) and
+//! alone, by `ShapeWord`, and held only here (not in cosmic-text's run cache
+//! too: `ShapeWord::plain`). It is measured from them (`Compact::of_words`) and
 //! laid out from them, wrapping as `layout_to_buffer` wraps (word, else
 //! glyph) and placing glyphs as it places a left-to-right line's.
 use cosmic_text::{Align, AttrsList, FontSystem, LayoutLine, ShapeGlyph, ShapeWord};
@@ -19,8 +20,9 @@ use std::{
 };
 use zgx::text_layout::{FontFeatures, FontStyle};
 
-/// Word shapes kept at most (estimated bytes): past it the cache starts
-/// again (texts holding shapes keep theirs).
+/// Word shapes no prepared text holds kept at most (estimated bytes), past
+/// those it holds: a text scrolled back shows its words without shaping
+/// them again. Past it they go (`WordCache::keep_held`).
 const BUDGET: usize = 4 * 1024 * 1024;
 
 /// What preparing and laying out a paragraph did, for tests that a stream's
@@ -186,6 +188,9 @@ pub(super) struct WordCache {
     fonts: Vec<(Font, AttrsList)>,
     shapes: FxHashMap<u64, (u32, Box<str>, Arc<Shape>)>,
     bytes: usize,
+    /// The bytes of the words prepared texts held when it last dropped the
+    /// rest (`keep_held`): it drops them again a `BUDGET` past these.
+    held: usize,
     /// The room a long paragraph's word ranges took, kept for the next
     /// (`words`).
     ranges: Ranges,
@@ -196,6 +201,12 @@ type Ranges = smallvec::SmallVec<[(usize, usize, bool); 16]>;
 /// The room `WordCache::ranges` keeps past a sweep: a long paragraph's (a
 /// thousand words and their blanks), 48 KB.
 const RANGES_KEPT: usize = 2048;
+
+/// The bytes a word's shape is counted as: its glyphs, its text, and what
+/// holds them.
+fn bytes(shape: &Shape, word: &str) -> usize {
+    shape.glyphs.len() * size_of::<ShapeGlyph>() + word.len() + 64
+}
 
 /// Whether text in `font` can be laid out from its words: its attributes
 /// are one span (no fallback families), nothing changes its glyphs after
@@ -222,16 +233,11 @@ pub(super) fn qualifies(font: &FontStyle) -> bool {
 
 impl WordCache {
     /// Keep only the words a prepared text holds: what was shown and went
-    /// is shaped again if it comes back (cosmic-text's run cache, swept by
-    /// age, may still hold it), and memory goes back to what is shown.
+    /// is shaped again if it comes back, and memory goes back to what is
+    /// shown. (The only copy of a word's shape: cosmic-text's run cache
+    /// keeps none of these, `ShapeWord::plain`.)
     pub fn sweep(&mut self) {
-        self.shapes
-            .retain(|_, (_, _, shape)| Arc::strong_count(shape) > 1);
-        self.bytes = self
-            .shapes
-            .values()
-            .map(|(_, word, shape)| shape.glyphs.len() * size_of::<ShapeGlyph>() + word.len() + 64)
-            .sum();
+        self.keep_held();
         if self.shapes.capacity() > 2 * self.shapes.len() + 64 {
             self.shapes.shrink_to_fit();
         }
@@ -243,6 +249,26 @@ impl WordCache {
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.shapes.len()
+    }
+    /// How many words it holds, and their estimated bytes.
+    pub fn held(&self) -> (usize, usize) {
+        (self.shapes.len(), self.bytes)
+    }
+    /// Its words held by prepared texts kept, the rest dropped: at a sweep,
+    /// and past its `BUDGET`, where those held stay shared (a text shaped
+    /// again finds them; the words just shaped for the text being prepared
+    /// are among them).
+    #[cold]
+    #[inline(never)]
+    fn keep_held(&mut self) {
+        self.shapes
+            .retain(|_, (_, _, shape)| Arc::strong_count(shape) > 1);
+        self.bytes = self
+            .shapes
+            .values()
+            .map(|(_, word, shape)| bytes(shape, word))
+            .sum();
+        self.held = self.bytes;
     }
     fn font(&mut self, run: &Run<'_>) -> u32 {
         let size = run.size.max(1.);
@@ -393,10 +419,9 @@ impl WordCache {
                         blank: shaped.blank,
                         glyphs: shaped.glyphs.into_boxed_slice(),
                     });
-                    let bytes = shape.glyphs.len() * size_of::<ShapeGlyph>() + word.len() + 64;
-                    if self.bytes + bytes > BUDGET {
-                        self.shapes.clear();
-                        self.bytes = 0;
+                    let bytes = bytes(&shape, word);
+                    if self.bytes + bytes > self.held + BUDGET {
+                        self.keep_held();
                     }
                     self.bytes += bytes;
                     self.shapes.insert(hash, (id, word.into(), shape.clone()));
