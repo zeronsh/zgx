@@ -45,7 +45,8 @@ enum Phase {
     Before,
     /// An app runs: this wakes its loop.
     Running(Box<dyn Fn() + Send>),
-    /// It has ended: a post only frees.
+    /// It has ended: a post only frees. (A page's app never ends.)
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Ended,
 }
 pub(crate) struct Posts(Mutex<(Phase, VecDeque<Posted>)>);
@@ -100,6 +101,7 @@ impl Posts {
     }
     /// The app has ended: what waits is freed unrun, and a post from now on
     /// only frees.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn end(&self) {
         let mut posts = self.lock();
         posts.0 = Phase::Ended;
