@@ -952,6 +952,11 @@ enum Shading {
     /// pipeline, compiled when one first draws, `shade` for whatever else
     /// the draw holds.
     ImageEffect,
+    /// A layer's drop shadow under it faded as one with it, as CSS fades a
+    /// group (shadow_under.wgsl): the shadow where its content doesn't
+    /// cover it, read from both their slots of the effect atlas. Its
+    /// pipeline compiled when one first draws (`prepare_shadow_under`).
+    ShadowUnder,
     /// A canvas's polyline strokes (polyline.wgsl): their own pipeline,
     /// reading their points, never joined with another shading's quads.
     Polyline,
@@ -1060,6 +1065,7 @@ impl QuadPipelines {
             | Shading::Blend
             | Shading::FilterBlend(_)
             | Shading::ImageEffect
+            | Shading::ShadowUnder
             | Shading::Continuous => (&self.full, Stage::Full, Some(OVER)),
             Shading::Basic => (&self.basic, Stage::Basic, Some(OVER)),
             Shading::Opaque => (&self.basic_clear, Stage::Basic, None),
@@ -1190,6 +1196,7 @@ fn push_draw(
                 | Shading::Blend
                 | Shading::FilterBlend(_)
                 | Shading::ImageEffect
+                | Shading::ShadowUnder
                 | Shading::Continuous
         );
     if !(split || polylines) || draw.end <= draw.start {
@@ -4658,6 +4665,7 @@ impl<'p> Picks<'p> {
             | Shading::Blend
             | Shading::FilterBlend(_)
             | Shading::ImageEffect
+            | Shading::ShadowUnder
             | Shading::Continuous => self.full,
             Shading::Basic => self.basic,
             Shading::Opaque => self.opaque,
@@ -4735,6 +4743,7 @@ fn merged_shading(a: Shading, b: Shading) -> Option<Shading> {
         | Shading::Blend
         | Shading::FilterBlend(_)
         | Shading::ImageEffect
+        | Shading::ShadowUnder
         | Shading::Polyline
         | Shading::SourceIn
         | Shading::Behind => None,
@@ -6243,6 +6252,9 @@ pub struct GpuRenderer {
     /// The image effects' pipeline (image_effects.wgsl), made when an image
     /// first draws with one.
     image_effect_pipeline: std::cell::OnceCell<wgpu::RenderPipeline>,
+    /// Faded layers' drop shadows' pipeline (shadow_under.wgsl), made when
+    /// one first draws (`Shading::ShadowUnder`).
+    shadow_under_pipeline: std::cell::OnceCell<wgpu::RenderPipeline>,
     /// `Shading::Continuous`'s pipeline, compiled off the frame when a box
     /// first asks for it (`prepare_continuous`).
     continuous_pipeline: std::cell::OnceCell<compile::Slot<wgpu::RenderPipeline>>,
@@ -7509,6 +7521,7 @@ impl GpuRenderer {
             blend_layouts: std::cell::OnceCell::new(),
             backdrops: FxHashMap::default(),
             image_effect_pipeline: Default::default(),
+            shadow_under_pipeline: Default::default(),
             continuous_pipeline: Default::default(),
             drew_curves: false,
             turned: false,
@@ -7648,6 +7661,9 @@ impl GpuRenderer {
         // it is still one (`zgx inspect memory` names the node).
         let live: usize = self.layers.values().map(LayerCache::live_bytes).sum();
         report.add("gpu", "layers live", Some(self.layers.len()), Some(live));
+        if let Some((slots, bytes)) = self.effect_atlas_held() {
+            report.add("gpu", "effect atlas (slots)", Some(slots), Some(bytes));
+        }
         let mut layers: Vec<_> = self.layers.iter().collect();
         layers.sort_by_key(|(_, layer)| std::cmp::Reverse(layer.bytes));
         for (id, layer) in layers {
@@ -10181,6 +10197,7 @@ impl GpuRenderer {
             Shading::Blend => self.blend_pipelines.get(&BLEND_PLAIN)?.get(),
             Shading::FilterBlend(id) => self.blend_pipelines.get(&id)?.get(),
             Shading::ImageEffect => self.image_effect_pipeline.get(),
+            Shading::ShadowUnder => self.shadow_under_pipeline.get(),
             Shading::Continuous => self.continuous_pipeline.get()?.get(),
             _ => None,
         }
@@ -10219,6 +10236,77 @@ impl GpuRenderer {
                 "zgx_image_effect",
             )
         });
+    }
+    /// Compile faded layers' drop shadows' pipeline if not yet.
+    fn prepare_shadow_under(&self) {
+        self.shadow_under_pipeline.get_or_init(|| {
+            let module = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("shadow under"),
+                    source: wgpu::ShaderSource::Wgsl(shadow_under_source().into()),
+                });
+            fill_pipeline(
+                &self.device,
+                &module,
+                &module,
+                &self.context.inner.quad_layout,
+                "zgx_shadow_under",
+            )
+        });
+    }
+    /// Layer `item`'s drop shadow under it, faded as one with it (CSS's
+    /// `opacity` on a group): its quad, the last of `quads`, composited
+    /// from `shadow` at `moved`, is drawn by shadow_under.wgsl, reading its
+    /// content's alpha from the content's slot (`prepare_effects` makes one
+    /// for a faded layer with a shadow). Its lanes say where that slot lies
+    /// from the shadow's, in atlas texels (see shadow_under.wgsl). Without
+    /// the slot, the shadow as it was: under the content too.
+    #[cold]
+    #[inline(never)]
+    fn shadow_under(
+        &self,
+        quads: &mut [Quad],
+        item: &zgx::scene::PaintItem<'_>,
+        shadow: &effects::Slot,
+        moved: Rect,
+    ) -> Shading {
+        let (Some(content), Some(layer), Some(quad)) = (
+            self.effect_slot(item.id, effects::Purpose::Content),
+            self.layers.get(&item.id),
+            quads.last_mut(),
+        ) else {
+            return Shading::Full;
+        };
+        let bounds = Rect::new(
+            layer.bounds.x - self.layer_origin.0,
+            layer.bounds.y - self.layer_origin.1,
+            layer.bounds.width,
+            layer.bounds.height,
+        );
+        let (from, from_texel, _, _) = shadow.texels(moved);
+        let (to, to_texel, first, count) = content.texels(bounds);
+        // Two whole texel counts below 4,096 a lane, exactly.
+        let packed = |[x, y]: [f32; 2]| x * 4096. + y;
+        if [first, count]
+            .iter()
+            .flatten()
+            .any(|value| !(0. ..4096.).contains(value))
+        {
+            return Shading::Full;
+        }
+        let per = from_texel / to_texel;
+        quad.color[0] = per;
+        quad.color[1] = to[0] - from[0] * per;
+        quad.color[2] = to[1] - from[1] * per;
+        quad.mask = [
+            quad.mask[0],
+            item.effects.opacity,
+            packed(first),
+            packed(count),
+        ];
+        self.prepare_shadow_under();
+        Shading::ShadowUnder
     }
     /// A box with continuous corners (`Scene::corner_curve`): its draw takes
     /// their pipeline and its quads say so. Out of line, and reached only in
@@ -12536,8 +12624,13 @@ impl GpuRenderer {
                                 mask: [layer_quad.mask[0], 0., 0., 0.],
                                 ..layer_quad
                             });
+                            // Faded: only where its content doesn't cover it.
+                            let shading = match item.effects.opacity < 1. {
+                                true => self.shadow_under(&mut quads, &item, &slot, moved),
+                                false => Shading::Full,
+                            };
                             draws.push(Draw {
-                                shading: Shading::Full,
+                                shading,
                                 start,
                                 end: start + 1,
                                 clip,
@@ -13811,6 +13904,7 @@ impl GpuRenderer {
                 && self.filter_pipelines.is_empty()
                 && self.blend_pipelines.is_empty()
                 && self.image_effect_pipeline.get().is_none()
+                && self.shadow_under_pipeline.get().is_none()
                 && self.continuous_pipeline.get().is_none())
                 || draws
                     .iter()
@@ -13829,6 +13923,11 @@ impl GpuRenderer {
                     .get_or_init(|| self.make_metal_frame())
                     .as_ref()
                     .is_some_and(|frame| frame.image_effects()),
+                Shading::ShadowUnder => self
+                    .metal_frame
+                    .get_or_init(|| self.make_metal_frame())
+                    .as_ref()
+                    .is_some_and(|frame| frame.shadow_under()),
                 // The corners module (continuous corners, corners past the
                 // middle), compiled for Metal too.
                 Shading::Continuous => self
@@ -14089,6 +14188,7 @@ impl GpuRenderer {
                         | Shading::Blend
                         | Shading::FilterBlend(_)
                         | Shading::ImageEffect
+                        | Shading::ShadowUnder
                         | Shading::Continuous
                 )
             })
@@ -14697,6 +14797,8 @@ impl GpuRenderer {
                 (_, Shading::FilterBlend(_)) => None,
                 // Its pixel stage made when first drawn (`d3d11_frame::Frame::quads`).
                 (_, Shading::ImageEffect) => None,
+                // Its pixel stage made when first drawn, as an image effect's.
+                (_, Shading::ShadowUnder) => None,
                 // Over a copy of the target under it (`d3d11_frame::Frame::blended`).
                 (_, Shading::Blend) => None,
             })
@@ -23729,6 +23831,12 @@ const DRAW_SHARED: &str =
 /// stage, clip regions and shading they share, and image_effects.wgsl.
 pub(crate) fn image_effect_source() -> String {
     format!("{}\n{}", DRAW_SHARED, wgsl!("image_effects.wgsl"))
+}
+/// Faded layers' drop shadows' module (`Shading::ShadowUnder`): the quad
+/// shader (draw.wgsl), whose vertex stage, clip regions and shading it
+/// shares, and shadow_under.wgsl.
+pub(crate) fn shadow_under_source() -> String {
+    format!("{}\n{}", DRAW_SHARED, wgsl!("shadow_under.wgsl"))
 }
 /// draw.wgsl's lines working out a box's corner, and what they become for
 /// continuous corners: a second `shade` that way, not a copy to keep in step.

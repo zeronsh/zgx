@@ -150,6 +150,27 @@ impl Slot {
             ],
         )
     }
+    /// Where this slot, composited at `bounds`, puts the target's points in
+    /// the atlas, in texels: a point `p` (logical) at `start + p / texel`.
+    /// And the texels it fills (its first, and how many across and down,
+    /// whole): `(start, texel, first, count)`.
+    pub(crate) fn texels(&self, bounds: Rect) -> ([f32; 2], f32, [f32; 2], [f32; 2]) {
+        let at = |at: u32, origin: f32| at as f32 + 1. - origin / self.texel;
+        let start = [
+            at(self.at.0, bounds.x + self.origin.0),
+            at(self.at.1, bounds.y + self.origin.1),
+        ];
+        let rect = bounds.expand(self.spread);
+        let first = [
+            (start[0] + rect.x / self.texel).round(),
+            (start[1] + rect.y / self.texel).round(),
+        ];
+        let count = [
+            (rect.width / self.texel).round(),
+            (rect.height / self.texel).round(),
+        ];
+        (start, self.texel, first, count)
+    }
 }
 /// A slot to draw this frame: its layer, its mask image, and its passes'
 /// quads (see effects.wgsl): across, where it blurs, then down.
@@ -281,7 +302,11 @@ impl GpuRenderer {
                 true => scene.drop_shadow(item.id).copied(),
                 false => None,
             };
-            let content = item.effects.filter_blur > 0. || scene.mask(item.id).is_some();
+            // (Faded over its shadow, its content in a slot too: the
+            // shadow's pipeline reads its alpha there, `Shading::ShadowUnder`.)
+            let content = item.effects.filter_blur > 0.
+                || scene.mask(item.id).is_some()
+                || (shadow.is_some() && item.effects.opacity < 1.);
             // Its content's slot, and its shadow's: the content's blur and
             // the shadow's together, as CSS chains them, tinted.
             let purposes = [
@@ -422,13 +447,18 @@ impl GpuRenderer {
                 });
             }
         }
+        // A layer drawn this frame keeps only the slots it wants: a faded
+        // layer's copy of its content goes once it's opaque again, a blur's
+        // or a mask's once removed. Left far roomier than what it holds, the
+        // atlas is packed afresh at its smallest.
+        let shrink = self.release_slots(items, &wanted);
         if wanted.is_empty() {
             return Ok(());
         }
         let frame = self.layer_frame;
         // Unchanged slots composite as they are; the rest go where they fit.
         let mut fresh = Vec::new();
-        let mut overflow = self.effects.is_none();
+        let mut overflow = self.effects.is_none() || shrink;
         if let Some(atlas) = &mut self.effects {
             atlas.used = frame;
             for (index, want) in wanted.iter().enumerate() {
@@ -467,8 +497,10 @@ impl GpuRenderer {
             let rooms: Vec<(u32, u32)> = order.iter().map(|&index| wanted[index].room()).collect();
             let limit = self.device.limits().max_texture_dimension_2d.min(MAX_SIDE);
             let widest = rooms.iter().map(|room| room.0).max().unwrap_or(1);
-            let (mut width, mut height) =
-                self.effects.as_ref().map_or((256, 256), EffectAtlas::size);
+            let (mut width, mut height) = match shrink {
+                true => (256, 256),
+                false => self.effects.as_ref().map_or((256, 256), EffectAtlas::size),
+            };
             width = width.max(widest.next_power_of_two()).min(limit);
             while !packs(width, height, &rooms) && (width < limit || height < limit) {
                 if height < width {
@@ -574,6 +606,37 @@ impl GpuRenderer {
             );
         }
         Ok(())
+    }
+    /// Drop the slots of layers among `items` that no longer want them
+    /// (`wanted`). Whether the atlas, after, is four times the room its
+    /// slots hold or more (and larger than the smallest): then it packs
+    /// afresh, smaller.
+    fn release_slots(&mut self, items: &[PaintItem<'_>], wanted: &[Want]) -> bool {
+        let Some(atlas) = &mut self.effects else {
+            return false;
+        };
+        let before = atlas.slots.len();
+        // (Wanted ones first: a slot unwanted is rare, the items many.)
+        atlas.slots.retain(|&(node, purpose), _| {
+            wanted
+                .iter()
+                .any(|want| want.node == node && want.purpose == purpose)
+                || !items.iter().any(|item| item.id == node && item.isolated)
+        });
+        if atlas.slots.len() == before {
+            return false;
+        }
+        let area = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
+        let held: u64 = atlas.slots.values().map(|slot| area(slot.room)).sum();
+        let smallest = area((256, 256));
+        area(atlas.size()) > smallest && area(atlas.size()) >= 4 * held.max(smallest)
+    }
+    /// The effect atlas's slots and bytes on the GPU (its texture and
+    /// scratch twin), if it has one.
+    pub(crate) fn effect_atlas_held(&self) -> Option<(usize, usize)> {
+        let atlas = self.effects.as_ref()?;
+        let (width, height) = atlas.size();
+        Some((atlas.slots.len(), 2 * 4 * width as usize * height as usize))
     }
     /// A new effect atlas of `width` × `height`, bound for composites.
     fn effect_atlas(&mut self, width: u32, height: u32) -> EffectAtlas {

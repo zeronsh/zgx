@@ -615,6 +615,124 @@ fn a_blurred_layers_drop_shadow_lies_under_its_box() {
     }
 }
 
+/// Opacity fades a drop-shadowed node and its shadow as one group, as CSS's
+/// `opacity` does: where the node covers its own shadow, the shadow doesn't
+/// show through it; beside it, the shadow fades with it. Fading on costs
+/// composites alone: no repaint, no effect pass.
+#[test]
+fn opacity_fades_a_drop_shadow_and_its_caster_as_one() {
+    let _gpu_fixture = gpu_fixture();
+    let white = Color(255, 255, 255, 255);
+    let opacity = |opacity: f32| Effects {
+        opacity,
+        ..Effects::default()
+    };
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        rect(&mut scene, 0., 0., (SIZE as f32, SIZE as f32), white);
+        let square = rect(&mut scene, 80., 80., (40., 40.), RED);
+        scene.set_drop_shadow(
+            square,
+            Some(DropShadow {
+                offset: Transform { x: 10., y: 10. },
+                blur: 0.,
+                color: Color(0, 255, 0, 255),
+            }),
+        );
+        scene.set_effects(square, opacity(0.5));
+        let (_, p) = render(&mut gpu, &mut scene);
+        let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
+        // Over its shadow: the square alone, half over white.
+        let over = pixel(&p, 115, 115);
+        assert!(
+            near(over, [255, 128, 128, 255]),
+            "direct={direct}: {over:?}"
+        );
+        // Beside it: the square, and its shadow, each half over white.
+        let square_alone = pixel(&p, 85, 85);
+        assert!(
+            near(square_alone, [255, 128, 128, 255]),
+            "direct={direct}: {square_alone:?}"
+        );
+        let shadow_alone = pixel(&p, 125, 125);
+        assert!(
+            near(shadow_alone, [128, 255, 128, 255]),
+            "direct={direct}: {shadow_alone:?}"
+        );
+        // Fading on: composited again, its layer and slots kept.
+        scene.set_effects(square, opacity(0.25));
+        let (stats, p) = render(&mut gpu, &mut scene);
+        assert_eq!(stats.layer_repaints, 0, "direct={direct}");
+        assert_eq!(stats.effect_passes, 0, "direct={direct}");
+        let over = pixel(&p, 115, 115);
+        assert!(
+            near(over, [255, 191, 191, 255]),
+            "direct={direct}: {over:?}"
+        );
+        // Its content's copy beside its shadow's slot while faded...
+        assert_eq!(effect_atlas(&gpu).map(|(slots, _)| slots), Some(2));
+        // ...and opaque again, drawn as with no opacity at all, the copy
+        // released: the shadow's slot alone.
+        scene.set_effects(square, opacity(1.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 115, 115), [255, 0, 0, 255], "direct={direct}");
+        assert_eq!(pixel(&p, 125, 125), [0, 255, 0, 255], "direct={direct}");
+        assert_eq!(effect_atlas(&gpu).map(|(slots, _)| slots), Some(1));
+    }
+}
+/// The effect atlas's slots and bytes, as the memory report has them.
+fn effect_atlas(gpu: &GpuRenderer) -> Option<(usize, usize)> {
+    let mut report = zgx::memory::Report::default();
+    gpu.memory(&mut report);
+    let line = report
+        .lines
+        .iter()
+        .find(|line| line.name == "effect atlas (slots)")?;
+    Some((line.entries?, line.bytes?))
+}
+/// A faded layer's copy of its content large enough to grow the effect
+/// atlas: released once the layer is opaque again, the atlas shrinks back
+/// to what its shadow's slot (blurred, averaged down) needs.
+#[test]
+fn a_faded_layers_content_copy_goes_and_the_atlas_shrinks_back() {
+    let _gpu_fixture = gpu_fixture();
+    for direct in [true, false] {
+        let mut gpu = GpuRenderer::new(2 * SIZE, 2 * SIZE).unwrap();
+        gpu.set_direct_metal(direct);
+        gpu.set_scale_factor(2.);
+        let mut scene = scene();
+        let square = rect(&mut scene, 10., 10., (180., 180.), RED);
+        scene.set_drop_shadow(
+            square,
+            Some(DropShadow {
+                offset: Transform { x: 0., y: 4. },
+                blur: 16.,
+                color: Color(0, 0, 0, 128),
+            }),
+        );
+        let mut draw = |scene: &mut Scene| {
+            let damage = scene.flush().damage;
+            gpu.render(scene, &damage).unwrap();
+            effect_atlas(&gpu).expect("an effect atlas")
+        };
+        let (_, resting) = draw(&mut scene);
+        scene.set_effects(
+            square,
+            Effects {
+                opacity: 0.5,
+                ..Effects::default()
+            },
+        );
+        let (slots, fading) = draw(&mut scene);
+        assert_eq!(slots, 2, "direct={direct}");
+        assert!(fading > resting, "direct={direct}: {fading} for its copy");
+        scene.set_effects(square, Effects::default());
+        let (slots, after) = draw(&mut scene);
+        assert_eq!(slots, 1, "direct={direct}");
+        assert_eq!(after, resting, "direct={direct}: back to {resting}");
+    }
+}
+
 /// A drop-shadowed caster half out of its clip, then, in one frame, its
 /// child resized (its ink worked out again) and the caster moved wholly out
 /// of the clip: its shadow, still inside, still draws (the paint walk culls
