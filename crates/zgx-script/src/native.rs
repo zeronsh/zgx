@@ -127,39 +127,6 @@ unsafe fn made_style(raw: &RawNode, own: &[RawProp]) -> Option<&'static Styles> 
     // SAFETY: the caller's.
     Some(unsafe { &*(p.a as usize as *const Styles) })
 }
-/// A node of `kind` made with `styles` from the start, as `zgx::compose::
-/// styled_view` makes it; a text of anything but one literal made, then
-/// given them.
-///
-/// # Safety
-/// As [`build`]'s.
-#[cold]
-#[inline(never)]
-unsafe fn made_styled(kind: u16, own: &[RawProp], styles: &Styles) -> Option<View> {
-    use zgx::compose::{Element, styled_view};
-    let element = match kind {
-        kind::ROW => Element::Row,
-        kind::COLUMN | kind::DIV => Element::Column,
-        kind::BUTTON => Element::Button,
-        kind::TEXT => {
-            let mut texts = own.iter().filter(|p| p.prop == extra::TEXT);
-            match (texts.next(), texts.next()) {
-                // SAFETY: the caller's.
-                (Some(only), None) if only.tag == tag::STR => {
-                    Element::Text(String::from(unsafe { str_of(only) }))
-                }
-                _ => {
-                    // SAFETY: the caller's.
-                    let mut view = unsafe { text_of(own) };
-                    *view.styles_mut() = styles.clone();
-                    return Some(view);
-                }
-            }
-        }
-        _ => return None,
-    };
-    Some(styled_view(element, styles.clone()))
-}
 
 /// When a style applies (`RawProp::slot`): zgx's interaction styles.
 pub mod slot {
@@ -992,23 +959,23 @@ impl Plain<'_> {
         let own = props
             .get(raw.props as usize..(raw.props as usize).saturating_add(raw.props_len as usize))
             .unwrap_or(&[]);
-        // SAFETY: the caller's.
-        let made = unsafe { made_style(raw, own) }
+        let mut view = match raw.kind {
+            kind::ROW => row(),
+            kind::DIV => div(),
             // SAFETY: the caller's.
-            .and_then(|styles| unsafe { made_styled(raw.kind, own, styles) });
-        let mut view = match (made, raw.kind) {
-            (Some(made), _) => made,
-            (None, kind::ROW) => row(),
-            (None, kind::DIV) => div(),
+            kind::TEXT => unsafe { text_of(own) },
+            kind::BUTTON => button(),
             // SAFETY: the caller's.
-            (None, kind::TEXT) => unsafe { text_of(own) },
-            (None, kind::BUTTON) => button(),
-            // SAFETY: the caller's.
-            (None, kind::LIST) => unsafe { list_of(own) },
-            (None, kind::COLUMN) => column(),
+            kind::LIST => unsafe { list_of(own) },
+            kind::COLUMN => column(),
             // SAFETY: the caller's.
             _ => return unsafe { self.rare(at) },
         };
+        // A style made once: its styles, before its own apply over them.
+        // SAFETY: the caller's.
+        if let Some(styles) = unsafe { made_style(raw, own) } {
+            view.styles_mut().clone_from(styles);
+        }
         if raw.flags & flag::STYLED != 0 {
             // SAFETY: the caller's.
             view = unsafe { styled(view, own) };
@@ -1205,7 +1172,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
     // A style made once: its own styles, before the rest apply over it.
     // SAFETY: the caller's.
     if let Some(styles) = unsafe { made_style(raw, own) } {
-        *view.styles_mut() = styles.clone();
+        view.styles_mut().clone_from(styles);
     }
     if raw.flags & flag::STYLED != 0 {
         // SAFETY: the caller's.

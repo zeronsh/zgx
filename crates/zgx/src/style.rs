@@ -710,6 +710,48 @@ impl Clone for Styles {
         }
         std::mem::ManuallyDrop::into_inner(copy)
     }
+    /// As `*self = source.clone()`, but copied into `self` where it is: no
+    /// whole `Styles` (432 bytes) built apart and moved in, which a C
+    /// tree's style made once, given to each of a list's rows, would pay
+    /// at every element.
+    #[inline]
+    fn clone_from(&mut self, source: &Self) {
+        let own = &source.fields;
+        // Cloned first: nothing of `self` has changed if one panics.
+        let (layout_options, font_family, paint_background, rare, tokens, overflow) = (
+            own.layout_options.clone(),
+            own.font_family.clone(),
+            own.paint_background.clone(),
+            own.rare.clone(),
+            own.tokens.clone(),
+            own.overflow.clone(),
+        );
+        let to = &mut self.fields;
+        // `self`'s own owning fields, dropped before they are written over.
+        (
+            to.layout_options,
+            to.font_family,
+            to.paint_background,
+            to.rare,
+            to.tokens,
+            to.overflow,
+        ) = (None, None, None, None, None, OverflowSlot::default());
+        // SAFETY: `source` and `self` are valid, aligned and distinct (one
+        // is borrowed shared, the other mutably), so a bitwise copy gives a
+        // valid value whose six owning fields alias `source`'s; each is
+        // then overwritten, without dropping, by its own clone, as `clone`
+        // does, and `self`'s were dropped above.
+        unsafe {
+            std::ptr::copy_nonoverlapping(source, self, 1);
+            let to = &mut self.fields;
+            std::ptr::write(&mut to.layout_options, layout_options);
+            std::ptr::write(&mut to.font_family, font_family);
+            std::ptr::write(&mut to.paint_background, paint_background);
+            std::ptr::write(&mut to.rare, rare);
+            std::ptr::write(&mut to.tokens, tokens);
+            std::ptr::write(&mut to.overflow, overflow);
+        }
+    }
 }
 /// Fails to compile if a field that is not `Copy` is added to `Styles`
 /// without `Clone for Styles` cloning it: every other field is copied here
