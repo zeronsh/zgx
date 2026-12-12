@@ -32,7 +32,7 @@ jobs:
       - name: Large Text probe
         run: |
           python3 scripts/large_text_smoke.py target/debug/examples/fractional_scale \
-            --output "$RUNNER_TEMP/fractional" --explore
+            --output "$RUNNER_TEMP/fractional"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
