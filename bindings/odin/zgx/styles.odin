@@ -1038,6 +1038,12 @@ translate_followed :: #force_inline proc(s: Str) -> Group {return followed(.Tran
 translate :: proc {translate_text, translate_followed}
 
 @(private = "file")
+bg_attachment_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Attachment, v)}
+@(private = "file")
+bg_attachment_followed :: #force_inline proc(s: Str) -> Group {return followed(.Bg_Attachment, TAG_STATE_STR, rawptr(s))}
+bg_attachment :: proc {bg_attachment_text, bg_attachment_followed}
+
+@(private = "file")
 bg_clip_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Clip, v)}
 @(private = "file")
 bg_clip_followed :: #force_inline proc(s: Str) -> Group {return followed(.Bg_Clip, TAG_STATE_STR, rawptr(s))}
@@ -1132,6 +1138,12 @@ mask_size_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Mask_
 @(private = "file")
 mask_size_followed :: #force_inline proc(s: Str) -> Group {return followed(.Mask_Size, TAG_STATE_STR, rawptr(s))}
 mask_size :: proc {mask_size_text, mask_size_followed}
+
+@(private = "file")
+isolation_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Isolation, v)}
+@(private = "file")
+isolation_followed :: #force_inline proc(s: Str) -> Group {return followed(.Isolation, TAG_STATE_STR, rawptr(s))}
+isolation :: proc {isolation_text, isolation_followed}
 
 @(private = "file")
 border_style_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Border_Style, v)}

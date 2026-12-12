@@ -2592,6 +2592,13 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         };
         let _ = write!(css, "object-fit:{fit};");
     }
+    // An isolated subtree is CSS's isolated group: a blend inside mixes
+    // within it, as it does natively.
+    match o.isolated {
+        Some(true) => css.push_str("isolation:isolate;"),
+        Some(false) => css.push_str("isolation:auto;"),
+        None => {}
+    }
     if let Some(options) = &s.layout_options {
         layout_css(options, css);
     }
@@ -2902,6 +2909,9 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if let Some(repeat) = background.repeat {
             let _ = write!(css, "background-repeat:{};", repeat.css());
         }
+        if let Some(attachment) = background.attachment {
+            let _ = write!(css, "background-attachment:{};", attachment.css());
+        }
         if let Some(layers) = &cold.background_layers {
             layers_css(css, layers, background);
         }
@@ -3008,6 +3018,9 @@ fn layers_css(
     });
     list(css, "background-repeat", &|own| {
         own.repeat.unwrap_or_default().css()
+    });
+    list(css, "background-attachment", &|own| {
+        own.attachment.unwrap_or_default().css().into()
     });
 }
 

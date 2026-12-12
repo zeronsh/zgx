@@ -42,6 +42,8 @@ mod css_transforms;
 mod filters;
 #[path = "chrome_parity/gradients.rs"]
 mod gradients;
+#[path = "chrome_parity/groups.rs"]
+mod groups;
 #[path = "chrome_parity/images.rs"]
 mod images;
 #[path = "chrome_parity/masks.rs"]
@@ -50,6 +52,8 @@ mod masks;
 mod text_breadth;
 #[path = "chrome_parity/three_d.rs"]
 mod three_d;
+#[path = "chrome_parity/transforms.rs"]
+mod transforms;
 
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
 /// Geist's regular alone, renamed (`Geist Single`, its ASCII): a family of one
@@ -1268,8 +1272,10 @@ fn scenes() -> Vec<Scene> {
     .chain(shadows::scenes())
     .chain(outlines::scenes())
     .chain(filters::scenes())
+    .chain(groups::scenes())
     .chain(clips::scenes())
     .chain(text_breadth::scenes())
+    .chain(transforms::scenes())
     .chain(backgrounds::scenes())
     .chain(gradients::scenes())
     .chain(masks::scenes())
@@ -1392,11 +1398,15 @@ fn geometry(
                 // Each grapheme's left edge, by where it starts in the text
                 // as the page counts (UTF-16 code units). `carets` holds its
                 // edges in logical order: right to left, its start is its
-                // right.
+                // right. Its end is its own where the direction changes after
+                // it (`ends`), the next caret then being the other run's.
                 use unicode_segmentation::UnicodeSegmentation;
                 let start = line.range.start;
                 for (k, (at, _)) in text[line.range.clone()].grapheme_indices(true).enumerate() {
-                    let (Some(&a), Some(&b)) = (line.carets.get(k), line.carets.get(k + 1)) else {
+                    let (Some(&a), Some(&b)) = (
+                        line.carets.get(k),
+                        line.ends.get(k).or(line.carets.get(k + 1)),
+                    ) else {
                         break;
                     };
                     let index = text[..start + at].encode_utf16().count();

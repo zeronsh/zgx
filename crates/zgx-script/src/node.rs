@@ -2742,6 +2742,8 @@ props! {
     "bg_layers" => BgLayers: Layers,
     "border_image" => BorderImage: Source, "border_image_slice" => BorderImageSlice: Str,
     "border_image_width" => BorderImageWidth: Str, "border_image_repeat" => BorderImageRepeat: Str,
+    "bg_attachment" => BgAttachment: Str,
+    "isolation" => Isolation: Str,
     "mask_image" => MaskImage: Str, "mask_size" => MaskSize: Str,
     "mask_position" => MaskPosition: Str, "mask_repeat" => MaskRepeat: Str,
     "backface_visibility" => BackfaceVisibility: Str,
@@ -3882,13 +3884,14 @@ fn word_num(value: &Value) -> Option<Lit> {
 /// Converts a value to a property's type, or `None` if it does not fit.
 /// One of `bg_layers`' tables, the box's background properties for one
 /// layer: a `gradient` (as the style takes one) or a `bg_image` (a path or
-/// a bitmap), and `bg_clip`, `bg_origin`, `bg_size`, `bg_position` and
-/// `bg_repeat` (a value CSS wouldn't take left unset).
+/// a bitmap), and `bg_clip`, `bg_origin`, `bg_size`, `bg_position`,
+/// `bg_repeat` and `bg_attachment` (a value CSS wouldn't take left unset).
 #[cold]
 #[inline(never)]
 fn layer_lit(table: &Value) -> Option<LayerLit> {
     use zgx::decoration::{
-        BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize, CssBackground,
+        BackgroundAttachment, BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize,
+        CssBackground,
     };
     let text = |key: &str| match table.field(key) {
         Some(Value::Str(v)) => Some(v.clone()),
@@ -3914,6 +3917,7 @@ fn layer_lit(table: &Value) -> Option<LayerLit> {
             size: text("bg_size").and_then(|v| BackgroundSize::parse(&v)),
             position: text("bg_position").and_then(|v| BackgroundPosition::parse(&v)),
             repeat: text("bg_repeat").and_then(|v| BackgroundRepeat::parse(&v)),
+            attachment: text("bg_attachment").and_then(|v| BackgroundAttachment::parse(&v)),
         },
     })
 }
@@ -8059,7 +8063,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     ui.set(
         "state",
-        lua.create_function(|lua, (key, initial): (String, Value)| {
+        lua.create_function(|lua, (key, initial): (mlua::Value, Value)| {
+            let key = state_key(lua, "state", key, &initial)?;
             let env = env(lua)?;
             let key = module_key(lua, &env, key);
             if let Some(meter) = &env.meter
@@ -8082,7 +8087,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     // restored on the next run (and kept across reloads, like `ui.state`).
     ui.set(
         "persist",
-        lua.create_function(|lua, (key, initial): (String, Value)| {
+        lua.create_function(|lua, (key, initial): (mlua::Value, Value)| {
+            let key = state_key(lua, "persist", key, &initial)?;
             let env = env(lua)?;
             let key = module_key(lua, &env, key);
             if let Some(meter) = &env.meter
@@ -8104,7 +8110,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     ui.set(
         "shared",
-        lua.create_function(|lua, (key, initial): (String, Value)| {
+        lua.create_function(|lua, (key, initial): (mlua::Value, Value)| {
+            let key = state_key(lua, "shared", key, &initial)?;
             let env = env(lua)?;
             let made = env.journal.active() && env.shared.get(&key).is_none();
             let state = State::new(env.shared.shared(&key, initial, env.root));
@@ -8444,6 +8451,34 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     // Read-only once the host's own parts are in (see `ScriptHost::run`).
     lua.globals().set("ui", ui)
+}
+
+/// A state's key, as `ui.state`, `ui.persist` and `ui.shared` take it: a
+/// string, or a number as Luau would make it one. A number with no initial
+/// value is a state's initial value given as its key (`ui.state(0)`, as
+/// Odin's `ui.state` and React's `useState` read): a state named "0" that
+/// starts as nil, which no animation or list offset can start from, so an
+/// error says so rather than an app quietly holding nil.
+fn state_key(lua: &Lua, what: &str, key: mlua::Value, initial: &Value) -> mlua::Result<String> {
+    if matches!(key, mlua::Value::Integer(_) | mlua::Value::Number(_))
+        && matches!(initial, Value::Nil)
+    {
+        return Err(state_key_is_a_value(what, &key));
+    }
+    String::from_lua(key, lua)
+}
+#[cold]
+#[inline(never)]
+fn state_key_is_a_value(what: &str, key: &mlua::Value) -> mlua::Error {
+    let key = key.to_string().unwrap_or_default();
+    let component = match what {
+        "state" => format!(", or ui.use_state({key}) in a component"),
+        _ => String::new(),
+    };
+    mlua::Error::runtime(format!(
+        "ui.{what}({key}) names a state \"{key}\" that starts as nil: \
+         ui.{what} takes a key, then the initial value (ui.{what}(\"count\", {key})){component}"
+    ))
 }
 
 /// A state key as the calling chunk names it: a required module's keys are
