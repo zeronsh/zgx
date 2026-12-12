@@ -97,6 +97,8 @@ style.isolation         isolation
 style.italic            italic
 style.items             items
 style.justify           justify
+style.justify_items     justify_items
+style.justify_self      justify_self
 style.lang              lang
 style.layer             style
 style.left              left
