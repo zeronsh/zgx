@@ -12691,36 +12691,12 @@ impl GpuRenderer {
                     // Its drop shadow under it: its quad moved, from the
                     // shadow's slot.
                     let start = match (shadow, &self.effects) {
-                        (Some((cast, slot)), Some(atlas)) => {
-                            let layer_quad = quads.pop().expect("pushed above");
-                            let o = cast.offset;
-                            let moved = Rect::new(
-                                bounds.x + o.x,
-                                bounds.y + o.y,
-                                bounds.width,
-                                bounds.height,
-                            );
-                            let (rect, uv) = slot.composite(moved, atlas.size());
-                            let alpha = f32::from(cast.color.3) / 255.;
-                            quads.push(Quad {
-                                rect: [rect.x, rect.y, rect.width, rect.height],
-                                uv,
-                                color: [1., 1., 1., item.effects.opacity * alpha],
-                                mask: [layer_quad.mask[0], 0., 0., 0.],
-                                ..layer_quad
-                            });
-                            draws.push(Draw {
-                                shading: Shading::Full,
-                                start,
-                                end: start + 1,
-                                clip,
-                                bounds: quad_bounds(&quads[start as usize..]),
-                                source: TextureSource::Image(effects::EFFECT_ATLAS),
-                                blur: None,
-                            });
-                            quads.push(layer_quad);
-                            start + 1
-                        }
+                        (Some((cast, slot)), Some(atlas)) => push_drop_shadow(
+                            (&mut quads, &mut draws),
+                            (cast, slot, atlas.size()),
+                            (bounds, clip, item.effects.opacity, self.scale),
+                            start,
+                        ),
                         _ => start,
                     };
                     if let Some((read, _)) = reading {
@@ -22566,6 +22542,56 @@ fn round_box(clip: Option<zgx::scene::RoundRect>, scale: f32) -> ([f32; 4], [f32
             clip.radii.map(|radius| radius * scale),
         ),
         None => ([0., 0., -1., -1.], [0.; 4]),
+    }
+}
+/// A layer's drop shadow under it, its quad (the last pushed) moved by
+/// `cast`'s offset from the shadow's `slot` of an atlas of `size`: the
+/// first item of the layer's draws, from `start`, which it returns past.
+/// Out of line: few layers cast one.
+#[inline(never)]
+fn push_drop_shadow(
+    (quads, draws): (&mut Vec<Quad>, &mut Vec<Draw>),
+    (cast, slot, size): (zgx::scene::DropShadow, effects::Slot, (u32, u32)),
+    (bounds, clip, opacity, scale): (Rect, Rect, f32, f32),
+    start: u32,
+) -> u32 {
+    let layer_quad = quads.pop().expect("pushed above");
+    let o = shadow_offset(cast.offset, scale);
+    let moved = Rect::new(bounds.x + o.x, bounds.y + o.y, bounds.width, bounds.height);
+    let (rect, uv) = slot.composite(moved, size);
+    let alpha = f32::from(cast.color.3) / 255.;
+    quads.push(Quad {
+        rect: [rect.x, rect.y, rect.width, rect.height],
+        uv,
+        color: [1., 1., 1., opacity * alpha],
+        mask: [layer_quad.mask[0], 0., 0., 0.],
+        ..layer_quad
+    });
+    draws.push(Draw {
+        shading: Shading::Full,
+        start,
+        end: start + 1,
+        clip,
+        bounds: quad_bounds(&quads[start as usize..]),
+        source: TextureSource::Image(effects::EFFECT_ATLAS),
+        blur: None,
+    });
+    quads.push(layer_quad);
+    start + 1
+}
+/// Where a drop shadow lies from what casts it, at `scale` pixels per
+/// point: on whole pixels, rounded down, as Chrome's is (2 points at 1.25x
+/// are 2 pixels, not 2.5; -3 are -4), rather than between them. (Its damage
+/// needn't move: damage is whole pixels, and covers the pixel each edge
+/// lies in.)
+fn shadow_offset(offset: zgx::scene::Transform, scale: f32) -> zgx::scene::Transform {
+    let on_pixels = |at: f32| match scale > 0. {
+        true => (at * scale + 1e-3).floor() / scale,
+        false => at,
+    };
+    zgx::scene::Transform {
+        x: on_pixels(offset.x),
+        y: on_pixels(offset.y),
     }
 }
 /// A layer's quad grown to hold `reach` too (its layer shader's bleed): its
