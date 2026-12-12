@@ -1601,7 +1601,11 @@ impl ShapeWord {
             let mut start = word_range.start;
             loop {
                 let end = match bytes & WORD_PIECES != 0 {
-                    true => word_range.start + piece_end(word, start - word_range.start),
+                    true => {
+                        // Room for the word's glyphs at once, not a piece's.
+                        glyphs.reserve(word_range.end - start);
+                        word_range.start + piece_end(word, start - word_range.start)
+                    }
                     false => word_range.end,
                 };
                 shaping.run(
