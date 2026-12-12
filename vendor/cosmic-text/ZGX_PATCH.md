@@ -634,7 +634,8 @@ family is taken only at the weight asked for, as before.
 `skia_advance`: on macOS a glyph's advance in pixels is truncated to a
 whole 65536th of a pixel, as Blink takes Skia's into HarfBuzz's 16.16
 positions (`SkiaScalarToHarfBuzzPosition`: a float times 65536 cast to an
-int). `layout_to_buffer` and `ShapeGlyph::width` take it, and so does
+int). Every placement takes it through one step, `ShapeGlyph::advance_at`:
+`layout_to_buffer`, `ShapeGlyph::width` (which line breaking sums) and
 zgx-text's own placement of prepared words. A glyph whose exact place is a
 quarter pixel's edge (15 px Geist's often are: 25 units is 0.375 px) then
 lies a hair under it and is drawn in the quarter below, as Chrome draws it.
