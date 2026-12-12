@@ -601,10 +601,19 @@ impl ScriptWatch {
         listed: impl Fn(&[Composition]) + 'static,
         failed: impl Fn(&str) + 'static,
     ) -> Result<Self, String> {
-        let entry = entry_of(path)?;
+        Self::of(&Script::Path(entry_of(path)?), listed, failed)
+    }
+    /// [`ScriptWatch::new`], of a script on the disk or held in memory: a
+    /// page's, which follows the page's app files as `zgx serve` says they
+    /// change.
+    #[doc(hidden)]
+    pub fn of(
+        script: &Script,
+        listed: impl Fn(&[Composition]) + 'static,
+        failed: impl Fn(&str) + 'static,
+    ) -> Result<Self, String> {
         let ui = zgx::widgets::Ui::new(1., 1.);
-        let script = Script::Path(entry);
-        let Hosted { host, told, .. } = self::host(&ui.runtime, &script, None, &json!({}), 1.)?;
+        let Hosted { host, told, .. } = self::host(&ui.runtime, script, None, &json!({}), 1.)?;
         told.borrow_mut().listening = Some(Rc::new(listed));
         host.on_error(failed);
         if let Err(error) = host.reload() {
