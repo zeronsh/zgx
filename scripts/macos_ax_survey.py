@@ -21,6 +21,11 @@ control gives (exit 1 on a failure):
   stepper   The stepper steps as an NSStepper does: AXIncrement and
             AXDecrement, the increment moving it from 3 to 4 with an
             AXValueChanged (before, no actions: VoiceOver's VO-Up did nothing).
+  menu      The drop-down opens as a menu and closes as one, as an
+            NSPopUpButton's does: pressed, AXMenuOpened; its menu's AXCancel
+            closes it with AXMenuClosed. The combo box's AXExpanded is set
+            open and closed, as an NSComboBox's is, and reads back so
+            (before, no AXMenuOpened, no AXCancel and no AXExpanded).
 
 VoiceOver stays off. Both windows show on screen and take focus, so this
 refuses to run unless the Mac has been idle (HIDIdleTime) for 20 minutes.
@@ -135,7 +140,24 @@ def check_stepper(zgx):
     return failures
 
 
-CHECKS = {"stepper": check_stepper}
+def check_menu(zgx):
+    steps = {s["step"]: s for s in zgx["steps"]}
+    failures = []
+    opened = {h["notification"] for h in steps["open the drop-down"].get("heard", [])}
+    if "AXMenuOpened" not in opened:
+        failures.append(f"the drop-down opened saying {sorted(opened)}, not AXMenuOpened")
+    close = steps.get("close the drop-down", {})
+    closed = {h["notification"] for h in close.get("heard", [])}
+    if close.get("error") or close.get("result") != 0 or "AXMenuClosed" not in closed:
+        failures.append(f"its menu's AXCancel: {close.get('error') or close.get('result')}, said {sorted(closed)}")
+    for name, want in (("expand the combo box", True), ("collapse the combo box", False)):
+        step = steps[name]
+        if step.get("result") != 0 or step.get("expanded after") is not want:
+            failures.append(f"{name}: result {step.get('result')}, AXExpanded {step.get('expanded after')!r}")
+    return failures
+
+
+CHECKS = {"menu": check_menu, "stepper": check_stepper}
 
 
 def main():

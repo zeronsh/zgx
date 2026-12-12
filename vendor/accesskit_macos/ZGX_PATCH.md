@@ -61,4 +61,16 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
    duration of the call so synchronous teardown inside an `ActivationHandler`
    cannot free the borrowed adapter state.
 
+7. Expanding and collapsing (`src/node.rs`): a node that supports
+   `Action::Expand` or `Action::Collapse` has a settable `AXExpanded`
+   (`isAccessibilityExpanded`, `setAccessibilityExpanded:`) and `AXShowMenu`
+   expands it; a `Role::Menu` that supports `Action::Collapse` has `AXCancel`,
+   which collapses it, as an NSPopUpButton's open menu cancels.
+
+8. Menus open and close (`src/event.rs`): a `Role::Menu` that shows posts
+   `AXMenuOpened` on itself and one that goes posts `AXMenuClosed`, as AppKit
+   does for an NSMenu. The closing one is posted on the window: AppKit drops a
+   notification on an element already removed. objc2-app-kit 0.2 has no
+   constants for them, so they are named with `ns_string!`.
+
 Drop the patch when an upstream release does the same.

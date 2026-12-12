@@ -4608,6 +4608,13 @@ impl Host {
                     self.clipboard_command_in(k, Some(editor));
                 }
             }
+            accesskit::Action::Expand | accesskit::Action::Collapse => {
+                crate::accessibility::expand_action(
+                    &self.context.ui,
+                    node,
+                    request.action == accesskit::Action::Expand,
+                );
+            }
             accesskit::Action::Increment => {
                 self.context.ui.input.dispatch_to(
                     &self.context.ui.scene,
