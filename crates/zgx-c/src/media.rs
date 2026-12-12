@@ -114,11 +114,11 @@ pub unsafe extern "C" fn zgx_decode_image(
 ) -> *const c_void {
     // SAFETY: the caller's.
     let bytes = unsafe { crate::bytes(bytes, len) };
-    match zgx_gpu::assets::decode_image(bytes) {
+    match zgx_decode::decode_image(bytes).map_err(|e| e.0) {
         Ok(image) => Arc::into_raw(image).cast(),
         Err(e) => {
             // SAFETY: the caller's.
-            unsafe { told(why, data, user, &e.0) };
+            unsafe { told(why, data, user, &e) };
             std::ptr::null()
         }
     }
@@ -1240,6 +1240,18 @@ unsafe fn rendered(
         y: -r.y,
     };
     let scale = if r.scale > 0. { r.scale } else { 1. };
+    raster(&drawing, view, r, scale, background)
+}
+
+/// `drawing` rastered, as `r` says, up to `zgx_gpu::canvas::picture`'s cap.
+#[cfg(not(target_arch = "wasm32"))]
+fn raster(
+    drawing: &Drawing,
+    view: zgx::scene::CanvasView,
+    r: &RawRender,
+    scale: f32,
+    background: Option<Color>,
+) -> Result<ImageData, String> {
     crate::text::with_raster(|text| {
         zgx_gpu::canvas::picture(
             &drawing.canvas,
@@ -1252,6 +1264,44 @@ unsafe fn rendered(
         )
     })
     .map_err(|e| e.0)
+}
+/// In a page, drawn by its Canvas 2D as it shows a canvas, on a canvas no
+/// one sees (`zgx_dom::picture`), up to the same cap.
+#[cfg(target_arch = "wasm32")]
+fn raster(
+    drawing: &Drawing,
+    view: zgx::scene::CanvasView,
+    r: &RawRender,
+    scale: f32,
+    background: Option<Color>,
+) -> Result<ImageData, String> {
+    let picture = zgx::platform::Picture {
+        width: r.width,
+        height: r.height,
+        scale,
+        view,
+        background,
+        budget: zgx_decode::PICTURE_BUDGET,
+    };
+    zgx_dom::picture(&drawing.canvas, picture)
+}
+
+/// `image` as the picture file `r` asks for: zgx-decode's encoders, the
+/// same bytes on the desktop and in a page.
+fn encoded(image: &ImageData, r: &RawRender) -> Result<Vec<u8>, String> {
+    let bytes = match r.format {
+        1 => zgx_decode::encode_jpeg(
+            image,
+            if r.quality == 0 {
+                90
+            } else {
+                r.quality.min(100) as u8
+            },
+        ),
+        2 => zgx_decode::encode_webp(image),
+        _ => zgx_decode::encode_png(image),
+    };
+    bytes.map_err(|e| e.0)
 }
 
 /// `draw`'s drawing (called once, now, `width` by `height`) as a picture
@@ -1284,25 +1334,13 @@ pub unsafe extern "C" fn zgx_render_canvas(
         Ok(image) => image,
         Err(e) => return fail(&e),
     };
-    let bytes = match r.format {
-        1 => zgx_gpu::canvas::jpeg(
-            &image,
-            if r.quality == 0 {
-                90
-            } else {
-                r.quality.min(100) as u8
-            },
-        ),
-        2 => zgx_gpu::canvas::webp(&image),
-        _ => zgx_gpu::canvas::png(&image),
-    };
-    match bytes {
+    match encoded(&image, r) {
         Ok(bytes) => {
             // SAFETY: the caller's.
             unsafe { done(data, user, bytes.as_ptr(), bytes.len()) };
             true
         }
-        Err(e) => fail(&e.0),
+        Err(e) => fail(&e),
     }
 }
 
