@@ -62,15 +62,30 @@ caches as they were.
    holds, so measuring it at its content's size first was a second layout
    of everything in it on every change, which Blink doesn't do: a split's
    fixed pane, a scroll in it.
+8. A grid item's percentages count from its grid area, its margins in it
+   (CSS's containing block for it). The measure function passed to
+   `compute_layout_with_measure` takes a third argument, the room the
+   leaf's parent offered it with its margins (`src/tree/taffy_tree.rs`),
+   which for a grid item is its area on each axis whose tracks are sized.
+   So that it is the area at placement too, `src/compute/grid/alignment.rs`
+   offers the item its area, as the track sizing passes do, where upstream
+   offered the area less the item's margins, which a leaf or a flex
+   container took out again (a second time for one not stretched); and a
+   grid container (`src/compute/grid/mod.rs`) takes its own margins out of
+   the room it is offered, as a leaf and a flex container do. A 10% padding
+   in an 80 track was 10% of the grid's 200, then 7 for an item with a
+   margin of 10, where Chrome's is 8.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
 layout, measures an automatic minimum only, does not reuse
 constrained-axis cache entries for pinned dimensions, and takes a stretched
-item's line size as its hypothetical cross size (the zgx tests are
+item's line size as its hypothetical cross size, and gives a grid item's
+measure its area (the zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
 `viewports_within.rs`, `grid_tracks.rs`'s
-`a_min_content_grid_track_sizes_its_row_to_the_wrapped_height`,
+`a_min_content_grid_track_sizes_its_row_to_the_wrapped_height` and
+`a_grid_items_percentage_padding_counts_from_its_area_whatever_its_margins`,
 `layout_automatic_minimum.rs`'s
 `taffy_laid_out_rows_size_a_squeezed_wrapping_text_to_its_wrapped_height`,
 and `scene.rs`'s

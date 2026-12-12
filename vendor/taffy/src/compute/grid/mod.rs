@@ -103,6 +103,14 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     let grid_auto_columms = style.grid_auto_columns();
     let grid_auto_rows = style.grid_auto_rows();
 
+    // zgx: the room a grid is offered holds its margins, as a flex
+    // container's and a leaf's does; it takes them out (upstream laid its
+    // tracks out in the room, its margins in them).
+    let margin = style.margin().resolve_or_zero(parent_size.width, |val, basis| tree.calc(val, basis));
+    let available_space = Size {
+        width: available_space.width.maybe_sub(margin.horizontal_axis_sum()),
+        height: available_space.height.maybe_sub(margin.vertical_axis_sum()),
+    };
     let constrained_available_space = known_dimensions
         .or(preferred_size)
         .map(|size| size.map(AvailableSpace::Definite))
