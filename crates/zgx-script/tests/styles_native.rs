@@ -199,7 +199,9 @@ fn gradients_and_shadows_from_arrays_reach_the_scene() {
 /// tree's `bg_image` is.
 #[test]
 fn background_layers_from_arrays_reach_the_scene() {
-    use zgx::decoration::{BackgroundRepeat, BackgroundSize, LayerLength, LayerPaint, Repeat};
+    use zgx::decoration::{
+        BackgroundAttachment, BackgroundRepeat, BackgroundSize, LayerLength, LayerPaint, Repeat,
+    };
     let stops = [
         RawStop {
             offset: 0.,
@@ -222,6 +224,7 @@ fn background_layers_from_arrays_reach_the_scene() {
             bg_repeat: RawStr::of("repeat-x"),
             bg_clip: none,
             bg_origin: none,
+            bg_attachment: RawStr::of("fixed"),
         },
         RawBackgroundLayer {
             angle: 0.,
@@ -233,6 +236,7 @@ fn background_layers_from_arrays_reach_the_scene() {
             bg_repeat: none,
             bg_clip: none,
             bg_origin: none,
+            bg_attachment: none,
         },
     ];
     let props = [
@@ -285,6 +289,7 @@ fn background_layers_from_arrays_reach_the_scene() {
             y: Repeat::NoRepeat
         }
     );
+    assert_eq!(layer.attachment, BackgroundAttachment::Fixed);
 }
 
 /// `border_image` as Odin gives a gradient: it reaches the scene, cut as
