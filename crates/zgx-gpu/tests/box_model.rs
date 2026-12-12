@@ -949,3 +949,65 @@ fn a_sharp_shadow_covers_half_a_pixel_it_half_reaches() {
     assert_eq!(alpha(18, 70), 0);
     assert_eq!(alpha(121, 70), 0);
 }
+/// A background's clip box between device pixels lies as Blink snaps it:
+/// laid out from the box as laid out, each edge then on its nearest pixel.
+/// At 1.25, a box at 10.2 points (12.75 pixels, painted from 13) padded 6
+/// (7.5 pixels) has its content box from 20.25 to 55.25 pixels, so 20 to
+/// 55 whole; laid from the box as painted, it lay from 20.5 to 55.5, rows
+/// 20 and 55 each half covered. (Its colour is cut to the content box too,
+/// as CSS cuts it to the last layer's.)
+#[test]
+fn a_background_clip_box_between_pixels_snaps_from_the_box_as_laid_out() {
+    const NONE: [u8; 4] = [0; 4];
+    use zgx::decoration::{BackgroundBox, CssBackground, LayerStyle};
+    let _gpu_fixture = gpu_fixture();
+    let scale = 1.25;
+    let side = (SIZE as f32 * scale) as u32;
+    let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+    scene.set_pixel_scale(scale);
+    let padding = Insets::all(6.);
+    let mut quad = QuadStyle {
+        fill: color(DARK),
+        decoration: Some(Arc::new(Decoration::default())),
+        ..Default::default()
+    };
+    let layer = LayerStyle {
+        paint: solid_layer(RED),
+        css: CssBackground {
+            clip: BackgroundBox::parse("content-box"),
+            ..Default::default()
+        },
+    };
+    quad.decoration =
+        zgx::decoration::css_layers(&quad, &Default::default(), Some(&[layer]), None, padding);
+    scene.append(
+        scene.root(),
+        NodeKind::Quad(quad),
+        Style {
+            margin: Insets {
+                left: 10.,
+                top: 10.2,
+                ..Default::default()
+            },
+            padding_edges: Some(padding),
+            ..fixed(80., 40.)
+        },
+    );
+    let mut gpu = GpuRenderer::new(side, side).unwrap();
+    gpu.set_scale_factor(scale);
+    scene.flush();
+    gpu.render(&scene, &[Rect::new(0., 0., SIZE as f32, SIZE as f32)])
+        .unwrap();
+    let pixels = gpu.readback().unwrap();
+    let at = |y: u32| -> [u8; 4] {
+        pixels[((y * side + 62) * 4) as usize..][..4]
+            .try_into()
+            .unwrap()
+    };
+    let rows: Vec<[u8; 4]> = (18..22).chain(53..57).map(at).collect();
+    assert_eq!(
+        rows,
+        [NONE, NONE, RED, RED, RED, RED, NONE, NONE],
+        "rows 18 to 21 and 53 to 56"
+    );
+}

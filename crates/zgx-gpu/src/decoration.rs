@@ -218,6 +218,14 @@ fn tile_size(layer: &BackgroundLayer, own: Option<(f32, f32)>, area: Rect) -> Op
 fn tile_placed(size: f32, (start, room): (f32, f32), offset: LayerOffset) -> f32 {
     start + offset.fraction * (room - size) + offset.points
 }
+/// `rect`'s edges each on the nearest whole device pixel at `scale`, if
+/// known: a background's box, as Blink snaps it.
+fn on_pixels(rect: Rect, scale: Option<f32>) -> Rect {
+    let (x, y) = (on_pixel(rect.x, scale), on_pixel(rect.y, scale));
+    let right = on_pixel(rect.x + rect.width, scale);
+    let bottom = on_pixel(rect.y + rect.height, scale);
+    Rect::new(x, y, (right - x).max(0.), (bottom - y).max(0.))
+}
 /// `at` on a whole device pixel at `scale`, if known: where a tile laid once
 /// lies, as Chrome snaps it.
 fn on_pixel(at: f32, scale: Option<f32>) -> f32 {
@@ -556,22 +564,34 @@ fn border_imaged(
 /// box, then each layer from the last up (the first lies on top), each laid
 /// over its origin box in tiles repeated out to its clip box, cut to that
 /// box with the outer corners less the inset (as a border's inner edge); a
-/// tile laid once on a whole device pixel at `scale`, if known.
+/// tile laid once on a whole device pixel at `scale`, if known. Where the
+/// scale is known its boxes are Blink's: from the box as laid out (`from`,
+/// where it was snapped onto device pixels), each edge then on the nearest
+/// pixel, as is the far end of a tile laid once.
 fn laid(
     canvas: &mut Canvas,
     layers: &BackgroundLayers,
     style: &QuadStyle,
     (width, height): (f32, f32),
-    scale: Option<f32>,
+    (scale, from): (Option<f32>, Option<Rect>),
     radius: [(f32, f32); 4],
     shape: &dyn Fn(Rect, [(f32, f32); 4]) -> Path,
 ) -> Result<(), GpuError> {
     let whole = Rect::new(0., 0., width, height);
-    let padding_box = inset(whole, style.layout_border());
+    let laid_out = from.unwrap_or(whole);
+    let padding_box = inset(laid_out, style.layout_border());
+    // Where tiles are laid, from the box as painted.
+    let painted_padding = inset(whole, style.layout_border());
+    let origin = |which: BackgroundBox| match which {
+        BackgroundBox::Border => whole,
+        BackgroundBox::Padding => painted_padding,
+        BackgroundBox::Content => inset(painted_padding, layers.padding),
+    };
+    // What they're cut to, from the box as laid out.
     let boxed = |which: BackgroundBox| match which {
         BackgroundBox::Border => whole,
-        BackgroundBox::Padding => padding_box,
-        BackgroundBox::Content => inset(padding_box, layers.padding),
+        BackgroundBox::Padding => on_pixels(padding_box, scale),
+        BackgroundBox::Content => on_pixels(inset(padding_box, layers.padding), scale),
     };
     let cut = |rect: Rect| {
         let (l, t) = (rect.x, rect.y);
@@ -588,7 +608,8 @@ fn laid(
     };
     canvas.fill(cut(boxed(layers.clip)), Brush::Solid(style.fill));
     for layer in layers.layers.iter().rev() {
-        let (clip_box, area) = (boxed(layer.clip), boxed(layer.origin));
+        let (clip_box, area) = (boxed(layer.clip), origin(layer.origin));
+        let (across, down) = ((area.x, area.width), (area.y, area.height));
         let clip = cut(clip_box);
         let own = match &layer.paint {
             LayerPaint::Linear { angle, .. } if !angle.is_finite() => {
@@ -602,6 +623,17 @@ fn laid(
         };
         let gradient = spanning;
         // A tile's paint: a gradient, or an image filling it.
+        // A row (or column) of tiles laid once across it reaches the pixel
+        // nearest its end, as Blink's pattern fills its snapped rect; a
+        // tile laid once both ways keeps its edges where they fall.
+        let once = |(repeat, other): (Repeat, Repeat), end: f32| match repeat {
+            Repeat::NoRepeat if other != Repeat::NoRepeat => on_pixel(end, scale) - end,
+            _ => 0.,
+        };
+        let (x_once, y_once) = (
+            (layer.repeat.x, layer.repeat.y),
+            (layer.repeat.y, layer.repeat.x),
+        );
         let paint = |canvas: &mut Canvas, tile: Rect, under: (f32, f32)| match &layer.paint {
             LayerPaint::Linear { angle, stops } => {
                 // Reaching `under` on into the next tile, which covers it if
@@ -611,6 +643,10 @@ fn laid(
                     true => under,
                     false => (0., 0.),
                 };
+                let under = (
+                    under.0 + once(x_once, tile.x + tile.width),
+                    under.1 + once(y_once, tile.y + tile.height),
+                );
                 let reach = Rect::new(tile.x, tile.y, tile.width + under.0, tile.height + under.1);
                 canvas.fill(Path::rectangle(reach), gradient(tile, *angle, stops)?);
                 Ok::<(), GpuError>(())
@@ -635,18 +671,8 @@ fn laid(
                 }
             };
             let tile = Rect::new(
-                placed(
-                    width,
-                    (area.x, area.width),
-                    layer.position.x,
-                    layer.repeat.x,
-                ),
-                placed(
-                    height,
-                    (area.y, area.height),
-                    layer.position.y,
-                    layer.repeat.y,
-                ),
+                placed(width, across, layer.position.x, layer.repeat.x),
+                placed(height, down, layer.position.y, layer.repeat.y),
                 width,
                 height,
             );
@@ -664,7 +690,7 @@ fn laid(
         let columns = tile_starts(
             layer.repeat.x,
             width,
-            (area.x, area.width),
+            across,
             layer.position.x,
             (clip_box.x, clip_box.x + clip_box.width),
             scale,
@@ -672,7 +698,7 @@ fn laid(
         let rows = tile_starts(
             layer.repeat.y,
             height,
-            (area.y, area.height),
+            down,
             layer.position.y,
             (clip_box.y, clip_box.y + clip_box.height),
             scale,
@@ -720,7 +746,7 @@ fn laid(
 /// `width` by `height`: what rasterizes when it can't draw analytically.
 /// CSS's dashes and dots fall as on a 1x screen (`canvas_at`).
 pub fn canvas(style: &QuadStyle, width: f32, height: f32) -> Result<Canvas, GpuError> {
-    canvas_on(style, CornerCurve::Circular, width, height, 1.)
+    canvas_on(style, CornerCurve::Circular, width, height, 1., None)
 }
 /// `canvas` for drawing at `scale` device pixels a point: a border's CSS
 /// dashes or dots (`BorderStyle::CSS_DASHED`, `BorderStyle::DOTTED`) laid
@@ -732,15 +758,18 @@ pub fn canvas_at(
     height: f32,
     scale: f32,
 ) -> Result<Canvas, GpuError> {
-    canvas_on(style, CornerCurve::Circular, width, height, scale)
+    canvas_on(style, CornerCurve::Circular, width, height, scale, None)
 }
-/// `canvas_at`, its corners on `curve`.
+/// `canvas_at`, its corners on `curve`, and its backgrounds' boxes from the
+/// box as laid out (`laid`, in its own points, where it was snapped onto
+/// device pixels: `Scene::background_laid_out`).
 pub(crate) fn canvas_on(
     style: &QuadStyle,
     curve: CornerCurve,
     width: f32,
     height: f32,
     scale: f32,
+    laid_out: Option<Rect>,
 ) -> Result<Canvas, GpuError> {
     let Some(detail) = &style.decoration else {
         return Err(GpuError("missing detailed decoration".into()));
@@ -790,7 +819,7 @@ pub(crate) fn canvas_on(
                 layers,
                 style,
                 (width, height),
-                Some(scale),
+                (Some(scale), laid_out),
                 radius,
                 &shape,
             )?;
