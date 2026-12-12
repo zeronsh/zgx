@@ -3427,6 +3427,105 @@ mod rich_tests {
         }
         FontSystem::new_with_locale_and_db("en-US".into(), db)
     }
+    /// An app's font loaded from bytes draws in place of a system font of
+    /// its family (a font file, loaded first as the system's are), as CSS's
+    /// `@font-face` family hides a local font of that name: Geist (500)
+    /// under DejaVu Sans's name wins at 400, where the system's DejaVu Sans
+    /// (400) matched exactly. A generic family stays the system's.
+    #[test]
+    fn an_app_font_hides_a_system_face_of_its_family() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../zgx-desktop/assets/DejaVuSans.ttf"
+        );
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_file(path).expect("DejaVu Sans's file");
+        let family = db.faces().next().expect("DejaVu Sans").families[0]
+            .0
+            .clone();
+        db.set_sans_serif_family(family.clone());
+        let mut one = cosmic_text::fontdb::Database::new();
+        one.load_font_data(
+            include_bytes!("../../zgx-gpu/tests/fonts/Geist-500-subset.ttf").to_vec(),
+        );
+        let mut geist = one.faces().next().expect("Geist").clone();
+        geist.families = vec![(family.clone(), geist.families[0].1)];
+        db.push_face_info(geist);
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut from_bytes = |family: zgx::text_layout::FontFamily| {
+            let font = FontStyle {
+                family,
+                ..Default::default()
+            };
+            let shaped = ShapedText::with_font(&mut fonts, "Hamburg", 16., None, &font);
+            let ids: Vec<_> = (shaped.buffer.layout_runs())
+                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.font_id))
+                .collect();
+            assert!(!ids.is_empty());
+            ids.iter().all(|id| {
+                matches!(
+                    fonts.db().face(*id).expect("a face").source,
+                    cosmic_text::fontdb::Source::Binary(_)
+                )
+            })
+        };
+        assert!(from_bytes(zgx::text_layout::FontFamily::Named(
+            family.as_str().into()
+        )));
+        assert!(!from_bytes(zgx::text_layout::FontFamily::SansSerif));
+    }
+
+    /// A face that kerns by its `kern` table alone (no GPOS) still kerns:
+    /// harfrust makes the table's caches when a plan first kerns by it, not
+    /// as the face loads. ZgxKernOnly's A and V are 600 units wide, and AV
+    /// kerns -200: at 100 px the pair is 100 px wide, not 120 (HarfBuzz
+    /// takes half from each glyph's advance).
+    #[test]
+    fn a_face_kerning_by_its_kern_table_alone_kerns() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-gpu/tests/fonts/ZgxKernOnly.ttf").to_vec());
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let font = FontStyle {
+            family: zgx::text_layout::FontFamily::Named("ZgxKernOnly".into()),
+            ..Default::default()
+        };
+        let mut width = |text: &str| {
+            let shaped = ShapedText::with_font(&mut fonts, text, 100., None, &font);
+            (shaped.buffer.layout_runs())
+                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.w))
+                .sum::<f32>()
+        };
+        assert!((width("AV") - 100.).abs() < 0.01, "{}", width("AV"));
+        assert!((width("AA") - 120.).abs() < 0.01, "{}", width("AA"));
+    }
+
+    /// A face not variable in weight is one font at every weight: bold text
+    /// in an app's regular face (thickened) shares its instance, not a
+    /// second parse and shaper of the same face. A variable face keeps one
+    /// a weight.
+    #[test]
+    fn a_static_face_is_one_font_at_every_weight() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec());
+        db.load_font_data(
+            include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf").to_vec(),
+        );
+        let ids: Vec<_> = db.faces().map(|face| face.id).collect();
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let (dejavu, geist) = (ids[0], ids[1]);
+        let at = |fonts: &mut FontSystem, id, weight| {
+            fonts
+                .get_font(id, cosmic_text::fontdb::Weight(weight))
+                .expect("a font")
+        };
+        let regular = at(&mut fonts, dejavu, 400);
+        assert!(Arc::ptr_eq(&regular, &at(&mut fonts, dejavu, 700)));
+        assert_eq!(fonts.loaded_fonts(), 1);
+        let (light, bold) = (at(&mut fonts, geist, 300), at(&mut fonts, geist, 700));
+        assert!(!Arc::ptr_eq(&light, &bold));
+        assert_eq!(fonts.loaded_fonts(), 3);
+    }
+
     /// A family without the weight asked for draws in its own nearest
     /// face, as CSS's font matching does: Medium text in a family with
     /// Regular alone stays in that family rather than taking another's
