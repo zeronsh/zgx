@@ -2699,13 +2699,22 @@ impl Host {
                         let (count, last) = (entries.len(), entries.last().map(|e| e.after));
                         let as_timed = crate::wheel_tape::notches_as_timed(&text);
                         tape.play(std::time::Instant::now(), entries, at, as_timed);
+                        // When it starts, on the clock a capture's display
+                        // times are on (scripts/macos_scroll_probe.swift).
+                        #[cfg(target_os = "macos")]
+                        let since = format!(
+                            ", from host time {:.6} s",
+                            crate::frame_source::host_seconds()
+                        );
+                        #[cfg(not(target_os = "macos"))]
+                        let since = String::new();
                         // The loop wakes for the first event, and paints what it
                         // changes: `request_redraw` would repaint the whole
                         // window, which a wheel does not (a measured gesture's
                         // first frame read as a whole repaint).
                         handle.wake();
                         Ok(format!(
-                            "playing {count} events over {:.0} ms",
+                            "playing {count} events over {:.0} ms{since}",
                             last.unwrap_or_default().as_secs_f64() * 1e3
                         ))
                     }
