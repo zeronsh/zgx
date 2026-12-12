@@ -1264,14 +1264,18 @@ impl AccessibilityTree {
             // A field shows its context menu as the Menu key does
             // (VoiceOver's AXShowMenu, as an NSTextField's). On macOS a
             // one-line one confirms as Return in it does (AXConfirm, as an
-            // NSTextField sends its action); AT-SPI's and UIA's fields have
-            // no such action (a GTK entry's is its own "activate"). A
-            // Windows edit has no menu action.
+            // NSTextField sends its action); on AT-SPI a one-line entry
+            // (not a combo box's) does as its one action, "activate", as a
+            // GtkEntry's. UIA's edits have no such action, and a Windows
+            // edit no menu action.
             if field && !cfg!(windows) {
                 n.add_action(Action::ShowContextMenu);
             }
-            if field && cfg!(target_os = "macos") && one_line_field(semantic) && !semantic.read_only
-            {
+            let confirms = match cfg!(target_os = "macos") {
+                true => one_line_field(semantic),
+                false => !cfg!(windows) && semantic.role == Role::TextInput,
+            };
+            if field && confirms && !semantic.read_only {
                 n.add_action(Action::Click);
             }
             if matches!(
@@ -3194,7 +3198,7 @@ mod editor_text_tests {
         let menus = !cfg!(windows);
         assert_eq!(entry.supports_action(Action::ShowContextMenu), menus);
         assert_eq!(view.supports_action(Action::ShowContextMenu), menus);
-        let confirms = cfg!(target_os = "macos");
+        let confirms = !cfg!(windows);
         assert_eq!(entry.supports_action(Action::Click), confirms, "confirms");
         assert!(!view.supports_action(Action::Click), "Return is a new line");
         assert!(matches!(
