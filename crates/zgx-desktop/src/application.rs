@@ -3459,6 +3459,16 @@ impl Host {
         }
     }
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+        // A scale that changed the faces text falls back to (Core Text's
+        // Han by device pixels): its text laid out again before it draws.
+        #[cfg(target_os = "macos")]
+        if self
+            .renderer
+            .as_mut()
+            .is_some_and(GpuRenderer::take_text_rescaled)
+        {
+            self.text_rescaled();
+        }
         if self
             .renderer_retry
             .is_some_and(|at| at <= std::time::Instant::now())
@@ -3516,6 +3526,15 @@ impl Host {
             self.spend_spare_time()?;
         }
         result
+    }
+    /// Its text laid out again, in the faces its renderer's new scale falls
+    /// back to (`GpuRenderer::take_text_rescaled`).
+    #[cfg(target_os = "macos")]
+    #[cold]
+    #[inline(never)]
+    fn text_rescaled(&mut self) {
+        self.context.ui.scene.borrow_mut().fonts_replaced();
+        self.context.ui.refresh_text_geometry();
     }
     /// The first half of a refresh just delivered, on the rows about to come
     /// into view (`zgx::spare`): the frame then draws what that changed, its
