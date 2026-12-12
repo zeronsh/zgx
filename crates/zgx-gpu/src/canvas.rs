@@ -2800,7 +2800,7 @@ fn draw_label_device(
     );
     let mut places = Vec::new();
     let mut runs = crate::text::LaidRuns::new(&lines);
-    let mut baselines = crate::text::Baselines::default();
+    let mut baselines = crate::text::Baselines::new(label.text.font.line_height.is_normal());
     while let Some(run) = runs.next() {
         let baseline = baselines.of(&run, &runs, zoom) / zoom;
         for glyph in run.glyphs {
@@ -2950,7 +2950,8 @@ fn rasterize_scaled(
     // Laid out in points once, placed at this scale each time.
     let lines = raster.layout(text, size, width, height, font);
     let runs = crate::text::LaidRuns::new(&lines);
-    let glyphs = crate::styled_glyphs::<true>(Vec::new(), runs, scale, fine, |_, _| (0, 0));
+    let normal = font.line_height.is_normal();
+    let glyphs = crate::styled_glyphs::<true>(Vec::new(), runs, scale, fine, normal, |_, _| (0, 0));
     let smoothing = crate::text::smoothing(color);
     glyphs
         .into_iter()

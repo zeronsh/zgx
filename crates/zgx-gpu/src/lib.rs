@@ -1889,6 +1889,7 @@ fn spans_cover(clip: Rect, rects: impl Iterator<Item = Rect>, scale: f32) -> boo
 /// `FINE`: in a layer rasterized finer than it shows, `fine` times
 /// (`GpuRenderer::fine`); the copy for every other text has no such code.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn glyphs_of<'a, const FINE: bool>(
     glyphs: Vec<Glyph>,
     runs: impl text::StrutRuns<'a>,
@@ -1897,6 +1898,7 @@ fn glyphs_of<'a, const FINE: bool>(
     scale: f32,
     fine: f32,
     color: Option<zgx::scene::Color>,
+    normal: bool,
 ) -> Vec<Glyph> {
     match rich {
         // Glyphs come mostly in their run's order: the run of the last one
@@ -1909,7 +1911,7 @@ fn glyphs_of<'a, const FINE: bool>(
                 _ => 0,
             };
             let (mut current, mut level) = (0, level_of(0));
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, |line, glyph| {
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, normal, |line, glyph| {
                 let byte = starts[line] + glyph.start;
                 if !rich.runs()[current].range.contains(&byte) {
                     current = text::run_at(rich, byte);
@@ -1921,7 +1923,7 @@ fn glyphs_of<'a, const FINE: bool>(
         // Every plain buffer here uses text::attrs, without colour spans.
         None => {
             let level = color.map_or(0, text::smoothing);
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, |_, _| (0, level))
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, normal, |_, _| (0, level))
         }
     }
 }
@@ -1965,9 +1967,10 @@ fn styled_glyphs<'a, const FINE: bool>(
     mut runs: impl text::StrutRuns<'a>,
     scale: f32,
     fine: f32,
+    normal: bool,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> (usize, u8),
 ) -> Vec<Glyph> {
-    let mut baselines = text::Baselines::default();
+    let mut baselines = text::Baselines::new(normal);
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
@@ -11995,9 +11998,11 @@ impl GpuRenderer {
                 self.scale,
                 self.fine,
                 Some(color),
+                item.font.line_height.is_normal(),
             );
             let underlines = item.font.underline.map_or_else(Vec::new, |line| {
-                text::plain_underlines(laid.runs(Some(bounds.height)), font_size, line, self.scale)
+                let runs = laid.runs(Some(bounds.height));
+                text::plain_underlines(runs, item.font, font_size, line, self.scale)
             });
             Err((glyphs, underlines, Some(laid.key()), None))
         } else if let Some(rich) = prepared {
@@ -12012,6 +12017,7 @@ impl GpuRenderer {
                 self.scale,
                 self.fine,
                 Some(color),
+                text::lines_normal(rich),
             );
             let decorations = text::rich_decorations_in(
                 laid.runs(Some(bounds.height)),
@@ -12059,12 +12065,18 @@ impl GpuRenderer {
                     self.scale,
                     self.fine,
                     Some(color),
+                    rich.as_deref()
+                        .map_or(item.font.line_height.is_normal(), text::lines_normal),
                 ),
                 match (rich, item.font.underline) {
                     (Some(rich), _) => text::rich_decorations(&b, rich, &mut fonts, self.scale),
-                    (None, Some(line)) => {
-                        text::plain_underlines(b.layout_runs(), font_size, line, self.scale)
-                    }
+                    (None, Some(line)) => text::plain_underlines(
+                        b.layout_runs(),
+                        item.font,
+                        font_size,
+                        line,
+                        self.scale,
+                    ),
                     (None, None) => Vec::new(),
                 },
                 None,
@@ -24904,11 +24916,11 @@ pub fn plain_glyph_places(
         return None;
     }
     let laid = cache.layout_plain(fonts, text, font_size, font, Some(wrap));
-    let glyphs = styled_glyphs::<false>(Vec::new(), laid.runs(Some(height)), scale, 1., |_, _| {
-        (0, 0)
-    });
+    let normal = font.line_height.is_normal();
+    let runs = laid.runs(Some(height));
+    let glyphs = styled_glyphs::<false>(Vec::new(), runs, scale, 1., normal, |_, _| (0, 0));
     let underlines = font.underline.map_or_else(Vec::new, |line| {
-        text::plain_underlines(laid.runs(Some(height)), font_size, line, scale)
+        text::plain_underlines(laid.runs(Some(height)), font, font_size, line, scale)
             .into_iter()
             .map(|d| d.bounds)
             .collect()
@@ -24961,6 +24973,7 @@ pub fn rich_glyph_places(
             scale,
             1.,
             None,
+            text::lines_normal(rich),
         );
         let decorations =
             text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts, scale);
@@ -24975,6 +24988,7 @@ pub fn rich_glyph_places(
         scale,
         1.,
         None,
+        text::lines_normal(rich),
     );
     let decorations = text::rich_decorations(&buffer, rich, fonts, scale);
     (places(glyphs), decorations, None)
