@@ -749,7 +749,7 @@ fn holders(style: *const c_void) -> usize {
 fn a_style_made_once_is_where_its_elements_start() {
     for hooked in [false, true] {
         if hooked {
-            zgx_ids_on();
+            zgx_c::overlays::zgx_ids_on();
         }
         let h = Headless::new();
         let looks = [num("w", 120.), num("h", 30.), num("px", 4.)];
