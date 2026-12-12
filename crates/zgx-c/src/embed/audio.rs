@@ -9,7 +9,7 @@
 //! [`zgx_audio_offline`], rendered by [`zgx_audio_render`] on a clock of its
 //! own (tests, a file), or by [`zgx_audio_pulled`], whose frames the app's
 //! own output pulls. Without either, what plays plays nothing.
-use crate::{Runtime, bytes, platform::TextFn};
+use crate::{Instant, Runtime, bytes, platform::TextFn};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -17,7 +17,7 @@ use std::{
     rc::{Rc, Weak},
     sync::{Arc, Mutex, PoisonError, mpsc},
     thread::ThreadId,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use zgx::reactive::{Effect, Signal};
 use zgx_audio::{
@@ -52,7 +52,7 @@ struct Host {
     buses: RefCell<HashMap<(String, u32), Effect>>,
     /// Plays dropped for waiting on their sound past `LATE`.
     late: Cell<u64>,
-    #[cfg(feature = "audio")]
+    #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
     _listening: Option<zgx_desktop::AudioListening>,
 }
 
@@ -67,7 +67,7 @@ fn host() -> Option<Rc<Host>> {
     if let Some(host) = HOST.with_borrow(Clone::clone) {
         return Some(host);
     }
-    #[cfg(feature = "audio")]
+    #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
     if let Some((windows, runtime)) = crate::windows::factory() {
         let listening = windows.on_audio(|event| match event {
             zgx_desktop::AudioEvent::VoicesEnded(ids) => ended(ids),
@@ -93,7 +93,7 @@ fn host() -> Option<Rc<Host>> {
     }
     // An app on a library built without sound says so once, rather than
     // playing nothing without a word.
-    #[cfg(not(feature = "audio"))]
+    #[cfg(all(not(feature = "audio"), not(target_arch = "wasm32")))]
     if crate::windows::factory().is_some() {
         static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -107,6 +107,7 @@ fn host() -> Option<Rc<Host>> {
 }
 
 /// The app has ended: its engine goes with it (an offline one stays).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn app_ended() {
     let gone = HOST.with_borrow_mut(|h| match h {
         Some(host) if host.offline.borrow().is_none() => h.take(),
@@ -229,7 +230,7 @@ fn made(runtime: &zgx::reactive::Runtime, audio: Audio, offline: Option<Offline>
         voices: RefCell::default(),
         buses: RefCell::default(),
         late: Cell::new(0),
-        #[cfg(feature = "audio")]
+        #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
         _listening: None,
     });
     let before = HOST.replace(Some(host));
@@ -565,6 +566,27 @@ fn load(slot: &Rc<SoundSlot>) {
     };
     let number = NEXT_LOAD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     LOADING.with_borrow_mut(|l| l.insert(number, Rc::downgrade(slot)));
+    // No threads in a browser: decoded here, delivered at the loop's next
+    // turn as a loader's are.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let decoded = source.decode().map_err(|e| e.to_string());
+        DECODED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((std::thread::current().id(), number, decoded));
+        // SAFETY: a function with no words.
+        unsafe {
+            crate::post::zgx_post(
+                Some(delivered),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                None,
+            )
+        };
+        return;
+    }
+    #[cfg_attr(target_arch = "wasm32", allow(unreachable_code))]
     let mut loads = LOADS.lock().unwrap_or_else(PoisonError::into_inner);
     let send = loads.get_or_insert_with(|| {
         let (send, receive) = mpsc::channel::<(ThreadId, u64, Source)>();

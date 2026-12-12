@@ -14,7 +14,12 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
+// zgx's clock: std's, and on the web (wasm32) the browser's through
+// `web-time`, where std's panics.
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 use zgx::compose::{Context, NodeHandle, Tasks, View, component};
 use zgx::decoration::{FillShader, ShaderUniforms};
 use zgx::frame::FrameClock;

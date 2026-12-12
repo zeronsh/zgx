@@ -15,6 +15,11 @@
 //! UTF-8 where it is read.
 #![allow(clippy::missing_safety_doc)]
 use std::ffi::c_void;
+// The clock: the system's, or in a browser the page's (std's has none).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use std::time::{Instant, SystemTime};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web_time::{Instant, SystemTime};
 use zgx::{
     compose::View,
     reactive::{Runtime, Signal},
@@ -739,8 +744,16 @@ pub struct WindowSpec {
 }
 
 /// What an app's setup is lent: its window's runtime, and where its view goes.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct App<'a> {
     cx: &'a mut zgx_desktop::WindowContext,
+}
+/// What an app's setup is lent in a browser: the page's runtime, its views
+/// mounted in the page's body.
+#[cfg(target_arch = "wasm32")]
+pub struct App<'a> {
+    runtime: Runtime,
+    _lent: std::marker::PhantomData<&'a mut ()>,
 }
 
 /// Builds the window's interface: called once, with the app to render into.
@@ -752,6 +765,7 @@ pub type Setup = unsafe extern "C" fn(data: *mut c_void, app: *mut App<'_>);
 /// # Safety
 /// `window`'s title is `title_len` bytes; `data` is what `setup` expects,
 /// live while the app runs.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_app_run(
     window: *const WindowSpec,
@@ -784,6 +798,7 @@ pub unsafe extern "C" fn zgx_app_run(
 ///
 /// # Safety
 /// As [`zgx_app_run`]'s.
+#[cfg(not(target_arch = "wasm32"))]
 unsafe fn run(app: zgx_desktop::Application, shown: bool, setup: Setup, data: *mut c_void) -> i32 {
     let ran = app.run(move |cx| {
         // What was posted, and what is from now on, runs here.
@@ -823,6 +838,7 @@ unsafe fn run(app: zgx_desktop::Application, shown: bool, setup: Setup, data: *m
 /// `options`' texts are as long as they say, live for the call; its
 /// `on_event` may be called with its words while the app runs; `data` is
 /// what `setup` expects, live while the app runs.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_app_run_with(
     options: *const windows::RawAppOptions,
@@ -837,6 +853,13 @@ pub unsafe extern "C" fn zgx_app_run_with(
     }
 }
 
+// An app in a browser: the page is its window, and the browser's event
+// loop runs it, so these return as `setup` has, the app running on.
+#[cfg(target_arch = "wasm32")]
+mod page;
+#[cfg(target_arch = "wasm32")]
+pub use page::{zgx_app_run, zgx_app_run_with};
+
 // Posting: a function to run on the app's UI thread, from any thread.
 mod post;
 pub use post::zgx_post;
@@ -848,7 +871,11 @@ pub use post::zgx_post;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_app_runtime(app: *mut App<'_>) -> *const Runtime {
     // SAFETY: the caller's.
-    &unsafe { &*app }.cx.ui.runtime
+    #[cfg(not(target_arch = "wasm32"))]
+    return &unsafe { &*app }.cx.ui.runtime;
+    // SAFETY: the caller's.
+    #[cfg(target_arch = "wasm32")]
+    return &unsafe { &*app }.runtime;
 }
 
 /// Shows `view` as the window's interface (taking it).
@@ -859,8 +886,13 @@ pub unsafe extern "C" fn zgx_app_runtime(app: *mut App<'_>) -> *const Runtime {
 pub unsafe extern "C" fn zgx_app_render(app: *mut App<'_>, view: *mut View) {
     // SAFETY: the caller's.
     let (app, view) = unsafe { (&mut *app, take_view(view)) };
-    let handle = app.cx.render(areas::reactive::hosted(view));
-    areas::text::mounted(handle);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let handle = app.cx.render(areas::reactive::hosted(view));
+        areas::text::mounted(handle);
+    }
+    #[cfg(target_arch = "wasm32")]
+    page::render(&app.runtime, areas::reactive::hosted(view));
 }
 
 // Headless: an interface with no window, for tests.
@@ -872,6 +904,9 @@ pub unsafe extern "C" fn zgx_app_render(app: *mut App<'_>, view: *mut View) {
 /// and shows nothing.
 pub struct Headless {
     ui: zgx::widgets::Ui,
+    /// Text measured and shaped as a window's is; a browser's own on the
+    /// web, where a headless interface has none.
+    #[cfg(not(target_arch = "wasm32"))]
     _text: zgx_gpu::TextServices,
     tasks: std::rc::Rc<std::cell::RefCell<zgx::task::LocalExecutor>>,
     frames: zgx::frame::FrameClock,
@@ -977,7 +1012,15 @@ impl zgx::platform::Platform for StandIn {
         types: &[(String, String)],
         png: std::sync::Arc<[u8]>,
     ) -> zgx::platform::Pending<bool> {
-        let Ok(image) = zgx_gpu::assets::decode_image(&png) else {
+        // No images are decoded in a browser yet (`zgx_decode_image`).
+        #[cfg(target_arch = "wasm32")]
+        let decoded: Result<std::sync::Arc<zgx::image::ImageData>, ()> = {
+            let _ = png;
+            Err(())
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let decoded = zgx_gpu::assets::decode_image(&png);
+        let Ok(image) = decoded else {
             return Box::pin(async { false });
         };
         *self.clipboard.borrow_mut() = Copied {
@@ -1023,11 +1066,14 @@ impl zgx::platform::Platform for StandIn {
 pub extern "C" fn zgx_headless_new(width: f32, height: f32) -> *mut Headless {
     let clock = (!zgx::clock::is_virtual()).then(zgx::clock::VirtualClock::new);
     let ui = zgx::widgets::Ui::new(width, height);
+    #[cfg(not(target_arch = "wasm32"))]
     let text = zgx_gpu::TextServices::new();
+    #[cfg(not(target_arch = "wasm32"))]
     text.install(&mut ui.scene.borrow_mut());
     let window = windows::keep_headless(&ui, width, height);
     Box::into_raw(Box::new(Headless {
         ui,
+        #[cfg(not(target_arch = "wasm32"))]
         _text: text,
         tasks: std::rc::Rc::default(),
         frames: zgx::frame::FrameClock::new(),
@@ -1042,7 +1088,7 @@ impl Headless {
     /// Runs what is ready to, then lays out, until nothing more is.
     fn settle(&mut self) {
         // The presses and keys dispatched since, at this turn's time.
-        self.ui.input.settle_gestures(std::time::Instant::now());
+        self.ui.input.settle_gestures(Instant::now());
         while self.tasks.borrow_mut().tick() > 0 {}
         self.ui.prepare_frame();
         while self.tasks.borrow_mut().tick() > 0 {
