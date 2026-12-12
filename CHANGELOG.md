@@ -2,10 +2,6 @@
 
 zgx is on crates.io from 0.1.0 (`zgx = "0.3"`); this lists what changed for apps, newest first.
 
-## Unreleased
-
-- **Live scrolls on macOS show each frame as soon as AppKit does** (zgx-gpu): a wheel, trackpad or fling scroll presents through tiles again, not `CAMetalLayer` drawables. Measured on screen against an NSScrollView (`scripts/macos_scroll_probe.py`, M5 at 120 Hz), input to present is 13.5 ms with tiles, 13.9 for AppKit and 25.8 with drawables, which stood two frames queued in the window server. `ZGX_SCROLL_DRAWABLES=1` still selects drawables.
-
 ## 0.3.0 (2026-12-11)
 
 A breaking release for apps that load scripts beside their root: zgx has no plugins any more, and every script is equal. What changes is under "Migrating from 0.2.1", each with what to write instead. Every 0.2.1 template and example that loaded on 0.2.1 loads on it but the two `plugins` templates, whose zgx.json says `plugins` where it now says `scripts` (`scripts/previous_scripts_allowed.txt`). Text, borders, corners and shadows draw nearer Chrome's: check screenshots compared pixel for pixel against "Changed: what to check in an existing app".
