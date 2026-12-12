@@ -569,7 +569,11 @@ fn spaced_image_tiles_end_as_chromes_picture_shader_ends_them() {
     let cover = |x: u32| f32::from(pixel(&p, x, 60)[0] - DARK[0]) / f32::from(255 - DARK[0]);
     // The first tile from x = 50, the second from 84.5.
     assert!(cover(79) > 0.97, "a tile's middle: {}", cover(79));
-    assert!((cover(80) - 0.758).abs() < 0.03, "its last pixel: {}", cover(80));
+    assert!(
+        (cover(80) - 0.758).abs() < 0.03,
+        "its last pixel: {}",
+        cover(80)
+    );
     assert!((cover(81) - 0.244).abs() < 0.03, "the next: {}", cover(81));
     assert!(cover(83) < 0.03, "its gap: {}", cover(83));
 }
