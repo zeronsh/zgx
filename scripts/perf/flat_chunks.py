@@ -33,6 +33,10 @@ CHUNKS = (9, 27)
 FLAT = 1.25
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BENCH = 'md_chunk_bench'
+# Where a chunk counted nothing, of one of its runs: the objects it counted
+# (most first) and the last lines the bench and valgrind printed.
+OBJECTS = 6
+SAID = 12
 # Luau's memory manager and collector, by function (it is linked into the
 # program), and mimalloc's, were it the program's allocator.
 NOT_OWN = re.compile(
@@ -48,10 +52,11 @@ def build(target):
     return target / 'release' / 'examples' / BENCH
 
 
-def counts(out):
+def counts(out, objects=None):
     """The whole program's instructions and zgx's own, from a callgrind
     output: each function's own cost (`fn=` then its cost lines, a call's
-    inclusive cost, the line after `calls=`, skipped), by object."""
+    inclusive cost, the line after `calls=`, skipped), by object.
+    `objects`, a Counter, gets each object's instructions."""
     names = collections.defaultdict(dict)
     kinds = {'ob': 'ob', 'cob': 'ob', 'fn': 'fn', 'cfn': 'fn'}
     ob = fn = ''
@@ -71,6 +76,8 @@ def counts(out):
                 whole += cost
                 if mine:
                     own += cost
+                if objects is not None:
+                    objects[ob] += cost
             continue
         key, _, rest = line.partition('=')
         if key in kinds:
@@ -99,8 +106,25 @@ def total(binary, sections, chunks, scratch):
     command = ['valgrind', '--tool=callgrind', f'--callgrind-out-file={out}', str(binary)]
     if shutil.which('setarch'):
         command = ['setarch', '-R', *command]
-    subprocess.run(command, env=env, check=True, capture_output=True)
-    return counts(out)
+    run = subprocess.run(command, env=env, check=True, capture_output=True, text=True)
+    objects = collections.Counter()
+    whole, own = counts(out, objects)
+    keep(out, objects, run.stdout + run.stderr)
+    return whole, own
+
+
+def keep(out, objects, said):
+    """Keep, for `uncounted` should a chunk count nothing, what the run
+    that wrote callgrind output `out` counted (`objects`, by object) and
+    the last lines it printed (`said`: the bench's and valgrind's)."""
+    named = [f'{cost:,} {ob or "(no object)"}' for ob, cost in objects.most_common(OBJECTS)]
+    said = said.strip().splitlines()[-SAID:]
+    diagnosis(out).write_text('\n'.join(['objects:', *named, 'said:', *said]) + '\n')
+
+
+def diagnosis(out):
+    """Where `keep` keeps what a run saw."""
+    return out.with_suffix('.why')
 
 
 def per_chunk(binary, sections, scratch):
@@ -129,14 +153,31 @@ def measure_all(binary, scratch, jobs=1, runs=None):
     return [tuple((y - x) // (many - few) for x, y in zip(raw[(s, few)], raw[(s, many)])) for s in SIZES]
 
 
-def uncounted(own, runs):
+def uncounted(own, runs, scratch=None, binary=None):
     """What `main` says when a chunk counted nothing of zgx's own (or less):
-    each size's per-chunk cost and the runs it came from."""
+    each size's per-chunk cost and the runs it came from; and, of a run that
+    counted none, or else of the first size whose chunk did (`scratch`:
+    where `total` kept them), the objects it counted and what the bench
+    printed, the bench's object being the one ending `/BENCH` (`binary`, as
+    built)."""
     lines = ["A streamed Markdown chunk wasn't counted: zgx's own instructions per chunk "
              + ', '.join(f'{c:,} at {s}' for s, c in zip(SIZES, own)) + '.', '',
              '| sections | chunks | whole | own |', '|---|---|---|---|']
     for (sections, chunks), (whole, mine) in sorted(runs.items()):
         lines.append(f'| {sections} | {chunks} | {whole:,} | {mine:,} |')
+    none = [run for run, (_, mine) in sorted(runs.items()) if mine <= 0]
+    if binary is not None:
+        lines += ['', f'Own instructions are those of an object ending `/{BENCH}`, not matching '
+                  f'`NOT_OWN`: the bench, as built, is `{binary}`'
+                  + (f' ({pathlib.Path(binary).stat().st_size:,} bytes).' if pathlib.Path(binary).exists()
+                     else ', which is not there.')]
+    first = next((s for s, c in zip(SIZES, own) if c <= 0), SIZES[0])
+    shown = none[:1] or [(first, CHUNKS[0])]
+    for sections, chunks in shown if scratch is not None else []:
+        why = diagnosis(pathlib.Path(scratch) / f'md-chunk-{sections}-{chunks}.out')
+        if why.exists():
+            lines += ['', f'{sections} sections, {chunks} chunks:', '```',
+                      why.read_text().rstrip(), '```']
     return '\n'.join(lines)
 
 
@@ -156,11 +197,11 @@ def main():
     runs = {}
     with tempfile.TemporaryDirectory() as scratch:
         chunks = measure_all(binary, pathlib.Path(scratch), jobs=args.jobs, runs=runs)
-    whole, own = [c[0] for c in chunks], [c[1] for c in chunks]
-    if min(own) <= 0:
+        whole, own = [c[0] for c in chunks], [c[1] for c in chunks]
         # A chunk that costs nothing of zgx's own wasn't counted: say which
-        # runs, rather than divide by it.
-        text = uncounted(own, runs)
+        # runs, and what one that counted none saw, rather than divide by it.
+        text = uncounted(own, runs, scratch, binary) if min(own) <= 0 else None
+    if text is not None:
         print(text)
         if args.markdown:
             with args.markdown.open('a') as summary:
