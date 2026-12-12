@@ -366,3 +366,98 @@ fn a_border_image_gradient_from_arrays_reaches_the_scene() {
         }
     );
 }
+
+/// A transform's parts combine and single corners refine the radius set
+/// beside them, whatever comes between or after: as a script's literals
+/// apply (`apply_in`), though a native tree applies its styles as it reads
+/// them.
+#[test]
+fn transforms_combine_and_corners_refine_the_radius_in_a_native_tree() {
+    let colour = RawProp {
+        prop: style("bg"),
+        tag: tag::COLOR,
+        slot: 0,
+        word: 0x336699ff,
+        a: 0,
+        b: 0,
+        c: 0,
+    };
+    let props: Vec<Vec<RawProp>> = vec![
+        // The radius, a corner refining it, and a transform's parts with a
+        // style between them.
+        vec![
+            num("rounded", 10.),
+            num("rounded_tl", 2.),
+            num("scale", 2.),
+            num("opacity", 0.5),
+            num("rotate", 90.),
+        ],
+        // The corner first: the radius after it sets every corner.
+        vec![num("rounded_tl", 2.), num("rounded", 10.)],
+        // A turn alone.
+        vec![num("rotate", 30.)],
+    ];
+    let mut tree = (Vec::new(), Vec::new());
+    for p in &props {
+        tree.0.push(RawNode {
+            kind: kind::DIV,
+            flags: 0,
+            props: tree.1.len() as u32,
+            props_len: (p.len() + 3) as u32,
+            kids: 0,
+            kids_len: 0,
+        });
+        tree.1.extend(
+            p.iter()
+                .copied()
+                .chain([num("w", 40.), num("h", 40.), colour]),
+        );
+    }
+    let kids = [0u32, 1, 2];
+    tree.0.push(RawNode {
+        kind: kind::COLUMN,
+        flags: 0,
+        props: tree.1.len() as u32,
+        props_len: 0,
+        kids: 0,
+        kids_len: 3,
+    });
+    let raw = RawTree {
+        nodes: tree.0.as_ptr(),
+        nodes_len: tree.0.len(),
+        props: tree.1.as_ptr(),
+        props_len: tree.1.len(),
+        kids: kids.as_ptr(),
+        kids_len: kids.len(),
+    };
+    let mut ui = Ui::new(400., 300.);
+    // SAFETY: a whole tree, its arrays live through the call.
+    ui.mount(unsafe { zgx_script::native::build(&raw) });
+    ui.prepare_frame();
+    let filled: Vec<_> = quads(&ui)
+        .into_iter()
+        .filter(|(_, q)| q.fill == Color(0x33, 0x66, 0x99, 0xff))
+        .collect();
+    assert_eq!(filled.len(), 3, "{filled:#?}");
+    let corners = |q: &QuadStyle| {
+        q.decoration
+            .as_ref()
+            .and_then(|d| d.corners)
+            .map(|c| (c.top_left, c.top_right, c.bottom_right, c.bottom_left))
+            .unwrap_or((q.radius, q.radius, q.radius, q.radius))
+    };
+    assert_eq!(corners(&filled[0].1), (2., 10., 10., 10.));
+    assert_eq!(corners(&filled[1].1), (10., 10., 10., 10.));
+    let scene = ui.scene.borrow();
+    let (refined, turned) = (
+        scene.local_transform(filled[0].0),
+        scene.local_transform(filled[2].0),
+    );
+    assert_eq!(refined.scale, (2., 2.));
+    assert!(turned.rotate != 0.);
+    assert!(
+        (refined.rotate - 3. * turned.rotate).abs() < 1e-5,
+        "{refined:?} {turned:?}"
+    );
+    assert_eq!(scene.local_transform(filled[1].0).scale, (1., 1.));
+}

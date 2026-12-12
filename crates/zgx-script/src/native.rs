@@ -10,7 +10,7 @@
 //! `HOOK`, `ROLE`, `LABEL`), for the targeting scripts' contributions and
 //! filters use: none of it is read while nothing is registered.
 use crate::{
-    lower::{apply, apply_all, apply_in, is_corner, is_transform},
+    lower::{apply, apply_all, apply_in, apply_whole, is_corner, is_transform},
     node::{Lit, Prop, Ty},
     points::{Filtering, KidIds, Selectable, filtered, mount_point},
     variants::{Layer, Recipe, covers, over},
@@ -914,14 +914,12 @@ impl Plain<'_> {
             // SAFETY: the caller's.
             view = unsafe { styled(view, own) };
         } else {
-            // A transform's parts and single corners combine (`apply_in`);
-            // every other style applies alone, as it is read.
-            let combined = own.iter().any(|p| {
-                Prop::ALL
-                    .get(p.prop as usize)
-                    .is_some_and(|prop| is_transform(*prop) || is_corner(*prop))
-            });
-            let mut lits: smallvec::SmallVec<[(Prop, Lit); 8]> = smallvec::SmallVec::new();
+            // Every style applies as it is read, as `apply_in` applies them,
+            // but a transform's parts, which combine, and what single
+            // corners refine (the radius or corners) are kept for the end
+            // (`apply_whole`).
+            let mut whole: smallvec::SmallVec<[(Prop, Lit); 4]> = smallvec::SmallVec::new();
+            let mut shaped = false;
             for p in own {
                 match p.prop {
                     extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
@@ -936,25 +934,45 @@ impl Plain<'_> {
                     // Texts, lists' settings and what selectors match: read apart.
                     0xF000.. => {}
                     prop => {
-                        if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
-                            if combined {
-                                lits.push((*prop, lit));
-                            } else {
-                                apply(view.styles_mut(), *prop, &lit);
+                        if let (Some(&prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
+                            if is_transform(prop) {
+                                shaped = true;
+                                whole.push((prop, lit));
+                                continue;
+                            }
+                            apply(view.styles_mut(), prop, &lit);
+                            if is_corner(prop) || matches!(prop, Prop::Rounded | Prop::Corners) {
+                                shaped |= is_corner(prop);
+                                whole.push((prop, lit));
                             }
                         }
                     }
                 }
             }
-            if !lits.is_empty() {
-                apply_in(view.styles_mut(), &lits);
+            if shaped {
+                apply_whole(view.styles_mut(), &whole);
             }
         }
         let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
-        for &kid in kids.get(range).unwrap_or(&[]) {
-            if (kid as usize) < at {
-                // SAFETY: the caller's.
-                view = view.child(unsafe { self.made(kid as usize) });
+        match kids.get(range).unwrap_or(&[]) {
+            [] => {}
+            &[kid] => {
+                if (kid as usize) < at {
+                    // SAFETY: the caller's.
+                    view = view.child(unsafe { self.made(kid as usize) });
+                }
+            }
+            // Made into one vector the view takes whole: through `child`,
+            // the view (hundreds of bytes) would move in and out for each.
+            several => {
+                let mut made = Vec::with_capacity(several.len());
+                for &kid in several {
+                    if (kid as usize) < at {
+                        // SAFETY: the caller's.
+                        made.push(unsafe { self.made(kid as usize) });
+                    }
+                }
+                view = view.children_vec(made);
             }
         }
         view
