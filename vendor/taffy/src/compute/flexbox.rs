@@ -515,24 +515,27 @@ fn generate_anonymous_flex_items(
             let pb_sum = (padding + border).sum_axes();
             let box_sizing_adjustment =
                 if child_style.box_sizing() == BoxSizing::ContentBox { pb_sum } else { Size::ZERO };
+            let size = child_style.size().maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis));
             FlexItem {
                 node: child,
                 order: index as u32,
-                size: child_style
-                    .size()
-                    .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
-                min_size: child_style
-                    .min_size()
-                    .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
-                max_size: child_style
-                    .max_size()
-                    .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
+                size: size.maybe_apply_aspect_ratio(aspect_ratio).maybe_add(box_sizing_adjustment),
+                min_size: transfer_limit(
+                    child_style
+                        .min_size()
+                        .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis)),
+                    size,
+                    aspect_ratio,
+                )
+                .maybe_add(box_sizing_adjustment),
+                max_size: transfer_limit(
+                    child_style
+                        .max_size()
+                        .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis)),
+                    size,
+                    aspect_ratio,
+                )
+                .maybe_add(box_sizing_adjustment),
 
                 inset: child_style
                     .inset()
@@ -571,6 +574,45 @@ fn generate_anonymous_flex_items(
             }
         })
         .collect()
+}
+
+/// zgx: a min or max size transfers through the aspect ratio only into an axis whose preferred
+/// size is auto (CSS Sizing 4 §5.2): `width: 30px; aspect-ratio: 1; max-height: 20px` stays 30 wide.
+#[inline(always)]
+fn transfer_limit(limit: Size<Option<f32>>, size: Size<Option<f32>>, aspect_ratio: Option<f32>) -> Size<Option<f32>> {
+    // Most items have no ratio: their limits as they are.
+    match aspect_ratio {
+        None => limit,
+        Some(ratio) => transfer_limit_by(limit, size, ratio),
+    }
+}
+#[cold]
+#[inline(never)]
+fn transfer_limit_by(limit: Size<Option<f32>>, size: Size<Option<f32>>, ratio: f32) -> Size<Option<f32>> {
+    let transferred = limit.maybe_apply_aspect_ratio(Some(ratio));
+    Size {
+        width: if size.width.is_some() { limit.width } else { transferred.width },
+        height: if size.height.is_some() { limit.height } else { transferred.height },
+    }
+}
+
+/// zgx: a stretched item's flex base size through its aspect ratio (Flexbox 9.2 rule B), where its
+/// cross size is definite: a single-line container's definite cross size (9.4 step 11).
+#[cold]
+#[inline(never)]
+fn stretched_ratio_basis(
+    child: &FlexItem,
+    constants: &AlgoConstants,
+    child_known_dimensions: Size<Option<f32>>,
+    ratio: f32,
+) -> Option<f32> {
+    let dir = constants.dir;
+    let cross = child_known_dimensions.cross(dir)?;
+    (child.align_self == AlignSelf::Stretch
+        && child.size.cross(dir).is_none()
+        && !constants.is_wrap
+        && constants.node_inner_size.cross(dir).is_some())
+    .then(|| if dir.is_row() { cross * ratio } else { cross / ratio })
 }
 
 /// Determine the available main and cross space for the flex items.
@@ -698,6 +740,7 @@ fn determine_flex_base_size(
             .flex_basis()
             .maybe_resolve(container_width, |val, basis| tree.calc(val, basis))
             .maybe_add(box_sizing_adjustment);
+        let aspect_ratio = child_style.aspect_ratio();
 
         drop(child_style);
 
@@ -715,6 +758,15 @@ fn determine_flex_base_size(
             if let Some(flex_basis) = flex_basis.or(main_size) {
                 break 'flex_basis flex_basis;
             };
+
+            // zgx: ...and a stretched item's cross size is definite too: a single-line container's
+            // definite cross size (9.4 step 11), so the base size comes from it through the ratio.
+            // (Apart: most items have no ratio, and this loop's size decides what is inlined into it.)
+            if let Some(ratio) = aspect_ratio {
+                if let Some(basis) = stretched_ratio_basis(child, constants, child_known_dimensions, ratio) {
+                    break 'flex_basis basis;
+                }
+            }
 
             // C. If the used flex basis is content or depends on its available space,
             //    and the flex container is being sized under a min-content or max-content

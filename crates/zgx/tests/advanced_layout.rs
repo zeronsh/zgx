@@ -126,6 +126,27 @@ fn reverse_basis_grow_and_self_alignment() {
     near(two.x, 0.);
     near(one.y, 60.);
 }
+/// A stretched item of an aspect ratio takes its width from the row's
+/// height (CSS flexbox 9.2 rule B, its cross size definite), and a maximum
+/// height passes through the ratio only to an axis with no size of its own.
+#[test]
+fn a_stretched_aspect_ratio_sizes_from_the_row_and_a_cap_keeps_a_set_width() {
+    let mut ui = Ui::new(400., 300.);
+    let view = ui.mount(
+        row()
+            .size(280., 26.)
+            .child(div().id("stretched").aspect_ratio(2.))
+            .child(div().id("capped").w(30.).aspect_ratio(1.).max_h(20.)),
+    );
+    ui.prepare_frame();
+    let stretched = bounds(&ui, &view, "stretched");
+    near(stretched.width, 52.);
+    near(stretched.height, 26.);
+    let capped = bounds(&ui, &view, "capped");
+    near(capped.x, 52.);
+    near(capped.width, 30.);
+    near(capped.height, 20.);
+}
 #[test]
 fn absolute_insets_aspect_and_auto_margins() {
     let mut ui = Ui::new(400., 300.);
