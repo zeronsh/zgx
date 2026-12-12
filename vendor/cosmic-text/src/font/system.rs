@@ -87,6 +87,49 @@ impl FontMatchKey {
     }
 }
 
+/// zgx patch: `id`, the face CSS matches to `weight`, or the face of its
+/// family DirectWrite matches (`FontSystem::nearest_weight`), as Chrome
+/// draws an installed family on Windows: the nearest weight, the heavier of
+/// two as near. Segoe UI draws 500 in its Semibold (CSS: its Regular) and
+/// 800 in its Black. A face the app gave from memory keeps CSS's match, as a
+/// web font does in Chrome, and so does a face variable in weight that holds
+/// it.
+#[cold]
+#[inline(never)]
+fn nearest_weight(
+    db: &fontdb::Database,
+    weight_axes: &mut HashMap<fontdb::ID, Option<(f32, f32)>>,
+    id: fontdb::ID,
+    weight: fontdb::Weight,
+) -> fontdb::ID {
+    let installed = |face: &FaceInfo| !matches!(face.source, fontdb::Source::Binary(_));
+    let Some(face) = db.face(id) else {
+        return id;
+    };
+    if face.weight == weight || !installed(face) {
+        return id;
+    }
+    let family = face.families.first().map(|(name, _)| name);
+    let near = db
+        .faces()
+        .filter(|other| {
+            other.style == face.style
+                && other.stretch == face.stretch
+                && installed(other)
+                && other.families.first().map(|(name, _)| name) == family
+        })
+        .min_by_key(|other| (other.weight.0.abs_diff(weight.0), core::cmp::Reverse(other.weight.0)))
+        .map_or(id, |other| other.id);
+    // A face variable in weight draws the weight itself.
+    let w = f32::from(weight.0);
+    let axis = *weight_axes.entry(id).or_insert_with(|| read_weight_axis(db, id));
+    if axis.is_some_and(|(min, max)| w >= min && w <= max) {
+        id
+    } else {
+        near
+    }
+}
+
 /// zgx patch: a face's `wght` axis range, from its file.
 fn read_weight_axis(db: &fontdb::Database, id: fontdb::ID) -> Option<(f32, f32)> {
     db.with_face_data(id, |font_data, face_index| {
@@ -264,6 +307,11 @@ pub struct FontSystem {
     /// zgx patch: each face's `wght` axis range (`None`: not variable in
     /// weight), read from its file the first time a match needs it.
     weight_axes: HashMap<fontdb::ID, Option<(f32, f32)>>,
+
+    /// zgx patch: an installed family's face is matched to a weight as
+    /// DirectWrite matches it (`nearest_weight`), not as CSS does. On
+    /// Windows, where Chrome matches installed families with DirectWrite.
+    nearest_weight: bool,
 
     /// zgx patch: what a fallback search's last stage, every face in turn,
     /// found for each character it was asked for: the first face holding
@@ -450,6 +498,17 @@ impl FontSystem {
         self.weight_axes.insert(id, axis);
     }
 
+    /// zgx patch: whether installed families' faces are matched to a
+    /// weight as DirectWrite matches them (`nearest_weight`); on Windows
+    /// from the start. Forgets the matches made.
+    #[doc(hidden)]
+    pub fn set_nearest_weight(&mut self, on: bool) {
+        self.nearest_weight = on;
+        let _ = self.db_mut();
+        #[cfg(feature = "shape-run-cache")]
+        self.shape_run_cache.clear();
+    }
+
     /// Create a new [`FontSystem`] with a pre-specified locale, font database and font fallback list.
     pub fn new_with_locale_and_db_and_fallback(
         locale: String,
@@ -519,6 +578,7 @@ impl FontSystem {
             platform: None,
             hyphenator: None,
             weight_axes: HashMap::default(),
+            nearest_weight: cfg!(windows),
             font_codepoint_support_info_cache: HashMap::default(),
             monospace_fallbacks_buffer: BTreeSet::default(),
             #[cfg(feature = "shape-run-cache")]
@@ -819,6 +879,10 @@ impl FontSystem {
             style,
             ..Default::default()
         });
+        let id = match id {
+            Some(id) if self.nearest_weight => Some(nearest_weight(&self.db, &mut self.weight_axes, id, weight)),
+            id => id,
+        };
         // An app's few text styles; more are asked for again.
         if self.face_queries.len() == 64 {
             self.face_queries.clear();
@@ -1207,7 +1271,14 @@ impl FontSystem {
                     style: attrs.style,
                 };
 
-                if let Some(id) = self.db.query(&query) {
+                let id = self.db.query(&query);
+                let id = match id {
+                    Some(id) if self.nearest_weight => {
+                        Some(nearest_weight(&self.db, &mut self.weight_axes, id, attrs.weight))
+                    }
+                    id => id,
+                };
+                if let Some(id) = id {
                     if let Some(i) = font_match_keys
                         .iter()
                         .enumerate()

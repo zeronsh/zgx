@@ -104,9 +104,11 @@ fn hyphenation_points(word: &str, locale: &str) -> Vec<usize> {
 /// The system's own faces for the generic families. cosmic-text names
 /// Linux's (Open Sans, Noto Sans Mono, DejaVu Serif), which Windows has
 /// none of, so sans-serif text took the first face of the fallback list and
-/// monospace any fixed-width face. Windows 11's interface face is Segoe UI
-/// Variable, whose optical size axis zgx sets from the text size as
-/// Windows does (its Small, Text and Display cuts).
+/// monospace any fixed-width face. Windows' interface face is Segoe UI, the
+/// face Chrome draws `system-ui` in, its weights matched as DirectWrite
+/// matches them (cosmic-text's `nearest_weight`): 500 is its Semibold.
+/// Segoe UI Variable (Windows 11's, whose optical size axis zgx sets from
+/// the text size) where it is missing.
 fn platform_families(fonts: &mut FontSystem) {
     #[cfg(windows)]
     {
@@ -117,7 +119,7 @@ fn platform_families(fonts: &mut FontSystem) {
                     .any(|face| face.families.iter().any(|(family, _)| family == name))
             })
         };
-        let sans = pick(&["Segoe UI Variable", "Segoe UI"]);
+        let sans = pick(&["Segoe UI", "Segoe UI Variable"]);
         let mono = pick(&["Cascadia Mono", "Consolas"]);
         let serif = pick(&["Times New Roman"]);
         if let Some(sans) = sans {
