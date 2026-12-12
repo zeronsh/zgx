@@ -627,7 +627,7 @@ fn commands_bounds(commands: &[Draw]) -> Option<[f32; 4]> {
                 spread.max(0.) + blur.max(0.) * 3.,
                 (offset.x, offset.y),
             ),
-            Draw::Clip { .. } | Draw::Restore => {}
+            Draw::Clip { .. } | Draw::Group { .. } | Draw::Restore => {}
             _ => {}
         }
     }
@@ -2988,7 +2988,7 @@ fn paint_range(
     if range.start > 0 {
         for at in shown(0..range.start) {
             match commands[at] {
-                Draw::Clip { .. } => open.push(at),
+                Draw::Clip { .. } | Draw::Group { .. } => open.push(at),
                 Draw::Restore => {
                     open.pop();
                 }
@@ -3001,11 +3001,17 @@ fn paint_range(
     paint_commands(drawn, whole, pixmap, transform)
 }
 /// A clip open while drawing: one leaving nothing to draw, one leaving all
-/// the outer one did (covering the pixmap), or a mask.
+/// the outer one did (covering the pixmap), or a mask; or a group drawn
+/// into a pixmap of its own, unclipped, `under` it the one it goes onto at
+/// its restore, cut by `mask` (none: all of it).
 enum Clipped {
     Nothing,
     Same,
     Mask(sk::Mask),
+    Group {
+        under: sk::Pixmap,
+        mask: Option<sk::Mask>,
+    },
 }
 /// What the clips open leave: `None` for nothing, else their mask (none
 /// for all of the pixmap).
@@ -3015,6 +3021,7 @@ fn clipped(open: &[Clipped]) -> Option<Option<&sk::Mask>> {
             Clipped::Nothing => return None,
             Clipped::Same => {}
             Clipped::Mask(mask) => return Some(Some(mask)),
+            Clipped::Group { .. } => return Some(None),
         }
     }
     Some(None)
@@ -3044,7 +3051,8 @@ fn paint_commands<'a>(
             return Err(GpuError(SUPERSEDED.into()));
         }
         match command {
-            Draw::Clip { path: source, rule } => {
+            Draw::Clip { path: source, rule } | Draw::Group { path: source, rule } => {
+                let group = matches!(command, Draw::Group { .. });
                 let Some(outer) = clipped(&masks) else {
                     masks.push(Clipped::Nothing);
                     continue;
@@ -3083,13 +3091,13 @@ fn paint_commands<'a>(
                     }
                     _ => false,
                 };
-                if covers {
+                if covers && !group {
                     masks.push(Clipped::Same);
                     continue;
                 }
                 let held = masks
                     .iter()
-                    .filter(|m| matches!(m, Clipped::Mask(_)))
+                    .filter(|m| matches!(m, Clipped::Mask(_) | Clipped::Group { .. }))
                     .count();
                 if held >= 16
                     || (u64::from(w) * u64::from(h))
@@ -3103,24 +3111,40 @@ fn paint_commands<'a>(
                     FillRule::EvenOdd => sk::FillRule::EvenOdd,
                 };
                 let mask = match outer {
+                    _ if covers => None,
                     // Its coverage alone: what intersecting all of it gives.
                     None => {
                         let mut mask = sk::Mask::new(w, h).unwrap();
                         mask.fill_path(&path, rule, true, transform);
-                        mask
+                        Some(mask)
                     }
                     Some(outer) => {
                         let mut mask = outer.clone();
                         mask.intersect_path(&path, rule, true, transform);
-                        mask
+                        Some(mask)
                     }
                 };
-                masks.push(Clipped::Mask(mask));
+                let open = match (group, mask) {
+                    (false, Some(mask)) => Clipped::Mask(mask),
+                    (false, None) => Clipped::Same,
+                    (true, mask) => {
+                        let mask = mask.or_else(|| outer.cloned());
+                        let fresh = sk::Pixmap::new(w, h)
+                            .ok_or_else(|| GpuError("invalid canvas group".into()))?;
+                        let under = std::mem::replace(&mut pixmap, fresh);
+                        Clipped::Group { under, mask }
+                    }
+                };
+                masks.push(open);
                 continue;
             }
             Draw::Restore => {
-                if masks.pop().is_none() {
-                    return Err(GpuError("unbalanced canvas restore".into()));
+                match masks.pop() {
+                    None => return Err(GpuError("unbalanced canvas restore".into())),
+                    Some(Clipped::Group { under, mask }) => {
+                        ungroup(&mut pixmap, under, mask.as_ref());
+                    }
+                    Some(_) => {}
                 }
                 continue;
             }
@@ -3339,7 +3363,25 @@ fn paint_commands<'a>(
     if balanced && !masks.is_empty() {
         return Err(GpuError("unbalanced canvas clip".into()));
     }
+    while let Some(open) = masks.pop() {
+        if let Clipped::Group { under, mask } = open {
+            ungroup(&mut pixmap, under, mask.as_ref());
+        }
+    }
     Ok(pixmap)
+}
+/// A group's picture, drawn in `pixmap`, put back onto the one `under` it
+/// (`pixmap` again after), cut by `mask`.
+fn ungroup(pixmap: &mut sk::Pixmap, under: sk::Pixmap, mask: Option<&sk::Mask>) {
+    let drawn = std::mem::replace(pixmap, under);
+    pixmap.draw_pixmap(
+        0,
+        0,
+        drawn.as_ref(),
+        &sk::PixmapPaint::default(),
+        sk::Transform::identity(),
+        mask,
+    );
 }
 /// Premultiplied pixels as an image's straight ones.
 fn straight(pixmap: sk::Pixmap) -> Result<ImageData, GpuError> {
