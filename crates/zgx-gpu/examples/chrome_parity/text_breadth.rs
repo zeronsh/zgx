@@ -7,7 +7,7 @@
 //! scenes compare that).
 use super::*;
 use zgx::scene::Direction;
-use zgx::text_layout::{FontFamily, TextAlign};
+use zgx::text_layout::{FontFamily, FontFeatures, TextAlign, TextTransform, WhiteSpace};
 
 /// How a run of text is set, in both.
 #[derive(Clone, Copy)]
@@ -62,10 +62,23 @@ struct Block {
     lang: Option<&'static str>,
     /// Tabs and spaces kept (`white-space: pre-wrap`).
     pre: bool,
+    /// Words kept whole (`overflow-wrap: normal`, CSS's default): zgx's
+    /// own breaks a word too wide for any line.
+    keep_words: bool,
+    /// The case its letters are drawn in (`text-transform`).
+    transform: Option<TextTransform>,
     opacity: Option<f32>,
     /// Families tried, in order, for what the face lacks, before the
     /// platform's own fallback.
     fallbacks: &'static [&'static str],
+    /// How its spaces and line breaks are kept, whether it wraps, and
+    /// CSS's `white-space` for both.
+    white_space: Option<(WhiteSpace, bool, &'static str)>,
+    /// Lines clamped with an ellipsis (1: one line, CSS's `nowrap` and
+    /// `text-overflow`; more: `-webkit-line-clamp`).
+    clamp: Option<u32>,
+    /// A text shadow: x, y, CSS's blur radius (twice zgx's sigma), colour.
+    shadow: Option<(f32, f32, f32, Color)>,
 }
 
 fn escape(value: &str) -> String {
@@ -144,6 +157,39 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
     }
     if block.pre {
         style.push_str(";white-space:pre-wrap");
+    }
+    if block.keep_words {
+        v = v.font_features(FontFeatures::default().with_keep_words(true));
+        style.push_str(";overflow-wrap:normal");
+    }
+    if let Some(transform) = block.transform {
+        v = v.font_features(FontFeatures::default().with_text_transform(transform));
+        // CSS's word is the variant's (`Uppercase`: `uppercase`).
+        let name = format!("{transform:?}").to_lowercase();
+        let _ = write!(style, ";text-transform:{name}");
+    }
+    if let Some((white_space, wrap, name)) = block.white_space {
+        v = v
+            .font_features(FontFeatures::default().with_white_space(white_space))
+            .text_wrap(wrap);
+        let _ = write!(style, ";white-space:{name}");
+    }
+    if let Some(lines) = block.clamp {
+        v = v
+            .line_clamp(lines)
+            .text_overflow(zgx::text_layout::TextOverflow::Ellipsis);
+        if lines == 1 {
+            style.push_str(";white-space:nowrap;overflow:hidden;text-overflow:ellipsis");
+        } else {
+            let _ = write!(
+                style,
+                ";display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:{lines};overflow:hidden"
+            );
+        }
+    }
+    if let Some((x, y, blur, color)) = block.shadow {
+        v = v.text_shadow(x, y, blur / 2., color);
+        let _ = write!(style, ";text-shadow:{x}px {y}px {blur}px {}", css(color));
     }
     if let Some(opacity) = block.opacity {
         v = v.opacity(opacity);
@@ -295,6 +341,9 @@ pub(super) fn scenes() -> Vec<Scene> {
                 ),
             ],
         ),
+        // Known, accepted at 2x: Chrome lays text out at the device's size
+        // and takes PingFang's Display cut there (narrower advances); zgx
+        // lays text out at one size for every scale, as at 1x.
         scene(
             "text_cjk",
             "text",
@@ -358,6 +407,9 @@ pub(super) fn scenes() -> Vec<Scene> {
                 ),
             ],
         ),
+        // Known, accepted at 1x: Apple Color Emoji's advance follows the
+        // device size in Chrome (its bitmap strikes); zgx lays out at one
+        // size for every scale, as Chrome's at 2x.
         scene(
             "text_emoji",
             "text",
@@ -389,6 +441,9 @@ pub(super) fn scenes() -> Vec<Scene> {
             scene("text_emoji_sizes", "text", (x + 10., 84.), PAPER, items)
         },
         // Scripts Geist lacks, taken from the system's fallback in order.
+        // Known, accepted: Chrome takes Core Text's cascade for a web font,
+        // Times New Roman for Greek, Hebrew and Arabic (Helvetica for
+        // Georgian); zgx takes the system font's faces, sans beside a sans.
         scene(
             "text_scripts_mixed",
             "text",
@@ -550,6 +605,34 @@ pub(super) fn scenes() -> Vec<Scene> {
                 ],
             )
         },
+        {
+            // Each case in Geist (left) and the system font (right): a
+            // capital of two letters (`ß`), words after punctuation, a
+            // hyphen, an apostrophe and a digit, and in the system font a
+            // word's last sigma (Chrome draws Greek in Geist from Times, as
+            // `text_scripts_mixed` notes). Each ends with a stop: Chrome
+            // capitalizes an absolute block's first word only after a
+            // block ending in one, its text read on from the last.
+            const CASED: &str = "it's a foo-bar (test) of 3rd stra\u{df}e \u{e9}t\u{e9}.";
+            const GREEK: &str =
+                "it's a foo-bar (test) of 3rd stra\u{df}e \u{39f}\u{394}\u{39f}\u{3a3}.";
+            let rows = [
+                TextTransform::Uppercase,
+                TextTransform::Lowercase,
+                TextTransform::Capitalize,
+            ];
+            let mut items = Vec::new();
+            for (k, transform) in rows.into_iter().enumerate() {
+                let block = Block {
+                    transform: Some(transform),
+                    ..Block::default()
+                };
+                let y = 8. + 46. * k as f32;
+                items.push(set(10., y, 200., CASED, geist(13., 400), block));
+                items.push(set(220., y, 200., GREEK, system(13., 400), block));
+            }
+            scene("text_transform", "text", (430., 146.), PAPER, items)
+        },
         scene(
             "text_justify",
             "text",
@@ -617,29 +700,37 @@ pub(super) fn scenes() -> Vec<Scene> {
             ],
         ),
         // CSS breaks no word by default: a word wider than its box runs out
-        // of it.
-        scene(
-            "text_long_words",
-            "text",
-            (420., 120.),
-            PAPER,
-            vec![
-                plain(
-                    10.,
-                    8.,
-                    120.,
-                    "Pneumonoultramicroscopicsilicovolcanoconiosis is long",
-                    geist(13., 400),
-                ),
-                plain(
-                    10.,
-                    60.,
-                    120.,
-                    "See https://example.com/a/very/long/path/without/any/spaces now",
-                    system(13., 400),
-                ),
-            ],
-        ),
+        // of it. zgx breaks it unless asked to keep it whole.
+        {
+            let whole = Block {
+                keep_words: true,
+                ..Block::default()
+            };
+            scene(
+                "text_long_words",
+                "text",
+                (420., 120.),
+                PAPER,
+                vec![
+                    set(
+                        10.,
+                        8.,
+                        120.,
+                        "Pneumonoultramicroscopicsilicovolcanoconiosis is long",
+                        geist(13., 400),
+                        whole,
+                    ),
+                    set(
+                        10.,
+                        60.,
+                        120.,
+                        "See https://example.com/a/very/long/path/without/any/spaces now",
+                        system(13., 400),
+                        whole,
+                    ),
+                ],
+            )
+        },
         scene(
             "text_on_colors",
             "text",
@@ -731,5 +822,115 @@ pub(super) fn scenes() -> Vec<Scene> {
                 ),
             ],
         ),
+        {
+            const SPACED: &str = "  Two  spaces,\ta tab,   three spaces\nand a line break.  ";
+            const RAGGED: &str = "Words    with   runs     of spaces    between them, and\n  a new line  after   them.";
+            let kept = |white_space, wrap, name| Block {
+                white_space: Some((white_space, wrap, name)),
+                ..Block::default()
+            };
+            let normal = kept(WhiteSpace::Collapse, true, "normal");
+            let nowrap = kept(WhiteSpace::Collapse, false, "nowrap");
+            let pre_line = kept(WhiteSpace::PreserveBreaks, true, "pre-line");
+            let breaks = kept(WhiteSpace::BreakSpaces, true, "break-spaces");
+            scene(
+                "text_white_space",
+                "text",
+                (420., 230.),
+                PAPER,
+                vec![
+                    set(10., 8., 400., SPACED, geist(13., 400), normal),
+                    set(10., 30., 130., RAGGED, geist(13., 400), normal),
+                    set(
+                        150.,
+                        30.,
+                        260.,
+                        "  On one\tline,   however\nlong.  ",
+                        system(13., 400),
+                        nowrap,
+                    ),
+                    set(150., 56., 260., SPACED, geist(13., 400), pre_line),
+                    set(10., 150., 180., RAGGED, geist(13., 400), pre_line),
+                    set(
+                        200.,
+                        110.,
+                        90.,
+                        "aaaa     bbbb      cccc  dd",
+                        geist(13., 400),
+                        breaks,
+                    ),
+                    set(300., 110., 110., RAGGED, system(13., 400), breaks),
+                ],
+            )
+        },
+        {
+            let one = Block {
+                clamp: Some(1),
+                ..Block::default()
+            };
+            let three = Block {
+                clamp: Some(3),
+                ..Block::default()
+            };
+            scene(
+                "text_line_clamp",
+                "text",
+                (420., 200.),
+                PAPER,
+                vec![
+                    set(
+                        10.,
+                        8.,
+                        180.,
+                        "Quarterly report for the design team, final",
+                        geist(13., 400),
+                        one,
+                    ),
+                    set(
+                        10.,
+                        28.,
+                        140.,
+                        "Sphinx of black quartz, judge my vow",
+                        system(13., 400),
+                        one,
+                    ),
+                    set(210., 8., 200., "Short", geist(13., 400), one),
+                    set(10., 60., 260., PARAGRAPH, geist(13., 400), three),
+                    set(280., 60., 130., PARAGRAPH, system(12., 400), three),
+                ],
+            )
+        },
+        {
+            let soft = Block {
+                shadow: Some((1., 1., 2., Color(0, 0, 0, 128))),
+                ..Block::default()
+            };
+            let glow = Block {
+                shadow: Some((0., 0., 8., Color(59, 130, 246, 255))),
+                ..Block::default()
+            };
+            let hard = Block {
+                shadow: Some((2., 2., 0., Color(239, 68, 68, 255))),
+                ..Block::default()
+            };
+            scene(
+                "text_shadow",
+                "text",
+                (420., 130.),
+                PAPER,
+                vec![
+                    set(
+                        10.,
+                        8.,
+                        400.,
+                        "Soft shadow under body text",
+                        geist(15., 400),
+                        soft,
+                    ),
+                    set(10., 40., 400., "Glow on a heading", geist(24., 700), glow),
+                    set(10., 84., 400., "Hard offset shadow", system(18., 600), hard),
+                ],
+            )
+        },
     ]
 }
