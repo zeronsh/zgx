@@ -1527,13 +1527,14 @@ unseen; any input after it fails the run. It needs Screen Recording and the
 right to post events, and it only checks for them.
 
 Run on macOS 26 (M5, 120 Hz) on 2026-12-11, medians of 3 alternated rounds
-(steady / fling, ms):
+(steady / fling, ms; misses counted as above, recounted from the same
+captures):
 
 | | missed | torn, stale | p2p p50 | p2p p99 | input to present p50 | p99 |
 | --- | --- | --- | --- | --- | --- | --- |
-| AppKit | 46 / 47 | 0 / 0 | 8.8 / 9.0 | 17.6 / 30.1 | 13.9 / 14.8 | 19.1 / 20.9 |
-| zgx (drawables) | 8 / 20 | 0 / 0 | 8.7 / 8.8 | 12.1 / 25.0 | 25.8 / 25.7 | 28.2 / 40.8 |
-| zgx, tiles | 50 / 32 | 0 / 0 | 8.8 / 9.0 | 14.5 / 24.7 | 13.5 / 17.4 | 17.2 / 22.8 |
+| AppKit | 35 / 17 | 0 / 0 | 8.8 / 9.0 | 17.5 / 17.5 | 13.9 / 14.8 | 19.1 / 20.9 |
+| zgx (drawables) | 1 / 2 | 0 / 0 | 8.7 / 8.8 | 12.0 / 12.0 | 25.8 / 25.7 | 28.2 / 40.8 |
+| zgx, tiles | 40 / 11 | 0 / 0 | 8.8 / 8.9 | 14.4 / 14.4 | 13.5 / 17.4 | 17.2 / 22.8 |
 
 zgx's drawables miss the fewest refreshes but show each frame about a
 refresh and a half later. The present log (`ZGX_PRESENT_LOG=1`) shows why:
