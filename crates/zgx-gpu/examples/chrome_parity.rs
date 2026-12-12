@@ -30,6 +30,8 @@ use zgx::scene::{BlendMode, BoxShadow, Color, Insets, Transform};
 use zgx::widgets::Ui;
 use zgx_gpu::GpuRenderer;
 
+#[path = "chrome_parity/backdrop.rs"]
+mod backdrop;
 #[path = "chrome_parity/backgrounds.rs"]
 mod backgrounds;
 #[path = "chrome_parity/borders.rs"]
@@ -1453,7 +1455,12 @@ fn render(dir: &std::path::Path, scale: f32) {
                 None => scene.name == *want || scene.category == *want,
             })
     };
-    for scene in scenes().into_iter().chain(svg::scenes()).filter(chosen) {
+    for scene in scenes()
+        .into_iter()
+        .chain(svg::scenes())
+        .chain(backdrop::scenes())
+        .filter(chosen)
+    {
         let (w, h) = (
             (scene.width * scale).round() as u32,
             (scene.height * scale).round() as u32,

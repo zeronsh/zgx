@@ -2174,6 +2174,11 @@ fn apply_rare(
         }
         scene.set_text_shadows(node, cold.and_then(|cold| cold.text_shadows.clone()));
         scene.set_drop_shadow(node, cold.and_then(|cold| cold.drop_shadow()));
+        scene.set_backdrop_colors(
+            node,
+            cold.and_then(|cold| cold.backdrop_colors.as_deref())
+                .unwrap_or_default(),
+        );
         scene.set_clip_path(node, cold.and_then(|cold| cold.clip_path()));
         scene.set_image_slice(
             node,
