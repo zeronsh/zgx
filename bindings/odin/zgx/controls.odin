@@ -171,12 +171,14 @@ Section :: struct {
 	title:   string,
 	content: proc() -> Node,
 }
-accordion :: proc(open: Int, sections: []Section, args: []Arg = nil) -> Node {
+// Each section's content builds with `context.user_ptr` set to `data`, if
+// given.
+accordion :: proc(open: Int, sections: []Section, args: []Arg = nil, data: rawptr = nil) -> Node {
 	own := make([]Raw_Prop, 1 + 2 * len(sections), context.temp_allocator)
 	own[0] = {prop = in_controls(EXTRA_VALUE), tag = TAG_STATE_INT, a = u64(uintptr(open))}
 	for s, i in sections {
 		own[1 + 2 * i] = string_prop(in_controls(EXTRA_OPTION), s.title)
-		own[2 + 2 * i] = {prop = in_controls(EXTRA_CONTENT), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(s.content)))}
+		own[2 + 2 * i] = {prop = in_controls(EXTRA_CONTENT), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(s.content))), c = u64(uintptr(data))}
 	}
 	return node(in_controls(KIND_ACCORDION), args, own)
 }
@@ -225,11 +227,12 @@ combo_loading :: proc(s: Bool) -> Prop {return {prop = in_controls(EXTRA_COMBO_L
 // What a combobox's list says when it lists nothing ("No results").
 combo_empty :: proc(text: string) -> Prop {return Prop(string_prop(in_controls(EXTRA_COMBO_EMPTY), text))}
 // `summary` as a button opening and closing `content` below it, made as it
-// opens; `open` says whether it is, both ways.
-disclosure :: proc(open: Bool, summary: Node, content: proc() -> Node, args: []Arg = nil) -> Node {
+// opens (with `context.user_ptr` set to `data`, if given); `open` says
+// whether it is, both ways.
+disclosure :: proc(open: Bool, summary: Node, content: proc() -> Node, args: []Arg = nil, data: rawptr = nil) -> Node {
 	own := [2]Raw_Prop {
 		{prop = in_controls(EXTRA_VALUE), tag = TAG_STATE_BOOL, a = u64(uintptr(open))},
-		{prop = in_controls(EXTRA_CONTENT), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(content)))},
+		{prop = in_controls(EXTRA_CONTENT), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(content))), c = u64(uintptr(data))},
 	}
 	// The summary its child, after its own arguments.
 	kid := [1]Arg{summary}

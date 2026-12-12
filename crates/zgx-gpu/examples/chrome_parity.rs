@@ -54,6 +54,8 @@ mod clips;
 mod filters;
 #[path = "chrome_parity/groups.rs"]
 mod groups;
+#[path = "chrome_parity/scaled.rs"]
+mod scaled;
 #[path = "chrome_parity/text_breadth.rs"]
 mod text_breadth;
 #[path = "chrome_parity/transforms.rs"]
@@ -611,6 +613,52 @@ fn words(
             css(color)
         ),
     )
+}
+
+/// A field holding "Retained views", Geist at 16, its box styled alike in
+/// both (white, a grey border, rounded 4, 8 across) and no focus ring.
+fn field() -> (View, String) {
+    field_with("Retained views", |editor| editor, "")
+}
+/// `field` holding `value`, its editor styled further by `look` in zgx and
+/// its `<input>` by `css`, a style sheet's rules (`input::selection`).
+fn field_with(value: &'static str, look: fn(View) -> View, css_rules: &str) -> (View, String) {
+    (
+        component(move |cx| look(text_input("Name", cx.state(value.to_string()))))
+            .absolute()
+            .left(10.)
+            .top(10.)
+            .w(220.)
+            .h(36.)
+            .px(8.)
+            .bg(PAPER)
+            .border(1.)
+            .border_color(GREY)
+            .rounded(4.)
+            .focus(|s| s.border_color(GREY))
+            .font_family("Geist")
+            .text_size(16.)
+            .text_color(INK),
+        format!(
+            "<div style=\"position:absolute;left:10px;top:10px;width:220px;height:36px\"><style>{css_rules}</style><input value=\"{value}\" style=\"box-sizing:border-box;width:100%;height:100%;margin:0;padding:0 8px;background:#fff;border:1px solid {};border-radius:4px;outline:none;font:400 16px Geist;color:{}\"></div>",
+            css(GREY),
+            css(INK)
+        ),
+    )
+}
+/// `field`'s scene's step once mounted: the field focused, its caret at `at`.
+fn focus_field(ui: &mut Ui, handle: &zgx::compose::ViewHandle, at: usize) {
+    select_field(ui, handle, at, at);
+}
+/// `field`'s scene's step once mounted: the field focused, `from` to `to`
+/// selected.
+fn select_field(ui: &mut Ui, handle: &zgx::compose::ViewHandle, from: usize, to: usize) {
+    let field = handle.find("0").expect("the field");
+    ui.input.focus(&ui.scene, Some(field));
+    if let Some(editor) = ui.focused_editor() {
+        editor.editor.borrow_mut().set_selection(from, to);
+        editor.refresh();
+    }
 }
 
 fn scenes() -> Vec<Scene> {
@@ -1411,44 +1459,46 @@ fn scenes() -> Vec<Scene> {
         },
         // A focused field, its caret after its text: focused once mounted
         // (`Scene::after_mount`), as a script focuses Chrome's.
+        scene("field_caret", "editing", (240., 56.), PAPER, vec![field()]).after_mount(
+            |ui, handle| focus_field(ui, handle, 14),
+            "const f = document.querySelector('input'); f.focus(); f.setSelectionRange(14, 14);",
+        ),
+        // Its first word selected, a square wash of one colour in both,
+        // the glyphs over it their own.
         scene(
-            "field_caret",
+            "field_selection",
             "editing",
             (240., 56.),
             PAPER,
-            vec![(
-                component(|cx| text_input("Name", cx.state("Retained views".to_string())))
-                    .absolute()
-                    .left(10.)
-                    .top(10.)
-                    .w(220.)
-                    .h(36.)
-                    .px(8.)
-                    .bg(PAPER)
-                    .border(1.)
-                    .border_color(GREY)
-                    .rounded(4.)
-                    .focus(|s| s.border_color(GREY))
-                    .font_family("Geist")
-                    .text_size(16.)
-                    .text_color(INK),
-                format!(
-                    "<div style=\"position:absolute;left:10px;top:10px;width:220px;height:36px\"><input value=\"Retained views\" style=\"box-sizing:border-box;width:100%;height:100%;margin:0;padding:0 8px;background:#fff;border:1px solid {};border-radius:4px;outline:none;font:400 16px Geist;color:{}\"></div>",
-                    css(GREY),
-                    css(INK)
-                ),
+            vec![field_with(
+                "Retained views",
+                |editor| editor.selection_color(Color(191, 219, 254, 255)).selection_radius(0.),
+                "input::selection{background:rgb(191,219,254);color:rgb(24,24,27)}",
             )],
         )
         .after_mount(
-            |ui, handle| {
-                let field = handle.find("0").expect("the field");
-                ui.input.focus(&ui.scene, Some(field));
-                if let Some(editor) = ui.focused_editor() {
-                    editor.editor.borrow_mut().set_selection(14, 14);
-                    editor.refresh();
-                }
-            },
-            "const f = document.querySelector('input'); f.focus(); f.setSelectionRange(14, 14);",
+            |ui, handle| select_field(ui, handle, 0, 8),
+            "const f = document.querySelector('input'); f.focus(); f.setSelectionRange(0, 8);",
+        ),
+        // An empty field's placeholder, in its own colour.
+        scene(
+            "field_placeholder",
+            "editing",
+            (240., 56.),
+            PAPER,
+            vec![{
+                let (view, html) = field_with(
+                    "",
+                    |editor| editor.placeholder("Search views").placeholder_color(GREY),
+                    "input::placeholder{color:rgb(156,163,175);opacity:1}",
+                );
+                (view, html.replace("<input ", "<input placeholder=\"Search views\" "))
+            }],
+        ),
+        // Its caret before its text: at the line's start, not half before it.
+        scene("field_caret_start", "editing", (240., 56.), PAPER, vec![field()]).after_mount(
+            |ui, handle| focus_field(ui, handle, 0),
+            "const f = document.querySelector('input'); f.focus(); f.setSelectionRange(0, 0);",
         ),
     ]
     .into_iter()
@@ -1467,6 +1517,7 @@ fn scenes() -> Vec<Scene> {
     .chain(svg_icons::scenes())
     .chain(apps::scenes())
     .chain(motion::scenes())
+    .chain(scaled::scenes())
     .collect()
 }
 

@@ -5209,6 +5209,27 @@ impl Scene {
     pub(crate) fn layout_box(&self, id: NodeId) -> Rect {
         self.node(id).bounds
     }
+    /// The translation that puts `id`, translated by `t`, on whole device
+    /// pixels where it then lies (`device_pixel`), as Blink snaps a caret's
+    /// rect: paint snaps its layout box (`snapped_bounds`) and adds its own
+    /// and its ancestors' translations after, so `t` makes up the rest. From
+    /// the layout as it stands; `t` itself without a pixel scale.
+    pub(crate) fn translation_on_pixels(&self, id: NodeId, t: Transform) -> Transform {
+        let scale = self.pixel_scale;
+        if scale <= 0. {
+            return t;
+        }
+        let node = self.node(id);
+        let (laid, own) = (node.bounds, node.transform);
+        let painted = snap_box(laid, scale);
+        // Its ancestors' translations.
+        let shown = self.world_bounds(id);
+        let (ax, ay) = (shown.x - laid.x - own.x, shown.y - laid.y - own.y);
+        Transform {
+            x: device_pixel(laid.x + ax + t.x, scale) - painted.x - ax,
+            y: device_pixel(laid.y + ay + t.y, scale) - painted.y - ay,
+        }
+    }
     /// A read of `id`'s geometry by the observer a mount runs now, if one
     /// is (`geometry_reader`).
     #[inline(always)]
@@ -28817,6 +28838,8 @@ mod nonfinite_transform_tests {
 mod advanced_layout;
 #[path = "scene_select.rs"]
 mod select;
+#[doc(hidden)]
+pub use select::device_pixel;
 pub use select::{DropShadow, HighlightPiece, TextHighlight, TextLeaf, TextMark, TextShadow};
 #[path = "scene_view.rs"]
 mod view;
