@@ -3679,6 +3679,32 @@ mod tests {
     /// past it the next word joins a line. Words, doubled and trailing
     /// spaces, and a word broken between its glyphs.
     #[test]
+    fn scratch_dump_doubled_spaces() {
+        let mut fonts = FontSystem::new();
+        let font = FontStyle::default();
+        let text: Arc<str> = "doubled  spaces   and trailing ones   ".into();
+        for width in [40_f32, 40.89258, 44.6, 60.] {
+            let mut cache = TextCache::default();
+            let size = cache.measure_plain(&mut fonts, &text, 14., &font, Some(width));
+            eprintln!("width {width}: size {size:?}");
+            let laid = cache.layout_plain(&mut fonts, &text, 14., &font, Some(width));
+            for run in laid.runs(None) {
+                let glyphs: Vec<_> = run
+                    .glyphs
+                    .iter()
+                    .map(|g| (&run.text[g.start..g.end], g.x, g.w))
+                    .collect();
+                eprintln!("  line w {} {:?}", run.line_w, glyphs);
+            }
+        }
+        let mut cache = TextCache::default();
+        let (size, reach) = cache.measure_plain_reach(&mut fonts, &text, 14., &font, Some(40.));
+        let again = cache.measure_plain(&mut fonts, &text, 14., &font, Some(size.0));
+        let fresh = TextCache::default().measure_plain(&mut fonts, &text, 14., &font, Some(size.0));
+        eprintln!("at 40: {size:?} reach {reach}; cached at {}: {again:?}, fresh {fresh:?}", size.0);
+        panic!("dump");
+    }
+    #[test]
     fn a_width_within_its_reach_breaks_its_lines_as_it_did() {
         let mut fonts = FontSystem::new();
         let font = FontStyle::default();
