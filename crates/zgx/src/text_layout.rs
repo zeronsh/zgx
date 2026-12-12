@@ -1627,6 +1627,25 @@ impl Iterator for AsciiClusters<'_> {
         Some(start..self.at)
     }
 }
+/// Where the stretch of `bytes` (a text's) starting at `start`, whose
+/// first or second character isn't ASCII, ends: at the first boundary
+/// between two ASCII characters but CR LF, or the text's end. Between two
+/// ASCII characters there is always a boundary but in CR LF (UAX #29: no
+/// ASCII character extends, prepends or joins another), and none of
+/// Unicode's rules looks back past one, so the stretch segments alone as
+/// it does in the whole text (`rich_text::fallback_measure`).
+#[cold]
+pub(crate) fn stretch_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start + 1;
+    while end < bytes.len()
+        && !(bytes[end - 1].is_ascii()
+            && bytes[end].is_ascii()
+            && !(bytes[end - 1] == b'\r' && bytes[end] == b'\n'))
+    {
+        end += 1;
+    }
+    end
+}
 /// Where a layout's inline boxes are (`TextLayout::inline_boxes`): each
 /// one's character's offset, left and top.
 type Places = Box<[(usize, f32, f32)]>;
