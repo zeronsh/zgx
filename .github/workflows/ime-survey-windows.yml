@@ -21,63 +21,16 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
-      # Temporary: what the runner has for input methods.
-      - name: Input methods (before)
-        continue-on-error: true
+      # The Japanese IME is the system's own; Pinyin needs Chinese's basic
+      # typing feature (seconds). Both added to the user's input methods.
+      - name: Input methods
         shell: pwsh
         run: |
-          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, BuildNumber, OSLanguage, MUILanguages
-          whoami
-          Get-WinUserLanguageList | Format-List LanguageTag, InputMethodTips
-          Get-ChildItem C:\Windows\System32\IME -ErrorAction SilentlyContinue | Format-Wide Name -Column 6
-          foreach ($d in 'IMEJP', 'SHARED', 'IMESC') { "== $d"; Get-ChildItem "C:\Windows\System32\IME\$d" -ErrorAction SilentlyContinue | Format-Wide Name -Column 4 }
-          "== TIPs"
-          Get-ChildItem HKLM:\SOFTWARE\Microsoft\CTF\TIP | ForEach-Object { $_.PSChildName + ' ' + (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).Description }
-          "== commands"
-          Get-Command Install-Language, Get-InstalledLanguage -ErrorAction SilentlyContinue | Format-Table Name, Source
-          Get-InstalledLanguage -ErrorAction SilentlyContinue | Format-Table
-          Get-Service wuauserv, TextInputManagementService -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType
-          Get-Process TextInputHost, ctfmon -ErrorAction SilentlyContinue | Format-Table Name, Id, SessionId
-          Get-ChildItem C:\Windows\SystemApps -Filter '*CBS*' -ErrorAction SilentlyContinue | Format-Wide Name
-          Test-Path C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\TextInputHost.exe
-          "== capabilities"
-          Get-WindowsCapability -Online | Where-Object { $_.Name -match 'ja-JP|zh-CN' } | Format-Table Name, State
-      - name: Add Japanese and Chinese to the user's languages
-        continue-on-error: true
-        shell: pwsh
-        run: |
+          Add-WindowsCapability -Online -Name 'Language.Basic~~~zh-CN~0.0.1.0' | Out-Null
           $list = Get-WinUserLanguageList
           $list.Add('ja-JP'); $list.Add('zh-CN')
           Set-WinUserLanguageList $list -Force
           Get-WinUserLanguageList | Format-List LanguageTag, InputMethodTips
-          python -c "import ctypes; u=ctypes.windll.user32; n=u.GetKeyboardLayoutList(0,None); a=(ctypes.c_void_p*n)(); u.GetKeyboardLayoutList(n,a); print('layouts', [hex(h or 0) for h in a])"
-      - name: Install Japanese (Install-Language)
-        continue-on-error: true
-        timeout-minutes: 25
-        shell: pwsh
-        run: |
-          $t = Get-Date
-          Install-Language ja-JP -ErrorAction Continue | Format-Table
-          "took $((Get-Date) - $t)"
-          Get-ChildItem C:\Windows\System32\IME\IMEJP -ErrorAction SilentlyContinue | Format-Wide Name -Column 4
-          Get-WindowsCapability -Online | Where-Object { $_.Name -match 'ja-JP' } | Format-Table Name, State
-      - name: Install Chinese (Add-WindowsCapability)
-        continue-on-error: true
-        timeout-minutes: 20
-        shell: pwsh
-        run: |
-          $t = Get-Date
-          Add-WindowsCapability -Online -Name 'Language.Basic~~~zh-CN~0.0.1.0' -ErrorAction Continue | Format-List
-          "took $((Get-Date) - $t)"
-          Get-ChildItem C:\Windows\System32\IME\IMESC -ErrorAction SilentlyContinue | Format-Wide Name -Column 4
-          Get-WindowsCapability -Online | Where-Object { $_.Name -match 'zh-CN' } | Format-Table Name, State
-      - name: Input methods (after)
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          Get-WinUserLanguageList | Format-List LanguageTag, InputMethodTips
-          Get-ChildItem HKLM:\SOFTWARE\Microsoft\CTF\TIP | ForEach-Object { $_.PSChildName + ' ' + (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).Description }
-          python -c "import ctypes; u=ctypes.windll.user32; n=u.GetKeyboardLayoutList(0,None); a=(ctypes.c_void_p*n)(); u.GetKeyboardLayoutList(n,a); print('layouts', [hex(h or 0) for h in a])"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -92,17 +45,22 @@ jobs:
       # Temporary: CI's windows job's winit tests, one event loop a process.
       - run: cargo test -p winit --lib --locked -- occlusion_area hwnd_dpi_keeps_no_gdi_handles a_deadline_already_armed_isnt_armed_again a_wheel_and_a_press_are_read_from_their_messages
         continue-on-error: true
+      # Temporary: the framework's tests on this desktop.
+      - run: cargo test -p zgx-desktop --lib --locked -- 'tsf::'
+        continue-on-error: true
       # UI Automation's COM client, for its TextEdit events.
       - run: python -m pip install --disable-pip-version-check comtypes==1.4.8
       - name: Surveys
         shell: pwsh
         run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $OutputEncoding = [Text.Encoding]::UTF8
           $out = "$env:RUNNER_TEMP\survey"
           foreach ($ime in 'japanese', 'chinese') {
-            foreach ($app in 'zgx', 'win32', 'wpf') {
+            foreach ($app in 'zgx', 'zgx-imm32', 'win32', 'wpf') {
               python scripts/windows_ime_survey.py --app $app --binary target/debug/examples/atspi_text.exe --ime $ime --output "$out\$ime-$app"
             }
-            python scripts/windows_ime_survey.py --compare "$out\$ime-zgx\ime.json" "$out\$ime-win32\ime.json" "$out\$ime-wpf\ime.json" | Tee-Object "$out\compare-$ime.txt"
+            python scripts/windows_ime_survey.py --compare "$out\$ime-zgx\ime.json" "$out\$ime-zgx-imm32\ime.json" "$out\$ime-win32\ime.json" "$out\$ime-wpf\ime.json" | Tee-Object "$out\compare-$ime.txt"
           }
           exit 0
       - uses: actions/upload-artifact@v4

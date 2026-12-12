@@ -134,6 +134,7 @@ class TextEditEvents:
         self.ready = threading.Event()
         self.stop = threading.Event()
         self.error = None
+        self.asks = __import__("queue").Queue()
         threading.Thread(target=self.run, daemon=True).start()
         self.ready.wait(20)
 
@@ -147,9 +148,11 @@ class TextEditEvents:
 
     def run(self):
         try:
+            # comtypes initializes COM as it is imported, in the importing
+            # thread: this one, multithreaded, as event handlers want.
+            sys.coinit_flags = 0
             import comtypes
             import comtypes.client
-            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
             comtypes.client.GetModule("UIAutomationCore.dll")
             from comtypes.gen import UIAutomationClient as U
 
@@ -180,12 +183,47 @@ class TextEditEvents:
             for kind in self.KINDS:
                 uia.AddTextEditTextChangedEventHandler(root, U.TreeScope_Subtree, kind, None, handler)
             uia.AddAutomationEventHandler(20033, root, U.TreeScope_Subtree, None, handler)
+            self.uia, self.U = uia, U
             self.ready.set()
-            self.stop.wait()
+            while not self.stop.is_set():
+                try:
+                    ask, answer = self.asks.get(timeout=.2)
+                except Exception:
+                    continue
+                try:
+                    answer.put(ask())
+                except Exception as error:
+                    answer.put(f"error: {error!r}")
             uia.RemoveAllEventHandlers()
         except Exception as error:
             self.error = repr(error)
             self.ready.set()
+
+    def ask(self, what, timeout=10):
+        """Run `what` on the COM client's own thread and give its answer."""
+        import queue
+        if self.error or not self.ready.is_set():
+            return None
+        answer = queue.Queue()
+        self.asks.put((what, answer))
+        try:
+            return answer.get(timeout=timeout)
+        except queue.Empty:
+            return "error: no answer"
+
+    def selection_boxes(self):
+        """The focused element's selections' boxes as its provider gives
+        them (COM's raw doubles: the managed client turns some into Rect.Empty)."""
+        def read():
+            U = self.U
+            focused = self.uia.GetFocusedElement()
+            pattern = focused.GetCurrentPatternAs(10014, U.IUIAutomationTextPattern._iid_)  # UIA_TextPatternId
+            if not pattern:
+                return None
+            text = pattern.QueryInterface(U.IUIAutomationTextPattern)
+            ranges = text.GetSelection()
+            return [list(ranges.GetElement(i).GetBoundingRectangles() or ()) for i in range(ranges.Length)]
+        return self.ask(read)
 
     def drain(self):
         with self.lock:
@@ -194,6 +232,35 @@ class TextEditEvents:
 
     def close(self):
         self.stop.set()
+
+
+def candidate_windows(field_rect):
+    """An input method's candidate windows showing: classic ones by class
+    among every visible top-level window, and Windows 11's host (which
+    window enumeration doesn't list) by hit-testing below the field's first
+    line. Each with its class and screen box."""
+    import windows_input as win
+    found = []
+    name = ctypes.create_unicode_buffer(256)
+
+    def each(hwnd, _):
+        if win.user32.IsWindowVisible(hwnd):
+            win.user32.GetClassNameW(hwnd, name, 256)
+            if name.value in win.CANDIDATE_CLASSES:
+                r = wintypes.RECT()
+                win.user32.GetWindowRect(hwnd, ctypes.byref(r))
+                if r.right > r.left and r.bottom > r.top:
+                    found.append(dict(kind="classic", cls=name.value, rect=[r.left, r.top, r.right - r.left, r.bottom - r.top]))
+        return True
+    win.user32.EnumWindows(win.WNDENUMPROC(each), 0)
+    left, top, width, _ = field_rect
+    points = [(left + dx, top + dy) for dy in range(24, 120, 12) for dx in range(8, min(width, 400), 40)]
+    host = win.host_at(points)
+    if host and host[0] == "host":
+        r = wintypes.RECT()
+        win.user32.GetWindowRect(host[1], ctypes.byref(r))
+        found.append(dict(kind="host", cls="Windows.UI.Core.CoreWindow", rect=[r.left, r.top, r.right - r.left, r.bottom - r.top]))
+    return found
 
 
 def layout_for(language):
@@ -284,17 +351,8 @@ def survey(args):
             state = uia.ask("state")
             focus, caret = thread_info(hwnd)
             entry = dict(step=label, events=events[:80], **state, system_caret=caret, ime=ime_state(focus),
-                         candidates=uia.ask("candidates"))
-            below = [(caret[0] + 4, caret[1] + caret[3] + dy) for dy in (12, 36)] if caret else []
-            for rects in state.get("selection_rects") or []:
-                for r in rects if isinstance(rects, list) else []:
-                    below += [(r[0] + 4, r[1] + r[3] + dy) for dy in (12, 36)]
-            host = win.host_at(below) if below else None
-            if host:
-                rect = wintypes.RECT()
-                user32.GetWindowRect(host[1], ctypes.byref(rect))
-                entry["candidate_window"] = dict(kind=host[0], rect=[rect.left, rect.top, rect.right - rect.left,
-                                                                       rect.bottom - rect.top])
+                         com_boxes=edits.selection_boxes() if edits else None,
+                         candidate_windows=candidate_windows(field_rect))
             if shot:
                 shots += 1
                 entry["screenshot"] = screenshot(field_rect, out / f"{shots:02d}-{label.replace(' ', '-')}.png")
@@ -323,8 +381,16 @@ def survey(args):
                 ime_control(f, IMC_SETOPENSTATUS, 1)
                 ime_control(f, IMC_SETCONVERSIONMODE, ime["conversion"])
                 time.sleep(.3)
+                opened["by"] = "WM_IME_CONTROL" if ime_control(f, IMC_GETOPENSTATUS) == 1 else None
+                if not opened["by"] and args.ime == "japanese":
+                    # The IME-on key (VK_IME_ON), which the Japanese IME takes.
+                    win._send(win._vk(0x16), win._vk(0x16, up=True))
+                    time.sleep(.3)
+                    opened["by"] = "VK_IME_ON"
+            opened = {}
             steps.append(step("switch to the input method and open it", switch, row["rect"], True))
             steps[-1]["ime_before"] = before
+            steps[-1]["opened_by"] = opened.get("by")
             for label, keys, shot in ime["steps"]:
                 steps.append(step(label, lambda keys=keys: win.key(*keys), row["rect"], shot))
             result["fields"][name] = dict(node=row, steps=steps)
@@ -380,13 +446,10 @@ def compare(surveys):
                     continue
                 s = steps[index]
                 text = s.get("text") if isinstance(s.get("text"), str) else s.get("value")
-                cands = [dict(window=c.get("window") or c.get("class"), rect=c.get("rect"),
-                              lists=[(l.get("rect"), l.get("items")[:3]) for l in c.get("lists", [])])
-                         for c in s.get("candidates") or [] if not c.get("offscreen")]
-                print(f"   {app}: shows {inserted(base, text)} sel {s.get('selections')} at {s.get('selection_rects')}"
-                      f" caret {s.get('system_caret')} ime {s.get('ime')}")
-                if cands or s.get("candidate_window"):
-                    print(f"   {' ' * len(app)}  candidates {cands} hit {s.get('candidate_window')}")
+                print(f"   {app}: shows {inserted(base, text)} sel {s.get('selections')} at {s.get('com_boxes')}"
+                      f" caret {s.get('system_caret')} ime {s.get('ime')}" + (f" opened by {s['opened_by']}" if "opened_by" in s else ""))
+                if s.get("candidate_windows"):
+                    print(f"   {' ' * len(app)}  candidates {[(c['cls'], c['rect']) for c in s['candidate_windows']]}")
                 told = [e["type"] + (f" {e['detail']}" if e.get("detail") not in (None, "") else "") + f" @{e['source']}"
                         for e in s.get("events", [])]
                 if told:

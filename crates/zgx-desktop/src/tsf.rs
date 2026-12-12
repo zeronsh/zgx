@@ -29,6 +29,7 @@ use windows::{
             Variant::{VARIANT, VT_I4, VT_UNKNOWN},
         },
         UI::{
+            Input::Ime::{HIMC, IACE_CHILDREN, IACE_DEFAULT, ImmAssociateContextEx},
             TextServices::{
                 CLSID_TF_CategoryMgr, CLSID_TF_DisplayAttributeMgr, CLSID_TF_ThreadMgr,
                 GUID_PROP_ATTRIBUTE, GUID_PROP_INPUTSCOPE, ITextStoreACP2, ITextStoreACP2_Impl,
@@ -202,6 +203,20 @@ impl Tsf {
                 } else {
                     self.thread.AssociateFocus(hwnd, None)
                 }
+            };
+            // IMM32's context too, as a Win32 edit's and WPF's text box's
+            // window has one while it has focus: what drives an input method
+            // through IMM32 from outside (an IME switcher's WM_IME_CONTROL,
+            // `ImmGetOpenStatus`) reaches it, which the framework maps to its
+            // own state. None with no editor, as on IMM32's path.
+            // SAFETY: the window this framework is for; a null context with
+            // IACE_DEFAULT gives it its default one back.
+            let _ = unsafe {
+                ImmAssociateContextEx(
+                    hwnd,
+                    HIMC::default(),
+                    if on { IACE_DEFAULT } else { IACE_CHILDREN },
+                )
             };
             self.focused = on;
         }
@@ -1526,6 +1541,80 @@ mod tests {
             atoms()
         );
         drop(service);
+        drop(tsf);
+        // SAFETY: the window made above.
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
+
+    /// While the framework has an editor, the window has IMM32's context,
+    /// as a Win32 edit's and a WPF text box's have while focused: what
+    /// drives an input method through IMM32 from outside (an IME switcher's
+    /// WM_IME_CONTROL) reaches it. With no editor it has none, as winit
+    /// leaves a window with no field focused.
+    #[test]
+    fn a_focused_editor_has_imm32s_context_too() {
+        use windows::Win32::{
+            System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+            UI::{
+                Input::Ime::{ImmGetContext, ImmReleaseContext},
+                WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+                },
+            },
+        };
+        if !interactive() {
+            return;
+        }
+        // SAFETY: COM on this test's thread, as winit initializes it.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        // SAFETY: a plain window of a system class, never shown.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                windows::core::w!("STATIC"),
+                windows::core::w!(""),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                200,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        // SAFETY: the window made above; a context got is released.
+        let has_context = || unsafe {
+            let context = ImmGetContext(hwnd);
+            let has = !context.is_invalid();
+            if has {
+                let _ = ImmReleaseContext(hwnd, context);
+            }
+            has
+        };
+        // As winit makes its windows: no input method until a field asks.
+        // SAFETY: the window made above.
+        let _ = unsafe { ImmAssociateContextEx(hwnd, HIMC::default(), IACE_CHILDREN) };
+        assert!(!has_context(), "none before an editor");
+        let mut ui = Ui::new(400., 200.);
+        let value = ui.signal("hello".to_owned());
+        let view = ui.mount(column().child(text_input("Name", value).id("name")));
+        ui.prepare_frame();
+        ui.input.focus(&ui.scene, view.find("name"));
+        let Some(mut tsf) = Tsf::new(hwnd, 1.) else {
+            // SAFETY: the window made above.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            panic!("the framework didn't start");
+        };
+        tsf.focus(ui.focused_editor());
+        assert!(
+            has_context(),
+            "the focused editor's window has IMM32's context"
+        );
+        tsf.focus(None);
+        assert!(!has_context(), "and none once no editor has focus");
         drop(tsf);
         // SAFETY: the window made above.
         let _ = unsafe { DestroyWindow(hwnd) };
