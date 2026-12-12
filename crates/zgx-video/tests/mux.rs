@@ -75,10 +75,16 @@ fn decoded(name: &str, bytes: &[u8], sounds: bool) -> Option<(Vec<u8>, Vec<i16>)
             .args(args)
             .output()
             .unwrap();
+        // ffmpeg 8.0 (Ubuntu 26.04's) says this of any Matroska file's Opus
+        // track as it probes it, one it wrote itself too, and then decodes
+        // every packet; 8.1 says nothing.
+        let said = String::from_utf8_lossy(&out.stderr);
+        let errors = (said.lines())
+            .filter(|line| !line.ends_with("] Error parsing Opus packet header."))
+            .collect::<Vec<_>>();
         assert!(
-            out.status.success() && out.stderr.is_empty(),
-            "ffmpeg read {name} with: {}",
-            String::from_utf8_lossy(&out.stderr)
+            out.status.success() && errors.is_empty(),
+            "ffmpeg read {name} with: {said}"
         );
         out.stdout
     };
