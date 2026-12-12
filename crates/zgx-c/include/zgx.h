@@ -97,6 +97,10 @@ typedef void (*zgx_keyed_row)(void *data, void *user, uint64_t key, uint64_t ind
 typedef int64_t (*zgx_compute_int)(void *data, void *user);
 typedef double (*zgx_compute_num)(void *data, void *user);
 typedef bool (*zgx_compute_bool)(void *data, void *user);
+/* A text: f writes it to out as a literal text prop (tag STR, its bytes lent
+ * until f is called again). A text node's TEXT part as a FN (a = f, b = data,
+ * c = user) is shown as f writes it, asked again as a state it read changes. */
+typedef void (*zgx_compute_text)(void *data, void *user, zgx_prop *out);
 typedef void (*zgx_setup)(void *data, zgx_app *app);
 /* An input's submit: its text, UTF-8, len long, live for the call. */
 typedef void (*zgx_submit)(void *data, void *user, const uint8_t *text, size_t len);
@@ -138,6 +142,7 @@ void zgx_state_str_release(const void *state);
 const void *zgx_computed_int_new(const zgx_runtime *runtime, zgx_compute_int f, void *data, void *user);
 const void *zgx_computed_num_new(const zgx_runtime *runtime, zgx_compute_num f, void *data, void *user);
 const void *zgx_computed_bool_new(const zgx_runtime *runtime, zgx_compute_bool f, void *data, void *user);
+const void *zgx_computed_str_new(const zgx_runtime *runtime, zgx_compute_text f, void *data, void *user);
 void zgx_computed_release(const void *state);
 /* A state following source once it has stayed unchanged for ms (every: told
  * at each rest, even at the value it held); released by zgx_computed_release. */

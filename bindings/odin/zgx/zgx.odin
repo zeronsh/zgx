@@ -91,6 +91,8 @@ release_builder :: proc() {
 	delete(building.kids)
 	delete(building.staged)
 	building = {}
+	delete(text_lent)
+	text_lent = nil
 }
 
 // The context handlers run in: the one the app or the headless interface
@@ -234,6 +236,55 @@ reactive_style :: proc(f: Style_Fn, data: rawptr = nil) -> Group {
 	start := u32(len(b.staged))
 	append(&b.staged, Raw_Prop{prop = EXTRA_FOLLOW, tag = TAG_FN, a = u64(uintptr(rawptr(call_follow))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))})
 	return {start, 1}
+}
+
+// A text's part worked out by a proc, asked again as the states it reads
+// change, as Luau's `ui.text { function() return … end }` and Rust's
+// `text(move || …)` are: what one state can't carry (a record's field, a
+// number written as the app writes it, several states joined). It lives
+// with its text: a row's goes as the row does, nothing to release.
+//
+//	ui.text({ui.reactive_text(proc() -> string {return fmt.tprintf("%d left", ui.get(left))})})
+//	ui.text({ui.reactive_text(subject_of, mail)}) // subject_of :: proc(m: ^Mail) -> string
+//
+// What it returns is copied as it returns: a string in
+// `context.temp_allocator` is let go then, with all else the proc put
+// there, or one it keeps itself.
+reactive_text :: proc {
+	reactive_text_plain,
+	reactive_text_data,
+}
+reactive_text_plain :: proc(f: proc() -> string) -> Prop {
+	return {prop = EXTRA_TEXT, tag = TAG_FN, a = u64(uintptr(rawptr(call_text_plain))), b = u64(uintptr(rawptr(f)))}
+}
+// `data` lives as long as the text: in a row, what the row's item keeps.
+reactive_text_data :: proc(f: proc(data: ^$T) -> string, data: ^T) -> Prop {
+	return {prop = EXTRA_TEXT, tag = TAG_FN, a = u64(uintptr(rawptr(call_text_with))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
+}
+
+// The text a text proc returned last, lent to zgx until one is asked again:
+// its own, so what the proc put in the temporary allocator goes at once.
+@(private, thread_local)
+text_lent: [dynamic]u8
+@(private)
+lend_text :: proc(s: string, temp: runtime.Arena_Temp, out: ^Raw_Prop) {
+	if text_lent.allocator.procedure == nil {text_lent = make([dynamic]u8, runtime.heap_allocator())}
+	clear(&text_lent)
+	append(&text_lent, s)
+	runtime.default_temp_allocator_temp_end(temp)
+	out^ = string_prop(EXTRA_TEXT, string(text_lent[:]))
+}
+@(private)
+call_text_plain :: proc "c" (data, _: rawptr, out: ^Raw_Prop) {
+	context = handler_context
+	temp := runtime.default_temp_allocator_temp_begin()
+	lend_text((cast(proc() -> string)data)(), temp, out)
+}
+@(private)
+call_text_with :: proc "c" (data, user: rawptr, out: ^Raw_Prop) {
+	context = handler_context
+	temp := runtime.default_temp_allocator_temp_begin()
+	lend_text((cast(proc(_: rawptr) -> string)data)(user), temp, out)
 }
 
 num :: #force_inline proc(s: Style, v: f32) -> Prop {
@@ -919,6 +970,13 @@ computed_bool :: proc(f: proc() -> bool) -> Bool {
 computed_bool_with :: proc(f: proc(data: ^$T) -> bool, data: ^T) -> Bool {
 	return Bool(zgx_computed_bool_new(current_runtime, call_compute_bool_with, rawptr(f), data))
 }
+// A text: what `f` returns, copied as it returns (see `reactive_text`).
+computed_str :: proc(f: proc() -> string) -> Str {
+	return Str(zgx_computed_str_new(current_runtime, call_text_plain, rawptr(f), nil))
+}
+computed_str_with :: proc(f: proc(data: ^$T) -> string, data: ^T) -> Str {
+	return Str(zgx_computed_str_new(current_runtime, call_text_with, rawptr(f), data))
+}
 computed :: proc {
 	computed_int,
 	computed_int_with,
@@ -926,6 +984,8 @@ computed :: proc {
 	computed_num_with,
 	computed_bool,
 	computed_bool_with,
+	computed_str,
+	computed_str_with,
 }
 // Stops a computed value: what shows it keeps its last value.
 release_computed :: proc(s: $S) where S == Int || S == Num || S == Bool || S == Str {zgx_computed_release(rawptr(s))}

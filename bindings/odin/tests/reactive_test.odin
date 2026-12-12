@@ -1,6 +1,7 @@
 // The reactive area: effects, batches, timers, cleanups and refs.
 package zgx_test
 
+import "base:runtime"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
@@ -655,4 +656,130 @@ a_component_reads_its_node_as_rusts_do :: proc(t: ^testing.T) {
 		inside = handle_followed
 	})
 	testing.expect_value(t, inside, 10)
+}
+
+// What the texts from procs below read and count.
+Mail_Row :: struct {
+	subject: string,
+	asked:   int,
+}
+@(private = "file")
+derived_suffix: ui.Str
+@(private = "file")
+derived_rows: [40]Mail_Row
+@(private = "file")
+derived_open: ui.Bool
+
+@(private = "file")
+derived_subject :: proc(m: ^Mail_Row) -> string {
+	m.asked += 1
+	return fmt.tprintf("%s%s", m.subject, ui.get(derived_suffix))
+}
+@(private = "file")
+derived_row :: proc(r: ui.Row) -> ui.Node {
+	return ui.text({ui.reactive_text(derived_subject, &derived_rows[r.index])})
+}
+@(private = "file")
+derived_list :: proc() -> ui.Node {
+	return ui.list({count = len(derived_rows), row = derived_row, height = 20}, {ui.h(200)})
+}
+@(private = "file")
+asked_in_all :: proc() -> (n: int) {
+	for m in derived_rows {n += m.asked}
+	return
+}
+
+@(test)
+a_text_from_a_proc_follows_what_it_reads_and_goes_with_its_row :: proc(t: ^testing.T) {
+	h := ui.headless(400, 400)
+	defer ui.destroy(h)
+	derived_suffix = ui.state("")
+	derived_open = ui.state(true)
+	for &m, i in derived_rows {m = {subject = fmt.aprintf("Mail %d", i)}}
+	defer for m in derived_rows {delete(m.subject)}
+	ui.mount(h, ui.column({ui.show(derived_open, derived_list)}))
+	testing.expect(t, ui.has_text(h, "Mail 0"))
+	testing.expect(t, ui.has_text(h, "Mail 9"))
+	testing.expect(t, !ui.has_text(h, "Mail 39"))
+	// Only the rows made ask: the 200-point list's ten and those made past
+	// its end, never all forty.
+	shown := asked_in_all()
+	testing.expect(t, shown >= 10 && shown < len(derived_rows))
+	ui.set(derived_suffix, " (read)")
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Mail 0 (read)"))
+	testing.expect_value(t, asked_in_all(), 2 * shown)
+	// The rows gone, their texts are: nothing asks them again.
+	ui.set(derived_open, false)
+	ui.wait(h, 0)
+	testing.expect(t, !ui.has_text(h, "Mail 0 (read)"))
+	ui.set(derived_suffix, " (old)")
+	ui.wait(h, 0)
+	testing.expect_value(t, asked_in_all(), 2 * shown)
+}
+
+@(private = "file")
+joined_count: ui.Int
+@(private = "file")
+joined :: proc() -> string {return fmt.tprintf("%d left of %d", ui.get(joined_count), 10)}
+
+@(test)
+a_text_proc_lets_go_of_its_temporary_text_as_it_returns :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	joined_count = ui.state(3)
+	ui.mount(h, ui.column({ui.text({"Now: ", ui.reactive_text(joined)}), ui.rich({ui.span({ui.reactive_text(joined)})})}))
+	testing.expect(t, ui.has_text(h, "Now: 3 left of 10"))
+	testing.expect(t, ui.has_text(h, "3 left of 10"))
+	ui.set(joined_count, 4)
+	ui.wait(h, 0)
+	// The thread's temporary arena, which the procs write their texts to:
+	// as full after a thousand changes as before them.
+	arena := &runtime.global_default_temp_allocator_data.arena
+	testing.expect(t, context.temp_allocator.data == &runtime.global_default_temp_allocator_data)
+	used := arena.total_used
+	for i in 0 ..< 1000 {
+		ui.set(joined_count, i)
+		ui.wait(h, 0)
+	}
+	testing.expect(t, ui.has_text(h, "Now: 999 left of 10"))
+	testing.expect(t, ui.has_text(h, "999 left of 10"))
+	testing.expect_value(t, arena.total_used, used)
+}
+
+Shown_Text :: struct {
+	text: ui.Str,
+	runs: int,
+}
+@(private = "file")
+greeting_name: ui.Str
+@(private = "file")
+greeting_loud: ui.Bool
+
+@(test)
+a_computed_text_follows_and_tells_only_of_a_change :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	greeting_name = ui.state("Ada")
+	greeting_loud = ui.state(false)
+	greeting := ui.computed(proc() -> string {
+		name := ui.get(greeting_name)
+		return ui.get(greeting_loud) ? strings.to_upper(name, context.temp_allocator) : name
+	})
+	defer ui.release_computed(greeting)
+	seen := Shown_Text{text = greeting}
+	e := ui.effect(proc(s: ^Shown_Text) {_ = ui.get(s.text); s.runs += 1}, &seen)
+	defer ui.release_effect(e)
+	ui.mount(h, ui.text({"Hello, ", greeting}))
+	testing.expect(t, ui.has_text(h, "Hello, Ada"))
+	testing.expect_value(t, seen.runs, 1)
+	ui.set(greeting_loud, true)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Hello, ADA"))
+	testing.expect_value(t, ui.get(greeting), "ADA")
+	testing.expect_value(t, seen.runs, 2)
+	// Read again, the same text: nothing told.
+	ui.set(greeting_name, "ada")
+	ui.wait(h, 0)
+	testing.expect_value(t, seen.runs, 2)
 }
