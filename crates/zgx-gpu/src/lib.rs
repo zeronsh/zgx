@@ -2318,8 +2318,8 @@ struct Shaped {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     smoothed_for: Option<zgx::scene::Color>,
     /// The quarter of a device pixel its glyphs' keys are shifted by, its
-    /// origin's on the pixel grid (`phase_glyphs`, macOS).
-    #[cfg(target_os = "macos")]
+    /// origin's on the pixel grid (`phase_glyphs`; none on Windows).
+    #[cfg(not(target_os = "windows"))]
     phase: u8,
     atlas_epoch: u64,
     last_used: u64,
@@ -2394,14 +2394,16 @@ fn smooth_glyphs(shaped: &mut Shaped, color: zgx::scene::Color) {
 /// text's place along the line kept rather than rounded to a whole pixel.
 /// The whole pixel its glyphs are placed from, and the quarter past it
 /// their keys are shifted by (`phase_glyphs`).
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "windows"))]
 fn glyph_phase(at: f32) -> (f32, u8) {
-    let quarters = (at * 4.).round();
-    ((quarters * 0.25).floor(), quarters.rem_euclid(4.) as u8)
+    // In integers: a float's `rem_euclid` and `floor` are libm calls
+    // (fmodf, floorf), here once a text a frame.
+    let quarters = (at * 4.).round() as i32;
+    ((quarters >> 2) as f32, (quarters & 3) as u8)
 }
 /// A glyph's key and x (whole pixels) moved `by` quarters of a pixel:
 /// its subpixel bin moved on, a pixel along where it passes the last.
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "windows"))]
 fn shift_glyph(mut key: cosmic_text::CacheKey, x: f32, by: i32) -> (cosmic_text::CacheKey, f32) {
     use cosmic_text::SubpixelBin;
     let bin = match key.x_bin {
@@ -2426,9 +2428,9 @@ fn shift_glyph(mut key: cosmic_text::CacheKey, x: f32, by: i32) -> (cosmic_text:
 #[doc(hidden)]
 #[inline]
 pub fn text_origin(at: f32) -> (f32, u8) {
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "windows"))]
     return glyph_phase(at);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     (at.round(), 0)
 }
 /// A glyph's key and x (whole pixels) at `phase` quarters past its text's
@@ -2436,7 +2438,7 @@ pub fn text_origin(at: f32) -> (f32, u8) {
 #[doc(hidden)]
 #[inline]
 pub fn phase_glyph(key: cosmic_text::CacheKey, x: f32, phase: u8) -> (cosmic_text::CacheKey, f32) {
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "windows"))]
     if phase != 0 {
         return shift_glyph(key, x, i32::from(phase));
     }
@@ -2447,11 +2449,19 @@ pub fn phase_glyph(key: cosmic_text::CacheKey, x: f32, phase: u8) -> (cosmic_tex
 /// origin's whole pixel (`glyph_phase`), unless they are already: each
 /// glyph's subpixel bin moved on, a pixel along where it passes the last.
 /// Its quads then hold other glyphs, placed again from the new ones.
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "windows"))]
+#[inline(always)]
 fn phase_glyphs(shaped: &mut Shaped, phase: u8) {
-    if shaped.phase == phase {
-        return;
+    if shaped.phase != phase {
+        shift_phase(shaped, phase);
     }
+}
+/// `phase_glyphs`' shift, out of line: rare, and kept out of the renderer's
+/// frame loop, which inlines its callers.
+#[cfg(not(target_os = "windows"))]
+#[cold]
+#[inline(never)]
+fn shift_phase(shaped: &mut Shaped, phase: u8) {
     // Back as well as on: from a quarter past to none is three back, not
     // one on (a pixel along).
     let by = phase as i32 - shaped.phase as i32;
@@ -12548,6 +12558,8 @@ impl GpuRenderer {
                             let mut twin_colored = false;
                             #[cfg(any(target_os = "macos", target_os = "windows"))]
                             let mut twin_smoothing = (None, None, 0);
+                            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                            let mut twin_phase = 0;
                             let twin = content
                                 .and_then(|content| self.shaped_like.get(&content))
                                 .and_then(|id| self.shapes.get(id))
@@ -12568,7 +12580,11 @@ impl GpuRenderer {
                                         twin_smoothing =
                                             (twin.smoothing, twin.smoothed_for, twin.phase);
                                     }
-                                    // No phase off macOS (`text_origin`).
+                                    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                                    {
+                                        twin_phase = twin.phase;
+                                    }
+                                    // No phase on Windows (`text_origin`).
                                     #[cfg(target_os = "windows")]
                                     {
                                         twin_smoothing = (twin.smoothing, twin.smoothed_for, 0);
@@ -12709,6 +12725,8 @@ impl GpuRenderer {
                                 smoothed_for: twin_smoothing.1,
                                 #[cfg(target_os = "macos")]
                                 phase: twin_smoothing.2,
+                                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                                phase: twin_phase,
                                 atlas_epoch: epoch.unwrap_or(0),
                                 last_used: self.frame,
                                 prepared,
@@ -12741,42 +12759,28 @@ impl GpuRenderer {
                         // its lines balanced and centred or right-aligned. In a
                         // layer turned and rasterized finer, on the pixels it
                         // shows on (`on_fine_grid`).
-                        let (x, y, glyph_x) = match CURVES && self.fine > 1. {
+                        // Its glyphs' within the pixel by quarters (`glyph_phase`),
+                        // set on its shape where it is taken (`phase_glyphs`); on
+                        // Windows on whole pixels. On the finer grid, as laid out.
+                        let (x, y, glyph_x, phase) = match CURVES && self.fine > 1. {
                             false => {
-                                // Its glyphs' on macOS within the pixel by
-                                // quarters (`glyph_phase`).
-                                #[cfg(not(target_os = "macos"))]
-                                let glyph_x = snap(bounds.x + inset);
-                                #[cfg(target_os = "macos")]
-                                let glyph_x = {
+                                #[cfg(target_os = "windows")]
+                                let (glyph_x, phase) = (snap(bounds.x + inset), 0);
+                                #[cfg(not(target_os = "windows"))]
+                                let (glyph_x, phase) = {
                                     let (whole, phase) =
                                         glyph_phase((bounds.x + inset) * self.scale);
-                                    let held = match fresh.as_mut() {
-                                        Some(shaped) => Some(shaped),
-                                        None => self.shapes.get_mut(&item.id),
-                                    };
-                                    if let Some(shaped) = held {
-                                        phase_glyphs(shaped, phase);
-                                    }
-                                    whole / self.scale
+                                    (whole / self.scale, phase)
                                 };
-                                (snap(bounds.x), snap(bounds.y), glyph_x)
+                                (snap(bounds.x), snap(bounds.y), glyph_x, phase)
                             }
                             true => {
-                                // Its glyphs as laid out, on the finer grid.
-                                #[cfg(target_os = "macos")]
-                                {
-                                    let held = match fresh.as_mut() {
-                                        Some(shaped) => Some(shaped),
-                                        None => self.shapes.get_mut(&item.id),
-                                    };
-                                    if let Some(shaped) = held {
-                                        phase_glyphs(shaped, 0);
-                                    }
-                                }
-                                self.on_fine_grid(bounds, inset)
+                                let (x, y, glyph_x) = self.on_fine_grid(bounds, inset);
+                                (x, y, glyph_x, 0)
                             }
                         };
+                        #[cfg(target_os = "windows")]
+                        let _: u8 = phase;
                         // Partly outside its clip (a long document scrolled in a
                         // view): its lines that reach the clip, as quads made this
                         // frame (`visible_glyphs`), rather than every glyph's.
@@ -12996,8 +13000,11 @@ impl GpuRenderer {
                         // Its shape as it was, inside its clip and with the atlas it
                         // was placed in: its quads, borrowed where they are kept.
                         if whole
-                            && let Some(mut shaped) =
-                                fresh.take_if(|shaped| shaped.atlas_epoch == self.atlas_epoch)
+                            && let Some(mut shaped) = fresh.take_if(|shaped| {
+                                #[cfg(not(target_os = "windows"))]
+                                phase_glyphs(shaped, phase);
+                                shaped.atlas_epoch == self.atlas_epoch
+                            })
                         {
                             // (A twin's, placed in this atlas already.)
                             place(&mut quads, &shaped.quads, shaped.colored);
@@ -13010,7 +13017,11 @@ impl GpuRenderer {
                         } else if whole
                             && fresh.is_none()
                             && let Some(shaped) = self.shapes.get_mut(&item.id)
-                            && shaped.atlas_epoch == self.atlas_epoch
+                            && {
+                                #[cfg(not(target_os = "windows"))]
+                                phase_glyphs(shaped, phase);
+                                shaped.atlas_epoch == self.atlas_epoch
+                            }
                         {
                             place(&mut quads, &shaped.quads, shaped.colored);
                             glyphs_alone = marks.is_empty()
@@ -13026,6 +13037,8 @@ impl GpuRenderer {
                                     shaped
                                 }
                             };
+                            #[cfg(not(target_os = "windows"))]
+                            phase_glyphs(&mut shaped, phase);
                             let partial = !whole
                                 && self.visible_lines(
                                     &shaped,
@@ -26637,7 +26650,7 @@ mod atlas_glyph_errors_tests {
             smoothing: None,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             smoothed_for: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "windows"))]
             phase: 0,
             atlas_epoch: 0,
             last_used: 0,
