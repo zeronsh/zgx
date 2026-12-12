@@ -25,6 +25,7 @@ extern "C" {
     pub(crate) fn zgx_frame_asked() -> bool;
     pub(crate) fn zgx_adopt(id: u32, element: &web_sys::Element);
     pub(crate) fn zgx_apply(memory: &JsValue, ops: u32, ops_len: u32, text: u32, text_len: u32);
+    pub(crate) fn zgx_picture(memory: &JsValue, words: &[u32], numbers: &[f32]) -> Vec<u8>;
     pub(crate) fn zgx_live_nodes() -> u32;
     pub(crate) fn zgx_release_css_images() -> String;
     pub(crate) fn zgx_drag_scroll_pending() -> bool;
@@ -42,6 +43,15 @@ extern "C" {
     pub(crate) fn zgx_copy_atoms(text: &str, atoms: Option<&str>);
     pub(crate) fn zgx_edit_selection(id: u32) -> Option<Box<[f64]>>;
     pub(crate) fn zgx_open_url(url: &str) -> bool;
+    pub(crate) fn zgx_files_open(accept: &str, multiple: bool, done: JsValue);
+    pub(crate) fn zgx_files_save(name: &str, filters: Vec<String>, done: JsValue);
+    pub(crate) fn zgx_files_size(path: &str) -> f64;
+    pub(crate) fn zgx_files_read(path: &str, done: JsValue);
+    pub(crate) fn zgx_files_write(path: &str, bytes: Vec<u8>, append: bool, done: JsValue);
+    pub(crate) fn zgx_files_folder(name: &str) -> String;
+    pub(crate) fn zgx_files_list(path: &str, recursive: bool, limit: f64, done: JsValue);
+    pub(crate) fn zgx_keep(key: &str, value: Option<String>) -> bool;
+    pub(crate) fn zgx_kept(key: &str) -> Option<String>;
     pub(crate) fn zgx_scroll_into_view(id: u32, block: &str, inline: &str, animate: i32) -> bool;
     pub(crate) fn zgx_measure(font: &str, text: &str) -> Box<[f64]>;
     pub(crate) fn zgx_measure_text(

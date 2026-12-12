@@ -6166,8 +6166,8 @@ fn remote_status_in(
             Ok(bytes) => {
                 // Decoding a large image takes long enough to drop frames.
                 let (tell, mut heard) = zgx::task::latest::<Result<Decoded, String>>();
-                // No threads in the browser (wasm32): decoded here (there,
-                // only SVGs decode; images show their labels).
+                // No threads in the browser (wasm32): decoded here, by the
+                // same decoders (zgx-decode).
                 #[cfg(target_arch = "wasm32")]
                 tell.send(if svg {
                     SvgData::new(bytes)

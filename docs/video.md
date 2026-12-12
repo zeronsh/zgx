@@ -247,6 +247,12 @@ return ui.column {
 }
 ```
 
+## A preview, and video in a page
+
+A page has no GPU to draw frames with and no thread to draw them on, so it plays a composition as `zgx_video::Preview`: the composition is the view itself, its frame set at each one, no frame drawn. While it plays, its frame follows the app's frames at the composition's rate; what the frame drives is placed exactly at each one, and what moves on the clock (`ui.tween`, a timer) moves on the app's clock, so a seek leaves that where it is. A render is the frame-exact picture. `Preview` has `Player`'s `open`, `seek`, `play`, `looping`, `reload` and `listen`, and its `frame`, `playing`, `composition`, `tracks` and `error` signals. Any app can show one; an Odin app in a page gets one from `video_player`.
+
+A script needn't be on the disk: `Script::Files` holds its files in memory (a page's are the app's files), what it names (`video.audio_data`, `video.captions_of`) read from among them. `compositions_of` lists a script's compositions either way. Without its `render` feature, zgx-video builds for wasm32 and holds what needs no GPU: scripts, previews, sounds (WAV, from bytes with `audio::decode_bytes`; `audio::wav_bytes` makes one), their bars, levels and waveforms, captions, formats, easings, interpolation and springs (`motion`). Exporting (`render`, stages, films, the encoder, the player) needs `render`, and so stays on the desktop.
+
 ## In Rust
 
 `zgx_video::compose` has the same pieces for views: `Clock` (`get`, `map`, `spring`, `progress`), `sequence(from, duration, |clock| view)`, `interpolate`, `spring`, and `render_view(&RustComposition { … }, &RenderOptions { … }, |clock| view, progress)`. `zgx_video::Stage` is the base: any view, mounted on a virtual clock with an offscreen renderer, stepped and drawn a frame at a time. `zgx_video::render` renders a script, and `ScriptStage` plays one frame by frame.

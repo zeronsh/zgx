@@ -577,7 +577,8 @@ impl Encoder {
                 stderr,
                 output,
             } => {
-                drop(child.stdin.take());
+                // Closing its input ends ffmpeg's stream.
+                child.stdin = None;
                 let status = child.wait().map_err(|error| error.to_string())?;
                 let said = stderr.join().unwrap_or_default();
                 if status.success() {
