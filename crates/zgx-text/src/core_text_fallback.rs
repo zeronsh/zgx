@@ -588,33 +588,17 @@ pub(crate) fn emoji_size(size: u16) -> f32 {
 /// size (`emoji_size`).
 fn emoji_advance(size: f64) -> Option<f64> {
     let utf16 = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
-    let (name, key, smiley) = (
-        utf16("AppleColorEmoji"),
-        utf16("NSCTFontOpticalSizeAttribute"),
-        utf16("😀"),
-    );
-    // SAFETY: strings of the units above, a font made by name and a copy of
-    // it with one attribute, each released once; one glyph's advance.
+    let (name, smiley) = (utf16("AppleColorEmoji"), utf16("😀"));
+    // SAFETY: a string of the units above and a font made by name, each
+    // released once; one glyph's advance.
     unsafe {
-        let cf = |units: &[u16]| {
-            Owned::new(CFStringCreateWithCharacters(
-                std::ptr::null(),
-                units.as_ptr(),
-                units.len() as isize,
-            ))
-        };
-        let name = cf(&name)?;
-        let font = Owned::new(CTFontCreateWithName(name.0, size, std::ptr::null()))?;
-        let key = cf(&key)?;
-        let none = number_f64(0.)?;
-        let attributes = dictionary(&[(key.0, none.0)])?;
-        let descriptor = Owned::new(CTFontDescriptorCreateWithAttributes(attributes.0))?;
-        let font = Owned::new(CTFontCreateCopyWithAttributes(
-            font.0,
-            size,
+        let name = Owned::new(CFStringCreateWithCharacters(
             std::ptr::null(),
-            descriptor.0,
+            name.as_ptr(),
+            name.len() as isize,
         ))?;
+        let font = Owned::new(CTFontCreateWithName(name.0, size, std::ptr::null()))?;
+        let font = Owned::new(without_optical_size(font.0, size)?)?;
         let mut glyphs = [0u16; 2];
         if !CTFontGetGlyphsForCharacters(
             font.0,
@@ -632,6 +616,28 @@ fn emoji_advance(size: f64) -> Option<f64> {
             1,
         );
         (advance > 0.).then_some(advance)
+    }
+}
+
+/// A copy of `font` at `size` with no optical size
+/// (`NSCTFontOpticalSizeAttribute` 0), as Chrome asks Core Text for an emoji
+/// face: Apple Color Emoji sets its glyphs larger so below 25 pixels
+/// (`emoji_size`). Owned by the caller, who releases it once.
+pub(crate) fn without_optical_size(font: CFTypeRef, size: f64) -> Option<CFTypeRef> {
+    let key: Vec<u16> = "NSCTFontOpticalSizeAttribute".encode_utf16().collect();
+    // SAFETY: a string of the units above, a number, a dictionary and a
+    // descriptor, each released once; the copy is handed over.
+    unsafe {
+        let key = Owned::new(CFStringCreateWithCharacters(
+            std::ptr::null(),
+            key.as_ptr(),
+            key.len() as isize,
+        ))?;
+        let none = number_f64(0.)?;
+        let attributes = dictionary(&[(key.0, none.0)])?;
+        let descriptor = Owned::new(CTFontDescriptorCreateWithAttributes(attributes.0))?;
+        let copy = CTFontCreateCopyWithAttributes(font, size, std::ptr::null(), descriptor.0);
+        (!copy.is_null()).then_some(copy)
     }
 }
 
