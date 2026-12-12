@@ -3367,6 +3367,9 @@ fn paint_commands<'a>(
                 slash_shader((*background, *foreground), (*spacing, *width), transform)?
             }
         };
+        // Blended in floats, as Chrome's GPU blends: tiny-skia's 8-bit
+        // pipeline rounds a translucent gradient's blend a level off.
+        paint.force_hq_pipeline = true;
         match command {
             Draw::Fill { rule, .. } => pixmap.fill_path(
                 &path,
