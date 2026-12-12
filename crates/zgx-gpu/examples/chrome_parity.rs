@@ -56,6 +56,7 @@ const INK: Color = Color(24, 24, 27, 255);
 const BLUE: Color = Color(37, 99, 235, 255);
 const PAPER: Color = Color(255, 255, 255, 255);
 const NIGHT: Color = Color(17, 24, 39, 255);
+const GREY: Color = Color(156, 163, 175, 255);
 const PANGRAM: &str = "Sphinx of black quartz, judge my vow 4,096";
 const PARAGRAPH: &str = "Retained views lay out once and repaint only what changed, so an idle window does no work at all while it waits.";
 
@@ -75,6 +76,24 @@ pub(crate) struct Scene {
     html: String,
     /// The ids given to elements in both, whose geometry is compared.
     ids: Vec<String>,
+    /// What the scene does once mounted and laid out, before it is drawn
+    /// (`Scene::after_mount`): to its views in zgx, found by id in the
+    /// handle (focus a field, select its text), and in Chrome's page, as a
+    /// script run at the end of its body (`el.focus()`).
+    after_mount: Option<(AfterMount, &'static str)>,
+}
+/// A scene's step after mounting, in zgx (`Scene::after_mount`).
+type AfterMount = fn(&mut Ui, &zgx::compose::ViewHandle);
+impl Scene {
+    /// The scene with `zgx` run on its mounted views and `script` in Chrome's
+    /// page, each after mounting and before the scene is drawn and measured:
+    /// a focused field, a selection, a caret.
+    fn after_mount(self, zgx: AfterMount, script: &'static str) -> Self {
+        Self {
+            after_mount: Some((zgx, script)),
+            ..self
+        }
+    }
 }
 
 fn css(c: Color) -> String {
@@ -117,6 +136,7 @@ fn scene(
         view,
         html,
         ids,
+        after_mount: None,
     }
 }
 /// A solid box, filled `fill`, rounded `radius`.
@@ -1378,6 +1398,47 @@ fn scenes() -> Vec<Scene> {
             }
             chips_scene
         },
+        // A focused field, its caret after its text: focused once mounted
+        // (`Scene::after_mount`), as a script focuses Chrome's.
+        scene(
+            "field_caret",
+            "editing",
+            (240., 56.),
+            PAPER,
+            vec![(
+                component(|cx| text_input("Name", cx.state("Retained views".to_string())))
+                    .absolute()
+                    .left(10.)
+                    .top(10.)
+                    .w(220.)
+                    .h(36.)
+                    .px(8.)
+                    .bg(PAPER)
+                    .border(1.)
+                    .border_color(GREY)
+                    .rounded(4.)
+                    .focus(|s| s.border_color(GREY))
+                    .font_family("Geist")
+                    .text_size(16.)
+                    .text_color(INK),
+                format!(
+                    "<div style=\"position:absolute;left:10px;top:10px;width:220px;height:36px\"><input value=\"Retained views\" style=\"box-sizing:border-box;width:100%;height:100%;margin:0;padding:0 8px;background:#fff;border:1px solid {};border-radius:4px;outline:none;font:400 16px Geist;color:{}\"></div>",
+                    css(GREY),
+                    css(INK)
+                ),
+            )],
+        )
+        .after_mount(
+            |ui, handle| {
+                let field = handle.find("0").expect("the field");
+                ui.input.focus(&ui.scene, Some(field));
+                if let Some(editor) = ui.focused_editor() {
+                    editor.editor.borrow_mut().set_selection(14, 14);
+                    editor.refresh();
+                }
+            },
+            "const f = document.querySelector('input'); f.focus(); f.setSelectionRange(14, 14);",
+        ),
     ]
     .into_iter()
     .chain(borders::scenes())
@@ -1454,6 +1515,11 @@ fn page(scene: &Scene, faces: &str) -> String {
         css(scene.ground),
         scene.html
     );
+    if let Some((_, script)) = scene.after_mount {
+        // Before the page's load, which measures it.
+        let at = out.len() - "</body></html>".len();
+        out.insert_str(at, &format!("<script>{script}</script>"));
+    }
     out
 }
 
@@ -1605,6 +1671,10 @@ fn render(dir: &std::path::Path, scale: f32) {
         gpu.install_text(&mut ui.scene.borrow_mut());
         let handle = ui.mount(scene.view);
         ui.prepare_frame();
+        if let Some((after_mount, _)) = scene.after_mount {
+            after_mount(&mut ui, &handle);
+            ui.prepare_frame();
+        }
         let damage = ui.scene.borrow_mut().flush().damage;
         gpu.render(&ui.scene.borrow(), &damage).unwrap();
         let pixels = gpu.readback().unwrap();
