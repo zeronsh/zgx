@@ -236,7 +236,6 @@ fn shape_fallback(
     start_run: usize,
     end_run: usize,
     span_rtl: bool,
-    own: bool,
 ) -> Vec<usize> {
     let run = &line[start_run..end_run];
 
@@ -322,7 +321,7 @@ fn shape_fallback(
     // up once rather than for each glyph.
     let one = attrs_list.spans.is_empty();
     // zgx: and their synthetic slant and weight (`override_fake_italic`).
-    let run_flags = override_fake_italic(attrs.cache_key_flags, font, &attrs, own);
+    let run_flags = override_fake_italic(attrs.cache_key_flags, font, &attrs);
     let mut glyph_attrs;
     for (info, pos) in glyph_infos.iter().zip(glyph_positions.iter()) {
         let start_glyph = start_run + info.cluster as usize;
@@ -363,7 +362,7 @@ fn shape_fallback(
             cache_key_flags: if one {
                 run_flags
             } else {
-                override_fake_italic(attrs.cache_key_flags, font, attrs, own)
+                override_fake_italic(attrs.cache_key_flags, font, attrs)
             },
             metrics_opt: attrs.metrics_opt.map(Into::into),
         });
@@ -661,9 +660,6 @@ fn shape_run(
     // faces it gives next: with that face kept, it is done only when a
     // character is missing from it.
     let mut searched = true;
-    // zgx: whether the run's first face is its family's own, not a fallback
-    // (Blink synthesizes bold by different rules for each: `fake_bold`).
-    let mut own = true;
     let font = match kept {
         // zgx: a family with a face of its own keeps its face's strut.
         Some(font) if attrs.family == Family::Monospace => {
@@ -681,7 +677,6 @@ fn shape_run(
             // found for runs of these scripts.
             if let Some((font, place)) = font_iter.first_fallback(&attrs, &scripts) {
                 font_iter.pass_to(place);
-                own = false;
                 font
             } else {
                 // zgx patch: no font at all (none installed, or none fontconfig
@@ -694,8 +689,9 @@ fn shape_run(
                     no_font();
                     return;
                 };
-                own = font_iter.gave_default();
-                if own && (attrs.family != Family::Monospace || font_iter.is_default_face(&font)) {
+                if font_iter.gave_default()
+                    && (attrs.family != Family::Monospace || font_iter.is_default_face(&font))
+                {
                     font_iter.font_system().keep_first_font(&attrs, &fonts, &font);
                 } else if attrs.family != Family::Monospace && font_iter.past_default() {
                     let place = font_iter.place();
@@ -711,7 +707,7 @@ fn shape_run(
     #[cfg(feature = "swash")]
     if attrs.masked {
         drop(font_iter);
-        shape_skip_glyphs_as(glyphs, &font, line, attrs_list, start_run, end_run, Some('\u{2022}'), own);
+        shape_skip_glyphs_as(glyphs, &font, line, attrs_list, start_run, end_run, Some('\u{2022}'));
         font_system.shape_buffer.scripts = scripts;
         font_system.shape_buffer.family = false;
         return;
@@ -721,7 +717,7 @@ fn shape_run(
     let mut missing = {
         let scratch = font_iter.shape_caches();
         shape_fallback(
-            scratch, glyphs, &font, line, attrs_list, start_run, end_run, span_rtl, own,
+            scratch, glyphs, &font, line, attrs_list, start_run, end_run, span_rtl,
         )
     };
     // zgx: a cluster asking for emoji presentation is missing from a font
@@ -758,7 +754,6 @@ fn shape_run(
             start_run,
             end_run,
             span_rtl,
-            false,
         );
         if emoji && !fb_font.is_color() {
             emoji_presentation_missing(line, &fb_glyphs, &mut fb_missing);
@@ -1134,6 +1129,10 @@ fn font_matches(
     }
 }
 
+/// zgx patch: out of line, so `Shaping::run`'s path through the shaped-run
+/// cache keeps its registers whatever basic shaping does (#3138's gate: its
+/// glyph copy reloaded the glyphs' vector every glyph).
+#[inline(never)]
 fn shape_skip(
     font_system: &mut FontSystem,
     glyphs: &mut Vec<ShapeGlyph>,
@@ -1161,10 +1160,9 @@ fn shape_skip(
         no_font();
         return;
     };
-    let own = font_iter.gave_default();
     let glyph_start = glyphs.len();
 
-    shape_skip_glyphs(glyphs, &font, line, attrs_list, start_run, end_run, own);
+    shape_skip_glyphs(glyphs, &font, line, attrs_list, start_run, end_run);
 
     // If any glyphs are missing and the user has specified a font,
     // fall back to a default font (SansSerif or Monospace)
@@ -1214,7 +1212,6 @@ fn shape_skip(
                         span_attrs.cache_key_flags,
                         fb_font.as_ref(),
                         &span_attrs,
-                        false,
                     );
                 }
             }
@@ -1230,9 +1227,8 @@ fn shape_skip_glyphs(
     attrs_list: &AttrsList,
     start_run: usize,
     end_run: usize,
-    own: bool,
 ) {
-    shape_skip_glyphs_as(glyphs, font, line, attrs_list, start_run, end_run, None, own);
+    shape_skip_glyphs_as(glyphs, font, line, attrs_list, start_run, end_run, None);
 }
 
 /// zgx: as `shape_skip_glyphs`, every character drawn as `mask` if given.
@@ -1245,7 +1241,6 @@ fn shape_skip_glyphs_as(
     start_run: usize,
     end_run: usize,
     mask: Option<char>,
-    own: bool,
 ) {
     let font_id = font.id();
     let font_monospace_em_width = font.monospace_em_width();
@@ -1292,7 +1287,7 @@ fn shape_skip_glyphs_as(
                     glyph_id,
                     color_opt: attrs.color_opt,
                     metadata: attrs.metadata,
-                    cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, &attrs, own),
+                    cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, &attrs),
                     metrics_opt: attrs.metrics_opt.map(Into::into),
                 }
             }),
@@ -1303,7 +1298,6 @@ fn override_fake_italic(
     cache_key_flags: CacheKeyFlags,
     font: &Font,
     attrs: &Attrs,
-    own: bool,
 ) -> CacheKeyFlags {
     let mut flags = cache_key_flags;
     if !font.italic_or_oblique && (attrs.style == Style::Italic || attrs.style == Style::Oblique) {
@@ -1311,27 +1305,30 @@ fn override_fake_italic(
     }
     // zgx: and bold (`fake_bold`), looked at past the face's least weight
     // that may be (`Font::bold_from`).
-    if attrs.weight.0 >= font.bold_from && fake_bold(attrs.weight.0, font.weight, own) {
+    if attrs.weight.0 >= font.bold_from && fake_bold(attrs, font) {
         flags |= CacheKeyFlags::FAKE_BOLD;
     }
     flags
 }
 
-/// zgx: whether Blink synthesizes bold for text asking `weight` of a face
-/// instanced at `face` (`Font::weight`), its family's `own` face or a
-/// fallback's. macOS (and Windows, not yet measured): past 500 of a face
-/// that isn't bold, under 600 (`CreateFontPlatformData`, font_cache_mac.mm).
-/// Linux, as fontconfig's choices are: its own family's face past 200 more
-/// than the face (`FontCache::CreateFontPlatformData`, font_cache_skia.cc),
-/// so 600 of a regular stays regular; a fallback's at 600 or more when
+/// zgx: whether Blink synthesizes bold for text of `attrs` in `font`.
+/// macOS (and Windows, not yet measured): past 500 of a face that isn't
+/// bold, under 600 (`CreateFontPlatformData`, font_cache_mac.mm). Linux, as
+/// fontconfig's choices are, by whether the face is its family's own
+/// (`Font::is_of`) or a fallback's: its own family's face past 200 more than
+/// the face (`FontCache::CreateFontPlatformData`, font_cache_skia.cc), so
+/// 600 of a regular stays regular; a fallback's at 600 or more when
 /// fontconfig's face isn't bold, under `FC_WEIGHT_BOLD` (700)
-/// (`PlatformFallbackFontForCharacter`, font_cache_linux.cc).
+/// (`PlatformFallbackFontForCharacter`, font_cache_linux.cc). Out of line:
+/// most text asks less than `Font::bold_from`, and shaping keeps its
+/// registers.
 #[cold]
 #[inline(never)]
-fn fake_bold(weight: u16, face: u16, own: bool) -> bool {
+fn fake_bold(attrs: &Attrs, font: &Font) -> bool {
+    let (weight, face) = (attrs.weight.0, font.weight);
     if cfg!(any(target_vendor = "apple", windows)) {
         weight > 500 && face < 600
-    } else if own {
+    } else if font.is_of(attrs.family) {
         weight > face + 200
     } else {
         weight >= 600 && face < 700
@@ -2091,7 +2088,6 @@ impl ShapeSpan {
                                 0,
                                 probe_text.len(),
                                 false,
-                                true,
                             );
 
                             // 1. If we have fewer glyphs than chars, it's definitely a ligature (e.g. -> becoming 1 arrow).
