@@ -662,6 +662,18 @@ export type Shadow = string | ShadowSpec | { ShadowSpec } | false
 -- `center` (fractions of the box) and `radius` (1 reaches the farthest corner).
 export type RadialGradient = { any } | { center: { number }?, radius: number?, stops: { any } }
 export type Gradient = { read [number]: Color | { Color } } | { angle: number?, stops: { read [number]: Color | { Color } } }
+-- One of `bg_layers`' layers: the box's background properties for one
+-- layer, a `gradient` or a `bg_image` (a path or a bitmap), each of the
+-- rest unset for the box's own or CSS's default.
+export type BackgroundLayer = {
+	gradient: Gradient?,
+	bg_image: (string | Bitmap)?,
+	bg_clip: ("border-box" | "padding-box" | "content-box")?,
+	bg_origin: ("border-box" | "padding-box" | "content-box")?,
+	bg_size: string?,
+	bg_position: string?,
+	bg_repeat: string?,
+}
 
 export type Direction = "row" | "row_reverse" | "column" | "column_reverse"
 -- `items` and `self`.
@@ -2430,6 +2442,32 @@ export type Styles = {
 	-- `rounded` and an animated clip inset, a soft oval that opens.
 	clip_feather: number?,
 	corner_curve: ("circular" | "continuous")?,
+	-- The box its bg colour, gradient and image are cut to (CSS's
+	-- background-clip; "border-box" by default), and the one its gradient or
+	-- image is laid over, repeated out to the clip (background-origin;
+	-- "padding-box").
+	bg_clip: ("border-box" | "padding-box" | "content-box")?,
+	bg_origin: ("border-box" | "padding-box" | "content-box")?,
+	-- Its gradient's or image's tiles, in CSS's syntax: their size
+	-- (background-size: "cover", "40px 20px", "50% auto"), where the first
+	-- lies (background-position: "center", "right 10px bottom 20%") and how
+	-- they repeat (background-repeat: "repeat-x", "space", "round").
+	bg_size: string?,
+	bg_position: string?,
+	bg_repeat: string?,
+	-- Its background as CSS's list of layers, the first on top, over `bg`
+	-- (cut to the last one's clip); it replaces `gradient` and `bg_image`.
+	bg_layers: { BackgroundLayer }?,
+	-- Its border drawn from a picture cut in nine (CSS's border-image): a
+	-- path, a bitmap or a gradient the size of the box, in the border's
+	-- place. Where it is cut (border-image-slice: "30", "25% fill"), how wide
+	-- its pieces lie (border-image-width: "1", the border's widths; "12px",
+	-- "auto") and how its edges fill their sides (border-image-repeat:
+	-- "stretch", "round", "repeat space"), in CSS's syntax.
+	border_image: (string | Bitmap | Gradient)?,
+	border_image_slice: string?,
+	border_image_width: string?,
+	border_image_repeat: string?,
 	layer: boolean?,
 	-- Where an image lies in its box, as fractions of the room to spare:
 	-- { 0.5, 0 } keeps a portrait's top under fit = "cover".
@@ -2641,6 +2679,16 @@ export type StyleProps = {
 	clip_inset_percent: Reactive<Sides>?,
 	clip_feather: Reactive<number>?,
 	corner_curve: ("circular" | "continuous")?,
+	bg_clip: Reactive<"border-box" | "padding-box" | "content-box">?,
+	bg_origin: Reactive<"border-box" | "padding-box" | "content-box">?,
+	bg_size: Reactive<string>?,
+	bg_position: Reactive<string>?,
+	bg_repeat: Reactive<string>?,
+	bg_layers: Reactive<{ BackgroundLayer }>?,
+	border_image: Reactive<string | Bitmap | Gradient>?,
+	border_image_slice: Reactive<string>?,
+	border_image_width: Reactive<string>?,
+	border_image_repeat: Reactive<string>?,
 	layer: Reactive<boolean>?,
 	object_position: Reactive<{ number }>?,
 	fit: Reactive<Fit>?,

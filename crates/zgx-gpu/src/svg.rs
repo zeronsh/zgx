@@ -1,7 +1,7 @@
 //! Bounded retained SVG pixels, shared by GPU and software renderers.
 //!
-//! Rasters are keyed by what they show (source, tint and pixel size), not by
-//! node: every copy of an icon shares one raster (and one atlas cell), and a
+//! Rasters are keyed by what they show (source, tint, `currentColor` and
+//! pixel size), not by node: every copy of an icon shares one raster (and one atlas cell), and a
 //! row a virtual list mounts again finds its icons already rasterized.
 use crate::GpuError;
 use std::{collections::HashMap, sync::Arc};
@@ -18,6 +18,11 @@ const UNUSED_BUDGET: usize = 256 * 1024;
 struct Key {
     source_id: u64,
     tint: Option<[u8; 4]>,
+    /// What `currentColor` paints.
+    color: Option<[u8; 4]>,
+    /// The scale its points are drawn at (`f32::to_bits`): its viewport is
+    /// its pixels at that scale.
+    scale: u32,
     width: u32,
     height: u32,
 }
@@ -148,6 +153,8 @@ impl SvgCache {
         let key = Key {
             source_id: source.source_id(),
             tint: source.tint().map(|c| [c.0, c.1, c.2, c.3]),
+            color: source.color().map(|c| [c.0, c.1, c.2, c.3]),
+            scale: scale.to_bits(),
             width,
             height,
         };
@@ -162,7 +169,7 @@ impl SvgCache {
             return Ok(shown.transformed.clone());
         }
         if !self.entries.contains_key(&key) {
-            let image = self.rasterize(source, width, height)?;
+            let image = self.rasterize(source, width, height, scale)?;
             let bytes = image.pixels().len();
             while (self.bytes + bytes > 32 * 1024 * 1024 || self.entries.len() >= MAX_ENTRIES)
                 && !self.entries.is_empty()
@@ -208,8 +215,17 @@ impl SvgCache {
         source: &SvgData,
         width: u32,
         height: u32,
+        scale: f32,
     ) -> Result<Arc<ImageData>, GpuError> {
-        let image = crate::assets::decode_svg(source.bytes(), width, height)?;
+        // Its viewport: the box, in points, its pixels cover.
+        let viewport = (width as f32 / scale, height as f32 / scale);
+        let image = crate::assets::decode_svg_in(
+            source.bytes(),
+            width,
+            height,
+            source.color(),
+            Some(viewport),
+        )?;
         self.rasterizations += 1;
         let Some(color) = source.tint() else {
             return Ok(image);
@@ -299,6 +315,97 @@ mod tests {
             cache.bytes() > 0,
             "test runs before next render retention pass"
         );
+    }
+    #[test]
+    fn current_color_paints_where_named_and_other_colours_stay() {
+        // A green disc, its left half covered by a `currentColor` bar.
+        let two_tone = SvgData::new(
+            &b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><rect width='4' height='4' fill='#00ff00'/><rect width='2' height='4' fill='currentColor'/></svg>"[..],
+        )
+        .unwrap()
+        .current_color();
+        let blue = zgx::scene::Color(0, 0, 255, 255);
+        let mut scene = Scene::new(10., 10.);
+        let mut cache = SvgCache::default();
+        let mut raster = |data: SvgData| {
+            let data = Arc::new(data);
+            let node = scene.append(
+                scene.root(),
+                NodeKind::Svg(data.clone()),
+                Default::default(),
+            );
+            cache.get(node, &data, 4., 4., 1.).unwrap()
+        };
+        let pixel = |image: &ImageData, x: usize| image.pixels()[x * 4..x * 4 + 4].to_vec();
+        let resolved = raster(two_tone.in_text_color(blue));
+        assert_eq!(
+            pixel(&resolved, 0),
+            [0, 0, 255, 255],
+            "currentColor: the text colour"
+        );
+        assert_eq!(
+            pixel(&resolved, 3),
+            [0, 255, 0, 255],
+            "its own colour stays"
+        );
+        // Another text colour is another raster.
+        let red = raster(two_tone.in_text_color(zgx::scene::Color(255, 0, 0, 255)));
+        assert_eq!(pixel(&red, 0), [255, 0, 0, 255]);
+        // A source not naming it is tinted whole, as before.
+        let plain = SvgData::new(
+            &b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><rect width='4' height='4' fill='#00ff00'/></svg>"[..],
+        )
+        .unwrap()
+        .current_color();
+        assert_eq!(
+            pixel(&raster(plain.in_text_color(blue)), 3),
+            [0, 0, 255, 255]
+        );
+    }
+    #[test]
+    fn an_svg_fits_its_box_by_its_preserve_aspect_ratio() {
+        // A 2:1 document in a 4 by 4 box at 2x (8 by 8 pixels).
+        let alpha = |attrs: &str| {
+            let source = Arc::new(
+                SvgData::new(
+                    format!("<svg xmlns='http://www.w3.org/2000/svg' width='2' height='1' {attrs}><rect width='2' height='1'/></svg>")
+                        .into_bytes(),
+                )
+                .unwrap(),
+            );
+            let mut scene = Scene::new(10., 10.);
+            let node = scene.append(
+                scene.root(),
+                NodeKind::Svg(source.clone()),
+                Default::default(),
+            );
+            let image = SvgCache::default().get(node, &source, 4., 4., 2.).unwrap();
+            // Down the middle column: covered or not, row by row.
+            (0..8)
+                .map(|y| image.pixels()[(y * 8 + 4) * 4 + 3] > 127)
+                .collect::<Vec<_>>()
+        };
+        let rows = |covered: [usize; 2]| {
+            (0..8)
+                .map(|y| (covered[0]..covered[1]).contains(&y))
+                .collect::<Vec<_>>()
+        };
+        // Whole and centred (the default); stretched; to the top; filled.
+        assert_eq!(alpha("viewBox='0 0 2 1'"), rows([2, 6]));
+        assert_eq!(
+            alpha("viewBox='0 0 2 1' preserveAspectRatio='none'"),
+            rows([0, 8])
+        );
+        assert_eq!(
+            alpha("viewBox='0 0 2 1' preserveAspectRatio='xMinYMin meet'"),
+            rows([0, 4])
+        );
+        assert_eq!(
+            alpha("viewBox='0 0 2 1' preserveAspectRatio='xMidYMid slice'"),
+            rows([0, 8])
+        );
+        // A size without a viewBox: stretched, as Blink draws an SVG image.
+        assert_eq!(alpha(""), rows([0, 8]));
     }
     #[test]
     fn tiny_svg_rasters_obey_entry_count_and_lru_limit() {

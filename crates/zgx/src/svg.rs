@@ -13,6 +13,10 @@ pub struct SvgData {
     tint: Option<Color>,
     /// Tinted with the text colour the view inherits (CSS `currentColor`).
     current_color: bool,
+    /// What `currentColor` in the source paints (CSS's `color` on its root).
+    color: Option<Color>,
+    /// Whether the source names `currentColor`.
+    names_current_color: bool,
     transform: Affine,
 }
 impl SvgData {
@@ -23,11 +27,16 @@ impl SvgData {
         if bytes.is_empty() || bytes.len() > 4 * 1024 * 1024 {
             return Err("SVG source requires 1 byte..=4 MiB");
         }
+        let names_current_color = bytes
+            .windows(12)
+            .any(|w| w.eq_ignore_ascii_case(b"currentcolor"));
         Ok(Self {
             source_id: crate::image::next_identity()?,
             bytes,
             tint: None,
             current_color: false,
+            color: None,
+            names_current_color,
             transform: Affine::IDENTITY,
         })
     }
@@ -55,22 +64,47 @@ impl SvgData {
         Self {
             tint: Some(color),
             current_color: false,
+            color: None,
             ..self.clone()
         }
     }
     /// Tinted, wherever it is shown, with the text colour its view inherits
     /// (CSS `currentColor`): an icon in a button takes the button's colour,
-    /// hover and theme changes included.
+    /// hover and theme changes included. A source that names `currentColor`
+    /// paints that colour there and keeps its other colours, as in a page;
+    /// any other is tinted whole.
     pub fn current_color(&self) -> Self {
         Self {
             tint: None,
             current_color: true,
+            color: None,
             ..self.clone()
         }
     }
     /// Whether it paints in its view's text colour (see `current_color`).
     pub fn follows_text_color(&self) -> bool {
         self.current_color
+    }
+    /// `current_color` resolved where the text colour is `color`: a source
+    /// that names `currentColor` paints it there and keeps its other colours,
+    /// as CSS does; any other is tinted whole.
+    #[doc(hidden)]
+    pub fn in_text_color(&self, color: Color) -> Self {
+        if !self.names_current_color {
+            return self.tinted(color);
+        }
+        Self {
+            tint: None,
+            current_color: false,
+            color: Some(color),
+            ..self.clone()
+        }
+    }
+    /// What `currentColor` in the source paints, once resolved
+    /// (`in_text_color`); black otherwise, as in a document of its own.
+    #[doc(hidden)]
+    pub fn color(&self) -> Option<Color> {
+        self.color
     }
     /// A copy painted through `transform` about its box's centre; layout is
     /// unchanged, and a non-finite matrix becomes the identity.
@@ -88,9 +122,10 @@ impl SvgData {
     pub fn transform(&self) -> Affine {
         self.transform
     }
-    /// Whether both rasterise to the same pixels: the same source and tint.
+    /// Whether both rasterise to the same pixels: the same source, tint and
+    /// `currentColor`.
     pub fn same_pixels(&self, other: &Self) -> bool {
-        self.bytes == other.bytes && self.tint == other.tint
+        self.bytes == other.bytes && self.tint == other.tint && self.color == other.color
     }
     /// Its transform about the centre of `bounds`, the box it is laid out in.
     pub fn paint_transform(&self, bounds: Rect) -> Affine {
