@@ -1948,7 +1948,9 @@ fn styled_glyphs<'a, const FINE: bool>(
         // on a pixel of the scale it shows at.
         let baseline = match FINE && fine != 1. {
             false => baselines.of(&run, &runs, scale),
-            true => baselines.of(&run, &runs, scale / fine) * fine,
+            // Shown smaller (`fine` under 1), its baselines where Chrome's
+            // go: laid out on whole pixels, then scaled and put on a pixel.
+            true => (baselines.of(&run, &runs, scale / fine) * fine).round(),
         };
         for glyph in run.glyphs {
             // Each glyph in its subpixel place at every scale, as Chrome's
@@ -5890,7 +5892,9 @@ pub struct GpuRenderer {
     in_layer: bool,
     /// How much finer than its own grid the layer being drawn rasterizes
     /// (`tilted`, nested layers' multiplied): text in it goes on the pixels
-    /// of `scale` over this, as drawn unturned, only finer.
+    /// of `scale` over this, as drawn unturned, only finer. Under 1 in a
+    /// layer shown smaller and rasterized at that scale (`shrunk_scale`):
+    /// its lines laid out on the pixels of the scale outside, then scaled.
     fine: f32,
     /// Where the layer being drawn's own box lies in it: `fine`'s grid
     /// counts from there.
@@ -9225,6 +9229,12 @@ impl GpuRenderer {
         // Too large at the scale it shows at: the finest step that fits.
         let at_scale = (exact || magnifying || shrunk) && fits(factor);
         let exact = exact && at_scale;
+        // Shown smaller at its scale and upright, its texts laid out at the
+        // scale outside, as Chrome lays them out before it scales them.
+        let text = match shrunk && at_scale && tilt == 1. {
+            true => factor,
+            false => 1.,
+        };
         let mut coarser = false;
         if !at_scale {
             while step > 0 && !fits(step_scale(step)) {
@@ -9424,8 +9434,15 @@ impl GpuRenderer {
             let mut cache = self.layers.remove(&id).expect("kept above");
             cache.placement_mut().seen = seen;
             self.banding = banding;
-            let (texture, result) =
-                self.paint_layer(scene, items, bounds, cache.texture, scale, &damage, false);
+            let (texture, result) = self.paint_layer(
+                scene,
+                items,
+                bounds,
+                cache.texture,
+                (scale, text),
+                &damage,
+                false,
+            );
             self.layers.insert(
                 id,
                 LayerCache {
@@ -9544,7 +9561,7 @@ impl GpuRenderer {
         let coarser_glyphs = magnifying && factor > 1.;
         let outer = std::mem::replace(&mut self.layer_glyph_too_large, (0., coarser_glyphs));
         let (texture, result) =
-            self.paint_layer(scene, items, bounds, texture, scale, &whole, true);
+            self.paint_layer(scene, items, bounds, texture, (scale, text), &whole, true);
         let (too_large, _) = std::mem::replace(&mut self.layer_glyph_too_large, outer);
         let result = result?;
         add_layer_stats(stats, &result);
@@ -9612,7 +9629,7 @@ impl GpuRenderer {
         mut items: Vec<zgx::scene::PaintItem<'_>>,
         bounds: Rect,
         texture: wgpu::Texture,
-        scale: f32,
+        (scale, shrunk): (f32, f32),
         damage: &[Rect],
         fresh: bool,
     ) -> (wgpu::Texture, Result<GpuStats, GpuError>) {
@@ -9647,6 +9664,9 @@ impl GpuRenderer {
         };
         let fine = self.fine;
         self.fine = fine * tilt;
+        if shrunk != 1. {
+            self.fine = self.shrunk_text(shrunk);
+        }
         // Its texts shaped as finely (`refine_shapes`).
         let like = match self.fine != 1. || !self.fine_shapes.is_empty() {
             true => self.refine_shapes(&items),
@@ -9825,6 +9845,16 @@ impl GpuRenderer {
         if !curves {
             self.canvases.forget_curved();
         }
+    }
+    /// `fine` in a layer rasterized `shrunk` times its scale outside
+    /// (`shrunk_scale`): its texts drawn with turned layers' code, which
+    /// lays their lines out at that scale (`styled_glyphs`).
+    #[cold]
+    #[inline(never)]
+    fn shrunk_text(&mut self, shrunk: f32) -> f32 {
+        self.turned = true;
+        self.turned_frame = self.layer_frame;
+        self.fine * shrunk
     }
     /// `tilted` for a layer prepared this frame, which turned is noted
     /// (`turned`).
