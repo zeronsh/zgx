@@ -1,5 +1,6 @@
-//! Full-size pictures drawn small, however they come: a texture of the size
-//! drawn, no issue raised, none left out, and no frame failing for them.
+//! Full-size pictures drawn small, however they come: a texture of their
+//! mip level for the size drawn, no issue raised, none left out, and no
+//! frame failing for them.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -42,8 +43,9 @@ fn renderer(width: u32, height: u32) -> Result<GpuRenderer, GpuError> {
 const W: u32 = 5100;
 const H: u32 = 2664;
 const DRAWN: (f32, f32) = (300., 157.);
-/// Two textures of the size drawn, with room for rounding.
-const TWO_DRAWN: usize = 2 * 301 * 158 * 4;
+/// Two textures of Chrome's mip level for the size drawn (halved while the
+/// next halving still covers it: 319 by 167), no more.
+const TWO_DRAWN: usize = 2 * 319 * 167 * 4;
 
 fn solid_pixels(width: u32, height: u32, c: [u8; 4]) -> Vec<u8> {
     // Build via stdlib `slice::repeat` (compiled optimized) instead of a

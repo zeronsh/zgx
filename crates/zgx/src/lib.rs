@@ -71,6 +71,9 @@ pub mod zoom;
 
 pub mod affine;
 pub mod background;
+#[doc(hidden)]
+pub mod css_transform;
+pub(crate) mod plane_split;
 
 pub mod compose;
 mod compose_checkbox;
@@ -117,6 +120,8 @@ pub mod memory;
 
 mod css_clip;
 mod css_filter;
+mod css_gradient;
+mod css_mask;
 pub mod decoration;
 pub mod glass;
 pub mod shader_drive;

@@ -902,6 +902,19 @@ pub(crate) fn canvas_on(
             )?;
             Brush::Solid(Color(0, 0, 0, 0))
         }
+        // Over the fill colour, as CSS's background-image lies over its
+        // background-color.
+        Some(Background::Css(gradient)) => {
+            if style.fill.3 > 0 {
+                canvas.fill(outer.clone(), style.fill);
+            }
+            Brush::Css {
+                gradient: gradient.clone(),
+                rect: Rect::new(0., 0., width, height),
+            }
+        }
+        // A background this renderer predates: the fill alone.
+        Some(_) => Brush::Solid(style.fill),
     };
     if !matches!(detail.background, Some(Background::Layers(_))) {
         canvas.fill(outer.clone(), background);

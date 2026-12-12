@@ -105,7 +105,7 @@ text_styles_reach_layout_and_build :: proc(t: ^testing.T) {
 		ui.text({ui.ref(centred), ui.w(400), ui.align("center"), "mid"}),
 		ui.div({
 			ui.w(20), ui.h(20), ui.cursor("pointer"), ui.blend("multiply"), ui.border(1), ui.border_style("dashed"),
-			ui.corner_curve("continuous"), ui.geometry("circle"), ui.bg_image("missing.png"), ui.bg_fit("cover"),
+			ui.corner_curve("continuous"), ui.backface_visibility("hidden"), ui.child_perspective(300), ui.perspective_origin(1, 0.5), ui.transform_style("preserve-3d"), ui.geometry("circle"), ui.bg_image("missing.png"), ui.bg_fit("cover"),
 			ui.bg_clip("padding-box"), ui.bg_origin("content-box"),
 			ui.bg_size("40px auto"), ui.bg_position("right 10px top"), ui.bg_repeat("space round"),
 			ui.bg_attachment("fixed"),

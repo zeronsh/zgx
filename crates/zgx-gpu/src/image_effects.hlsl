@@ -629,6 +629,35 @@ float4 supersampled(Out v_6)
     return (s * 0.25);
 }
 
+float4 perspective_edges(Out v_7)
+{
+    float2 p_4 = v_7.point_;
+    float2 q_3 = v_7.border.zw;
+    float w_1 = max(((dot(q_3, p_4) + 1.0) - v_7.options.w), 0.0001);
+    float2 d_1 = (float2((dot(v_7.shape.xy, p_4) + v_7.border.x), (dot(v_7.shape.zw, p_4) + v_7.border.y)) / (w_1).xx);
+    float _e56 = viewport.z;
+    float2x2 j = mul((_e56 / w_1), float2x2(float2((v_7.shape.x - (d_1.x * q_3.x)), (v_7.shape.z - (d_1.y * q_3.x))), float2((v_7.shape.y - (d_1.x * q_3.y)), (v_7.shape.w - (d_1.y * q_3.y)))));
+    float det = abs(determinant(j));
+    float across_1 = (det / max(length(j[1]), 1e-20));
+    float down_1 = (det / max(length(j[0]), 1e-20));
+    float2 lo = (p_4 - v_7.fade.xy);
+    float2 hi = ((v_7.fade.xy + v_7.fade.zw) - p_4);
+    float c_4 = saturate((min((min(lo.x, hi.x) * across_1), (min(lo.y, hi.y) * down_1)) + 0.5));
+    float _e94 = ddx_fine(v_7.uv.x);
+    float _e97 = ddy_fine(v_7.uv.x);
+    float _e101 = ddx_fine(p_4.x);
+    float _e103 = ddy_fine(p_4.x);
+    float _e111 = ddx_fine(v_7.uv.y);
+    float _e114 = ddy_fine(v_7.uv.y);
+    float _e118 = ddx_fine(p_4.y);
+    float _e120 = ddy_fine(p_4.y);
+    float2 k_4 = float2((length(float2(_e94, _e97)) / max(length(float2(_e101, _e103)), 1e-20)), (length(float2(_e111, _e114)) / max(length(float2(_e118, _e120)), 1e-20)));
+    float2 half_1 = ((0.5).xx / float2(NagaDimensions2D(atlas)));
+    float2 uv_2 = clamp(v_7.uv, ((v_7.uv - (lo * k_4)) + half_1), ((v_7.uv + (hi * k_4)) - half_1));
+    float4 _e146 = atlas.SampleLevel(tex_sampler, uv_2, 0.0);
+    return (_e146 * c_4);
+}
+
 Out ConstructOut(float4 arg0, float2 arg1, float4 arg2, float2 arg3, float4 arg4, float4 arg5, float4 arg6, float4 arg7, float4 arg8) {
     Out ret = (Out)0;
     ret.position = arg0;
@@ -681,18 +710,18 @@ VertexOutput_vs vs(Vertex v, uint i : SV_VertexID)
     }
     if ((v.options.z > 1.5)) {
         float2 _e100 = p;
-        w = max((dot(v.border.zw, _e100) + 1.0), 0.0001);
+        w = max(((dot(v.border.zw, _e100) + 1.0) - v.options.w), 0.0001);
     }
-    float _e107 = position.x;
-    float _e110 = viewport.x;
-    float _e114 = w;
-    float _e116 = w;
-    float _e118 = position.y;
-    float _e121 = viewport.y;
-    float _e127 = w;
-    float2 _e131 = along;
-    float2 _e137 = p;
-    const Out out_1 = ConstructOut(float4((((_e107 / _e110) * 2.0) - _e114), (_e116 - ((_e118 / _e121) * 2.0)), 0.0, _e127), (v.uv.xy + (_e131 * v.uv.zw)), v.color, _e137, v.fade, v.options, v.shape, v.border, v.mask);
+    float _e110 = position.x;
+    float _e113 = viewport.x;
+    float _e117 = w;
+    float _e119 = w;
+    float _e121 = position.y;
+    float _e124 = viewport.y;
+    float _e130 = w;
+    float2 _e134 = along;
+    float2 _e140 = p;
+    const Out out_1 = ConstructOut(float4((((_e110 / _e113) * 2.0) - _e117), (_e119 - ((_e121 / _e124) * 2.0)), 0.0, _e130), (v.uv.xy + (_e134 * v.uv.zw)), v.color, _e140, v.fade, v.options, v.shape, v.border, v.mask);
     const VertexOutput_vs out_1_ = { out_1.uv, out_1.color, out_1.point_, out_1.fade, out_1.options, out_1.shape, out_1.border, out_1.mask, out_1.position };
     return out_1_;
 }
@@ -707,28 +736,33 @@ float4 zgx_image_effect(FragmentInput_zgx_image_effect fragmentinput_zgx_image_e
         const float4 _e5 = shade(input);
         return _e5;
     }
+    if ((input.options.z > 1.5)) {
+        const float4 _e10 = perspective_edges(input);
+        const float4 _e13 = shade_texel(input, _e10, true, true);
+        return _e13;
+    }
     v_1 = input;
-    float _e10 = v_1.options.w;
-    if ((_e10 < -1.5)) {
-        Out _e13 = v_1;
-        const float4 _e14 = supersampled(_e13);
-        tex = _e14;
+    float _e18 = v_1.options.w;
+    if ((_e18 < -1.5)) {
+        Out _e21 = v_1;
+        const float4 _e22 = supersampled(_e21);
+        tex = _e22;
     } else {
-        float _e17 = v_1.options.w;
-        if ((_e17 < -0.5)) {
-            Out _e20 = v_1;
-            const float4 _e21 = characters(_e20);
-            tex = _e21;
-            float _e28 = v_1.color.w;
-            v_1.color = float4(1.0, 1.0, 1.0, _e28);
+        float _e25 = v_1.options.w;
+        if ((_e25 < -0.5)) {
+            Out _e28 = v_1;
+            const float4 _e29 = characters(_e28);
+            tex = _e29;
+            float _e36 = v_1.color.w;
+            v_1.color = float4(1.0, 1.0, 1.0, _e36);
         } else {
-            Out _e30 = v_1;
-            const float4 _e31 = dithered(_e30);
-            tex = _e31;
+            Out _e38 = v_1;
+            const float4 _e39 = dithered(_e38);
+            tex = _e39;
         }
     }
-    Out _e32 = v_1;
-    float4 _e33 = tex;
-    const float4 _e36 = shade_texel(_e32, _e33, true, true);
-    return _e36;
+    Out _e40 = v_1;
+    float4 _e41 = tex;
+    const float4 _e44 = shade_texel(_e40, _e41, true, true);
+    return _e44;
 }
