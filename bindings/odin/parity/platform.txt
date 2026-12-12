@@ -146,7 +146,7 @@ ui.prefers.more_contrast             prefers
 ui.prefers.reduced_motion            prefers
 ui.prefers.reduced_transparency      prefers
 ui.press                             luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
-ui.read_file                         odin-core: Odin reads the files a dialog picked with core:os (no script sandbox to pass)
+ui.read_file                         read_file
 ui.remembered_folder                 remembered_folder
 ui.save_file                         save_file
 ui.socket                            socket
@@ -158,7 +158,7 @@ ui.text_selection.html               selected_html
 ui.text_selection.look_up            look_up_selection
 ui.text_selection.select_all         select_all_text
 ui.text_selection.text               selected_text
-ui.write_file                        odin-core: Odin writes where a save dialog said with core:os (no script sandbox to pass)
+ui.write_file                        write_file
 ui.zip                               luau-only: zgx's Rust API has no zip writer either; it streams a script's entries to a picked file on a thread as its memory is capped, where an Odin app writes files itself (core:os) with the archive code it links
 
 rust:zgx::platform                              not-for-apps: the platform a desktop host implements and gives the window (dialogs, clipboard, notifications, spelling); an app calls it through Odin's own procs (open_files, notify, clipboard_read)

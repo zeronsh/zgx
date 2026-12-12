@@ -141,15 +141,30 @@ to `ui.on_menu_action`'s handler, as from a desktop's pop-up menu (or runs
 the command it names). Standard items (undo, copy, ...) are left out: the
 browser's own menu has them.
 
+A page's dialogs are the browser's. `ui.open_files` opens its file picker
+(the filters as its `accept`); the page keeps the files picked, under paths
+it names (`/picked/1/notes.txt`), and `ui.read_file` reads them: Odin's
+`core:os` has no disk in a page, so `ui.read_file` and `ui.write_file` are
+the way that works on both, reading and writing the disk on the desktop.
+`ui.save_file` opens the browser's save picker where it has one
+(`showSaveFilePicker`, Chromium's), `ui.write_file` writing to the file
+chosen; elsewhere no dialog shows and each write downloads the file whole
+(appending needs the picker). A picked file is read-only, as a page's are.
+`ui.prompt` shows its heading, message and buttons as a modal dialog in
+the page, in the app's look rather than `alert`'s and `confirm`'s, the
+default button last and focused; Escape answers Cancel where it offers
+one, else No, else OK. `ui.open_folder` has no page dialog yet.
+
 CI builds counter, tasks and notes for a page (linux-wasm), and runs
 `bindings/odin/tests/web` in headless Chrome (`scripts/odin_web_smoke.py`):
 its text, an f16 round trip through Odin's helpers, a press of its button,
 a message from its locale files in English, then in French, and work given
 `ui.background` posting back after `main` returned, and a drawing made
 into a PNG by `ui.render_canvas` and decoded back, and a menu opened by
-`ui.show_context_menu` whose item's action comes to its handler. It checks
-that
-each C function Odin's package declares is in a page's library, or is a
+`ui.show_context_menu` whose item's action comes to its handler, a file
+picked in the browser's picker and read, one saved through the save
+picker's handle and one downloaded, and a prompt answered by a press and
+by Escape. It checks that each C function Odin's package declares is in a page's library, or is a
 gap `bindings/odin/web/not-in-a-page.txt` lists (`scripts/odin_web_exports.py`:
 3D and video's, now), and `odin_parity` lists zgx-dom's API as it does
 zgx-desktop's (`bindings/odin/parity/web.txt`). Counter, messages,
@@ -164,7 +179,7 @@ same API, as it does for Luau there:
 | --- | --- | --- |
 | `ui.replace_font` | the family is shaped with the new font | the font is added, as `ui.load_font` adds it |
 | `ui.on_close_request`, `ui.on_window_closed` | asked and told as the window closes | a page isn't closed by the app: false |
-| Other windows, menus, native prompts | as the platform has them | none, as for a headless interface |
+| Other windows, the menu bar, a folder dialog | as the platform has them | none, as for a headless interface |
 | `ui.remember_folder` and the rest of kept folders | a grant kept in a file | no folder is given to a page: false |
 | 3D scenes and video | `scene3d`, `video` | not in the page's build |
 | Sound (`ui.audio_*`) | the app's engine on the system's output | plays nothing, as a desktop build without `audio` (zgx-dom's engine on the page's AudioContext is given to Luau hosts only) |

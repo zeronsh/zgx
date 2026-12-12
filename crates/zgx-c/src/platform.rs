@@ -537,6 +537,120 @@ pub unsafe extern "C" fn zgx_open_folder(
     unsafe { ask(Dialog::Folder, picker, done, data, user) }
 }
 
+/// What a read hears: the file's bytes, or why not (`error` not empty,
+/// no bytes), each lent for the call.
+pub type BytesFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    at: *const u8,
+    len: usize,
+    error: *const u8,
+    error_len: usize,
+);
+
+/// Reads the file at `path` (`ui.read_file`), one a dialog gave: `done`
+/// hears its bytes, or why not, once, on the interface's thread. On a
+/// desktop it reads the disk; in a page, the file the person picked, kept
+/// by the page.
+///
+/// # Safety
+/// `path` is as long as it says, live for the call; `done` may be called
+/// with `data` and `user` until it has been, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_read_file(
+    path: RawStr,
+    done: BytesFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let path = std::path::PathBuf::from(unsafe { given(path) }.unwrap_or_default());
+    let kept = platform().and_then(|platform| platform.0.read_file(&path));
+    spawn(async move {
+        let read = match kept {
+            Some(read) => read.await,
+            None => std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())),
+        };
+        let (bytes, error) = match read {
+            Ok(bytes) => (bytes, String::new()),
+            Err(why) => (Vec::new(), why),
+        };
+        // SAFETY: the caller's: once.
+        unsafe {
+            done(
+                data,
+                user,
+                bytes.as_ptr(),
+                bytes.len(),
+                error.as_ptr(),
+                error.len(),
+            )
+        }
+    });
+}
+
+/// Writes `len` bytes at `bytes` to the file at `path` (`ui.write_file`),
+/// one a dialog gave, onto its end with `append`, else in its place
+/// whole: `done`, if any, hears why not ("" once written), once, on the
+/// interface's thread. On a desktop it writes the disk; in a page, through
+/// the browser's save picker's file, or as a download.
+///
+/// # Safety
+/// `path` and `bytes` are as long as they say, live for the call; `done`
+/// may be called with `data` and `user` until it has been, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_write_file(
+    path: RawStr,
+    bytes: *const u8,
+    len: usize,
+    append: bool,
+    done: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let path = std::path::PathBuf::from(unsafe { given(path) }.unwrap_or_default());
+    let bytes = match len {
+        0 => Vec::new(),
+        // SAFETY: the caller's.
+        len => unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec(),
+    };
+    let kept = platform().filter(|platform| platform.0.file_size(&path).is_some());
+    spawn(async move {
+        let written = match kept {
+            Some(platform) => match platform.0.write_file(&path, bytes, append) {
+                Some(write) => write.await,
+                None => Err(format!("{}: no longer kept here", path.display())),
+            },
+            None => write_disk(&path, &bytes, append),
+        };
+        if let Some(done) = done {
+            let why = written.err().unwrap_or_default();
+            // SAFETY: the caller's: once.
+            unsafe { done(data, user, why.as_ptr(), why.len()) }
+        }
+    });
+}
+
+/// `bytes` onto the end of `path`, or beside it then over it (never half
+/// a file), as Luau's `ui.write_file` writes.
+fn write_disk(path: &std::path::Path, bytes: &[u8], append: bool) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    if append {
+        use std::io::Write as _;
+        return std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut file| file.write_all(bytes))
+            .map_err(failed);
+    }
+    let temp = path.with_extension("zgx-write");
+    std::fs::write(&temp, bytes)
+        .and_then(|()| std::fs::rename(&temp, path))
+        .map_err(failed)
+}
+
 // HTTP requests (`ui.fetch`) and WebSockets: in a browser always, through
 // the page.
 #[cfg(any(feature = "fetch", target_arch = "wasm32"))]

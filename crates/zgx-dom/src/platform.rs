@@ -13,9 +13,14 @@
 //! person's ⌘C does, setting them on the copy event's data, which a page
 //! reads back in its paste (Chromium keeps them as its web custom data). A
 //! paste's types beyond text and HTML read back as it brings them.
+//!
+//! Files come as a page has them: picked in the browser's file picker,
+//! saved through its save picker (or downloaded), kept by the page under
+//! paths of zgx's naming, which `read_file` and `write_file` reach.
 
 use crate::js;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use wasm_bindgen::prelude::*;
 use zgx::platform::{FilePicker, Pending, Platform};
 
 pub(crate) struct Browser;
@@ -79,12 +84,81 @@ impl Platform for Browser {
     ) -> Option<Result<zgx::image::ImageData, String>> {
         Some(crate::canvas::picture(canvas, picture))
     }
+    /// The browser's file picker (an `<input type=file>`): the files picked
+    /// are kept by the page as `/picked/<n>/<name>`, read as asked
+    /// (`read_file`). Its title and folder are the browser's own.
     fn open_files(&self, picker: FilePicker) -> Pending<Result<Vec<PathBuf>, String>> {
-        let _ = picker;
-        Box::pin(async { Err("no file dialog in the browser yet".into()) })
+        let accept = (picker.filters.iter())
+            .flat_map(|(_, extensions)| extensions.iter().map(|e| format!(".{e}")))
+            .collect::<Vec<_>>()
+            .join(",");
+        let (tell, mut heard) = zgx::task::latest::<Vec<PathBuf>>();
+        let done = Closure::once_into_js(move |paths: JsValue| {
+            let paths = js_sys::Array::from(&paths);
+            let paths = paths.iter().filter_map(|p| p.as_string());
+            tell.send(paths.map(PathBuf::from).collect());
+        });
+        js::zgx_files_open(&accept, picker.multiple, done);
+        Box::pin(async move { Ok(heard.recv().await.unwrap_or_default()) })
     }
+    /// The browser's save picker (`showSaveFilePicker`) where it has one,
+    /// the file written through the handle it gives; elsewhere no dialog
+    /// shows, and each write downloads the file whole, named as `picker`
+    /// suggests. Kept as `/saved/<n>/<name>`.
     fn save_file(&self, picker: FilePicker) -> Pending<Result<Option<PathBuf>, String>> {
-        let _ = picker;
-        Box::pin(async { Err("no file dialog in the browser yet".into()) })
+        let filters = (picker.filters.into_iter())
+            .flat_map(|(name, extensions)| [name, extensions.join(",")])
+            .collect();
+        let (tell, mut heard) = zgx::task::latest::<Result<Option<PathBuf>, String>>();
+        let done = Closure::once_into_js(move |path: JsValue, error: JsValue| {
+            tell.send(match error.as_string() {
+                Some(why) => Err(why),
+                None => Ok(path.as_string().map(PathBuf::from)),
+            });
+        });
+        let name = picker.file_name.unwrap_or_default();
+        js::zgx_files_save(&name, filters, done);
+        Box::pin(async move { heard.recv().await.unwrap_or(Ok(None)) })
     }
+    fn read_file(&self, path: &Path) -> Option<Pending<Result<Vec<u8>, String>>> {
+        let path = kept(path)?;
+        let (tell, mut heard) = zgx::task::latest::<Result<Vec<u8>, String>>();
+        let done = Closure::once_into_js(move |bytes: JsValue, error: JsValue| {
+            tell.send(match error.as_string() {
+                Some(why) => Err(why),
+                None => Ok(js_sys::Uint8Array::new(&bytes).to_vec()),
+            });
+        });
+        js::zgx_files_read(&path, done);
+        Some(Box::pin(async move {
+            (heard.recv().await).unwrap_or_else(|| Err("the read was dropped".into()))
+        }))
+    }
+    fn write_file(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+        append: bool,
+    ) -> Option<Pending<Result<(), String>>> {
+        let path = kept(path)?;
+        let (tell, mut heard) = zgx::task::latest::<Result<(), String>>();
+        let done = Closure::once_into_js(move |error: JsValue| {
+            tell.send(error.as_string().map_or(Ok(()), Err));
+        });
+        js::zgx_files_write(&path, bytes, append, done);
+        Some(Box::pin(async move {
+            (heard.recv().await).unwrap_or_else(|| Err("the write was dropped".into()))
+        }))
+    }
+    fn file_size(&self, path: &Path) -> Option<u64> {
+        let size = js::zgx_files_size(path.to_str()?);
+        (size >= 0.).then_some(size as u64)
+    }
+}
+
+/// `path` as the page keeps it, if it does (a file picked or chosen to
+/// save).
+fn kept(path: &Path) -> Option<String> {
+    let path = path.to_str()?;
+    (js::zgx_files_size(path) >= 0.).then(|| path.to_owned())
 }

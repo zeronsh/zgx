@@ -313,6 +313,34 @@ pub trait Platform {
         let _ = picker;
         Box::pin(async { Err("no folder dialog here".into()) })
     }
+    /// The bytes of `path`, a file the user picked, where the platform
+    /// keeps files itself (a page, which has no disk to reach): None
+    /// where files are on disk, for the caller to read them there.
+    #[doc(hidden)]
+    fn read_file(&self, path: &std::path::Path) -> Option<Pending<Result<Vec<u8>, String>>> {
+        let _ = path;
+        None
+    }
+    /// `bytes` written to `path`, a file the user picked (onto its end
+    /// with `append`), where the platform keeps files itself: None where
+    /// files are on disk, for the caller to write them there.
+    #[doc(hidden)]
+    fn write_file(
+        &self,
+        path: &std::path::Path,
+        bytes: Vec<u8>,
+        append: bool,
+    ) -> Option<Pending<Result<(), String>>> {
+        let _ = (path, bytes, append);
+        None
+    }
+    /// The size in bytes of `path` if the platform keeps it itself (as
+    /// `read_file` and `write_file` reach it); None for a file on disk.
+    #[doc(hidden)]
+    fn file_size(&self, path: &std::path::Path) -> Option<u64> {
+        let _ = path;
+        None
+    }
     /// A grant to `folder`, which the user picked, kept past this run: what
     /// to store, for `resolve_folder` on a later launch. macOS's is a
     /// security-scoped bookmark, which reaches the folder sandboxed or not
@@ -450,6 +478,9 @@ pub fn unforwarded(wrap: impl FnOnce(PlatformService) -> PlatformService) -> Vec
     drop(w.open_files(picker()));
     drop(w.save_file(picker()));
     drop(w.open_folder(picker()));
+    drop(w.read_file(folder));
+    drop(w.write_file(folder, Vec::new(), false));
+    let _ = w.file_size(folder);
     let _ = w.bookmark_folder(folder);
     let _ = w.resolve_folder(&[]);
     w.release_folder(folder);
@@ -480,7 +511,7 @@ struct Probe {
 }
 impl Probe {
     /// Every `Platform` method, in the trait's order.
-    const METHODS: [&'static str; 36] = [
+    const METHODS: [&'static str; 39] = [
         "clipboard_text",
         "set_clipboard_text",
         "primary_text",
@@ -510,6 +541,9 @@ impl Probe {
         "open_files",
         "save_file",
         "open_folder",
+        "read_file",
+        "write_file",
+        "file_size",
         "bookmark_folder",
         "resolve_folder",
         "release_folder",
@@ -641,6 +675,23 @@ impl Platform for Probe {
     fn open_folder(&self, _: FilePicker) -> Pending<Result<Option<PathBuf>, String>> {
         self.heard("open_folder");
         Box::pin(async { Ok(None) })
+    }
+    fn read_file(&self, _: &std::path::Path) -> Option<Pending<Result<Vec<u8>, String>>> {
+        self.heard("read_file");
+        None
+    }
+    fn write_file(
+        &self,
+        _: &std::path::Path,
+        _: Vec<u8>,
+        _: bool,
+    ) -> Option<Pending<Result<(), String>>> {
+        self.heard("write_file");
+        None
+    }
+    fn file_size(&self, _: &std::path::Path) -> Option<u64> {
+        self.heard("file_size");
+        None
     }
     fn bookmark_folder(&self, _: &std::path::Path) -> Option<Vec<u8>> {
         self.heard("bookmark_folder");
