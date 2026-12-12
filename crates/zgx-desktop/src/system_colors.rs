@@ -578,8 +578,24 @@ pub(crate) fn sync(ui: &zgx::widgets::Ui) {
     #[cfg(windows)]
     ui.theme().set_system_text_scale(windows_text_scale());
     #[cfg(target_os = "linux")]
-    ui.theme()
-        .set_system_text_scale(crate::linux_appearance::current().text_scale.unwrap_or(1.));
+    ui.theme().set_system_text_scale(linux_text_scale(
+        crate::linux_appearance::current().text_scale,
+        crate::x11_settings::current().font_dpi,
+    ));
+}
+
+/// The factor text takes from GNOME's text size (`text-scaling-factor`,
+/// Large Text): none where the session's XSETTINGS give a font DPI
+/// (`Xft/DPI`), as on GNOME's X11 session. gsd-xsettings multiplies that DPI
+/// by the text size, and the window's scale takes it as Chrome's does, so
+/// the whole window grows by it; scaling the text by it again would grow it
+/// twice (1.5625 for Large Text's 1.25, where Chrome's grows 1.25).
+#[cfg(any(target_os = "linux", test))]
+fn linux_text_scale(text_scale: Option<f32>, x11_font_dpi: Option<u32>) -> f32 {
+    match x11_font_dpi {
+        Some(_) => 1.,
+        None => text_scale.unwrap_or(1.),
+    }
 }
 
 /// The system's double-click time (macOS's and Windows' mouse settings,
@@ -1059,5 +1075,15 @@ mod blink_tests {
             })
         );
         assert_eq!(super::linux_caret_blink(None, None, None, Some(0)), None);
+    }
+
+    #[test]
+    fn gnome_text_size_counts_once_on_x11() {
+        // Wayland, or X11 with no settings daemon: the text takes it.
+        assert_eq!(super::linux_text_scale(Some(1.25), None), 1.25);
+        assert_eq!(super::linux_text_scale(None, None), 1.);
+        // GNOME's X11 session: Xft/DPI (120 here) holds it, and the window's
+        // scale with it.
+        assert_eq!(super::linux_text_scale(Some(1.25), Some(122_880)), 1.);
     }
 }
