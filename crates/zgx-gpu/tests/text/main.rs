@@ -3,6 +3,8 @@
 //! listed here.
 #[path = "../aat_caches_lazy.rs"]
 mod aat_caches_lazy;
+#[path = "../ascii_breaks.rs"]
+mod ascii_breaks;
 #[cfg(target_os = "macos")]
 #[path = "../cjk_cascade.rs"]
 mod cjk_cascade;
