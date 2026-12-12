@@ -1612,6 +1612,36 @@ impl ShapeWord {
         self.glyphs = glyphs;
     }
 
+    /// zgx: `build` again for the word at `word_range`, a space after it in
+    /// `line`, shaped with that space and its glyphs kept: a pair kerning a
+    /// last glyph into a space (SF's ", ") closes as in a run shaped whole.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn build_spaced(
+        &mut self,
+        font_system: &mut FontSystem,
+        line: &str,
+        attrs_list: &AttrsList,
+        word_range: Range<usize>,
+        level: unicode_bidi::Level,
+        shaping: Shaping,
+    ) {
+        let Some(space) = line[word_range.end..].chars().next() else {
+            return;
+        };
+        let end = word_range.end;
+        self.build(
+            font_system,
+            line,
+            attrs_list,
+            word_range.start..end + space.len_utf8(),
+            level,
+            false,
+            shaping,
+        );
+        self.glyphs.retain(|glyph| glyph.start < end);
+    }
+
     /// Get the width of the [`ShapeWord`] in pixels, using the [`ShapeGlyph::width`] function.
     pub fn width(&self, font_size: f32) -> f32 {
         let mut width = 0.0;
@@ -1903,6 +1933,18 @@ pub struct ShapeSpan {
     pub decoration_spans: Vec<(Range<usize>, GlyphDecorationData)>,
 }
 
+/// zgx: the glyphs `glyph`'s face kerns into a space, if any
+/// (`FontSystem::space_kerned`): looked up when a word before a space is in
+/// another face than the last such word.
+#[cold]
+#[inline(never)]
+fn kerns_into_space(
+    font_system: &mut FontSystem,
+    glyph: &ShapeGlyph,
+) -> (fontdb::ID, Option<alloc::sync::Arc<[u16]>>) {
+    (glyph.font_id, font_system.space_kerned(glyph.font_id))
+}
+
 impl ShapeSpan {
     /// Creates an empty span.
     ///
@@ -1983,6 +2025,9 @@ impl ShapeSpan {
         .into_iter()
         .peekable();
         let mut start_word = 0;
+        // The face of the last word before a space, if it kerns a glyph into
+        // one.
+        let mut kerned: (fontdb::ID, Option<alloc::sync::Arc<[u16]>>) = (fontdb::ID::dummy(), None);
         for (end_lb, _) in unicode_linebreak::linebreaks(span) {
             // A word before an atom's lead ends there.
             while let Some(at) = leads.next_if(|&at| at < end_lb) {
@@ -2092,6 +2137,32 @@ impl ShapeSpan {
                     false,
                     shaping,
                 );
+                // zgx: a word before a space, ending in a glyph its face
+                // kerns into one, is shaped with it
+                // (`FontSystem::space_kerned`).
+                if start_lb < end_lb {
+                    let last = match level.is_rtl() {
+                        true => word.glyphs.first(),
+                        false => word.glyphs.last(),
+                    };
+                    if let Some(glyph) = last {
+                        if glyph.font_id != kerned.0 {
+                            kerned = kerns_into_space(font_system, glyph);
+                        }
+                        if (kerned.1.as_ref())
+                            .is_some_and(|glyphs| glyphs.binary_search(&glyph.glyph_id).is_ok())
+                        {
+                            word.build_spaced(
+                                font_system,
+                                line,
+                                attrs_list,
+                                (span_range.start + start_word)..(span_range.start + start_lb),
+                                level,
+                                shaping,
+                            );
+                        }
+                    }
+                }
                 words.push(word);
             }
             if start_lb < end_lb {

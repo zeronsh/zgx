@@ -371,6 +371,93 @@ impl Font {
 /// (TrueType, CFF, CFF2), bitmaps (sbix, CBDT, EBDT) or color layers (COLR).
 const DRAWABLE: [&[u8; 4]; 7] = [b"glyf", b"CFF ", b"CFF2", b"sbix", b"CBDT", b"EBDT", b"COLR"];
 
+/// zgx: the glyphs `font`'s `GPOS` kerns into the space, in order
+/// (`FontSystem::space_kerned`): the first glyphs of pairs whose second
+/// is the space (format 1), and those in a first class with a value for the
+/// space's second class (format 2), a value at its default instance or in a
+/// variation's device table (SF's is 0 at 16 px and grows with `opsz`). A
+/// pair starting with the space, or a ligature taking one, isn't looked for:
+/// shaping a word with the space after it catches only what kerns into one.
+pub(crate) fn kerns_into_space(font: &FontRef<'_>) -> Arc<[u16]> {
+    use skrifa::raw::tables::gpos::{PairPos, PositionSubtables, ValueRecord};
+    let Some(space) = font.charmap().map(' ') else {
+        return Arc::from([]);
+    };
+    let space = space.to_u32();
+    let Ok(lookups) = font.gpos().and_then(|gpos| gpos.lookup_list()) else {
+        return Arc::from([]);
+    };
+    let moves = |value: &ValueRecord| {
+        value.x_advance().is_some_and(|x| x != 0)
+            || value.x_placement().is_some_and(|x| x != 0)
+            || !value.x_advance_device.get().is_null()
+            || !value.x_placement_device.get().is_null()
+    };
+    let mut glyphs = Vec::new();
+    for lookup in lookups.lookups().iter().flatten() {
+        let Ok(PositionSubtables::Pair(pairs)) = lookup.subtables() else {
+            continue;
+        };
+        for pair in pairs.iter().flatten() {
+            match pair {
+                // Each set's records in the order of their second glyphs.
+                PairPos::Format1(pair) => {
+                    let Ok(coverage) = pair.coverage() else { continue };
+                    for (first, set) in coverage.iter().zip(pair.pair_sets().iter()) {
+                        let Ok(set) = set else { continue };
+                        let records = set.pair_value_records();
+                        let (mut low, mut high) = (0, records.len());
+                        while low < high {
+                            let middle = (low + high) / 2;
+                            let Ok(record) = records.get(middle) else { break };
+                            match record.second_glyph().to_u32() {
+                                second if second == space => {
+                                    if moves(record.value_record1()) {
+                                        glyphs.push(first.to_u16());
+                                    }
+                                    break;
+                                }
+                                second if second < space => low = middle + 1,
+                                _ => high = middle,
+                            }
+                        }
+                    }
+                }
+                PairPos::Format2(pair) => {
+                    let (Ok(coverage), Ok(first), Ok(second)) =
+                        (pair.coverage(), pair.class_def1(), pair.class_def2())
+                    else {
+                        continue;
+                    };
+                    let class = second.get(GlyphId::new(space));
+                    if class == 0 {
+                        continue;
+                    }
+                    let kerned: Vec<u16> = (pair.class1_records().iter().enumerate())
+                        .filter_map(|(at, record)| {
+                            let record = record.ok()?;
+                            let value = record.class2_records().get(usize::from(class)).ok()?;
+                            moves(value.value_record1()).then_some(at as u16)
+                        })
+                        .collect();
+                    if kerned.is_empty() {
+                        continue;
+                    }
+                    glyphs.extend(
+                        coverage
+                            .iter()
+                            .filter(|glyph| kerned.contains(&first.get(*glyph)))
+                            .map(|glyph| glyph.to_u16()),
+                    );
+                }
+            }
+        }
+    }
+    glyphs.sort_unstable();
+    glyphs.dedup();
+    Arc::from(glyphs)
+}
+
 /// zgx patch: whether `font` has any of `DRAWABLE`.
 fn has_drawable_outlines(font: &FontRef<'_>) -> bool {
     DRAWABLE

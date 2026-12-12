@@ -220,6 +220,10 @@ pub struct FontSystem {
     /// zgx: by optical size too (0: the font's default).
     font_cache: HashMap<(fontdb::ID, fontdb::Weight, u16), Option<Arc<Font>>>,
 
+    /// zgx: each face's glyphs it kerns into a space (`space_kerned`), read
+    /// once a face asked for.
+    space_kerned: HashMap<fontdb::ID, Arc<[u16]>>,
+
     /// Sorted unique ID's of all Monospace fonts in DB
     monospace_font_ids: Vec<fontdb::ID>,
 
@@ -500,6 +504,7 @@ impl FontSystem {
             monospace_font_ids,
             per_script_monospace_font_ids,
             font_cache: HashMap::default(),
+            space_kerned: HashMap::default(),
             font_matches_cache: HashMap::default(),
             first_font: Vec::new(),
             first_fallback: Vec::new(),
@@ -660,6 +665,7 @@ impl FontSystem {
         self.line_pitches.clear();
         self.line_pitch_keys.clear();
         self.scanned.clear();
+        self.space_kerned.clear();
         #[cfg(feature = "std")]
         if let Some(platform) = &mut self.platform {
             platform.faces.clear();
@@ -816,6 +822,20 @@ impl FontSystem {
     /// Consume this [`FontSystem`] and return the locale and database.
     pub fn into_locale_and_db(self) -> (String, fontdb::Database) {
         (self.locale, self.db)
+    }
+
+    /// zgx: the glyphs face `id` kerns into a space after them, in order, if
+    /// any (SF's comma, full stop and ellipsis, closer by up to a pixel at
+    /// 24 px): a word ending in one before a space is shaped with the space
+    /// (`ShapeWord::build_spaced`), as Blink shapes such a face's runs whole
+    /// rather than word by word (`HasSpaceInLigaturesOrKerning`).
+    pub fn space_kerned(&mut self, id: fontdb::ID) -> Option<Arc<[u16]>> {
+        let db = &self.db;
+        let glyphs = self
+            .space_kerned
+            .entry(id)
+            .or_insert_with(|| space_kerned(db, id));
+        (!glyphs.is_empty()).then(|| glyphs.clone())
     }
 
     /// Get a font by its ID and weight.
@@ -1342,4 +1362,35 @@ mod han_locale_tests {
             assert_eq!(han_locale(locale), han, "{locale}");
         }
     }
+}
+
+/// zgx: the glyphs face `id` kerns into a space (`FontSystem::space_kerned`).
+/// A file's are kept for the process, so new font systems don't read a
+/// system face's `GPOS` again: files don't change under a running app.
+#[cold]
+fn space_kerned(db: &fontdb::Database, id: fontdb::ID) -> Arc<[u16]> {
+    let scan = || {
+        db.with_face_data(id, |data, index| {
+            skrifa::FontRef::from_index(data, index)
+                .map_or_else(|_| Arc::from([]), |face| super::kerns_into_space(&face))
+        })
+        .unwrap_or_else(|| Arc::from([]))
+    };
+    #[cfg(feature = "std")]
+    if let Some(face) = db.face(id) {
+        if let fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) = &face.source {
+            type Files = std::collections::HashMap<(std::path::PathBuf, u32), Arc<[u16]>>;
+            static FILES: std::sync::Mutex<Option<Files>> = std::sync::Mutex::new(None);
+            let key = (path.clone(), face.index);
+            if let Some(glyphs) = FILES.lock().ok().and_then(|files| files.as_ref()?.get(&key).cloned()) {
+                return glyphs;
+            }
+            let glyphs = scan();
+            if let Ok(mut files) = FILES.lock() {
+                files.get_or_insert_with(Default::default).insert(key, glyphs.clone());
+            }
+            return glyphs;
+        }
+    }
+    scan()
 }
