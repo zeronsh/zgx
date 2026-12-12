@@ -12762,6 +12762,9 @@ impl GpuRenderer {
                             } else {
                                 32
                             };
+                            // Whether one is sharp: the box drawn by the
+                            // corners module then (`SHARP_SHADOW_LINES`).
+                            let mut sharp = false;
                             // CSS's order: the first on top, so it draws last.
                             for shadow in style.shadows().iter().take(shown).rev() {
                                 // A negative spread shrinks the box, as CSS's does.
@@ -12793,12 +12796,15 @@ impl GpuRenderer {
                                     0.,
                                 );
                                 let sigma = shadow.blur_radius.max(0.001);
+                                sharp |= shadow.blur_radius <= 0.;
                                 let curved = continuous
                                     && scene.corner_curve(item.id) == CornerCurve::Continuous;
                                 // Its box blurred read from its corners' tile
                                 // in the atlas (draw.wgsl's shadow), but a
-                                // continuous corner's, which isn't CSS's.
-                                let (tile, at) = match curved {
+                                // continuous corner's, which isn't CSS's, and a
+                                // sharp one's (a square box's fits one), whose
+                                // edge the corners module ramps.
+                                let (tile, at) = match curved || shadow.blur_radius <= 0. {
                                     true => (0., [0.; 2]),
                                     false => self.shadow_tile(
                                         decoration::shadow_tile_corners(
@@ -13098,6 +13104,10 @@ impl GpuRenderer {
                                     fill_shading =
                                         self.continuous_box(&mut quads, start, fill_shading, true);
                                 }
+                            }
+                            if sharp {
+                                fill_shading =
+                                    self.continuous_box(&mut quads, start, fill_shading, false);
                             }
                         }
                     }
@@ -23810,12 +23820,31 @@ const REACH_LINES: [(&str, &str); 3] = [
         ),
     ),
 ];
+/// draw.wgsl's line shading a box shadow's blur, and what it becomes for a
+/// sharp one (`sigma` the least, 0.001), whose box the corners module draws
+/// (`render_flat_taking`'s `sharp`): antialiased over a device pixel across
+/// its edge, as Chrome's is (and draw.wgsl's `rounded`), where the erfc of
+/// so small a sigma stepped on whichever side of a pixel's centre the edge
+/// fell. (Not over its slopes' sum, as a box's own edge: round a corner
+/// that reached pixels past the shadow, which its damage doesn't. Here, not
+/// in draw.wgsl: there it cost a frame of dense cards without a shadow 2.2%
+/// of the GPU's time.)
+const SHARP_SHADOW_LINES: [(&str, &str); 1] = [(
+    wgsl_text!("     color.a*=0.5-0.5*e;\n"),
+    wgsl_text!(
+        "     color.a*=select(0.5-0.5*e,saturate(0.5-distance*viewport.z),v.shape.z<.0015);\n"
+    ),
+)];
 /// The module of `Shading::Continuous`: draw.wgsl, its corners those of
-/// continuous.wgsl where `shape.w` asks, and reaching past the middle where
-/// they do (reach.wgsl).
+/// continuous.wgsl where `shape.w` asks, reaching past the middle where
+/// they do (reach.wgsl), and its sharp box shadows' edges antialiased.
 pub(crate) fn continuous_source() -> String {
     let mut source = wgsl!("draw.wgsl").to_owned();
-    for (line, continuous) in REACH_LINES.into_iter().chain(CONTINUOUS_LINES) {
+    for (line, continuous) in REACH_LINES
+        .into_iter()
+        .chain(CONTINUOUS_LINES)
+        .chain(SHARP_SHADOW_LINES)
+    {
         assert!(
             source.matches(line).count() == 1,
             "draw.wgsl's corner line: {line}"
