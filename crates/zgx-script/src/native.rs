@@ -294,6 +294,12 @@ pub mod extra {
     /// ([`super::flag::STYLED`]), as one given a style's state (`tag::STATE_*`
     /// on a style) is.
     pub const FOLLOW: u16 = 0xF016;
+    /// A style made once (`zgx_style_new`, a [`zgx::style::Styles`] a node
+    /// of its kind would have from the properties it was made of), taken
+    /// whole by each node given it first, before its own properties: what
+    /// rows that look alike share instead of each writing and reading its
+    /// properties.
+    pub const STYLE: u16 = 0xF017;
     /// The first area's first property: area `n`'s are `0xF000 + n * 0x100..`
     /// (`areas`).
     pub const AREA: u16 = 0xF100;
@@ -922,6 +928,12 @@ impl Plain<'_> {
             let mut shaped = false;
             for p in own {
                 match p.prop {
+                    extra::STYLE if p.a != 0 => {
+                        // SAFETY: the caller's: a style `zgx_style_new`
+                        // made, live while trees given it build.
+                        let made = unsafe { &*(p.a as usize as *const zgx::style::Styles) };
+                        *view.styles_mut() = made.clone();
+                    }
                     extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
                         // SAFETY: a function of this type, the caller's.
                         let f: Callback =

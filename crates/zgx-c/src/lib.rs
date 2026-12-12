@@ -85,6 +85,51 @@ pub unsafe extern "C" fn zgx_view_build(tree: *const RawTree) -> *mut View {
     Box::into_raw(Box::new(unsafe { zgx_script::native::build(&*tree) }))
 }
 
+/// A style made once from `props` as a node of `kind` (a row, column,
+/// div, text or button) takes them, for nodes of that kind to take whole
+/// (`extra::STYLE`, first): freed by `zgx_style_free` once no tree being
+/// built holds it.
+///
+/// # Safety
+/// `props` holds `len` properties, live for the call.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_style_new(kind: u16, props: *const RawProp, len: usize) -> *mut c_void {
+    let node = RawNode {
+        kind,
+        flags: 0,
+        props: 0,
+        props_len: len as u32,
+        kids: 0,
+        kids_len: 0,
+    };
+    let tree = RawTree {
+        nodes: &node,
+        nodes_len: 1,
+        props,
+        props_len: len,
+        kids: std::ptr::null(),
+        kids_len: 0,
+    };
+    // SAFETY: the caller's.
+    let mut view = unsafe { zgx_script::native::build(&tree) };
+    let styles = std::mem::take(zgx::style::Styled::styles_mut(&mut view));
+    Box::into_raw(Box::new(styles)).cast()
+}
+/// Frees a style `zgx_style_new` made.
+///
+/// # Safety
+/// `style` came from `zgx_style_new`, is freed once, and no tree still
+/// building is given it.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_style_free(style: *mut c_void) {
+    if !style.is_null() {
+        // SAFETY: the caller's.
+        drop(unsafe { Box::from_raw(style.cast::<zgx::style::Styles>()) });
+    }
+}
+
 /// Takes back a view `zgx_view_build` made (an empty one for null).
 ///
 /// # Safety
