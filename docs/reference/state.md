@@ -148,7 +148,7 @@ end)
 
 `ui.background(path, arg)` runs work off the interface's thread: the module at `path` (from the script's directory, in a VM of its own) returns a function, called with a copy of `arg`, and the promise it returns settles with a copy of what that function returns. Neither side can reach the other's functions, tables or states, so what goes in and comes out is plain data (what JSON carries); the module's VM has no `ui` and is sandboxed. What it raises rejects the promise. On the desktop it runs on a thread of its own; nothing stops it there, so a cancelled task's run finishes on its own, its answer unheard. In a page, which has one thread, it runs at the page's next turn (after what the browser has queued, a frame drawn first), on the interface's thread: it mustn't block or loop waiting there, so split long work into runs that each end.
 
-```lua
+```luau
 -- work.luau
 return function(numbers: { number })
 	local sum = 0
