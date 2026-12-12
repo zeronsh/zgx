@@ -7649,15 +7649,19 @@ fn large_photos_in_small_cards_hold_their_cards_pixels() {
     let stats = gpu.render(&scene, &report.damage).unwrap();
     assert!(gpu.take_issues().is_empty(), "both drawn");
     assert_eq!(stats.image_uploads, 2);
-    // Stretched into 600 by 840 device pixels: held at 1120 by 840, its
-    // shape kept (3.8 MB each, not 48: two at 48 pass the budget).
+    // Stretched into 600 by 840 device pixels: held at Chrome's mip level
+    // for that size (cc's GetLevelForSize: halved while the next halving
+    // still covers the draw on both axes), 2000 by 1500, 12 MB each, not
+    // the 48 of the photo (two at 48 pass the budget). The GPU takes the
+    // last sample, as Chrome's does.
     let held = gpu.debug_cache_stats().image_bytes;
-    assert_eq!(held, 2 * 1120 * 840 * 4, "{held}");
+    assert_eq!(held, 2 * 2000 * 1500 * 4, "{held}");
     // Its card's red, top left: the photo, not a gap.
     let pixels = gpu.readback().unwrap();
     assert!(pixels[(20 * 1400 + 20) * 4..][..3].iter().any(|&c| c > 150));
     // Drawn three times as large: uploaded again, larger (its layer
-    // rasterizes at the nearest √2 step, 2.83).
+    // rasterizes at the nearest √2 step, 2.83, past 1500 tall: the photo's
+    // own size, level 0).
     scene.set_local_transform(
         first,
         LocalTransform {
@@ -7669,11 +7673,8 @@ fn large_photos_in_small_cards_hold_their_cards_pixels() {
     let report = scene.flush();
     let stats = gpu.render(&scene, &report.damage).unwrap();
     assert_eq!(stats.image_uploads, 1, "the larger one alone");
-    let zoomed = gpu.debug_cache_stats().image_bytes - 1120 * 840 * 4;
-    assert!(
-        zoomed > 3 * 1120 * 840 * 4 && zoomed < 4000 * 3000 * 4,
-        "{zoomed}"
-    );
+    let zoomed = gpu.debug_cache_stats().image_bytes - 2000 * 1500 * 4;
+    assert_eq!(zoomed, 4000 * 3000 * 4, "{zoomed}");
     // Back down: kept as it is (no churn): one node alone draws it, so no
     // mip levels either, nor an upload on a frame after.
     scene.set_local_transform(first, LocalTransform::IDENTITY);

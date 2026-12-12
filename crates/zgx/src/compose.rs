@@ -10986,7 +10986,7 @@ fn mount_image(
     source: Signal<Option<std::sync::Arc<crate::image::ImageData>>>,
     fit: Signal<crate::style::ImagePlacement>,
 ) {
-    use crate::scene::{Style, Transform};
+    use crate::scene::Style;
     let viewport = ui.container(
         root,
         Layout::Overlay,
@@ -11044,20 +11044,23 @@ fn mount_image(
                 ..Default::default()
             },
         );
+        // Placed by layout, not moved after it: the scene lands its edges
+        // on whole device pixels from where they lie in the window, as
+        // Chrome snaps an image's content rect (`ToPixelSnappedRect`), not
+        // from the box's own pixels (a picture a third of a pixel down in a
+        // box half a pixel down starts on the pixel above, as Chrome's).
         scene.set_style(
             bitmap,
             Style {
                 width: Some(image_width),
                 height: Some(image_height),
                 absolute: true,
+                margin: crate::scene::Insets {
+                    left: (width - image_width) * placement.position.0,
+                    top: (height - image_height) * placement.position.1,
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-        );
-        scene.set_transform(
-            bitmap,
-            Transform {
-                x: (width - image_width) * placement.position.0,
-                y: (height - image_height) * placement.position.1,
             },
         );
     });

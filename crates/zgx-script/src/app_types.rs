@@ -403,12 +403,34 @@ pub fn write_types_of(dir: &Path, sources: &[(PathBuf, String)]) -> Result<bool,
     }
     let text = definitions_with(sources, &manifests);
     let path = types_file(dir);
-    if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
-        return Ok(false);
+    match std::fs::read_to_string(&path) {
+        Ok(old) if old == text => return Ok(false),
+        // Written by a build with features this one is without: current
+        // but for their parts, it stays; stale, it isn't written without
+        // them (an app's committed types would lose them).
+        Ok(old) if !UNBUILT.1.is_empty() && UNBUILT.1.iter().any(|run| old.contains(run)) => {
+            if without_unbuilt(&old) == text {
+                return Ok(false);
+            }
+            return Err(CheckError::Unbuilt(path, UNBUILT.0.to_vec()));
+        }
+        _ => {}
     }
     std::fs::create_dir_all(path.parent().expect("a directory")).map_err(CheckError::Io)?;
     std::fs::write(&path, text).map_err(CheckError::Io)?;
     Ok(true)
+}
+
+include!(concat!(env!("OUT_DIR"), "/unbuilt.rs"));
+
+/// `text` (a types file) without the parts of features this build is
+/// without (`UNBUILT`), each a run of whole lines.
+fn without_unbuilt(text: &str) -> String {
+    let mut text = format!("\n{text}");
+    for run in UNBUILT.1 {
+        text = text.replace(&format!("\n{run}"), "\n");
+    }
+    text.split_off(1)
 }
 
 /// For a script's folder (`app_config::packages_for_folder`), the aliases
@@ -730,6 +752,39 @@ mod tests {
                 .unwrap()
                 .contains("pane: string")
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A types file a build with more features wrote (`audio`'s `sound`)
+    /// is never written over without them: left as it is while current but
+    /// for their parts, refused, saying which, once stale.
+    #[test]
+    fn a_fuller_builds_types_are_kept_or_refused_never_dropped() {
+        let Some(run) = UNBUILT.1.first() else {
+            return; // Built with every feature: nothing to drop.
+        };
+        let dir = std::env::temp_dir().join(format!("zgx-types-fuller-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("app.luau"),
+            r##"ui.theme.tokens { app = { card = "#fff" } }"##,
+        )
+        .unwrap();
+        assert!(write_types(&dir).unwrap());
+        let ours = std::fs::read_to_string(types_file(&dir)).unwrap();
+        // As the fuller build wrote it: this build's, with their part.
+        let fuller = format!("{ours}{run}");
+        std::fs::write(types_file(&dir), &fuller).unwrap();
+        assert!(!write_types(&dir).unwrap(), "current: left as it is");
+        assert_eq!(std::fs::read_to_string(types_file(&dir)).unwrap(), fuller);
+        std::fs::write(
+            dir.join("app.luau"),
+            r##"ui.theme.tokens { app = { card = "#fff", pane = "#000" } }"##,
+        )
+        .unwrap();
+        let refused = write_types(&dir).unwrap_err().to_string();
+        assert!(refused.contains(UNBUILT.0[0]), "{refused}");
+        assert_eq!(std::fs::read_to_string(types_file(&dir)).unwrap(), fuller);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1802,7 +1802,12 @@ fn filter_styles(
         };
         match at {
             Some(at) => node.props[at].1 = Source::Computed(f),
-            None => node.props.push((prop, Source::Computed(f))),
+            None => {
+                if prop == Prop::MaskImage {
+                    crate::node::mark_masked(node);
+                }
+                node.props.push((prop, Source::Computed(f)));
+            }
         }
     }
 }
@@ -4960,22 +4965,35 @@ fn styled(
             };
             // An image and a shader, from their box: a node with neither
             // takes this one branch.
-            let Some((bg_image, shader, params_only, pictures)) = extras.as_deref() else {
+            let Some((bg_image, css_mask, shader, params_only, pictures)) = extras.as_deref()
+            else {
                 return styles;
             };
             let image = bg_image.as_ref().and_then(|(src, fit, low)| {
                 match resolve(src, Ty::Str, None, &vm) {
-                    Some(Lit::Str(path)) => load_image(&vm, low, &path).map(|image| (image, *fit)),
+                    // CSS's gradients, as `background-image` takes them.
+                    Some(Lit::Str(text)) if text.contains("gradient(") => {
+                        zgx::decoration::CssGradient::parse_with(&text, &crate::node::parse_color)
+                            .map(Err)
+                    }
+                    Some(Lit::Str(path)) => {
+                        load_image(&vm, low, &path).map(|image| Ok((image, *fit)))
+                    }
                     _ => None,
                 }
             });
             let styles = match image {
-                Some((image, fit)) => styles.bg_image(image, fit),
+                Some(Ok((image, fit))) => styles.bg_image(image, fit),
+                Some(Err(gradient)) => styles.bg_css_gradient(gradient),
                 None => styles,
             };
             let styles = match (bg_image, pictures) {
                 (Some((_, _, low)), Some(pictures)) => with_pictures(styles, pictures, low, &vm),
                 _ => styles,
+            };
+            let styles = match css_mask.as_deref().and_then(|mask| mask.read(&vm)) {
+                Some(mask) => styles.css_mask(mask),
+                None => styles,
             };
             // A shader fill, with its literal parameters unless animated.
             match shader {
@@ -6262,6 +6280,7 @@ type ShaderFill = (
 /// style keeps them, with what it shows beside its image (`Pictures`).
 type Extras = (
     Option<BgImage>,
+    Option<Box<MaskSources>>,
     Option<ShaderFill>,
     Option<[[f32; 4]; 4]>,
     Option<Box<Pictures>>,
@@ -6276,7 +6295,13 @@ fn extras_of(
     node: &Node,
 ) -> Box<Extras> {
     let pictures = bg_image.as_ref().and_then(|_| pictures(node));
-    Box::new((bg_image, shader, params_only, pictures))
+    // CSS's mask layers: their four lists read together, as they change,
+    // their pictures loaded as a background image's are. (A masked node has
+    // a `bg_image`, its `false` at least: `node::mark_masked`.)
+    let css_mask = (bg_image.as_ref())
+        .filter(|_| node.press_flags & crate::node::MASKED != 0)
+        .and_then(|(_, _, low)| mask_sources(node, low));
+    Box::new((bg_image, css_mask, shader, params_only, pictures))
 }
 /// What a node shows beside its `bg_image` (boxed, as few nodes have any):
 /// its background layers and border image, and its image if the
@@ -6291,8 +6316,13 @@ struct Pictures {
 #[cold]
 #[inline(never)]
 fn pictures(node: &Node) -> Option<Box<Pictures>> {
-    let rare = node.rare.as_deref()?;
-    if rare.bg_layers.is_none() && rare.border_image.is_none() {
+    // (A masked node carries the `false` too: `node::mark_masked`.)
+    let masked = node.press_flags & crate::node::MASKED != 0;
+    let (layers, border) = match node.rare.as_deref() {
+        Some(rare) => (rare.bg_layers.as_ref(), rare.border_image.as_ref()),
+        None => (None, None),
+    };
+    if layers.is_none() && border.is_none() && !masked {
         return None;
     }
     let marked = node
@@ -6308,8 +6338,8 @@ fn pictures(node: &Node) -> Option<Box<Pictures>> {
         .map(|(_, source)| (resolve_owned(source), bg_fit(node)));
     Some(Box::new(Pictures {
         image,
-        layers: rare.bg_layers.as_ref().map(resolve_owned),
-        border: rare.border_image.as_ref().map(resolve_owned),
+        layers: layers.map(resolve_owned),
+        border: border.map(resolve_owned),
     }))
 }
 /// `node`'s `bg_fit`.
@@ -6391,7 +6421,7 @@ fn with_pictures(styles: Styles, pictures: &Pictures, low: &Lowering, vm: &Rc<Vm
                         paint(&LayerSource::Linear(*angle, stops.clone()))
                     }
                     GradientLit::Layers(list) => paint(&list.first()?.paint),
-                    GradientLit::Radial(_) => None,
+                    GradientLit::Radial(_) | GradientLit::Transform(_) => None,
                 },
                 _ => None,
             });
@@ -6445,7 +6475,7 @@ fn given_border_image<S: Styled>(s: S, paint: &crate::node::GradientLit) -> S {
             }
             _ => return s,
         },
-        GradientLit::Radial(_) => return s,
+        GradientLit::Radial(_) | GradientLit::Transform(_) => return s,
     };
     s.border_image(LayerPaint::Linear {
         angle: *angle,
@@ -7445,7 +7475,53 @@ fn resolve_style(source: &Owned, prop: Prop, scalar: Option<&Signal<f32>>, vm: &
         }
         return Some(lit);
     }
+    // A CSS transform tweened from one string to another, as CSS
+    // interpolates it.
+    if let Owned::Anim(Some(a), Some(b)) = source
+        && is_css_transform(prop)
+        && let Some(lit) = css_between(prop, a, b, scalar)
+    {
+        return Some(lit);
+    }
     resolve(source, prop.ty(), scalar, vm)
+}
+/// Whether `prop` is one of CSS's transform properties, which take text.
+fn is_css_transform(prop: Prop) -> bool {
+    matches!(
+        prop,
+        Prop::CssTransform
+            | Prop::CssTranslate
+            | Prop::Rotate
+            | Prop::Scale
+            | Prop::TransformOrigin
+    )
+}
+/// `prop` `scalar` of the way between the strings `a` and `b`
+/// (`zgx::css_transform::interpolate_property`); none where either isn't
+/// one of its values.
+#[cold]
+#[inline(never)]
+fn css_between(prop: Prop, a: &Value, b: &Value, scalar: Option<&Signal<f32>>) -> Option<Lit> {
+    let (Value::Str(a), Value::Str(b)) = (a, b) else {
+        return None;
+    };
+    let t = scalar?.get();
+    zgx::css_transform::interpolate_property(prop.name(), a, b, t)
+        .map(|parts| Lit::Gradient(Arc::new(crate::node::GradientLit::Transform(parts))))
+}
+/// `a` `t` of the way to `b` as `prop` takes them: a CSS transform's
+/// strings as CSS interpolates them, anything else as `mixed`.
+#[cfg(feature = "native")]
+pub(crate) fn mixed_style(prop: Prop, a: &Lit, b: &Lit, t: f32) -> Option<Lit> {
+    if is_css_transform(prop)
+        && let (Lit::Str(a), Lit::Str(b)) = (a, b)
+        && let Some(parts) = zgx::css_transform::interpolate_property(prop.name(), a, b, t)
+    {
+        return Some(Lit::Gradient(Arc::new(
+            crate::node::GradientLit::Transform(parts),
+        )));
+    }
+    mixed(a, b, t)
 }
 /// A textarea's code editor props (`highlight`, `decorations`,
 /// `current_line`, `tab`) as its editor takes them.
@@ -8517,10 +8593,12 @@ fn gradient_of(gradient: &crate::node::GradientLit) -> zgx::decoration::Gradient
             stops: radial.stops,
         },
         // (A list of tables lists no gradient: none.)
-        crate::node::GradientLit::Layers(_) => zgx::decoration::Gradient::Linear {
-            angle: 0.,
-            stops: Arc::from([]),
-        },
+        crate::node::GradientLit::Layers(_) | crate::node::GradientLit::Transform(_) => {
+            zgx::decoration::Gradient::Linear {
+                angle: 0.,
+                stops: Arc::from([]),
+            }
+        }
     }
 }
 /// `resolve` for a `ui.map`: out of line, as few styles have one, to keep
@@ -8543,7 +8621,7 @@ fn resolve(source: &Owned, ty: Ty, scalar: Option<&Signal<f32>>, vm: &Vm) -> Opt
         Owned::Map(spec) => mapped(spec, ty),
         // A colour or a number (most computed styles): read from what the
         // function returned as it is, without making a `Value` of it first.
-        Owned::Computed(f, cache) if matches!(ty, Ty::Color | Ty::Num) => {
+        Owned::Computed(f, cache) if matches!(ty, Ty::Color | Ty::Num | Ty::NumOrCss) => {
             // Copy short hex keys or parse other colours before leaving the call guard.
             let result = if matches!(ty, Ty::Color) {
                 vm.guard(vm.budget, || {
@@ -9124,6 +9202,59 @@ impl Told {
 fn unshown(vm: &Vm, why: String) {
     let warnings = (vm.lua.app_data_ref::<crate::node::Env>()).map(|env| env.warnings.clone());
     crate::warning(warnings.as_ref(), why);
+}
+
+/// A node's CSS mask props (`mask_image` and the lists with it), read
+/// together as any of them changes.
+struct MaskSources {
+    image: Owned,
+    size: Option<Owned>,
+    position: Option<Owned>,
+    repeat: Option<Owned>,
+    low: Rc<Lowering>,
+}
+#[cold]
+#[inline(never)]
+fn mask_sources(node: &Node, low: &Rc<Lowering>) -> Option<Box<MaskSources>> {
+    let source = |prop| {
+        (node.props.iter())
+            .find(|(p, _)| *p == prop)
+            .map(|(_, source)| resolve_owned(source))
+    };
+    Some(Box::new(MaskSources {
+        image: source(Prop::MaskImage)?,
+        size: source(Prop::MaskSize),
+        position: source(Prop::MaskPosition),
+        repeat: source(Prop::MaskRepeat),
+        low: low.clone(),
+    }))
+}
+impl MaskSources {
+    /// The mask they make now: `None` for an image zgx can't read (a list
+    /// it can't keeps its initial value, as CSS's do).
+    #[cold]
+    #[inline(never)]
+    fn read(&self, vm: &Rc<Vm>) -> Option<zgx::decoration::CssMask> {
+        let text = |source: &Owned| match resolve(source, Ty::Str, None, vm) {
+            Some(Lit::Str(text)) => Some(text),
+            _ => None,
+        };
+        let mut mask = zgx::decoration::CssMask::parse_with(
+            &text(&self.image)?,
+            &crate::node::parse_color,
+            &mut |src| load_image(vm, &self.low, src),
+        )?;
+        if let Some(size) = self.size.as_ref().and_then(text) {
+            mask.set_size(&size);
+        }
+        if let Some(position) = self.position.as_ref().and_then(text) {
+            mask.set_position(&position);
+        }
+        if let Some(repeat) = self.repeat.as_ref().and_then(text) {
+            mask.set_repeat(&repeat);
+        }
+        Some(mask)
+    }
 }
 
 /// `view`, showing a cached picture (a box's `bg_image`): as it unmounts,
@@ -10759,16 +10890,40 @@ pub(crate) fn apply_all<S: Styled>(mut s: S, lits: &[(Prop, Lit)]) -> S {
     s
 }
 /// `apply_all` in place: a view moved in and out of each setter, or of
-/// this, is 632 bytes copied twice.
+/// this, is 632 bytes copied twice. Inlined: out of line in `styled`, the
+/// call cost every node more than its loop (+210k instructions in
+/// `library-scroll`).
+#[inline(always)]
 pub(crate) fn apply_in(styles: &mut Styles, lits: &[(Prop, Lit)]) {
+    let mut transforms = false;
     for (prop, lit) in lits {
-        if !is_transform(*prop) {
-            apply(&mut *styles, *prop, lit);
+        match is_transform(*prop) {
+            false => {
+                apply(&mut *styles, *prop, lit);
+            }
+            true => transforms = true,
         }
     }
     // Single corners refine the radius or corners set with them.
     if lits.iter().any(|(p, _)| is_corner(*p)) {
         refine_corners(styles, lits);
+    }
+    if transforms {
+        lits_transformed(styles, lits);
+    }
+}
+/// `lits`' transforms, set on `styles`: out of line, and only for literals
+/// with some (`literal_transform`'s result, moved about in `styled` before
+/// it was tested, cost every node).
+#[inline(never)]
+fn lits_transformed(styles: &mut Styles, lits: &[(Prop, Lit)]) {
+    // A transform's CSS text (`rotate = "x 45deg"`) is a style's own.
+    for (prop, lit) in lits {
+        if let Lit::Str(_) = lit
+            && is_transform(*prop)
+        {
+            apply(&mut *styles, *prop, lit);
+        }
     }
     let (translate, local) = literal_transform(lits);
     if translate.is_some() || local.is_some() {
@@ -10802,6 +10957,39 @@ fn align(v: &str) -> Align {
     }
 }
 
+/// What places a node in 3D, and a transform as CSS's text: few nodes
+/// set any (`apply`).
+#[cold]
+#[inline(never)]
+fn three_d<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
+    use Prop::*;
+    match (prop, lit) {
+        // CSS's `backface-visibility`: "hidden", nothing of it shows once
+        // its tilt turns it to face away.
+        (BackfaceVisibility, Lit::Str(v)) => s.backface_hidden(&**v == "hidden"),
+        // CSS's `perspective` property and `perspective-origin`.
+        (ChildPerspective, Lit::Num(v)) => s.child_perspective(*v),
+        (PerspectiveOrigin, Lit::Pair(x, y)) => s.perspective_origin(*x, *y),
+        // CSS's `transform-style`: "preserve-3d" keeps the children in 3D.
+        (TransformStyle, Lit::Str(v)) => s.preserve_3d(&**v == "preserve-3d"),
+        // CSS's `transform` ("translate(10px, 50%) rotate(15deg)"), its
+        // origin ("left 20px"), and the individual `translate`, `rotate` and
+        // `scale` as text ("x 45deg", "1 2").
+        (CssTransform, Lit::Str(css)) => s.css_transform(css),
+        (TransformOrigin, Lit::Str(css)) => s.css_transform_origin(css),
+        (CssTranslate, Lit::Str(css)) => s.css_translate(css),
+        (Rotate, Lit::Str(css)) => s.css_rotate(css),
+        (Scale, Lit::Str(css)) => s.css_scale(css),
+        // Between two of their strings (`ui.tween` from one to another).
+        (CssTransform | TransformOrigin | CssTranslate | Rotate | Scale, Lit::Gradient(g)) => {
+            match &**g {
+                crate::node::GradientLit::Transform(parts) => s.css_transform_parts(parts),
+                _ => s,
+            }
+        }
+        _ => s,
+    }
+}
 /// A grid's tracks, areas or flow, an item's area or lines, or `display`,
 /// checked as they came in (`node::lit`).
 #[cold]
@@ -11036,7 +11224,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             crate::node::GradientLit::Radial(radial) => {
                 s.bg_radial(radial.center, radial.radius, radial.stops)
             }
-            crate::node::GradientLit::Layers(_) => s,
+            crate::node::GradientLit::Layers(_) | crate::node::GradientLit::Transform(_) => s,
         },
         (TextColor, Lit::Color(c)) => s.text_color(*c),
         (Rounded, Lit::Num(v)) => s.rounded(*v),
@@ -11180,6 +11368,14 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             "continuous" => zgx::decoration::CornerCurve::Continuous,
             _ => zgx::decoration::CornerCurve::Circular,
         }),
+        // One arm for what places a node in 3D, and transforms as CSS's
+        // text, as for the layout texts above (`three_d`).
+        (
+            BackfaceVisibility | ChildPerspective | PerspectiveOrigin | TransformStyle
+            | CssTransform | TransformOrigin | CssTranslate,
+            _,
+        )
+        | (Rotate | Scale, Lit::Str(_) | Lit::Gradient(_)) => three_d(s, prop, lit),
         // `{ top, right, bottom, left }`; 0 keeps an edge sharp.
         (FadeSides, Lit::Corners(c)) => {
             s.fade_sides(c.top_left, c.top_right, c.bottom_right, c.bottom_left)
@@ -11202,17 +11398,24 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         // A native tree's (a script's are read apart, `node::RARE_FIELDS`).
         (BgLayers, Lit::Gradient(layers)) => given_layers(s, layers),
         (BorderImage, Lit::Gradient(paint)) => given_border_image(s, paint),
-        (BgImage | BgFit | BgLayers | BorderImage, _) => s,
+        // Read with the node's style (`image_sources`).
+        (
+            BgImage | BgFit | BgLayers | BorderImage | MaskImage | MaskSize | MaskPosition
+            | MaskRepeat,
+            _,
+        ) => s,
         (ObjectPosition, Lit::Pair(x, y)) => s.object_position(*x, *y),
+        // CSS's keywords: `crisp-edges` samples the nearest pixel as
+        // `pixelated` does in Chrome; `smooth` and `high-quality` as `auto`.
         (ImageRendering, Lit::Str(v)) => s.image_rendering(match &**v {
-            "pixelated" => zgx::image::ImageRendering::Pixelated,
+            "pixelated" | "crisp-edges" => zgx::image::ImageRendering::Pixelated,
             _ => zgx::image::ImageRendering::Auto,
         }),
         (Fit, Lit::Str(v)) => s.object_fit(match &**v {
             "contain" => ObjectFit::Contain,
             "cover" => ObjectFit::Cover,
             "none" => ObjectFit::None,
-            "scale_down" => ObjectFit::ScaleDown,
+            "scale_down" | "scale-down" => ObjectFit::ScaleDown,
             _ => ObjectFit::Fill,
         }),
         (Cursor, Lit::Str(v)) => s.cursor(cursor(v)),

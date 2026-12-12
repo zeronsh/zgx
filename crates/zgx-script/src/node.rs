@@ -57,6 +57,7 @@ pub(crate) struct Node {
     pub shaders: Option<Box<Shaders>>,
     /// `window_drag = true` (`WINDOW_DRAG`) and `focus_on_press = false`
     /// (`KEEPS_FOCUS`): rare, tested together where the node is styled.
+    /// Also `IN_PLACE`, and `MASKED` for a node with a `mask_image`.
     pub press_flags: u8,
     /// `selectable = true`: the pointer selects the text in it (`false`
     /// keeps a part of a selectable node out).
@@ -2216,6 +2217,24 @@ pub(crate) const KEEPS_FOCUS: u8 = 2;
 /// `Node::press_flags`: a node holding another in its place where scripts
 /// add (`lower::in_place`): never a target itself.
 pub(crate) const IN_PLACE: u8 = 4;
+/// `Node::press_flags`: it has a `mask_image` (`RARE_FIELDS`), read with
+/// its background image (`mark_masked`).
+pub(crate) const MASKED: u8 = 8;
+/// Marks `node` as having a `mask_image`: `MASKED`, and a `bg_image` of
+/// `false`, as background layers have, so that the one scan
+/// `lower::styled` makes for a background image finds its mask too.
+pub(crate) fn mark_masked(node: &mut Node) {
+    let marked = node.press_flags & MASKED != 0
+        || node
+            .rare
+            .as_deref()
+            .is_some_and(|rare| rare.bg_layers.is_some() || rare.border_image.is_some());
+    node.press_flags |= MASKED;
+    if !marked {
+        node.props
+            .push((Prop::BgImage, Source::Lit(Lit::Bool(false))));
+    }
+}
 
 /// A node's tooltip (`tooltip`, `tooltip_placement`).
 #[derive(Default, Clone)]
@@ -2393,6 +2412,13 @@ pub(crate) enum GradientLit {
     /// Background layers (`bg_layers`, `Ty::Layers`): here, not in a `Lit`
     /// of their own, for the same reason.
     Layers(Arc<[LayerLit]>),
+    /// A CSS transform property's value between two (`transform`,
+    /// `translate`, `rotate`, `scale`, `transform_origin` tweened from one
+    /// string to another), as CSS interpolates it: here, not in a `Lit` of
+    /// its own, for the same reason (as `Lit::Transform` it cost every
+    /// styled node a drop call per literal: +70k instructions in
+    /// `library-scroll`).
+    Transform(zgx::css_transform::CssTransform),
 }
 // By hand: a derived `eq` comparing layers inline grew `Lit`'s, which
 // styles compare on every node.
@@ -2402,6 +2428,7 @@ impl PartialEq for GradientLit {
             (GradientLit::Linear(a, s), GradientLit::Linear(b, t)) => a == b && s == t,
             (GradientLit::Radial(a), GradientLit::Radial(b)) => a == b,
             (GradientLit::Layers(a), GradientLit::Layers(b)) => layers_eq(a, b),
+            (GradientLit::Transform(a), GradientLit::Transform(b)) => a == b,
             _ => false,
         }
     }
@@ -2597,6 +2624,8 @@ pub(crate) enum Ty {
     Corners,
     /// Wrapping: a boolean, or `"balance"`.
     Wrap,
+    /// A number, or CSS's text (`rotate = "x 45deg"`, `scale = "1 2"`).
+    NumOrCss,
     /// Background layers (`bg_layers`): a list of tables, each a
     /// `gradient` or a `bg_image` with its `bg_clip`, `bg_size`...
     Layers,
@@ -2617,7 +2646,10 @@ macro_rules! props {
             }
             /// Numbers, lengths and colors interpolate; the rest switch.
             pub(crate) fn animatable(self) -> bool {
-                matches!(self.ty(), Ty::Num | Ty::Color | Ty::Pair | Ty::Len | Ty::Tracks)
+                matches!(
+                    self.ty(),
+                    Ty::Num | Ty::NumOrCss | Ty::Color | Ty::Pair | Ty::Len | Ty::Tracks
+                )
             }
             pub fn ty(self) -> Ty {
                 match self { $(Prop::$variant => Ty::$ty),* }
@@ -2695,8 +2727,8 @@ props! {
     // Transforms: after layout, about `origin` (fractions of the node).
     // Together, so that `is_transform` is one range.
     "x" => X: Num, "y" => Y: Num,
-    "scale" => Scale: Num, "scale_x" => ScaleX: Num, "scale_y" => ScaleY: Num,
-    "rotate" => Rotate: Num, "skew" => Skew: Num, "skew_x" => SkewX: Num, "skew_y" => SkewY: Num,
+    "scale" => Scale: NumOrCss, "scale_x" => ScaleX: Num, "scale_y" => ScaleY: Num,
+    "rotate" => Rotate: NumOrCss, "skew" => Skew: Num, "skew_x" => SkewX: Num, "skew_y" => SkewY: Num,
     "rotate_x" => RotateX: Num, "rotate_y" => RotateY: Num, "perspective" => Perspective: Num,
     "origin" => Origin: Pair,
     // After the transforms, so that the props before keep their numbers
@@ -2712,6 +2744,16 @@ props! {
     "border_image_width" => BorderImageWidth: Str, "border_image_repeat" => BorderImageRepeat: Str,
     "bg_attachment" => BgAttachment: Str,
     "isolation" => Isolation: Str,
+    "mask_image" => MaskImage: Str, "mask_size" => MaskSize: Str,
+    "mask_position" => MaskPosition: Str, "mask_repeat" => MaskRepeat: Str,
+    "backface_visibility" => BackfaceVisibility: Str,
+    "child_perspective" => ChildPerspective: Num,
+    "perspective_origin" => PerspectiveOrigin: Pair,
+    "transform_style" => TransformStyle: Str,
+    // CSS's `transform`, `transform-origin` and `translate`, as written.
+    "transform" => CssTransform: Str,
+    "transform_origin" => TransformOrigin: Str,
+    "translate" => CssTranslate: Str,
 }
 
 /// Per-script data the `ui` library reads.
@@ -3920,7 +3962,10 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
     if let Value::Str(s) = value
         && let Some(name) = s.strip_prefix('$')
         && !name.is_empty()
-        && matches!(ty, Ty::Color | Ty::Num | Ty::Len | Ty::Shadow | Ty::Str)
+        && matches!(
+            ty,
+            Ty::Color | Ty::Num | Ty::NumOrCss | Ty::Len | Ty::Shadow | Ty::Str
+        )
     {
         return Some(Lit::Token(zgx::theme::token(name)));
     }
@@ -3933,6 +3978,9 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
         // `wrap = "balance"`: wrapped, its lines balanced.
         (Ty::Wrap, Value::Str(s)) if &**s == "balance" => Lit::Str(s.clone()),
         (Ty::Wrap, v) => Lit::Bool(v.truthy()),
+        // `rotate = "x 45deg"`: CSS's, as `transform`'s.
+        (Ty::NumOrCss, Value::Str(s)) => Lit::Str(s.clone()),
+        (Ty::NumOrCss, v) => Lit::Num(v.as_f64()? as f32),
         // An SVG's `tint`: the text colour the node inherits (see `lower`).
         (Ty::Color, Value::Str(s)) if s.eq_ignore_ascii_case("currentcolor") => Lit::Str(s.clone()),
         (Ty::Color, v) => Lit::Color(color_of(v)?),
@@ -4089,7 +4137,7 @@ fn source_linted(
             Ok(Source::Anim(ud.borrow::<AnimUd>()?.0.clone()))
         }
         mlua::Value::UserData(ud) if ud.is::<MapUd>() => match ty {
-            Ty::Num | Ty::Len => Ok(Source::Map(ud.borrow::<MapUd>()?.0.clone())),
+            Ty::Num | Ty::NumOrCss | Ty::Len => Ok(Source::Map(ud.borrow::<MapUd>()?.0.clone())),
             _ => Err(mlua::Error::runtime(format!(
                 "`{name}` doesn't take a number: ui.map gives one"
             ))),
@@ -5289,9 +5337,10 @@ fn style_key(name: &str) -> Option<Prop> {
     // As `fill_from`'s walk would: widget fields are read by their widgets.
     Prop::parse(name).filter(|_| !WIDGET_FIELDS.contains(&name) && !RARE_FIELDS.contains(&name))
 }
-/// Style properties a node keeps in `NodeRare`, read by name (an atom of
-/// their own would put them in `props`).
-const RARE_FIELDS: &[&str] = &["bg_layers", "border_image"];
+/// Style properties a node keeps in `NodeRare`, or marks in `press_flags`
+/// (`MASKED`), read by name (an atom of their own would put them in
+/// `props` unmarked).
+const RARE_FIELDS: &[&str] = &["bg_layers", "border_image", "mask_image"];
 impl Prop {
     /// The property `style_key` gave a string as its atom.
     fn of_atom(atom: i32) -> Option<Prop> {
@@ -5402,13 +5451,13 @@ fn fill_from(
                     .filter(|s| !s.starts_with('$'))
                     .and_then(parse_color)
                     .map(Lit::Color),
-                ty @ (Ty::Num | Ty::Len | Ty::Pair) => value.get::<StackNumber>()?.0.map(|n| {
-                    match ty {
-                        Ty::Num => Lit::Num(n as f32),
+                ty @ (Ty::Num | Ty::NumOrCss | Ty::Len | Ty::Pair) => {
+                    value.get::<StackNumber>()?.0.map(|n| match ty {
+                        Ty::Num | Ty::NumOrCss => Lit::Num(n as f32),
                         Ty::Len => Lit::Len(Length::Px(n as f32)),
                         _ => Lit::Pair(n as f32, n as f32),
-                    }
-                }),
+                    })
+                }
                 _ => None,
             };
             let source = match written {
@@ -5934,7 +5983,8 @@ fn fill_from(
                     // background image finds them.
                     Prop::BgLayers | Prop::BorderImage => {
                         let marked = node.rare().bg_layers.is_some()
-                            || node.rare().border_image.is_some();
+                            || node.rare().border_image.is_some()
+                            || node.press_flags & MASKED != 0;
                         let rare = node.rare_mut();
                         match prop {
                             Prop::BgLayers => rare.bg_layers = Some(source),
@@ -5943,6 +5993,10 @@ fn fill_from(
                         if !marked {
                             node.props.push((Prop::BgImage, Source::Lit(Lit::Bool(false))));
                         }
+                    }
+                    Prop::MaskImage => {
+                        mark_masked(node);
+                        node.props.push((prop, source));
                     }
                     _ => node.props.push((prop, source)),
                 }

@@ -824,6 +824,35 @@ impl LocalTransform {
         }
         map.then(Projective::from(Affine::translation(ox, oy)))
     }
+    /// `projective` before it is drawn flat: the 3D map CSS's transform
+    /// functions compose, which a parent's perspective then sees
+    /// (`viewed_map`). Flattened, it is `projective` (to rounding).
+    pub(crate) fn solid(&self, bounds: Rect) -> crate::affine::Solid {
+        use crate::affine::{Affine, Solid};
+        let skew = Affine {
+            b: self.skew.1.tan(),
+            c: self.skew.0.tan(),
+            ..Affine::IDENTITY
+        };
+        let flat = Affine::scale(self.scale.0, self.scale.1)
+            .then(skew)
+            .then(Affine::rotation(self.rotate));
+        let (ox, oy) = (
+            bounds.x + bounds.width * self.origin.0,
+            bounds.y + bounds.height * self.origin.1,
+        );
+        Solid::translation(-ox, -oy)
+            .then(Solid::flat(flat))
+            .then(Solid::rotate_y(self.rotate_y))
+            .then(Solid::rotate_x(self.rotate_x))
+            .then(Solid::perspective(self.perspective))
+            .then(Solid::translation(ox, oy))
+    }
+    /// Whether it turns the node out of its plane (`rotate_x`, `rotate_y`):
+    /// all a parent's perspective or a hidden back face can change.
+    pub(crate) fn tilted(&self) -> bool {
+        self.rotate_x != 0. || self.rotate_y != 0.
+    }
     /// Each nonfinite component takes its identity value, so equal writes
     /// compare equal (NaN never would).
     pub(crate) fn normalized(self) -> Self {
@@ -2307,7 +2336,7 @@ struct Node {
     style_writes: u32,
 }
 /// A node's local transform and zoom (`Node::local`).
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Local {
     transform: LocalTransform,
     /// Its subtree's lengths times this on screen (`Scene::set_zoom`).
@@ -2319,6 +2348,172 @@ struct Local {
     /// kept as either changes: one test where each step of a walk would
     /// compare the transform with the identity field by field.
     maps: bool,
+    /// Its back hidden (`Scene::set_backface_hidden`): turned to face away,
+    /// it shows nothing. Kept here, not in `LocalTransform`, which styles
+    /// and transitions copy whole.
+    backface_hidden: bool,
+    /// What it is seen with past its own transform, in a parent's
+    /// perspective or 3D (`Scene::place_seen`). None for almost every node.
+    seen: Option<Box<Seen>>,
+}
+impl Local {
+    /// Whether it shows nothing as `transform` turns it: its back hidden
+    /// and the tilt turning its front from the eye, as Chrome decides it
+    /// (the z scale of the inverse, cos `rotate_x` · cos `rotate_y`, below
+    /// 0; a flat mirror, a negative scale, faces the eye still).
+    /// (Seen from a parent's perspective or in 3D, `viewed_map` decides.)
+    #[inline(always)]
+    fn hides(&self, transform: &LocalTransform) -> bool {
+        self.backface_hidden
+            && self.seen.is_none()
+            && transform.rotate_x.cos() * transform.rotate_y.cos() < 0.
+    }
+    /// Whether it keeps this box through a turn by no transform at all:
+    /// what it holds is for a turn to come.
+    fn held(&self) -> bool {
+        self.backface_hidden || self.seen.is_some()
+    }
+    /// Whether it maps its subtree: transformed, zoomed, or in 3D with its
+    /// back hidden (its parent's turn may turn it away, `viewed_map`).
+    fn mapping(&self) -> bool {
+        !self.transform.is_identity()
+            || self.zoom != 1.
+            || self
+                .seen
+                .as_deref()
+                .is_some_and(|seen| (self.backface_hidden && seen.within) || seen.own.is_some())
+    }
+}
+/// A parent's perspective as its children see it: its distance, and where
+/// it looks from (`Scene::set_child_perspective`).
+type Viewer = (f32, (f32, f32));
+/// What a node is seen with past its own transform (`LocalTransform::solid`):
+/// its parent's eye (`Scene::set_child_perspective`) and, in a 3D context
+/// (`Scene::set_preserve_3d`), its parent's own 3D map and what that is
+/// seen with, all in layout points (the boxes as laid out, the parent's own
+/// translation taken out; the node's frame moves it on screen).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seen {
+    after: crate::affine::Solid,
+    /// Its parent keeps 3D (`preserve-3d`): the node is drawn in its
+    /// parent's plane, which `after` flattened maps to the screen, so its
+    /// map is given there (`viewed_map`).
+    within: bool,
+    /// Its own map in place of its `LocalTransform`'s, where a CSS
+    /// transform gives it one the box's size or a depth makes
+    /// (`Scene::set_css_transform`): in the box's own points (its top left
+    /// at 0, 0), made at its size as laid out.
+    own: Option<crate::affine::Solid>,
+}
+impl Seen {
+    /// The node's own 3D map at `bounds`: its CSS transform's, or its
+    /// `LocalTransform`'s.
+    fn own(&self, transform: &LocalTransform, bounds: Rect) -> crate::affine::Solid {
+        use crate::affine::Solid;
+        match self.own {
+            Some(own) => Solid::translation(-bounds.x, -bounds.y)
+                .then(own)
+                .then(Solid::translation(bounds.x, bounds.y)),
+            None => transform.solid(bounds),
+        }
+    }
+}
+/// `node`'s map at `bounds` (laid out at `node.bounds`, moved by its own
+/// translation) as it is seen (`Local::seen`): in its parent's
+/// perspective, and in a 3D context in its parent's plane, which its
+/// parent's map then takes to the screen, so it lands where its whole 3D
+/// map puts it. Shown as nothing (`hidden_map`) when its back is hidden and
+/// turned to the eye: Chrome's test on that whole map, the inverse's
+/// depth-to-depth factor below 0 (`Solid::back_facing`), as `Local::hides`
+/// alone can't. `Node::projective` calls it through a pointer, so it takes
+/// its arguments as it did without it.
+#[cold]
+#[inline(never)]
+fn viewed_map(node: &Node, bounds: Rect) -> crate::affine::Projective {
+    use crate::affine::Solid;
+    let Some(local) = node.local.as_deref() else {
+        return crate::affine::Projective::IDENTITY;
+    };
+    let transform = &local.transform;
+    let Some(seen) = local.seen.as_deref() else {
+        return transform.projective(bounds);
+    };
+    let (laid, own) = (node.bounds, node.transform);
+    // Untilted, it lies in its parent's plane: its map there is its own
+    // (unless its back may turn away with its parent's).
+    if !transform.tilted() && !(seen.within && local.backface_hidden) && seen.own.is_none() {
+        return transform.projective(bounds);
+    }
+    // Its parent's frame on screen: the node's place, less its own move
+    // and place in the parent.
+    let (x, y) = (bounds.x - laid.x - own.x, bounds.y - laid.y - own.y);
+    let after = Solid::translation(-x, -y)
+        .then(seen.after)
+        .then(Solid::translation(x, y));
+    let solid = seen.own(transform, bounds).then(after);
+    if local.backface_hidden && solid.back_facing() {
+        return hidden_map(transform, bounds).into();
+    }
+    let map = solid.flattened();
+    if !seen.within {
+        return map;
+    }
+    // In its parent's plane: where the parent's map takes it is where its
+    // own whole map does. (Its parent edge on: nowhere.)
+    match after.flattened().inverse() {
+        Some(parent) => map.then(parent),
+        None => hidden_map(transform, bounds).into(),
+    }
+}
+/// `Scene::raster_transform` of a node seen past its own transform: as
+/// its own, unless a CSS transform maps it (`Seen::own`), then its map's
+/// scale where its centre lands, where that magnifies (drawn smaller or turned, its raster is the box's own, as
+/// Chrome's is).
+#[cold]
+#[inline(never)]
+fn seen_raster(node: &Node) -> LocalTransform {
+    let local = node.local();
+    if !(node.local.as_deref())
+        .and_then(|local| local.seen.as_deref())
+        .is_some_and(|seen| seen.own.is_some())
+    {
+        return local;
+    }
+    let b = node.bounds;
+    let map = node.projective(b);
+    let (cx, cy) = (b.x + b.width / 2., b.y + b.height / 2.);
+    let w = map.w(cx, cy);
+    let (x, y) = map.point(cx, cy);
+    // The map's derivative there, its scale apart from its turn and skew
+    // (as `LocalTransform::magnification` takes it).
+    let derivative = crate::affine::Affine {
+        a: (map.a - x * map.px) / w,
+        b: (map.b - y * map.px) / w,
+        c: (map.c - x * map.py) / w,
+        d: (map.d - y * map.py) / w,
+        tx: 0.,
+        ty: 0.,
+    };
+    let magnification = crate::css_transform::decompose(derivative)
+        .map_or(1., |parts| parts.scale.0.abs().max(parts.scale.1.abs()));
+    match magnification > 1. && magnification.is_finite() {
+        true => LocalTransform {
+            scale: (magnification, magnification),
+            ..LocalTransform::IDENTITY
+        },
+        false => local,
+    }
+}
+/// What maps a node shown as nothing (`Local::hides`): all of it to its
+/// origin, as a scale of 0 does, so it and what it holds paint nothing and
+/// take no damage nor pointer by the paths every transform takes.
+#[cold]
+#[inline(never)]
+fn hidden_map(transform: &LocalTransform, bounds: Rect) -> crate::affine::Affine {
+    crate::affine::Affine::scale(0., 0.).around(
+        bounds.x + bounds.width * transform.origin.0,
+        bounds.y + bounds.height * transform.origin.1,
+    )
 }
 /// The nodes that may paint other than as plain items (isolated,
 /// transformed, an effect's layer, faded or an image with an effect), for
@@ -2345,6 +2540,58 @@ pub(crate) enum MadeMask {
     Gradient(crate::decoration::Gradient),
     /// `set_clip_path`'s.
     Clip(crate::decoration::CssClipPath),
+    /// `set_css_mask`'s.
+    Css(crate::decoration::CssMask),
+}
+/// A parent keeping 3D whose children cross: the order they paint in and
+/// each cut child's parts (`SeenMaps::sequences`, `SeenMaps::pieces`).
+type Split = (Vec<NodeId>, Vec<(NodeId, Vec<[f32; 4]>)>);
+/// Children of a parent keeping 3D past which `place_seen` orders them by
+/// their centres alone, not cut (`plane_split` compares each pair).
+const SPLIT_CHILDREN: usize = 64;
+/// `hits` each once, where it is first (topmost).
+#[cold]
+#[inline(never)]
+fn once_each(hits: &mut Vec<NodeId>) {
+    let mut seen: Vec<NodeId> = Vec::with_capacity(hits.len());
+    hits.retain(|hit| {
+        let first = !seen.contains(hit);
+        seen.push(*hit);
+        first
+    });
+}
+/// The parents `place_seen` last gave a paint sequence.
+fn cold_split_parents(scene: &Scene) -> impl Iterator<Item = NodeId> + '_ {
+    (scene.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+        .into_iter()
+        .flat_map(|seen| seen.sequences.keys().copied())
+}
+/// Parents seeing their children in perspective or keeping them in 3D, and
+/// those children (`ColdMaps::seen`).
+#[derive(Default)]
+struct SeenMaps {
+    /// Parents seeing their children in perspective (`set_child_perspective`):
+    /// its distance, and where it looks from, a fraction of the box.
+    perspectives: NodeMap<Viewer>,
+    /// Parents keeping their children in 3D (`set_preserve_3d`). Of `bool`
+    /// (each `true`), not `()`: a second caller of `NodeMap<()>`'s `insert`
+    /// took it out of `Ui::pend_label`, a call more on every label.
+    preserved: NodeMap<bool>,
+    /// What `place_seen` last gave each node it sees (`Local::seen`).
+    given: NodeMap<Seen>,
+    /// Children of a parent keeping 3D, placed from the farthest (0) as
+    /// `place_seen` last found them: the order they paint and hit in.
+    depth_ranks: NodeMap<u32>,
+    /// Nodes moved by a CSS transform the box's size or a depth makes
+    /// (`set_css_transform`), made at each one's size as it flushes.
+    css: NodeMap<Arc<crate::css_transform::CssTransform>>,
+    /// Parents keeping 3D whose children cross, the order they paint in
+    /// (`plane_split`): a child cut by another's plane is in it again for
+    /// each part (`Scene::paint_sequence`).
+    sequences: NodeMap<Box<[NodeId]>>,
+    /// Those cut children's parts, in the order they paint
+    /// (`Scene::paints_in_parts`).
+    pieces: NodeMap<Box<[[f32; 4]]>>,
 }
 /// A scroll view's question of its content, the answer, and the axes the
 /// answer sized (1 width, 2 height): `ColdMaps::scroll_naturals`.
@@ -2383,6 +2630,10 @@ struct ColdMaps {
     blend_bounds: Vec<NodeId>,
     /// Nodes that stick in their scroll view (`set_sticky`).
     sticky: NodeMap<Sticky>,
+    /// Parents seeing their children in perspective or keeping them in 3D,
+    /// and those children (`SeenMaps`). Behind a pointer: inline, its maps
+    /// would put every scene's `ColdMaps` a size class up.
+    seen: Option<Box<SeenMaps>>,
     /// Nodes whose translation rests on whole device pixels
     /// (`set_pixel_snap`), put on the pixel grid once a frame as it flushes
     /// (`snap_to_pixels`). Empty in most scenes, where that costs a length
@@ -2444,8 +2695,8 @@ struct ColdMaps {
     /// Text filled with a gradient (`set_text_gradient`).
     text_gradients: NodeMap<TextGradient>,
     /// Masks made at the flush for their boxes (`set_mask_gradient`,
-    /// `set_clip_path`), each with the size (and a clip's scale) its image
-    /// was last made at.
+    /// `set_clip_path`, `set_css_mask`), each with the size (and a clip's or
+    /// a CSS mask's scale) its image was last made at.
     mask_gradients: NodeMap<(MadeMask, (f32, f32, f32))>,
     /// The languages nodes say their text is in (`set_language`), for what
     /// they hold.
@@ -2770,7 +3021,20 @@ impl Node {
         let Some(local) = self.local.as_deref() else {
             return crate::affine::Projective::IDENTITY;
         };
-        let map = local.transform.projective(bounds);
+        if local.hides(&local.transform) {
+            return hidden_map(&local.transform, bounds).into();
+        }
+        let map = match local.seen.as_deref() {
+            None => local.transform.projective(bounds),
+            // Through a pointer: called directly, even out of line and
+            // cold, it changes how this function takes `bounds`, and its
+            // callers' walks with it.
+            Some(_) => {
+                let viewed: fn(&Node, Rect) -> crate::affine::Projective =
+                    std::hint::black_box(viewed_map);
+                viewed(self, bounds)
+            }
+        };
         match local.zoom {
             1. => map,
             zoom => then_zoom(map, bounds, zoom),
@@ -2782,6 +3046,9 @@ impl Node {
         let Some(local) = self.local.as_deref() else {
             return crate::affine::Affine::IDENTITY;
         };
+        if local.hides(&local.transform) {
+            return hidden_map(&local.transform, bounds);
+        }
         let matrix = local.transform.matrix(bounds);
         match local.zoom {
             1. => matrix,
@@ -2810,6 +3077,12 @@ impl Node {
         match &mut self.local {
             // Zoomed: it maps either way.
             Some(local) if local.zoom != 1. => local.transform = transform,
+            // Its back hidden, or seen from a parent's perspective: kept
+            // for a turn to come.
+            Some(local) if local.held() => {
+                local.transform = transform;
+                local.maps = local.mapping();
+            }
             _ if transform == LocalTransform::IDENTITY => self.local = None,
             Some(local) => {
                 local.transform = transform;
@@ -2821,21 +3094,59 @@ impl Node {
                     zoom: 1.,
                     placed: None,
                     maps: !transform.is_identity(),
+                    backface_hidden: false,
+                    seen: None,
                 }))
             }
         }
     }
     fn set_local_and_zoom(&mut self, transform: LocalTransform, zoom: f32) {
-        let local = Local {
+        let (backface_hidden, seen) = match self.local.as_deref_mut() {
+            Some(local) => (local.backface_hidden, local.seen.take()),
+            None => (false, None),
+        };
+        let held = backface_hidden || seen.is_some();
+        let mut local = Local {
             transform,
             zoom,
             placed: None,
-            maps: !transform.is_identity() || zoom != 1.,
+            maps: false,
+            backface_hidden,
+            seen,
         };
+        local.maps = local.mapping();
         match &mut self.local {
-            _ if transform == LocalTransform::IDENTITY && zoom == 1. => self.local = None,
+            _ if transform == LocalTransform::IDENTITY && zoom == 1. && !held => self.local = None,
             Some(old) => **old = local,
             None => self.local = Some(Box::new(local)),
+        }
+    }
+    /// What it is seen with (`Scene::place_seen`), held while it has a
+    /// local transform (made with one when it has none yet, the identity,
+    /// which maps nothing).
+    fn set_seen(&mut self, seen: Option<Seen>) {
+        match (&mut self.local, seen) {
+            (Some(local), seen) => {
+                local.seen = seen.map(Box::new);
+                local.maps = local.mapping();
+                if !local.held() && local.transform == LocalTransform::IDENTITY && local.zoom == 1.
+                {
+                    self.local = None;
+                }
+            }
+            (None, None) => {}
+            (None, Some(seen)) => {
+                let mut local = Local {
+                    transform: LocalTransform::IDENTITY,
+                    zoom: 1.,
+                    placed: None,
+                    maps: false,
+                    backface_hidden: false,
+                    seen: Some(Box::new(seen)),
+                };
+                local.maps = local.mapping();
+                self.local = Some(Box::new(local));
+            }
         }
     }
 }
@@ -5698,9 +6009,48 @@ impl Scene {
         let (_, bounds, clip, placement) = self.descend(id, transform, clip, placement);
         (bounds, clip, placement)
     }
+    /// `node`'s map for its box at `bounds` (`Node::projective`), its laid
+    /// out place first put on a whole device pixel at `pixel_scale`
+    /// (rounded, half away from zero), as Blink rounds a transformed box's
+    /// paint offset (`PaintOffsetTranslation`) and keeps its transform's own
+    /// translation: what it holds lands where Chrome's does.
+    #[inline(never)]
+    fn on_pixel_map(&self, node: &Node, bounds: Rect) -> crate::affine::Projective {
+        let map = node.projective(bounds);
+        let scale = self.pixel_scale;
+        if scale <= 0. {
+            return map;
+        }
+        // Its box as laid out, its own translation (a transform's, kept as
+        // it is) left out.
+        let snap = |v: f32| (v * scale).round() / scale - v;
+        let (dx, dy) = (
+            snap(bounds.x - node.transform.x),
+            snap(bounds.y - node.transform.y),
+        );
+        if dx == 0. && dy == 0. {
+            return map;
+        }
+        map.then(crate::affine::Projective::from(
+            crate::affine::Affine::translation(dx, dy),
+        ))
+    }
     /// `id`'s scale, rotation, skew and origin.
     pub fn local_transform(&self, id: NodeId) -> LocalTransform {
         self.node(id).local()
+    }
+    /// What `id`'s layer rasterizes for (its magnification and whether it
+    /// turns off the right angles): its `local_transform`, or for a CSS
+    /// transform made at its size (`set_css_transform`) the scale, turn and
+    /// skew its map has at its box's centre.
+    #[doc(hidden)]
+    #[inline]
+    pub fn raster_transform(&self, id: NodeId) -> LocalTransform {
+        let node = self.node(id);
+        match node.local.as_deref() {
+            Some(local) if local.seen.is_some() => seen_raster(node),
+            _ => node.local(),
+        }
     }
     /// Set scale, rotation, skew and origin, normalizing each nonfinite
     /// component to its identity value. Changes composite only: the subtree
@@ -5743,6 +6093,51 @@ impl Scene {
         self.geometry_revision = self.geometry_revision.wrapping_add(1);
         self.damage_subtree(id);
         self.invalidate(id, COMPOSITE);
+    }
+    /// Hide `id`'s back, as CSS `backface-visibility: hidden`: turned by
+    /// its tilt (`LocalTransform::rotate_x`, `rotate_y`) to face away, it
+    /// and its subtree show nothing and take no pointer (a card's two faces
+    /// back to back). Kept across transforms, a turn through none too.
+    #[doc(hidden)]
+    pub fn set_backface_hidden(&mut self, id: NodeId, hidden: bool) {
+        if !self.contains(id) || self.backface_hidden(id) == hidden {
+            return;
+        }
+        self.damage_subtree(id);
+        let node = self.node_mut(id);
+        match &mut node.local {
+            Some(local) => {
+                local.backface_hidden = hidden;
+                local.maps = local.mapping();
+            }
+            None => {
+                node.local = Some(Box::new(Local {
+                    transform: LocalTransform::IDENTITY,
+                    zoom: 1.,
+                    placed: None,
+                    maps: false,
+                    backface_hidden: true,
+                    seen: None,
+                }))
+            }
+        }
+        if let Some(local) = node.local.as_deref()
+            && !local.held()
+            && local.transform == LocalTransform::IDENTITY
+            && local.zoom == 1.
+        {
+            node.local = None;
+        }
+        self.sync_cold(id);
+        self.geometry_revision = self.geometry_revision.wrapping_add(1);
+        self.damage_subtree(id);
+        self.invalidate(id, COMPOSITE);
+    }
+    /// Whether `id`'s back is hidden (`set_backface_hidden`).
+    #[doc(hidden)]
+    pub fn backface_hidden(&self, id: NodeId) -> bool {
+        self.contains(id)
+            && (self.node(id).local.as_deref()).is_some_and(|local| local.backface_hidden)
     }
     /// `id`'s zoom (`set_zoom`): 1 unless set.
     pub fn zoom(&self, id: NodeId) -> f32 {
@@ -7203,6 +7598,57 @@ impl Scene {
             None => self.children_raw(node),
         }
     }
+    /// Whether layer `id` paints in parts, crossing another's plane in 3D
+    /// (`Scene::set_preserve_3d`): then each of its items is one part, its
+    /// `bounds` that part of its box, which a renderer cuts its composite
+    /// to (what it holds past its box's uncut sides is cut too).
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn paints_in_parts(&self, id: NodeId) -> bool {
+        (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+            .is_some_and(|seen| seen.pieces.contains_key(&id))
+    }
+    /// Whether any child in 3D paints in parts (`SeenMaps::sequences`).
+    #[inline]
+    fn paints_pieces(&self) -> bool {
+        (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+            .is_some_and(|seen| !seen.pieces.is_empty())
+    }
+    /// Each part of a child in 3D cut by another's plane its part of its
+    /// box as its bounds (`paints_in_parts`), its composites in the order
+    /// they paint. After the walk, which gives each the whole box.
+    #[cold]
+    #[inline(never)]
+    fn give_pieces(&self, items: &mut [PaintItem<'_>]) {
+        let Some(seen) = self.cold.as_ref().and_then(|cold| cold.seen.as_deref()) else {
+            return;
+        };
+        let mut given: Vec<(NodeId, usize)> = Vec::new();
+        for item in items {
+            let Some(pieces) = seen.pieces.get(&item.id).filter(|_| item.isolated) else {
+                continue;
+            };
+            let at = match given.iter_mut().find(|(id, _)| *id == item.id) {
+                Some((_, at)) => {
+                    *at += 1;
+                    *at
+                }
+                None => {
+                    given.push((item.id, 0));
+                    0
+                }
+            };
+            let Some(&piece) = pieces.get(at) else {
+                continue;
+            };
+            let b = item.bounds;
+            let (x0, y0) = (b.x + piece[0].max(0.), b.y + piece[1].max(0.));
+            let x1 = (b.x + piece[2].min(b.width)).max(x0);
+            let y1 = (b.y + piece[3].min(b.height)).max(y0);
+            item.bounds = Rect::new(x0, y0, x1 - x0, y1 - y0);
+        }
+    }
     /// How many nodes hit tests have visited so far: a test's measure of
     /// their work. Debug builds count; a release build says 0.
     #[doc(hidden)]
@@ -7624,7 +8070,7 @@ impl Scene {
                 (point, inherited_clip)
             } else {
                 // Clipped around it, or flattened to nothing, nothing in it is hit.
-                let Some(inverse) = node.projective(bounds).inverse() else {
+                let Some(inverse) = self.on_pixel_map(node, bounds).inverse() else {
                     continue;
                 };
                 if !inside(inherited_clip, point) {
@@ -7709,6 +8155,10 @@ impl Scene {
             hits.retain(|hit| !self.inert.iter().any(|inert| self.is_within(*hit, *inert)));
         }
         hits.reverse();
+        // A child cut in 3D paints, so is walked, once a part.
+        if POPUPS && self.paints_pieces() {
+            once_each(&mut hits);
+        }
         hits
     }
     /// `hit_test_walk` for a scene with hit targets (`set_hit_target`): the
@@ -7792,8 +8242,11 @@ impl Scene {
                 (point, inherited_clip)
             } else {
                 let projective = match local {
-                    Some(local) => local.projective(bounds),
-                    _ => node.projective(bounds),
+                    Some(local) => match node.local.as_deref() {
+                        Some(own) if own.hides(&local) => hidden_map(&local, bounds).into(),
+                        _ => local.projective(bounds),
+                    },
+                    _ => self.on_pixel_map(node, bounds),
                 };
                 // Clipped around it, or flattened to nothing, nothing in it is hit.
                 let Some(inverse) = projective.inverse() else {
@@ -7870,6 +8323,10 @@ impl Scene {
             hits.retain(|hit| !self.inert.iter().any(|inert| self.is_within(*hit, *inert)));
         }
         hits.reverse();
+        // A child cut in 3D paints, so is walked, once a part.
+        if POPUPS && self.paints_pieces() {
+            once_each(&mut hits);
+        }
         hits
     }
     /// The topmost node at `x`, `y`, containers included; call after
@@ -10094,7 +10551,16 @@ impl Scene {
                 || cold.languages.contains_key(&id)
                 || cold.drop_shadows.contains_key(&id)
                 || cold.authored_borders.contains_key(&id)
-        }) || self.has_own_text_shadows(id);
+                || cold.seen.as_deref().is_some_and(|seen| {
+                    seen.perspectives.contains_key(&id)
+                        || seen.preserved.contains_key(&id)
+                        || seen.depth_ranks.contains_key(&id)
+                        || seen.css.contains_key(&id)
+                        || seen.sequences.contains_key(&id)
+                        || seen.pieces.contains_key(&id)
+                })
+        }) || self.has_own_text_shadows(id)
+            || self.backface_hidden(id);
         self.set_special(id, COLD, cold);
     }
     /// Paint and hit `id` by `z` among its siblings, higher over lower, equal
@@ -10125,6 +10591,402 @@ impl Scene {
         // frame is due (`flush` reports damage only with a node dirty).
         self.damage_subtree(id);
         self.invalidate(id, PAINT);
+    }
+    /// See `id`'s children's tilts (`rotate_x`, `rotate_y`) from `distance`
+    /// points away, looking from `origin` (a fraction of its box, (0.5,
+    /// 0.5) its centre), as CSS's `perspective` and `perspective-origin`:
+    /// a child's nearer side shows larger, each from where it is in the
+    /// parent (a row of cards tilted alike shows each one turned to the eye
+    /// differently). `None` (or a distance not above 0): none.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn set_child_perspective(&mut self, id: NodeId, perspective: Option<Viewer>) {
+        let perspective = perspective.filter(|(distance, (x, y))| {
+            *distance > 0. && distance.is_finite() && x.is_finite() && y.is_finite()
+        });
+        let held = self
+            .cold
+            .as_ref()
+            .and_then(|cold| cold.seen.as_ref()?.perspectives.get(&id));
+        if held.copied() == perspective {
+            return;
+        }
+        let seen = self
+            .cold
+            .get_or_insert_default()
+            .seen
+            .get_or_insert_default();
+        match perspective {
+            Some(perspective) => seen.perspectives.insert(id, perspective),
+            None => seen.perspectives.remove(&id),
+        };
+        self.sync_cold(id);
+        // A frame is due: its children are seen anew as it flushes
+        // (`place_seen`).
+        self.invalidate(id, COMPOSITE);
+    }
+    /// Whether any node sees its children in perspective
+    /// (`set_child_perspective`).
+    pub(crate) fn has_child_perspectives(&self) -> bool {
+        (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+            .is_some_and(|seen| !seen.perspectives.is_empty())
+    }
+    /// Its children's perspective (`set_child_perspective`).
+    #[doc(hidden)]
+    pub fn child_perspective(&self, id: NodeId) -> Option<Viewer> {
+        self.cold
+            .as_ref()?
+            .seen
+            .as_ref()?
+            .perspectives
+            .get(&id)
+            .copied()
+    }
+    /// Keep `id`'s children in 3D (CSS's `transform-style: preserve-3d`):
+    /// each one's tilt composes with `id`'s own (and what `id` is seen
+    /// with) in 4×4 matrices, as one scene, rather than drawn flat in its
+    /// plane; they paint and hit from the farthest by their centres. (Not
+    /// Chrome's splitting of planes that cross.)
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn set_preserve_3d(&mut self, id: NodeId, preserve: bool) {
+        if self.preserves_3d(id) == preserve {
+            return;
+        }
+        let seen = (self.cold.get_or_insert_default().seen).get_or_insert_default();
+        match preserve {
+            true => seen.preserved.insert(id, true),
+            false => seen.preserved.remove(&id),
+        };
+        self.sync_cold(id);
+        self.invalidate(id, COMPOSITE);
+    }
+    /// Whether `id` keeps its children in 3D (`set_preserve_3d`).
+    #[doc(hidden)]
+    pub fn preserves_3d(&self, id: NodeId) -> bool {
+        (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+            .is_some_and(|seen| seen.preserved.contains_key(&id))
+    }
+    /// Whether any node keeps its children in 3D (`set_preserve_3d`).
+    pub(crate) fn has_preserved_3d(&self) -> bool {
+        (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+            .is_some_and(|seen| !seen.preserved.is_empty())
+    }
+    /// Move `id` by a CSS transform made at its size as it is laid out
+    /// (`CssTransform::solid`): one a percentage, an origin in points or a
+    /// depth (a tilt, `matrix3d`, `perspective()`) makes, which its
+    /// `LocalTransform` can't hold. In place of its `LocalTransform` while
+    /// set (`Seen::own`); `None` takes it back. A flat one the same at any
+    /// size is its `LocalTransform` instead (`CssTransform::flat_parts`).
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn set_css_transform(
+        &mut self,
+        id: NodeId,
+        css: Option<Arc<crate::css_transform::CssTransform>>,
+    ) {
+        let css = css.filter(|css| !css.is_empty());
+        if self.css_transform(id) == css.as_ref() {
+            return;
+        }
+        let seen = (self.cold.get_or_insert_default().seen).get_or_insert_default();
+        match css {
+            Some(css) => seen.css.insert(id, css),
+            None => seen.css.remove(&id),
+        };
+        self.sync_cold(id);
+        // Made at its size as it flushes (`place_seen`).
+        self.invalidate(id, COMPOSITE);
+    }
+    /// Whether any node has a CSS transform (`set_css_transform`).
+    pub(crate) fn has_css_transforms(&self) -> bool {
+        (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+            .is_some_and(|seen| !seen.css.is_empty())
+    }
+    /// Its CSS transform (`set_css_transform`).
+    #[doc(hidden)]
+    pub fn css_transform(&self, id: NodeId) -> Option<&Arc<crate::css_transform::CssTransform>> {
+        self.cold.as_ref()?.seen.as_ref()?.css.get(&id)
+    }
+    /// Give each child of a parent in perspective or keeping 3D what it is
+    /// seen with (`Seen`), its parent's box laid out as it is now, outer
+    /// parents first (a 3D parent's own goes into its children's); take it
+    /// back from those no longer. A change maps it anew. A 3D parent's
+    /// children are put in order from the farthest.
+    #[cold]
+    #[inline(never)]
+    fn place_seen(&mut self) {
+        use crate::affine::Solid;
+        let Some(cold) = self.cold.as_ref().and_then(|cold| cold.seen.as_deref()) else {
+            return;
+        };
+        let level = |mut id: NodeId| {
+            let mut level = 0u32;
+            while let Some(parent) = self.node(id).parent {
+                (id, level) = (parent, level + 1);
+            }
+            level
+        };
+        // A node's own 3D map: its CSS transform's, made at its size, or
+        // its `LocalTransform`'s.
+        let own_map = |id: NodeId| {
+            let node = self.node(id);
+            let b = node.bounds;
+            match cold.css.get(&id) {
+                Some(css) => Solid::translation(-b.x, -b.y)
+                    .then(css.solid((b.width, b.height)))
+                    .then(Solid::translation(b.x, b.y)),
+                None => (node.local.as_deref())
+                    .map_or(LocalTransform::IDENTITY, |l| l.transform)
+                    .solid(b),
+            }
+        };
+        let mut parents: Vec<(u32, NodeId)> = (cold.perspectives.keys())
+            .chain(cold.preserved.keys())
+            .filter(|id| self.contains(**id))
+            .map(|id| (level(*id), *id))
+            .collect();
+        parents.sort_by_key(|(level, id)| (*level, id.index));
+        parents.dedup();
+        let mut wanted: NodeMap<Seen> = NodeMap::default();
+        let mut orders: Vec<(NodeId, Vec<NodeId>)> = Vec::new();
+        // Each parent keeping 3D: its paint sequence and its cut children's
+        // parts, where any child is cut.
+        let mut split: Vec<(NodeId, Option<Split>)> = Vec::new();
+        for (_, parent) in parents {
+            let node = self.node(parent);
+            let b = node.bounds;
+            let eye =
+                cold.perspectives
+                    .get(&parent)
+                    .map_or(Solid::IDENTITY, |&(distance, origin)| {
+                        let at = (b.x + b.width * origin.0, b.y + b.height * origin.1);
+                        Solid::translation(-at.0, -at.1)
+                            .then(Solid::perspective(distance))
+                            .then(Solid::translation(at.0, at.1))
+                    });
+            let within = cold.preserved.contains_key(&parent);
+            let after = match within {
+                // Its own tilt, then what it is seen with (its own move
+                // taken out, as its children's frames hold it).
+                true => {
+                    let own = node.transform;
+                    let outer = wanted.get(&parent).map_or(Solid::IDENTITY, |seen| {
+                        Solid::translation(own.x, own.y)
+                            .then(seen.after)
+                            .then(Solid::translation(-own.x, -own.y))
+                    });
+                    eye.then(own_map(parent)).then(outer)
+                }
+                false => eye,
+            };
+            let children = self.children(parent);
+            for &child in children {
+                wanted.insert(
+                    child,
+                    Seen {
+                        after,
+                        within,
+                        own: None,
+                    },
+                );
+            }
+            if within && children.len() <= SPLIT_CHILDREN {
+                // Farthest first, as Chrome orders them (`plane_split`):
+                // a child crossing another's plane twice, a part on each
+                // side, where it can be cut.
+                let planes: Vec<crate::plane_split::Plane> = (children.iter())
+                    .map(|&child| {
+                        let b = self.node(child).bounds;
+                        crate::plane_split::Plane {
+                            map: Solid::translation(b.x, b.y)
+                                .then(own_map(child))
+                                .then(after),
+                            size: (b.width as f64, b.height as f64),
+                            cuttable: self.is_layer(child)
+                                && !cold.preserved.contains_key(&child)
+                                && self.stack_level(child) == 0,
+                        }
+                    })
+                    .collect();
+                let parts = crate::plane_split::order(&planes);
+                let mut order: Vec<NodeId> = Vec::with_capacity(children.len());
+                for part in &parts {
+                    if !order.contains(&children[part.index]) {
+                        order.push(children[part.index]);
+                    }
+                }
+                if parts.len() > children.len() {
+                    let sequence = parts.iter().map(|part| children[part.index]).collect();
+                    let pieces = (children.iter().enumerate())
+                        .filter(|(index, _)| parts.iter().filter(|p| p.index == *index).count() > 1)
+                        .map(|(index, &child)| {
+                            let crops = parts.iter().filter(|p| p.index == index);
+                            (child, crops.map(|p| p.crop).collect())
+                        })
+                        .collect();
+                    split.push((parent, Some((sequence, pieces))));
+                } else {
+                    split.push((parent, None));
+                }
+                orders.push((parent, order));
+            } else if within {
+                // Farthest first: by how near each one's centre comes.
+                let mut by_depth: Vec<(f64, NodeId)> = (children.iter())
+                    .map(|&child| {
+                        let b = self.node(child).bounds;
+                        let solid = own_map(child).then(after);
+                        (
+                            solid.depth_at(b.x + b.width * 0.5, b.y + b.height * 0.5),
+                            child,
+                        )
+                    })
+                    .collect();
+                by_depth.sort_by(|a, b| a.0.total_cmp(&b.0));
+                orders.push((parent, by_depth.into_iter().map(|(_, id)| id).collect()));
+                split.push((parent, None));
+            }
+        }
+        for (&id, css) in &cold.css {
+            if !self.contains(id) {
+                continue;
+            }
+            let b = self.node(id).bounds;
+            let seen = wanted.entry(id).or_insert(Seen {
+                after: Solid::IDENTITY,
+                within: false,
+                own: None,
+            });
+            seen.own = Some(css.solid((b.width, b.height)));
+        }
+        let gone = (cold.given.keys())
+            .filter(|id| !wanted.contains_key(*id))
+            .map(|id| (*id, None));
+        let changes: Vec<(NodeId, Option<Seen>)> = (wanted.iter())
+            .filter(|(id, seen)| cold.given.get(*id) != Some(*seen))
+            .map(|(id, seen)| (*id, Some(*seen)))
+            .chain(gone)
+            .collect();
+        // Children no longer in 3D, in order again as written.
+        let unranked: Vec<NodeId> = (cold.depth_ranks.keys())
+            .filter(|id| !wanted.get(*id).is_some_and(|seen| seen.within))
+            .copied()
+            .collect();
+        for (id, seen) in changes {
+            if let Some(maps) = self.cold.as_mut().and_then(|cold| cold.seen.as_deref_mut()) {
+                match seen {
+                    Some(seen) => maps.given.insert(id, seen),
+                    None => maps.given.remove(&id),
+                };
+            }
+            if !self.contains(id) {
+                continue;
+            }
+            self.damage_subtree(id);
+            // Counted as transformed as its map comes and goes, as a local
+            // transform is (`set_local_transform`).
+            let was = self.node(id).transformed();
+            self.node_mut(id).set_seen(seen);
+            match (was, self.node(id).transformed()) {
+                (false, true) => self.transformed += 1,
+                (true, false) => self.transformed -= 1,
+                _ => {}
+            }
+            self.geometry_revision = self.geometry_revision.wrapping_add(1);
+            self.damage_subtree(id);
+            self.invalidate(id, COMPOSITE);
+        }
+        let mut restacked: Vec<NodeId> = Vec::new();
+        for id in unranked {
+            if let Some(maps) = self.cold.as_mut().and_then(|cold| cold.seen.as_deref_mut()) {
+                maps.depth_ranks.remove(&id);
+            }
+            if let Some(parent) = self.contains(id).then(|| self.node(id).parent).flatten() {
+                restacked.push(parent);
+            }
+        }
+        for (parent, order) in orders {
+            let maps = (self.cold.get_or_insert_default().seen).get_or_insert_default();
+            let moved = order
+                .iter()
+                .enumerate()
+                .any(|(rank, id)| maps.depth_ranks.get(id) != Some(&(rank as u32)));
+            if moved {
+                for (rank, id) in order.iter().enumerate() {
+                    maps.depth_ranks.insert(*id, rank as u32);
+                }
+                for id in &order {
+                    self.sync_cold(*id);
+                }
+                restacked.push(parent);
+            }
+        }
+        // Parents whose children no longer cross, or no longer keep 3D.
+        let kept: Vec<NodeId> = (cold_split_parents(self))
+            .filter(|parent| !split.iter().any(|(id, _)| id == parent))
+            .collect();
+        split.extend(kept.into_iter().map(|parent| (parent, None)));
+        for (parent, wanted) in split {
+            if self.set_split(parent, wanted) {
+                restacked.push(parent);
+            }
+        }
+        restacked.sort_by_key(|id| id.index);
+        restacked.dedup();
+        for parent in restacked {
+            if self.contains(parent) {
+                self.restack(parent);
+                self.damage_subtree(parent);
+            }
+        }
+    }
+    /// Give `parent` keeping 3D its children's paint sequence and their
+    /// parts where any is cut (`plane_split`), or none: whether that
+    /// changed, which repaints it.
+    #[cold]
+    #[inline(never)]
+    fn set_split(&mut self, parent: NodeId, wanted: Option<Split>) -> bool {
+        let Some(maps) = self.cold.as_mut().and_then(|cold| cold.seen.as_deref_mut()) else {
+            return false;
+        };
+        let same = match (&wanted, maps.sequences.get(&parent)) {
+            (None, None) => true,
+            (Some((sequence, pieces)), Some(held)) => {
+                **held == **sequence
+                    && (pieces.iter()).all(|(child, crops)| {
+                        maps.pieces.get(child).is_some_and(|c| **c == **crops)
+                    })
+            }
+            _ => false,
+        };
+        if same {
+            return false;
+        }
+        let held = maps.sequences.remove(&parent);
+        let mut touched: Vec<NodeId> = held.iter().flat_map(|s| s.iter().copied()).collect();
+        for child in &touched {
+            maps.pieces.remove(child);
+        }
+        if let Some((sequence, pieces)) = wanted {
+            touched.extend(sequence.iter().copied());
+            maps.sequences.insert(parent, sequence.into_boxed_slice());
+            for (child, crops) in pieces {
+                maps.pieces.insert(child, crops.into_boxed_slice());
+            }
+        }
+        touched.push(parent);
+        touched.sort_by_key(|id| id.index);
+        touched.dedup();
+        for id in touched {
+            if self.contains(id) {
+                self.sync_cold(id);
+            }
+        }
+        self.geometry_revision = self.geometry_revision.wrapping_add(1);
+        true
     }
     /// Keep `id` at `top` below the top of the scroll view around it once
     /// scrolling would take it past, inside its parent (CSS's `position:
@@ -10606,10 +11468,11 @@ impl Scene {
             })
         })
     }
-    /// Gradient masks' images (`set_mask_gradient`) and clip paths'
-    /// (`set_clip_path`), and gradient text's (`set_text_gradient`), made
-    /// again for nodes laid out at another size since (a clip's, at another
-    /// scale too): the gradient is the box's.
+    /// Gradient masks' images (`set_mask_gradient`), clip paths'
+    /// (`set_clip_path`) and CSS's masks (`set_css_mask`), and gradient
+    /// text's (`set_text_gradient`), made again for nodes laid out at another
+    /// size since (a clip's or a CSS mask's, at another scale too): the
+    /// gradient is the box's.
     #[cold]
     #[inline(never)]
     fn place_mask_gradients(&mut self) {
@@ -10629,6 +11492,7 @@ impl Scene {
             let key = match of {
                 MadeMask::Gradient(_) => (size.0, size.1, 0.),
                 MadeMask::Clip(_) => (size.0, size.1, scale),
+                MadeMask::Css(_) => (size.0, size.1, scale),
             };
             if *made == key {
                 continue;
@@ -10643,6 +11507,7 @@ impl Scene {
                     })
                 }
                 MadeMask::Clip(clip) => self.clip_mask(*id, clip, size, scale),
+                MadeMask::Css(mask) => mask.mask(size, scale),
             };
             self.set_mask(*id, mask);
         }
@@ -10790,23 +11655,35 @@ impl Scene {
             None => i32::from(cold.sticky.contains_key(&id)),
         }
     }
+    /// Where `id` paints among its siblings in 3D, from the farthest
+    /// (`place_seen`): 0 outside 3D.
+    fn depth_rank(&self, id: NodeId) -> u32 {
+        let Some(seen) = self.cold.as_ref().and_then(|cold| cold.seen.as_deref()) else {
+            return 0;
+        };
+        seen.depth_ranks.get(&id).copied().unwrap_or(0)
+    }
     /// `parent`'s paint order, once its children or their `z` change.
     #[cold]
     #[inline(never)]
     fn restack(&mut self, parent: NodeId) {
         self.finish_pending_children();
-        let order = {
+        let sequence = (self.cold.as_ref().and_then(|cold| cold.seen.as_deref()))
+            .and_then(|seen| seen.sequences.get(&parent))
+            .map(|sequence| sequence.to_vec());
+        let order = sequence.or_else(|| {
             let children = self.children_raw(self.tree_node(parent));
             children
                 .iter()
-                .any(|child| self.stack_level(*child) != 0)
+                .any(|child| self.stack_level(*child) != 0 || self.depth_rank(*child) != 0)
                 .then(|| {
                     let mut order = children.clone();
-                    // Stable: equal `z` stays in document order.
-                    order.sort_by_key(|child| self.stack_level(*child));
+                    // Stable: equal `z` stays in document order (in 3D, by
+                    // depth: `place_seen`).
+                    order.sort_by_key(|child| (self.stack_level(*child), self.depth_rank(*child)));
                     order
                 })
-        };
+        });
         // Painted, and hit, in another order (`interaction_revision`).
         self.geometry_revision = self.geometry_revision.wrapping_add(1);
         let maps = self.cold.get_or_insert_default();
@@ -10881,6 +11758,15 @@ impl Scene {
             maps.outline_styles.remove(&id);
             maps.corner_curves.remove(&id);
             maps.authored_borders.remove(&id);
+            if let Some(seen) = &mut maps.seen {
+                seen.perspectives.remove(&id);
+                seen.preserved.remove(&id);
+                seen.given.remove(&id);
+                seen.depth_ranks.remove(&id);
+                seen.css.remove(&id);
+                seen.sequences.remove(&id);
+                seen.pieces.remove(&id);
+            }
             if maps.corner_radii.remove(&id).is_some() {
                 self.corner_boxes -= 1;
                 // (`watch_kinds`, beside the maps borrowed.)
@@ -13835,7 +14721,7 @@ impl Scene {
         // A content blur starts a layer as a transform does: it spreads
         // what the layer paints, in the layer's space, and its own clip
         // applies inside, before the blur.
-        let matrix = node.projective(bounds);
+        let matrix = self.on_pixel_map(node, bounds);
         let spread = match node.filtered() {
             true => filter_spread(node.effects.filter_blur) * stretch(matrix),
             false => 0.,
@@ -18003,6 +18889,14 @@ impl Scene {
         {
             self.place_sticky();
         }
+        if (self.cold.as_ref().and_then(|cold| cold.seen.as_deref())).is_some_and(|seen| {
+            !seen.perspectives.is_empty()
+                || !seen.preserved.is_empty()
+                || !seen.given.is_empty()
+                || !seen.css.is_empty()
+        }) {
+            self.place_seen();
+        }
         if self
             .cold
             .as_ref()
@@ -20980,7 +21874,7 @@ macro_rules! layer_items_walk_impl {
             }
             // A transformed layer clips itself, inside, to its rotated box; a
             // blurred or masked one clips inside, before its effect.
-            let matrix = (isolated && transformed).then(|| node.projective(bounds));
+            let matrix = (isolated && transformed).then(|| scene.on_pixel_map(node, bounds));
             // A border pass (its border and outline over what it holds)
             // isn't cut by its own clip, as CSS doesn't cut an outline.
             let clip = match (isolated && (transformed || effect)) || border {
@@ -21219,6 +22113,11 @@ macro_rules! layer_items_walk_impl {
         // put right after the walk, which takes no check for them.
         if scene.has_outside_fade() {
             scene.outside_own_fades(&mut result);
+        }
+        // Parts of children cut in 3D, in a parent painting in its own
+        // order alone.
+        if $popups && scene.paints_pieces() {
+            scene.give_pieces(&mut result);
         }
         result
     }};
@@ -30325,6 +31224,59 @@ mod local_transform_tests {
             assert_eq!(t.projective(bounds).affine(), Some(t.matrix(bounds)));
         }
     }
+    /// A turned box laid out between device pixels lands on the next whole
+    /// one, as Chrome rounds a transformed box's paint offset; its own
+    /// translation stays as it is, and at a whole-pixel place, or a scale
+    /// that puts it on one, nothing moves.
+    #[test]
+    fn a_turned_box_lands_on_a_whole_device_pixel() {
+        let turned = |scale: f32, shift: (f32, f32)| {
+            let mut scene = Scene::new(200., 200.);
+            scene.set_pixel_scale(scale);
+            let holder = scene.append(
+                scene.root(),
+                NodeKind::Container(Layout::Overlay),
+                fixed(200., 200.),
+            );
+            let id = scene.append(
+                holder,
+                NodeKind::Container(Layout::Overlay),
+                fixed(40., 20.),
+            );
+            scene.set_transform(holder, Transform { x: 10., y: 25. });
+            scene.set_transform(
+                id,
+                Transform {
+                    x: shift.0,
+                    y: shift.1,
+                },
+            );
+            scene.set_local_transform(
+                id,
+                LocalTransform {
+                    rotate: 0.2,
+                    ..LocalTransform::IDENTITY
+                },
+            );
+            scene.flush();
+            let item = scene
+                .layer_items(None)
+                .into_iter()
+                .find(|item| item.id == id && item.isolated)
+                .unwrap();
+            // Where its centre lands (the turn's own origin).
+            let (x, y) = (10. + shift.0 + 20., 25. + shift.1 + 10.);
+            let (px, py) = item.projective().unwrap().point(x, y);
+            let hundredths = |v: f32| (v * 100.).round() / 100.;
+            (hundredths(px - x), hundredths(py - y))
+        };
+        // At 1.25x, (10, 25) is at (12.5, 31.25) device pixels: on (13, 31).
+        assert_eq!(turned(1.25, (0., 0.)), (0.4, -0.2));
+        // Its own translation of half a pixel is kept, the box still moved.
+        assert_eq!(turned(1.25, (0.4, 0.)), (0.4, -0.2));
+        assert_eq!(turned(1., (0., 0.)), (0., 0.));
+        assert_eq!(turned(2., (0., 0.)), (0., 0.));
+    }
     #[test]
     fn a_layer_in_perspective_has_its_whole_map_beside_the_affine_one() {
         let mut scene = Scene::new(200., 200.);
@@ -30350,6 +31302,49 @@ mod local_transform_tests {
         assert!(tilt.projective(bounds).affine().is_none());
         // The affine matrix is the map before the tilt (here none).
         assert_eq!(item.matrix(), Some(crate::affine::Affine::IDENTITY));
+    }
+    /// A back hidden (`set_backface_hidden`) takes no pointer (nor paints:
+    /// zgx-gpu's transforms tests) only where the tilt turns the face from the eye (`rotate_x`
+    /// or `rotate_y` past a quarter turn, not both), as Chrome decides it; a
+    /// flat mirror (a negative scale) faces the eye still. It stays through
+    /// a turn by no transform at all, and shown again shows the back.
+    #[test]
+    fn a_hidden_back_shows_nothing_only_facing_away() {
+        use std::f32::consts::PI;
+        let mut scene = Scene::new(200., 200.);
+        let id = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Overlay),
+            fixed(100., 100.),
+        );
+        let held = scene.append(id, NodeKind::Rect(Color(9, 9, 9, 255)), fixed(100., 100.));
+        let face = |rotate_x: f32, rotate_y: f32, scale: f32| LocalTransform {
+            rotate_x,
+            rotate_y,
+            scale: (scale, 1.),
+            ..LocalTransform::IDENTITY
+        };
+        let shows = |scene: &mut Scene| {
+            scene.flush();
+            scene.hit_test(50., 50.) == Some(held)
+        };
+        scene.set_backface_hidden(id, true);
+        for (transform, shown) in [
+            (face(0., PI, 1.), false),
+            (face(PI * 0.6, 0., 1.), false),
+            (face(PI, PI, 1.), true),
+            (face(0., PI * 0.4, 1.), true),
+            (face(0., 0., -1.), true),
+            (LocalTransform::IDENTITY, true),
+            (face(0., PI, 1.), false),
+        ] {
+            scene.set_local_transform(id, transform);
+            assert_eq!(shows(&mut scene), shown, "{transform:?}");
+        }
+        assert!(scene.backface_hidden(id));
+        scene.set_backface_hidden(id, false);
+        assert!(!scene.backface_hidden(id));
+        assert!(shows(&mut scene));
     }
     #[test]
     fn equal_and_normalized_writes_do_nothing() {

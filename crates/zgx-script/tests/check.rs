@@ -340,18 +340,9 @@ fn the_examples_types_files_are_what_zgx_types_writes() {
 /// with them all): what this build writes, if `text` is current.
 fn without_unbuilt(text: &str) -> String {
     let full = include_str!("../types/zgx.d.luau");
-    let mut runs: Vec<String> = Vec::new();
-    let mut run = String::new();
-    for (line, kept) in definitions::lines(full, built_with) {
-        match kept {
-            false => run.push_str(&line),
-            true if !run.is_empty() => runs.push(std::mem::take(&mut run)),
-            true => {}
-        }
-    }
-    runs.push(run);
+    let (_, runs) = definitions::unbuilt(full, built_with);
     let mut text = format!("\n{text}");
-    for run in runs.iter().filter(|run| !run.is_empty()) {
+    for run in &runs {
         text = text.replace(&format!("\n{run}"), "\n");
     }
     text.split_off(1)
