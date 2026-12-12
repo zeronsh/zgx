@@ -813,11 +813,20 @@ impl ShapedText {
                 return Some(Rect::new(0., run.line_top, 1., run.line_height));
             }
             let mut has_real = false;
-            for (start, end, x, w, rtl) in clusters_of(run.glyphs, offset) {
+            // Glyph by glyph, as most clusters are one: a cluster's extent
+            // (`cluster_around`) is taken only for the one the cursor is in,
+            // the same for each of its glyphs.
+            for glyph in run.glyphs {
+                if glyph.metadata == usize::MAX {
+                    continue;
+                }
                 has_real = true;
+                let start = offset + glyph.start;
+                let end = offset + glyph.end;
                 if cursor.byte_index < start || cursor.byte_index > end {
                     continue;
                 }
+                let (x, w, rtl) = cluster_around(run.glyphs, glyph);
                 let cluster = &self.text[start..end];
                 let count = cluster.graphemes(true).count().max(1);
                 let before = cluster
@@ -940,6 +949,47 @@ fn clusters_of(
             first.level.is_rtl(),
         ))
     })
+}
+
+/// The cluster `glyph` (one of `glyphs`) is in, as `clusters_of` gives
+/// it: its left, width and whether it runs right to left. Out of line:
+/// `caret` asks it only of the cluster the cursor is in, and keeps its loop
+/// over the rest as it was. A glyph alone, as most are, is answered by its
+/// neighbours alone (`merged_cluster` for the rest).
+#[inline(never)]
+fn cluster_around(
+    glyphs: &[cosmic_text::LayoutGlyph],
+    glyph: &cosmic_text::LayoutGlyph,
+) -> (f32, f32, bool) {
+    let at = (std::ptr::from_ref(glyph).addr() - glyphs.as_ptr().addr())
+        / size_of::<cosmic_text::LayoutGlyph>();
+    let same = |g: &cosmic_text::LayoutGlyph| {
+        g.start == glyph.start && g.end == glyph.end && g.metadata != usize::MAX
+    };
+    let before = at.checked_sub(1).and_then(|i| glyphs.get(i));
+    if !before.is_some_and(same) && !glyphs.get(at + 1).is_some_and(same) {
+        return (glyph.x, glyph.w, glyph.level.is_rtl());
+    }
+    merged_cluster(glyphs, at, same)
+}
+
+/// `cluster_around`'s cluster of more glyphs than one, `glyphs[at]`'s
+/// neighbours that are `same`.
+#[cold]
+#[inline(never)]
+fn merged_cluster(
+    glyphs: &[cosmic_text::LayoutGlyph],
+    at: usize,
+    same: impl Fn(&cosmic_text::LayoutGlyph) -> bool,
+) -> (f32, f32, bool) {
+    let glyph = &glyphs[at];
+    let (mut left, mut right) = (glyph.x, glyph.x + glyph.w);
+    let before = glyphs[..at].iter().rev().take_while(|g| same(g));
+    for g in before.chain(glyphs[at + 1..].iter().take_while(|g| same(g))) {
+        left = left.min(g.x);
+        right = right.max(g.x + g.w);
+    }
+    (left, right - left, glyph.level.is_rtl())
 }
 
 pub(crate) fn selection_in<'a>(
