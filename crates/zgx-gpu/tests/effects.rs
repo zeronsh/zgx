@@ -615,6 +615,54 @@ fn a_blurred_layers_drop_shadow_lies_under_its_box() {
     }
 }
 
+/// A drop shadow lies on whole device pixels from what casts it, its offset
+/// rounded down as Chrome's is: 3 points at 1.25x are 3 pixels, not 3.75
+/// (a column a quarter covered before it), and -3 are -4.
+#[test]
+fn a_drop_shadows_offset_rounds_down_to_device_pixels() {
+    let _gpu_fixture = gpu_fixture();
+    let scale = 1.25;
+    let side = (SIZE as f32 * scale) as u32;
+    for (direct, mut gpu) in renderers() {
+        for (offset, from) in [(3., 53), (-3., 46)] {
+            let mut scene = scene();
+            scene.set_pixel_scale(scale);
+            // A 40-point square 40 points in: pixels 50 to 100 across.
+            let caster = rect(&mut scene, 40., 20., (40., 40.), RED);
+            scene.set_drop_shadow(
+                caster,
+                Some(DropShadow {
+                    offset: Transform { x: offset, y: 60. },
+                    blur: 0.,
+                    color: Color(0, 255, 0, 255),
+                }),
+            );
+            gpu.resize(side, side);
+            gpu.set_scale_factor(scale);
+            scene.flush();
+            gpu.render(&scene, &[Rect::new(0., 0., SIZE as f32, SIZE as f32)])
+                .unwrap();
+            let p = gpu.readback().unwrap();
+            // Rows 100 to 150 are the shadow's, across 50 pixels from `from`.
+            let row: Vec<u8> = (from - 2..from + 53)
+                .map(|x| p[((120 * side + x) * 4 + 1) as usize])
+                .collect();
+            let expected: Vec<u8> = (from - 2..from + 53)
+                .map(|x| match (from..from + 50).contains(&x) {
+                    true => 255,
+                    false => 0,
+                })
+                .collect();
+            // Within 2 of it: Direct3D 11 leaves 1 past an edge on a pixel.
+            let near = row.iter().zip(&expected).all(|(a, e)| a.abs_diff(*e) <= 2);
+            assert!(
+                near,
+                "direct={direct}, offset {offset}: {row:?}, not {expected:?}"
+            );
+        }
+    }
+}
+
 /// A drop-shadowed caster half out of its clip, then, in one frame, its
 /// child resized (its ink worked out again) and the caster moved wholly out
 /// of the clip: its shadow, still inside, still draws (the paint walk culls
