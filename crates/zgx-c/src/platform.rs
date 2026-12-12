@@ -537,18 +537,20 @@ pub unsafe extern "C" fn zgx_open_folder(
     unsafe { ask(Dialog::Folder, picker, done, data, user) }
 }
 
-// HTTP requests (`ui.fetch`).
-#[cfg(feature = "fetch")]
+// HTTP requests (`ui.fetch`) and WebSockets: in a browser always, through
+// the page.
+#[cfg(any(feature = "fetch", target_arch = "wasm32"))]
 mod fetch;
-#[cfg(feature = "fetch")]
+#[cfg(any(feature = "fetch", target_arch = "wasm32"))]
 pub use fetch::*;
-#[cfg(feature = "socket")]
+#[cfg(any(feature = "socket", target_arch = "wasm32"))]
 mod socket;
-#[cfg(feature = "socket")]
+#[cfg(any(feature = "socket", target_arch = "wasm32"))]
 pub use socket::*;
 
 // What the system asks the app to open (`ui.on_open`).
 mod opens;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use opens::opened;
 pub use opens::{OpenFn, zgx_on_open, zgx_on_open_release, zgx_open_urls};
 
