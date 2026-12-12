@@ -331,7 +331,12 @@ impl FontFeatures {
             Ok(at) => settings[at].1 = value,
             Err(at) => settings.insert(at, (tag, value)),
         }
-        Self::noted(settings)
+        // Its other tags were noted as these were made: only `tag` is new.
+        let made = Self::made_bit(tag);
+        if made != 0 {
+            MADE.fetch_or(made, std::sync::atomic::Ordering::Relaxed);
+        }
+        Self(Some(settings.into()))
     }
     /// The value of one of zgx's own tags (`_` and three letters), if set.
     /// The settings are sorted, so zgx's tags lie together: after any
