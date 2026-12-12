@@ -2234,12 +2234,178 @@ struct BlurredCoverage {
     size: (u32, u32),
     reach: u32,
 }
-/// `coverage` (`width` by `height`, 0 to 255) blurred by a Gaussian of
-/// `sigma` pixels: averaged down by a power of two first where sigma would
-/// span more than four texels, so its taps stay few however wide it is
-/// (up to 64 pixels a texel: a glyph's).
-fn blur_coverage(coverage: &[f32], size: (u32, u32), sigma: f32) -> BlurredCoverage {
-    blur_coverage_by::<64>(coverage, size, sigma)
+/// `coverage` (`width` by `height`, 0 to 255) blurred as Chrome blurs a
+/// text shadow's glyph: Skia's mask blur (`SkMaskBlurFilter`; a glyph's
+/// mask is blurred on the CPU, `GrBlurUtils`' small-blur path), a discrete
+/// Gaussian under a sigma of 2 pixels and three box blurs from 2
+/// (`MaskBlur`). Blurred at the device's pixels, then averaged down by a
+/// power of two where sigma spans more than four texels, so a wide blur's
+/// cell stays small (up to 64 pixels a texel): averaged and drawn
+/// filtered, it spreads a little wider than Chrome's (Skia keeps a blurred
+/// glyph's mask whole to a sigma of 32), where whole it took the glyph atlas
+/// from 4 to 16 MB for a page of shadowed text at 2x.
+fn blur_coverage(coverage: &[f32], (width, height): (u32, u32), sigma: f32) -> BlurredCoverage {
+    let plan = MaskBlur::of(sigma);
+    let mut step = 1u32;
+    while sigma / step as f32 > 4. && step < 64 {
+        step *= 2;
+    }
+    let reach = plan.reach().div_ceil(step) * step;
+    let size = (
+        (width + 2 * reach).div_ceil(step) * step,
+        (height + 2 * reach).div_ceil(step) * step,
+    );
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    let mut pixels = vec![0f32; w * h];
+    for (row, line) in coverage.chunks_exact(width as usize).enumerate() {
+        let at = (row + reach as usize) * w + reach as usize;
+        pixels[at..at + line.len()].copy_from_slice(line);
+    }
+    let (mut line, mut out) = (vec![0f32; w.max(h)], vec![0f32; w.max(h)]);
+    for row in pixels.chunks_exact_mut(w) {
+        plan.blur(row, &mut out[..w]);
+        row.copy_from_slice(&out[..w]);
+    }
+    for column in 0..w {
+        for (y, texel) in line[..h].iter_mut().enumerate() {
+            *texel = pixels[y * w + column];
+        }
+        plan.blur(&line[..h], &mut out[..h]);
+        for (y, &texel) in out[..h].iter().enumerate() {
+            pixels[y * w + column] = texel;
+        }
+    }
+    let (tw, th) = (w / step as usize, h / step as usize);
+    let area = (step * step) as f32;
+    let mut texels = vec![0f32; tw * th];
+    for (y, row) in pixels.chunks_exact(w).enumerate() {
+        let to = &mut texels[y / step as usize * tw..][..tw];
+        for (x, &value) in row.iter().enumerate() {
+            to[x / step as usize] += value / area;
+        }
+    }
+    BlurredCoverage {
+        alpha: texels
+            .iter()
+            .map(|&a| a.round().clamp(0., 255.) as u8)
+            .collect(),
+        texels: (tw as u32, th as u32),
+        size,
+        reach,
+    }
+}
+/// Skia's mask blur of a sigma (`SkMaskBlurFilter`), one line at a time:
+/// none under a third of a pixel, a discrete Gaussian under 2 (Lindeberg's,
+/// by Bessel functions: `SkGaussFilter`, its taps to the last over 1%),
+/// from 2 three boxes of the window SVG's spec gives, an even one's two
+/// apart a pixel and the third a pixel wider, so the three are centred.
+enum MaskBlur {
+    None,
+    Gauss(Vec<f32>),
+    Boxes([(i32, i32); 3]),
+}
+impl MaskBlur {
+    fn of(sigma: f32) -> MaskBlur {
+        let sigma = f64::from(sigma.min(135.));
+        if sigma < 1. / 3. {
+            return MaskBlur::None;
+        }
+        if sigma < 2. {
+            return MaskBlur::Gauss(gauss_taps(sigma));
+        }
+        let window =
+            ((sigma * 3. * (2. * std::f64::consts::PI).sqrt() / 4. + 0.5).floor() as i32).max(1);
+        let half = window / 2;
+        MaskBlur::Boxes(match window % 2 {
+            1 => [(-half, half); 3],
+            _ => [(-half, half - 1), (1 - half, half), (-half, half)],
+        })
+    }
+    /// How far it spreads a pixel, each way.
+    fn reach(&self) -> u32 {
+        match self {
+            MaskBlur::None => 0,
+            MaskBlur::Gauss(taps) => taps.len() as u32 - 1,
+            MaskBlur::Boxes(boxes) => boxes.iter().map(|b| b.1 as u32).sum(),
+        }
+    }
+    /// `from` blurred into `to` (as long), nothing past its ends.
+    fn blur(&self, from: &[f32], to: &mut [f32]) {
+        match self {
+            MaskBlur::None => to.copy_from_slice(from),
+            MaskBlur::Gauss(taps) => {
+                let n = from.len() as isize;
+                for (i, out) in to.iter_mut().enumerate() {
+                    let i = i as isize;
+                    let mut sum = from[i as usize] * taps[0];
+                    for (k, &tap) in taps.iter().enumerate().skip(1) {
+                        let k = k as isize;
+                        if i - k >= 0 {
+                            sum += from[(i - k) as usize] * tap;
+                        }
+                        if i + k < n {
+                            sum += from[(i + k) as usize] * tap;
+                        }
+                    }
+                    *out = sum;
+                }
+            }
+            MaskBlur::Boxes(boxes) => {
+                let mut line = from.to_vec();
+                let mut sums = vec![0f32; from.len() + 1];
+                for &(low, high) in boxes {
+                    for (i, &value) in line.iter().enumerate() {
+                        sums[i + 1] = sums[i] + value;
+                    }
+                    let n = line.len() as i32;
+                    let width = (high - low + 1) as f32;
+                    for (i, out) in line.iter_mut().enumerate() {
+                        // Pixel i takes those from i - high to i - low.
+                        let start = (i as i32 - high).clamp(0, n) as usize;
+                        let end = (i as i32 - low + 1).clamp(0, n) as usize;
+                        *out = (sums[end] - sums[start]) / width;
+                    }
+                }
+                to.copy_from_slice(&line);
+            }
+        }
+    }
+}
+/// The discrete Gaussian of `sigma` under 2 (Lindeberg's: e^-t I_n(t), t its
+/// variance), as Skia's `SkGaussFilter` takes it: taps from the middle out
+/// to the last over 1%, made to sum to 1 (the middle's taking the slop).
+fn gauss_taps(sigma: f64) -> Vec<f32> {
+    let var = sigma * sigma;
+    let bessel = |order: u32| {
+        let quarter = var * var / 4.;
+        let (mut sum, mut factor) = match order {
+            0 => (1., 1.),
+            _ => (var / 2., var / 2.),
+        };
+        let mut k = 1.;
+        while factor > 1e-6 {
+            factor *= quarter / (k * (k + f64::from(order)));
+            sum += factor;
+            k += 1.;
+        }
+        sum
+    };
+    let d = var.exp();
+    let mut b = vec![bessel(0), bessel(1)];
+    let mut gauss = vec![b[0] / d, b[1] / d];
+    let mut n = 1;
+    while gauss[n] > 0.01 {
+        let next = -(2. * n as f64 / var) * b[n] + b[n - 1];
+        b.push(next);
+        gauss.push(next / d);
+        n += 1;
+    }
+    gauss.truncate(n);
+    let sides: f64 = gauss.iter().skip(1).rev().map(|g| 2. * g).sum();
+    let total = sides + gauss[0];
+    let mut taps: Vec<f64> = gauss.iter().map(|g| g / total).collect();
+    taps[0] = 1. - taps.iter().skip(1).rev().map(|g| 2. * g).sum::<f64>();
+    taps.into_iter().map(|t| t as f32).collect()
 }
 /// `blur_coverage`, averaged down by up to `MAX_STEP` pixels a texel: a
 /// canvas shadow's blur, which a script sizes, has no bound of its own, so
@@ -25506,11 +25672,12 @@ mod dx12_fill_pin {
 #[cfg(test)]
 mod shadow_blur_tests {
     use super::{blur_coverage, shadow_sigma};
-    /// A blur spreads a glyph's coverage three sigmas out and keeps all of
-    /// it, at its own size and averaged down for a wide one; its middle is
-    /// lighter, its reach has some.
+    /// A blur spreads a glyph's coverage two to three and a quarter sigmas
+    /// out (as far as Skia's kernel reaches) and keeps all of it, at its own
+    /// size and averaged down for a wide one; its middle is lighter, its
+    /// reach has some.
     #[test]
-    fn a_blurred_glyph_keeps_its_coverage_and_reaches_three_sigmas() {
+    fn a_blurred_glyph_keeps_its_coverage_and_reaches_past_two_sigmas() {
         // (A glyph about as large as its blur: a far wider one spreads its
         // coverage thinner than an 8-bit alpha keeps.)
         for (sigma, (width, height)) in [(1.5f32, (4u32, 6u32)), (3., (6, 9)), (20., (24, 32))] {
@@ -25518,7 +25685,7 @@ mod shadow_blur_tests {
             let blurred = blur_coverage(&coverage, (width, height), sigma);
             let step = blurred.size.0 / blurred.texels.0;
             assert_eq!(step, blurred.size.1 / blurred.texels.1);
-            assert!(blurred.reach as f32 >= sigma * 3., "{sigma}");
+            assert!(blurred.reach as f32 >= sigma * 2., "{sigma}");
             assert!(blurred.size.0 >= width + 2 * blurred.reach);
             let total: f32 = (blurred.alpha.iter())
                 .map(|&a| f32::from(a) * (step * step) as f32)
@@ -25528,7 +25695,47 @@ mod shadow_blur_tests {
             let middle = blurred.alpha
                 [(blurred.texels.1 / 2 * blurred.texels.0 + blurred.texels.0 / 2) as usize];
             assert!(middle < 255, "sigma {sigma}: lighter in the middle");
-            assert!(sigma < 4. || step > 1, "a wide blur is averaged down");
+            assert!(sigma <= 4. || step > 1, "a wide blur is averaged down");
+        }
+    }
+    /// A shadow's blur is Skia's, as Chrome blurs a text shadow's glyphs: a
+    /// line of coverage spreads across as Skia's kernel does, as far and as
+    /// wide. Under a sigma of 2 a discrete Gaussian (taps to the last over
+    /// 1%: at 1, two each side, a variance of 0.83), from 2 three boxes
+    /// (at 2 of 4, 4 and 5 pixels: 5 each side, a variance of 4.5; at 4 of
+    /// 8, 8 and 9: 11 each side, 17.17). A sampled Gaussian reached three
+    /// sigmas, its variance sigma squared.
+    #[test]
+    fn a_blur_spreads_as_skias_mask_blur() {
+        for (sigma, reach, variance) in [(1f32, 2, 0.83f32), (2., 5, 4.5), (4., 11, 17.17)] {
+            let width = 40;
+            let blurred = blur_coverage(&vec![255f32; width], (width as u32, 1), sigma);
+            assert_eq!(blurred.size.0 / blurred.texels.0, 1, "{sigma}: whole");
+            let (tw, th) = (blurred.texels.0 as usize, blurred.texels.1 as usize);
+            let middle = (blurred.reach as usize) + width / 2;
+            let column: Vec<f32> = (0..th)
+                .map(|y| f32::from(blurred.alpha[y * tw + middle]))
+                .collect();
+            let line = blurred.reach as f32;
+            let lit: Vec<f32> = (0..th)
+                .filter(|&y| column[y] > 0.)
+                .map(|y| y as f32 - line)
+                .collect();
+            assert_eq!(blurred.reach, reach, "{sigma}: reach");
+            // (At 4 its last taps are under half of 1/255: no alpha, and its
+            // variance a little short.)
+            let spread = (-lit[0], lit[lit.len() - 1]);
+            assert!(spread.0 <= line && spread.1 <= line, "{sigma}: {spread:?}");
+            assert!(sigma > 2. || spread == (line, line), "{sigma}: {spread:?}");
+            let total: f32 = column.iter().sum();
+            let found: f32 = (column.iter().enumerate())
+                .map(|(y, &a)| a * (y as f32 - line).powi(2))
+                .sum::<f32>()
+                / total;
+            assert!(
+                (found - variance).abs() < variance * 0.05,
+                "{sigma}: variance {found}, Skia's {variance}"
+            );
         }
     }
     /// Sigma is keyed in eighths of a device pixel, at most 128 pixels; none,
