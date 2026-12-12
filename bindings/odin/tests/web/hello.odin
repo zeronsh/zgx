@@ -7,7 +7,8 @@
 // once `main` has returned) posting what it made back to the interface, a
 // PNG decoded (`ui.decode_image`) as on the desktop, and a drawing made into
 // a PNG (`ui.render_canvas`: the page's Canvas 2D on a canvas no one sees)
-// and decoded back.
+// and decoded back, and a menu the app opens (`ui.show_context_menu`: an
+// in-page menu) whose item's action comes to its handler.
 //
 //	bindings/odin/web/build.sh bindings/odin/tests/web target/odin-web-hello \
 //	  -collection:lib=bindings/odin -collection:foreign=<folder>
@@ -23,10 +24,23 @@ TWO :: #load("two.png")
 
 count: ui.Int
 done: ui.Str
+menu_said: ui.Str
 main_returned: bool
 
 add_one :: proc(n: ui.Int) {ui.add(n, 1)}
 in_french :: proc() {ui.set_locale("fr")}
+
+// A menu at a point of the page, as a desktop's pop-up menu: its item's
+// action comes to the menu action handler.
+open_menu :: proc() {
+	entries := []ui.Menu_Entry {
+		ui.Menu_Item{label = "Say hi", action = "hi", keys = "cmd+shift+h"},
+		ui.Menu_Separator{},
+		ui.Menu_Item{label = "Not now", action = "never", disabled = true},
+	}
+	if !ui.show_context_menu(entries, 40, 40) {ui.set(menu_said, "menu didn't open")}
+}
+heard_menu :: proc(action: string) {ui.set(menu_said, fmt.tprintf("menu chose %s", action))}
 
 // Off the app's thread, its result posted back.
 work :: proc() {ui.post(show_work)}
@@ -80,6 +94,8 @@ rendered :: proc() -> string {
 app :: proc() -> ui.Node {
 	count = ui.state(0)
 	done = ui.state("background waits")
+	menu_said = ui.state("menu waits")
+	ui.on_menu_action(heard_menu)
 	if !ui.background(work) {ui.set(done, "background didn't start")}
 	loaded := "i18n ok"
 	if ok, why := ui.i18n(LOCALES, allocator = context.temp_allocator); !ok {
@@ -97,6 +113,8 @@ app :: proc() -> ui.Node {
 		ui.text({done}),
 		ui.text({decoded()}),
 		ui.text({rendered()}),
+		ui.button({ui.on_click(open_menu), "Open menu"}),
+		ui.text({menu_said}),
 	})
 }
 

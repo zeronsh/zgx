@@ -510,6 +510,7 @@ impl Mounted {
             // Context menus mounted in it go with it.
             if MENU_HOST.with(|host| host.get()) == Some(block.root) {
                 MENU_HOST.with(|host| host.set(None));
+                MENU_SCOPE.with(|scope| scope.borrow_mut().take());
                 drop(
                     CONTEXT_MENU
                         .with(|menu| menu.borrow_mut().take())
@@ -572,6 +573,7 @@ pub fn mount(runtime: &Runtime, parent: &web_sys::Element, view: View) -> Mounte
             MENU_HOST.with(|host| {
                 if host.get().is_none() {
                     host.set(Some(root));
+                    MENU_SCOPE.with(|menu| *menu.borrow_mut() = Some(scope.clone()));
                 }
             });
             block
@@ -1462,6 +1464,9 @@ thread_local! {
     static CONTEXT_MENU: RefCell<Option<OpenMenu>> = const { RefCell::new(None) };
     /// Where context menus mount: the first mounted view's root.
     static MENU_HOST: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// That view's scope, which a menu opened by the app (`show_menu`)
+    /// mounts in.
+    static MENU_SCOPE: RefCell<Option<Scope>> = const { RefCell::new(None) };
 }
 
 /// A context menu's handler: on a secondary click its entries are built;
@@ -1498,37 +1503,68 @@ fn menu_opener(
         };
         let runtime = scope.runtime().clone();
         let entries = runtime.untracked(|| build(&at, span.as_ref()));
-        if entries.is_empty() {
-            return;
+        if open_menu(&scope, entries, (at.x, at.y), shows.clone()) {
+            // The browser's own menu kept from showing over it.
+            ops::with(|ops| ops.op(&[ops::PREVENT]));
         }
-        let Some(host) = MENU_HOST.with(|host| host.get()) else {
-            return;
-        };
-        let last = CONTEXT_MENU
-            .with(|menu| menu.borrow_mut().take())
-            .map(closed);
-        if let Some((block, wrapper)) = last {
-            ops::with(|ops| ops.op(&[ops::REMOVE, wrapper]));
-            drop(block);
-        }
-        let open = match &shows {
-            Some(shows) => {
-                shows.set(true);
-                shows.clone()
-            }
-            None => runtime.signal(true),
-        };
-        let view = __dom::context_menu_view(entries, open);
-        let mut block = Block::default();
-        let wrapper = runtime.batch(|| runtime.untracked(|| mount_view(view, &scope, &mut block)));
-        block.root = wrapper;
-        ops::with(|ops| {
-            ops.op(&[ops::PREVENT]);
-            ops.op(&[ops::APPEND, host, wrapper]);
-            ops.op(&[ops::MENU_AT, wrapper, at.x.to_bits(), at.y.to_bits()]);
-        });
-        CONTEXT_MENU.with(|menu| *menu.borrow_mut() = Some((block, wrapper, shows.clone())));
     }
+}
+
+/// A menu of `entries` opened at `at` (the page's CSS pixels from its top
+/// left), mounted in `scope`, replacing the last; whether one opened (none
+/// for no entries, or with no view mounted to hold it).
+fn open_menu(
+    scope: &Scope,
+    entries: Vec<View>,
+    at: (f32, f32),
+    shows: Option<zgx::reactive::Signal<bool>>,
+) -> bool {
+    if entries.is_empty() {
+        return false;
+    }
+    let Some(host) = MENU_HOST.with(|host| host.get()) else {
+        return false;
+    };
+    let runtime = scope.runtime().clone();
+    let last = CONTEXT_MENU
+        .with(|menu| menu.borrow_mut().take())
+        .map(closed);
+    if let Some((block, wrapper)) = last {
+        ops::with(|ops| ops.op(&[ops::REMOVE, wrapper]));
+        drop(block);
+    }
+    let open = match &shows {
+        Some(shows) => {
+            shows.set(true);
+            shows.clone()
+        }
+        None => runtime.signal(true),
+    };
+    let view = __dom::context_menu_view(entries, open);
+    let mut block = Block::default();
+    let wrapper = runtime.batch(|| runtime.untracked(|| mount_view(view, scope, &mut block)));
+    block.root = wrapper;
+    ops::with(|ops| {
+        ops.op(&[ops::APPEND, host, wrapper]);
+        ops.op(&[ops::MENU_AT, wrapper, at.0.to_bits(), at.1.to_bits()]);
+    });
+    CONTEXT_MENU.with(|menu| *menu.borrow_mut() = Some((block, wrapper, shows)));
+    true
+}
+
+/// A menu of `entries` (menu items, submenus, separators) the app opens
+/// itself at `x`, `y` (the page's CSS pixels from its top left), as a
+/// secondary click opens a view's context menu, replacing the one showing:
+/// a desktop's pop-up menu, in a page. Whether it opened: not with no
+/// entries, or before a view is mounted.
+#[doc(hidden)]
+pub fn show_menu(entries: Vec<View>, x: f32, y: f32) -> bool {
+    let Some(scope) = MENU_SCOPE.with(|scope| scope.borrow().clone()) else {
+        return false;
+    };
+    // Applied as the frame's other writes are, after the handler that
+    // opened it.
+    open_menu(&scope, entries, (x, y), None)
 }
 
 /// A link's click: its action run (batched), and its `href` kept from
