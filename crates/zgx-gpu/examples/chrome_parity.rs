@@ -21,13 +21,16 @@
 #[path = "chrome_parity/svg.rs"]
 mod svg;
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use zgx::canvas::GradientStop;
 use zgx::compose::prelude::*;
 use zgx::decoration::Corners;
 use zgx::scene::{BlendMode, BoxShadow, Color, Insets, Transform};
+#[cfg(not(target_arch = "wasm32"))]
 use zgx::widgets::Ui;
+#[cfg(not(target_arch = "wasm32"))]
 use zgx_gpu::GpuRenderer;
 
 #[path = "chrome_parity/backgrounds.rs"]
@@ -57,13 +60,13 @@ mod outlines;
 #[path = "chrome_parity/shadows.rs"]
 mod shadows;
 
-struct Scene {
-    name: &'static str,
-    category: &'static str,
-    width: f32,
-    height: f32,
+pub(crate) struct Scene {
+    pub(crate) name: &'static str,
+    pub(crate) category: &'static str,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
     ground: Color,
-    view: View,
+    pub(crate) view: View,
     /// The elements in the page's body, each placed absolutely.
     html: String,
     /// The ids given to elements in both, whose geometry is compared.
@@ -1264,6 +1267,12 @@ fn scenes() -> Vec<Scene> {
     .collect()
 }
 
+/// Every scene, in `render`'s order: zgx-dom's `dom_parity` mounts them as a
+/// page's (crates/zgx-dom/examples/dom_parity.rs).
+pub(crate) fn every_scene() -> Vec<Scene> {
+    scenes().into_iter().chain(svg::scenes()).collect()
+}
+
 /// Opened at `#geometry`, a page writes where Chrome laid out each element
 /// with an id, as `render`'s JSON has zgx's, into a `<pre>` that
 /// `--dump-dom` shows.
@@ -1323,6 +1332,7 @@ fn page(scene: &Scene, faces: &str) -> String {
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Where zgx laid out scene `name`'s elements `ids`, as JSON, in device
 /// pixels: see the module's comment. Baselines are where the renderer draws
 /// them: each text laid out again in `fonts` as it is drawn.
@@ -1423,6 +1433,7 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn render(dir: &std::path::Path, scale: f32) {
     std::fs::create_dir_all(dir).unwrap();
     let faces = format!(
@@ -1443,7 +1454,7 @@ fn render(dir: &std::path::Path, scale: f32) {
                 None => scene.name == *want || scene.category == *want,
             })
     };
-    for scene in scenes().into_iter().chain(svg::scenes()).filter(chosen) {
+    for scene in every_scene().into_iter().filter(chosen) {
         let (w, h) = (
             (scene.width * scale).round() as u32,
             (scene.height * scale).round() as u32,
@@ -1505,6 +1516,7 @@ fn render(dir: &std::path::Path, scale: f32) {
     std::fs::write(dir.join("scenes.tsv"), index).unwrap();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Tally {
     sum: f64,
@@ -1514,6 +1526,7 @@ struct Tally {
     edge_sum: f64,
     edge_channels: f64,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Tally {
     fn add(&mut self, o: &Tally) {
         self.sum += o.sum;
@@ -1533,6 +1546,7 @@ impl Tally {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// How `a` differs from `b` (the reference, whose changes mark edges), RGB.
 fn compare(a: &image::RgbaImage, b: &image::RgbaImage) -> Tally {
     let (w, h) = b.dimensions();
@@ -1575,6 +1589,7 @@ fn compare(a: &image::RgbaImage, b: &image::RgbaImage) -> Tally {
     t
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn diff(dir: &std::path::Path, scale: &str, a: &str, b: &str) {
     let index = std::fs::read_to_string(dir.join("scenes.tsv")).unwrap();
     let mut by_category: BTreeMap<String, Tally> = BTreeMap::new();
@@ -1604,6 +1619,7 @@ fn diff(dir: &std::path::Path, scale: &str, a: &str, b: &str) {
     println!("{:<22} {:<10} {}", "", "all", all.row());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     // macOS thickens text by its colour as AppKit draws it (font smoothing,
     // `text::smoothing`), and keeps that weight on purpose: Chrome draws
