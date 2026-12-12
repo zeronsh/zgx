@@ -1027,6 +1027,23 @@ pub struct ShapedText {
     /// again.
     size: (f32, f32),
 }
+/// The start of the grapheme holding byte `at` of `text` (its end past it),
+/// found from `at`: walking the text's graphemes from its start cost a key
+/// in a long paragraph 2.6% of its main thread.
+fn grapheme_start(text: &str, at: usize) -> usize {
+    if at >= text.len() {
+        return text.len();
+    }
+    let mut at = at;
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let mut cursor = unicode_segmentation::GraphemeCursor::new(at, text.len(), true);
+    match cursor.is_boundary(text, 0) {
+        Ok(true) => at,
+        _ => cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0),
+    }
+}
 impl ShapedText {
     /// `text` shaped in the default font at `font_size`, wrapped at `width`
     /// if given.
@@ -1080,6 +1097,36 @@ impl ShapedText {
             buffer,
             text,
             line_offsets,
+            line_height,
+            has_ellipsis: false,
+            size,
+        }
+    }
+    /// `text` in `font` at `font_size`, as `with_font` makes it, from
+    /// `lines` laid out already (`TextCache::edit_layout`: its prepared
+    /// words, placed as cosmic-text places a left-to-right line's): one
+    /// paragraph, not shaped again.
+    pub(crate) fn from_laid(
+        fonts: &mut FontSystem,
+        text: Arc<str>,
+        lines: Vec<cosmic_text::LayoutLine>,
+        font_size: f32,
+        width: Option<f32>,
+        font: &zgx::text_layout::FontStyle,
+    ) -> Self {
+        let size = font_size.max(1.);
+        let line_height = line_pitch(fonts, font, size);
+        let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
+        buffer.set_size(wrap_width(width), None);
+        set_buffer_text(fonts, &mut buffer, &text, font, size);
+        debug_assert_eq!(buffer.lines.len(), 1, "one paragraph");
+        buffer.lines[0].set_layout(lines);
+        let size = runs_size(&buffer);
+        let size = (layout_width(size.0, buffer.size().0), size.1);
+        Self {
+            buffer,
+            text,
+            line_offsets: Box::new([0]),
             line_height,
             has_ellipsis: false,
             size,
@@ -1614,16 +1661,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
     }
     fn caret_position(&self, position: zgx::text_layout::TextPosition) -> Rect {
         use zgx::text_layout::TextAffinity;
-        let offset = if position.byte_offset >= self.text.len() {
-            self.text.len()
-        } else {
-            self.text
-                .grapheme_indices(true)
-                .map(|(i, _)| i)
-                .take_while(|&i| i <= position.byte_offset)
-                .last()
-                .unwrap_or(0)
-        };
+        let offset = grapheme_start(&self.text, position.byte_offset);
         let affinity = match position.affinity {
             TextAffinity::Before => Affinity::Before,
             TextAffinity::After => Affinity::After,
@@ -2130,6 +2168,33 @@ impl CpuTextRaster {
 #[cfg(test)]
 mod visual_line_tests {
     use super::*;
+    /// `grapheme_start` agrees with a walk of every grapheme from the start,
+    /// at every byte: clusters of marks, emoji sequences, flags, Hangul.
+    #[test]
+    fn grapheme_start_finds_the_grapheme_from_its_byte() {
+        for text in [
+            "",
+            "plain words",
+            "e\u{301}a\u{308}\u{323}x",
+            "a\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}b\u{1f1ef}\u{1f1f5}\u{1f1eb}\u{1f1f7}c",
+            "\u{d55c}\u{ad6d}\u{c5b4} \u{1100}\u{1161}\u{11a8}",
+            "\r\nline\r\n",
+            "\u{fdfa} \u{645}\u{631}\u{62d}\u{628}\u{627}",
+        ] {
+            for at in 0..=text.len() + 2 {
+                let walked = if at >= text.len() {
+                    text.len()
+                } else {
+                    text.grapheme_indices(true)
+                        .map(|(i, _)| i)
+                        .take_while(|&i| i <= at)
+                        .last()
+                        .unwrap_or(0)
+                };
+                assert_eq!(grapheme_start(text, at), walked, "{text:?} at {at}");
+            }
+        }
+    }
     use zgx::text_layout::{TextAffinity, TextLayout, TextPosition};
 
     /// With hyphenation, words break inside at their points, a hyphen

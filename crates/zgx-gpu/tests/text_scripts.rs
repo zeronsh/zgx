@@ -56,19 +56,41 @@ struct Field {
 
 impl Field {
     fn new(text: &str, caret: usize) -> Self {
+        Self::shaped_with(fonts(), text, caret)
+    }
+    /// As `new`, shaped by cosmic-text alone in `fonts`.
+    fn shaped_with(fonts: Rc<RefCell<cosmic_text::FontSystem>>, text: &str, caret: usize) -> Self {
+        Self::shaped_by(text, caret, |scene| {
+            scene.set_font_text_shaper(
+                move |text: &str, size, width, font: &FontStyle| -> Box<dyn TextLayout> {
+                    Box::new(ShapedText::with_font(
+                        &mut fonts.borrow_mut(),
+                        text,
+                        size,
+                        width,
+                        font,
+                    ))
+                },
+            )
+        })
+    }
+    /// As `new`, its text laid out by the text services a renderer
+    /// installs (`install_text`), not by cosmic-text alone; and as `new`
+    /// in the fonts those use.
+    fn with_services(text: &str, caret: usize) -> [Self; 2] {
+        thread_local! {
+            static SERVICES: zgx_gpu::TextServices = zgx_gpu::TextServices::new();
+        }
+        SERVICES.with(|services| {
+            [
+                Self::shaped_with(services.text_system(), text, caret),
+                Self::shaped_by(text, caret, |scene| services.install(scene)),
+            ]
+        })
+    }
+    fn shaped_by(text: &str, caret: usize, install: impl FnOnce(&mut zgx::scene::Scene)) -> Self {
         let mut ui = Ui::new(600., 200.);
-        let fonts = fonts();
-        ui.scene.borrow_mut().set_font_text_shaper(
-            move |text: &str, size, width, font: &FontStyle| -> Box<dyn TextLayout> {
-                Box::new(ShapedText::with_font(
-                    &mut fonts.borrow_mut(),
-                    text,
-                    size,
-                    width,
-                    font,
-                ))
-            },
-        );
+        install(&mut ui.scene.borrow_mut());
         let view = ui.mount(
             text_area("Text", ui.signal(text.to_owned()))
                 .size(560., 160.)
@@ -102,6 +124,62 @@ impl Field {
     }
     fn caret_x(&self) -> f32 {
         self.ui.scene.borrow().bounds(self.editor.caret).x
+    }
+}
+
+/// Editing inside a wrapped paragraph through a renderer's text services
+/// (a left-to-right one laid out from the words it draws, a mixed or right
+/// to left one shaped whole by cosmic-text) types, walks, selects and
+/// deletes as cosmic-text alone does: the same text, selection and caret
+/// after every key.
+#[test]
+fn a_paragraph_edits_alike_through_text_services_and_cosmic_text() {
+    enum Step {
+        Type(&'static str),
+        Press(Key, bool),
+    }
+    let plain = "Keys come in from one process alone while the paragraph wraps at its width, \
+                 and each one lays the paragraph out again from the words it already holds, \
+                 so a long one costs no more than a short one to type into: long enough \
+                 (past 256 bytes) to be laid out from the words of its state before.";
+    let mixed = "The parcel שנשלח מתל אביב ביום ראשון arrived 12 days late, and the note \
+                 said תודה רבה על הסבלנות 3 times before it said anything in English again.";
+    let arabic = "وصلت الرسالة بعد اثني عشر يوما من التأخير، وقالت الملاحظة شكرا على \
+                  الصبر ثلاث مرات قبل أن تقول أي شيء آخر بالإنجليزية مرة أخرى.";
+    for text in [plain, mixed, arabic] {
+        let caret = text.floor_char_boundary(text.len() / 2);
+        let mut fields = Field::with_services(text, caret);
+        for (name, step) in [
+            ("type", Step::Type("ab ")),
+            ("left", Step::Press(Key::ArrowLeft, false)),
+            ("left", Step::Press(Key::ArrowLeft, false)),
+            ("shift right", Step::Press(Key::ArrowRight, true)),
+            ("replace", Step::Type("x")),
+            ("backspace", Step::Press(Key::Backspace, false)),
+            ("down", Step::Press(Key::ArrowDown, false)),
+            ("type below", Step::Type("q")),
+            ("up", Step::Press(Key::ArrowUp, false)),
+            ("end", Step::Press(Key::End, false)),
+            ("home", Step::Press(Key::Home, false)),
+            ("type at home", Step::Type("z ")),
+        ] {
+            for field in &mut fields {
+                match &step {
+                    Step::Press(key, shift) => field.press(key.clone(), *shift),
+                    Step::Type(typed) => {
+                        field.ui.dispatch(InputEvent::Text((*typed).into()));
+                        field.ui.prepare_frame();
+                    }
+                }
+            }
+            let [cosmic, services] = &fields;
+            let at = format!("{text:?}, after {name}");
+            assert_eq!(services.text(), cosmic.text(), "{at}");
+            assert_eq!(services.selection(), cosmic.selection(), "{at}");
+            let bounds = |field: &Field| field.ui.scene.borrow().bounds(field.editor.caret);
+            assert_eq!(bounds(services), bounds(cosmic), "{at}: caret");
+        }
+        assert_ne!(fields[1].text(), text, "{text:?}: typed into");
     }
 }
 
