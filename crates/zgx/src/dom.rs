@@ -2076,6 +2076,17 @@ fn primitive(
     }
     let text_like = matches!(kind, ElementKind::Text(_) | ElementKind::BoundText(_));
     let base = kind_css(&kind);
+    // The language it says, inherited by what it holds: Chrome picks Han
+    // fonts by it, and assistive technology reads in it.
+    if let Some(lang) = view
+        .styles
+        .rare()
+        .cold
+        .as_ref()
+        .and_then(|c| c.lang.as_ref())
+    {
+        attrs.push(("lang", lang.to_string()));
+    }
     let styles = std::mem::take(&mut view.styles);
     let reactive = view.reactive_style.take();
     let themed = styles.tokens.is_some();
@@ -2446,7 +2457,11 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         }
     }
     if let Some(family) = &s.font_family {
-        let _ = write!(css, "font-family:{};", family_css(family));
+        let _ = write!(
+            css,
+            "--zgx-family:{};font-family:{FONT_FAMILY};",
+            family_head(family)
+        );
     }
     if let Some(align) = s.text_align {
         use crate::text_layout::TextAlign;
@@ -2759,6 +2774,16 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
             let _ = write!(css, "{property}:{}px;", num(value));
         }
     }
+    if let Some(fallbacks) = &r.font_fallbacks {
+        // Inherited apart from the family, as in zgx: a custom property
+        // each, and `font-family` from both wherever either is set.
+        if fallbacks.is_empty() {
+            css.push_str("--zgx-fallbacks:initial;");
+        } else {
+            let _ = write!(css, "--zgx-fallbacks:{};", fallbacks_css(fallbacks));
+        }
+        let _ = write!(css, "font-family:{FONT_FAMILY};");
+    }
     if let Some(direction) = r.direction {
         css.push_str(match direction {
             crate::scene::Direction::Ltr => "direction:ltr;",
@@ -2860,9 +2885,6 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
             if let Some(rows) = &template.rows {
                 let _ = write!(css, "grid-template-rows:{};", tracks_css(rows));
             }
-        }
-        if let Some(lang) = &cold.lang {
-            let _ = lang;
         }
         if cold.text_balance == Some(true) {
             css.push_str("text-wrap:balance;");
@@ -3086,29 +3108,43 @@ pub fn set_text_measure(
     crate::canvas::DOM_TEXT_MEASURE.with(|slot| *slot.borrow_mut() = Some(Box::new(measure)));
 }
 
-/// A canvas text's font, as the CSS `font` shorthand Canvas 2D takes.
+/// A canvas text's font, as the CSS `font` shorthand Canvas 2D takes: its
+/// family, then its fallbacks.
 pub fn font_css(font: &crate::text_layout::FontStyle, size: f32) -> String {
     format!(
-        "{}{} {}px {}",
+        "{}{} {}px {}{},system-ui,sans-serif",
         if font.italic { "italic " } else { "" },
         font.weight,
         num(size),
-        family_css(&font.family)
+        family_head(&font.family),
+        fallbacks_css(&font.fallbacks)
     )
 }
 
-fn family_css(family: &crate::text_layout::FontFamily) -> String {
+/// `font-family` from a node's family and fallbacks (`--zgx-family`,
+/// `--zgx-fallbacks`), each inherited on its own: the family, the families
+/// tried for what it lacks, then the platform's.
+const FONT_FAMILY: &str = "var(--zgx-family,system-ui,-apple-system,'Segoe UI')var(--zgx-fallbacks,),system-ui,sans-serif";
+
+/// A family as the head of a CSS `font-family` list.
+fn family_head(family: &crate::text_layout::FontFamily) -> String {
     use crate::text_layout::FontFamily;
     match family {
-        FontFamily::SansSerif => "system-ui,-apple-system,'Segoe UI',sans-serif".into(),
+        FontFamily::SansSerif => "system-ui,-apple-system,'Segoe UI'".into(),
         FontFamily::Serif => "serif".into(),
         FontFamily::Monospace => "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace".into(),
         #[allow(unreachable_patterns)]
-        other => format!(
-            "'{}',system-ui,sans-serif",
-            crate::theme::family_name(other).replace('\'', "")
-        ),
+        other => format!("'{}'", crate::theme::family_name(other).replace('\'', "")),
     }
+}
+
+/// Fallback families as they follow a family in a CSS list: each after a
+/// comma.
+fn fallbacks_css(fallbacks: &[crate::text_layout::FontFamily]) -> String {
+    fallbacks
+        .iter()
+        .map(|f| format!(",{}", family_head(f)))
+        .collect()
 }
 
 /// `stops` as CSS's color stop list, each offset `scale` times as far.
