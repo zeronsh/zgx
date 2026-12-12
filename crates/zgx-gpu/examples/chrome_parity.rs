@@ -602,6 +602,42 @@ fn words(
     )
 }
 
+/// A field holding "Retained views", Geist at 16, its box styled alike in
+/// both (white, a grey border, rounded 4, 8 across) and no focus ring.
+fn field() -> (View, String) {
+    (
+        component(|cx| text_input("Name", cx.state("Retained views".to_string())))
+            .absolute()
+            .left(10.)
+            .top(10.)
+            .w(220.)
+            .h(36.)
+            .px(8.)
+            .bg(PAPER)
+            .border(1.)
+            .border_color(GREY)
+            .rounded(4.)
+            .focus(|s| s.border_color(GREY))
+            .font_family("Geist")
+            .text_size(16.)
+            .text_color(INK),
+        format!(
+            "<div style=\"position:absolute;left:10px;top:10px;width:220px;height:36px\"><input value=\"Retained views\" style=\"box-sizing:border-box;width:100%;height:100%;margin:0;padding:0 8px;background:#fff;border:1px solid {};border-radius:4px;outline:none;font:400 16px Geist;color:{}\"></div>",
+            css(GREY),
+            css(INK)
+        ),
+    )
+}
+/// `field`'s scene's step once mounted: the field focused, its caret at `at`.
+fn focus_field(ui: &mut Ui, handle: &zgx::compose::ViewHandle, at: usize) {
+    let field = handle.find("0").expect("the field");
+    ui.input.focus(&ui.scene, Some(field));
+    if let Some(editor) = ui.focused_editor() {
+        editor.editor.borrow_mut().set_selection(at, at);
+        editor.refresh();
+    }
+}
+
 fn scenes() -> Vec<Scene> {
     let red = Color(220, 38, 38, 255);
     let green = Color(22, 163, 74, 255);
@@ -1400,44 +1436,14 @@ fn scenes() -> Vec<Scene> {
         },
         // A focused field, its caret after its text: focused once mounted
         // (`Scene::after_mount`), as a script focuses Chrome's.
-        scene(
-            "field_caret",
-            "editing",
-            (240., 56.),
-            PAPER,
-            vec![(
-                component(|cx| text_input("Name", cx.state("Retained views".to_string())))
-                    .absolute()
-                    .left(10.)
-                    .top(10.)
-                    .w(220.)
-                    .h(36.)
-                    .px(8.)
-                    .bg(PAPER)
-                    .border(1.)
-                    .border_color(GREY)
-                    .rounded(4.)
-                    .focus(|s| s.border_color(GREY))
-                    .font_family("Geist")
-                    .text_size(16.)
-                    .text_color(INK),
-                format!(
-                    "<div style=\"position:absolute;left:10px;top:10px;width:220px;height:36px\"><input value=\"Retained views\" style=\"box-sizing:border-box;width:100%;height:100%;margin:0;padding:0 8px;background:#fff;border:1px solid {};border-radius:4px;outline:none;font:400 16px Geist;color:{}\"></div>",
-                    css(GREY),
-                    css(INK)
-                ),
-            )],
-        )
-        .after_mount(
-            |ui, handle| {
-                let field = handle.find("0").expect("the field");
-                ui.input.focus(&ui.scene, Some(field));
-                if let Some(editor) = ui.focused_editor() {
-                    editor.editor.borrow_mut().set_selection(14, 14);
-                    editor.refresh();
-                }
-            },
+        scene("field_caret", "editing", (240., 56.), PAPER, vec![field()]).after_mount(
+            |ui, handle| focus_field(ui, handle, 14),
             "const f = document.querySelector('input'); f.focus(); f.setSelectionRange(14, 14);",
+        ),
+        // Its caret before its text: at the line's start, not half before it.
+        scene("field_caret_start", "editing", (240., 56.), PAPER, vec![field()]).after_mount(
+            |ui, handle| focus_field(ui, handle, 0),
+            "const f = document.querySelector('input'); f.focus(); f.setSelectionRange(0, 0);",
         ),
     ]
     .into_iter()

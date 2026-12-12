@@ -277,7 +277,7 @@ A third table compares geometry: where zgx's layout puts things against where Ch
 
 Each gives the largest offset, the mean offset, and how many are more than half a pixel off out of how many were measured. A line missing on one side counts as off without bound. `report.json` holds all three tables by scene and category for each scale.
 
-A scene can act on its views once they are mounted and laid out, before anything is drawn or measured (`Scene::after_mount`): in zgx, a function given the `Ui` and the views' handle, which finds them by id; in Chrome, a script at the end of the page's body. This is how a field is focused or its text selected. `field_caret` focuses a field with its caret after its text.
+A scene can act on its views once they are mounted and laid out, before anything is drawn or measured (`Scene::after_mount`): in zgx, a function given the `Ui` and the views' handle, which finds them by id; in Chrome, a script at the end of the page's body. This is how a field is focused or its text selected. `field_caret` focuses a field with its caret after its text, `field_caret_start` with it before.
 
 ```sh
 cargo build -p zgx-gpu --example chrome_parity
