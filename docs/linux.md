@@ -57,7 +57,13 @@ renderer (`zgx_gpu::set_desktop_sans_serif`); on X11 the session's XSETTINGS
 read as the first window is made, before its renderer loads the fonts. A
 family the system lacks is passed over. Without one, cosmic-text's default stands (Open Sans, else its
 fallback list). A theme or view naming a family keeps it. The size in
-`font-name` is not taken; GNOME's text scaling factor is (`text_scale`).
+`font-name` is not taken; GNOME's text scaling factor is (`text_scale`),
+except where the session's XSETTINGS give a font DPI (`Xft/DPI`, GNOME's X11
+session): its settings daemon multiplies that DPI by the factor, the
+window's scale takes it as Chrome's does ([Fractional
+scaling](#fractional-scaling)), and the whole window grows by it once.
+Applied to the text as well, Large Text grew it 1.56 times where Chrome's
+grows 1.25 (`large_text_smoke.py`).
 `desktop_font_smoke.py` renders the gallery under "DejaVu Sans 11" and
 "DejaVu Serif 11" from a stand-in portal and finds the text changed, then
 under the portal's sans with xsettingsd's `Gtk/FontName` "DejaVu Serif 11",
