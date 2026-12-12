@@ -920,6 +920,21 @@ declare_class!(
                                     unsafe { NSAccessibilityFontFamilyKey },
                                     Id::into_super(Id::into_super(NSString::from_str(family)))
                                 );
+                                // The face's names, as an NSTextView's runs
+                                // tell them, from AppKit's font.
+                                let font = ns_font(family, node.font_size(), node.font_weight(), node.is_italic());
+                                if let Some(font) = font {
+                                    font_attrs.insert_id(
+                                        unsafe { NSAccessibilityFontNameKey },
+                                        Id::into_super(Id::into_super(unsafe { font.fontName() }))
+                                    );
+                                    if let Some(visible) = unsafe { font.displayName() } {
+                                        font_attrs.insert_id(
+                                            unsafe { NSAccessibilityVisibleNameKey },
+                                            Id::into_super(Id::into_super(visible))
+                                        );
+                                    }
+                                }
                             }
                             if let Some(size) = node.font_size() {
                                 font_attrs.insert_id(
@@ -1464,4 +1479,56 @@ fn expand_or_collapse(node: &Node, tree: &Tree, context: &Rc<Context>, action: A
             data: None,
         });
     }
+}
+
+/// The font AppKit makes of a run's family, size, weight and slant, whose
+/// names `AXFont` tells as an NSTextView's runs do: the system font for
+/// `.AppleSystemUIFont`, `NSFontManager`'s face of the family otherwise.
+fn ns_font(
+    family: &str,
+    size: Option<f32>,
+    weight: Option<f32>,
+    italic: bool,
+) -> Option<Id<NSFont>> {
+    let mtm = objc2_foundation::MainThreadMarker::new()?;
+    let size = f64::from(size.unwrap_or(13.));
+    let weight = weight.unwrap_or(400.);
+    let manager = unsafe { NSFontManager::sharedFontManager(mtm) };
+    let font = if family == ".AppleSystemUIFont" {
+        let weight = unsafe {
+            match weight {
+                ..150. => NSFontWeightUltraLight,
+                ..250. => NSFontWeightThin,
+                ..350. => NSFontWeightLight,
+                ..450. => NSFontWeightRegular,
+                ..550. => NSFontWeightMedium,
+                ..650. => NSFontWeightSemibold,
+                ..750. => NSFontWeightBold,
+                ..850. => NSFontWeightHeavy,
+                _ => NSFontWeightBlack,
+            }
+        };
+        unsafe { NSFont::systemFontOfSize_weight(size, weight) }
+    } else {
+        // AppKit's weights run 0 to 15: 5 regular, 9 bold.
+        let traits = if weight >= 700. {
+            NSFontTraitMask::NSBoldFontMask
+        } else {
+            NSFontTraitMask::empty()
+        };
+        let weight = (5. + (weight - 400.) / 75.).round().clamp(0., 15.) as NSInteger;
+        unsafe {
+            manager.fontWithFamily_traits_weight_size(
+                &NSString::from_str(family),
+                traits,
+                weight,
+                size,
+            )
+        }?
+    };
+    Some(if italic {
+        unsafe { manager.convertFont_toHaveTrait(&font, NSFontTraitMask::NSItalicFontMask) }
+    } else {
+        font
+    })
 }

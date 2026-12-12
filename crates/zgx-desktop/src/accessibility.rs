@@ -2524,6 +2524,33 @@ fn role(r: Role) -> accesskit::Role {
     }
 }
 
+/// The family the platform's own text names for `family`'s: a named one
+/// itself; a generic one the family zgx draws it in (`drawn`: sans-serif,
+/// serif, monospace), or where the system has none and fallback finds the
+/// faces, the platform's interface family, as AppKit's, Windows' and GTK's
+/// text tell theirs (macOS's system font; Segoe UI; fontconfig's aliases).
+fn family_name<'a>(
+    family: &'a zgx::text_layout::FontFamily,
+    drawn: &'a [Option<String>; 3],
+) -> &'a str {
+    use zgx::text_layout::FontFamily;
+    let (index, fallback) = match family {
+        FontFamily::Named(name) => return name,
+        FontFamily::SansSerif => (0, "Sans"),
+        FontFamily::Serif => (1, "Serif"),
+        FontFamily::Monospace => (2, "Monospace"),
+    };
+    let fallback = if cfg!(target_os = "macos") {
+        // Core Text's fallback, which draws it, takes the system font.
+        ".AppleSystemUIFont"
+    } else if cfg!(windows) {
+        "Segoe UI"
+    } else {
+        fallback
+    };
+    drawn[index].as_deref().unwrap_or(fallback)
+}
+
 /// Translate native page-scroll actions through the same routing as wheel input.
 /// How a text looks, as AccessKit tells it (AT-SPI's text attributes,
 /// macOS's and UIA's): set on the field or label that holds it, which its
@@ -2609,15 +2636,9 @@ impl<'a> TextLook<'a> {
         text_color: zgx::scene::Color,
         align: zgx::text_layout::TextAlign,
     ) -> Self {
-        use zgx::text_layout::{FontFamily, TextAlign};
+        use zgx::text_layout::TextAlign;
         Self {
-            // Fontconfig's names for the platform's own, as GTK's are.
-            family: match &font.family {
-                FontFamily::SansSerif => "Sans",
-                FontFamily::Serif => "Serif",
-                FontFamily::Monospace => "Monospace",
-                FontFamily::Named(name) => name,
-            },
+            family: family_name(&font.family, zgx_gpu::generic_families()),
             size,
             weight: f32::from(font.weight),
             italic: font.italic,
@@ -2922,7 +2943,11 @@ mod editor_text_tests {
             .find(|(id, _)| *id == update.focus)
             .unwrap()
             .1;
-        assert_eq!(field.font_family(), Some("Sans"));
+        let sans = family_name(
+            &zgx::text_layout::FontFamily::SansSerif,
+            zgx_gpu::generic_families(),
+        );
+        assert_eq!(field.font_family(), Some(sans));
         assert!(field.font_size().is_some_and(|size| size > 8.));
         assert_eq!(field.font_weight(), Some(400.));
         assert!(!field.is_italic());
@@ -2961,6 +2986,43 @@ mod editor_text_tests {
         let again = label_of(&update).expect("the label sent again, its font changed");
         assert_eq!(again.font_weight(), Some(700.));
         assert!(again.is_italic());
+    }
+
+    /// A text's family is the one the platform's own text names: a named
+    /// family itself; a generic one the family it is drawn in, or the
+    /// platform's interface family where fallback finds its faces (macOS's
+    /// system font, as an NSTextField tells; Segoe UI; fontconfig's alias),
+    /// not fontconfig's alias on every platform.
+    #[test]
+    fn a_text_names_the_family_it_is_drawn_in() {
+        use zgx::text_layout::FontFamily;
+        let none = [None, None, None];
+        let drawn = [
+            Some("Segoe UI Variable".to_owned()),
+            None,
+            Some("Menlo".to_owned()),
+        ];
+        let named = FontFamily::Named("Inter".into());
+        assert_eq!(family_name(&named, &drawn), "Inter");
+        assert_eq!(
+            family_name(&FontFamily::SansSerif, &drawn),
+            "Segoe UI Variable"
+        );
+        assert_eq!(family_name(&FontFamily::Monospace, &drawn), "Menlo");
+        let interface = if cfg!(target_os = "macos") {
+            ".AppleSystemUIFont"
+        } else if cfg!(windows) {
+            "Segoe UI"
+        } else {
+            "Sans"
+        };
+        assert_eq!(family_name(&FontFamily::SansSerif, &none), interface);
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                family_name(&FontFamily::Serif, &drawn),
+                ".AppleSystemUIFont"
+            );
+        }
     }
 
     /// Rich text's runs each tell their span's look, split where it

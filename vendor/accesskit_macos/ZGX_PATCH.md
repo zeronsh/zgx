@@ -73,4 +73,11 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
    notification on an element already removed. objc2-app-kit 0.2 has no
    constants for them, so they are named with `ns_string!`.
 
+9. A style run's `AXFont` (`src/node.rs`, `ns_font`) has `AXFontName` and
+   `AXVisibleName` beside its family, as an NSTextView's runs have: AppKit's
+   font of the run's family, size, weight and slant (`systemFontOfSize:weight:`
+   for `.AppleSystemUIFont`, `NSFontManager` for other families) gives its
+   `fontName` and `displayName` (".AppleSystemUIFontBold", "System Font
+   Bold").
+
 Drop the patch when an upstream release does the same.
