@@ -245,10 +245,13 @@ pub struct FontSystem {
     /// zgx patch: the faces `query_face` found, by family, weight and style.
     face_queries: Vec<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<fontdb::ID>)>,
 
-    /// zgx patch: each common fallback family's faces, by its place in the
-    /// list, with its name (`common_faces`): found once, not by comparing
-    /// every face's names with it on each fallback word.
-    common_faces: Vec<Option<(Box<str>, Box<[fontdb::ID]>)>>,
+    /// zgx patch: each common fallback family's faces (`common_faces`), found
+    /// once, not by comparing every face's names with it on each fallback
+    /// word: its span of `common_ids` by its place in the list (`u32::MAX`
+    /// not yet found), all in two allocations. Forgotten when the database
+    /// or the lists can change (`db_mut`, `set_language`).
+    common_spans: Vec<(u32, u32)>,
+    common_ids: Vec<fontdb::ID>,
 
     /// zgx patch: the faces spans in fallback families take their ascent
     /// and descent from (`strut_index`), never forgotten: spans keep their
@@ -509,7 +512,8 @@ impl FontSystem {
             first_font: Vec::new(),
             first_fallback: Vec::new(),
             face_queries: Vec::new(),
-            common_faces: Vec::new(),
+            common_spans: Vec::new(),
+            common_ids: Vec::new(),
             struts: Vec::new(),
             line_faces: Vec::new(),
             line_pitches: Vec::new(),
@@ -559,6 +563,8 @@ impl FontSystem {
             && ["zh", "ja", "ko"].iter().any(|l| is_language(&self.locale, l));
         self.fallbacks = Fallbacks::new(&*self.dyn_fallback, &[], han_locale(&self.locale));
         // zgx patch: what a search found went by the lists it replaces.
+        self.common_spans.clear();
+        self.common_ids.clear();
         self.first_font.clear();
         self.first_fallback.clear();
         #[cfg(feature = "shape-run-cache")]
@@ -662,7 +668,8 @@ impl FontSystem {
         self.first_font.clear();
         self.first_fallback.clear();
         self.face_queries.clear();
-        self.common_faces.clear();
+        self.common_spans.clear();
+        self.common_ids.clear();
         self.line_faces.clear();
         self.line_pitches.clear();
         self.line_pitch_keys.clear();
@@ -820,26 +827,45 @@ impl FontSystem {
         self.struts.get(usize::from(index).checked_sub(1)?).copied()
     }
 
-    /// Consume this [`FontSystem`] and return the locale and database.
     /// zgx patch: the faces of `family`, the `at`th common fallback family:
-    /// found by name once (`common_faces`), then by its place.
+    /// found by name once (`common_spans`), then by its place.
     pub(crate) fn common_faces(&mut self, at: usize, family: &str) -> &[fontdb::ID] {
-        if self.common_faces.len() <= at {
-            self.common_faces.resize(at + 1, None);
+        if self.common_spans.len() <= at {
+            let count = self.fallbacks.common_fallback().len().max(at + 1);
+            self.common_spans.resize(count, (u32::MAX, 0));
         }
-        let db = &self.db;
-        let slot = &mut self.common_faces[at];
-        if slot.as_ref().is_none_or(|(name, _)| **name != *family) {
-            let faces = db
-                .faces()
-                .filter(|face| face.families.iter().any(|(name, _)| name == family))
-                .map(|face| face.id)
-                .collect();
-            *slot = Some((family.into(), faces));
+        let (mut start, mut end) = self.common_spans[at];
+        if start == u32::MAX {
+            if self.common_ids.capacity() == 0 {
+                self.common_ids.reserve(16);
+            }
+            start = self.common_ids.len() as u32;
+            let faces = self.db.faces();
+            self.common_ids.extend(
+                faces
+                    .filter(|face| face.families.iter().any(|(name, _)| name == family))
+                    .map(|face| face.id),
+            );
+            end = self.common_ids.len() as u32;
+            self.common_spans[at] = (start, end);
         }
-        &slot.as_ref().expect("found").1
+        &self.common_ids[start as usize..end as usize]
     }
 
+    /// zgx patch: `new_with_db`, falling back through `fallback`'s lists: a
+    /// system made once with them, not made again to change them.
+    #[doc(hidden)]
+    pub fn new_with_db_and_fallback(
+        mut db: fontdb::Database,
+        fallback: impl Fallback + 'static,
+    ) -> Self {
+        db.set_monospace_family("Noto Sans Mono");
+        db.set_sans_serif_family("Open Sans");
+        db.set_serif_family("DejaVu Serif");
+        Self::new_with_locale_and_db_and_fallback(Self::get_locale(), db, fallback)
+    }
+
+    /// Consume this [`FontSystem`] and return the locale and database.
     pub fn into_locale_and_db(self) -> (String, fontdb::Database) {
         (self.locale, self.db)
     }
