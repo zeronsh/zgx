@@ -24232,12 +24232,12 @@ mod tests {
         // four children, and the subject stretched: the message and what it
         // holds aren't laid out again at the width they have.
         assert_eq!(scene.measure_calls - before, 10);
-        // Probed with no width, as a scroll measures its content: the pane,
-        // its subject and message, the message's four children, and the
-        // subject stretched.
+        // Probed with no width, as a scroll measures its content: the window,
+        // a row, measured the pane so for its max-content basis as it laid
+        // out, and the pane answers from that.
         let before = scene.measure_calls;
         let size = scene.measure(pane, Constraints::default());
-        assert_eq!(scene.measure_calls - before, 8);
+        assert_eq!(scene.measure_calls - before, 1);
         // Its paragraphs on a line each, 120 letters, in its padding.
         let width = 120.0 * 7.0 + 12.0;
         assert_eq!(size.0, width);
