@@ -331,120 +331,118 @@ float4 shade_texel(Out input_1, float4 given, bool has_texel, bool tiles)
                 const float2 _e280 = centred(_e278.xy, box_2);
                 float2 iq = (abs(_e280) - ((box_2.zw * 0.5) - (inner_radius).xx));
                 float inside = ((length(max(iq, ZeroValuefloat2())) + min(max(iq.x, iq.y), 0.0)) - inner_radius);
-                float _e301 = viewport.z;
-                float aa = (1.0 / _e301);
+                float aa = length(slope);
                 if ((box_2.z > 0.0)) {
                     local_8 = (box_2.w > 0.0);
                 } else {
                     local_8 = false;
                 }
-                bool _e317 = local_8;
-                float hollow = (_e317 ? saturate((0.5 - (inside / aa))) : 0.0);
-                float _e320 = color.w;
-                color.w = (_e320 * max((saturate((0.5 - (distance_ / aa))) - hollow), 0.0));
+                bool _e313 = local_8;
+                float hollow = (_e313 ? saturate((0.5 - (inside / aa))) : 0.0);
+                float _e316 = color.w;
+                color.w = (_e316 * max((saturate((0.5 - (distance_ / aa))) - hollow), 0.0));
             } else {
-                float _e331 = v_3.shape.z;
-                if ((_e331 > 0.0)) {
-                    float _e336 = v_3.shape.w;
-                    if ((_e336 < 1.5)) {
-                        float _e340 = color.w;
-                        Out _e341 = v_3;
-                        const float _e342 = shadow_outside(_e341);
-                        color.w = (_e340 * _e342);
+                float _e327 = v_3.shape.z;
+                if ((_e327 > 0.0)) {
+                    float _e332 = v_3.shape.w;
+                    if ((_e332 < 1.5)) {
+                        float _e336 = color.w;
+                        Out _e337 = v_3;
+                        const float _e338 = shadow_outside(_e337);
+                        color.w = (_e336 * _e338);
                     }
-                    float _e346 = v_3.shape.z;
-                    float x = (distance_ / (_e346 * 1.4142135));
+                    float _e342 = v_3.shape.z;
+                    float x = (distance_ / (_e342 * 1.4142135));
                     float x2_ = (x * x);
                     float e = (sign(x) * sqrt((1.0 - exp(((-(x2_) * (1.2732395 + (0.147 * x2_))) / (1.0 + (0.147 * x2_)))))));
-                    float _e369 = color.w;
-                    color.w = (_e369 * (0.5 - (0.5 * e)));
+                    float _e365 = color.w;
+                    color.w = (_e365 * (0.5 - (0.5 * e)));
                 } else {
                     float dx = slope.x;
                     float dy = slope.y;
-                    float _e380 = viewport.z;
-                    float _e390 = viewport.z;
-                    float aa_1 = max(((radius_1 <= 0.0) ? max(dx, dy) : (1.0 / _e380)), min(0.5, (1.0 / _e390)));
+                    float _e382 = viewport.z;
+                    float aa_1 = max(((radius_1 <= 0.0) ? max(dx, dy) : length(slope)), min(0.5, (1.0 / _e382)));
                     float outer = saturate((0.5 - (distance_ / aa_1)));
-                    float _e401 = v_3.shape.y;
-                    float inner = saturate((0.5 - ((distance_ + _e401) / aa_1)));
-                    float _e408 = v_3.border.w;
-                    float ba = (_e408 * (outer - inner));
-                    float _e412 = color.w;
-                    float fa = (_e412 * (outer - ba));
+                    float _e393 = v_3.shape.y;
+                    float inner = saturate((0.5 - ((distance_ + _e393) / aa_1)));
+                    float _e400 = v_3.border.w;
+                    float ba = (_e400 * (outer - inner));
+                    float _e404 = color.w;
+                    float fa = (_e404 * (outer - ba));
                     float alpha = (ba + fa);
-                    float4 _e418 = v_3.border;
-                    float4 _e421 = color;
-                    float3 rgb_2 = ((alpha > 0.0) ? (((_e418.xyz * ba) + (_e421.xyz * fa)) / (max(alpha, 1e-5)).xxx) : ZeroValuefloat3());
+                    float4 _e410 = v_3.border;
+                    float4 _e413 = color;
+                    float3 rgb_2 = ((alpha > 0.0) ? (((_e410.xyz * ba) + (_e413.xyz * fa)) / (max(alpha, 1e-5)).xxx) : ZeroValuefloat3());
                     color = float4(rgb_2, alpha);
                 }
             }
         }
     }
-    float _e441 = v_3.options.y;
-    if ((_e441 > 0.5)) {
+    float _e433 = v_3.options.y;
+    if ((_e433 > 0.5)) {
         tex_1 = given;
         if (!(has_texel)) {
-            float2 _e449 = v_3.uv;
-            float4 _e451 = atlas.SampleBias(tex_sampler, _e449, -0.5);
-            tex_1 = _e451;
+            float2 _e441 = v_3.uv;
+            float4 _e443 = atlas.SampleBias(tex_sampler, _e441, -0.5);
+            tex_1 = _e443;
         }
-        float _e454 = v_3.options.y;
-        if ((_e454 > 1.5)) {
+        float _e446 = v_3.options.y;
+        if ((_e446 > 1.5)) {
             premultiplied_1 = true;
-            float4 _e458 = color;
-            float4 _e460 = tex_1;
-            float _e464 = color.w;
-            rgb = ((_e458.xyz * _e460.xyz) * _e464);
-            float _e468 = color.w;
-            float _e470 = tex_1.w;
-            color.w = (_e468 * _e470);
+            float4 _e450 = color;
+            float4 _e452 = tex_1;
+            float _e456 = color.w;
+            rgb = ((_e450.xyz * _e452.xyz) * _e456);
+            float _e460 = color.w;
+            float _e462 = tex_1.w;
+            color.w = (_e460 * _e462);
         } else {
-            float4 _e472 = color;
-            float4 _e474 = tex_1;
-            float _e478 = color.w;
-            float _e480 = tex_1.w;
-            float _e483 = v_3.options.y;
-            float4 _e484 = color;
-            const float _e486 = firmness(_e483, _e484.xyz);
-            const float _e487 = firm(_e480, _e486);
-            color = float4((_e472.xyz * _e474.xyz), (_e478 * _e487));
+            float4 _e464 = color;
+            float4 _e466 = tex_1;
+            float _e470 = color.w;
+            float _e472 = tex_1.w;
+            float _e475 = v_3.options.y;
+            float4 _e476 = color;
+            const float _e478 = firmness(_e475, _e476.xyz);
+            const float _e479 = firm(_e472, _e478);
+            color = float4((_e464.xyz * _e466.xyz), (_e470 * _e479));
         }
     }
-    float _e492 = v_3.options.x;
-    if ((_e492 > 0.0)) {
-        float2 _e496 = v_3.point_;
-        float4 _e498 = v_3.fade;
-        float4 _e502 = v_3.fade;
-        float4 _e505 = v_3.fade;
-        float2 _e509 = v_3.point_;
-        float2 distance_1 = min((_e496 - _e498.xy), ((_e502.xy + _e505.zw) - _e509));
-        float _e517 = v_3.options.x;
-        float f_1 = saturate((min(distance_1.x, distance_1.y) / _e517));
-        float _e521 = color.w;
-        color.w = (_e521 * f_1);
-        float _e523 = scale;
-        scale = (_e523 * f_1);
+    float _e484 = v_3.options.x;
+    if ((_e484 > 0.0)) {
+        float2 _e488 = v_3.point_;
+        float4 _e490 = v_3.fade;
+        float4 _e494 = v_3.fade;
+        float4 _e497 = v_3.fade;
+        float2 _e501 = v_3.point_;
+        float2 distance_1 = min((_e488 - _e490.xy), ((_e494.xy + _e497.zw) - _e501));
+        float _e509 = v_3.options.x;
+        float f_1 = saturate((min(distance_1.x, distance_1.y) / _e509));
+        float _e513 = color.w;
+        color.w = (_e513 * f_1);
+        float _e515 = scale;
+        scale = (_e515 * f_1);
     }
-    float _e527 = v_3.mask.x;
-    if ((_e527 > 0.5)) {
-        float _e532 = v_3.mask.x;
-        float4 _e534 = v_3.position;
-        const float _e536 = region(_e532, _e534.xy);
-        float _e538 = color.w;
-        color.w = (_e538 * _e536);
-        float _e540 = scale;
-        scale = (_e540 * _e536);
+    float _e519 = v_3.mask.x;
+    if ((_e519 > 0.5)) {
+        float _e524 = v_3.mask.x;
+        float4 _e526 = v_3.position;
+        const float _e528 = region(_e524, _e526.xy);
+        float _e530 = color.w;
+        color.w = (_e530 * _e528);
+        float _e532 = scale;
+        scale = (_e532 * _e528);
     }
-    float _e544 = v_3.mask.x;
-    float4 _e545 = color;
-    float _e548 = color.w;
-    float _e551 = color.w;
-    float3 _e553 = rgb;
-    float _e554 = scale;
-    float _e557 = color.w;
-    bool _e559 = premultiplied_1;
-    const float4 _e561 = tinted(_e544, (_e559 ? float4((_e553 * _e554), _e557) : float4((_e545.xyz * _e548), _e551)));
-    return _e561;
+    float _e536 = v_3.mask.x;
+    float4 _e537 = color;
+    float _e540 = color.w;
+    float _e543 = color.w;
+    float3 _e545 = rgb;
+    float _e546 = scale;
+    float _e549 = color.w;
+    bool _e551 = premultiplied_1;
+    const float4 _e553 = tinted(_e536, (_e551 ? float4((_e545 * _e546), _e549) : float4((_e537.xyz * _e540), _e543)));
+    return _e553;
 }
 
 float4 shade(Out input_2)
