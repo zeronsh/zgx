@@ -374,8 +374,17 @@ pub(crate) fn convert_doc(
     } else {
         let mut g = Group::empty();
 
+        // zgx: over the whole viewport, as Chrome paints a root `<svg>`'s
+        // CSS background (its box), not only where the view box lands in
+        // it: in the view box's space, the viewport's rect.
         if let Some(background_color) = background_color {
-            if let Some(path) = background_path(background_color, view_box.rect.to_rect()) {
+            let viewport = view_box
+                .to_transform(tree.size())
+                .invert()
+                .and_then(|ts| tree.size().to_non_zero_rect(0.0, 0.0).transform(ts));
+            if let Some(path) =
+                viewport.and_then(|area| background_path(background_color, area.to_rect()))
+            {
                 g.children.push(Node::Path(Box::new(path)));
             }
         }
