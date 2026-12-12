@@ -253,6 +253,48 @@ render_video :: proc(options: Video_Render_Options, progress: proc(done, total: 
 	if !zgx_video_render(&o, video_progress, video_error, &run, nil, &raw) {return {}, video_why()}
 	return report_of(raw), ""
 }
+// `render_video`, what it did told to `done` (or why it failed: `err`,
+// temporary) rather than returned. In a page (the library's
+// `video-render`), its frames are drawn through the browser's WebGPU and
+// encoded by its WebCodecs at the page's later turns, the call returning
+// at once, and the file is written where the page may write (a folder
+// `open_folder` gave, a file `save_file` gave); on the desktop, before it
+// returns. `progress` (if given) hears after each frame, and stops it by
+// returning false.
+render_video_then :: proc(options: Video_Render_Options, done: proc(report: Video_Render_Report, err: string), progress: proc(done, total: int) -> bool = nil) {
+	video_calls()
+	o := raw_render_options(options)
+	then := new_clone(Video_Then{done = done, progress = progress, allocator = context.allocator})
+	zgx_video_render_then(&o, video_then_progress, video_then_done, video_then_error, then, nil)
+}
+@(private)
+Video_Then :: struct {
+	done:      proc(report: Video_Render_Report, err: string),
+	progress:  proc(done, total: int) -> bool,
+	allocator: runtime.Allocator,
+}
+@(private)
+video_then_progress :: proc "c" (data, _: rawptr, done, total: u64) -> bool {
+	context = handler_context
+	then := (^Video_Then)(data)
+	return then.progress == nil || then.progress(int(done), int(total))
+}
+@(private)
+video_then_done :: proc "c" (data, _: rawptr, r: ^Raw_Render_Report) {
+	context = handler_context
+	then := (^Video_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done(report_of(r^), "")
+}
+@(private)
+video_then_error :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	then := (^Video_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done({}, strings.clone(string(at[:len]), context.temp_allocator))
+}
 // Renders `c`, `build`'s view at each frame, to `options`' output, as
 // `render_video` does a script's.
 render_view :: proc(c: Video_Composition, options: Video_Render_Options, build: Video_Build, data: rawptr = nil, progress: proc(done, total: int) -> bool = nil) -> (report: Video_Render_Report, err: string) {
@@ -269,6 +311,50 @@ render_view :: proc(c: Video_Composition, options: Video_Render_Options, build: 
 	raw: Raw_Render_Report
 	if !zgx_video_render_view(&rc, &o, video_built, video_progress, video_error, run, nil, &raw) {return {}, video_why()}
 	return report_of(raw), ""
+}
+
+// `render_view`, what it did told to `done` (or why it failed: `err`,
+// temporary) rather than returned, as `render_video_then` tells: in a page
+// (the library's `video-render`), once the file is written, its frames
+// drawn and encoded at the page's later turns; on the desktop, before it
+// returns. `build` runs in the composition's stage, as in `render_view`.
+render_view_then :: proc(c: Video_Composition, options: Video_Render_Options, build: Video_Build, done: proc(report: Video_Render_Report, err: string), data: rawptr = nil, progress: proc(done, total: int) -> bool = nil) {
+	video_calls()
+	o, rc := raw_render_options(options), raw_composition(c)
+	then := new_clone(Video_View_Then{run = {build = build, data = data, progress = progress, allocator = context.allocator}, done = done})
+	zgx_video_render_view_then(&rc, &o, video_built, video_view_enter, video_progress, video_view_done, video_view_error, &then.run, nil)
+}
+// A view's render told later: its run first, so the run's callbacks take it.
+@(private)
+Video_View_Then :: struct {
+	run:  Video_Run,
+	done: proc(report: Video_Render_Report, err: string),
+}
+// Its run entered only while the render works (in a page, a turn at a
+// time): the app's own handlers, between, run in the app's.
+@(private)
+video_view_enter :: proc "c" (data, _: rawptr, entering: bool) {
+	context = handler_context
+	run := (^Video_Run)(data)
+	if entering {video_enter(run)} else {video_leave(run)}
+}
+@(private)
+video_view_done :: proc "c" (data, _: rawptr, r: ^Raw_Render_Report) {
+	context = handler_context
+	then := (^Video_View_Then)(data)
+	done := then.done
+	video_free(&then.run)
+	free(then, then.run.allocator)
+	done(report_of(r^), "")
+}
+@(private)
+video_view_error :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	then := (^Video_View_Then)(data)
+	done, err := then.done, strings.clone(string(at[:len]), context.temp_allocator)
+	video_free(&then.run)
+	free(then, then.run.allocator)
+	done({}, err)
 }
 
 // The frame `clock` stands at, from its start (followed where it's read).
@@ -413,6 +499,67 @@ write_still_png :: proc(s: Video_Still, path: string) -> string {
 	return video_why()
 }
 release_still :: proc(s: Video_Still) {zgx_video_still_release(rawptr(s))}
+// `render_still`, the still (yours to release) told to `done`, or why not
+// (`err`, temporary), rather than returned: in a page (the library's
+// `video-render`), once drawn through the browser's WebGPU at the page's
+// later turns; on the desktop, before it returns.
+render_still_then :: proc(options: Video_Render_Options, frame: int, done: proc(still: Video_Still, err: string), max_width := 0) {
+	video_calls()
+	o := raw_render_options(options)
+	then := new_clone(Still_Then{done = done, allocator = context.allocator})
+	zgx_video_render_still_then(&o, u64(max(frame, 0)), u32(max(max_width, 0)), still_then_done, still_then_error, then, nil)
+}
+@(private)
+Still_Then :: struct {
+	done:      proc(still: Video_Still, err: string),
+	allocator: runtime.Allocator,
+}
+@(private)
+still_then_done :: proc "c" (data, _: rawptr, still: rawptr) {
+	context = handler_context
+	then := (^Still_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done(Video_Still(still), "")
+}
+@(private)
+still_then_error :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	then := (^Still_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done(nil, strings.clone(string(at[:len]), context.temp_allocator))
+}
+// `write_still_png`, `done` told once it's written, or why not (`err`,
+// temporary): in a page, at its later turns, where the page may write (a
+// folder `open_folder` gave, a file `save_file` gave); on the desktop,
+// before it returns. `s` may be released once the call returns.
+write_still_png_then :: proc(s: Video_Still, path: string, done: proc(err: string)) {
+	video_calls()
+	then := new_clone(Written_Then{done = done, allocator = context.allocator})
+	zgx_video_still_write_png_then(rawptr(s), raw_str(path), written_then_done, written_then_error, then, nil)
+}
+@(private)
+Written_Then :: struct {
+	done:      proc(err: string),
+	allocator: runtime.Allocator,
+}
+@(private)
+written_then_done :: proc "c" (data, _: rawptr) {
+	context = handler_context
+	then := (^Written_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done("")
+}
+@(private)
+written_then_error :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	then := (^Written_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done(strings.clone(string(at[:len]), context.temp_allocator))
+}
 
 // A composition a script declares: its name, measure and props (JSON: what
 // it's given, its defaults, and what each may be), lent for the call.
@@ -540,6 +687,35 @@ stage_settle :: proc(s: ^Video_Stage) {
 	defer video_leave(&s.run)
 	zgx_video_stage_settle(s.raw)
 }
+// The GPU stages and films draw with, `done` told once it's there (or why
+// not: `err`, temporary): on the desktop at once; in a page (the library's
+// `video-render`), the device the page asks the browser for, once given.
+// A page's stages and films are made after.
+video_gpu_then :: proc(done: proc(err: string)) {
+	video_calls()
+	then := new_clone(Written_Then{done = done, allocator = context.allocator})
+	zgx_video_gpu_then(written_then_done, written_then_error, then, nil)
+}
+// `stage_draw`, `done` told once drawn into `out` (or why not: `err`,
+// temporary) rather than returned: in a page (`video-render`), at its
+// later turns, the stage's view built only while it draws; on the desktop,
+// before it returns. `s` and `out` stay live, and `s` unused, until then.
+stage_draw_then :: proc(s: ^Video_Stage, out: []u8, done: proc(err: string)) {
+	video_calls()
+	then := new_clone(Written_Then{done = done, allocator = context.allocator})
+	zgx_video_stage_draw_then(s.raw, raw_data(out), uint(len(out)), video_view_enter, drawn_then_done, drawn_then_error, &s.run, then)
+}
+// `film_draw`, told as `stage_draw_then` tells.
+film_draw_then :: proc(f: ^Video_Film, frame: int, out: []u8, done: proc(err: string), hold_timeout: f64 = 60) {
+	video_calls()
+	then := new_clone(Written_Then{done = done, allocator = context.allocator})
+	zgx_video_film_draw_then(f.raw, u64(max(frame, 0)), hold_timeout, raw_data(out), uint(len(out)), video_view_enter, drawn_then_done, drawn_then_error, &f.stage.run, then)
+}
+// A draw's `done`, given as `user` (`data` is the run it enters).
+@(private)
+drawn_then_done :: proc "c" (_, user: rawptr) {written_then_done(user, nil)}
+@(private)
+drawn_then_error :: proc "c" (_, user: rawptr, at: [^]u8, len: uint) {written_then_error(user, nil, at, len)}
 // Draws the frame it stands at into `out` (RGBA, premultiplied, `width *
 // height * 4` bytes as `stage_pixel_size` measures).
 stage_draw :: proc(s: ^Video_Stage, out: []u8) -> string {
@@ -909,7 +1085,7 @@ VIDEO_SAMPLE_RATE :: 48_000
 // Decoded sound: interleaved stereo at 48 kHz.
 Video_Sound :: distinct rawptr
 // The sound file at `path`, decoded (WAV; others through ffmpeg, or
-// macOS's afconvert); or why not.
+// macOS's afconvert; in a page, a WAV among the app's files); or why not.
 decode_video_sound :: proc(path: string) -> (Video_Sound, string) {
 	video_calls()
 	s := zgx_video_sound_decode(raw_str(path), video_error, nil, nil)
@@ -958,11 +1134,29 @@ mix_video_audio :: proc(clips: []Video_Audio_Clip, fps: f64, frames: int) -> Vid
 	}
 	return Video_Sound(zgx_video_mix(raw_data(raw), uint(len(raw)), fps, u64(max(frames, 0))))
 }
-// Interleaved stereo samples at 48 kHz written as a 16-bit WAV at `path`.
+// Interleaved stereo samples at 48 kHz written as a 24-bit WAV at `path`.
+// A page has no disk to write at once: `wav_bytes`, then `write_file`.
 write_wav :: proc(path: string, samples: []f32) -> string {
 	video_calls()
 	if zgx_video_write_wav(raw_str(path), raw_data(samples), uint(len(samples)), video_error, nil, nil) {return ""}
 	return video_why()
+}
+// Interleaved stereo samples at 48 kHz as a 24-bit WAV file's bytes (in
+// `allocator`).
+wav_bytes :: proc(samples: []f32, allocator := context.allocator) -> []u8 {
+	out := Video_Bytes{allocator = allocator}
+	zgx_video_wav_bytes(raw_data(samples), uint(len(samples)), proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+			context = handler_context
+			out := (^Video_Bytes)(data)
+			out.bytes = make([]u8, len, out.allocator)
+			copy(out.bytes, at[:len])
+		}, &out, nil)
+	return out.bytes
+}
+@(private)
+Video_Bytes :: struct {
+	bytes:     []u8,
+	allocator: runtime.Allocator,
 }
 
 // A caption: shown from `start` to `end` seconds, saying `text` (its lines
@@ -993,7 +1187,10 @@ delete_cues :: proc(cues: []Video_Cue, allocator := context.allocator) {
 // A composition playing live: its frames made on a thread of its own, on
 // that thread's virtual clock, through the film a render uses, so what
 // plays is what a render writes. `player_view` shows it. Nothing runs
-// while it's neither playing nor asked for a frame.
+// while it's neither playing nor asked for a frame. In a page (no GPU to
+// draw frames with, no thread to draw them on) it's a live preview: its
+// view is the composition itself, placed at each frame as it plays, and
+// what moves on the clock (a tween, a timer) moves on the app's.
 Video_Player :: struct {
 	raw:     rawptr,
 	on:      proc(e: Player_Event, data: rawptr),
@@ -1027,7 +1224,8 @@ Raw_Player_Event :: struct {
 	text:          Raw_Str,
 }
 // A player of the script at `path` (a file, or a directory holding
-// `video.luau`), drawing `scale` pixels a point (no wider than 1280),
+// `video.luau`; in a page, among the app's files), drawing `scale` pixels
+// a point (no wider than 1280; in a page, shown `scale` times its size),
 // showing nothing until `player_open`; or why not.
 video_player :: proc(path: string, scale: f32 = 1) -> (^Video_Player, string) {
 	video_calls()

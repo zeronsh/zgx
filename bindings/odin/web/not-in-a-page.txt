@@ -1,0 +1,15 @@
+# C functions Odin's package declares that a page's library doesn't define,
+# each group a prefix and why (docs/odin.md, "What a page doesn't do yet").
+# scripts/odin_web_exports.py fails on one declared, undefined and unlisted,
+# and on a prefix that matches a function the library defines. It reads
+# the library as CI builds it, with 3D scenes and renders
+# (`ZGX_C_WEB_FEATURES=video,scene3d,video-render`): without them, a page
+# has no `zgx_scene_*`, `zgx_model_*`, `zgx_environment_*`, `zgx_texture_*`
+# or `zgx_camera_matrices`, nor `zgx_video_render`, `zgx_video_render_view`,
+# `zgx_video_render_still`, `zgx_video_still_*`, `zgx_video_stage_*`,
+# `zgx_video_film_*`, `zgx_video_gpu_then` and their `_then`s.
+zgx_video_concat      files joined or encoded by ffmpeg or macOS, on the desktop: a page encodes with the browser (zgx_video_render_then)
+zgx_video_entry_of    a script on the disk: a page's are the app's files, fixed as it's built
+zgx_video_watch_      a script on the disk: a page's are the app's files, fixed as it's built
+zgx_video_ffmpeg      files joined or encoded by ffmpeg or macOS, on the desktop: a page encodes with the browser (zgx_video_render_then)
+zgx_video_sink_       files joined or encoded by ffmpeg or macOS, on the desktop: a page encodes with the browser (zgx_video_render_then)

@@ -11,11 +11,14 @@ package zgx
 ZGX_SHARED :: #config(ZGX_SHARED, false)
 
 // The platform names opm and the release archives use.
-PLATFORM_OS :: "macos" when ODIN_OS == .Darwin else "windows" when ODIN_OS == .Windows else "freebsd" when ODIN_OS == .FreeBSD else "linux"
-PLATFORM_ARCH :: "arm64" when ODIN_ARCH == .arm64 else "amd64"
+PLATFORM_OS :: "js" when ODIN_OS == .JS else "macos" when ODIN_OS == .Darwin else "windows" when ODIN_OS == .Windows else "freebsd" when ODIN_OS == .FreeBSD else "linux"
+PLATFORM_ARCH :: "wasm32" when ODIN_ARCH == .wasm32 else "arm64" when ODIN_ARCH == .arm64 else "amd64"
 PLATFORM :: PLATFORM_OS + "-" + PLATFORM_ARCH
 
-LIB_FILE :: "libzgx_c.dylib" when ZGX_SHARED && ODIN_OS == .Darwin else "zgx_c.dll.lib" when ZGX_SHARED && ODIN_OS == .Windows else "libzgx_c.so" when ZGX_SHARED else "zgx_c.lib" when ODIN_OS == .Windows else "libzgx_c.a"
+// In a browser (`-target:js_wasm32`, `bindings/odin/web`) the library is an
+// archive named as an object: Odin gives wasm-ld an object to link, where
+// a library's name becomes the module its functions are imported from.
+LIB_FILE :: "libzgx_c.o" when ODIN_OS == .JS else "libzgx_c.dylib" when ZGX_SHARED && ODIN_OS == .Darwin else "zgx_c.dll.lib" when ZGX_SHARED && ODIN_OS == .Windows else "libzgx_c.so" when ZGX_SHARED else "zgx_c.lib" when ODIN_OS == .Windows else "libzgx_c.a"
 ZGX_LIB :: #config(ZGX_LIB, "foreign:zgx/" + PLATFORM + ("/shared/" when ZGX_SHARED else "/static/") + LIB_FILE)
 
 // Whether the static library links the C++ runtime, as `build.sh` marks
@@ -31,7 +34,14 @@ when !#exists(ZGX_LIB) {
 	#panic("zgx: no " + ZGX_LIB + "; put a release's files in a folder and pass -collection:foreign=<folder> (bindings/odin/README.md)")
 }
 
-when ZGX_SHARED {
+when ODIN_OS == .JS {
+	// Linked at the app's own link, never whole: what it calls and what
+	// that needs. A warning fails it: a function two of them define with
+	// different signatures (compiler_builtins' and Odin's f16 helpers, if
+	// both were linked) would trap where it's called.
+	@(extra_linker_flags = "--fatal-warnings")
+	foreign import lib {ZGX_LIB}
+} else when ZGX_SHARED {
 	foreign import lib {ZGX_LIB}
 } else when ODIN_OS == .Darwin {
 	// What the Rust library links (`--print native-static-libs`). Dead
@@ -156,11 +166,23 @@ Raw_Recipe :: struct {
 	props_len:  uint,
 	options:    [4]u16,
 }
-#assert(size_of(Raw_Layer) == 28)
-#assert(size_of(Raw_Recipe) == 40)
-#assert(size_of(Raw_Node) == 20)
-#assert(size_of(Raw_Prop) == 32)
-#assert(size_of(Raw_Tree) == 48)
+// The sizes zgx asserts of its own (zgx-script's native.rs), on 64-bit
+// targets and on wasm32 (a page's), where pointers and `uint`s are half
+// as wide.
+when size_of(rawptr) == 8 {
+	#assert(size_of(Raw_Layer) == 28)
+	#assert(size_of(Raw_Recipe) == 40)
+	#assert(size_of(Raw_Node) == 20)
+	#assert(size_of(Raw_Prop) == 32)
+	#assert(size_of(Raw_Tree) == 48)
+} else {
+	#assert(size_of(rawptr) == 4)
+	#assert(size_of(Raw_Layer) == 28)
+	#assert(size_of(Raw_Recipe) == 24)
+	#assert(size_of(Raw_Node) == 20)
+	#assert(size_of(Raw_Prop) == 32)
+	#assert(size_of(Raw_Tree) == 24)
+}
 
 Raw_View :: distinct rawptr
 Raw_Runtime :: distinct rawptr
@@ -250,6 +272,7 @@ foreign lib {
 	zgx_retract :: proc(runtime: Raw_Runtime, owner: u64) -> i32 ---
 
 	zgx_post :: proc(f: Raw_Callback, data, user: rawptr, free: Raw_Free) ---
+	zgx_background :: proc(f: Raw_Callback, data, user: rawptr, free: Raw_Free) -> bool ---
 
 	zgx_headless_new :: proc(width: f32, height: f32) -> Raw_Headless ---
 	zgx_headless_runtime :: proc(headless: Raw_Headless) -> Raw_Runtime ---
@@ -393,6 +416,11 @@ foreign lib {
 	zgx_open_files :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_save_file :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
+	zgx_read_file :: proc(path: Raw_Str, done: proc "c" (data, user: rawptr, at: [^]u8, len: uint, error: [^]u8, error_len: uint), data, user: rawptr) ---
+	zgx_write_file :: proc(path: Raw_Str, bytes: [^]u8, len: uint, append: bool, done: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_list_folder :: proc(path: Raw_Str, recursive: bool, done: proc "c" (data, user: rawptr, entries: [^]Raw_Folder_Entry, count: uint, error: [^]u8, error_len: uint), data, user: rawptr) ---
+	zgx_keep :: proc(key, value: Raw_Str, forget: bool) -> bool ---
+	zgx_kept :: proc(key: Raw_Str, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_prompt :: proc(window: u64, title, description: Raw_Str, level, buttons: u32, done: proc "c" (data, user: rawptr, answer: u32, at: [^]u8, len: uint), data, user: rawptr) ---
 	zgx_fetch :: proc(runtime: Raw_Runtime, request: ^Raw_Request, calls: ^Raw_Fetch_Calls) -> u64 ---
 	zgx_fetch_cancel :: proc(id: u64) ---
@@ -787,11 +815,15 @@ foreign lib {
 	zgx_scene_model_lights :: proc(scene: rawptr, group: u64, out: [^]Light_Id, room: uint) -> uint ---
 	// Videos (crates/zgx-c/src/embed/video.rs, the `video` feature).
 	zgx_video_render :: proc(options: ^Raw_Render_Options, progress: proc "c" (data, user: rawptr, done, total: u64) -> bool, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr, out: ^Raw_Render_Report) -> bool ---
+	zgx_video_render_then :: proc(options: ^Raw_Render_Options, progress: proc "c" (data, user: rawptr, done, total: u64) -> bool, done: proc "c" (data, user: rawptr, report: ^Raw_Render_Report), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
 	zgx_video_render_view :: proc(c: ^Raw_Video_Composition, options: ^Raw_Render_Options, build: proc "c" (data, user: rawptr, runtime: Raw_Runtime, clock: ^Raw_Video_Clock) -> Raw_View, progress: proc "c" (data, user: rawptr, done, total: u64) -> bool, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr, out: ^Raw_Render_Report) -> bool ---
+	zgx_video_render_view_then :: proc(c: ^Raw_Video_Composition, options: ^Raw_Render_Options, build: proc "c" (data, user: rawptr, runtime: Raw_Runtime, clock: ^Raw_Video_Clock) -> Raw_View, enter: proc "c" (data, user: rawptr, entering: bool), progress: proc "c" (data, user: rawptr, done, total: u64) -> bool, done: proc "c" (data, user: rawptr, report: ^Raw_Render_Report), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
 	zgx_video_render_still :: proc(options: ^Raw_Render_Options, frame: u64, max_width: u32, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
 	zgx_video_still_pixels :: proc(still: rawptr, size: ^[2]u32, len: ^uint) -> [^]u8 ---
 	zgx_video_still_write_png :: proc(still: rawptr, path: Raw_Str, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
 	zgx_video_still_release :: proc(still: rawptr) ---
+	zgx_video_render_still_then :: proc(options: ^Raw_Render_Options, frame: u64, max_width: u32, done: proc "c" (data, user: rawptr, still: rawptr), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
+	zgx_video_still_write_png_then :: proc(still: rawptr, path: Raw_Str, done: proc "c" (data, user: rawptr), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
 	zgx_video_compositions :: proc(script, selected, props: Raw_Str, each: proc "c" (data, user: rawptr, c: ^Raw_Composition_Info), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
 	zgx_video_stage_new :: proc(options: ^Raw_Video_Stage_Options, build: proc "c" (data, user: rawptr, runtime: Raw_Runtime) -> Raw_View, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
 	zgx_video_stage_frame :: proc(stage: rawptr) -> u64 ---
@@ -801,6 +833,9 @@ foreign lib {
 	zgx_video_stage_settle :: proc(stage: rawptr) ---
 	zgx_video_stage_draw :: proc(stage: rawptr, out: [^]u8, len: uint, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
 	zgx_video_stage_release :: proc(stage: rawptr) ---
+	zgx_video_gpu_then :: proc(done: proc "c" (data, user: rawptr), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
+	zgx_video_stage_draw_then :: proc(stage: rawptr, out: [^]u8, len: uint, enter: proc "c" (data, user: rawptr, entering: bool), done: proc "c" (data, user: rawptr), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
+	zgx_video_film_draw_then :: proc(film: rawptr, frame: u64, hold_timeout: f64, out: [^]u8, len: uint, enter: proc "c" (data, user: rawptr, entering: bool), done: proc "c" (data, user: rawptr), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
 	zgx_video_ticks :: proc(fps, file_fps: f64, samples: u32, shutter: f64) -> Video_Ticks ---
 	zgx_video_film_new :: proc(c: ^Raw_Video_Composition, options: ^Raw_Render_Options, build: proc "c" (data, user: rawptr, runtime: Raw_Runtime, clock: ^Raw_Video_Clock) -> Raw_View, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
 	zgx_video_film_of_script :: proc(options: ^Raw_Render_Options, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
@@ -834,6 +869,7 @@ foreign lib {
 	zgx_video_waveform :: proc(sound: rawptr, seconds, span: f64, out: [^]f32, count: uint) ---
 	zgx_video_mix :: proc(clips: [^]Raw_Audio_Clip, count: uint, fps: f64, frames: u64) -> rawptr ---
 	zgx_video_write_wav :: proc(path: Raw_Str, samples: [^]f32, len: uint, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_wav_bytes :: proc(samples: [^]f32, len: uint, f: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
 	zgx_video_captions :: proc(text: Raw_Str, f: proc "c" (data, user: rawptr, start, end: f64, at: [^]u8, len: uint), data, user: rawptr) -> uint ---
 	zgx_video_ease :: proc(ease: u32, x: f64) -> f64 ---
 	zgx_video_interpolate :: proc(x: f64, input, output: [^]f64, count: uint, ease: u32, own: proc "c" (data: rawptr, x: f64) -> f64, data: rawptr, clamp: bool) -> f64 ---
