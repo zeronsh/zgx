@@ -206,10 +206,12 @@ fn underlined_text_matches_the_gpu() {
 
 /// Text shared with its scene's services is trimmed after each raster
 /// frame, as the GPU renderer's frames trim theirs: a value changing every
-/// frame keeps the word cache the size of what is shown. Untrimmed, each
-/// frame's new number stayed cached (0.7 MB a second at 60 frames).
+/// frame keeps cosmic-text's run cache empty of its words (the text cache
+/// keeps each once), and at rest the words kept are those shown.
+/// Untrimmed, each frame's new number stayed cached (0.7 MB a second at 60
+/// frames).
 #[test]
-fn a_changing_value_keeps_the_shared_word_cache_the_size_of_what_is_shown() {
+fn a_changing_values_shared_words_are_kept_once_and_at_rest_those_shown() {
     use zgx::scene::{Color, NodeKind, Scene, Style};
     let services = zgx_gpu::TextServices::new();
     let mut scene = Scene::new(400., 60.);
@@ -232,9 +234,17 @@ fn a_changing_value_keeps_the_shared_word_cache_the_size_of_what_is_shown() {
         raster.render(&scene, &damage);
         most = most.max(services.text_system().borrow().shape_run_cache.len());
     }
-    // "Requests", "per", "second", spaces and the last few values.
-    assert!(most < 40, "{most} words cached for one changing label");
-    assert!(services.text_system().borrow().shape_run_cache.len() >= 4);
+    assert_eq!(most, 0, "a plain label's words in the run cache too");
+    let active = services.text_cache().borrow().words_held().0;
+    raster.rest();
+    // "Requests", "per", "second", a blank and the last values: those of
+    // the texts the text cache keeps at rest (what is shown, and a few
+    // undrawn).
+    let rest = services.text_cache().borrow().words_held().0;
+    assert!(
+        (5..40).contains(&rest) && rest < active,
+        "{active} words, {rest} at rest"
+    );
 }
 
 /// Plain text in greys a smoothing level apart (macOS thickens each its own
