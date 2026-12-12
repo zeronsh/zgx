@@ -5891,6 +5891,11 @@ pub struct GpuRenderer {
     /// The node whose layer this is, while rendering one: a gradient
     /// text fills its glyphs in its own (`gradient_text_quads`).
     layer_root: Option<NodeId>,
+    /// Gradient text's own layer, its texels on the window's pixels: where
+    /// its box's corner goes in it, snapped as plain text's is in the
+    /// window, not again in the layer's points (a corner at 77.5 pixels
+    /// at 1.25x is 1.2 points into it, which rounds the other way).
+    root_on_pixels: Option<(f32, f32)>,
     /// The present blit converts to straight alpha (see `unpremultiplies`).
     /// Single-pass presentation then only matches for opaque windows.
     present_unpremultiplies: bool,
@@ -6925,6 +6930,7 @@ impl GpuRenderer {
             fine: 1.,
             grid_origin: (0., 0.),
             layer_root: None,
+            root_on_pixels: None,
             present_unpremultiplies,
             copy_present,
             #[cfg(target_os = "linux")]
@@ -9105,6 +9111,16 @@ impl GpuRenderer {
             .and_then(|placed| placed.visible)
             .filter(|_| !reaches_past(scene, id));
         let frame = self.layer_frame;
+        // Gradient text's own layer, untransformed: its texels on the
+        // window's pixels, from the pixel its box's corner rounds to (Chrome
+        // draws `background-clip: text` glyphs where plain text's are, which
+        // snap to the window's pixels), not half a texel off them where
+        // layout leaves its box between pixels. Moved to another place
+        // within a pixel, it is drawn again, as plain text's glyphs are.
+        let text_pixels = !transformed && scene.text_gradient(id).is_some();
+        let pixel_scale = self.scale;
+        let on_pixel = move |at: f32| (at * pixel_scale).round() / pixel_scale;
+        let fraction = |at: f32| at - on_pixel(at);
         // Still and at its scale, its texels on its target's pixels: drawn
         // again if they moved off them (it moved, and stopped).
         let aligned_scale = (magnifying && !exact && !moving).then_some(self.scale * factor);
@@ -9127,6 +9143,9 @@ impl GpuRenderer {
             && cache.step == step
             && cache.factor == drawn_factor(factor, fine)
             && !off_pixels(cache)
+            && (!text_pixels
+                || ((fraction(root.x) - fraction(cache.root_origin.0)).abs() < 1e-4
+                    && (fraction(root.y) - fraction(cache.root_origin.1)).abs() < 1e-4))
             // Drawn in part: that part still holds all that shows.
             && (!cache.placement().cropped
                 || visible.is_some_and(|visible| {
@@ -9278,8 +9297,15 @@ impl GpuRenderer {
             // two. What translates it moves it whole, as one picture. Scaled
             // (its own transform, a zoom or what holds it), its texels aren't
             // the window's pixels: they stay counted from its content.
+            // Gradient text's own layer, whose box layout leaves between
+            // pixels (at 1.25x), counts from the pixel its corner rounds to
+            // (`on_text_pixels`), as plain text's glyphs snap there.
             (false, None) if magnification == 1. && local.is_identity() => {
-                (on_grid(bounds.x, root.x, 0.), on_grid(bounds.y, root.y, 0.))
+                let (from_x, from_y) = match text_pixels {
+                    true => (on_pixel(root.x), on_pixel(root.y)),
+                    false => (root.x, root.y),
+                };
+                (on_grid(bounds.x, from_x, 0.), on_grid(bounds.y, from_y, 0.))
             }
             (false, None) => (bounds.x, bounds.y),
         };
@@ -9290,6 +9316,15 @@ impl GpuRenderer {
         let width = (width * scale).ceil().max(1.) as u32;
         let height = (height * scale).ceil().max(1.) as u32;
         let bounds = Rect::new(x, y, width as f32 / scale, height as f32 / scale);
+        // Its grid the window's (the arm above that counts from the pixel
+        // its corner rounds to).
+        let on_window = text_pixels
+            && !(exact && factor != 1.)
+            && aligned.is_none()
+            && !magnifying
+            && magnification == 1.
+            && local.is_identity();
+        let snapped = on_window.then(|| (on_pixel(root.x) - bounds.x, on_pixel(root.y) - bounds.y));
         let phase = kept_phase.unwrap_or_else(|| {
             let within = |at: f32, from: f32| {
                 let off = at - from;
@@ -9401,8 +9436,16 @@ impl GpuRenderer {
             let mut cache = self.layers.remove(&id).expect("kept above");
             cache.placement_mut().seen = seen;
             self.banding = banding;
-            let (texture, result) =
-                self.paint_layer(scene, items, bounds, cache.texture, scale, &damage, false);
+            let (texture, result) = self.paint_layer_on(
+                scene,
+                items,
+                bounds,
+                cache.texture,
+                scale,
+                &damage,
+                false,
+                snapped,
+            );
             self.layers.insert(
                 id,
                 LayerCache {
@@ -9521,7 +9564,7 @@ impl GpuRenderer {
         let coarser_glyphs = magnifying && factor > 1.;
         let outer = std::mem::replace(&mut self.layer_glyph_too_large, (0., coarser_glyphs));
         let (texture, result) =
-            self.paint_layer(scene, items, bounds, texture, scale, &whole, true);
+            self.paint_layer_on(scene, items, bounds, texture, scale, &whole, true, snapped);
         let (too_large, _) = std::mem::replace(&mut self.layer_glyph_too_large, outer);
         let result = result?;
         add_layer_stats(stats, &result);
@@ -9576,6 +9619,25 @@ impl GpuRenderer {
             return again;
         }
         Ok(())
+    }
+    /// `paint_layer`, gradient text's corner at `snapped` in it when its
+    /// texels are on the window's pixels (`root_on_pixels`).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_layer_on(
+        &mut self,
+        scene: &Scene,
+        items: Vec<zgx::scene::PaintItem<'_>>,
+        bounds: Rect,
+        texture: wgpu::Texture,
+        scale: f32,
+        damage: &[Rect],
+        fresh: bool,
+        snapped: Option<(f32, f32)>,
+    ) -> (wgpu::Texture, Result<GpuStats, GpuError>) {
+        let outer = std::mem::replace(&mut self.root_on_pixels, snapped);
+        let painted = self.paint_layer(scene, items, bounds, texture, scale, damage, fresh);
+        self.root_on_pixels = outer;
+        painted
     }
     /// Draw `items` into a layer's `texture` at `scale`, its content's
     /// corner at `bounds`' (nested layers find theirs from it): where
@@ -12898,7 +12960,11 @@ impl GpuRenderer {
                                 // Chrome places it (`glyph_phase`).
                                 #[cfg(not(windows))]
                                 let glyph_x = glyph_whole / self.scale;
-                                (snap(bounds.x), snap(bounds.y), glyph_x)
+                                let (x, y) = match self.root_on_pixels {
+                                    Some(at) if self.layer_root == Some(item.id) => at,
+                                    _ => (snap(bounds.x), snap(bounds.y)),
+                                };
+                                (x, y, glyph_x)
                             }
                             true => self.on_fine_grid(bounds, inset),
                         };
