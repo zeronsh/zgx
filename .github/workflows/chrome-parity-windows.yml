@@ -1,8 +1,7 @@
 name: Chrome parity (Windows)
-# Scratch (cc96-linux-parity, never merged): CI's Linux Chrome parity
-# (linux-gpu's step) in CI's image, on scratch trees cc96-p2x-c (main +
-# #2727 + #2851 + #3053), -d1 (+ #2963), -d2 (+ #2963 + #3038), at 1x+2x
-# and 1.25x, timed; the reports kept as artifacts.
+# Scratch (cc96-linux-parity, never merged): the fractional scale probe
+# (scripts/fractional_scale_smoke.py, branch cc96-frac-wip) in CI's image,
+# with GTK 4's introspection added, reporting only.
 on:
   workflow_dispatch:
 permissions:
@@ -13,11 +12,7 @@ env:
   ZGX_CACHE_KIND: ""
   XDG_RUNTIME_DIR: /tmp
 jobs:
-  parity:
-    strategy:
-      fail-fast: false
-      matrix:
-        tree: [cc96-p2x-a, cc96-p2x-e]
+  fractional:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/zeronsh/zgx-ci-linux:d4919c88b452ef59
@@ -25,43 +20,27 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.tree }}
+          ref: cc96-frac-wip
       - run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
-      - name: Chrome parity
+      - run: cargo build -p zgx-desktop --example fractional_scale --locked
+      - name: GTK 4
         run: |
-          VERSION=$(cat scripts/parity/chrome-version)
-          chrome="$HOME/.cache/zgx-parity-chrome-$VERSION"
-          mkdir -p "$chrome"
-          curl -fsSLo "$RUNNER_TEMP/shell.zip" --retry 3 \
-            "https://storage.googleapis.com/chrome-for-testing-public/$VERSION/linux64/chrome-headless-shell-linux64.zip"
-          unzip -q "$RUNNER_TEMP/shell.zip" -d "$chrome"
-          fc-match sans-serif; fc-match serif; fc-match monospace
-          cargo build -p zgx-gpu --example chrome_parity --locked
-          shell="$chrome/chrome-headless-shell-linux64/chrome-headless-shell"
-          # CI's step (1x and 2x), then 1.25x alone, each timed: what a
-          # third scale would add to linux-gpu.
-          for round in 1 2; do
-            t0=$(date +%s.%N)
-            python3 scripts/parity/run.py --skip-noise --out "$RUNNER_TEMP/ci-$round" --chrome "$shell" > /dev/null
-            t1=$(date +%s.%N)
-            python3 scripts/parity/run.py --skip-noise --out "$RUNNER_TEMP/s125-$round" --scales 1.25 --chrome "$shell" > /dev/null
-            t2=$(date +%s.%N)
-            echo "TIMING round $round: scales 1,2 $(python3 -c "print(round($t1 - $t0))") s; scale 1.25 $(python3 -c "print(round($t2 - $t1))") s" | tee -a "$RUNNER_TEMP/timing.txt"
-          done
-          mkdir -p "$RUNNER_TEMP/parity"
-          cp -r "$RUNNER_TEMP/ci-1" "$RUNNER_TEMP/parity/s1-2"
-          cp -r "$RUNNER_TEMP/s125-1" "$RUNNER_TEMP/parity/s125"
-          cp "$RUNNER_TEMP/timing.txt" "$RUNNER_TEMP/parity/"
-          nproc >> "$RUNNER_TEMP/parity/timing.txt"
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends gir1.2-gtk-4.0 > /dev/null
+          python3 -c "import gi; gi.require_version('Gtk', '4.0'); from gi.repository import Gtk; print('GTK', Gtk.get_major_version(), Gtk.get_minor_version(), Gtk.get_micro_version())"
+          sway --version; google-chrome --version
+      - name: Fractional scale probe
+        run: |
+          python3 scripts/fractional_scale_smoke.py target/debug/examples/fractional_scale \
+            --output "$RUNNER_TEMP/fractional" --explore
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: parity-${{ matrix.tree }}
-          path: ${{ runner.temp }}/parity
+          name: fractional
+          path: ${{ runner.temp }}/fractional
           retention-days: 7
