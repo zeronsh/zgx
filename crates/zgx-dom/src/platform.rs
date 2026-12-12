@@ -150,6 +150,69 @@ impl Platform for Browser {
             (heard.recv().await).unwrap_or_else(|| Err("the write was dropped".into()))
         }))
     }
+    /// No folder of the person's: the page's own, in its origin's private
+    /// file system (OPFS), named by `picker`'s `file_name` (else "folder"),
+    /// kept by the browser across visits. No dialog shows.
+    fn open_folder(&self, picker: FilePicker) -> Pending<Result<Option<PathBuf>, String>> {
+        let name = picker.file_name.unwrap_or_else(|| "folder".into());
+        let result =
+            match name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+                true => Err(format!("`{name}`: not a folder's name")),
+                false => Ok(Some(PathBuf::from(js::zgx_files_folder(&name)))),
+            };
+        Box::pin(async move { result })
+    }
+    fn list_folder(
+        &self,
+        path: &Path,
+        recursive: bool,
+        limit: usize,
+    ) -> Option<Pending<Result<Vec<zgx::platform::FolderEntry>, String>>> {
+        let path = kept(path)?;
+        let (tell, mut heard) = zgx::task::latest::<Result<Vec<_>, String>>();
+        let done = Closure::once_into_js(move |entries: JsValue, error: JsValue| {
+            tell.send(match error.as_string() {
+                Some(why) => Err(why),
+                None => {
+                    let flat = js_sys::Array::from(&entries).to_vec();
+                    Ok(flat
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|entry| zgx::platform::FolderEntry {
+                            path: entry[0].as_string().unwrap_or_default(),
+                            folder: entry[1].as_bool().unwrap_or(false),
+                            size: entry[2].as_f64().unwrap_or(0.) as u64,
+                        })
+                        .collect())
+                }
+            });
+        });
+        js::zgx_files_list(&path, recursive, limit as f64, done);
+        Some(Box::pin(async move {
+            (heard.recv().await).unwrap_or_else(|| Err("the list was dropped".into()))
+        }))
+    }
+    /// A folder of the page's own (`open_folder`) is there while the
+    /// browser keeps the page's storage.
+    fn resolve_folder(&self, grant: &[u8]) -> Option<zgx::platform::ResolvedFolder> {
+        let path = std::str::from_utf8(grant).ok()?;
+        kept(Path::new(path))?;
+        Some(zgx::platform::ResolvedFolder::new(PathBuf::from(path)))
+    }
+    /// In the page's `localStorage` (text only).
+    fn keep(&self, key: &str, value: Option<&[u8]>) -> bool {
+        match value {
+            Some(value) => match std::str::from_utf8(value) {
+                Ok(value) => js::zgx_keep(key, Some(value.to_owned())),
+                Err(_) => false,
+            },
+            None => js::zgx_keep(key, None),
+        }
+    }
+    fn kept(&self, key: &str) -> Option<Vec<u8>> {
+        js::zgx_kept(key).map(String::into_bytes)
+    }
     fn file_size(&self, path: &Path) -> Option<u64> {
         let size = js::zgx_files_size(path.to_str()?);
         (size >= 0.).then_some(size as u64)

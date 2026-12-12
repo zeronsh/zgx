@@ -398,7 +398,7 @@ Everything runs off the main thread, and a failure is a `UiError`: `kind` `"deni
 
 **What a handle can't reach:** paths are relative with `/` between their parts, so `..`, `.`, an absolute path, a drive and a backslash are refused. A symbolic link counts as where it leads: a link leading out of the folder is refused, left out of `list`, and not written through, and a link inside it is read but not entered by `recursive` (links can loop). It holds no delete or rename. A hard link can't be told from a file, so one made outside the app does reach out, and a link swapped by another process between the check and the open is out of its hands: the guarantee is against scripts, which can make neither.
 
-A platform without a folder dialog settles with an error.
+A platform without a folder dialog settles with an error. A page (zgx-dom) shows none and gives a folder of its own, in its origin's private file system (OPFS), named by `name` (else "folder"): the same handle, kept by the browser across visits, `remember` keeping its grant in the page's storage so a later visit's `ui.remembered_folder` finds it. There `modified` is 0, and the page's storage being cleared empties the folder.
 
 **A handle lasts the run, unless the host keeps it.** `ui.persist` doesn't save one. `ui.open_folder({ remember = "library" })` asks the host to keep the grant under that key, and on a later launch `ui.remembered_folder("library")` settles with the handle if the folder still resolves, or nil (gone, refused, or never kept). The handle keeps every rule above, and `folder:forget()` drops the grant.
 

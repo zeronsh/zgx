@@ -153,7 +153,14 @@ chosen; elsewhere no dialog shows and each write downloads the file whole
 `ui.prompt` shows its heading, message and buttons as a modal dialog in
 the page, in the app's look rather than `alert`'s and `confirm`'s, the
 default button last and focused; Escape answers Cancel where it offers
-one, else No, else OK. `ui.open_folder` has no page dialog yet.
+one, else No, else OK. 
+A page's folders are its own: `ui.open_folder` shows no dialog there and
+gives a folder in the page's origin-private file system (OPFS), named by
+the picker's `file_name` (else "folder"), which the browser keeps across
+visits. `ui.read_file`, `ui.write_file` and `ui.list_folder` reach its
+files (Odin's `core:os` reaches none in a page), and `ui.remember_folder`,
+`ui.remembered_folder` and `ui.forget_folder` keep its grant in the page's
+storage, `file` naming it there rather than a path.
 
 CI builds counter, tasks and notes for a page (linux-wasm), and runs
 `bindings/odin/tests/web` in headless Chrome (`scripts/odin_web_smoke.py`):
@@ -163,8 +170,9 @@ a message from its locale files in English, then in French, and work given
 into a PNG by `ui.render_canvas` and decoded back, and a menu opened by
 `ui.show_context_menu` whose item's action comes to its handler, a file
 picked in the browser's picker and read, one saved through the save
-picker's handle and one downloaded, and a prompt answered by a press and
-by Escape. It checks that each C function Odin's package declares is in a page's library, or is a
+picker's handle and one downloaded, a prompt answered by a press and by
+Escape, and a folder of the page's own written, listed, read, kept and
+found again once the page reloads. It checks that each C function Odin's package declares is in a page's library, or is a
 gap `bindings/odin/web/not-in-a-page.txt` lists (`scripts/odin_web_exports.py`:
 3D and video's, now), and `odin_parity` lists zgx-dom's API as it does
 zgx-desktop's (`bindings/odin/parity/web.txt`). Counter, messages,
@@ -179,8 +187,8 @@ same API, as it does for Luau there:
 | --- | --- | --- |
 | `ui.replace_font` | the family is shaped with the new font | the font is added, as `ui.load_font` adds it |
 | `ui.on_close_request`, `ui.on_window_closed` | asked and told as the window closes | a page isn't closed by the app: false |
-| Other windows, the menu bar, a folder dialog | as the platform has them | none, as for a headless interface |
-| `ui.remember_folder` and the rest of kept folders | a grant kept in a file | no folder is given to a page: false |
+| Other windows, the menu bar | as the platform has them | none, as for a headless interface |
+| A folder of the person's | `ui.open_folder`'s dialog | the page's own folder (OPFS), no dialog |
 | 3D scenes and video | `scene3d`, `video` | not in the page's build |
 | Sound (`ui.audio_*`) | the app's engine on the system's output | plays nothing, as a desktop build without `audio` (zgx-dom's engine on the page's AudioContext is given to Luau hosts only) |
 | Struct sizes | asserted against zgx-c's (64-bit) | laid out by the same C rules, unasserted |
