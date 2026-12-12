@@ -1,0 +1,409 @@
+//! An SVG's paths covered as Chrome's GPU raster covers them: 4×
+//! multisampled, each curve flattened and each stroke tessellated as Skia's
+//! GPU backends do, the samples where the path renderer Chrome picks puts
+//! them (zgx-aaa). zgx-resvg paints and blends; this gives its coverage.
+//! tiny-skia's 4×4 supersampling put edges up to half a pixel's coverage
+//! off Chrome (its corpus: 0.24 to 0.59 levels a pixel, zgx-aaa's 0.01).
+use std::sync::Once;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use zgx_aaa::Msaa4;
+
+/// Whose GPU raster an SVG's paths follow.
+#[doc(hidden)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SvgRaster {
+    /// Chrome on macOS: every path on the target (Metal).
+    Metal,
+    /// Chrome's Ganesh on a GPU (Windows, Linux): small fills that aren't
+    /// convex go through its path atlas.
+    Ganesh,
+    /// Ganesh on SwiftShader, as Chrome draws headless without a GPU (the
+    /// parity baselines on Linux): vertices on sixteenths of a pixel.
+    SwiftShader,
+}
+
+static RASTER: AtomicU8 = AtomicU8::new(match cfg!(target_os = "macos") {
+    true => SvgRaster::Metal as u8,
+    false => SvgRaster::Ganesh as u8,
+});
+
+/// Follows `raster` for SVGs drawn after (Chrome on this platform's by
+/// default).
+#[doc(hidden)]
+pub fn set_svg_raster(raster: SvgRaster) {
+    RASTER.store(raster as u8, Ordering::Relaxed);
+}
+
+/// zgx-resvg draws its fills' and strokes' coverage here from now on.
+pub(crate) fn install() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| resvg::set_rasterizer(Some(rasterize)));
+}
+
+fn rasterize(
+    path: &tiny_skia::Path,
+    shape: resvg::Shape<'_>,
+    outline: resvg::usvg::Outline,
+    transform: tiny_skia::Transform,
+    clip: tiny_skia::IntRect,
+) -> Option<resvg::Coverage> {
+    let raster = RASTER.load(Ordering::Relaxed);
+    let gpu = match raster {
+        r if r == SvgRaster::Metal as u8 => Msaa4::METAL,
+        r if r == SvgRaster::SwiftShader as u8 => Msaa4::SWIFTSHADER,
+        _ => Msaa4::GANESH,
+    };
+    if analytic(
+        path,
+        shape,
+        outline,
+        transform,
+        raster == SvgRaster::Metal as u8,
+    ) {
+        return None;
+    }
+    let clip = Some([clip.left(), clip.top(), clip.right(), clip.bottom()]);
+    let mask = match shape {
+        resvg::Shape::Fill(rule) => {
+            let device = path.clone().transform(transform)?;
+            let (points, verbs) = points_and_verbs(&device);
+            let rule = match rule {
+                tiny_skia::FillRule::Winding => zgx_aaa::FillRule::NonZero,
+                tiny_skia::FillRule::EvenOdd => zgx_aaa::FillRule::EvenOdd,
+            };
+            zgx_aaa::fill_msaa4(&points, &verbs, rule, gpu, clip)
+        }
+        resvg::Shape::Stroke(stroke) => {
+            // A hairline is tiny-skia's (Chrome's is a pixel wide).
+            if stroke.width.is_nan() || stroke.width <= 0. {
+                return None;
+            }
+            // Dashed first, as Skia dashes a path before stroking it.
+            let dashed;
+            let path = match &stroke.dash {
+                Some(dash) => {
+                    let scale = tiny_skia::PathStroker::compute_resolution_scale(&transform);
+                    dashed = path.dash(dash, scale)?;
+                    &dashed
+                }
+                None => path,
+            };
+            let (points, verbs) = points_and_verbs(path);
+            let style = zgx_aaa::Stroke {
+                width: stroke.width,
+                cap: match stroke.line_cap {
+                    tiny_skia::LineCap::Butt => zgx_aaa::Cap::Butt,
+                    tiny_skia::LineCap::Round => zgx_aaa::Cap::Round,
+                    tiny_skia::LineCap::Square => zgx_aaa::Cap::Square,
+                },
+                join: match stroke.line_join {
+                    tiny_skia::LineJoin::Round => zgx_aaa::Join::Round,
+                    tiny_skia::LineJoin::Bevel => zgx_aaa::Join::Bevel,
+                    tiny_skia::LineJoin::Miter | tiny_skia::LineJoin::MiterClip => {
+                        zgx_aaa::Join::Miter
+                    }
+                },
+                miter_limit: stroke.miter_limit,
+            };
+            let t = transform;
+            let matrix = [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty];
+            zgx_aaa::stroke_msaa4(&points, &verbs, &style, matrix, gpu, clip)
+        }
+    };
+    Some(resvg::Coverage {
+        left: mask.left,
+        top: mask.top,
+        width: mask.width,
+        height: mask.height,
+        data: mask.data,
+    })
+}
+
+/// Whether Chrome draws `path` as a shape of its own rather than a path:
+/// Blink gives Skia a `circle` or `ellipse` as an oval and a rounded `rect`
+/// as a rounded rect, Skia takes a path that is a rect as one, and Ganesh
+/// strokes a lone line without round caps (at least a pixel wide) as a rect.
+/// Those it covers analytically, by each pixel's distance to the edge, under
+/// any transform: tiny-skia's coverage is nearer that than 4 samples (Chrome
+/// parity's `svg_view_box`: 0.21 mean at 1x as tiny-skia's, 0.78 sampled).
+/// A dashed stroke is a path.
+fn analytic(
+    path: &tiny_skia::Path,
+    shape: resvg::Shape<'_>,
+    outline: resvg::usvg::Outline,
+    transform: tiny_skia::Transform,
+    metal: bool,
+) -> bool {
+    use resvg::usvg::Outline;
+    use tiny_skia::PathSegment as S;
+    let shaped = matches!(
+        outline,
+        Outline::Ellipse | Outline::RoundedRect | Outline::Rect
+    );
+    match shape {
+        resvg::Shape::Fill(_) => shaped || is_rect(path, false),
+        resvg::Shape::Stroke(stroke) if stroke.dash.is_none() => {
+            let mut segments = path.segments();
+            let line = matches!(
+                (segments.next(), segments.next(), segments.next()),
+                (Some(S::MoveTo(_)), Some(S::LineTo(_)), None)
+            );
+            shaped
+                || is_rect(path, true)
+                || line
+                    && stroke.line_cap != tiny_skia::LineCap::Round
+                    && (metal || stroke.width * max_scale(transform) >= 1.)
+        }
+        resvg::Shape::Stroke(_) => false,
+    }
+}
+
+/// Whether `path` is a rect, as Skia's `SkPath::isRect` finds one: four
+/// sides, each along an axis, turning each corner (closed, for a stroke).
+fn is_rect(path: &tiny_skia::Path, closed: bool) -> bool {
+    use tiny_skia::PathSegment as S;
+    let mut corners = [tiny_skia::Point::zero(); 5];
+    let (mut count, mut close) = (0, false);
+    for segment in path.segments() {
+        let p = match segment {
+            S::MoveTo(p) if count == 0 => p,
+            S::LineTo(p) if !close && count > 0 => p,
+            S::Close if count > 0 => {
+                close = true;
+                continue;
+            }
+            _ => return false,
+        };
+        if count > 0 && corners[count - 1] == p {
+            continue;
+        }
+        if count == 5 {
+            return false;
+        }
+        corners[count] = p;
+        count += 1;
+    }
+    if count == 5 && corners[4] != corners[0] {
+        return false;
+    }
+    if count < 4 || closed && !close {
+        return false;
+    }
+    let [a, b, c, d, _] = corners;
+    let along = |p: tiny_skia::Point, q: tiny_skia::Point| p.x == q.x || p.y == q.y;
+    // Each side along an axis, sides turning (a to b across b to c).
+    along(a, b)
+        && along(b, c)
+        && along(c, d)
+        && along(d, a)
+        && (a.x == b.x) != (b.x == c.x)
+        && (b.x == c.x) != (c.x == d.x)
+        && a != c
+}
+
+/// The most `transform` stretches a length (Skia's `getMaxScale`).
+fn max_scale(t: tiny_skia::Transform) -> f32 {
+    let (a, b) = (t.sx * t.sx + t.ky * t.ky, t.kx * t.kx + t.sy * t.sy);
+    let c = t.sx * t.kx + t.ky * t.sy;
+    let half = (a - b) / 2.;
+    ((a + b) / 2. + (half * half + c * c).sqrt()).sqrt()
+}
+
+/// `path` as zgx-aaa takes it.
+fn points_and_verbs(path: &tiny_skia::Path) -> (Vec<[f32; 2]>, Vec<zgx_aaa::Verb>) {
+    use tiny_skia::PathSegment as S;
+    use zgx_aaa::Verb;
+    let mut points = Vec::with_capacity(path.points().len());
+    let mut verbs = Vec::with_capacity(path.len());
+    for segment in path.segments() {
+        match segment {
+            S::MoveTo(p) => {
+                points.push([p.x, p.y]);
+                verbs.push(Verb::Move);
+            }
+            S::LineTo(p) => {
+                points.push([p.x, p.y]);
+                verbs.push(Verb::Line);
+            }
+            S::QuadTo(a, p) => {
+                points.extend([[a.x, a.y], [p.x, p.y]]);
+                verbs.push(Verb::Quad);
+            }
+            S::CubicTo(a, b, p) => {
+                points.extend([[a.x, a.y], [b.x, b.y], [p.x, p.y]]);
+                verbs.push(Verb::Cubic);
+            }
+            S::Close => verbs.push(Verb::Close),
+        }
+    }
+    (points, verbs)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::assets::decode_svg;
+
+    const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 2v2M12 20v2"/><circle cx="18.5" cy="5.5" r="1.5"/></svg>"##;
+    const FILLS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.3"/><path d="M2 3h5l2 2h5v8H2z" fill-rule="evenodd"/></svg>"##;
+
+    /// A path in opaque black drawn 4x multisampled covers each pixel by
+    /// none, one, two, three or four of its samples (tiny-skia's
+    /// supersampling gave sixteen levels): a fill, a stroke, a dashed one, and
+    /// a clip's.
+    #[test]
+    fn paths_cover_pixels_by_four_samples() {
+        let svgs = [
+            r#"<path d="M2.7 12a9.3 9.3 0 1 0 18.6 0a9.3 9.3 0 1 0 -18.6 0"/>"#,
+            r#"<path d="M2 3h5l2 2h5v8H2zM4 6h3v4H4z" fill-rule="evenodd"/>"#,
+            r#"<path d="M3 21C3 9 9 3 21 3" fill="none" stroke="black" stroke-width="2.5" stroke-linecap="round"/>"#,
+            r#"<path d="M3 12.3h17.6" fill="none" stroke="black" stroke-width="2" stroke-dasharray="3 2"/>"#,
+            r#"<clipPath id="c"><path d="M12 2L15 22L2 8H22L9 22Z"/></clipPath><rect width="24" height="24" clip-path="url(#c)"/>"#,
+        ];
+        for (svg, size) in svgs.iter().flat_map(|svg| [(svg, 24), (svg, 37)]) {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{svg}</svg>"#
+            );
+            let image = decode_svg(svg.as_bytes(), size, size).unwrap();
+            let alphas: Vec<u8> = image
+                .pixels()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[3])
+                .collect();
+            assert!(
+                alphas.iter().any(|&a| a > 0 && a < 255),
+                "{svg} at {size}: no edge"
+            );
+            for a in alphas {
+                assert!(
+                    [0, 64, 128, 191, 255].contains(&a),
+                    "{svg} at {size}: coverage {a}"
+                );
+            }
+        }
+    }
+
+    /// What Chrome draws as a shape of its own (an oval, a rounded rect, a
+    /// rect, a lone line) keeps analytic coverage, levels between four
+    /// samples': the same outline as a `path` takes four.
+    #[test]
+    fn shapes_stay_analytic() {
+        let alphas = |body: &str| -> Vec<u8> {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{body}</svg>"#
+            );
+            let image = decode_svg(svg.as_bytes(), 37, 37).unwrap();
+            image
+                .pixels()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[3])
+                .collect()
+        };
+        let sampled = |alphas: &[u8]| alphas.iter().all(|a| [0, 64, 128, 191, 255].contains(a));
+        for shape in [
+            r#"<circle cx="12" cy="12" r="9.3"/>"#,
+            r#"<ellipse cx="12" cy="12" rx="9.3" ry="5.1" fill="none" stroke="black"/>"#,
+            r#"<rect x="2.3" y="3.3" width="18" height="15" rx="2"/>"#,
+            r#"<rect x="2.3" y="3.3" width="18" height="15" transform="rotate(20 12 12)"/>"#,
+            r#"<path d="M2.3 3.3H20.3V18.3H2.3Z" fill="none" stroke="black"/>"#,
+            r#"<line x1="2" y1="3" x2="21" y2="17" stroke="black" stroke-width="2"/>"#,
+        ] {
+            assert!(!sampled(&alphas(shape)), "{shape}");
+        }
+        for path in [
+            r#"<path d="M2.7 12a9.3 9.3 0 1 0 18.6 0a9.3 9.3 0 1 0 -18.6 0"/>"#,
+            r#"<path d="M2.3 3.3H20.3V18.3H2.3Z" fill="none" stroke="black" stroke-dasharray="4 1"/>"#,
+            r#"<line x1="2" y1="3" x2="21" y2="17" stroke="black" stroke-width="2" stroke-linecap="round"/>"#,
+            r#"<path d="M2 3L21 17L2 17" fill="none" stroke="black" stroke-width="2"/>"#,
+        ] {
+            assert!(sampled(&alphas(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn rects_are_found_as_skia_finds_them() {
+        let path = |d: &str| {
+            let mut b = tiny_skia::PathBuilder::new();
+            let n: Vec<f32> = d.split(' ').map(|v| v.parse().unwrap()).collect();
+            b.move_to(n[0], n[1]);
+            for p in n[2..].chunks(2) {
+                b.line_to(p[0], p[1]);
+            }
+            b
+        };
+        let closed = |d: &str| {
+            let mut b = path(d);
+            b.close();
+            b.finish().unwrap()
+        };
+        let open = |d: &str| path(d).finish().unwrap();
+        assert!(super::is_rect(&closed("0 0 10 0 10 5 0 5"), true));
+        assert!(super::is_rect(&closed("0 0 10 0 10 5 0 5 0 0"), true));
+        assert!(super::is_rect(&open("0 0 0 5 10 5 10 0"), false));
+        assert!(!super::is_rect(&open("0 0 0 5 10 5 10 0"), true));
+        assert!(!super::is_rect(&closed("0 0 10 0 10 5 1 5"), false));
+        assert!(!super::is_rect(&closed("0 0 10 0 20 0 20 5 0 5"), false));
+        assert!(!super::is_rect(&closed("0 0 10 1 10 5 0 5"), false));
+        assert!(!super::is_rect(&closed("0 0 10 0 10 5 0 5 0 2"), false));
+    }
+
+    /// A shape clipped to a path covers what the path filled would: a clip
+    /// is drawn clearing its mask through the same coverage.
+    #[test]
+    fn a_clip_covers_as_its_path() {
+        let star = "M12 2L15 22L2 8H22L9 22Z";
+        for rule in ["nonzero", "evenodd"] {
+            let svg = |body: String| {
+                let svg = format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{body}</svg>"#
+                );
+                decode_svg(svg.as_bytes(), 37, 37).unwrap()
+            };
+            let clipped = svg(format!(
+                r#"<clipPath id="c"><path d="{star}" clip-rule="{rule}"/></clipPath><rect width="24" height="24" clip-path="url(#c)"/>"#
+            ));
+            let filled = svg(format!(r#"<path d="{star}" fill-rule="{rule}"/>"#));
+            let alpha = |image: &zgx::image::ImageData| -> Vec<u8> {
+                image
+                    .pixels()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| p[3])
+                    .collect()
+            };
+            assert_eq!(alpha(&clipped), alpha(&filled), "{rule}");
+        }
+    }
+
+    /// The raster's time against tiny-skia's, an icon set at its sizes:
+    /// `cargo test -p zgx-gpu --release --lib svg_raster::tests::time -- --ignored --nocapture`.
+    /// Alone in its process: it swaps the rasterizer every test shares.
+    #[test]
+    #[ignore]
+    fn time() {
+        let sizes = [12, 14, 16, 18, 20, 24, 28, 32, 40, 48];
+        let run = |svg: &str| {
+            let start = std::time::Instant::now();
+            for _ in 0..200 {
+                for size in sizes {
+                    std::hint::black_box(decode_svg(svg.as_bytes(), size, size).unwrap());
+                }
+            }
+            start.elapsed().as_secs_f64() * 1e6 / 2000.
+        };
+        for (name, svg) in [("stroked icon", ICON), ("filled", FILLS)] {
+            run(svg);
+            let ours = run(svg);
+            resvg::set_rasterizer(None);
+            run(svg);
+            let tiny = run(svg);
+            resvg::set_rasterizer(Some(super::rasterize));
+            println!("{name}: {ours:.1} µs a decode, tiny-skia {tiny:.1}");
+        }
+    }
+}
