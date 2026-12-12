@@ -3891,6 +3891,12 @@ pub struct Scene {
     /// for their few items, not the window's; a scrolled frame makes a walk
     /// around its content, of few items, before its own, of many).
     walk_hints: [std::cell::Cell<(usize, usize)>; 3],
+    /// The paint walk's stack (`layer_items_walk_impl`), kept empty from one
+    /// walk to the next, so a frame's walk allocates none: made afresh each
+    /// frame, a kilobyte for a window a few levels deep, it sent glibc's
+    /// allocator through consolidating the frame's freed blocks every
+    /// frame. Not kept past `WALK_STACK_KEPT` entries, for rest memory.
+    walk_stack: std::cell::Cell<Vec<WalkEntry<Transform>>>,
     /// Dirty fixed-size containers whose ancestors stayed clean.
     layout_roots: Vec<NodeId>,
     /// A walk stopped at a child of a row or column (`stops_alone`), to
@@ -4295,6 +4301,7 @@ impl Scene {
             recycled_placements: Vec::new(),
             content_revision: 0,
             walk_hints: Default::default(),
+            walk_stack: Default::default(),
             layout_roots: Vec::new(),
             alone_pending: false,
             absolute_alone: false,
@@ -20007,7 +20014,7 @@ macro_rules! layer_items_walk_impl {
             None => scene.walk_hints[walk].get(),
             Some(_) => (1, 0),
         };
-        let mut stack = Vec::with_capacity(stack_hint.max(1));
+        let mut stack = <Acc as TransformAcc>::walk_stack(scene, stack_hint.max(1));
         // Each entry: a node, what its parent passes on (translation,
         // opacity, clip, and the fade mask, rounded clips and colour filters
         // as shared `PaintExtras`), and whether it is a border pass.
@@ -20313,6 +20320,7 @@ macro_rules! layer_items_walk_impl {
         if from.is_none() {
             scene.walk_hints[walk].set((deepest, result.len()));
         }
+        <Acc as TransformAcc>::keep_walk_stack(scene, stack);
         // Painted outside their parent's fade (a scroll view's scrollbar):
         // put right after the walk, which takes no check for them.
         if scene.has_outside_fade() {
@@ -20322,7 +20330,25 @@ macro_rules! layer_items_walk_impl {
     }};
 }
 use layer_items_walk_impl;
+/// An entry of the paint walk's stack: a node, what its parent passes on
+/// (translation, opacity, clip, and the fade mask, rounded clips and
+/// colour filters as shared `PaintExtras`), and whether it is a border pass.
+type WalkEntry<Acc> = (
+    NodeId,
+    Acc,
+    f32,
+    Option<Rect>,
+    Option<std::rc::Rc<PaintExtras>>,
+    bool,
+);
+/// The most entries a scene keeps its walk's stack room for between walks
+/// (`Scene::walk_stack`): 14 KiB. A deeper walk's stack is let go after it.
+const WALK_STACK_KEPT: usize = 256;
 trait TransformAcc: Copy {
+    /// A stack for a paint walk, with room for `hint` entries.
+    fn walk_stack(scene: &Scene, hint: usize) -> Vec<WalkEntry<Self>>;
+    /// A walk's `stack`, done with: kept for the next where it is.
+    fn keep_walk_stack(scene: &Scene, stack: Vec<WalkEntry<Self>>);
     fn zero() -> Self;
     fn from_node(scene: &Scene, id: NodeId, node: &Node) -> Self;
     fn from_inherited(inherited: &Inherited) -> Self;
@@ -20332,6 +20358,20 @@ trait TransformAcc: Copy {
     fn to_exact(self) -> (f64, f64);
 }
 impl TransformAcc for Transform {
+    /// The scene's kept stack (`Scene::walk_stack`).
+    #[inline(always)]
+    fn walk_stack(scene: &Scene, hint: usize) -> Vec<WalkEntry<Self>> {
+        let mut stack = scene.walk_stack.take();
+        stack.reserve(hint);
+        stack
+    }
+    #[inline(always)]
+    fn keep_walk_stack(scene: &Scene, mut stack: Vec<WalkEntry<Self>>) {
+        if stack.capacity() <= WALK_STACK_KEPT {
+            stack.clear();
+            scene.walk_stack.set(stack);
+        }
+    }
     #[inline(always)]
     fn zero() -> Self {
         Transform::default()
@@ -20368,6 +20408,14 @@ impl TransformAcc for Transform {
     }
 }
 impl TransformAcc for (f64, f64) {
+    /// A stack of its own: this walk (a scroll far enough to need exact
+    /// offsets) is rare.
+    #[inline(always)]
+    fn walk_stack(_: &Scene, hint: usize) -> Vec<WalkEntry<Self>> {
+        Vec::with_capacity(hint)
+    }
+    #[inline(always)]
+    fn keep_walk_stack(_: &Scene, _: Vec<WalkEntry<Self>>) {}
     #[inline(always)]
     fn zero() -> Self {
         (0., 0.)

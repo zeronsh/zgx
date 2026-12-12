@@ -136,5 +136,9 @@ name = "observed_bounds_allocations"
 path = "tests/observed_bounds_allocations.rs"
 
 [[test]]
+name = "paint_walk_allocations"
+path = "tests/paint_walk_allocations.rs"
+
+[[test]]
 name = "env_aliases"
 path = "tests/env_aliases.rs"
