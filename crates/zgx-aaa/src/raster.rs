@@ -53,8 +53,13 @@ use core::cmp::Ordering;
 use crate::{FillRule, Mask, Verb};
 
 /// `points` and `verbs` filled by `rule` into a mask over their bounds,
-/// rounded out (see `crate::fill`).
-pub(crate) fn fill(points: &[[f32; 2]], verbs: &[Verb], rule: FillRule) -> Mask {
+/// rounded out and cut to `clip` (see `crate::fill`).
+pub(crate) fn fill(
+    points: &[[f32; 2]],
+    verbs: &[Verb],
+    rule: FillRule,
+    clip: Option<[i32; 4]>,
+) -> Mask {
     with_scratch(|scratch| {
         // The path in the scratch's vectors, given back after.
         let mut path = Path {
@@ -66,19 +71,29 @@ pub(crate) fn fill(points: &[[f32; 2]], verbs: &[Verb], rule: FillRule) -> Mask 
         path.pts.reserve(points.len() + 1);
         path.verbs.reserve(verbs.len() + 1);
         any_path(&mut path, points, verbs);
-        let mask = path_mask(&mut path, scratch, rule == FillRule::EvenOdd);
+        let mask = path_mask(&mut path, scratch, rule == FillRule::EvenOdd, clip);
         (scratch.pts, scratch.verbs) = (path.pts, path.verbs);
         scratch.trim();
         mask
     })
 }
 
-/// `path` filled into a mask over its bounds (`GenerateImageFromPath`'s).
-fn path_mask(path: &mut Path, scratch: &mut Scratch, even_odd: bool) -> Mask {
+/// `path` filled into a mask over its bounds (`GenerateImageFromPath`'s),
+/// cut to `clip`: the mask is the device's window there, the scan's own
+/// clip (`SkScan`'s), its edges clamped to it and their winding kept.
+fn path_mask(
+    path: &mut Path,
+    scratch: &mut Scratch,
+    even_odd: bool,
+    clip: Option<[i32; 4]>,
+) -> Mask {
     let Some(bounds) = Rect::bounds(&path.pts) else {
         return Mask::default();
     };
     let ir = bounds.round_out();
+    if let Some(clip) = clip {
+        return clipped_mask(path, scratch, (bounds, ir), even_odd, clip);
+    }
     let (width, height) = (ir.r - ir.l, ir.b - ir.t);
     if width <= 0 || height <= 0 || width > u16::MAX as i32 || height > u16::MAX as i32 {
         return Mask::default();
@@ -100,6 +115,97 @@ fn path_mask(path: &mut Path, scratch: &mut Scratch, even_odd: bool) -> Mask {
     Mask {
         left: ir.l,
         top: ir.t,
+        width: width as u32,
+        height: height as u32,
+        data,
+    }
+}
+
+/// `path_mask` cut to `clip`, byte for byte its window: the scan runs as
+/// unclipped (its clip the path's own bounds, `ir`, rounded out), only the
+/// rows it fills landing on a device the window's size. Paths the mask
+/// blitter takes (small ones) are filled whole and cropped.
+fn clipped_mask(
+    path: &mut Path,
+    scratch: &mut Scratch,
+    (bounds, ir): (Rect, IRect),
+    even_odd: bool,
+    [l, t, r, b]: [i32; 4],
+) -> Mask {
+    let window = IRect {
+        l: ir.l.max(l),
+        t: ir.t.max(t),
+        r: ir.r.min(r),
+        b: ir.b.min(b),
+    };
+    let (width, height) = (window.r - window.l, window.b - window.t);
+    if width <= 0 || height <= 0 {
+        return Mask::default();
+    }
+    let whole_size = (ir.r - ir.l, ir.b - ir.t);
+    let at_origin = IRect {
+        l: 0,
+        t: 0,
+        r: whole_size.0,
+        b: whole_size.1,
+    };
+    if window == ir
+        || (MaskRows::can_handle(&at_origin)
+            && whole_size.0 <= u16::MAX as i32
+            && whole_size.1 <= u16::MAX as i32)
+    {
+        let whole = path_mask(path, scratch, even_odd, None);
+        return crop(&whole, window);
+    }
+    if width > u16::MAX as i32 || height > u16::MAX as i32 {
+        return Mask::default();
+    }
+    // Drawn at the path's own origin, as unclipped; the device its window.
+    let (tx, ty) = (-(ir.l as f32), -(ir.t as f32));
+    for p in &mut path.pts {
+        p.x += tx;
+        p.y += ty;
+    }
+    let bounds = Rect {
+        l: bounds.l + tx,
+        t: bounds.t + ty,
+        r: bounds.r + tx,
+        b: bounds.b + ty,
+    };
+    let device = IRect {
+        l: window.l - ir.l,
+        t: window.t - ir.t,
+        r: window.r - ir.l,
+        b: window.b - ir.t,
+    };
+    let raw = Raw::new(path, bounds, even_odd);
+    let mut data = vec![0; (width * height) as usize];
+    runs_fill(&raw, scratch, &at_origin, &mut data, &device);
+    Mask {
+        left: window.l,
+        top: window.t,
+        width: width as u32,
+        height: height as u32,
+        data,
+    }
+}
+
+/// `mask`'s pixels within `window`, as a mask of its own.
+fn crop(mask: &Mask, window: IRect) -> Mask {
+    let (width, height) = (window.r - window.l, window.b - window.t);
+    let mut data = vec![0; (width * height) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let (mx, my) = (window.l + x - mask.left, window.t + y - mask.top);
+            if mx >= 0 && my >= 0 && mx < mask.width as i32 && my < mask.height as i32 {
+                data[(y * width + x) as usize] =
+                    mask.data[(my as u32 * mask.width + mx as u32) as usize];
+            }
+        }
+    }
+    Mask {
+        left: window.l,
+        top: window.t,
         width: width as u32,
         height: height as u32,
         data,
@@ -2103,11 +2209,14 @@ struct Device<'a> {
     px: &'a mut [u8],
     w: i32,
     h: i32,
+    /// Where its first pixel lies in the scan's (a clipped fill's window).
+    origin: (i32, i32),
 }
 
 impl Device<'_> {
     #[inline]
     fn at(&mut self, x: i32, y: i32) -> Option<&mut u8> {
+        let (x, y) = (x - self.origin.0, y - self.origin.1);
         if x < 0 || y < 0 || x >= self.w || y >= self.h {
             return None;
         }
@@ -2128,6 +2237,7 @@ impl Device<'_> {
     /// of the run's first are not.
     #[inline]
     fn span(&mut self, x: i32, y: i32, len: usize) -> (&mut [u8], usize) {
+        let (x, y) = (x - self.origin.0, y - self.origin.1);
         let (start, end) = (x.max(0), (x as i64 + len as i64).min(self.w as i64) as i32);
         if y < 0 || y >= self.h || start >= end {
             return (&mut [], 0);
@@ -2558,6 +2668,7 @@ fn anti_fill_path(raw: &Raw, scratch: &mut Scratch, w: i32, h: i32) -> Vec<u8> {
                 px: &mut data[..n],
                 w,
                 h,
+                origin: (0, 0),
             },
             raw,
             &clip,
@@ -2585,38 +2696,55 @@ fn anti_fill_path(raw: &Raw, scratch: &mut Scratch, w: i32, h: i32) -> Vec<u8> {
                 px: &mut data,
                 w,
                 h,
+                origin: (0, 0),
             },
         );
         data
     } else {
         let mut data = vec![0; n];
-        let sect = IRect {
-            l: ir.l.max(clip.l),
-            t: ir.t.max(clip.t),
-            r: ir.r.min(clip.r),
-            b: ir.b.min(clip.b),
+        let device = IRect {
+            l: 0,
+            t: 0,
+            r: w,
+            b: h,
         };
-        let mut row = core::mem::take(&mut scratch.row);
-        row.clear();
-        row.resize(sect.width().max(0) as usize, 0);
-        let mut runs = Runs {
-            dev: Device {
-                px: &mut data,
-                w,
-                h,
-            },
-            row,
-            curr_y: sect.t - 1,
-            left: sect.l,
-            width: sect.width(),
-            top: sect.t,
-            safe: !raw.convex,
-        };
-        aaa_fill_path(raw, scratch, &clip, &mut runs, ir.t, ir.b);
-        runs.flush();
-        scratch.row = runs.row;
+        runs_fill(raw, scratch, &clip, &mut data, &device);
         data
     }
+}
+
+/// `raw` filled by the run blitter, scanned within `clip`, onto `data`: the
+/// pixels of `device` (in the scan's pixels; what lies past it lands
+/// nowhere).
+fn runs_fill(raw: &Raw, scratch: &mut Scratch, clip: &IRect, data: &mut [u8], device: &IRect) {
+    let ir = raw.bounds.round_out();
+    let sect = IRect {
+        l: ir.l.max(clip.l).max(device.l),
+        t: ir.t.max(clip.t),
+        r: ir.r.min(clip.r).min(device.r),
+        b: ir.b.min(clip.b),
+    };
+    let (w, h) = (device.r - device.l, device.b - device.t);
+    let mut row = core::mem::take(&mut scratch.row);
+    row.clear();
+    row.resize(sect.width().max(0) as usize, 0);
+    let mut runs = Runs {
+        dev: Device {
+            px: data,
+            w,
+            h,
+            origin: (device.l, device.t),
+        },
+        row,
+        curr_y: sect.t - 1,
+        left: sect.l,
+        width: sect.width(),
+        top: sect.t,
+        safe: !raw.convex,
+    };
+    aaa_fill_path(raw, scratch, clip, &mut runs, ir.t, ir.b);
+    runs.flush();
+    scratch.row = runs.row;
 }
 
 fn try_blit_fat_anti_rect(dev: &mut Device, raw: &Raw, clip: &IRect) -> bool {

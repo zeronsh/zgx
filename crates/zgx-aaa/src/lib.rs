@@ -56,11 +56,13 @@ pub struct Mask {
 
 /// `points` and `verbs` (device pixels, y down) filled by `rule`, anti-aliased
 /// as Skia fills a path: the coverage over its bounds, rounded out to whole
-/// pixels. A contour opens with a move; a verb after a close opens a new one
-/// where the last began; verbs past the last point are left off.
+/// pixels, and cut to `clip` (left, top, right, bottom) if given, only the
+/// pixels within it worked out (a clipped mask is the unclipped one's
+/// window). A contour opens with a move; a verb after a close opens a new
+/// one where the last began; verbs past the last point are left off.
 #[doc(hidden)]
-pub fn fill(points: &[[f32; 2]], verbs: &[Verb], rule: FillRule) -> Mask {
-    raster::fill(points, verbs, rule)
+pub fn fill(points: &[[f32; 2]], verbs: &[Verb], rule: FillRule, clip: Option<[i32; 4]>) -> Mask {
+    raster::fill(points, verbs, rule, clip)
 }
 
 /// Which GPU raster `fill_msaa4` and `stroke_msaa4` follow: Chrome's on

@@ -172,7 +172,7 @@ fn compare(gpu_name: &str, gpu: Msaa4, scale_name: &str) -> Vec<Row> {
                 None => (user.clone().transform(to).unwrap(), shape.rule),
             };
             let (points, verbs) = points_and_verbs(&device);
-            onto(&mut aaa, width, height, &fill(&points, &verbs, rule));
+            onto(&mut aaa, width, height, &fill(&points, &verbs, rule, None));
             let gpu = ours(shape, &user, to, gpu);
             onto(&mut msaa, width, height, &gpu);
             // tiny-skia, as zgx-resvg draws them.
