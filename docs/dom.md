@@ -51,6 +51,8 @@ script.reload()?;
 std::mem::forget(zgx_dom::mount_in_body(&runtime, script.view()));
 ```
 
+`zgx_dom::app_script(&runtime, "app.luau")` makes a host of the page's app files instead: `globalThis.zgxAppFiles`, `{ root, files }` with each file's bytes (a `Uint8Array`) by its path from `root`, as `bindings/odin/web/build.sh` puts them in a page. Its scripts are source text, and `require`, images and theme files read from those files. Under `zgx serve` it follows them as they're saved, as `zgx run` follows an app's folder: spawn `script.watch(...)` on the page's tasks, as a desktop host does, and each save reloads it with its state kept (`ui.state`, `ui.persist`). A load that fails leaves the app as it was and shows why. The page subscribes only when `zgx serve` served it (`globalThis.zgxServe`, which it sets first in each HTML page). Each change's files are then read from the server into the page's app files before anything reloads (`js/zgx-served.js`). Served otherwise, `watch` ends at once, as it does for a bundle.
+
 `zgx_dom::install_fetcher(&script)` gives the host the page's `fetch` for `ui.fetch`. Relative URLs resolve against the page's `document.baseURI` as it is when it's installed, and `install_fetcher_at(&script, base)` takes the URL the app is served under instead. Either way, a later navigation doesn't move them. Redirects are followed, and the page's origin rules (CORS, `connect-src`) apply. A network failure, a refused CORS request or an abort rejects the script's promise as a `"network"` error, and an HTTP status is a response.
 
 The browser drops the request headers it forbids pages to set (`Host`, `Content-Length`, `Cookie` and the rest of its list) without saying so, where the desktop sends them. Credentials go to the page's own origin alone (`credentials: "same-origin"`). A fetch the script cancels, or a reload stops, is aborted. A page with a strict Content-Security-Policy needs `connect-src` for the hosts its app fetches from. The fetcher's JavaScript (`js/zgx-fetch.js`) is bound only with `luau`, so a Rust-only build carries none of it.
@@ -107,7 +109,7 @@ Headless Chrome has WebGPU only when told to: `--enable-unsafe-webgpu`, and with
 Shown as a labelled placeholder box, or left out:
 
 - **GPU content**: WGSL fills and layer shaders, native surfaces, terminals, web views and video export draw with a GPU or a platform view zgx-dom doesn't have (`gpu_view` and zgx-3d scenes draw with `webgpu`, above).
-- **Luau apps' host services**: sockets, files, scripts loaded from the disk, hot reload and `zgx check` need hosts zgx-dom doesn't have yet.
+- **Luau apps' host services**: sockets, files, scripts loaded from the disk and `zgx check` need hosts zgx-dom doesn't have yet. Hot reload follows the page's app files under `zgx serve` (`app_script`).
 - **Overlays**: `at_caret`, `hoist` and `modal_placement` placement; menus have no typeahead; an arrow has no border on its outer edges.
 - **Rich text**: a link's middle click.
 - **Input**: `drag_preview` builders (a copy of the source stands for them), file drops, `drag_export` and pinch; text and IME stay the browser's own in `<input>` and `<textarea>`. `reactive_interaction` isn't applied.
