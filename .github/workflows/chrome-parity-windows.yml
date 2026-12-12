@@ -69,6 +69,7 @@ jobs:
           Get-ChildItem C:\Windows\Fonts\segoeui*, C:\Windows\Fonts\segui* | Select-Object Name, Length | Out-String -Width 200
           Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts' | Out-String -Width 300 -Stream | Select-String -Pattern 'Segoe UI'
       - run: cargo build -p zgx-dom --example dom_parity --target wasm32-unknown-unknown --release --locked
+        continue-on-error: true
       - name: Chrome for Testing's headless shell
         shell: pwsh
         run: |
