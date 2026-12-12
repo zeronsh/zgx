@@ -769,7 +769,10 @@ pub fn fallback_measure(rich: &RichText, width: Option<f32>) -> (f32, f32) {
         .or((rich.overflow == crate::text_layout::TextOverflow::Ellipsis).then_some(1));
     let mut row = 1;
     let (mut x, mut y, mut max_x, mut pitch) = (0_f32, 0_f32, 0_f32, 0_f32);
-    for (index, grapheme) in rich.text.grapheme_indices(true) {
+    // Its ASCII read from its bytes, each character a grapheme, and only
+    // the stretches around what isn't ASCII segmented (`stretch_end`):
+    // a header's "·" segments the characters about it, not the text.
+    let mut step = |index: usize, grapheme: &str| -> Option<(f32, f32)> {
         while rich.runs[run_index].range.end <= index {
             run_index += 1;
         }
@@ -777,7 +780,7 @@ pub fn fallback_measure(rich: &RichText, width: Option<f32>) -> (f32, f32) {
         let line = run.font.line_height.resolve(run.font_size);
         if grapheme == "\n" || grapheme == "\r\n" || grapheme == "\r" || grapheme == "\u{1e}" {
             if limit.is_some_and(|limit| row >= limit) {
-                return (
+                return Some((
                     width.map_or(max_x.max(x), |w| {
                         max_x
                             .max(
@@ -790,19 +793,19 @@ pub fn fallback_measure(rich: &RichText, width: Option<f32>) -> (f32, f32) {
                             .min(w.max(0.))
                     }),
                     y + pitch.max(line),
-                );
+                ));
             }
             row += 1;
             max_x = max_x.max(x);
             y += pitch.max(line);
             x = 0.;
             pitch = line;
-            continue;
+            return None;
         }
         let advance = run.estimated_advance(grapheme, index);
         if width.is_some_and(|w| x > 0. && x + advance > w.max(0.)) {
             if limit.is_some_and(|limit| row >= limit) {
-                return (
+                return Some((
                     width.unwrap().max(0.).min(max_x.max(
                         x + if rich.overflow == crate::text_layout::TextOverflow::Ellipsis {
                             advance
@@ -811,7 +814,7 @@ pub fn fallback_measure(rich: &RichText, width: Option<f32>) -> (f32, f32) {
                         },
                     )),
                     y + pitch,
-                );
+                ));
             }
             row += 1;
             max_x = max_x.max(x);
@@ -821,6 +824,27 @@ pub fn fallback_measure(rich: &RichText, width: Option<f32>) -> (f32, f32) {
         }
         pitch = pitch.max(line);
         x += advance;
+        None
+    };
+    let bytes = rich.text.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        let next = bytes.get(at + 1).copied().unwrap_or(0);
+        if bytes[at].is_ascii() && next.is_ascii() {
+            let len = 1 + (bytes[at] == b'\r' && next == b'\n') as usize;
+            if let Some(size) = step(at, &rich.text[at..at + len]) {
+                return size;
+            }
+            at += len;
+            continue;
+        }
+        let end = crate::text_layout::stretch_end(bytes, at);
+        for (index, grapheme) in rich.text[at..end].grapheme_indices(true) {
+            if let Some(size) = step(at + index, grapheme) {
+                return size;
+            }
+        }
+        at = end;
     }
     (max_x.max(x), y + pitch)
 }
@@ -881,6 +905,171 @@ mod tests {
     }
 
     use super::*;
+
+    /// `fallback_measure` as it was, every grapheme segmented: the walk
+    /// that reads ASCII from its bytes must measure what it measured.
+    fn segmented_measure(rich: &RichText, width: Option<f32>) -> (f32, f32) {
+        use unicode_segmentation::UnicodeSegmentation;
+        if rich.text.is_empty() {
+            return (0., 0.);
+        }
+        let mut run_index = 0;
+        let limit = rich
+            .line_clamp
+            .map(|n| n.get())
+            .or((rich.overflow == crate::text_layout::TextOverflow::Ellipsis).then_some(1));
+        let mut row = 1;
+        let (mut x, mut y, mut max_x, mut pitch) = (0_f32, 0_f32, 0_f32, 0_f32);
+        for (index, grapheme) in rich.text.grapheme_indices(true) {
+            while rich.runs[run_index].range.end <= index {
+                run_index += 1;
+            }
+            let run = &rich.runs[run_index];
+            let line = run.font.line_height.resolve(run.font_size);
+            if grapheme == "\n" || grapheme == "\r\n" || grapheme == "\r" || grapheme == "\u{1e}" {
+                if limit.is_some_and(|limit| row >= limit) {
+                    return (
+                        width.map_or(max_x.max(x), |w| {
+                            max_x
+                                .max(
+                                    x + if rich.overflow
+                                        == crate::text_layout::TextOverflow::Ellipsis
+                                    {
+                                        run.font_size * 0.6
+                                    } else {
+                                        0.
+                                    },
+                                )
+                                .min(w.max(0.))
+                        }),
+                        y + pitch.max(line),
+                    );
+                }
+                row += 1;
+                max_x = max_x.max(x);
+                y += pitch.max(line);
+                x = 0.;
+                pitch = line;
+                continue;
+            }
+            let advance = run.estimated_advance(grapheme, index);
+            if width.is_some_and(|w| x > 0. && x + advance > w.max(0.)) {
+                if limit.is_some_and(|limit| row >= limit) {
+                    return (
+                        width.unwrap().max(0.).min(max_x.max(
+                            x + if rich.overflow == crate::text_layout::TextOverflow::Ellipsis {
+                                advance
+                            } else {
+                                0.
+                            },
+                        )),
+                        y + pitch,
+                    );
+                }
+                row += 1;
+                max_x = max_x.max(x);
+                y += pitch;
+                x = 0.;
+                pitch = 0.;
+            }
+            pitch = pitch.max(line);
+            x += advance;
+        }
+        (max_x.max(x), y + pitch)
+    }
+
+    /// Rich text measured with its ASCII read from its bytes is the size it
+    /// was with every grapheme segmented, bit for bit: every text of up to
+    /// three pieces from an alphabet of ASCII and what joins, extends or
+    /// prepends to it (combining marks, a keycap, a prepended Arabic sign,
+    /// joiners, flags, Hangul jamo, a Devanagari conjunct), in two runs
+    /// whose padding falls on their first and last graphemes, unwrapped and
+    /// wrapped, clamped and ellipsized.
+    #[test]
+    fn rich_text_measures_as_segmented() {
+        let alphabet = [
+            "a",
+            " ",
+            "\r",
+            "\n",
+            "\u{1e}",
+            "\u{301}",
+            "\u{fe0f}",
+            "\u{20e3}",
+            "\u{600}",
+            "\u{200d}",
+            "\u{1f469}",
+            "\u{1f1fa}",
+            "\u{1100}",
+            "\u{1161}",
+            "\u{915}",
+            "\u{94d}",
+            "\u{b7}",
+            "\u{200b}",
+            "1",
+        ];
+        let options = [
+            crate::text_layout::TextOptions::default(),
+            crate::text_layout::TextOptions {
+                line_clamp: std::num::NonZeroU32::new(2),
+                ..Default::default()
+            },
+            crate::text_layout::TextOptions {
+                overflow: crate::text_layout::TextOverflow::Ellipsis,
+                ..Default::default()
+            },
+        ];
+        let check = |text: &str| {
+            let split = (1..text.len()).find(|&at| text.is_char_boundary(at));
+            let runs = match split {
+                Some(at) => vec![
+                    run(0..at),
+                    TextRun {
+                        padding: [3., 0.],
+                        font_size: 11.,
+                        ..run(at..text.len())
+                    },
+                ],
+                None => vec![run(0..text.len())],
+            };
+            for options in options {
+                let rich = RichText::new(text, runs.clone())
+                    .unwrap()
+                    .with_options(options);
+                for width in [None, Some(0.), Some(20.), Some(1000.)] {
+                    let (fast, slow) = (
+                        fallback_measure(&rich, width),
+                        segmented_measure(&rich, width),
+                    );
+                    assert_eq!(
+                        (fast.0.to_bits(), fast.1.to_bits()),
+                        (slow.0.to_bits(), slow.1.to_bits()),
+                        "{text:?} at {width:?}, {fast:?} against {slow:?}"
+                    );
+                }
+            }
+        };
+        let mut text = String::new();
+        for len in 1..=3u32 {
+            for mut code in 0..alphabet.len().pow(len) {
+                text.clear();
+                for _ in 0..len {
+                    text.push_str(alphabet[code % alphabet.len()]);
+                    code /= alphabet.len();
+                }
+                check(&text);
+            }
+        }
+        for text in [
+            "Ada Lovelace  <ada@example.com>  \u{b7}  Mar 3",
+            "caf\u{e9} cafe\u{301}\r\n\u{1f469}\u{200d}\u{1f4bb} ok",
+            "1\u{fe0f}\u{20e3}2\u{fe0f}\u{20e3} \u{1f1fa}\u{1f1f8}\u{1f1fa}x",
+            "\u{600}12 \u{915}\u{94d}\u{937}a",
+            "\u{301}leading mark",
+        ] {
+            check(text);
+        }
+    }
     fn run(range: Range<usize>) -> TextRun {
         TextRun {
             range,
