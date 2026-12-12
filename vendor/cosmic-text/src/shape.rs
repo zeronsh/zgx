@@ -320,6 +320,8 @@ fn shape_fallback(
     // zgx patch: without spans every glyph has the run's attributes, looked
     // up once rather than for each glyph.
     let one = attrs_list.spans.is_empty();
+    // zgx: and their synthetic slant and weight (`override_fake_italic`).
+    let run_flags = override_fake_italic(attrs.cache_key_flags, font, &attrs);
     let mut glyph_attrs;
     for (info, pos) in glyph_infos.iter().zip(glyph_positions.iter()) {
         let start_glyph = start_run + info.cluster as usize;
@@ -357,7 +359,11 @@ fn shape_fallback(
             //TODO: color should not be related to shaping
             color_opt: attrs.color_opt,
             metadata: attrs.metadata,
-            cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, attrs),
+            cache_key_flags: if one {
+                run_flags
+            } else {
+                override_fake_italic(attrs.cache_key_flags, font, attrs)
+            },
             metrics_opt: attrs.metrics_opt.map(Into::into),
         });
     }
@@ -1545,11 +1551,16 @@ fn override_fake_italic(
     font: &Font,
     attrs: &Attrs,
 ) -> CacheKeyFlags {
+    let mut flags = cache_key_flags;
     if !font.italic_or_oblique && (attrs.style == Style::Italic || attrs.style == Style::Oblique) {
-        cache_key_flags | CacheKeyFlags::FAKE_ITALIC
-    } else {
-        cache_key_flags
+        flags |= CacheKeyFlags::FAKE_ITALIC;
     }
+    // zgx: and bold, as Blink asks it for a weight past 500 in a face that
+    // isn't bold (`CreateFontPlatformData`, font_cache_mac.mm).
+    if attrs.weight.0 > 500 && !font.bold {
+        flags |= CacheKeyFlags::FAKE_BOLD;
+    }
+    flags
 }
 
 /// A shaped glyph
