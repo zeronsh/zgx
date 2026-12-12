@@ -2239,14 +2239,15 @@ struct BlurredCoverage {
 /// mask is blurred on the CPU, `GrBlurUtils`' small-blur path), a discrete
 /// Gaussian under a sigma of 2 pixels and three box blurs from 2
 /// (`MaskBlur`). Blurred at the device's pixels, then averaged down by a
-/// power of two where sigma spans more than 16 texels, so a wide blur's cell
-/// stays small (up to 64 pixels a texel): averaged and drawn filtered, a
-/// blur spreads a little wider, which under 16 pixels showed against
-/// Chrome's (Skia keeps a blurred glyph's mask whole to a sigma of 32).
+/// power of two where sigma spans more than four texels, so a wide blur's
+/// cell stays small (up to 64 pixels a texel): averaged and drawn
+/// filtered, it spreads a little wider than Chrome's (Skia keeps a blurred
+/// glyph's mask whole to a sigma of 32), where whole it took the glyph atlas
+/// from 4 to 16 MB for a page of shadowed text at 2x.
 fn blur_coverage(coverage: &[f32], (width, height): (u32, u32), sigma: f32) -> BlurredCoverage {
     let plan = MaskBlur::of(sigma);
     let mut step = 1u32;
-    while sigma / step as f32 > 16. && step < 64 {
+    while sigma / step as f32 > 4. && step < 64 {
         step *= 2;
     }
     let reach = plan.reach().div_ceil(step) * step;
@@ -25694,19 +25695,19 @@ mod shadow_blur_tests {
             let middle = blurred.alpha
                 [(blurred.texels.1 / 2 * blurred.texels.0 + blurred.texels.0 / 2) as usize];
             assert!(middle < 255, "sigma {sigma}: lighter in the middle");
-            assert!(sigma <= 16. || step > 1, "a wide blur is averaged down");
+            assert!(sigma <= 4. || step > 1, "a wide blur is averaged down");
         }
     }
     /// A shadow's blur is Skia's, as Chrome blurs a text shadow's glyphs: a
     /// line of coverage spreads across as Skia's kernel does, as far and as
     /// wide. Under a sigma of 2 a discrete Gaussian (taps to the last over
     /// 1%: at 1, two each side, a variance of 0.83), from 2 three boxes
-    /// (at 2 of 4, 4 and 5 pixels: 5 each side, a variance of 4.5; at 5 of
-    /// 9: 12 each side, 20). A sampled Gaussian reached three sigmas, its
-    /// variance sigma squared.
+    /// (at 2 of 4, 4 and 5 pixels: 5 each side, a variance of 4.5; at 4 of
+    /// 8, 8 and 9: 11 each side, 17.17). A sampled Gaussian reached three
+    /// sigmas, its variance sigma squared.
     #[test]
     fn a_blur_spreads_as_skias_mask_blur() {
-        for (sigma, reach, variance) in [(1f32, 2, 0.83f32), (2., 5, 4.5), (5., 12, 20.)] {
+        for (sigma, reach, variance) in [(1f32, 2, 0.83f32), (2., 5, 4.5), (4., 11, 17.17)] {
             let width = 40;
             let blurred = blur_coverage(&vec![255f32; width], (width as u32, 1), sigma);
             assert_eq!(blurred.size.0 / blurred.texels.0, 1, "{sigma}: whole");
@@ -25721,7 +25722,7 @@ mod shadow_blur_tests {
                 .map(|y| y as f32 - line)
                 .collect();
             assert_eq!(blurred.reach, reach, "{sigma}: reach");
-            // (At 5 its last taps are under half of 1/255: no alpha, and its
+            // (At 4 its last taps are under half of 1/255: no alpha, and its
             // variance a little short.)
             let spread = (-lit[0], lit[lit.len() - 1]);
             assert!(spread.0 <= line && spread.1 <= line, "{sigma}: {spread:?}");
