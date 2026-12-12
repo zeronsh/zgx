@@ -37,6 +37,11 @@ fn red_to_blue() -> Gradient {
 
 /// A black panel with one line of white `MMMMMMMM`, its gradient `fill`.
 fn mount(gpu: &mut GpuRenderer, fill: Option<Gradient>) -> (Ui, NodeId) {
+    mount_at(gpu, fill, 10.)
+}
+
+/// `mount`, its line `top` points down the panel.
+fn mount_at(gpu: &mut GpuRenderer, fill: Option<Gradient>, top: f32) -> (Ui, NodeId) {
     let mut ui = Ui::new(WIDTH as f32, HEIGHT as f32);
     gpu.install_text(&mut ui.scene.borrow_mut());
     ui.refresh_text_geometry();
@@ -49,6 +54,7 @@ fn mount(gpu: &mut GpuRenderer, fill: Option<Gradient>) -> (Ui, NodeId) {
         column()
             .size(WIDTH as f32, HEIGHT as f32)
             .p(10.)
+            .pt(top)
             .bg(rgb(0x000000))
             .text_color(rgb(0xffffff))
             .text_size(40.)
@@ -190,6 +196,61 @@ fn gradient_text_is_as_sharp_as_plain_text_at_any_scale() {
     let lit = plain.iter().filter(|lit| **lit).count();
     assert!(lit > 2000, "{lit}");
     assert_eq!(differ, 0, "the same pixels as plain text's, of {lit}");
+}
+
+/// At a fractional scale, its box between device pixels (10 points is
+/// 12.5 pixels at 1.25x, 62 is 77.5), its glyphs sit on the window's pixels
+/// as plain text's do, baseline and all: Chrome's `background-clip: text`
+/// draws them where it draws plain text. Its layer's own pixels are not
+/// the window's, and its corner, 1.2 points into its layer at 62, is
+/// snapped in the window's, where 77.5 rounds up.
+#[test]
+fn gradient_text_lands_on_the_pixels_plain_text_does_at_a_fractional_scale() {
+    let _gpu = gpu_fixture();
+    for (scale, top) in [1.25f32, 1.5, 1.75]
+        .into_iter()
+        .flat_map(|scale| [(scale, 10.), (scale, 62.)])
+    {
+        let (w, h) = (
+            (WIDTH as f32 * scale).round() as u32,
+            (HEIGHT as f32 * scale).round() as u32,
+        );
+        let coverage = |fill: Option<Gradient>| {
+            let mut gpu = GpuRenderer::new(w, h).unwrap();
+            gpu.set_scale_factor(scale);
+            let (ui, _) = mount_at(&mut gpu, fill, top);
+            // As a window's host does: boxes on whole device pixels.
+            ui.scene.borrow_mut().set_pixel_scale(scale);
+            ui.prepare_frame();
+            let damage = ui.scene.borrow_mut().flush().damage;
+            gpu.render(&ui.scene.borrow(), &damage).unwrap();
+            let pixels = gpu.readback().unwrap();
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[0].max(p[1]).max(p[2]) > 0)
+                .collect::<Vec<bool>>()
+        };
+        let (plain, filled) = (coverage(None), coverage(Some(red_to_blue())));
+        let rows = |lit: &[bool]| {
+            (0..h)
+                .filter(|y| {
+                    lit[(y * w) as usize..((y + 1) * w) as usize]
+                        .iter()
+                        .any(|l| *l)
+                })
+                .collect::<Vec<u32>>()
+        };
+        let differ = plain.iter().zip(&filled).filter(|(a, b)| a != b).count();
+        assert_eq!(
+            differ,
+            0,
+            "at {scale}x, {top} down: rows {:?} plain, {:?} filled",
+            rows(&plain),
+            rows(&filled)
+        );
+    }
 }
 
 /// Text that changes in a box of the same size keeps its gradient's image:

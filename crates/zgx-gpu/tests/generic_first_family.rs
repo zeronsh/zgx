@@ -26,9 +26,10 @@ fn a_generic_family_keeps_what_its_face_has() {
         ..Default::default()
     };
     let text: Arc<str> = "שלום שלום".into();
-    let (places, ..) =
-        zgx_gpu::plain_glyph_places(&mut fonts, &mut cache, &text, 16., &font, 1_000., 100., 1.)
-            .expect("plain text");
+    let (places, ..) = zgx_gpu::plain_glyph_places(
+        &mut fonts, &mut cache, &text, 16., &font, 1_000., 100., 1., 0.,
+    )
+    .expect("plain text");
     let name = |id| {
         fonts
             .db()
