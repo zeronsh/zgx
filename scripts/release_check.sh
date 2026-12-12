@@ -5,12 +5,14 @@
 #     scripts/release_check.sh [--allow-dirty]
 #
 # 1. The forks zgx publishes as its own crates (vendor/harfrust,
-#    skrifa, swash, cosmic-text, taffy, mlua, vte, alacritty-terminal, zune-jpeg, arboard,
-#    usvg, resvg as zgx-harfrust, zgx-cosmic-text, zgx-taffy, zgx-mlua, zgx-vte,
-#    zgx-alacritty-terminal, zgx-zune-jpeg, zgx-arboard, zgx-usvg, zgx-resvg) are each
+#    skrifa, swash, unicode-linebreak, cosmic-text, taffy, mlua, vte, alacritty-terminal,
+#    zune-jpeg, arboard, usvg, resvg as zgx-harfrust, zgx-unicode-linebreak,
+#    zgx-cosmic-text, zgx-taffy, zgx-mlua, zgx-vte, zgx-alacritty-terminal,
+#    zgx-zune-jpeg, zgx-arboard, zgx-usvg, zgx-resvg) are each
 #    packaged and built from
 #    their package, against crates.io and the forks they depend on
-#    (zgx-cosmic-text shapes with zgx-harfrust, zgx-alacritty-terminal
+#    (zgx-cosmic-text shapes with zgx-harfrust and breaks lines with
+#    zgx-unicode-linebreak, zgx-alacritty-terminal
 #    parses with zgx-vte), given from vendor/.
 # 2. Every published workspace crate is packaged and built from its package
 #    (`cargo publish --workspace --dry-run`), in dependency order. That
@@ -56,7 +58,7 @@ cd "$(git rev-parse --show-toplevel)"
 # `--allow-dirty`: check uncommitted changes too (a release itself is clean).
 dirty=""
 if [ "${1:-}" = --allow-dirty ]; then dirty=--allow-dirty; fi
-forks="harfrust skrifa swash cosmic-text taffy mlua-sys mlua vte alacritty-terminal zune-jpeg arboard usvg resvg"
+forks="harfrust skrifa swash unicode-linebreak cosmic-text taffy mlua-sys mlua vte alacritty-terminal zune-jpeg arboard usvg resvg"
 # Where packages are unpacked, the forks' beside the workspace's (3 reads
 # them there).
 target="${CARGO_TARGET_DIR:-target}"
@@ -74,7 +76,7 @@ for fork in $forks; do
     # taffy's are committed), which leaves the checkout dirty.
     deps=""
     if [ "$fork" = swash ]; then deps="skrifa"; fi
-    if [ "$fork" = cosmic-text ]; then deps="harfrust skrifa swash"; fi
+    if [ "$fork" = cosmic-text ]; then deps="harfrust skrifa swash unicode-linebreak"; fi
     if [ "$fork" = alacritty-terminal ]; then deps="vte"; fi
     if [ "$fork" = mlua ]; then deps="mlua-sys"; fi
     if [ "$fork" = resvg ]; then deps="usvg"; fi

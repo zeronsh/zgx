@@ -60,6 +60,7 @@ return ui.row {
 
 	ui.column {
 		w = 230,
+		shrink = 0,
 		p = 16,
 		gap = 12,
 		bg = surface,

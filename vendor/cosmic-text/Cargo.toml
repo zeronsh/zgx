@@ -169,6 +169,8 @@ default-features = false
 
 [dependencies.unicode-linebreak]
 version = "0.1.5"
+path = "../unicode-linebreak"
+package = "zgx-unicode-linebreak"
 
 [dependencies.unicode-script]
 version = "0.5.8"

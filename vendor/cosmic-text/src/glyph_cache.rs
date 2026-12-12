@@ -32,6 +32,11 @@ bitflags::bitflags! {
         /// only that font's set a line box of a set line height in Blink.
         /// Cleared from the glyphs once they take them (`Attrs::strut`).
         const STRUT = 0xffff << 16;
+        /// zgx: the glyph's face is the system's (a font file, not bytes an
+        /// app gave), set by shaping: Chrome on Linux rounds a system
+        /// font's ascent and descent as for one placed within the pixel,
+        /// a web font's not (zgx-text's `Baselines`). Rasterizers ignore it.
+        const SYSTEM_FACE = 1 << 9;
     }
 }
 
