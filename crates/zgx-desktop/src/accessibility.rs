@@ -909,6 +909,12 @@ impl AccessibilityTree {
                     cuts
                 }
             };
+            // What it controls (`View::controls`, a tab its panel) that
+            // shows: a panel shown or hidden projects its tab again.
+            let controls: Vec<AccessibleId> = (semantics.controls(id).into_iter())
+                .filter(|node| visible.contains(node))
+                .map(|node| self.id(node))
+                .collect();
             // Names alone: a node as sent keeps what was sent, before its
             // geometry or text is looked at (moved, it goes with the next
             // full update, as geometry does for any client).
@@ -918,6 +924,7 @@ impl AccessibilityTree {
                 && self.cache.get(&native).is_some_and(|cached| {
                     let runs = self.text_runs.get(&id).map_or(&[][..], Vec::as_slice);
                     cached.is_disabled() == disabled
+                        && cached.controls() == controls.as_slice()
                         && if cuts.is_empty() {
                             cached.children().iter().eq(children
                                 .get(&id)
@@ -1031,6 +1038,7 @@ impl AccessibilityTree {
                     (far || cached.bounds() == Some(bounds))
                         && cached.transform() == transform.as_ref()
                         && cached.is_disabled() == disabled
+                        && cached.controls() == controls.as_slice()
                         && cached.position_in_set()
                             == semantic.position_in_set.or(counted.map(|c| c.0))
                         && cached.size_of_set() == semantic.size_of_set.or(counted.map(|c| c.1))
@@ -1050,6 +1058,9 @@ impl AccessibilityTree {
             }
             let mut native_children = kids.to_vec();
             let mut n = Node::new(semantic_role(semantic));
+            if !controls.is_empty() {
+                n.set_controls(controls);
+            }
             if let Some(look) = &look {
                 look.set_on(&mut n);
             }
@@ -2945,6 +2956,69 @@ mod scroll_tests {
         assert_eq!(offset.get(), 72.);
         view.unmount();
         assert!(!scroll_action(&ui, node, Action::ScrollDown));
+    }
+}
+
+#[cfg(test)]
+mod controls_tests {
+    use super::*;
+    use zgx::{compose::prelude::*, widgets::Ui};
+
+    /// A tab controls its panel (`View::controls`, `aria-controls`): its
+    /// node says so (AT-SPI's CONTROLLER_FOR, macOS's AXLinkedUIElements,
+    /// UIA's ControllerFor), for the panel that shows. A panel mounted after
+    /// its tab is found, and one gone is left out.
+    #[test]
+    fn a_tab_controls_the_panel_that_shows() {
+        let mut ui = Ui::new(400., 200.);
+        let chosen = ui.signal(0_u8);
+        let tabs =
+            [(0_u8, "One", "panel-one"), (1, "Two", "panel-two")].map(|(index, name, panel)| {
+                let chosen = chosen.clone();
+                button()
+                    .h(28.)
+                    .role(Role::Tab)
+                    .selected_when(move || chosen.get() == index)
+                    .controls([panel])
+                    .child(name)
+            });
+        let shown = chosen.clone();
+        let view = ui.mount(
+            column()
+                .size(300., 160.)
+                .child(row().role(Role::TabList).children(tabs))
+                .child_when(
+                    move || Some(shown.get()),
+                    |index, _| {
+                        let (id, text) = match index {
+                            0 => ("panel-one", "First page"),
+                            _ => ("panel-two", "Second page"),
+                        };
+                        column().id(id).role(Role::TabPanel).h(40.).child(text)
+                    },
+                ),
+        );
+        let mut adapter = AccessibilityTree::new();
+        let mut controlled = || {
+            ui.prepare_frame();
+            let (scene, semantics) = (ui.scene.borrow(), ui.semantics.borrow());
+            adapter.update(&scene, &semantics, None, "Test", 1.);
+            let id = |name: &str| view.find(name).map(|node| adapter.ids[&node]);
+            let tab = |n: usize| {
+                let node = scene.children(scene.children(view.node())[0])[n];
+                adapter.cache[&adapter.ids[&node]].controls().to_vec()
+            };
+            (tab(0), tab(1), id("panel-one"), id("panel-two"))
+        };
+        let (one, two, panel_one, panel_two) = controlled();
+        assert_eq!(one, vec![panel_one.unwrap()]);
+        assert!(two.is_empty(), "panel two isn't mounted: {two:?}");
+        assert_eq!(panel_two, None);
+        chosen.set(1);
+        let (one, two, panel_one, panel_two) = controlled();
+        assert_eq!(panel_one, None);
+        assert!(one.is_empty(), "panel one has gone: {one:?}");
+        assert_eq!(two, vec![panel_two.unwrap()]);
     }
 }
 

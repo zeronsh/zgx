@@ -2247,6 +2247,16 @@ impl View {
         self.accessibility_mut().description_when = Some(Box::new(description));
         self
     }
+    /// What this view controls (ARIA's `aria-controls`): the views of these
+    /// ids (`View::id`), as a tab controls its panel. Assistive technology
+    /// can go from it to them, and from them back. An id with no view
+    /// mounted, or none shown, is left out until there is.
+    #[doc(hidden)]
+    pub fn controls<I: Into<String>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
+        let ids: Box<[String]> = ids.into_iter().map(Into::into).collect();
+        self.accessibility_mut().controls = (!ids.is_empty()).then_some(ids);
+        self
+    }
     /// Read after the name, as a hint (`aria-description`).
     pub fn accessible_description(mut self, description: impl Into<String>) -> Self {
         self.accessibility_mut().description = Some(description.into());
@@ -9926,6 +9936,11 @@ fn close_element(ui: &mut Ui, opened: Opened) -> NodeId {
         focusable,
         pictured,
     } = opened;
+    let mut accessibility = accessibility;
+    if let Some(controls) = accessibility.as_mut().and_then(|a| a.controls.take()) {
+        let registry = environment.registry.clone();
+        (ui.semantics.borrow_mut()).set_controls(root, controls, registry);
+    }
     for conditional in conditional {
         conditional(ui, child_parent, environment.clone());
     }
@@ -11522,6 +11537,8 @@ pub(crate) struct Accessibility {
     /// `View::adjustable`: what moves a custom slider (boxed: few views
     /// have one).
     adjust: Option<Box<Adjust>>,
+    /// `View::controls`: the ids (`View::id`) of the views it controls.
+    controls: Option<Box<[String]>>,
 }
 impl Accessibility {
     /// `Rare::merge_into`'s part for assistive technology: what the outer
@@ -11578,6 +11595,9 @@ impl Accessibility {
         if outer.adjust.is_some() {
             inner.adjust = outer.adjust;
         }
+        if outer.controls.is_some() {
+            inner.controls = outer.controls;
+        }
     }
 }
 /// What moves a custom slider or spin button (`View::adjustable`): its
@@ -11632,6 +11652,7 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
         label,
         label_optional,
         adjust,
+        controls: _,
     } = accessibility;
     // Composite widgets keep one Tab stop, as a browser's do.
     let focus_group = focus_group.or(match role {
