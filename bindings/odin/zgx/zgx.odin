@@ -329,13 +329,15 @@ radial_prop :: proc(s: Style, r: Radial_Gradient) -> Prop {
 // A background layer (`bg_layers`), the first on top: a linear gradient
 // at a CSS angle through `stops`, or else the image at the path
 // `bg_image`; and the box's other background styles for it in CSS's
-// syntax ("40px auto", "right 10px bottom", "no-repeat", "padding-box"),
-// each left empty for the box's own (`bg_size`...) or CSS's default.
+// syntax ("40px auto", "right 10px bottom", "no-repeat", "padding-box",
+// "fixed"), each left empty for the box's own (`bg_size`...) or CSS's
+// default.
 Background_Layer :: struct {
 	angle:                                                f32,
 	stops:                                                []Gradient_Stop,
 	bg_image:                                             string,
 	bg_size, bg_position, bg_repeat, bg_clip, bg_origin: string,
+	bg_attachment:                                        string,
 }
 // Layers and their stops copied to the temp allocator, live until the
 // tree is mounted (their texts must live as long).
