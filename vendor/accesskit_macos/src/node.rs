@@ -11,11 +11,12 @@
 #![allow(non_upper_case_globals)]
 
 use accesskit::{
-    Action, ActionData, ActionRequest, Orientation, Role, TextAlign, TextSelection, Toggled,
+    Action, ActionData, ActionRequest, Orientation, Point, Role, TextAlign, TextSelection,
+    Toggled,
 };
 use accesskit_consumer::{FilterResult, Node, NodeId, Tree};
 use objc2::{
-    ClassType, DeclaredClass, declare_class, msg_send_id,
+    ClassType, DeclaredClass, declare_class, msg_send, msg_send_id,
     mutability::InteriorMutable,
     rc::Id,
     runtime::{AnyObject, Sel},
@@ -23,7 +24,8 @@ use objc2::{
 };
 use objc2_app_kit::*;
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSCopying, NSInteger, NSMutableAttributedString,
+    NSArray, NSAttributedString, NSAttributedStringKey, NSCopying, NSData, NSDictionary,
+    NSInteger, NSMutableAttributedString, NSValue,
     NSMutableDictionary, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSString,
     NSURL, ns_string,
 };
@@ -349,6 +351,13 @@ impl NodeWrapper<'_> {
             && let Some(level) = self.0.level()
         {
             return Some(Value::Number(level as f64));
+        }
+        // zgx patch: a secure field's value is AppKit's mask, a U+F79A a
+        // character, as an NSSecureTextField's is.
+        if self.0.role() == Role::PasswordInput
+            && let Some(value) = self.0.value()
+        {
+            return Some(Value::String(value.chars().map(|_| '\u{F79A}').collect()));
         }
         if let Some(value) = self.0.value() {
             return Some(Value::String(value));
@@ -767,13 +776,129 @@ declare_class!(
         #[method(accessibilityPerformShowMenu)]
         fn show_menu(&self) -> bool {
             self.resolve_with_context(|node, tree, context| {
+                // A text field's context menu, as an NSTextField's shows.
+                if node.supports_action(Action::ShowContextMenu, &filter) {
+                    request(node, tree, context, Action::ShowContextMenu, None);
+                    return true;
+                }
                 let shows = node.supports_action(Action::Expand, &filter);
                 if shows {
-                    expand_or_collapse(node, tree, context, Action::Expand);
+                    request(node, tree, context, Action::Expand, None);
                 }
                 shows
             })
             .unwrap_or(false)
+        }
+
+        // zgx patch: a one-line text field confirms (Return), as an
+        // NSTextField sends its action; its `Action::Click` is that, not
+        // AXPress (`confirms`).
+        #[method(accessibilityPerformConfirm)]
+        fn confirm(&self) -> bool {
+            self.resolve_with_context(|node, tree, context| {
+                let confirms = confirms(node);
+                if confirms {
+                    request(node, tree, context, Action::Click, None);
+                }
+                confirms
+            })
+            .unwrap_or(false)
+        }
+
+        // zgx patch: the selection replaced, as typed over it.
+        #[method(setAccessibilitySelectedText:)]
+        fn set_selected_text(&self, text: &NSString) {
+            self.resolve_with_context(|node, tree, context| {
+                if node.supports_text_ranges() && !node.is_read_only() {
+                    let data = ActionData::Value(text.to_string().into());
+                    request(node, tree, context, Action::ReplaceSelectedText, Some(data));
+                }
+            });
+        }
+
+        // zgx patch: a text view's selections, its one, as an
+        // NSTextView's are.
+        #[method_id(accessibilitySelectedTextRanges)]
+        fn selected_text_ranges(&self) -> Option<Id<NSArray<NSValue>>> {
+            self.resolve(|node| {
+                let range = node.text_selection().filter(|_| node.supports_text_ranges())?;
+                Some(NSArray::from_vec(vec![NSValue::new(to_ns_range(&range))]))
+            })
+            .flatten()
+        }
+
+        #[method(setAccessibilitySelectedTextRanges:)]
+        fn set_selected_text_ranges(&self, ranges: &NSArray<NSValue>) {
+            if let Some(range) = ranges.first().and_then(|value| value.get_range()) {
+                let _: () = unsafe { msg_send![self, setAccessibilitySelectedTextRange: range] };
+            }
+        }
+
+        // zgx patch: the characters it shows, from its top left to its
+        // bottom right, as an NSTextField's and NSTextView's tell.
+        #[method(accessibilityVisibleCharacterRange)]
+        fn visible_character_range(&self) -> NSRange {
+            self.resolve(|node| {
+                if !node.supports_text_ranges() {
+                    return NSRange::new(0, 0);
+                }
+                let Some(bounds) = node.raw_bounds() else {
+                    return to_ns_range(&node.document_range());
+                };
+                let start = node.text_position_at_point(Point::new(bounds.x0, bounds.y0));
+                let last = node.text_position_at_point(Point::new(bounds.x1 - 1., bounds.y1 - 1.));
+                let mut range = start.to_degenerate_range();
+                range.set_end(if last.is_document_end() {
+                    last
+                } else {
+                    last.forward_to_character_end()
+                });
+                to_ns_range(&range)
+            })
+            .unwrap_or_else(|| NSRange::new(0, 0))
+        }
+
+        // zgx patch: a range as RTF, each run in its font and colour, as
+        // an NSTextField's gives it.
+        #[method_id(accessibilityRTFForRange:)]
+        fn rtf_for_range(&self, range: NSRange) -> Option<Id<NSData>> {
+            self.resolve(|node| {
+                if !node.supports_text_ranges() {
+                    return None;
+                }
+                let range = from_ns_range(node, range)?;
+                let mut result = NSMutableAttributedString::new();
+                range.traverse_text::<_, ()>(|node, text| {
+                    let mut attrs = NSMutableDictionary::<NSAttributedStringKey, AnyObject>::new();
+                    let family = node.font_family().unwrap_or(".AppleSystemUIFont");
+                    if let Some(font) = ns_font(family, node.font_size(), node.font_weight(), node.is_italic()) {
+                        attrs.insert_id(unsafe { NSFontAttributeName }, Id::into_super(Id::into_super(font)));
+                    }
+                    if let Some(color) = node.foreground_color() {
+                        let color = unsafe {
+                            NSColor::colorWithSRGBRed_green_blue_alpha(
+                                f64::from(color.red) / 255.,
+                                f64::from(color.green) / 255.,
+                                f64::from(color.blue) / 255.,
+                                f64::from(color.alpha) / 255.,
+                            )
+                        };
+                        attrs.insert_id(unsafe { NSForegroundColorAttributeName }, Id::into_super(Id::into_super(color)));
+                    }
+                    let piece = unsafe {
+                        NSAttributedString::initWithString_attributes(
+                            NSAttributedString::alloc(),
+                            &NSString::from_str(text),
+                            Some(&attrs),
+                        )
+                    };
+                    unsafe { result.appendAttributedString(&piece) };
+                    None
+                });
+                let whole = NSRange::new(0, result.length());
+                unsafe { result.RTFFromRange_documentAttributes(whole, &NSDictionary::new()) }
+            })
+            .flatten()
         }
 
         #[method(accessibilityPerformCancel)]
@@ -1303,6 +1428,17 @@ declare_class!(
             });
         }
 
+        // zgx patch: a secure field's text interface is an
+        // NSSecureTextField's: its selection (not set from outside), where a
+        // range shows and AXReplaceRangeWithText. AppKit lists attributes,
+        // parameterized ones and what is settable from the methods an
+        // element responds to, not `isAccessibilitySelectorAllowed:`.
+        #[method(respondsToSelector:)]
+        fn responds_to_selector(&self, selector: Sel) -> bool {
+            let hidden = is_secure_hidden(selector) && self.is_secure();
+            !hidden && unsafe { msg_send![super(self), respondsToSelector: selector] }
+        }
+
         #[method(isAccessibilitySelectorAllowed:)]
         fn is_selector_allowed(&self, selector: Sel) -> bool {
             self.resolve(|node| {
@@ -1310,13 +1446,33 @@ declare_class!(
                     return node.is_focusable(&filter);
                 }
                 if selector == sel!(accessibilityPerformPress) {
-                    return node.is_clickable(&filter);
+                    return node.is_clickable(&filter) && !confirms(node);
+                }
+                if selector == sel!(accessibilityPerformConfirm) {
+                    return confirms(node);
+                }
+                if selector == sel!(setAccessibilitySelectedText:) {
+                    return node.supports_text_ranges() && !node.is_read_only();
+                }
+                if selector == sel!(accessibilitySelectedTextRanges)
+                    || selector == sel!(setAccessibilitySelectedTextRanges:)
+                {
+                    return node.supports_text_ranges() && node.role() == Role::MultilineTextInput;
+                }
+                if selector == sel!(accessibilityVisibleCharacterRange)
+                    || selector == sel!(accessibilityRTFForRange:)
+                {
+                    return node.supports_text_ranges();
                 }
                 if selector == sel!(accessibilityPerformIncrement) {
                     return node.supports_increment(&filter);
                 }
                 if selector == sel!(accessibilityPerformDecrement) {
                     return node.supports_decrement(&filter);
+                }
+                // zgx patch: see `respondsToSelector:`.
+                if node.role() == Role::PasswordInput && is_secure_hidden(selector) {
+                    return false;
                 }
                 if selector == sel!(accessibilityNumberOfCharacters)
                     || selector == sel!(accessibilitySelectedText)
@@ -1347,7 +1503,8 @@ declare_class!(
                             || node.supports_action(Action::Collapse, &filter));
                 }
                 if selector == sel!(accessibilityPerformShowMenu) {
-                    return node.supports_action(Action::Expand, &filter);
+                    return node.supports_action(Action::Expand, &filter)
+                        || node.supports_action(Action::ShowContextMenu, &filter);
                 }
                 if selector == sel!(accessibilityPerformCancel) {
                     return node.role() == Role::Menu && node.supports_action(Action::Collapse, &filter);
@@ -1441,6 +1598,13 @@ impl PlatformNode {
         self.resolve_with_context(|node, _, _| f(node))
     }
 
+    // zgx patch: a password field, whose text interface is an
+    // NSSecureTextField's.
+    fn is_secure(&self) -> bool {
+        self.resolve(|node| node.role() == Role::PasswordInput)
+            .unwrap_or(false)
+    }
+
     fn children_internal(&self) -> Option<Id<NSArray<PlatformNode>>> {
         self.resolve_with_context(|node, _, context| {
             let platform_nodes = node
@@ -1450,6 +1614,27 @@ impl PlatformNode {
             NSArray::from_vec(platform_nodes)
         })
     }
+}
+
+// zgx patch: what an NSSecureTextField doesn't tell of its text, which a
+// secure field doesn't (`respondsToSelector:`).
+fn is_secure_hidden(selector: Sel) -> bool {
+    selector == sel!(accessibilityNumberOfCharacters)
+        || selector == sel!(accessibilitySelectedText)
+        || selector == sel!(accessibilityInsertionPointLineNumber)
+        || selector == sel!(accessibilityRangeForLine:)
+        || selector == sel!(accessibilityRangeForPosition:)
+        || selector == sel!(accessibilityStringForRange:)
+        || selector == sel!(accessibilityAttributedStringForRange:)
+        || selector == sel!(accessibilityLineForIndex:)
+        || selector == sel!(accessibilityRangeForIndex:)
+        || selector == sel!(accessibilityStyleRangeForIndex:)
+        || selector == sel!(setAccessibilitySelectedTextRange:)
+        || selector == sel!(setAccessibilitySelectedText:)
+        || selector == sel!(accessibilitySelectedTextRanges)
+        || selector == sel!(setAccessibilitySelectedTextRanges:)
+        || selector == sel!(accessibilityVisibleCharacterRange)
+        || selector == sel!(accessibilityRTFForRange:)
 }
 
 // zgx patch: whether `node` is a grid or table, whose rows VoiceOver
@@ -1471,14 +1656,36 @@ fn table_rows<'a>(node: &Node<'a>) -> impl DoubleEndedIterator<Item = Node<'a>> 
 
 // zgx patch: ask the app to expand or collapse `node` (see `is_expanded`).
 fn expand_or_collapse(node: &Node, tree: &Tree, context: &Rc<Context>, action: Action) {
+    request(node, tree, context, action, None);
+}
+
+// zgx patch: ask the app to do `action` to `node`.
+fn request(node: &Node, tree: &Tree, context: &Rc<Context>, action: Action, data: Option<ActionData>) {
     if let Some((target_node, target_tree)) = tree.state().locate_node(node.id()) {
         context.do_action(ActionRequest {
             action,
             target_tree,
             target_node,
-            data: None,
+            data,
         });
     }
+}
+
+// zgx patch: whether `node` is a one-line text field whose `Action::Click`
+// confirms it (AXConfirm, as Return in it), as an NSTextField's action is
+// sent; it has no AXPress.
+fn confirms(node: &Node) -> bool {
+    matches!(
+        node.role(),
+        Role::TextInput
+            | Role::PasswordInput
+            | Role::SearchInput
+            | Role::EmailInput
+            | Role::NumberInput
+            | Role::PhoneNumberInput
+            | Role::UrlInput
+            | Role::EditableComboBox
+    ) && node.is_clickable(&filter)
 }
 
 /// The font AppKit makes of a run's family, size, weight and slant, whose

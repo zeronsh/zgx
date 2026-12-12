@@ -29,6 +29,19 @@ control gives (exit 1 on a failure):
   font      Each style run names its face as an NSTextField's does: family
             .AppleSystemUIFont, AXFontName and AXVisibleName ("System Font
             Regular") from AppKit's font (before, family "Sans", no names).
+  secure    The password field tells what an NSSecureTextField does and no
+            more: its value as AppKit's mask, its selection (not settable),
+            AXBoundsForRange inside its frame and AXReplaceRangeWithText
+            (before, every text attribute, its bullets and a zero box).
+  text      The entry and text view tell and take what an NSTextField's and
+            NSTextView's do: AXSelectedText set types over the selection,
+            the text view's AXSelectedTextRanges, AXVisibleCharacterRange,
+            AXRTFForRange; the entry has AXConfirm (Return, not AXPress) and
+            AXShowMenu, its context menu, which AXCancel closes (before,
+            none of them).
+  heading   The heading reads as text, as WebKit's does: its characters,
+            strings and style runs, its value still its level (before, its
+            title alone).
 
 VoiceOver stays off. Both windows show on screen and take focus, so this
 refuses to run unless the Mac has been idle (HIDIdleTime) for 20 minutes.
@@ -183,7 +196,96 @@ def check_font(zgx):
     return failures
 
 
-CHECKS = {"font": check_font, "menu": check_menu, "stepper": check_stepper}
+def check_secure(zgx):
+    """The password field tells what an NSSecureTextField does: its value
+    as AppKit's mask (a U+F79A a character), its selection (not settable),
+    where a range shows (AXBoundsForRange, inside its frame) and
+    AXReplaceRangeWithText; no characters, lines or runs."""
+    field = named(zgx, "Survey password")
+    if field is None:
+        return ["no password field"]
+    failures = []
+    attributes = field["attributes"]
+    told = {"AXNumberOfCharacters", "AXSelectedText", "AXInsertionPointLineNumber"} & set(attributes)
+    if told:
+        failures.append(f"it tells {sorted(told)}")
+    if set(field["parameterized"]) != {"AXBoundsForRange", "AXReplaceRangeWithText"}:
+        failures.append(f"its parameterized attributes are {field['parameterized']}")
+    if "AXSelectedTextRange" in field["settable"]:
+        failures.append("its selection is settable")
+    value = attributes.get("AXValue") or ""
+    if not value or set(value) != {"\uf79a"}:
+        failures.append(f"its value is {value!r}, not AppKit's mask")
+    step = next(s for s in zgx["steps"] if s["step"] == "focus the password")
+    secure = step.get("secure", {})
+    frame, first = secure.get("AXFrame") or {}, secure.get("AXBoundsForRange 0,1") or {}
+    inside = (first.get("w", 0) > 0 and first.get("h", 0) > 0
+              and frame.get("x", 0) <= first.get("x", -1) <= frame.get("x", 0) + frame.get("w", 0)
+              and frame.get("y", 0) <= first.get("y", -1) <= frame.get("y", 0) + frame.get("h", 0))
+    if not inside:
+        failures.append(f"its first character is at {first}, not in its frame {frame}")
+    return failures
+
+
+def check_text(zgx):
+    """The entry and text view tell and take what an NSTextField's and
+    NSTextView's do: a settable AXSelectedText, the text view's
+    AXSelectedTextRanges, AXVisibleCharacterRange, AXRTFForRange; the entry
+    confirms (AXConfirm, not AXPress) and shows its context menu
+    (AXShowMenu, which AXCancel closes)."""
+    failures = []
+    entry, view = named(zgx, "Survey entry"), named(zgx, "Survey text view")
+    if entry is None or view is None:
+        return ["no entry or text view"]
+    for name, element, settable in (("entry", entry, {"AXSelectedText"}),
+                                    ("text view", view, {"AXSelectedText", "AXSelectedTextRanges"})):
+        text = element.get("text") or {}
+        if not settable <= set(element["settable"]):
+            failures.append(f"the {name} can't set {sorted(settable - set(element['settable']))}")
+        if text.get("AXVisibleCharacterRange") != [0, text.get("characters")]:
+            failures.append(f"the {name}'s AXVisibleCharacterRange is {text.get('AXVisibleCharacterRange')}")
+        if not str(text.get("AXRTFForRange 0,5") or "").endswith("bytes"):
+            failures.append(f"the {name} has no AXRTFForRange: {text.get('AXRTFForRange 0,5')!r}")
+    if (view.get("text") or {}).get("AXSelectedTextRanges") is None:
+        failures.append("the text view has no AXSelectedTextRanges")
+    if not {"AXConfirm", "AXShowMenu"} <= set(entry["actions"]) or "AXPress" in entry["actions"]:
+        failures.append(f"the entry's actions are {entry['actions']}")
+    steps = {s["step"]: s for s in zgx["steps"]}
+    typed = steps.get("type over the entry's first word", {})
+    if typed.get("result") != 0 or not str(typed.get("value after", "")).startswith("Howdy world"):
+        failures.append(f"typing over by AXSelectedText: {typed.get('result')}, {typed.get('value after')!r}")
+    ranges = steps.get("select in the text view by its ranges", {})
+    if ranges.get("result") != 0 or ranges.get("selection after") != [6, 4]:
+        failures.append(f"AXSelectedTextRanges set: {ranges.get('result')}, {ranges.get('selection after')}")
+    shown = {h["notification"] for h in steps.get("show the entry's menu", {}).get("heard", [])}
+    closed = steps.get("close the entry's menu", {})
+    if "AXMenuOpened" not in shown or closed.get("result") != 0 or "AXMenuClosed" not in {
+            h["notification"] for h in closed.get("heard", [])}:
+        failures.append(f"the entry's menu: shown saying {sorted(shown)}, closed {closed.get('error') or closed.get('result')}")
+    return failures
+
+
+def check_heading(zgx):
+    """The heading reads as text, as WebKit's heading's text does: its
+    characters, strings and style runs (VoiceOver reads it a character or
+    word at a time), its value still its level."""
+    heading = next((e for e in zgx["elements"] if e["attributes"].get("AXRole") == "AXHeading"), None)
+    if heading is None:
+        return ["no heading"]
+    failures = []
+    title = str(heading["attributes"].get("AXTitle") or "")
+    text = heading.get("text") or {}
+    if text.get("characters") != len(title) or text.get("AXStringForRange 0,5") != title[:5]:
+        failures.append(f"its text is {text.get('characters')} characters, {text.get('AXStringForRange 0,5')!r}, not {title!r}")
+    if not text.get("style runs"):
+        failures.append("it has no style runs")
+    if heading["attributes"].get("AXValue") != 1:
+        failures.append(f"its value is {heading['attributes'].get('AXValue')!r}, not its level 1")
+    return failures
+
+
+CHECKS = {"font": check_font, "heading": check_heading, "menu": check_menu, "secure": check_secure, "stepper": check_stepper,
+          "text": check_text}
 
 
 def main():
