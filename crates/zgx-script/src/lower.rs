@@ -11121,6 +11121,8 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         },
         // CSS `mix-blend-mode` names; another leaves it normal.
         (Blend, Lit::Str(v)) => s.blend(zgx::scene::BlendMode::parse(v).unwrap_or_default()),
+        // CSS's `isolation`: "isolate" or "auto"; other text, as it was.
+        (Isolation, Lit::Str(v)) => s.css_isolation(v),
         (Fade, Lit::Pair(top, bottom)) => s.fade_edges(*top, *bottom),
         (FadeX, Lit::Pair(left, right)) => s.fade_edges_x(*left, *right),
         (FadeInsets, Lit::Pair(top, bottom)) => s.fade_insets(*top, *bottom),
@@ -11167,6 +11169,11 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         // CSS's syntax: "repeat-x", "space", "round no-repeat".
         (BgRepeat, Lit::Str(css)) => match zgx::decoration::BackgroundRepeat::parse(css) {
             Some(repeat) => s.bg_repeat(repeat),
+            None => s,
+        },
+        // CSS's names: "scroll", "fixed", "local".
+        (BgAttachment, Lit::Str(css)) => match zgx::decoration::BackgroundAttachment::parse(css) {
+            Some(attachment) => s.bg_attachment(attachment),
             None => s,
         },
         (CornerCurve, Lit::Str(name)) => s.corner_curve(match &**name {
