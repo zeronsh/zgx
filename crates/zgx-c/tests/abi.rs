@@ -167,6 +167,217 @@ fn a_click_calls_its_handler_and_a_text_follows_its_state() {
     unsafe { zgx_state_int_release(count) };
 }
 
+/// A text function's: "n is <count>", lent from a buffer it keeps (as the
+/// Odin bindings' lend theirs), counting its calls.
+struct Worded {
+    count: *const c_void,
+    calls: usize,
+    out: String,
+}
+unsafe extern "C" fn worded(data: *mut c_void, _: *mut c_void, out: *mut RawProp) {
+    // SAFETY: the test's `Worded`, live while it runs.
+    let w = unsafe { &mut *data.cast::<Worded>() };
+    w.calls += 1;
+    // SAFETY: a live state.
+    w.out = format!("n is {}", unsafe { zgx_state_int_get(w.count) });
+    // SAFETY: zgx's to write.
+    unsafe { *out = str_prop(&w.out) };
+}
+
+#[test]
+fn a_text_part_a_function_gives_follows_what_it_reads_and_goes_with_its_text() {
+    let h = Headless::new();
+    // SAFETY: the headless interface's runtime.
+    let count = unsafe { zgx_state_int_new(h.runtime(), 1) };
+    let mut w = Worded {
+        count,
+        calls: 0,
+        out: String::new(),
+    };
+    let given: StyleFn = worded;
+    let fn_part = p(
+        extra::TEXT,
+        tag::FN,
+        0,
+        given as *const () as u64,
+        &mut w as *mut Worded as u64,
+        0,
+    );
+    let mut t = Tree::default();
+    t.node(kind::TEXT, &[str_prop("Now "), fn_part], &[]);
+    h.mount(&t);
+    assert!(h.has("Now n is 1"));
+    assert_eq!(w.calls, 1);
+    // SAFETY: live.
+    unsafe { zgx_state_int_set(count, 2) };
+    assert!(h.has("Now n is 2"));
+    assert_eq!(w.calls, 2);
+    // A span's part too.
+    let mut t = Tree::default();
+    let span = t.node(areas::text::kind::SPAN, &[fn_part], &[]);
+    t.node(areas::text::kind::RICH, &[], &[span]);
+    h.mount(&t);
+    assert!(h.has("n is 2"));
+    // SAFETY: live.
+    unsafe { zgx_state_int_set(count, 3) };
+    assert!(h.has("n is 3"));
+    // SAFETY: the handle this test made, released once.
+    unsafe { zgx_state_int_release(count) };
+}
+
+/// A list's rows, each a text function's ("row <index>: <count>"), and
+/// the rows whose functions were asked.
+struct Asked {
+    count: *const c_void,
+    asked: Vec<u64>,
+    tree: Tree,
+    out: String,
+}
+unsafe extern "C" fn asked_row(data: *mut c_void, _: *mut c_void, index: u64, out: *mut RawTree) {
+    // SAFETY: the test's `Asked`, alive while the list is.
+    let a = unsafe { &mut *data.cast::<Asked>() };
+    let given: StyleFn = asked_text;
+    a.tree = Tree::default();
+    let part = p(
+        extra::TEXT,
+        tag::FN,
+        0,
+        given as *const () as u64,
+        data as u64,
+        index,
+    );
+    a.tree.node(kind::TEXT, &[part], &[]);
+    // SAFETY: zgx's to write.
+    unsafe { *out = a.tree.raw() };
+}
+unsafe extern "C" fn asked_text(data: *mut c_void, user: *mut c_void, out: *mut RawProp) {
+    // SAFETY: the test's `Asked`, alive while the list is.
+    let a = unsafe { &mut *data.cast::<Asked>() };
+    a.asked.push(user as u64);
+    // SAFETY: a live state.
+    a.out = format!("row {}: {}", user as u64, unsafe {
+        zgx_state_int_get(a.count)
+    });
+    // SAFETY: zgx's to write.
+    unsafe { *out = str_prop(&a.out) };
+}
+
+#[test]
+fn a_rows_text_function_goes_with_its_row() {
+    let h = Headless::new();
+    // SAFETY: the headless interface's runtime.
+    let (offset, count) = unsafe {
+        (
+            zgx_state_f32_new(h.runtime(), 0.),
+            zgx_state_int_new(h.runtime(), 1),
+        )
+    };
+    let mut a = Box::new(Asked {
+        count,
+        asked: Vec::new(),
+        tree: Tree::default(),
+        out: String::new(),
+    });
+    let row: RowFn = asked_row;
+    let mut t = Tree::default();
+    let list = t.node(
+        kind::LIST,
+        &[
+            p(extra::LIST_COUNT, tag::NUM, 0, 10_000f64.to_bits(), 0, 0),
+            p(extra::LIST_ROW_HEIGHT, tag::NUM, 0, 20f64.to_bits(), 0, 0),
+            p(extra::LIST_OFFSET, tag::STATE_F32, 0, offset as u64, 0, 0),
+            p(
+                extra::LIST_ROW,
+                tag::FN,
+                0,
+                row as *const () as u64,
+                &mut *a as *mut Asked as u64,
+                0,
+            ),
+            p(style("w_full"), tag::BOOL, 1, 0, 0, 0),
+            p(style("h_full"), tag::BOOL, 1, 0, 0, 0),
+        ],
+        &[],
+    );
+    t.node(
+        kind::COLUMN,
+        &[
+            p(style("w_full"), tag::BOOL, 1, 0, 0, 0),
+            p(style("h_full"), tag::BOOL, 1, 0, 0, 0),
+        ],
+        &[list],
+    );
+    h.mount(&t);
+    assert!(h.has("row 0: 1"));
+    // SAFETY: live.
+    unsafe { zgx_state_f32_set(offset, 500. * 20.) };
+    assert!(h.has("row 500: 1"));
+    assert!(!h.has("row 0: 1"));
+    a.asked.clear();
+    // SAFETY: live.
+    unsafe { zgx_state_int_set(count, 2) };
+    assert!(h.has("row 500: 2"));
+    // Only the rows in view (and those made past its edges) are asked: the
+    // rows scrolled away went, and their functions with them.
+    assert!(!a.asked.is_empty());
+    assert!(a.asked.iter().all(|i| *i >= 490), "{:?}", a.asked);
+    drop(h);
+    // SAFETY: the handles this test made, each released once.
+    unsafe {
+        zgx_state_f32_release(offset);
+        zgx_state_int_release(count);
+    }
+}
+
+#[test]
+fn a_computed_text_holds_what_its_function_writes_until_released() {
+    let h = Headless::new();
+    // SAFETY: the headless interface's runtime.
+    let count = unsafe { zgx_state_int_new(h.runtime(), 5) };
+    let mut w = Worded {
+        count,
+        calls: 0,
+        out: String::new(),
+    };
+    // SAFETY: the runtime, and a function reading a live `Worded`.
+    let text = unsafe {
+        zgx_computed_str_new(
+            h.runtime(),
+            worded,
+            &mut w as *mut Worded as *mut c_void,
+            std::ptr::null_mut(),
+        )
+    };
+    let mut t = Tree::default();
+    t.node(
+        kind::TEXT,
+        &[
+            str_prop("["),
+            p(extra::TEXT, tag::STATE_STR, 0, text as u64, 0, 0),
+            str_prop("]"),
+        ],
+        &[],
+    );
+    h.mount(&t);
+    assert!(h.has("[n is 5]"));
+    // SAFETY: live.
+    unsafe { zgx_state_int_set(count, 6) };
+    assert!(h.has("[n is 6]"));
+    let mut read = [0u8; 16];
+    // SAFETY: live; 16 bytes of room.
+    let len = unsafe { zgx_state_str_get(text, read.as_mut_ptr(), read.len()) };
+    assert_eq!(&read[..len], b"n is 6");
+    // SAFETY: made above, released once.
+    unsafe { zgx_computed_release(text) };
+    let calls = w.calls;
+    // SAFETY: live.
+    unsafe { zgx_state_int_set(count, 7) };
+    assert!(h.has("[n is 6]"));
+    assert_eq!(w.calls, calls);
+    // SAFETY: the handle this test made, released once.
+    unsafe { zgx_state_int_release(count) };
+}
+
 #[test]
 fn text_that_is_not_utf8_shows_nothing() {
     let h = Headless::new();
@@ -725,3 +936,54 @@ fn messages_loaded_on_an_interface_end_with_it() {
 // Composition.
 #[path = "abi/compose.rs"]
 mod compose;
+
+/// Texts' bytes are checked as `from_utf8` checks them: every 1 to 4 byte
+/// sequence around ASCII words, and a pseudo-random mix.
+#[test]
+fn texts_are_utf8_exactly_as_from_utf8_says() {
+    let same = |bytes: &[u8]| {
+        assert_eq!(
+            zgx_script::native::utf8(bytes),
+            std::str::from_utf8(bytes).ok(),
+            "{bytes:x?}"
+        )
+    };
+    let pads: [&[u8]; 4] = [b"", b"a", b"0123456", b"01234567abc"];
+    for a in 0..=255u8 {
+        for b in [0x00, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xff] {
+            for pad in pads {
+                for seq in [
+                    &[a][..],
+                    &[a, b],
+                    &[a, b, 0x80],
+                    &[a, 0x80, b],
+                    &[a, b, 0x80, 0x80],
+                    &[a, 0x80, 0x80, b],
+                ] {
+                    let mut text = pad.to_vec();
+                    text.extend_from_slice(seq);
+                    same(&text);
+                    text.extend_from_slice(pad);
+                    same(&text);
+                }
+            }
+        }
+    }
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    for _ in 0..20_000 {
+        let mut text = Vec::new();
+        for _ in 0..(seed % 24) {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            // Mostly ASCII, as texts are.
+            text.push(if seed.is_multiple_of(4) {
+                (seed >> 8) as u8
+            } else {
+                (seed >> 8) as u8 & 0x7f
+            });
+        }
+        same(&text);
+        same("Row 12: Ada · 3 é 中 🙂".as_bytes());
+    }
+}

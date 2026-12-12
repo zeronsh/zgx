@@ -10,7 +10,7 @@
 //! `HOOK`, `ROLE`, `LABEL`), for the targeting scripts' contributions and
 //! filters use: none of it is read while nothing is registered.
 use crate::{
-    lower::{apply, apply_all, apply_in, is_corner, is_transform},
+    lower::{apply, apply_all, apply_in, apply_whole, is_corner, is_transform},
     node::{Lit, Prop, Ty},
     points::{Filtering, KidIds, Selectable, filtered, mount_point},
     variants::{Layer, Recipe, covers, over},
@@ -914,14 +914,12 @@ impl Plain<'_> {
             // SAFETY: the caller's.
             view = unsafe { styled(view, own) };
         } else {
-            // A transform's parts and single corners combine (`apply_in`);
-            // every other style applies alone, as it is read.
-            let combined = own.iter().any(|p| {
-                Prop::ALL
-                    .get(p.prop as usize)
-                    .is_some_and(|prop| is_transform(*prop) || is_corner(*prop))
-            });
-            let mut lits: smallvec::SmallVec<[(Prop, Lit); 8]> = smallvec::SmallVec::new();
+            // Every style applies as it is read, as `apply_in` applies them,
+            // but a transform's parts, which combine, and what single
+            // corners refine (the radius or corners) are kept for the end
+            // (`apply_whole`).
+            let mut whole: smallvec::SmallVec<[(Prop, Lit); 4]> = smallvec::SmallVec::new();
+            let mut shaped = false;
             for p in own {
                 match p.prop {
                     extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
@@ -936,25 +934,45 @@ impl Plain<'_> {
                     // Texts, lists' settings and what selectors match: read apart.
                     0xF000.. => {}
                     prop => {
-                        if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
-                            if combined {
-                                lits.push((*prop, lit));
-                            } else {
-                                apply(view.styles_mut(), *prop, &lit);
+                        if let (Some(&prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
+                            if is_transform(prop) {
+                                shaped = true;
+                                whole.push((prop, lit));
+                                continue;
+                            }
+                            apply(view.styles_mut(), prop, &lit);
+                            if is_corner(prop) || matches!(prop, Prop::Rounded | Prop::Corners) {
+                                shaped |= is_corner(prop);
+                                whole.push((prop, lit));
                             }
                         }
                     }
                 }
             }
-            if !lits.is_empty() {
-                apply_in(view.styles_mut(), &lits);
+            if shaped {
+                apply_whole(view.styles_mut(), &whole);
             }
         }
         let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
-        for &kid in kids.get(range).unwrap_or(&[]) {
-            if (kid as usize) < at {
-                // SAFETY: the caller's.
-                view = view.child(unsafe { self.made(kid as usize) });
+        match kids.get(range).unwrap_or(&[]) {
+            [] => {}
+            &[kid] => {
+                if (kid as usize) < at {
+                    // SAFETY: the caller's.
+                    view = view.child(unsafe { self.made(kid as usize) });
+                }
+            }
+            // Made into one vector the view takes whole: through `child`,
+            // the view (hundreds of bytes) would move in and out for each.
+            several => {
+                let mut made = Vec::with_capacity(several.len());
+                for &kid in several {
+                    if (kid as usize) < at {
+                        // SAFETY: the caller's.
+                        made.push(unsafe { self.made(kid as usize) });
+                    }
+                }
+                view = view.children_vec(made);
             }
         }
         view
@@ -1851,6 +1869,7 @@ unsafe fn text_of(own: &[RawProp]) -> View {
         Int(Signal<i64>),
         Num(Signal<f64>),
         Text(Signal<String>),
+        Given(Called<StyleFn>),
     }
     let mut texts = own.iter().filter(|p| p.prop == extra::TEXT);
     // Most texts are one literal: copied once, as a Rust app's `text` is.
@@ -1871,11 +1890,18 @@ unsafe fn text_of(own: &[RawProp]) -> View {
             tag::STATE_NUM => Part::Num(unsafe { held(p.a) }),
             // SAFETY: the caller's.
             tag::STATE_STR => Part::Text(unsafe { held(p.a) }),
+            // SAFETY: a function of this type, the caller's.
+            tag::FN if p.a != 0 => Part::Given(called(
+                unsafe { std::mem::transmute::<usize, StyleFn>(p.a as usize) },
+                p,
+            )),
             _ => continue,
         });
     }
     match parts.as_slice() {
         [] => text(String::new()),
+        // A proc's text alone: copied as it is, one allocation an update.
+        &[Part::Given(f)] => given_alone(f),
         _ => {
             // Room for the literals and a number or two: one allocation an
             // update, as `format!` makes.
@@ -1883,6 +1909,7 @@ unsafe fn text_of(own: &[RawProp]) -> View {
                 .iter()
                 .map(|p| match p {
                     Part::Str(s) => s.len(),
+                    Part::Given(_) => 32,
                     _ => 20,
                 })
                 .sum();
@@ -1900,6 +1927,7 @@ unsafe fn text_of(own: &[RawProp]) -> View {
                             let _ = write!(out, "{}", crate::Value::Num(n.get()));
                         }
                         Part::Text(t) => pushed(&mut out, t),
+                        Part::Given(f) => given_text(&mut out, f),
                     }
                 }
                 out
@@ -1915,13 +1943,78 @@ fn pushed(out: &mut String, t: &Signal<String>) {
     t.with(|t| out.push_str(t));
 }
 
+/// A text of one function's part: what it writes, copied at its length.
+#[inline(never)]
+fn given_alone(f: Called<StyleFn>) -> View {
+    text_signal(move || {
+        let mut out = String::new();
+        given_text(&mut out, &f);
+        out
+    })
+}
+
+/// What a text part's function ([`tag::FN`] on [`extra::TEXT`]) writes
+/// now, pushed onto `out`: a [`StyleFn`] writing a literal text to its
+/// `out` (lent until it is asked again), as a Rust app's `text(move || …)`
+/// reads its states. Nothing for anything else it writes.
+#[inline(never)]
+pub(crate) fn given_text(out: &mut String, &(f, data, user): &Called<StyleFn>) {
+    let mut raw = RawProp {
+        prop: extra::TEXT,
+        tag: 0,
+        slot: 0,
+        word: 0,
+        a: 0,
+        b: 0,
+        c: 0,
+    };
+    // SAFETY: the caller's: live as long as the view.
+    unsafe { f(data, user, &mut raw) };
+    if raw.tag == tag::STR {
+        // SAFETY: the function's: UTF-8 at `a`, `b` long, lent until it is
+        // asked again.
+        out.push_str(unsafe { str_of(&raw) });
+    }
+}
+
 unsafe fn str_of<'a>(p: &RawProp) -> &'a str {
     if p.b == 0 {
         return "";
     }
     // SAFETY: the caller's.
     let bytes = unsafe { std::slice::from_raw_parts(p.a as usize as *const u8, p.b as usize) };
-    std::str::from_utf8(bytes).unwrap_or("")
+    utf8(bytes).unwrap_or("")
+}
+
+/// `bytes` as text if they are UTF-8: their ASCII passed over a word at a
+/// time, and each other character checked by `from_utf8` alone, which takes
+/// a short text a byte at a time (and a text is never long).
+#[doc(hidden)]
+pub fn utf8(bytes: &[u8]) -> Option<&str> {
+    let mut i = 0;
+    while i < bytes.len() {
+        while let Some(word) = bytes.get(i..i + 8) {
+            let word = u64::from_ne_bytes(word.try_into().ok()?);
+            if word & 0x8080_8080_8080_8080 != 0 {
+                break;
+            }
+            i += 8;
+        }
+        let Some(&lead) = bytes.get(i) else { break };
+        let width = match lead {
+            ..0x80 => 1,
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => return None,
+        };
+        if width > 1 {
+            std::str::from_utf8(bytes.get(i..i + width)?).ok()?;
+        }
+        i += width;
+    }
+    // SAFETY: each character checked above, by `from_utf8` past ASCII.
+    Some(unsafe { std::str::from_utf8_unchecked(bytes) })
 }
 
 /// An input's view, from its `INPUT_VALUE`, `PLACEHOLDER`, `MULTILINE`,

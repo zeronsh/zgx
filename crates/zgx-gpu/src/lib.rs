@@ -6521,7 +6521,8 @@ macro_rules! text_arm {
         // (One extend, written straight into the room it makes: a
         // push a glyph would check that room each time.)
         // Its shadows, under it: the last lowest (CSS's list),
-        // each its glyphs again, moved on whole device pixels.
+        // each its glyphs again from where they are placed (an
+        // aligned text's inset in it), moved on whole device pixels.
         let shadows = $scene.text_shadows($item.id);
         let scale = $this.scale;
         // Blurred: all its shadows placed after, under its glyphs
@@ -6559,7 +6560,7 @@ macro_rules! text_arm {
                 place_text_quads(
                     $quads,
                     source,
-                    x + (shadow.offset.x * scale).round() / scale,
+                    glyph_x + (shadow.offset.x * scale).round() / scale,
                     y + (shadow.offset.y * scale).round() / scale,
                     $fade,
                     $item.effects.edge_fade,
@@ -6791,7 +6792,7 @@ macro_rules! text_arm {
                         at,
                         ($item.id, stale),
                         shadows,
-                        (x, y, $fade),
+                        (glyph_x, y, $fade),
                         ($item.effects.edge_fade, $item.effects.opacity),
                         &mut $stats,
                     )?;
@@ -18570,8 +18571,9 @@ impl GpuRenderer {
     /// (where its glyphs start, so under them): a blurred one from its own
     /// glyphs' blurred coverage (`blurred_glyph`), kept while the text's
     /// shape, the atlas and the scale hold; a sharp one from its glyphs, as
-    /// text with no blur places them. Out of line: text with none never
-    /// comes here.
+    /// text with no blur places them. Each from `x`, where the text's
+    /// glyphs are placed from (its alignment's inset in it), not its box's
+    /// edge. Out of line: text with none never comes here.
     #[cold]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]

@@ -157,10 +157,16 @@ What's the same:
 - **States.** `ui.state(0)` (an `Int`), `ui.state(1.5)` (`Num`),
   `ui.state(true)` (`Bool`), `ui.state("")` (`Str`), `ui.items_of(...)`
   (`Items`, a list of words); `ui.get`, `ui.set`, `ui.add`, `ui.toggle`,
-  `ui.peek` (read without tracking); `ui.computed(proc() -> int {...})`,
-  `ui.effect`, `ui.batch`, `ui.after`, `ui.every`. A state given to an
-  element *is* its binding: `ui.text({"Clicked ", count, " times"})`
-  updates as `count` changes, with no proc run, as a Luau template does.
+  `ui.peek` (read without tracking); `ui.computed(proc() -> int {...})`
+  (an `Int`, `Num`, `Bool` or, returning a string, `Str`), `ui.effect`,
+  `ui.batch`, `ui.after`, `ui.every`. A state given to an element *is* its
+  binding: `ui.text({"Clicked ", count, " times"})` updates as `count`
+  changes, with no proc run, as a Luau template does. What one state can't
+  carry, a proc works out: `ui.reactive_text(subject_of, mail)` is a text's
+  part and `ui.reactive_style(f)` a style, each asked again as the states
+  it reads change and gone with its element (a row's with the row), as
+  Luau's `function() return … end` and Rust's `text_signal(move || …)`
+  are.
 - **Lists.** `ui.list({count = n, row = row_proc, key = key_proc})` is
   Luau's virtual list: rows are made as they come into view, keyed rows
   keep their elements as their items move. `ui.each` builds every row, for
@@ -199,11 +205,11 @@ the job itself; each line in `parity/` says which and why:
   `JsonData`, `State.patch`, `ui.component`): Odin has
   `core:encoding/json` and its own types; an Odin state holds one value,
   and a proc returning a `Node` already is a component.
-- **Script conveniences Rust has no API for either** (`ui.persist`,
-  `ui.sorted`, `ui.debounced`, `ui.zip`, `ui.sleep`, `ui.try`): they keep a
-  script's work out of the VM; Odin writes its files (`core:os`), sorts
-  (`core:slice`), restarts an `after`, waits with `after`, and returns
-  failures as values.
+- **Script conveniences Rust has no API for either** (`ui.zip`,
+  `ui.sleep`, `ui.try`): Odin writes its files (`core:os`), waits with
+  `after`, and returns failures as values. (`ui.persist`, `ui.sorted` and
+  `ui.debounced` are Odin's too: `ui.persist`, `ui.sorted_items`,
+  `ui.debounced`.)
 - **Error values** (`UiError` and its string methods): Odin's failures are
   strings and enums beside what failed.
 - **Element handles** (`Element.id`, `Element.tag`, `Element.has_class`,
