@@ -438,6 +438,7 @@ impl RichText {
     /// Whether its paragraphs run right to left from their first word
     /// (its runs' `FontFeatures::RTL`, as the scene sets them from its
     /// box's direction).
+    #[doc(hidden)]
     #[inline]
     pub fn rtl(&self) -> bool {
         self.runs.first().is_some_and(|run| run.font.features.rtl())
