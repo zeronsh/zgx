@@ -182,3 +182,34 @@ fn a_japanese_line_falls_back_as_chrome_with_and_without_a_language() {
     assert_eq!(glyphs[0].2, "HiraKakuProN-W3", "{glyphs:?}");
     assert!((glyphs[0].1 - 14.00).abs() < 0.01, "{glyphs:?}");
 }
+
+/// Chrome lays text out at the zoom a device scale is: Han at 16 px falls
+/// back to `.PingFang UI SC`'s Text face at 1x and to its Display face from
+/// 20 device pixels (Core Text's choice by size), with tracking at 16 px in
+/// both. Chrome's own advances (158, macOS 26, `400 16px system-ui`): 15.875
+/// at 1x, 15.338 at 1.25x and 2x. A renderer's scale says which.
+#[test]
+fn han_falls_back_by_the_size_it_is_drawn_at() {
+    let mut gpu = zgx_gpu::GpuRenderer::new(16, 16).unwrap();
+    let fonts = gpu.text_system();
+    let mut seen = Vec::new();
+    for (scale, rescaled, face, advance) in [
+        (1., false, ".PingFangUIText", 15.875),
+        (1.25, true, ".PingFangUIDisplay", 15.338),
+        (2., true, ".PingFangUIDisplay", 15.338),
+        (2., false, ".PingFangUIDisplay", 15.338),
+        (1., true, ".PingFangUIText", 15.875),
+    ] {
+        gpu.set_scale_factor(scale);
+        assert_eq!(gpu.take_text_rescaled(), rescaled, "at {scale}x");
+        let glyphs = shaped(&mut fonts.borrow_mut(), "中", 400, 16);
+        let [(_, shaped_advance, shaped_face)] = glyphs.as_slice() else {
+            panic!("中 shaped as {glyphs:?}");
+        };
+        seen.push(format!("{scale}x: {shaped_face} {shaped_advance:.3}"));
+        assert!(
+            shaped_face.starts_with(face) && (shaped_advance - advance).abs() < 0.001,
+            "{seen:?}"
+        );
+    }
+}
