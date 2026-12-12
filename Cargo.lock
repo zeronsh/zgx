@@ -36,6 +36,7 @@ dependencies = [
  "atspi-common",
  "phf",
  "serde",
+ "unicode-segmentation",
  "zvariant",
 ]
 

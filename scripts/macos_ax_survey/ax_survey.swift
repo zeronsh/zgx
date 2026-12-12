@@ -1,0 +1,306 @@
+// What VoiceOver gets of a running app's window, as JSON, for comparing
+// zgx's with AppKit's (`macos_ax_survey.py`): every element's attributes
+// (names, values, which are settable), parameterized attributes and
+// actions; each text's characters, lines, selection, style runs and
+// bounds through the parameterized attributes VoiceOver reads; then the
+// notifications each of a few steps raises (focus, a selection, an edit,
+// a press, an increment), done through accessibility as VoiceOver does
+// them. Sends no input events.
+//
+//     swiftc -O scripts/macos_ax_survey/ax_survey.swift -o /tmp/ax_survey
+//     /tmp/ax_survey <pid>
+//
+// Exits 3 when this process may not use other apps' accessibility.
+import AppKit
+import ApplicationServices
+
+let arguments = CommandLine.arguments
+guard arguments.count == 2, let pid = pid_t(arguments[1]) else {
+    FileHandle.standardError.write("usage: ax_survey <pid>\n".data(using: .utf8)!)
+    exit(2)
+}
+guard AXIsProcessTrusted() else { exit(3) }
+let app = AXUIElementCreateApplication(pid)
+AXUIElementSetMessagingTimeout(app, 5)
+
+func attribute(_ element: AXUIElement, _ name: String) -> AnyObject? {
+    var value: AnyObject?
+    return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+}
+func parameterized(_ element: AXUIElement, _ name: String, _ parameter: AnyObject) -> AnyObject? {
+    var value: AnyObject?
+    return AXUIElementCopyParameterizedAttributeValue(element, name as CFString, parameter, &value) == .success
+        ? value : nil
+}
+func range(_ location: Int, _ length: Int) -> AXValue {
+    var r = CFRange(location: location, length: length)
+    return AXValueCreate(.cfRange, &r)!
+}
+func describe(_ value: AnyObject?, depth: Int = 0) -> Any {
+    guard let value else { return NSNull() }
+    if let text = value as? String { return text }
+    if let number = value as? NSNumber { return number }
+    if CFGetTypeID(value) == AXValueGetTypeID() {
+        let ax = value as! AXValue
+        switch AXValueGetType(ax) {
+        case .cfRange:
+            var r = CFRange(); AXValueGetValue(ax, .cfRange, &r); return [r.location, r.length]
+        case .cgPoint:
+            var p = CGPoint(); AXValueGetValue(ax, .cgPoint, &p); return ["x": p.x, "y": p.y]
+        case .cgSize:
+            var s = CGSize(); AXValueGetValue(ax, .cgSize, &s); return ["w": s.width, "h": s.height]
+        case .cgRect:
+            var r = CGRect(); AXValueGetValue(ax, .cgRect, &r)
+            return ["x": r.origin.x, "y": r.origin.y, "w": r.size.width, "h": r.size.height]
+        default: return "AXValue"
+        }
+    }
+    if CFGetTypeID(value) == AXUIElementGetTypeID() {
+        let element = value as! AXUIElement
+        return "<" + label(element) + ">"
+    }
+    if CFGetTypeID(value) == CGColor.typeID {
+        let color = value as! CGColor
+        return (color.components ?? []).map { Double(Int($0 * 255 + 0.5)) }
+    }
+    if let list = value as? [AnyObject] {
+        if depth > 2 || list.count > 40 { return "[\(list.count) items]" }
+        return list.map { describe($0, depth: depth + 1) }
+    }
+    if let dict = value as? [String: AnyObject] {
+        if depth > 3 { return "{\(dict.count) keys}" }
+        return dict.mapValues { describe($0, depth: depth + 1) }
+    }
+    if let url = value as? URL { return url.absoluteString }
+    return String(describing: type(of: value))
+}
+func label(_ element: AXUIElement) -> String {
+    let role = attribute(element, kAXRoleAttribute) as? String ?? "?"
+    let name = (attribute(element, kAXTitleAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 }
+        ?? (attribute(element, kAXDescriptionAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 }
+        ?? ""
+    return name.isEmpty ? role : "\(role) \(name)"
+}
+func names(_ element: AXUIElement) -> [String] {
+    var list: CFArray?
+    return AXUIElementCopyAttributeNames(element, &list) == .success ? (list as? [String] ?? []) : []
+}
+func parameterizedNames(_ element: AXUIElement) -> [String] {
+    var list: CFArray?
+    return AXUIElementCopyParameterizedAttributeNames(element, &list) == .success ? (list as? [String] ?? []) : []
+}
+func actions(_ element: AXUIElement) -> [String] {
+    var list: CFArray?
+    return AXUIElementCopyActionNames(element, &list) == .success ? (list as? [String] ?? []) : []
+}
+
+/// A text's style runs: each run of AXAttributedStringForRange's
+/// attributes, as VoiceOver reads them for "read text attributes".
+func styleRuns(_ element: AXUIElement, _ count: Int) -> [[String: Any]] {
+    guard count > 0,
+          let attributed = parameterized(element, "AXAttributedStringForRange", range(0, min(count, 400)))
+              as? NSAttributedString
+    else { return [] }
+    var runs: [[String: Any]] = []
+    attributed.enumerateAttributes(in: NSRange(location: 0, length: attributed.length)) { attrs, r, _ in
+        var described: [String: Any] = [:]
+        for (key, value) in attrs { described[key.rawValue] = describe(value as AnyObject) }
+        runs.append(["range": [r.location, r.length], "attributes": described])
+    }
+    return runs
+}
+
+func text(_ element: AXUIElement) -> [String: Any]? {
+    guard let count = attribute(element, kAXNumberOfCharactersAttribute) as? Int else { return nil }
+    var out: [String: Any] = ["characters": count]
+    for name in ["AXSelectedTextRange", "AXVisibleCharacterRange", "AXInsertionPointLineNumber",
+                 "AXSelectedText", "AXSelectedTextRanges"] {
+        out[name] = describe(attribute(element, name))
+    }
+    let asks: [(String, String, AnyObject)] = [
+        ("AXStringForRange 0,5", "AXStringForRange", range(0, 5)),
+        ("AXLineForIndex 25", "AXLineForIndex", 25 as NSNumber),
+        ("AXRangeForLine 1", "AXRangeForLine", 1 as NSNumber),
+        ("AXRangeForIndex 7", "AXRangeForIndex", 7 as NSNumber),
+        ("AXStyleRangeForIndex 7", "AXStyleRangeForIndex", 7 as NSNumber),
+        ("AXBoundsForRange 0,1", "AXBoundsForRange", range(0, 1)),
+        ("AXRTFForRange 0,5", "AXRTFForRange", range(0, 5)),
+    ]
+    for (key, name, parameter) in asks {
+        let value = parameterized(element, name, parameter)
+        out[key] = value is Data ? "\((value as! Data).count) bytes" : describe(value)
+    }
+    out["style runs"] = styleRuns(element, count)
+    return out
+}
+
+var elements: [[String: Any]] = []
+var byName: [String: AXUIElement] = [:]
+func survey(_ element: AXUIElement, path: String) {
+    guard elements.count < 400 else { return }
+    var out: [String: Any] = ["path": path, "label": label(element)]
+    var attributes: [String: Any] = [:]
+    var settable: [String] = []
+    for name in names(element) where name != kAXChildrenAttribute && name != "AXChildrenInNavigationOrder" {
+        attributes[name] = describe(attribute(element, name))
+        var can = DarwinBoolean(false)
+        if AXUIElementIsAttributeSettable(element, name as CFString, &can) == .success, can.boolValue {
+            settable.append(name)
+        }
+    }
+    out["attributes"] = attributes
+    out["settable"] = settable.sorted()
+    out["parameterized"] = parameterizedNames(element).sorted()
+    out["actions"] = actions(element)
+    if let text = text(element) { out["text"] = text }
+    elements.append(out)
+    for key in [kAXTitleAttribute, kAXDescriptionAttribute] {
+        if let name = attribute(element, key) as? String, !name.isEmpty, byName[name] == nil {
+            byName[name] = element
+        }
+    }
+    let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+    for (index, child) in children.enumerated() {
+        survey(child, path: "\(path)/\(index)")
+    }
+}
+
+// The window, once it shows.
+var window: AXUIElement?
+for _ in 0..<100 {
+    if let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement], let first = windows.first {
+        window = first
+        break
+    }
+    Thread.sleep(forTimeInterval: 0.1)
+}
+guard let window else {
+    FileHandle.standardError.write("no window\n".data(using: .utf8)!)
+    exit(4)
+}
+Thread.sleep(forTimeInterval: 1)
+survey(window, path: "window")
+
+// Notifications, for each step.
+var heard: [[String: Any]] = []
+// The element the last AXMenuOpened came from, as VoiceOver takes the open
+// menu.
+var openedMenu: AXUIElement?
+// With each notification's userInfo: what AppKit tells VoiceOver of an
+// edit or a selection move (AXTextStateChangeType, AXTextChangeValues,
+// AXTextSelectionDirection, AXTextSelectionGranularity).
+let callback: AXObserverCallbackWithInfo = { _, element, notification, info, _ in
+    if notification as String == "AXMenuOpened" { openedMenu = element }
+    var entry: [String: Any] = ["notification": notification as String, "element": label(element)]
+    if let info = info as? [String: AnyObject], !info.isEmpty {
+        entry["info"] = info.mapValues { describe($0) }
+    }
+    heard.append(entry)
+}
+var observer: AXObserver?
+AXObserverCreateWithInfoCallback(pid, callback, &observer)
+let notifications = [
+    kAXFocusedUIElementChangedNotification, kAXFocusedWindowChangedNotification,
+    kAXValueChangedNotification, kAXSelectedTextChangedNotification,
+    kAXSelectedChildrenChangedNotification, kAXSelectedRowsChangedNotification,
+    kAXLayoutChangedNotification, kAXCreatedNotification, kAXUIElementDestroyedNotification,
+    kAXTitleChangedNotification, kAXMenuOpenedNotification, kAXMenuClosedNotification,
+    kAXRowCountChangedNotification, kAXResizedNotification, kAXMovedNotification,
+    "AXExpandedChanged", "AXAnnouncementRequested", "AXElementBusyChanged",
+    "AXLiveRegionChanged", "AXInvalidStatusChanged",
+]
+var registered: [String] = []
+if let observer {
+    for name in notifications
+    where AXObserverAddNotification(observer, app, name as CFString, nil) == .success {
+        registered.append(name)
+    }
+    CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(observer), .defaultMode)
+}
+func pump(_ seconds: Double) {
+    CFRunLoopRunInMode(.defaultMode, seconds, false)
+}
+pump(0.5)
+heard.removeAll()
+
+var steps: [[String: Any]] = []
+func step(_ name: String, _ target: String, _ body: (AXUIElement) -> AXError) {
+    guard let element = byName[target] else {
+        steps.append(["step": name, "error": "no element named \(target)"])
+        return
+    }
+    heard.removeAll()
+    let result = body(element)
+    pump(0.8)
+    var out: [String: Any] = ["step": name, "result": result.rawValue, "heard": heard]
+    out["value after"] = describe(attribute(element, kAXValueAttribute))
+    if let range = attribute(element, "AXSelectedTextRange") { out["selection after"] = describe(range) }
+    steps.append(out)
+}
+func set(_ name: String, _ value: AnyObject) -> (AXUIElement) -> AXError {
+    { AXUIElementSetAttributeValue($0, name as CFString, value) }
+}
+func perform(_ action: String) -> (AXUIElement) -> AXError {
+    { AXUIElementPerformAction($0, action as CFString) }
+}
+
+step("focus the entry", "Survey entry", set(kAXFocusedAttribute, kCFBooleanTrue))
+step("select the entry's first word", "Survey entry", set("AXSelectedTextRange", range(0, 5)))
+step("set the entry's value", "Survey entry",
+     set(kAXValueAttribute, "Hello world. Second sentence here!" as NSString))
+step("focus the text view", "Survey text view", set(kAXFocusedAttribute, kCFBooleanTrue))
+step("move the text view's caret", "Survey text view", set("AXSelectedTextRange", range(25, 0)))
+step("focus the password", "Survey password", set(kAXFocusedAttribute, kCFBooleanTrue))
+step("press the check box", "Survey check", perform(kAXPressAction))
+step("increment the slider", "Survey scale", perform(kAXIncrementAction))
+step("increment the stepper", "Survey spin", perform(kAXIncrementAction))
+step("press radio Two", "Two", perform(kAXPressAction))
+step("set the combo box's value", "Survey combo", set(kAXValueAttribute, "Oslo" as NSString))
+step("expand the combo box", "Survey combo", set("AXExpanded", kCFBooleanTrue))
+if let combo = byName["Survey combo"] { steps[steps.count - 1]["expanded after"] = describe(attribute(combo, "AXExpanded")) }
+step("collapse the combo box", "Survey combo", set("AXExpanded", kCFBooleanFalse))
+if let combo = byName["Survey combo"] { steps[steps.count - 1]["expanded after"] = describe(attribute(combo, "AXExpanded")) }
+step("open the drop-down", "Survey drop down", perform(kAXPressAction))
+// Close what opened: Escape's AXCancel on the open menu, the focused
+// element's (its item's) or its ancestor.
+// The open menu: the one AXMenuOpened told of, the drop-down's child
+// (AppKit's), or the focused item's ancestor, looked for until it shows.
+func openMenu() -> (AXUIElement?, [String]) {
+    if let openedMenu { return (openedMenu, []) }
+    let children = byName["Survey drop down"].flatMap { attribute($0, kAXChildrenAttribute) as? [AXUIElement] } ?? []
+    if let child = children.first(where: { attribute($0, kAXRoleAttribute) as? String == kAXMenuRole }) {
+        return (child, [])
+    }
+    var walked: [String] = []
+    var at = attribute(app, kAXFocusedUIElementAttribute).map { $0 as! AXUIElement }
+    for _ in 0..<8 {
+        guard let element = at else { break }
+        walked.append(label(element))
+        if attribute(element, kAXRoleAttribute) as? String == kAXMenuRole { return (element, walked) }
+        at = attribute(element, kAXParentAttribute).map { $0 as! AXUIElement }
+    }
+    return (nil, walked)
+}
+var (menu, walked) = openMenu()
+for _ in 0..<10 where menu == nil {
+    pump(0.2)
+    (menu, walked) = openMenu()
+}
+if let menu {
+    heard.removeAll()
+    let result = AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+    pump(0.8)
+    var out: [String: Any] = ["step": "close the drop-down", "heard": heard, "result": result.rawValue,
+                              "menu actions": actions(menu)]
+    if let drop = byName["Survey drop down"] { out["expanded after"] = describe(attribute(drop, "AXExpanded")) }
+    steps.append(out)
+} else {
+    steps.append(["step": "close the drop-down", "error": "no open menu: focus \(walked)"])
+}
+
+let report: [String: Any] = [
+    "elements": elements, "steps": steps, "registered": registered,
+    "focused": describe(attribute(app, kAXFocusedUIElementAttribute)),
+]
+let data = try! JSONSerialization.data(withJSONObject: report, options: [.sortedKeys, .prettyPrinted])
+FileHandle.standardOutput.write(data)

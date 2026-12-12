@@ -185,6 +185,7 @@ SMOKES = [
     ("surface-recovery", "cargo test -p zgx-gpu --lib geometry_budget_and_surface_tests::linux_native_surface_recovers_from_rejected_initial_configuration --locked -- --ignored --exact --test-threads=1", True),
     ("atspi", "/usr/bin/python3 scripts/atspi_smoke.py {bin}/atspi --output {out}", False),
     ("components-atspi", "/usr/bin/python3 scripts/components_atspi_smoke.py {bin}/components_probe --output {out}", False),
+    ("atspi-text", "/usr/bin/python3 scripts/atspi_text_smoke.py {bin}/atspi_text --output {out}", False),
     ("image-fit", "python3 scripts/image_fit_smoke.py {bin}/image_fit --output {out}", False),
     ("effects", "python3 scripts/effects_smoke.py {bin}/effects --output {out}", False),
     ("pointer-chords", "python3 scripts/pointer_chords_smoke.py {bin}/pointer_chords --output {out}", False),
@@ -226,6 +227,7 @@ def fixtures():
 # Seconds each probe took on a 4-vCPU runner; the slowest start first so the
 # pool drains evenly. Unlisted probes count as 10.
 COST = {
+    "atspi-text": 35,
     "editor-selection": 24,
     "effects": 21, "native-ime": 19, "native-ime-xim": 19, "x11-ibus": 50, "large-document": 15, "external-ime": 12, "readonly-ime": 12,
     "wayland-ime": 8,
