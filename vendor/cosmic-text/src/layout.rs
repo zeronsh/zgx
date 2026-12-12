@@ -23,7 +23,7 @@ pub struct LayoutGlyph {
     /// Font weight of the glyph
     pub font_weight: fontdb::Weight,
     /// zgx: the optical size it was shaped at (0: the font's default).
-    pub font_optical: u16,
+    pub font_optical: crate::Optical,
     /// Line height of the glyph, will override buffer setting
     pub line_height_opt: Option<f32>,
     /// Font id of the glyph

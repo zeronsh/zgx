@@ -199,7 +199,13 @@ struct Cache {
     last: Option<(FontSlot, Weak<cosmic_text::Font>, CFTypeRef)>,
 }
 /// A Core Text font's face, size, slant, weight and optical size.
-type FontSlot = (cosmic_text::fontdb::ID, u32, bool, u16, u16);
+type FontSlot = (
+    cosmic_text::fontdb::ID,
+    u32,
+    bool,
+    u16,
+    cosmic_text::Optical,
+);
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
     /// For tests: faces read as before the first of their bytes was tried
@@ -569,7 +575,8 @@ fn font_for(
             true => descriptor.0,
             false => weighted.0,
         };
-        let sized = (key.font_optical > 0).then(|| vary(at, OPSZ, f64::from(key.font_optical)));
+        let sized =
+            (key.font_optical.is_some()).then(|| vary(at, OPSZ, f64::from(key.font_optical.px())));
         let at = match &sized {
             Some(sized) if !sized.0.is_null() => sized.0,
             _ => at,

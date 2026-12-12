@@ -193,7 +193,7 @@ impl Font {
 
 impl Font {
     pub fn new(db: &fontdb::Database, id: fontdb::ID, weight: fontdb::Weight) -> Option<Self> {
-        Self::new_at(db, id, weight, 0)
+        Self::new_at(db, id, weight, crate::Optical::NONE)
     }
 
     /// zgx: instanced at an optical size too (pixels, the `opsz` axis; 0
@@ -203,7 +203,7 @@ impl Font {
         db: &fontdb::Database,
         id: fontdb::ID,
         weight: fontdb::Weight,
-        optical: u16,
+        optical: crate::Optical,
     ) -> Option<Self> {
         let info = db.face(id)?;
 
@@ -224,10 +224,10 @@ impl Font {
         // lifetime of the face data.
         let font_ref = FontRef::from_index((*data).as_ref(), info.index).ok()?;
         let has_optical = font_ref.axes().iter().any(|axis| axis.tag() == Tag::new(b"opsz"));
-        let location = if optical > 0 {
+        let location = if optical.is_some() {
             font_ref.axes().location([
                 (Tag::new(b"wght"), weight.0 as f32),
-                (Tag::new(b"opsz"), f32::from(optical)),
+                (Tag::new(b"opsz"), optical.px()),
             ])
         } else {
             font_ref
@@ -260,7 +260,7 @@ impl Font {
         // Optical size 0 is no size: untracked.
         let tracked = font_ref.table_data(Tag::new(b"trak")).is_some()
             && font_ref.table_data(Tag::new(b"sbix")).is_none();
-        let point_size = (tracked && optical > 0).then_some(f32::from(optical));
+        let point_size = (tracked && optical.is_some()).then_some(optical.px());
         // zgx patch: a face without units per em (a bitmap-only font such
         // as macOS's GB18030Bitmap, which has no `head` table) lays every
         // glyph out infinitely wide: it can't be shaped, so it is no font

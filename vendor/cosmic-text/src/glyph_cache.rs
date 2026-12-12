@@ -51,7 +51,7 @@ pub struct CacheKey {
     /// Font weight
     pub font_weight: fontdb::Weight,
     /// zgx: optical size (pixels; 0 for the font's default)
-    pub font_optical: u16,
+    pub font_optical: crate::Optical,
     /// [`CacheKeyFlags`]
     pub flags: CacheKeyFlags,
 }
@@ -63,7 +63,7 @@ impl CacheKey {
         font_size: f32,
         pos: (f32, f32),
         weight: fontdb::Weight,
-        optical: u16,
+        optical: crate::Optical,
         flags: CacheKeyFlags,
     ) -> (Self, i32, i32) {
         let (x, x_bin) = SubpixelBin::new(pos.0);

@@ -617,3 +617,18 @@ and zgx's startup bench made 600 (7% of its start). At 32 it makes 121 (64
 make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
 plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
 held 9 KB. `FontSystem::shape_plans_made` counts them for a test.
+
+## An optical size to a 64th of a pixel (zgx-cosmic-text 0.21.0)
+
+A sized face (an `opsz` axis, a tracking table) is instanced and tracked
+at its text's size to a 64th of a pixel (`Optical`, a `u16` of 64ths: 1
+to 1000 px), not a whole pixel: Chrome takes the CSS size itself for both
+(`font-optical-sizing: auto`, HarfBuzz's point size). SF at 13.5 px was
+tracked at 14 (-22 units a glyph where Chrome's -17), and a line of it ran
+1.4 px short of Chrome's. Sizes the same to a 64th share an instance; at
+most `SIZES` of a face and weight are kept, as before, so a font-size
+animation's sizes come and go as a zoom's did. `Attrs::optical`,
+`CacheKey::new`, `get_font_at` and the glyphs' `font_optical` take an
+`Optical`, so code reading it as pixels doesn't build: the minor version,
+as zgx-text 0.3 takes any 0.20. The platform's fallback is still asked at
+a whole pixel size (`Optical::rounded`).

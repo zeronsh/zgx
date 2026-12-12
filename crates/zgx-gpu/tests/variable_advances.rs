@@ -34,7 +34,7 @@ fn shape(fonts: &mut FontSystem, family: &str, weight: u16, size: f32, text: &st
     let attrs = Attrs::new()
         .family(Family::Name(family))
         .weight(Weight(weight))
-        .optical(size.round() as u16);
+        .optical(cosmic_text::Optical::from_px(size));
     let mut line = BufferLine::new(
         text,
         LineEnding::None,

@@ -2529,12 +2529,12 @@ struct AtlasKey {
 impl From<CacheKey> for AtlasKey {
     fn from(key: CacheKey) -> Self {
         // Bins take 2 bits each (4 variants), the glyph, weight and optical
-        // size 16 each: 52 bits.
+        // size (64ths of a pixel) 16 each: 52 bits.
         let glyph = (key.x_bin as u64)
             | ((key.y_bin as u64) << 2)
             | (u64::from(key.glyph_id) << 4)
             | (u64::from(key.font_weight.0) << 20)
-            | (u64::from(key.font_optical) << 36);
+            | (u64::from(key.font_optical.bits()) << 36);
         Self {
             font: key.font_id,
             words: [
@@ -26895,7 +26895,7 @@ mod atlas_glyph_errors_tests {
                 size,
                 (0., 0.),
                 cosmic_text::fontdb::Weight::NORMAL,
-                0,
+                cosmic_text::Optical::NONE,
                 cosmic_text::CacheKeyFlags::empty(),
             )
             .0

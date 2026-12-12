@@ -218,7 +218,7 @@ pub struct FontSystem {
 
     /// Cache for loaded fonts from the database.
     /// zgx: by optical size too (0: the font's default).
-    font_cache: HashMap<(fontdb::ID, fontdb::Weight, u16), Option<Arc<Font>>>,
+    font_cache: HashMap<(fontdb::ID, fontdb::Weight, crate::Optical), Option<Arc<Font>>>,
 
     /// Sorted unique ID's of all Monospace fonts in DB
     monospace_font_ids: Vec<fontdb::ID>,
@@ -362,7 +362,7 @@ const FIRST_FONTS: usize = 8;
 #[derive(Debug)]
 struct FirstFont {
     attrs: FontMatchAttrs,
-    optical: u16,
+    optical: crate::Optical,
     fonts: Arc<Vec<FontMatchKey>>,
     font: Arc<Font>,
 }
@@ -373,7 +373,7 @@ struct FirstFont {
 #[derive(Debug)]
 struct FirstFallback {
     attrs: FontMatchAttrs,
-    optical: u16,
+    optical: crate::Optical,
     font: Arc<Font>,
     scripts: Vec<unicode_script::Script>,
     /// What Han characters' language was (`ShapeBuffer::han`), with Han among
@@ -854,21 +854,21 @@ impl FontSystem {
 
     /// Get a font by its ID and weight.
     pub fn get_font(&mut self, id: fontdb::ID, weight: fontdb::Weight) -> Option<Arc<Font>> {
-        self.get_font_at(id, weight, 0)
+        self.get_font_at(id, weight, crate::Optical::NONE)
     }
 
-    /// zgx: the font instanced at an optical size (pixels; 0 for its
-    /// default), for fonts with an `opsz` axis.
+    /// zgx: the font instanced at an optical size (`Optical::NONE` for its
+    /// default), for fonts with an `opsz` axis or a tracking table.
     pub fn get_font_at(
         &mut self,
         id: fontdb::ID,
         weight: fontdb::Weight,
-        optical: u16,
+        optical: crate::Optical,
     ) -> Option<Arc<Font>> {
         // A font without the axis or a tracking table is one instance at
         // every size.
-        if optical > 0 && !self.get_font_at(id, weight, 0)?.sized() {
-            return self.get_font_at(id, weight, 0);
+        if optical.is_some() && !self.get_font_at(id, weight, crate::Optical::NONE)?.sized() {
+            return self.get_font_at(id, weight, crate::Optical::NONE);
         }
         if let Some(font) = self.font_cache.get(&(id, weight, optical)) {
             return font.clone();
@@ -886,7 +886,7 @@ impl FontSystem {
         &mut self,
         id: fontdb::ID,
         weight: fontdb::Weight,
-        optical: u16,
+        optical: crate::Optical,
     ) -> Option<Arc<Font>> {
         #[cfg(feature = "std")]
         unsafe {
@@ -906,12 +906,12 @@ impl FontSystem {
         // farthest from this size goes (a zoom's steps away from where it
         // is). Counted in the cache itself, which keeps no order of its own:
         // the font system every shaping call reaches stays the size it was.
-        if optical > 0 {
+        if optical.is_some() {
             let sizes = (self.font_cache.keys())
-                .filter(|key| key.0 == id && key.1 == weight && key.2 > 0)
+                .filter(|key| key.0 == id && key.1 == weight && key.2.is_some())
                 .map(|key| key.2);
             if sizes.clone().count() >= SIZES {
-                let far = sizes.max_by_key(|size| size.abs_diff(optical)).expect("counted");
+                let far = sizes.max_by_key(|size| size.distance(optical)).expect("counted");
                 self.font_cache.remove(&(id, weight, far));
             }
         }
