@@ -33,7 +33,8 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
             bold span weight 700 over its four characters, the struck one
             strikethrough (before, the text had no attributes at all).
   heading   The heading tells its level (`level` 1), as a browser's does,
-            which Orca says as "heading level 1" (before, no level).
+            which Orca says as "heading level 1" (before, no level), and
+            has its text as Text, as a browser's (before, none).
   states    Controls' states and relations as GTK's: the slider, progress
             bar and stepper horizontal; the stepper a field (Text and
             EditableText) moving by its step (1); a radio button a member
@@ -449,12 +450,20 @@ def check_rich(s, report):
 
 
 def check_heading(s, report):
-    """Chrome and WebKit: a heading's `level` object attribute."""
+    """Chrome and WebKit: a heading's `level` object attribute, and its
+    text as Text, which Orca reads a character or word at a time."""
     heading = next((node for node in s.nodes() if node.get_role_name() == "heading"), None)
     assert heading is not None, "no heading on the AT-SPI desktop"
     attributes = s.Atspi.Accessible.get_attributes(heading) or {}
-    report.update(heading_attributes=dict(attributes))
-    assert attributes.get("level") == "1", f"the heading's level is {attributes.get('level')!r}, not '1': {dict(attributes)}"
+    text = (s.Atspi.Text.get_text(heading, 0, -1)
+            if "Text" in heading.get_interfaces() else None)
+    report.update(heading_attributes=dict(attributes), heading_text=text)
+    failures = []
+    if attributes.get("level") != "1":
+        failures.append(f"the heading's level is {attributes.get('level')!r}, not '1': {dict(attributes)}")
+    if not text or text != heading.get_name():
+        failures.append(f"the heading's Text is {text!r}, not its name {heading.get_name()!r}")
+    assert not failures, "; ".join(failures)
 
 
 def check_states(s, report):

@@ -1400,8 +1400,13 @@ impl<'a> Node<'a> {
     }
 
     pub fn supports_text_ranges(&self) -> bool {
+        // zgx patch: a heading holding text runs reads as text, as a
+        // browser's does (ZGX_PATCH.md).
         (self.is_text_input()
-            || matches!(self.role(), Role::Label | Role::Document | Role::Terminal))
+            || matches!(
+                self.role(),
+                Role::Label | Role::Document | Role::Terminal | Role::Heading
+            ))
             && self.text_runs().next().is_some()
     }
 
