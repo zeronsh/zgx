@@ -81,11 +81,20 @@ def xsettings(window_scale, factor):
 
 
 def ink_width(path):
+    """The width of the last line of ink in a window's shot, in device
+    pixels: the page's text, below anything a browser shows above it (an
+    infobar)."""
     picture = Image.open(path).convert("L")
     w, h = picture.size
     pixels = picture.load()
-    columns = [x for x in range(w) if any(pixels[x, y] < 128 for y in range(h))]
-    return (columns[-1] - columns[0] + 1) if columns else 0
+    rows = [y for y in range(h) if any(pixels[x, y] < 128 for x in range(w))]
+    if not rows:
+        return 0
+    top = rows[-1]
+    while top - 1 in rows:
+        top -= 1
+    columns = [x for x in range(w) if any(pixels[x, y] < 128 for y in range(top, rows[-1] + 1))]
+    return columns[-1] - columns[0] + 1
 
 
 def window_of(env, *search):
