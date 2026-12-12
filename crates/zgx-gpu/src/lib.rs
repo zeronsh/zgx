@@ -14522,10 +14522,18 @@ impl GpuRenderer {
         let surface = match source {
             TextureSource::Atlas => state.atlas.as_ref(),
             TextureSource::Layer(id) => state.layers.get(&self.layers.get(&id)?.texture),
-            // A level's draw (`level_drawn`): its image's every level, as
-            // Direct3D 11 samples the nearest.
             TextureSource::Image(id) | TextureSource::Pixelated(id) => {
-                state.textures.get(self.image_entry(id)?.2.as_ref()?)
+                let surface = state.textures.get(self.image_entry(id)?.2.as_ref()?)?;
+                // A level's draw (`level_drawn`): its view from that level.
+                let level = (self.image_levels.as_ref())
+                    .and_then(|levels| levels.views.get(&id))
+                    .map_or(0, |made| made.view_level);
+                if level > 0
+                    && let Some(view) = surface.levels.get(level as usize - 1)
+                {
+                    return Some(view);
+                }
+                Some(surface)
             }
         };
         surface?.srv.as_ref()
@@ -17025,6 +17033,8 @@ impl GpuRenderer {
                     texture,
                     #[cfg(target_os = "macos")]
                     metal: None,
+                    #[cfg(d3d11)]
+                    view_level: 0,
                 },
             );
             return;
@@ -17056,6 +17066,8 @@ impl GpuRenderer {
                 texture,
                 #[cfg(target_os = "macos")]
                 metal,
+                #[cfg(d3d11)]
+                view_level,
             },
         );
     }
@@ -22528,6 +22540,10 @@ struct ImageLevel {
     texture: wgpu::Texture,
     #[cfg(target_os = "macos")]
     metal: Option<objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLTexture>>>,
+    /// Its first level in its texture (Direct3D 11 binds the view from it,
+    /// `d3d11_frame::Surface::levels`); 0: the texture.
+    #[cfg(d3d11)]
+    view_level: u32,
 }
 /// Where a level's draw keeps its level in its image's id (`level_id`):
 /// image ids count up from 1, far below.

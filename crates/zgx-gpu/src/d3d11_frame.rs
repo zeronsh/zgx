@@ -539,8 +539,9 @@ impl Device {
                 .map_err(failed("rasterizer state"))?;
             state.ok_or_else(|| GpuError("Direct3D 11 made no rasterizer state".into()))?
         };
-        // Linear and clamped, as `GpuRenderer::texture_bind`'s.
-        let sampler = sampler_state(&device, D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, 32.)
+        // Linear and clamped, between mip levels too, as images' samplers
+        // (`GpuRenderer::level_drawn`).
+        let sampler = sampler_state(&device, D3D11_FILTER_MIN_MAG_MIP_LINEAR, 32.)
             .ok_or_else(|| GpuError("Direct3D 11 made no sampler".into()))?;
         let no_regions = raw_buffer(
             &device,
@@ -672,7 +673,31 @@ impl Device {
         height: u32,
         levels: u32,
     ) -> Result<Surface, GpuError> {
-        self.surface_levels(width, height, levels, false, DXGI_FORMAT_B8G8R8A8_UNORM)
+        let mut surface =
+            self.surface_levels(width, height, levels, false, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+        for level in 1..levels {
+            let desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                ViewDimension: windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+                    Texture2D: D3D11_TEX2D_SRV {
+                        MostDetailedMip: level,
+                        MipLevels: u32::MAX,
+                    },
+                },
+            };
+            let mut view = None;
+            // SAFETY: A view of the texture's levels from one it has.
+            unsafe {
+                self.device
+                    .CreateShaderResourceView(&surface.texture, Some(&desc), Some(&mut view))
+            }
+            .map_err(failed("level view"))?;
+            surface
+                .levels
+                .push(view.ok_or_else(|| GpuError("Direct3D 11 made no level view".into()))?);
+        }
+        Ok(surface)
     }
     fn surface_levels(
         &self,
@@ -1148,6 +1173,10 @@ pub(crate) struct Surface {
     pub(crate) texture: ID3D11Texture2D,
     pub(crate) rtv: Option<ID3D11RenderTargetView>,
     pub(crate) srv: Option<ID3D11ShaderResourceView>,
+    /// Of a texture with mip levels: views from its second level on, each
+    /// of that level and those below it (an image drawn from a level,
+    /// `GpuRenderer::level_drawn`).
+    pub(crate) levels: Vec<ID3D11ShaderResourceView>,
     pub(crate) width: u32,
     pub(crate) height: u32,
 }
@@ -1186,6 +1215,7 @@ impl Surface {
             texture,
             rtv,
             srv,
+            levels: Vec::new(),
             width: desc.Width,
             height: desc.Height,
         })
