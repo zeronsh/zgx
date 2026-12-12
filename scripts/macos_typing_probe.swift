@@ -130,9 +130,13 @@ struct Key { let at: Double; let code: CGKeyCode; let chars: String; let down: B
 var keys: [Key] = []
 let parts = tape.split(separator: "-").map(String.init)
 let lines = parts.contains("lines"), words = parts.contains("words"), long = parts.contains("long")
+// `-mid`: typed into text already there (a scene prefilled, its caret in
+// it): no glyph count can time the keys of a paragraph reflowing, so only
+// CPU and instructions are measured.
+let mid = parts.contains("mid")
 guard ["burst", "repeat"].contains(parts[0]),
-      Set(parts.dropFirst()).isSubset(of: ["lines", "words", "long"]) else {
-    fail("unknown tape \(tape): burst or repeat, then -lines, -words or -long")
+      Set(parts.dropFirst()).isSubset(of: ["lines", "words", "long", "mid"]) else {
+    fail("unknown tape \(tape): burst or repeat, then -lines, -words, -long or -mid")
 }
 // A Return or space before the `i`th `l`, `lead` seconds ahead of it.
 func breakBefore(_ i: Int, _ at: Double, lead: Double) {
@@ -255,7 +259,7 @@ Thread.sleep(forTimeInterval: 1)
 recorder.lock.lock()
 let before = recorder.frames.last?.1 ?? 0
 recorder.lock.unlock()
-guard before == 0 else { fail("the text isn't empty before typing: \(before) glyphs") }
+guard mid || before == 0 else { fail("the text isn't empty before typing: \(before) glyphs") }
 
 // Posted to the app's process alone, never to the system's input, from a
 // thread of its own at each key's time; each says its window (field 51, the
@@ -289,6 +293,7 @@ typed.wait()
 let lastKey = now()
 // Until every glyph shows (a lost key never comes), at most 2 s.
 while now() < lastKey + 2 {
+    if mid { Thread.sleep(forTimeInterval: 0.7); break }
     Thread.sleep(forTimeInterval: 0.1)
     recorder.lock.lock()
     let count = recorder.frames.last?.1 ?? 0
@@ -315,7 +320,7 @@ let refresh = 1.0 / 120
 var latency: [Double] = []
 var firstFrame: [Double?] = []
 var at = 0
-for (k, t) in posted.enumerated() {
+for (k, t) in posted.enumerated() where !mid {
     while at < frames.count && (frames[at].1 < k + 1 || frames[at].0 < t) { at += 1 }
     if at < frames.count {
         latency.append((frames[at].0 - t) * 1e3)
