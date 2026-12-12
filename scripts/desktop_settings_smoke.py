@@ -158,12 +158,32 @@ def cursor_shown(display):
         xlib.XCloseDisplay(dpy)
 
 
+def cursor_sizes(theme, name="left_ptr"):
+    """The nominal sizes an Xcursor file of `theme` holds images at."""
+    path = pathlib.Path("/usr/share/icons", theme, "cursors", name)
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if data[:4] != b"Xcur":
+        return None
+    count = int.from_bytes(data[12:16], "little")
+    sizes = set()
+    for i in range(count):
+        kind, size, _ = (int.from_bytes(data[16 + 12 * i + 4 * j:20 + 12 * i + 4 * j], "little") for j in range(3))
+        if kind == 0xfffd0002:
+            sizes.add(size)
+    return sorted(sizes)
+
+
 def last_settings(text):
     lines = [line for line in text.splitlines() if line.startswith("SETTINGS ")]
     return json.loads(lines[-1][len("SETTINGS "):]) if lines else None
 
 
-def run_client(args, env, name, command, client_env, backend, change, restore):
+def run_client(args, env, name, command, client_env, backend, changes, restore):
+    """What `name` took at start and after each of `changes` (a name and
+    the change), with the cursor it shows on X11."""
     log_path = args.output / f"{backend}-{name}.log"
     out_path = args.output / f"{backend}-{name}.out"
     result = {}
@@ -176,14 +196,13 @@ def run_client(args, env, name, command, client_env, backend, change, restore):
                     return {"error": "no settings printed", "exit": client.poll()}
                 time.sleep(.1)
             time.sleep(2)  # a portal read late, the first frame drawn
-            result["start"] = last_settings(out_path.read_text())
-            if backend == "x11":
-                result["cursor_start"] = pointer_over(env, name)
-            change()
-            time.sleep(3)
-            result["live"] = last_settings(out_path.read_text())
-            if backend == "x11":
-                result["cursor_live"] = pointer_over(env, name)
+            for phase, change in [("start", None)] + changes:
+                if change:
+                    change()
+                    time.sleep(3)
+                result[phase] = last_settings(out_path.read_text())
+                if backend == "x11":
+                    result[f"cursor {phase}"] = pointer_over(env, name)
         finally:
             stop(client)
             restore()
@@ -263,12 +282,18 @@ def session(args, backend, results):
                     time.sleep(.05)
                 env["WAYLAND_DISPLAY"] = displays[0].name
 
-            def change():
+            def change_xsettings():
+                conf.write_text(xsettings(True))
+                settings_daemon.send_signal(signal.SIGHUP)
+
+            def change_portal():
                 portal_file.write_text(json.dumps(portal(True)))
                 stand_in.send_signal(signal.SIGHUP)
-                if settings_daemon:
-                    conf.write_text(xsettings(True))
-                    settings_daemon.send_signal(signal.SIGHUP)
+
+            # On X11 the XSETTINGS alone first (XFCE's, with no portal
+            # signalling), then the portal.
+            changes = ([("xsettings changed", change_xsettings)] if settings_daemon else []) + [
+                ("portal changed", change_portal)]
 
             def restore():
                 portal_file.write_text(json.dumps(portal(False)))
@@ -285,7 +310,7 @@ def session(args, backend, results):
                 clients["gtk4"] = (["python3", str(pathlib.Path(__file__).with_name("desktop_settings_gtk4.py")), "20"],
                                    dict(env, GDK_BACKEND=backend))
             for name, (command, client_env) in clients.items():
-                results[backend][name] = run_client(args, env, name, command, client_env, backend, change, restore)
+                results[backend][name] = run_client(args, env, name, command, client_env, backend, changes, restore)
                 print(f"{backend} {name}: {json.dumps(results[backend][name])}", flush=True)
         finally:
             for process in reversed(processes):
@@ -299,8 +324,8 @@ def main():
     parser.add_argument("--only", choices=("x11", "wayland"))
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    results = {"x11": {}, "wayland": {}, "cursor_themes": sorted(
-        p.parent.name for p in pathlib.Path("/usr/share/icons").glob("*/cursors"))}
+    themes = sorted(p.parent.name for p in pathlib.Path("/usr/share/icons").glob("*/cursors"))
+    results = {"x11": {}, "wayland": {}, "cursor_themes": {t: cursor_sizes(t) for t in themes}}
     try:
         for backend in ("x11", "wayland"):
             if args.only in (None, backend):
