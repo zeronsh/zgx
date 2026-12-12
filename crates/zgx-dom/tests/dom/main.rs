@@ -58,6 +58,9 @@ mod lists;
 #[path = "../overlays.rs"]
 mod overlays;
 #[cfg(target_arch = "wasm32")]
+#[path = "../paint.rs"]
+mod paint;
+#[cfg(target_arch = "wasm32")]
 #[path = "../pixel_snap.rs"]
 mod pixel_snap;
 #[cfg(target_arch = "wasm32")]

@@ -431,6 +431,7 @@ export function zgx_apply(memory, opsPtr, opsLen, strPtr, strLen) {
             resizeObserver.unobserve(node);
             node.$$r = undefined;
           }
+          if (node && node.$$color !== undefined) colorLater.delete(node);
           if (node && node.$$o) {
             // Gone with its block: it reports nothing more.
             shown.delete(node);
@@ -620,6 +621,44 @@ export function zgx_apply(memory, opsPtr, opsLen, strPtr, strLen) {
         setOff(el, ops[i++] === 1);
         break;
       }
+      case 36: { // CSS_IMAGE width height ptr len premultiplied name: an image CSS names
+        const w = ops[i++];
+        const h = ops[i++];
+        const ptr = ops[i++];
+        const len = ops[i++];
+        const premultiplied = ops[i++] === 1;
+        const name = str();
+        let value = "none";
+        if (w > 0 && h > 0 && len === w * h * 4) {
+          const pixels = new Uint8ClampedArray(memory.buffer, ptr, len).slice();
+          if (premultiplied) {
+            for (let k = 0; k < len; k += 4) {
+              const a = pixels[k + 3];
+              if (a > 0 && a < 255) {
+                pixels[k] = (pixels[k] * 255) / a;
+                pixels[k + 1] = (pixels[k + 1] * 255) / a;
+                pixels[k + 2] = (pixels[k + 2] * 255) / a;
+              }
+            }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          canvas.getContext("2d").putImageData(new ImageData(pixels, w, h), 0, 0);
+          value = `url("${canvas.toDataURL()}")`;
+        }
+        // On the root, so every box under it (shadow roots too) reads it.
+        document.documentElement.style.setProperty(name, value);
+        break;
+      }
+      case 37: { // STYLE_COLOR id str: STYLE, its currentColor the element's colour
+        const node = nodes[ops[i++]];
+        node.$$color = str();
+        // Once in the document, where it has a colour.
+        if (node.isConnected) styleInColor(node);
+        else colorLater.add(node);
+        break;
+      }
       case 31: // PREVENT: the click being handled doesn't do its default
         prevented = true;
         break;
@@ -643,6 +682,23 @@ export function zgx_apply(memory, opsPtr, opsLen, strPtr, strLen) {
       show(panel, true);
     }
   }
+  for (const node of colorLater) {
+    if (node.isConnected) {
+      colorLater.delete(node);
+      styleInColor(node);
+    }
+  }
+}
+
+// Elements whose style names their colour (`STYLE_COLOR`), written once
+// they are in the document.
+const colorLater = new Set();
+
+// `node`'s style with each `currentColor` its colour, URL-encoded: it
+// lies in an SVG data URL, which can't read the page's colour.
+function styleInColor(node) {
+  const color = encodeURIComponent(getComputedStyle(node).color);
+  node.style.cssText = node.$$color.replace(/currentcolor/gi, color);
 }
 
 // What the benchmark and tests read: how many nodes the table holds.
