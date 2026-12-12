@@ -456,9 +456,20 @@ fn atlas_uv(slot: u16, uv: [f32; 4]) -> [f32; 4] {
     ]
 }
 /// What textures of images no node shows may hold until the window goes idle:
-/// a few windows' worth of pictures to scroll back to.
+/// a few windows' worth of pictures to scroll back to, or as much as kept
+/// files' decoded copies may hold (`images_gone_bytes`).
 const IMAGES_GONE_BYTES: usize = 32 * 1024 * 1024;
 const IMAGES_GONE_COUNT: usize = 256;
+/// `IMAGES_GONE_BYTES`, or the decoded copies' budget once a host bounds it
+/// (`zgx::image::set_decoded_budget`): a list's rows scrolled past take their
+/// pictures out of the scene, and a scroll through more of them than 32 MiB
+/// holds came back to each to upload it again from its copy.
+fn images_gone_bytes() -> usize {
+    match zgx::image::decoded_budget() {
+        usize::MAX => IMAGES_GONE_BYTES,
+        decoded => IMAGES_GONE_BYTES.max(decoded),
+    }
+}
 /// An image's texture: its bind group, bytes, texture and the size it
 /// holds (`fitted_size`; (0, 0): all of it).
 type ImageTexture = (wgpu::BindGroup, usize, Option<wgpu::Texture>, (u32, u32));
@@ -8633,6 +8644,19 @@ impl GpuRenderer {
     fn render_inner(&mut self, scene: &Scene, damage: &[Rect]) -> Result<GpuStats, GpuError> {
         // For as long as this frame runs, and no longer (`images_showing`).
         self.frame_scene = Some(std::ptr::NonNull::from(scene));
+        // Boxes with a background laid over the window or their scroll
+        // content, moved against it (scrolled): drawn again, their layer
+        // staying put as they move, or moving with what they hold. (Worked
+        // out of line, the frame drawn by one call: this stays as the
+        // renderer inlines it.)
+        let moved;
+        let damage = match self.canvases.has_attached() {
+            true => {
+                moved = self.canvases.attached_moved(scene, damage);
+                &moved[..]
+            }
+            false => damage,
+        };
         let result = self.render_frame(scene, damage);
         self.frame_scene = None;
         #[cfg(target_os = "macos")]
@@ -8641,6 +8665,10 @@ impl GpuRenderer {
         }
         result
     }
+    // Inlined into `render`, as it was before `render_inner` had the
+    // `attached_moved` call: out of line, its call cost 9,600 instructions
+    // over fx_bench's frames.
+    #[inline(always)]
     fn render_frame(&mut self, scene: &Scene, damage: &[Rect]) -> Result<GpuStats, GpuError> {
         if let Some(reason) = self.context.lost() {
             return Err(GpuError::device_lost(&reason));
@@ -9267,7 +9295,8 @@ impl GpuRenderer {
             .map(|entry| entry.1)
             .sum();
         let mut count = self.images_gone.len();
-        if bytes <= IMAGES_GONE_BYTES && count <= IMAGES_GONE_COUNT {
+        let bound = images_gone_bytes();
+        if bytes <= bound && count <= IMAGES_GONE_COUNT {
             return;
         }
         let mut gone: Vec<(u64, u64)> = (self.images_gone.iter())
@@ -9275,7 +9304,7 @@ impl GpuRenderer {
             .collect();
         gone.sort_unstable();
         for (_, id) in gone {
-            if bytes <= IMAGES_GONE_BYTES && count <= IMAGES_GONE_COUNT {
+            if bytes <= bound && count <= IMAGES_GONE_COUNT {
                 break;
             }
             if let Some(entry) = self.images.remove(&id) {
@@ -13016,13 +13045,27 @@ impl GpuRenderer {
                                     (bounds.width, bounds.height, self.scale);
                                 let id = match continuous {
                                     false => self.canvas_texture(item.id, &mut stats, |cache| {
-                                        cache.get_decoration(item.id, &drawn, width, height, scale)
+                                        cache.get_decoration_on(
+                                            item.id,
+                                            &drawn,
+                                            None,
+                                            width,
+                                            height,
+                                            scale,
+                                            Some(scene),
+                                        )
                                     })?,
                                     true => {
                                         let curve = scene.corner_curve(item.id);
                                         self.canvas_texture(item.id, &mut stats, |cache| {
                                             cache.get_decoration_on(
-                                                item.id, &drawn, curve, width, height, scale,
+                                                item.id,
+                                                &drawn,
+                                                Some(curve),
+                                                width,
+                                                height,
+                                                scale,
+                                                Some(scene),
                                             )
                                         })?
                                     }
@@ -17219,8 +17262,17 @@ impl GpuRenderer {
     /// The bytes image textures may hold: four of this window's frames, and
     /// at least `IMAGE_TEXTURES`. With images held at the size they are
     /// drawn, what shows at once is bounded by the window, not the files.
+    /// And as much as kept files' decoded copies may hold, once a host bounds
+    /// them (`zgx::image::set_decoded_budget`): a scroll through more pictures
+    /// than four frames show draws them again from their textures, not
+    /// uploading each again from its copy. At rest the textures go back to
+    /// those near the window (`trim_images`), as the copies go.
     fn image_budget(&self) -> usize {
-        (self.width as usize * self.height as usize * 4 * 4).max(IMAGE_TEXTURES)
+        let frames = (self.width as usize * self.height as usize * 4 * 4).max(IMAGE_TEXTURES);
+        match zgx::image::decoded_budget() {
+            usize::MAX => frames,
+            decoded => frames.max(decoded),
+        }
     }
     /// Whether a frame's budget has anything to share (`images_to_share`).
     fn images_share(&mut self) {
@@ -20361,6 +20413,48 @@ impl GpuRenderer {
             self.release_drawables();
         }
         Ok(PresentationStatus::Presented)
+    }
+    /// At rest, give back the textures of pictures no node shows within
+    /// `margin` of being seen (a screen past the window, each way): a list
+    /// scrolled through keeps its pictures' textures while it scrolls (up
+    /// to their budget), and only those a scroll would come back to first
+    /// stay once it stops. One shown again uploads again (decoded again
+    /// first, once its pixels went too). The bytes given back.
+    #[doc(hidden)]
+    pub fn trim_images(&mut self, scene: &Scene, margin: f32) -> usize {
+        // Walked here, once a rest: what nodes show now, wherever they are.
+        let mut near = FxHashSet::default();
+        let mut shown = FxHashSet::default();
+        for item in scene.paint_items() {
+            let Some(id) = shown_image(item.kind) else {
+                continue;
+            };
+            shown.insert(id);
+            if !near.contains(&id)
+                && scene.layout_visible(item.id)
+                && scene.shows_within(item.id, margin)
+            {
+                near.insert(id);
+            }
+        }
+        let far: Vec<u64> = (self.images.keys())
+            .filter(|id| shown.contains(*id) && !near.contains(*id))
+            .filter(|id| !self.images_outgoing.contains_key(*id))
+            .copied()
+            .collect();
+        let mut freed = 0;
+        for id in far {
+            self.image_drawn.remove(&id);
+            if let Some(entry) = self.images.remove(&id) {
+                freed += entry.1;
+            }
+        }
+        if freed > 0 {
+            let images = &self.images;
+            self.images_softer.retain(|id, _| images.contains_key(id));
+            self.images_share();
+        }
+        freed
     }
     /// Release memory that only animation needs: filter scratch textures,
     /// idle vertex buffers and, on macOS, Core Animation's pool of window-sized
