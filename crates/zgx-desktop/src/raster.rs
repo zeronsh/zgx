@@ -1471,7 +1471,7 @@ impl Raster {
         // Its origin on a whole pixel, as the GPU renderer snaps it.
         let (ox, oy) = (bounds.x.round() as i32, bounds.y.round() as i32);
         // Thickened for its colour as the GPU renderer keys its glyphs
-        // (macOS's font smoothing, Windows' text contrast; none on Linux).
+        // (macOS's font smoothing, Chrome's text contrast on Windows and Linux).
         let smoothing = zgx_gpu::text::smoothing(color);
         for (key, x, y) in places {
             let key = zgx_gpu::text::smoothed(key, smoothing);

@@ -49,6 +49,8 @@ zgx = { path = "../zgx", default-features = false, features = ["dom", "trace"] }
 wasm-bindgen-test = "=0.3.77"
 # The Chrome parity scenes' select (examples/parity.rs).
 zgx-components = { path = "../zgx-components" }
+# The parity scenes' own pictures, made as PNGs (`dom_parity`).
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 wasm-bindgen-futures = "0.4.77"
 web-sys = { version = "0.3.104", features = ["Document", "DomRect", "Element", "Event", "EventInit", "HtmlButtonElement", "HtmlElement", "HtmlInputElement", "HtmlCollection", "KeyboardEvent", "KeyboardEventInit", "MouseEvent", "MouseEventInit", "Node", "NodeList", "PointerEvent", "PointerEventInit", "Window", "CssStyleDeclaration", "FocusEvent", "CanvasRenderingContext2d", "HtmlCanvasElement", "ImageData", "ClipboardEvent", "ClipboardEventInit", "DataTransfer", "DragEvent", "DragEventInit", "InputEvent", "InputEventInit", "CompositionEvent", "CompositionEventInit", "Selection", "Range", "StaticRange", "StaticRangeInit", "Text"] }
 
@@ -101,6 +103,12 @@ name = "parity"
 crate-type = ["cdylib"]
 
 # A Luau app (`bench/build.sh luau`).
+# Chrome parity of the DOM target (`scripts/parity/dom.py`): zgx-gpu's
+# chrome_parity scenes mounted as a page's elements.
+[[example]]
+name = "dom_parity"
+crate-type = ["cdylib"]
+
 [[example]]
 name = "luau"
 crate-type = ["cdylib"]
