@@ -19948,6 +19948,39 @@ impl Scene {
             snapped.height,
         )
     }
+    /// Node `id`'s box as laid out, in the points of its box as a walk that
+    /// snaps paints it (`snapped_bounds`), where that moved it and it has
+    /// layered backgrounds (`Background::Layers`): Blink lays a background's
+    /// boxes out from the box as laid out, each edge then on its own pixel.
+    /// Plumbing for zgx-gpu, not a stable API.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn background_laid_out(&self, id: NodeId) -> Option<Rect> {
+        let node = self.node(id);
+        let (NodeKind::Quad(quad) | NodeKind::Panel { quad, .. }) = &node.kind else {
+            return None;
+        };
+        let layered = (quad.decoration.as_ref()).is_some_and(|detail| {
+            matches!(
+                detail.background,
+                Some(crate::decoration::Background::Layers(_))
+            )
+        });
+        if !layered || node.boxed & OFF_GRID == 0 || !self.kept_snaps(id) {
+            return None;
+        }
+        let snapped = self.snapped_bounds(node, node.bounds);
+        let laid = node.bounds;
+        (snapped != laid).then(|| {
+            Rect::new(
+                laid.x - snapped.x,
+                laid.y - snapped.y,
+                laid.width,
+                laid.height,
+            )
+        })
+    }
     /// A kept frame's item (`item_in`) on whole device pixels, as the walk
     /// that recorded it put its boxes (`snap_items`). A renderer calls it
     /// where it calls `item_in`, behind `pixel_scale() > 0.`, so `item_in`

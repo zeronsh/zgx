@@ -21,6 +21,9 @@ struct Entry {
     decoration: Option<zgx::scene::QuadStyle>,
     /// What `decoration`'s corners were drawn on.
     curve: zgx::decoration::CornerCurve,
+    /// The box as laid out its backgrounds' boxes were laid from
+    /// (`Scene::background_laid_out`).
+    laid_out: Option<zgx::scene::Rect>,
     width: f32,
     height: f32,
     scale: f32,
@@ -1021,13 +1024,14 @@ impl CanvasCache {
         height: f32,
         scale: f32,
     ) -> Result<Raster, GpuError> {
-        self.get_decoration_on(node, style, None, width, height, scale, None)
+        self.get_decoration_on(node, style, None, width, height, scale, None, None)
     }
     /// `get_decoration`, its corners on `curve` if given (for frames of
     /// scenes with continuous corners; `forget_curved` drops what it drew on
     /// another curve, for `get_decoration` once none are left), and a layer
     /// laid over the window or its scroll content laid over `scene`'s
-    /// (`attached_area`).
+    /// (`attached_area`), its backgrounds' boxes laid from `laid_out`
+    /// (`Scene::background_laid_out`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_decoration_on(
         &mut self,
@@ -1038,11 +1042,13 @@ impl CanvasCache {
         height: f32,
         scale: f32,
         scene: Option<&Scene>,
+        laid_out: Option<zgx::scene::Rect>,
     ) -> Result<Raster, GpuError> {
         self.clock = self.clock.wrapping_add(1);
         if let Some(entry) = self.entries.get_mut(&node)
             && entry.decoration.as_ref() == Some(style)
             && curve.is_none_or(|curve| entry.curve == curve)
+            && entry.laid_out == laid_out
             && entry.width == width
             && entry.height == height
             && entry.scale == scale
@@ -1054,12 +1060,13 @@ impl CanvasCache {
         let attached = attached_area(scene, node, style);
         let curve = curve.unwrap_or_default();
         let canvas = Arc::new(crate::decoration::canvas_on(
-            style, curve, width, height, scale, attached,
+            style, curve, width, height, scale, laid_out, attached,
         )?);
         let image = self.get(node, &canvas, width, height, scale)?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
             entry.curve = curve;
+            entry.laid_out = laid_out;
             entry.attached = attached;
         }
         match attached {
@@ -1629,6 +1636,7 @@ impl CanvasCache {
                 canvas: Arc::downgrade(canvas),
                 decoration: None,
                 curve: Default::default(),
+                laid_out: None,
                 width,
                 height,
                 scale,
@@ -1944,12 +1952,20 @@ fn conic_tile(
             )];
             to_gradient.map_points(&mut at);
             let turn = at[0].y.atan2(at[0].x) / std::f32::consts::TAU;
-            let offset = turn.rem_euclid(1.);
+            let offset = match seam(at[0]) {
+                true => 1.,
+                false => turn.rem_euclid(1.),
+            };
             pixels[(y * tw + x) as usize] =
                 colors[((offset * (STEPS - 1) as f32).round() as usize).min(STEPS - 1)];
         }
     }
     Ok(Some(((x0, y0), tile)))
+}
+/// Whether `at` lies on a sweep's seam, its start's ray, within what
+/// mapping it there rounds by: it takes the sweep's end, as Chrome's does.
+fn seam(at: sk::Point) -> bool {
+    at.x > 0. && at.y.abs() <= at.x * 1e-5
 }
 fn point(point: Point) -> sk::Point {
     sk::Point::from_xy(point.x, point.y)
@@ -3351,6 +3367,9 @@ fn paint_commands<'a>(
                 slash_shader((*background, *foreground), (*spacing, *width), transform)?
             }
         };
+        // Blended in floats, as Chrome's GPU blends: tiny-skia's 8-bit
+        // pipeline rounds a translucent gradient's blend a level off.
+        paint.force_hq_pipeline = true;
         match command {
             Draw::Fill { rule, .. } => pixmap.fill_path(
                 &path,
