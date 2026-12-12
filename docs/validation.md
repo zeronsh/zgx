@@ -1543,6 +1543,24 @@ window server; the frame itself is short. Tiles, like AppKit, show a frame
 sooner but miss more refreshes. Since then live scrolls take tiles by
 default: input to present is what a user feels.
 
+Tiles missed those refreshes on the window server's latch, not by being
+late. Lined up with the present log (`ZGX_PRESENT_LOG=1`), zgx handed each
+frame over within 0.4 ms of its point, 2 ms before the refresh. A frame that
+made a composite showed 2 ms later, one that didn't 6.5 ms later, and each
+switch between the two cost a refresh. A live scroll's frames above 60 Hz
+now hand over 5 ms ahead (`Latch::LIVE_LEAD`). Over 4 alternated rounds
+(steady / fling, ms):
+
+| | missed | input to present p50 | p99 | window server CPU |
+| --- | --- | --- | --- | --- |
+| AppKit | 167 / 18.5 | 10.6 / 14.4 | 20.4 / 18.1 | 33.5% |
+| zgx, 2 ms | 112 / 18 | 18.1 / 14.6 | 22.5 / 18.1 | 26.1% |
+| zgx, 5 ms | 7.5 / 1.5 | 12.8 / 7.9 | 16.6 / 13.0 | 29.2% |
+
+That session was a noisy one (AppKit missed 167). In a sweep of the lead
+(2, 3.5, 4, 5 ms) on a quieter one, 5 ms missed none, against 39.5 at 2 ms
+and AppKit's 18.5.
+
 ## A resting pointer over moving content
 
 A pointer resting over content that moves under it (a transcript following its

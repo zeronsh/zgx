@@ -1932,6 +1932,22 @@ impl Latch {
     /// intervals late, p99 28 ms); at 2 ms none (p99 21 ms), lighter windows
     /// alike or better. Closer than 2 ms gained nothing.
     const LEAD: std::time::Duration = std::time::Duration::from_micros(2000);
+    /// How long before a refresh a live scroll's frame presents above 60 Hz.
+    /// At `LEAD` frames of a 120 Hz display (M5, macOS 26) handed over on
+    /// the window server's latch: one composite shown 2 ms after, the next
+    /// 6.5, and each switch between them a refresh missed or a frame never
+    /// shown, 40 in a 10 s scroll (4 rounds, `scripts/macos_scroll_probe.py`)
+    /// against AppKit's 18. At 3.5 and 4 ms 3, at 5 ms none, input to
+    /// present 13.7 → 10.5 ms (AppKit's 14.4), the window server's CPU the
+    /// same. A frame not ready by then hands over at once, as before.
+    const LIVE_LEAD: std::time::Duration = std::time::Duration::from_micros(5000);
+    /// How long before a refresh of `period` a frame at `pace` presents.
+    fn lead(period: std::time::Duration, pace: Pace) -> std::time::Duration {
+        match pace == Pace::Live && period < crate::scroll_resample::SLOW_REFRESH {
+            true => Self::LIVE_LEAD,
+            false => Self::LEAD,
+        }
+    }
     /// How early before its point a frame must be ready, `RETURN` frames in a
     /// row, before a later cadence gives way to the coming point: a stream
     /// ready near a point, some frames just before and some just after, all
@@ -1992,18 +2008,19 @@ impl Latch {
         let ready = now
             .checked_sub(std::mem::take(&mut self.held))
             .unwrap_or(now);
-        let (mut at, early, kept) = self.choose(ready, origin, period, pace != Pace::Steady);
+        let lead = Self::lead(period, pace);
+        let (mut at, early, kept) = self.choose(ready, origin, period, pace != Pace::Steady, lead);
         let chosen = at;
         while at < now {
             at += period;
         }
         // Ready past its own refresh's point, `at` is the next's, nearly a
         // refresh away: a live scroll's hands over now instead, and shows on
-        // the refresh it just missed (the point is `LEAD` ahead of it, more
+        // the refresh it just missed (the point is `lead` ahead of it, more
         // than the window server needs) or the one `at` is for, as it would
         // have; the main thread is free for the next frame meanwhile. `at`
         // stays the cadence frames keep to once the scroll ends.
-        let missed = at.saturating_duration_since(now) > period.saturating_sub(Self::LEAD);
+        let missed = at.saturating_duration_since(now) > period.saturating_sub(lead);
         let hand_over = match live && missed {
             true => now,
             false => at,
@@ -2054,16 +2071,18 @@ impl Latch {
         self.last = Some((ready, at));
         hand_over
     }
-    /// The point a frame ready at `ready` presents at, the count of frames
-    /// comfortably early on a later cadence that it leaves, and whether that
-    /// cadence put it a refresh later than it could have shown. `live` (a
-    /// scroll, or input just now): no later cadence holds it.
+    /// The point a frame ready at `ready` presents at, `lead` before a
+    /// refresh, the count of frames comfortably early on a later cadence that
+    /// it leaves, and whether that cadence put it a refresh later than it
+    /// could have shown. `live` (a scroll, or input just now): no later
+    /// cadence holds it.
     fn choose(
         &self,
         ready: std::time::Instant,
         origin: std::time::Instant,
         period: std::time::Duration,
         live: bool,
+        lead: std::time::Duration,
     ) -> (std::time::Instant, u8, bool) {
         // The phase of `ready` on the grid, either side of `origin`.
         let period_ns = period.as_nanos().max(1);
@@ -2072,7 +2091,7 @@ impl Latch {
             None => (period_ns - origin.duration_since(ready).as_nanos() % period_ns) % period_ns,
         };
         let phase = std::time::Duration::from_nanos(since as u64);
-        let point = ready - phase + period.saturating_sub(Self::LEAD);
+        let point = ready - phase + period.saturating_sub(lead);
         let first = if point >= ready {
             point
         } else {
@@ -2120,7 +2139,7 @@ impl Latch {
         period: std::time::Duration,
     ) -> std::time::Instant {
         let ready = now + self.work;
-        let (point, _, _) = self.choose(ready, origin, period, false);
+        let (point, _, _) = self.choose(ready, origin, period, false, Self::LEAD);
         self.room = point
             .saturating_duration_since(ready)
             .saturating_sub(Self::KEEP);
@@ -11891,6 +11910,46 @@ mod tests {
         );
         assert!(second > after, "not at once");
     }
+    /// Above 60 Hz a live scroll's frame hands over `LIVE_LEAD` (5 ms)
+    /// before its refresh, clear of the window server's latch; one ready
+    /// later hands over at once. A notch's, a steady frame's and any at 60 Hz
+    /// keep to `LEAD`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_live_scroll_above_60_hz_hands_over_well_before_its_refresh() {
+        use std::time::{Duration, Instant};
+        let ms = |v: f64| Duration::from_secs_f64(v / 1e3);
+        let origin = Instant::now();
+        let near = |a: Instant, b: Instant| (a.max(b) - a.min(b)) < Duration::from_micros(10);
+        let fast = Duration::from_nanos(8_333_333);
+        let refresh = origin + fast * 11;
+        let ready = origin + fast * 10 + ms(1.5);
+        let live = Latch::default().decide_for(ready, origin, fast, Pace::Live);
+        assert!(
+            near(live, refresh - Latch::LIVE_LEAD),
+            "{:?}",
+            refresh - live
+        );
+        for pace in [Pace::Notch, Pace::Steady] {
+            let at = Latch::default().decide_for(ready, origin, fast, pace);
+            assert!(
+                near(at, refresh - Latch::LEAD),
+                "{pace:?}: {:?}",
+                refresh - at
+            );
+        }
+        // Ready past the live point: at once.
+        let late = origin + fast * 10 + ms(4.);
+        assert_eq!(
+            Latch::default().decide_for(late, origin, fast, Pace::Live),
+            late
+        );
+        // At 60 Hz the live point is `LEAD`'s.
+        let slow = Duration::from_micros(16_667);
+        let ready = origin + slow * 10 + ms(2.);
+        let at = Latch::default().decide_for(ready, origin, slow, Pace::Live);
+        assert!(near(at, origin + slow * 11 - Latch::LEAD));
+    }
     #[cfg(target_os = "macos")]
     #[test]
     fn a_frame_held_to_a_later_cadence_says_so() {
@@ -11910,14 +11969,14 @@ mod tests {
         // The next, ready just before its point, could show a refresh
         // sooner: the cadence keeps it, and says so (`decide`'s note).
         let ready = origin + period * 12 + ms(point - 0.1);
-        let (_, _, kept) = latch.choose(ready, origin, period, false);
+        let (_, _, kept) = latch.choose(ready, origin, period, false, Latch::LEAD);
         assert!(kept);
         latch.decide(ready, origin, period, false);
         // Comfortably early, frame after frame, it gives way: none kept.
         let mut kept = true;
         for i in 0..=Latch::RETURN as u32 {
             let ready = origin + period * (14 + 2 * i) + ms(point - 3.);
-            kept = latch.choose(ready, origin, period, false).2;
+            kept = latch.choose(ready, origin, period, false, Latch::LEAD).2;
             latch.decide(ready, origin, period, false);
         }
         assert!(!kept);
