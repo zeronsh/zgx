@@ -1779,7 +1779,7 @@ impl WindowDelegate {
     #[inline]
     // Allow directly accessing the current monitor internally without unwrapping.
     pub(crate) fn current_monitor_inner(&self) -> Option<MonitorHandle> {
-        let display_id = get_display_id(&*self.window().screen()?);
+        let display_id = get_display_id(&*self.window().screen()?)?;
         if let Some(monitor) = MonitorHandle::new(display_id) {
             Some(monitor)
         } else {
@@ -1802,8 +1802,7 @@ impl WindowDelegate {
 
     #[inline]
     pub fn primary_monitor(&self) -> Option<MonitorHandle> {
-        let monitor = monitor::primary_monitor();
-        Some(monitor)
+        monitor::primary_monitor()
     }
 
     #[cfg(feature = "rwh_04")]

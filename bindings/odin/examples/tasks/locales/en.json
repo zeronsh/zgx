@@ -1,0 +1,16 @@
+{
+  "title": "Tasks",
+  "placeholder": "What needs doing? Enter adds it",
+  "add": "Add",
+  "help": "Help",
+  "help_text": "**Enter** adds a task; tick it once it's done.\n\n- *Clear done* removes the ticked ones, once you say so.\n- The language menu shows the app in English or French.\n- The status bar is a plugin's: the `stats` owner adds it.",
+  "clear": "Clear done",
+  "confirm": {
+    "title": "Clear what's done?",
+    "body": "{n, plural, one {# task goes} other {# tasks go}} for good.",
+    "yes": "Clear",
+    "no": "Keep"
+  },
+  "left": "{n, plural, one {# task left} other {# tasks left}}",
+  "share": "{pct} done"
+}

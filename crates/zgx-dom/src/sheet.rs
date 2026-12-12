@@ -7,7 +7,7 @@
 
 use crate::ops::{self, Ops};
 use std::{cell::RefCell, collections::HashMap};
-use zgx::compose::__dom::Look;
+use zgx::compose::__dom::{self, Look};
 
 /// What every element starts from: zgx's layout defaults, which are mostly
 /// CSS flexbox's. `.z` is a box, `.zt` text; `.zb` a button, `.ze` an
@@ -75,6 +75,12 @@ struct Sheet {
     by_css: HashMap<(&'static str, [Option<String>; 5]), u32>,
     /// Plain class names (`z zc`) by index.
     plain: HashMap<&'static str, u32>,
+    /// An app's own class names (`View::class`), by index.
+    apps: HashMap<String, u32>,
+    /// The images each look's class names (`--zgx-image-<id>`), for the
+    /// few that name any: given to the page again if it let them go
+    /// (`ops::release_css_images`) and the class is shown again.
+    images: HashMap<u32, Vec<u64>>,
     /// Rules made, for class numbers.
     rules: u32,
     names: u32,
@@ -107,6 +113,20 @@ pub(crate) fn plain(ops: &mut Ops, base: &'static str) -> u32 {
     })
 }
 
+/// The index of one of an app's own class names (`View::class`), the
+/// DOM's as the app wrote it.
+pub(crate) fn app(ops: &mut Ops, class: &str) -> u32 {
+    SHEET.with(|sheet| {
+        let mut sheet = sheet.borrow_mut();
+        if let Some(index) = sheet.apps.get(class) {
+            return *index;
+        }
+        let index = sheet.name(ops, class);
+        sheet.apps.insert(class.to_owned(), index);
+        index
+    })
+}
+
 /// The index of a class for a span's CSS and its look under the pointer
 /// (`hover`, may be empty), its rules written the first time.
 pub(crate) fn rules(ops: &mut Ops, css: &str, hover: &str) -> u32 {
@@ -131,6 +151,21 @@ pub(crate) fn rules(ops: &mut Ops, css: &str, hover: &str) -> u32 {
     })
 }
 
+/// The page let go of images `ids`: the recent looks naming them are let go
+/// too, as they hold the images' pixels (a look made again finds its class
+/// by its CSS, which names them again).
+pub(crate) fn let_go(ids: &[u64]) {
+    SHEET.with(|sheet| {
+        let sheet = &mut *sheet.borrow_mut();
+        let images = &sheet.images;
+        sheet.recent.retain(|(_, _, index)| {
+            images
+                .get(index)
+                .is_none_or(|named| !named.iter().any(|id| ids.contains(id)))
+        });
+    });
+}
+
 /// The index of the class name for `base` and `look`, its rules written the
 /// first time.
 pub(crate) fn class(ops: &mut Ops, base: &'static str, look: Look) -> u32 {
@@ -144,7 +179,17 @@ pub(crate) fn class(ops: &mut Ops, base: &'static str, look: Look) -> u32 {
             .iter()
             .rposition(|(b, l, _)| *b == base && *l == look)
         {
-            return sheet.recent[at].2;
+            let index = sheet.recent[at].2;
+            // Its CSS made again names its images, given the page again.
+            if sheet
+                .images
+                .get(&index)
+                .is_some_and(|ids| ids.iter().any(|id| !__dom::css_image_named(*id)))
+            {
+                let look = &sheet.recent[at].1;
+                let _ = (look.css(), look.variants_css());
+            }
+            return index;
         }
         let [hover, active, focus, disabled] = look.variants_css();
         let key = (base, [Some(look.css()), hover, active, focus, disabled]);
@@ -185,6 +230,15 @@ pub(crate) fn class(ops: &mut Ops, base: &'static str, look: Look) -> u32 {
                     "" => sheet.name(ops, &format!("{base} c{class}")),
                     _ => sheet.name(ops, &format!("{kept}c{class}")),
                 };
+                let images: Vec<u64> = key
+                    .1
+                    .iter()
+                    .flatten()
+                    .flat_map(|css| __dom::css_image_ids(css))
+                    .collect();
+                if !images.is_empty() {
+                    sheet.images.insert(index, images);
+                }
                 sheet.by_css.insert(key, index);
                 index
             }

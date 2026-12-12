@@ -1,6 +1,5 @@
 //! A wrapping row breaks on the unrounded text widths, as Chrome does: 55.43 + 4 + 179.38
 //! is 238.81, which does not fit 238.
-#![cfg(target_os = "macos")]
 use std::sync::Arc;
 use zgx::layout::{FlexWrap, Length};
 use zgx::scene::*;

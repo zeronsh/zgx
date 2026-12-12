@@ -451,5 +451,249 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(gate.output_of('x', [('a', 'd')], [('a', 'd'), ('b', 'e')]), 'flush count differs (1 vs 2)')
 
 
+class AtOnceTests(unittest.TestCase):
+    """`counted_at_once`: `AT_ONCE` scenes run concurrently (even when sharing a
+    binary, each with its own equal-length cache copy); scenes not in `AT_ONCE`
+    run alone after the rest; an Infra is kept as a result."""
+
+    def test_order_and_alone(self):
+        import threading
+        import time
+        scenes = [('a1', 'p', 'x', {}), ('b1', 'p', 'y', {}), ('a2', 'p', 'x', {}), ('s', 'p', 'z', {}),
+                  ('b2', 'p', 'y', {}), ('bad', 'p', 'w', {})]
+        order, running, most = [], set(), []
+        lock = threading.Lock()
+
+        def compare(name, package, example, env):
+            with lock:
+                running.add(name)
+                most.append(len(running))
+                order.append(name)
+            time.sleep(0.05)
+            with lock:
+                running.discard(name)
+            if name == 'bad':
+                raise gate.Infra('broke')
+            return 1, 2, 100.0, [100.0]
+        with patch.object(gate, 'AT_ONCE', frozenset(('a1', 'a2', 'b1', 'b2', 'bad'))), patch.object(gate, 'same_run'), \
+                patch.object(gate, 'scripts_of'):
+            found = gate.counted_at_once(scenes, pathlib.Path('base'), 3, compare=compare)
+        self.assertEqual(set(found), {s[0] for s in scenes})
+        self.assertIsInstance(found['bad'], gate.Infra)
+        self.assertEqual(found['a1'], (1, 2, 100.0, [100.0]))
+        self.assertEqual(order[-1], 's')
+        self.assertGreater(max(most), 1)
+
+    def test_same_binary_scenes_get_equal_length_isolated_caches(self):
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            base_bin = work / 'gate-bin-base' / 'heavy_headless'
+            head_bin = work / 'gate-bin-head' / 'heavy_headless'
+            with patch.object(gate, 'WORK', work):
+                c1_base = gate.cache_of(base_bin, 'heavy-both')
+                c1_head = gate.cache_of(head_bin, 'heavy-both')
+                c2_head = gate.cache_of(head_bin, 'heavy-scroll')
+            self.assertEqual(len(str(c1_base)), len(str(c1_head)))
+            self.assertNotEqual(c1_head, c2_head)
+
+    def test_identical_binaries_short_circuit_and_respect_scripts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            base_bin = root / 'gate-bin-base' / 'style_bench'
+            head_bin = root / 'gate-bin-head' / 'style_bench'
+            base_bin.parent.mkdir(parents=True)
+            head_bin.parent.mkdir(parents=True)
+            base_bin.write_bytes(b'same-elf')
+            head_bin.write_bytes(b'same-elf')
+            sb = root / 'scripts-base'
+            sh = root / 'scripts-head'
+            sb.mkdir()
+            sh.mkdir()
+            (sb / 'app.luau').write_text('return 1')
+            (sh / 'app.luau').write_text('return 1')
+            with patch.object(gate, '_HASHES', {}), \
+                    patch.object(gate, 'scripts_of', side_effect=lambda c: sb if c == root / 'base' else sh):
+                self.assertTrue(gate.identical_work('style', 'zgx', {}, base_bin, head_bin, root / 'base'))
+                self.assertTrue(gate.identical_work('mount', 'zgx-script', {}, base_bin, head_bin, root / 'base'))
+                # Changing a script invalidates scripted scenes even with identical binaries.
+                (sh / 'app.luau').write_text('return 2')
+                gate._HASHES.clear()
+                self.assertFalse(gate.identical_work('mount', 'zgx-script', {}, base_bin, head_bin, root / 'base'))
+                # Non-scripted scenes remain identical.
+                self.assertTrue(gate.identical_work('style', 'zgx', {}, base_bin, head_bin, root / 'base'))
+                # Changing the binary invalidates non-scripted scenes too.
+                head_bin.write_bytes(b'other-elf')
+                gate._HASHES.clear()
+                self.assertFalse(gate.identical_work('style', 'zgx', {}, base_bin, head_bin, root / 'base'))
+
+    def test_scene_cache_refreshes_on_new_run(self):
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            head_bin = work / 'gate-bin-head' / 'heavy_headless'
+            base_cache = work / 'caches' / 'gate-bin-head' / 'heavy_headless'
+            base_cache.mkdir(parents=True)
+            (base_cache / 'font.bin').write_text('run1')
+            with patch.object(gate, 'WORK', work), patch.object(gate, 'WARM', {head_bin}), \
+                    patch.object(gate, 'WARM_SCENES', set()):
+                dst = gate._scene_cache(head_bin, {}, None, 'heavy-both')
+                self.assertEqual((dst / 'font.bin').read_text(), 'run1')
+                # Next gate invocation re-warms base_cache with fresh contents.
+                (base_cache / 'font.bin').write_text('run2')
+                gate.WARM_SCENES.clear()
+                dst2 = gate._scene_cache(head_bin, {}, None, 'heavy-both')
+                self.assertEqual((dst2 / 'font.bin').read_text(), 'run2')
+
+    def test_flat_chunks_measure_all_parallel_preserves_order(self):
+        import flat_chunks
+        with tempfile.TemporaryDirectory() as scratch:
+            def fake_total(binary, sections, chunks, _scratch):
+                return (sections * chunks * 100, sections * chunks * 50)
+            with patch.object(flat_chunks, 'total', side_effect=fake_total):
+                got = flat_chunks.measure_all(pathlib.Path('bench'), pathlib.Path(scratch), jobs=4)
+        self.assertEqual(got, [(s * 100, s * 50) for s in flat_chunks.SIZES])
+
+
+    def test_at_once_names_scenes(self):
+        """Every name `AT_ONCE` lists is a scene's (a renamed scene would fall back to serial unseen)."""
+        self.assertLessEqual(gate.AT_ONCE, {scene[0] for scene in gate.SCENES})
+
+
+class LeftOverTests(unittest.TestCase):
+    def test_a_stage_refuses_what_a_job_before_it_left(self):
+        """The binary cache or functions directory holding anything when the
+        gate begins is another job's (a wipe that failed): named, never
+        written into; empty or absent ones are a fresh start."""
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            empty, full = work / 'empty', work / 'full'
+            empty.mkdir()
+            full.mkdir()
+            (full / 'style_bench').write_text('stale')
+            self.assertIsNone(gate.left_over([None, work / 'absent', empty]))
+            self.assertEqual(gate.left_over([empty, str(full)]), full)
+
+
+class PartsTests(unittest.TestCase):
+    """`--parts`: a part builds with the very command a whole run gives it
+    (the same binaries), and parts' results merge into one run's report."""
+
+    def commands(self, parts, at_once=False, fails=(), log=None):
+        made, log = [], [] if log is None else log
+
+        class Cargo:
+            def __init__(self, command, env, **_):
+                made.append(command)
+                self.target = env['CARGO_TARGET_DIR']
+                log.append(('start', self.target))
+
+            def wait(self):
+                log.append(('wait', self.target))
+                return int(self.target in fails)
+
+            def poll(self):
+                return int(self.target in fails)
+
+        env = {'ZGX_GATE_BUILDS_AT_ONCE': '1'} if at_once else {}
+        with tempfile.TemporaryDirectory() as into, \
+                patch.object(gate, 'touch'), patch.object(gate, 'has_example', return_value=True), \
+                patch.object(gate, 'stamp', return_value=None), patch.object(gate.shutil, 'copy2'), \
+                patch.dict(gate.os.environ, env), patch.object(gate.subprocess, 'Popen', Cargo):
+            if 'ZGX_GATE_BUILDS_AT_ONCE' not in env:
+                gate.os.environ.pop('ZGX_GATE_BUILDS_AT_ONCE', None)
+            gate.build(pathlib.Path('.'), pathlib.Path('target'), pathlib.Path(into), parts)
+        return made
+
+    def test_every_scene_is_in_one_part(self):
+        for name, package, _, _ in gate.SCENES:
+            self.assertIn(gate.part_of(package), gate.PARTS, name)
+
+    def test_a_part_builds_as_the_whole_run_builds_it(self):
+        whole = self.commands(gate.PARTS)
+        self.assertEqual(len(whole), len(gate.PARTS))
+        for at, part in enumerate(gate.PARTS):
+            self.assertEqual(self.commands((part,)), [whole[at]], part)
+        self.assertEqual(self.commands(('main', 'zgx-c')), [whole[0], whole[-1]])
+
+    def test_parts_build_at_once_with_the_same_commands_each_in_its_own_target(self):
+        log = []
+        self.assertEqual(self.commands(gate.PARTS, at_once=True, log=log), self.commands(gate.PARTS))
+        targets = [t for what, t in log if what == 'start']
+        self.assertEqual(targets, ['target'] + [f'target/part-{p}' for p in gate.ALONE])
+        # Every build starts before the gate waits for any.
+        self.assertEqual([what for what, _ in log], ['start'] * len(gate.PARTS) + ['wait'] * len(gate.PARTS))
+
+    def test_one_after_another_a_failed_part_stops_the_build(self):
+        log = []
+        with self.assertRaises(gate.subprocess.CalledProcessError):
+            self.commands(gate.PARTS, fails=('target/part-zgx-3d',), log=log)
+        self.assertEqual([t for what, t in log if what == 'start'], ['target', 'target/part-zgx-3d'])
+
+    def test_at_once_a_failed_part_fails_the_build_once_all_end(self):
+        log = []
+        with self.assertRaises(gate.subprocess.CalledProcessError) as failed:
+            self.commands(gate.PARTS, at_once=True, fails=('target/part-zgx-video',), log=log)
+        self.assertIn('zgx-video', str(failed.exception))
+        self.assertEqual(len([w for w, _ in log if w == 'wait']), len(gate.PARTS))
+
+    def test_the_first_part_built_takes_the_target_itself(self):
+        log = []
+        self.commands(('zgx-video', 'zgx-c'), at_once=True, log=log)
+        self.assertEqual([t for what, t in log if what == 'start'], ['target', 'target/part-zgx-c'])
+
+    def result(self, parts, rows, failed=()):
+        return {'base': 'abc1234', 'parts': list(parts), 'rows': rows, 'failed': list(failed),
+                'printed': [[r[0], [['p', 'd']], [['p', 'd']]] for r in rows], 'print_time': 1.0,
+                'allocated': [], 'allocs_time': 0.0, 'explained': [], 'told': [], 'layout_time': None}
+
+    def test_parts_merge_into_one_report(self):
+        main = [['heavy-both', 100e6, 101e6, 1.0, [1.0]], ['style', 10e6, 10.5e6, 5.0, [5.0]]]
+        terminal = [['terminal', 50e6, 50e6, 0.0, [0.0]]]
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            (work / 'a.json').write_text(gate.json.dumps(self.result(['zgx-terminal'], terminal)))
+            (work / 'b.json').write_text(gate.json.dumps(self.result(['main'], main, ['style'])))
+            with self.assertRaises(SystemExit) as failed:
+                gate.merge([work / 'a.json', work / 'b.json'], 1.0, work / 'perf.md')
+            self.assertIn('style', str(failed.exception))
+            text = (work / 'perf.md').read_text()
+        # SCENES' order (heavy-both, style, terminal), whichever part counted them.
+        order = [line.split(' | ')[0][2:] for line in text.splitlines() if line.startswith('| ') and ' M |' in line]
+        self.assertEqual(order, ['heavy-both', 'style', 'terminal'])
+        whole = gate.table_lines([main[0], main[1], terminal[0]], ['style'], 1.0, 'abc1234', '')  # parts naming no machine
+        self.assertTrue(text.startswith('\n'.join(whole) + '\n'))
+        self.assertIn('| style | 10.0 M | 10.5 M | +5.00% ⚠️ |', text)
+        self.assertIn('**Output**', text)
+
+    def test_parts_measured_against_other_bases_are_no_result(self):
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            one, other = self.result(['main'], []), self.result(['zgx-c'], [])
+            other['base'] = 'def5678'
+            (work / 'a.json').write_text(gate.json.dumps(one))
+            (work / 'b.json').write_text(gate.json.dumps(other))
+            with self.assertRaises(SystemExit) as failed:
+                gate.merge([work / 'a.json', work / 'b.json'], 1.0, None)
+            self.assertIn('INFRA', str(failed.exception))
+
+    def test_the_table_names_the_machine_and_never_mixes_two(self):
+        """Counts move with the CPU (CI's xeon against its hosted runners): the
+        report says where both sides were counted, and parts counted on two
+        machines are no result."""
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            one, other = self.result(['main'], []), self.result(['zgx-c'], [])
+            one['machine'] = other['machine'] = 'xeon'
+            (work / 'a.json').write_text(gate.json.dumps(one))
+            (work / 'b.json').write_text(gate.json.dumps(other))
+            gate.merge([work / 'a.json', work / 'b.json'], 1.0, work / 'perf.md')
+            self.assertIn('on **xeon**', (work / 'perf.md').read_text().splitlines()[0])
+            other['machine'] = 'hosted'
+            (work / 'b.json').write_text(gate.json.dumps(other))
+            with self.assertRaises(SystemExit) as failed:
+                gate.merge([work / 'a.json', work / 'b.json'], 1.0, None)
+            self.assertIn('INFRA', str(failed.exception))
+        self.assertNotIn('**', gate.table_lines([], [], 1.0, 'abc1234', '')[0].split('`abc1234`')[1])
+
+
 if __name__ == '__main__':
     unittest.main()

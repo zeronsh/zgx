@@ -19,6 +19,30 @@ impl TokenId {
     pub(crate) fn index(self) -> usize {
         self.0 as usize
     }
+    /// Its number, for a caller in another language (zgx-c): a standard
+    /// token's is its place in the schema, an app token's the order it was
+    /// first named in.
+    #[doc(hidden)]
+    pub fn raw(self) -> u32 {
+        self.0
+    }
+    /// The token numbered `raw`, if one has been named.
+    #[doc(hidden)]
+    pub fn from_raw(raw: u32) -> Option<Self> {
+        ((raw as usize) < count()).then_some(Self(raw))
+    }
+    /// How many tokens have been named: every number below it is one.
+    #[doc(hidden)]
+    pub fn named() -> u32 {
+        count() as u32
+    }
+    /// The token numbered `raw`, unchecked: for a caller that checked it
+    /// against [`TokenId::named`]. (A number past those named is not
+    /// unsafe, but what reads it sizes its tables to it.)
+    #[doc(hidden)]
+    pub fn from_raw_unchecked(raw: u32) -> Self {
+        Self(raw)
+    }
 }
 impl std::fmt::Display for TokenId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

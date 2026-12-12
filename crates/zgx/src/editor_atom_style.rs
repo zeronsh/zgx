@@ -163,9 +163,12 @@ impl AtomStyle {
         out: &mut Vec<(Range<usize>, SpanStyle)>,
         name: &mut dyn FnMut(SpanLook) -> std::num::NonZeroU32,
     ) {
-        if range.is_empty() || range.end > text.len() {
+        let Some(slice) = (!range.is_empty())
+            .then(|| text.get(range.start..range.end))
+            .flatten()
+        else {
             return;
-        }
+        };
         // Its underline's colour and place and its picture, named once in
         // the editor's looks: its spans stay small.
         let look = SpanLook {
@@ -189,7 +192,6 @@ impl AtomStyle {
         let lead = pad_left + self.icon.as_ref().map_or(0., AtomIcon::room);
         let trail = pad_right;
 
-        let slice = &text[range.start..range.end];
         let first = slice
             .chars()
             .next()

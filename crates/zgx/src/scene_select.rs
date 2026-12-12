@@ -2,8 +2,8 @@
 //! on it. Both are rare, kept beside the nodes: a scene without selectable
 //! text pays a length check for them.
 use super::{
-    COMPOSITE, Color, NodeId, NodeKind, PAINT, PAINTED, Rect, Scene, Transform, clipped_bounds,
-    own_visible,
+    COMPOSITE, Color, MadeMask, NodeId, NodeKind, PAINT, PAINTED, Rect, Scene, Transform,
+    clipped_bounds, own_visible,
 };
 use std::collections::HashMap;
 
@@ -423,6 +423,12 @@ impl Scene {
     }
     /// Draw node `id`'s outline (`QuadStyle::outline`) dashed or dotted
     /// (CSS's `outline-style`), or solid (`BorderStyle::Solid`, the default).
+    /// Laid out as Chrome lays a box's out, in device pixels: a square one
+    /// side by side, each from corner to corner with a dash or dot at both
+    /// and its gap evened out; a rounded one round its middle, its gap
+    /// evened out round it. Its dots (`BorderStyle::DOTTED`) are square up
+    /// to 3 device pixels wide, round past that; CSS's dashes
+    /// (`BorderStyle::CSS_DASHED`) in its ratio for the width on screen.
     pub fn set_outline_style(&mut self, id: NodeId, style: crate::decoration::BorderStyle) {
         let held = self
             .cold
@@ -622,11 +628,7 @@ impl Scene {
     /// in place of an image mask; `None`: no more mask. Its image is made at
     /// the next flush, and again whenever the box's size changes.
     pub fn set_mask_gradient(&mut self, id: NodeId, gradient: Option<crate::decoration::Gradient>) {
-        let held = self
-            .cold
-            .as_ref()
-            .and_then(|cold| cold.mask_gradients.get(&id))
-            .map(|(gradient, _)| gradient);
+        let held = self.mask_gradient(id);
         if !self.contains(id) || held == gradient.as_ref() {
             return;
         }
@@ -635,7 +637,44 @@ impl Scene {
         match gradient {
             // Made at the next flush, at the box's size then.
             Some(gradient) => {
-                maps.mask_gradients.insert(id, (gradient, (-1., -1.)));
+                let made = MadeMask::Gradient(gradient);
+                maps.mask_gradients.insert(id, (made, (-1., -1., -1.)));
+            }
+            None => {
+                if had {
+                    maps.mask_gradients.remove(&id);
+                    self.set_mask(id, None);
+                }
+            }
+        }
+        self.sync_cold(id);
+        self.invalidate(id, PAINTED);
+    }
+    /// Clip node `id`'s subtree to `clip` (CSS's `clip-path`), in place of
+    /// an image mask; `None`: no more clip. Its mask is made at the next
+    /// flush, and again whenever the box's size or the display's scale
+    /// changes.
+    pub fn set_clip_path(&mut self, id: NodeId, clip: Option<&crate::decoration::CssClipPath>) {
+        // Most styled nodes: none, and none held anywhere.
+        if clip.is_none() && (self.cold.as_ref()).is_none_or(|cold| cold.mask_gradients.is_empty())
+        {
+            return;
+        }
+        let held = (self.cold.as_ref())
+            .and_then(|cold| cold.mask_gradients.get(&id))
+            .and_then(|(of, _)| match of {
+                MadeMask::Clip(clip) => Some(clip),
+                MadeMask::Gradient(_) => None,
+            });
+        if !self.contains(id) || held == clip {
+            return;
+        }
+        let had = held.is_some();
+        let maps = self.cold.get_or_insert_default();
+        match clip {
+            Some(clip) => {
+                let made = MadeMask::Clip(clip.clone());
+                maps.mask_gradients.insert(id, (made, (-1., -1., -1.)));
             }
             None => {
                 maps.mask_gradients.remove(&id);
@@ -652,7 +691,10 @@ impl Scene {
         self.cold
             .as_ref()
             .and_then(|cold| cold.mask_gradients.get(&id))
-            .map(|(gradient, _)| gradient)
+            .and_then(|(of, _)| match of {
+                MadeMask::Gradient(gradient) => Some(gradient),
+                MadeMask::Clip(_) => None,
+            })
     }
     /// Fill text node `id`'s glyphs with `gradient` over its box rather than
     /// its colour (CSS's `background-clip: text`); `None`: its colour again.
@@ -1205,12 +1247,21 @@ impl Scene {
         }
     }
     /// Order `a` and `b` as a document would: an ancestor before what it
-    /// holds, siblings as their parent orders them. Both must be in the
-    /// scene.
+    /// holds, siblings as their parent orders them. Stale or unrelated nodes
+    /// fall back to a deterministic order without panicking.
     pub fn document_order(&self, a: NodeId, b: NodeId) -> std::cmp::Ordering {
         use std::cmp::Ordering;
         if a == b {
             return Ordering::Equal;
+        }
+        match (self.contains(a), self.contains(b)) {
+            (true, true) => {}
+            (has_a, has_b) => {
+                return has_a
+                    .cmp(&has_b)
+                    .then_with(|| a.index.cmp(&b.index))
+                    .then_with(|| a.generation.cmp(&b.generation));
+            }
         }
         let path = |id: NodeId| {
             let mut path: Vec<NodeId> = std::iter::once(id).chain(self.ancestors(id)).collect();
@@ -1223,6 +1274,12 @@ impl Scene {
             (None, _) => Ordering::Less,
             (_, None) => Ordering::Greater,
             (Some(x), Some(y)) => {
+                if shared == 0 {
+                    return x
+                        .index
+                        .cmp(&y.index)
+                        .then_with(|| x.generation.cmp(&y.generation));
+                }
                 let siblings = self.children_of(self.node(pa[shared - 1]));
                 let index = |id| siblings.iter().position(|c| c == id);
                 index(x).cmp(&index(y))

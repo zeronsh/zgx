@@ -1,12 +1,12 @@
-# zgx patch to wgpu-hal 29.0.4 (Metal backend, three Direct3D 12 additions, one Vulkan)
+# zgx patch to wgpu-hal 29.0.4 (Metal backend, four Direct3D 12 additions, one Vulkan)
 
 Vendored from crates.io `wgpu-hal` 29.0.4 (MIT OR Apache-2.0, license files
 unchanged) and applied through `[patch.crates-io]` in the workspace
 `Cargo.toml`. Only `src/metal/{command,mod,device,adapter}.rs` differ, plus
 the new `src/metal/buffer_writes.rs`, and for Direct3D 12
 `src/dx12/instance.rs`, `src/auxil/dxgi/factory.rs`,
-`src/dx12/shader_compilation.rs`, `src/dx12/mod.rs`, `src/dx12/adapter.rs`
-and the new `src/dx12/shader_disk_cache.rs` (see the Direct3D 12 sections),
+`src/dx12/shader_compilation.rs`, `src/dx12/mod.rs`, `src/dx12/adapter.rs`,
+`src/dx12/device.rs` and the new `src/dx12/shader_disk_cache.rs` (see the Direct3D 12 sections),
 `Cargo.toml`'s `metal` feature (naga's WGSL in, for single-use shader
 modules), and for Vulkan `src/vulkan/{adapter,command,device,mod}.rs` and
 `src/vulkan/swapchain/native.rs` (the last section); search for "zgx patch".
@@ -171,6 +171,19 @@ shares one wgpu device among its renderers on WARP. Tested by
 `crates/zgx-gpu/tests/warp_devices.rs`: sixteen threads, each with a wgpu
 device of its own on WARP, drawing and reading back at once.
 
+## Direct3D 12: the zero buffer is zeroed
+
+`clear_buffer` copies from a per-device buffer of zeros that upstream never
+writes, trusting a committed resource created without
+`D3D12_HEAP_FLAG_CREATE_NOT_ZEROED` to be zeroed. On WARP, whose devices in
+a process are one `ID3D12Device`, a new zero buffer held a freed buffer's
+pixels, and clears wrote them (`buffer_writes` failing now and then in the
+windows-d3d11 job, its cleared words a grey ramp of another test's
+picture). `Device::new` (`src/dx12/device.rs`, `zero`) now writes it from an
+upload buffer of zeros on the device's queue and waits, under
+`WARP_SUBMITS` on WARP. Tested by `crates/zgx-gpu/tests/buffer_writes.rs`:
+`clears_zero_after_another_devices_buffers_are_freed`.
+
 ## Vulkan: a present copies what its swap chain image lacks
 
 zgx presents on Linux by copying its retained frame into the swap chain
@@ -207,3 +220,17 @@ suboptimal acquire, an expose or the window shown again (`forget_presented`).
 `scripts/partial_repaint_smoke.py` reads every partly copied image back under
 `ZGX_SWAP_CHECK` (sway and X11, a resize and a hide/show mid-stream) and
 finds none differing from its frame.
+
+## Cross-backend `Surface::configure` outcome observation
+
+`src/dynamic/surface.rs` (re-exported via `src/dynamic/mod.rs` and `src/lib.rs`)
+adds `observe_surface_configure`, a thread-local RAII observer around
+`DynSurface::configure`. `wgpu` 29.0.4 exposes only `Surface::configure -> ()`,
+and `wgpu-core`'s `Device::configure_surface` dispatches queued completion
+callbacks (`user_callbacks.fire()`) only after the HAL `Surface::configure`
+call returns `Ok(())`. Recording the outermost HAL configure result before
+callbacks run lets `zgx-gpu` attribute failures strictly to the surface being
+configured—even if a completion callback on a shared device configures another
+surface with an invalid configuration—while leaving zero idle CPU or memory
+overhead and keeping crates.io unpatched builds working behind
+`#[cfg(zgx_wgpu_hal_patched)]`.

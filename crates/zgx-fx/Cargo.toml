@@ -11,11 +11,17 @@ publish = false
 description = "Ready-made visual effects for zgx: glows, ripples, lenses, fills and more, made only with zgx's public API. Optional: an app that doesn't depend on it pays nothing."
 keywords = ["gui", "ui", "effects", "shaders", "wgsl"]
 categories = ["gui", "rendering"]
+autotests = false
 
 [dependencies]
-zgx = { path = "../zgx", version = "0.2.0", default-features = false }
+zgx = { path = "../zgx", version = "0.3.0", default-features = false }
 
 [dev-dependencies]
 zgx-gpu = { path = "../zgx-gpu" }
 zgx-script = { path = "../zgx-script" }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+# Area binary (see AGENTS.md).
+[[test]]
+name = "fx"
+path = "tests/fx/main.rs"

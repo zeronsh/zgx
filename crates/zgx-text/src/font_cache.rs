@@ -35,19 +35,48 @@ const FILE: &str = "system-fonts-v4";
 /// changed (`keep_fresh`); zgx 0.1.7 and earlier wrote `system-fonts` only
 /// when it was stale, so theirs may go while still read, and is written
 /// again at that app's next launch.
-const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub(crate) const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 #[doc(hidden)]
 pub fn system_fonts() -> FontSystem {
     let mut fonts = cached_system_fonts();
     platform_families(&mut fonts);
+    // Autohinted faces' glyph styles are kept beside this cache.
+    #[cfg(target_os = "linux")]
+    crate::autohint_styles::install();
     // The face a character falls back to is Core Text's, as Chrome asks it
     // (`core_text_fallback`).
     #[cfg(target_os = "macos")]
     crate::core_text_fallback::install_core_text_fallback(&mut fonts);
     #[cfg(feature = "hyphens")]
     fonts.set_hyphenator(Some(std::sync::Arc::new(hyphenation_points)));
+    if DRAWN.get().is_none() {
+        let db = fonts.db();
+        let drawn = |family| {
+            let name = db.family_name(&family);
+            db.faces()
+                .any(|face| face.families.iter().any(|(each, _)| each == name))
+                .then(|| name.to_owned())
+        };
+        let _ = DRAWN.set([
+            drawn(fontdb::Family::SansSerif),
+            drawn(fontdb::Family::Serif),
+            drawn(fontdb::Family::Monospace),
+        ]);
+    }
     fonts
+}
+
+static DRAWN: std::sync::OnceLock<[Option<String>; 3]> = std::sync::OnceLock::new();
+
+/// The families sans-serif, serif and monospace text is drawn in, each
+/// where the system has faces of it (none: faces found by fallback draw
+/// it), as the first fonts loaded resolved them; none before. Assistive
+/// technology is told them, as the platform's own text names its face.
+#[doc(hidden)]
+pub fn generic_families() -> &'static [Option<String>; 3] {
+    static UNKNOWN: [Option<String>; 3] = [None, None, None];
+    DRAWN.get().unwrap_or(&UNKNOWN)
 }
 
 /// Where `word` may break with a hyphen, in `locale`'s language (English
@@ -305,7 +334,7 @@ fn stale(files: &[(PathBuf, (u64, u64))]) -> bool {
     files.iter().any(|(path, at)| stamp(path) != *at)
 }
 
-fn cache_file() -> Option<PathBuf> {
+pub(crate) fn cache_file() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         Some(
             PathBuf::from(std::env::var_os("HOME")?)

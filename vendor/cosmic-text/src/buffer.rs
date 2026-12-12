@@ -310,6 +310,33 @@ impl<'b> LayoutRunIter<'b> {
     }
 }
 
+impl LayoutRunIter<'_> {
+    /// zgx patch: the strut of the line `next` last gave: the ascent,
+    /// descent and line height of its text, from which a renderer places
+    /// the baseline at its own scale (CSS rounds them in device pixels).
+    /// Zeros before the first line and for a CSS line box
+    /// (`LayoutLine::css_box`), whose baseline stays where layout put it.
+    /// Asked, not kept on each run: walking lines pays nothing for it.
+    pub fn last_strut(&self) -> [f32; 3] {
+        let layout = match self.paragraph {
+            Some((_, layout)) => layout,
+            None => match self.lines.get(self.line_i).and_then(BufferLine::layout_opt) {
+                Some(layout) => layout.as_slice(),
+                None => return [0.0; 3],
+            },
+        };
+        match self.layout_i.checked_sub(1).and_then(|i| layout.get(i)) {
+            Some(line) if line.css_box => [0.0; 3],
+            Some(line) => [
+                line.max_ascent,
+                line.max_descent,
+                line.line_height_opt.unwrap_or(self.line_height),
+            ],
+            None => [0.0; 3],
+        }
+    }
+}
+
 impl<'b> Iterator for LayoutRunIter<'b> {
     type Item = LayoutRun<'b>;
 

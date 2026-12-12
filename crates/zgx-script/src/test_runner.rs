@@ -144,17 +144,6 @@ pub fn run(
     Ok(report)
 }
 
-/// The time budgets of an app under test: a test's fixtures can be heavy and
-/// the machine busy (CPU time grows under load too), so a call gets seconds
-/// where an app gets milliseconds; a loop that never ends is still stopped.
-fn test_limits() -> crate::Limits {
-    crate::Limits {
-        load: Some(std::time::Duration::from_secs(30)),
-        call: Some(std::time::Duration::from_secs(5)),
-        ..crate::Limits::default()
-    }
-}
-
 /// Removes the storage directories of runs that were killed (`SIGKILL`, a
 /// crash, a power cut), which could not remove their own: those of a process
 /// that is gone, or older than a day where that can't be told.
@@ -401,9 +390,7 @@ fn load(
                 .map_err(|error| mlua::Error::runtime(format!("mount: {error}")))?;
             let storage = launches.next();
             let app = TestApp::try_with_desktop(|runtime| {
-                host.apply(ScriptHost::new(runtime, &path))
-                    .storage(storage)
-                    .limits(test_limits())
+                host.apply(ScriptHost::new(runtime, &path)).storage(storage)
             })
             .map_err(|error| mlua::Error::runtime(format!("mount: {error}")))?;
             launches.hosts.borrow_mut().push(app.host.clone());
@@ -959,5 +946,78 @@ impl UserData for Mounted {
             m.app.borrow().settle();
             Ok(())
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Limits;
+
+    /// `zgx test`'s `mount()` mounts apps with completely unbounded root VM
+    /// limits (`Limits::default()`, no deadline slot or watchdog) unless
+    /// `zgx.json` opts into top-level `"limits"`.
+    #[test]
+    fn mount_uses_unbounded_limits_by_default_and_honors_root_limits_opt_in() {
+        let dir = std::env::temp_dir().join(format!(
+            "zgx-test-runner-limits-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("app.luau"), r#"return ui.text { "ok" }"#).unwrap();
+        let test_file = dir.join("check.test.luau");
+        std::fs::write(
+            &test_file,
+            r#"test("mounts", function()
+                local app = mount()
+                expect(app:error()).to_be_nil()
+            end)"#,
+        )
+        .unwrap();
+
+        let run_once = || {
+            let lua = Lua::new();
+            let launches = Rc::new(Launches::new(Made::default()));
+            let tests = load(&lua, &dir, &test_file, launches.clone()).unwrap();
+            assert_eq!(tests.len(), 1);
+            tests[0].1.call::<()>(()).unwrap();
+            let hosts = launches.hosts.borrow().clone();
+            launches.close();
+            launches.end();
+            hosts
+        };
+
+        // Default (no `zgx.json`): strictly `Limits::default()` with no
+        // watchdog or deadline slot (fails if hardcoded test budgets return).
+        let hosts = run_once();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].0.limits, Limits::default());
+        {
+            let current = hosts[0].0.current.borrow();
+            let vm = &current.as_ref().expect("loaded")._vms[0];
+            assert!(vm.interrupt.is_none(), "no interrupt hook when unbounded");
+            assert!(vm.deadline.is_none(), "no deadline slot when unbounded");
+        }
+
+        // Opt-in top-level `limits` in `zgx.json`: applied to mounted root VM.
+        std::fs::write(
+            dir.join("zgx.json"),
+            r#"{ "limits": { "load_ms": 250, "call_ms": 40, "memory_mb": 16 } }"#,
+        )
+        .unwrap();
+        let hosts = run_once();
+        assert_eq!(
+            hosts[0].0.limits,
+            Limits {
+                memory: Some(16 << 20),
+                load: Some(Duration::from_millis(250)),
+                call: Some(Duration::from_millis(40)),
+                voices: None,
+                count_state: false,
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

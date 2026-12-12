@@ -79,8 +79,9 @@ const _: () = assert!(
 
 /// What a VM's interrupt checks.
 pub(crate) struct Watch {
-    /// The running call's time budget, if any (`Vm::guard`).
-    deadline: Rc<Cell<Option<Deadline>>>,
+    /// The running call's time budget, if any (`Vm::guard`); `None` when the
+    /// VM has no time budget configured.
+    deadline: Option<Rc<Cell<Option<Deadline>>>>,
     /// The VM's main thread, for its memory alarm.
     main: *mut ffi::lua_State,
     /// The VM is still watched: `Installed` has not dropped, so `main` is
@@ -212,6 +213,9 @@ unsafe fn on_memory(data: *const c_void) {
     // The line where the goal tightens: for the call's end (`publish`), the
     // interrupt left as it is; `collect_at`: for the interrupt's next check.
     if !watch.alarm_tightens.get() {
+        #[cfg(target_arch = "wasm32")]
+        watch.alarm.set_hook(Hook::Memory);
+        #[cfg(not(target_arch = "wasm32"))]
         watch.alarm.set(true);
     }
 }
@@ -232,6 +236,18 @@ pub(crate) struct Alarm {
 /// Marks a due time the watchdog has set the interrupt for (`Alarm::due`;
 /// nanoseconds from `epoch` reach it after 292 years).
 const FIRED: u64 = 1 << 63;
+/// Which interrupt hook function is installed in a VM's `lua_Callbacks::interrupt` slot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hook {
+    Off,
+    Normal,
+    /// In the browser (wasm32), installed on the specific VM whose allocator
+    /// memory alarm fired so its next 64-safepoint check services the
+    /// collection without waiting on the thread's time-budget stride and
+    /// without affecting any other VM on the same thread.
+    #[cfg(any(target_arch = "wasm32", test))]
+    Memory,
+}
 impl Alarm {
     /// The watchdog set the interrupt for the running call: it stays set.
     fn fired(&self) -> bool {
@@ -240,14 +256,25 @@ impl Alarm {
     /// Set the interrupt (or clear it): an atomic store, as Luau allows
     /// from any thread.
     fn set(&self, on: bool) {
+        self.set_hook(if on { Hook::Normal } else { Hook::Off });
+    }
+    /// Install `hook` in this VM's interrupt slot: an atomic store, as Luau
+    /// allows from any thread.
+    fn set_hook(&self, hook: Hook) {
         let slot = self.slot.load(Ordering::Acquire);
         if slot.is_null() {
             return;
         }
-        let hook = if on {
-            interrupt as unsafe extern "C-unwind" fn(*mut ffi::lua_State, c_int) as *mut c_void
-        } else {
-            std::ptr::null_mut()
+        let ptr = match hook {
+            Hook::Off => std::ptr::null_mut(),
+            Hook::Normal => {
+                interrupt as unsafe extern "C-unwind" fn(*mut ffi::lua_State, c_int) as *mut c_void
+            }
+            #[cfg(any(target_arch = "wasm32", test))]
+            Hook::Memory => {
+                interrupt_memory as unsafe extern "C-unwind" fn(*mut ffi::lua_State, c_int)
+                    as *mut c_void
+            }
         };
         // SAFETY: `slot` points at the interrupt slot of a VM that is alive:
         // it is nulled before the VM goes, under the watchdog's lock, which
@@ -258,8 +285,8 @@ impl Alarm {
         // `check`'s clearing: the watchdog's, after its mark, sees a
         // clearing ordered before the mark rather than the hook it cleared.
         let slot = unsafe { &*slot };
-        if slot.load(Ordering::SeqCst) != hook {
-            slot.store(hook, Ordering::SeqCst);
+        if slot.load(Ordering::SeqCst) != ptr {
+            slot.store(ptr, Ordering::SeqCst);
         }
     }
 }
@@ -269,11 +296,16 @@ fn epoch() -> Instant {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     *EPOCH.get_or_init(Instant::now)
 }
-/// `at` in nanoseconds from `epoch` (at least 1: 0 is no call).
+/// `at` in nanoseconds from `epoch` (at least 1: 0 is no call; below `FIRED`
+/// so a huge budget never masquerades as a fired alarm).
 #[inline]
 fn nanos(at: Instant) -> u64 {
     let since = at.saturating_duration_since(epoch());
-    (since.as_secs() * 1_000_000_000 + u64::from(since.subsec_nanos())).max(1)
+    since
+        .as_secs()
+        .saturating_mul(1_000_000_000)
+        .saturating_add(u64::from(since.subsec_nanos()))
+        .clamp(1, FIRED - 1)
 }
 
 /// The thread that sets the interrupt of VMs whose call ran past its wall
@@ -317,11 +349,37 @@ const WASM_SECOND_LOOK: u32 = 16;
 const WASM_LOOK_GAP: Duration = Duration::from_millis(1);
 /// In the browser, a call found out of time: every check looks until the
 /// next call starts (`check`).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 const OUT_OF_TIME: u32 = u32::MAX;
+/// In the browser, advance the time-budget check counter and report whether
+/// this 64-safepoint check should inspect the clock.
+#[cfg(any(target_arch = "wasm32", test))]
+fn wasm_should_check_time(checks: &Cell<u32>, stride: u32) -> bool {
+    match checks.get() {
+        OUT_OF_TIME => true,
+        n => {
+            let next = n + 1;
+            checks.set(if next >= stride { 0 } else { next });
+            n == 0
+        }
+    }
+}
+/// Snapshot of the browser's time-check pacing state across a suspended
+/// parent alarm, so returning from an unbudgeted nested call preserves check
+/// progress, stride, and any `OUT_OF_TIME` state without resetting the first
+/// look.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WasmLooksState {
+    checks: u32,
+    stride: u32,
+    first: u32,
+    looked: Option<Instant>,
+    call_first: u32,
+}
 /// In the browser, how the thread's checks look (`check`), set afresh as
 /// each call starts (`Interrupts::publish`).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 struct WasmLooks {
     /// Checks since the last that looked, or `OUT_OF_TIME`.
     checks: Cell<u32>,
@@ -336,6 +394,51 @@ struct WasmLooks {
     /// How many safepoints into this call its first look was (`first`, as
     /// it was when the call started).
     call_first: Cell<u32>,
+}
+#[cfg(any(target_arch = "wasm32", test))]
+impl WasmLooks {
+    fn should_check_time(&self) -> bool {
+        wasm_should_check_time(&self.checks, self.stride.get())
+    }
+    fn save(&self) -> WasmLooksState {
+        WasmLooksState {
+            checks: self.checks.get(),
+            stride: self.stride.get(),
+            first: self.first.get(),
+            looked: self.looked.get(),
+            call_first: self.call_first.get(),
+        }
+    }
+    fn restore_shifted(&self, state: WasmLooksState, paused: Duration) {
+        self.checks.set(state.checks);
+        self.stride.set(state.stride);
+        self.first.set(state.first);
+        self.looked.set(
+            state
+                .looked
+                .map(|looked| looked.checked_add(paused).unwrap_or(looked)),
+        );
+        self.call_first.set(state.call_first);
+    }
+}
+/// How a nested guarded call restores its parent's alarm on exit.
+#[derive(Clone, Copy)]
+pub(crate) enum AlarmRestore {
+    /// The nested call left the parent's alarm untouched.
+    Unchanged,
+    /// The nested call advanced the parent's alarm to an earlier deadline.
+    Advanced,
+    /// The nested call suspended the parent's time alarm: on native, records
+    /// whether the parent had already fired (and its firing timestamp) so
+    /// restoration re-arms the hook synchronously without waiting for another
+    /// watchdog scan; on wasm32, carries the parent's saved pacing state so
+    /// check progress and `OUT_OF_TIME` survive across unbudgeted callbacks.
+    Suspended {
+        #[cfg(not(target_arch = "wasm32"))]
+        fired_at: Option<u64>,
+        #[cfg(target_arch = "wasm32")]
+        looks: WasmLooksState,
+    },
 }
 /// In the browser, how the looks went for the last call stopped for its
 /// time (`last_looks`): what a test of the stop's promptness reads, as time
@@ -672,12 +775,31 @@ thread_local! {
 pub(crate) struct Installed {
     main: usize,
     watch: Rc<Watch>,
-    watchdog: &'static Watchdog,
+    /// Shared watchdog thread: `None` when the VM has no time budget (memory
+    /// alarm / `large_heap_goal` only).
+    watchdog: Option<&'static Watchdog>,
+    /// Active `Vm::guard` nesting depth on this VM, tracked whenever an
+    /// `Installed` watch exists so `large_heap_goal` tightening always waits
+    /// until the outermost call finishes even when no deadline is configured.
+    guard_depth: Cell<u32>,
 }
 impl Installed {
     /// What the interrupt checks, to change the limit it collects by.
     pub(crate) fn watch(&self) -> Rc<Watch> {
         self.watch.clone()
+    }
+    /// Record entry into a guarded call on this watched VM.
+    #[inline]
+    pub(crate) fn enter_call(&self) {
+        self.guard_depth.set(self.guard_depth.get() + 1);
+    }
+    /// Record exit from a guarded call; returns `true` when the outermost
+    /// call on this VM just finished.
+    #[inline]
+    pub(crate) fn exit_call(&self) -> bool {
+        let next = self.guard_depth.get().saturating_sub(1);
+        self.guard_depth.set(next);
+        next == 0
     }
     /// The VM's heap settled at `used` bytes after a collection between
     /// calls (`collect_garbage`): a goal tightened for a heap that has since
@@ -705,10 +827,214 @@ impl Installed {
         self.watch.set_memory_alarm();
         self.watch.alarm.set(false);
     }
+    /// An unbudgeted outermost call ended: tighten the collector's goal if the
+    /// allocator's alarm noticed the heap cross `GC_TIGHT_FROM` during it.
+    /// Costs a single non-atomic `Cell` read on the common path.
+    #[inline]
+    pub(crate) fn finish_unbudgeted_call(&self) {
+        if self.watch.collect.get() && self.watch.alarm_tightens.get() {
+            self.tighten_unbudgeted();
+        }
+    }
+    /// Cold path for [`finish_unbudgeted_call`]: only tighten when no outer
+    /// guarded or budgeted call is active on this VM.
+    #[cold]
+    #[inline(never)]
+    fn tighten_unbudgeted(&self) {
+        if self.guard_depth.get() != 0 || self.watch.alarm.due.load(Ordering::Relaxed) != 0 {
+            return;
+        }
+        self.watch.collect.set(false);
+        if let Some(goal) = self.watch.large_goal {
+            // SAFETY: the VM's main thread, alive while this is (`Drop`),
+            // between calls into it.
+            unsafe { self.watch.set_goal(self.main as *mut ffi::lua_State, goal) };
+        }
+        self.watch.set_memory_alarm();
+    }
+    /// Advance the native watchdog wakeup if a nested finite call's deadline is
+    /// earlier than the currently published alarm (and the alarm has not
+    /// already fired), so a shorter child budget (e.g. a 20 ms `call` nested
+    /// under a 10 s `load`) still stops on time. Returns `true` if the alarm
+    /// was modified and the parent should restore its own deadline on exit.
+    /// Costs a single relaxed atomic load when the child is due no earlier
+    /// than the parent (the common same-budget nested call).
+    #[inline]
+    pub(crate) fn publish_if_earlier(&self, deadline: Instant) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let due = nanos(deadline).saturating_sub(EARLY).max(1);
+            let current = self.watch.alarm.due.load(Ordering::Relaxed);
+            if current == 0 || (current & FIRED == 0 && due < current) {
+                self.publish(Some(deadline));
+                return true;
+            }
+            false
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if self.watch.alarm.due.load(Ordering::Relaxed) == 0 {
+                self.publish(Some(deadline));
+                return true;
+            }
+            false
+        }
+    }
+    /// Suspend an active parent time alarm while an unbudgeted nested call
+    /// runs, clearing the interrupt hook unless a memory collection is pending.
+    /// On native, serializes with `Watchdog::scan` and snapshots whether the
+    /// parent had already fired (plus its firing timestamp) so an in-flight
+    /// firing completes first and an already-fired parent can be restored
+    /// synchronously; on wasm32, snapshots `WASM_LOOKS` so returning to the
+    /// parent preserves check progress and any `OUT_OF_TIME` state.
+    #[inline]
+    pub(crate) fn suspend_time_alarm(&self) -> AlarmRestore {
+        #[cfg(target_arch = "wasm32")]
+        let looks = WASM_LOOKS.with(WasmLooks::save);
+        let alarm = &self.watch.alarm;
+        #[cfg(not(target_arch = "wasm32"))]
+        let fired_at = {
+            let _guard = self.watchdog.map(Watchdog::lock);
+            let prev = alarm.due.swap(0, Ordering::SeqCst);
+            let fired_at = (prev & FIRED != 0).then(|| alarm.fired_at.load(Ordering::Relaxed));
+            if !self.watch.collect.get() || self.watch.alarm_tightens.get() {
+                alarm.set(false);
+            }
+            fired_at
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            alarm.due.store(0, Ordering::SeqCst);
+            if !self.watch.collect.get() || self.watch.alarm_tightens.get() {
+                alarm.set(false);
+            }
+        }
+        AlarmRestore::Suspended {
+            #[cfg(not(target_arch = "wasm32"))]
+            fired_at,
+            #[cfg(target_arch = "wasm32")]
+            looks,
+        }
+    }
+    /// Restore a parent call's published alarm after a nested call suspended
+    /// or advanced it. On native:
+    /// - if the parent had already fired before suspension, restores `FIRED`
+    ///   and installs the hook synchronously under the watchdog lock;
+    /// - if the parent was unfired and its shifted deadline is already due,
+    ///   records the firing and installs the hook synchronously under the
+    ///   watchdog lock (so repeated unbudgeted callbacks cannot outrun the
+    ///   watchdog);
+    /// - if an unfired suspended parent still has time left, republishes its
+    ///   deadline without taking the watchdog lock a second time (suspension
+    ///   and any inner nested completion already cleared any stale time hook
+    ///   under the lock);
+    /// - if a child advanced the alarm, serializes cleanup under the watchdog
+    ///   lock so any in-flight child firing finishes before restoring.
+    ///
+    /// On wasm32, restores the parent's saved pacing state with `looked`
+    /// shifted forward by `paused` so suspended callback time is excluded from
+    /// clock pacing.
+    #[inline]
+    pub(crate) fn restore_alarm(&self, deadline: Instant, restore: AlarmRestore, paused: Duration) {
+        let due = nanos(deadline).saturating_sub(EARLY).max(1);
+        let alarm = &self.watch.alarm;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = paused;
+            match restore {
+                AlarmRestore::Suspended {
+                    fired_at: Some(fired_at),
+                } => {
+                    let _guard = self.watchdog.map(Watchdog::lock);
+                    alarm.fired_at.store(fired_at, Ordering::Relaxed);
+                    alarm.due.store(due | FIRED, Ordering::SeqCst);
+                    alarm.set(true);
+                }
+                AlarmRestore::Suspended { fired_at: None } => {
+                    let now = nanos(Instant::now());
+                    if due <= now {
+                        let _guard = self.watchdog.map(Watchdog::lock);
+                        alarm.fired_at.store(now, Ordering::Relaxed);
+                        alarm.due.store(due | FIRED, Ordering::SeqCst);
+                        alarm.set(true);
+                    } else {
+                        alarm.due.store(due, Ordering::SeqCst);
+                        if let Some(watchdog) = self.watchdog {
+                            watchdog.wake_by(due);
+                        }
+                    }
+                }
+                AlarmRestore::Advanced | AlarmRestore::Unchanged => {
+                    let now = nanos(Instant::now());
+                    let overdue = due <= now;
+                    {
+                        let _guard = self.watchdog.map(Watchdog::lock);
+                        if overdue {
+                            alarm.fired_at.store(now, Ordering::Relaxed);
+                            alarm.due.store(due | FIRED, Ordering::SeqCst);
+                            alarm.set(true);
+                        } else {
+                            alarm.due.store(due, Ordering::SeqCst);
+                            if !self.watch.collect.get() || self.watch.alarm_tightens.get() {
+                                alarm.set(false);
+                            }
+                        }
+                    }
+                    if !overdue && let Some(watchdog) = self.watchdog {
+                        watchdog.wake_by(due);
+                    }
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            alarm.due.store(due | FIRED, Ordering::SeqCst);
+            alarm.fired_at.store(due, Ordering::SeqCst);
+            if let AlarmRestore::Suspended { looks } = restore {
+                WASM_LOOKS.with(|current| current.restore_shifted(looks, paused));
+            }
+            let hook = if self.watch.collect.get() && !self.watch.alarm_tightens.get() {
+                Hook::Memory
+            } else {
+                Hook::Normal
+            };
+            alarm.set_hook(hook);
+        }
+    }
+    /// End a published budgeted call: disarm the watchdog alarm and, if
+    /// `outermost` (`guard_depth == 0`), tighten any pending large-heap goal.
+    /// On native, nested completions (`!outermost`) serialize with
+    /// `Watchdog::scan` so an in-flight firing cannot install a stale hook
+    /// after the child disarms (which a deferred `large_heap_goal` flag would
+    /// otherwise leave armed in the resumed unbudgeted parent).
+    #[inline]
+    pub(crate) fn finish_published(&self, outermost: bool) {
+        let alarm = &self.watch.alarm;
+        #[cfg(not(target_arch = "wasm32"))]
+        let _guard = (!outermost)
+            .then_some(self.watchdog)
+            .flatten()
+            .map(Watchdog::lock);
+        alarm.due.store(0, Ordering::SeqCst);
+        if !self.watch.collect.get() {
+            alarm.set(false);
+        } else if self.watch.alarm_tightens.get() {
+            if outermost {
+                self.tighten();
+            } else {
+                alarm.set(false);
+            }
+        }
+    }
     /// Whether the collector's goal is the tight one, for tests.
     #[cfg(test)]
     pub(crate) fn goal_is_tight(&self) -> bool {
         self.watch.tight.get()
+    }
+    /// Whether this watch is registered with a watchdog thread, for tests.
+    #[cfg(test)]
+    pub(crate) fn has_watchdog(&self) -> bool {
+        self.watchdog.is_some()
     }
     /// Whether the watchdog counts a call running, and the interrupt set.
     #[cfg(test)]
@@ -732,7 +1058,9 @@ impl Installed {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     alarm.due.store(due, Ordering::SeqCst);
-                    self.watchdog.wake_by(due);
+                    if let Some(watchdog) = self.watchdog {
+                        watchdog.wake_by(due);
+                    }
                 }
                 // No threads in the browser, so no watchdog: the call starts
                 // with its interrupt set, as the watchdog would have set it,
@@ -754,16 +1082,16 @@ impl Installed {
                         looks.stride.set(first);
                         looks.looked.set(None);
                     });
-                    alarm.set(true);
+                    let hook = if self.watch.collect.get() && !self.watch.alarm_tightens.get() {
+                        Hook::Memory
+                    } else {
+                        Hook::Normal
+                    };
+                    alarm.set_hook(hook);
                 }
             }
             None => {
-                alarm.due.store(0, Ordering::SeqCst);
-                if !self.watch.collect.get() {
-                    alarm.set(false);
-                } else if self.watch.alarm_tightens.get() {
-                    self.tighten();
-                }
+                self.finish_published(true);
             }
         }
     }
@@ -772,13 +1100,18 @@ impl Drop for Installed {
     fn drop(&mut self) {
         // The watchdog sets slots under its lock: nulled under it, this one
         // is not set again, before mlua clears the slot as the VM closes.
-        {
-            let mut alarms = self.watchdog.lock();
+        if let Some(watchdog) = self.watchdog {
+            let mut alarms = watchdog.lock();
             self.watch
                 .alarm
                 .slot
                 .store(std::ptr::null_mut(), Ordering::Release);
             alarms.retain(|alarm| alarm.strong_count() > 0);
+        } else {
+            self.watch
+                .alarm
+                .slot
+                .store(std::ptr::null_mut(), Ordering::Release);
         }
         // SAFETY: the VM is alive (it drops after this) and not allocating.
         unsafe { mlua::set_memory_alarm(self.watch.main, 0, None) };
@@ -790,22 +1123,24 @@ impl Drop for Installed {
     }
 }
 
-/// Watch `lua`: its interrupt, set when `deadline` passes or garbage needs
-/// collecting before `limit`.
+/// Watch `lua`: its interrupt, set when `deadline` passes (if `Some`) or
+/// garbage needs collecting before `limit` (or tightening at `large_goal`).
+/// Only spawns/attaches the process watchdog when `deadline` is `Some`.
 pub(crate) fn install(
     lua: &Lua,
-    deadline: Rc<Cell<Option<Deadline>>>,
+    deadline: Option<Rc<Cell<Option<Deadline>>>>,
     limit: usize,
     large_goal: Option<c_int>,
 ) -> Installed {
-    install_on(Watchdog::get(), lua, deadline, limit, large_goal)
+    let watchdog = deadline.is_some().then(Watchdog::get);
+    install_on(watchdog, lua, deadline, limit, large_goal)
 }
 
-/// `install`, watched by `watchdog`.
+/// `install`, watched by `watchdog` (if any).
 fn install_on(
-    watchdog: &'static Watchdog,
+    watchdog: Option<&'static Watchdog>,
     lua: &Lua,
-    deadline: Rc<Cell<Option<Deadline>>>,
+    deadline: Option<Rc<Cell<Option<Deadline>>>>,
     limit: usize,
     large_goal: Option<c_int>,
 ) -> Installed {
@@ -845,7 +1180,9 @@ fn install_on(
         alarm_tightens: Cell::new(false),
     });
     watch.set_memory_alarm();
-    watchdog.lock().push(Arc::downgrade(&alarm));
+    if let Some(watchdog) = watchdog {
+        watchdog.lock().push(Arc::downgrade(&alarm));
+    }
     let main = main.get() as usize;
     WATCHES.with(|w| {
         let mut w = w.borrow_mut();
@@ -856,6 +1193,7 @@ fn install_on(
         main,
         watch,
         watchdog,
+        guard_depth: Cell::new(0),
     }
 }
 
@@ -942,6 +1280,22 @@ unsafe extern "C-unwind" fn interrupt(state: *mut ffi::lua_State, gc: c_int) {
     }
 }
 
+/// In the browser (wasm32), the VM-local hook installed while a memory alarm
+/// is pending on this VM: counts 64 safepoints like `interrupt`, then services
+/// the pending collection without waiting on the thread's time-budget stride.
+#[cfg(any(target_arch = "wasm32", test))]
+unsafe extern "C-unwind" fn interrupt_memory(state: *mut ffi::lua_State, gc: c_int) {
+    if gc >= 0 {
+        return;
+    }
+    let ticks = (unsafe { ffi::lua_getthreaddata(state) } as usize).wrapping_add(1);
+    unsafe { ffi::lua_setthreaddata(state, ticks as *mut c_void) };
+    if ticks.is_multiple_of(64) {
+        // SAFETY: as for `interrupt`.
+        unsafe { every_64th_memory(state) }
+    }
+}
+
 /// One interrupt in 64: check, and raise the error when out of time.
 ///
 /// # Safety
@@ -951,7 +1305,26 @@ unsafe extern "C-unwind" fn interrupt(state: *mut ffi::lua_State, gc: c_int) {
 #[inline(never)]
 unsafe extern "C-unwind" fn every_64th(state: *mut ffi::lua_State) {
     // SAFETY: `state` is the running thread of a VM Luau is executing.
-    let verdict = unsafe { check(state) };
+    unsafe { every_64th_with(state, false) }
+}
+
+/// One interrupt in 64 on a VM with `Hook::Memory` installed.
+///
+/// # Safety
+///
+/// As for `interrupt_memory`, from which alone it is called (`gc < 0`).
+#[cfg(any(target_arch = "wasm32", test))]
+#[cold]
+#[inline(never)]
+unsafe extern "C-unwind" fn every_64th_memory(state: *mut ffi::lua_State) {
+    // SAFETY: `state` is the running thread of a VM Luau is executing.
+    unsafe { every_64th_with(state, true) }
+}
+
+#[inline(always)]
+unsafe extern "C-unwind" fn every_64th_with(state: *mut ffi::lua_State, memory_alarm: bool) {
+    // SAFETY: `state` is the running thread of a VM Luau is executing.
+    let verdict = unsafe { check(state, memory_alarm) };
     if let Verdict::OutOfTime = verdict {
         // Out of time, the next interrupt checks again: a script catching
         // the error with `pcall` meets it at its next loop or call, rather
@@ -981,31 +1354,23 @@ unsafe extern "C-unwind" fn every_64th(state: *mut ffi::lua_State) {
 /// # Safety
 ///
 /// `state` is the running thread of a VM Luau is executing, at a safepoint.
-unsafe fn check(state: *mut ffi::lua_State) -> Verdict {
+unsafe fn check(state: *mut ffi::lua_State, memory_alarm: bool) -> Verdict {
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = memory_alarm;
     // No watchdog in the browser: a call runs with its interrupt set from
     // its start (`publish`), so every safepoint lands here, and reading the
     // clock there (`performance.now`, through JS) cost more than the short
     // calls it watched. One check in a stride looks, up to `WASM_CHECK_EVERY`
     // where safepoints are quick, fewer where they are slow (`pace`): a
     // runaway loop is stopped about `WASM_LOOK_GAP` after its budget, and a
-    // collection the allocator asked for waits as long. Once a call is out
-    // of time every check looks, as on the desktop: the safepoint after a
-    // `pcall` that caught the stop raises it again, outside it.
+    // collection the allocator asked for uses this VM's `Hook::Memory` so it
+    // runs on the next 64-safepoint check without disturbing other VMs or the
+    // stride counter when no deadline is active. Once a call is out of time
+    // every check looks, as on the desktop: the safepoint after a `pcall`
+    // that caught the stop raises it again, outside it.
     #[cfg(target_arch = "wasm32")]
-    {
-        let skip = WASM_LOOKS.with(|looks| match looks.checks.get() {
-            OUT_OF_TIME => false,
-            n => {
-                let next = n + 1;
-                looks
-                    .checks
-                    .set(if next >= looks.stride.get() { 0 } else { next });
-                n != 0
-            }
-        });
-        if skip {
-            return Verdict::Continue;
-        }
+    if !memory_alarm && !WASM_LOOKS.with(WasmLooks::should_check_time) {
+        return Verdict::Continue;
     }
     // SAFETY: reads the thread's VM's main thread.
     let main = unsafe { ffi::lua_mainthread(state) } as usize;
@@ -1045,14 +1410,39 @@ unsafe fn check(state: *mut ffi::lua_State) -> Verdict {
         unsafe { watch.steer_goal(state, live) };
         watch.set_memory_alarm();
     }
+    // In the browser, once this VM's pending memory collection is serviced,
+    // downgrade its VM-local `Hook::Memory` back to `Hook::Normal` (if a
+    // budgeted call is active) or clear it (if unbudgeted).
+    #[cfg(target_arch = "wasm32")]
+    if memory_alarm && (!watch.collect.get() || watch.alarm_tightens.get() || limit == 0) {
+        watch.alarm.set_hook(if watch.alarm.fired() {
+            Hook::Normal
+        } else {
+            Hook::Off
+        });
+    }
+    let current = watch.deadline.as_ref().and_then(|d| d.get());
+    // When woken early by this VM's `Hook::Memory`, only inspect the time
+    // budget (and advance `WASM_LOOKS`) if this VM actually has an active
+    // deadline and its stride says it is time to look, so `pace()` is not
+    // distorted and an unbudgeted VM never perturbs another VM's stride.
+    #[cfg(target_arch = "wasm32")]
+    let current = if memory_alarm && current.is_some() {
+        WASM_LOOKS
+            .with(WasmLooks::should_check_time)
+            .then_some(current)
+            .flatten()
+    } else {
+        current
+    };
     // In the browser, one reading of the clock per look: it starts a lazy
     // budget, paces the stride and decides.
     #[cfg(target_arch = "wasm32")]
-    let looked = watch.deadline.get().map(|_| {
+    let looked = current.map(|_| {
         let now = Instant::now();
         (now, pace(now))
     });
-    match watch.deadline.get() {
+    match current {
         // Its first look: the budget starts now (`Deadline::lazy`).
         #[cfg(target_arch = "wasm32")]
         Some(d) if d.lazy() => {
@@ -1062,11 +1452,15 @@ unsafe fn check(state: *mut ffi::lua_State) -> Verdict {
             // this call's stop from the last's (a lazy budget's due time
             // was the same for every call).
             if let Some(started) = started {
-                let due = nanos(started.due()).saturating_sub(EARLY).max(1);
+                let due = started
+                    .due()
+                    .map_or(FIRED - 1, |due| nanos(due).saturating_sub(EARLY).max(1));
                 watch.alarm.due.store(due | FIRED, Ordering::SeqCst);
                 watch.alarm.fired_at.store(due, Ordering::SeqCst);
             }
-            watch.deadline.set(started);
+            if let Some(slot) = &watch.deadline {
+                slot.set(started);
+            }
             Verdict::Continue
         }
         #[cfg(target_arch = "wasm32")]
@@ -1100,7 +1494,7 @@ unsafe fn check(state: *mut ffi::lua_State) -> Verdict {
         // nested call or work off the clock may have moved the budget's end
         // later since), it stays set until the call ends, and the check
         // (`Deadline::exceeded`, on the budget as it is) decides.
-        _ if !watch.collect.get() && !watch.alarm.fired() => {
+        _ if (!watch.collect.get() || watch.alarm_tightens.get()) && !watch.alarm.fired() => {
             // Then looked at again: a watchdog marking the call after the
             // look above is seen here, or else its mark, and so its setting,
             // follows this clearing in the order all of them share.
@@ -1127,10 +1521,10 @@ mod tests {
         let limit = 8 << 20;
         lua.set_memory_limit(limit).unwrap();
         let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
-        let installed = install(&lua, deadline, limit, None);
+        let installed = install(&lua, Some(deadline), limit, None);
         let slot = installed.watch.alarm.slot.load(Ordering::Acquire);
         let set = || unsafe { !(*slot).load(Ordering::Acquire).is_null() };
-        installed.publish(Some(Deadline::start(Duration::from_secs(60)).due()));
+        installed.publish(Deadline::start(Duration::from_secs(60)).due());
         lua.load("local t = {} for i = 1, 100 do t[i] = i end")
             .exec()
             .unwrap();
@@ -1203,10 +1597,10 @@ mod tests {
         let limit = 1 << 30;
         lua.set_memory_limit(limit).unwrap();
         let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
-        let installed = install(&lua, deadline, limit, Some(150));
+        let installed = install(&lua, Some(deadline), limit, Some(150));
         // An outermost call, as `Vm::guard` makes one, up to its end.
         let call = |code: &str| {
-            installed.publish(Some(Deadline::start(Duration::from_secs(60)).due()));
+            installed.publish(Deadline::start(Duration::from_secs(60)).due());
             lua.load(code).exec().unwrap();
         };
         // A small heap: Luau's own goal, untouched.
@@ -1249,12 +1643,12 @@ mod tests {
         let limit = 1 << 30;
         lua.set_memory_limit(limit).unwrap();
         let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
-        let installed = install(&lua, deadline, limit, None);
+        let installed = install(&lua, Some(deadline), limit, None);
         assert!(
             !installed.watch.alarm_tightens.get(),
             "the alarm is collect_at's"
         );
-        installed.publish(Some(Deadline::start(Duration::from_secs(60)).due()));
+        installed.publish(Deadline::start(Duration::from_secs(60)).due());
         lua.load("big = {} for i = 1, 1500000 do big[i] = tostring(i) end")
             .exec()
             .unwrap();
@@ -1275,7 +1669,7 @@ mod tests {
         let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
         // A watchdog of its own: other tests' scripts run on the process's.
         let watchdog = Watchdog::spawn();
-        let installed = install_on(watchdog, &lua, deadline, 0, None);
+        let installed = install_on(Some(watchdog), &lua, Some(deadline), 0, None);
         let settled = |want: &dyn Fn(u64) -> bool| {
             let start = Instant::now();
             while !want(watchdog.sleep_until.load(Ordering::SeqCst)) {
@@ -1289,19 +1683,19 @@ mod tests {
         // Whatever it sleeps until (a call ended keeps it to that call's due
         // time, when it finds none and parks), a call due sooner wakes it.
         let soon = Deadline::start(Duration::from_millis(20));
-        installed.publish(Some(soon.due()));
+        installed.publish(soon.due());
         installed.publish(None);
         settled(&|until| until == u64::MAX);
         let call = Deadline::start(Duration::from_secs(60));
-        installed.publish(Some(call.due()));
+        installed.publish(call.due());
         // (`EARLY` before its budget passes.)
-        let due = nanos(call.due()) - EARLY;
+        let due = nanos(call.due().unwrap()) - EARLY;
         settled(&|until| until == due);
         installed.publish(None);
         // It wakes at that call's due time (a minute on), finds no call and
         // parks for good: woken early here by a call due sooner.
         let soon = Deadline::start(Duration::from_millis(20));
-        installed.publish(Some(soon.due()));
+        installed.publish(soon.due());
         installed.publish(None);
         settled(&|until| until == u64::MAX);
     }
@@ -1314,7 +1708,7 @@ mod tests {
         let lua = Lua::new();
         let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
         let watchdog = Watchdog::spawn();
-        let installed = install_on(watchdog, &lua, deadline, 0, None);
+        let installed = install_on(Some(watchdog), &lua, Some(deadline), 0, None);
         let settled = |want: &dyn Fn(u64) -> bool| {
             let start = Instant::now();
             while !want(watchdog.sleep_until.load(Ordering::SeqCst)) {
@@ -1324,11 +1718,11 @@ mod tests {
         };
         // A call sets its timer, 200 ms on (less `EARLY`)...
         let call = Deadline::start(Duration::from_millis(205));
-        installed.publish(Some(call.due()));
+        installed.publish(call.due());
         settled(&|until| until != u64::MAX);
         // ...and a call due sooner wakes it, but ends before it looks: it
         // finds none running and parks for good.
-        installed.publish(Some(Deadline::start(Duration::ZERO).due()));
+        installed.publish(Deadline::start(Duration::ZERO).due());
         installed.publish(None);
         settled(&|until| until == u64::MAX);
         std::thread::sleep(Duration::from_millis(20));
@@ -1346,10 +1740,10 @@ mod tests {
         let lua = Lua::new();
         let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
         let watchdog = Watchdog::spawn();
-        let installed = install_on(watchdog, &lua, deadline.clone(), 0, None);
+        let installed = install_on(Some(watchdog), &lua, Some(deadline.clone()), 0, None);
         let call = Deadline::start(Duration::ZERO);
         deadline.set(Some(call));
-        installed.publish(Some(call.due()));
+        installed.publish(call.due());
         let start = Instant::now();
         // A scan marks the call fired before it sets the interrupt, and
         // `sleep_until` reads u64::MAX before the first scan too: wait for
@@ -1371,5 +1765,308 @@ mod tests {
         assert_eq!(installed.state(), (true, true), "set until the call ends");
         installed.publish(None);
         assert_eq!(installed.state(), (false, false));
+    }
+
+    /// Memory alarms and `large_heap_goal` operate without a watchdog thread
+    /// when no time budget (`deadline: None`) is configured.
+    #[test]
+    fn memory_alarm_and_large_heap_goal_work_without_a_watchdog() {
+        // Memory limit without time budget: collects garbage and clears the
+        // interrupt without a watchdog.
+        let lua = Lua::new();
+        let limit = 8 << 20;
+        lua.set_memory_limit(limit).unwrap();
+        let installed = install(&lua, None, limit, None);
+        assert!(!installed.has_watchdog());
+        lua.load("big = {} for i = 1, 200000 do big[i] = i end")
+            .exec()
+            .unwrap();
+        assert!(installed.watch.live.get() > limit / 4, "collected");
+        assert!(
+            installed.watch.collect_at.get() > limit / 2,
+            "the alarm set again"
+        );
+        installed.finish_unbudgeted_call();
+        assert_eq!(installed.state(), (false, false));
+
+        // Large-heap goal without time budget: tightens after the call ends
+        // via `finish_unbudgeted_call`, and respects an active outer budgeted
+        // call (`due != 0`) by deferring tightening to `publish(None)`.
+        let lua = Lua::new();
+        let installed = install(&lua, None, 0, Some(150));
+        assert!(!installed.has_watchdog());
+        lua.load("big = {} for i = 1, 1500000 do big[i] = tostring(i) end")
+            .exec()
+            .unwrap();
+        assert!(lua.used_memory() > GC_TIGHT_FROM);
+        assert!(!installed.goal_is_tight(), "not during the call");
+        // Simulate an active outer budgeted call: must not tighten yet.
+        installed.watch.alarm.due.store(12345, Ordering::SeqCst);
+        installed.finish_unbudgeted_call();
+        assert!(
+            !installed.goal_is_tight(),
+            "deferred while outer budgeted call is active"
+        );
+        // Once idle (`due == 0`), unbudgeted call completion tightens.
+        installed.watch.alarm.due.store(0, Ordering::SeqCst);
+        installed.finish_unbudgeted_call();
+        assert!(installed.goal_is_tight());
+        assert_eq!(luau_goal(&installed), 150);
+    }
+
+    /// In the browser (wasm32), pending memory alarms must be serviced on the
+    /// next 64-safepoint interrupt without waiting for the time-budget stride,
+    /// while staying strictly VM-local so an idle VM with a pending memory
+    /// alarm never forces another budgeted VM off its cheap skip path.
+    #[test]
+    fn wasm_memory_alarm_bypasses_time_budget_stride_without_losing_pacing() {
+        let checks = Cell::new(0);
+        // First check on a budgeted VM (`n == 0`): inspects the time budget.
+        assert!(wasm_should_check_time(&checks, 256));
+        assert_eq!(checks.get(), 1);
+        // Subsequent checks on a VM with `Hook::Normal` skip immediately until
+        // the stride wraps, even if another idle VM holds `Hook::Memory`.
+        assert!(!wasm_should_check_time(&checks, 256));
+        assert_eq!(checks.get(), 2);
+        assert!(!wasm_should_check_time(&checks, 256));
+        assert_eq!(checks.get(), 3);
+        // Once out of time, every check inspects the time budget.
+        checks.set(OUT_OF_TIME);
+        assert!(wasm_should_check_time(&checks, 256));
+
+        // Two-VM slot isolation: VM1 holds `Hook::Memory` (pending alarm on an
+        // idle VM) while VM2 keeps `Hook::Normal` untouched in its own slot.
+        let lua1 = Lua::new();
+        let limit = 8 << 20;
+        lua1.set_memory_limit(limit).unwrap();
+        let vm1 = install(&lua1, None, limit, None);
+        let lua2 = Lua::new();
+        let deadline2: Rc<Cell<Option<Deadline>>> = Rc::default();
+        let vm2 = install(&lua2, Some(deadline2), 0, None);
+        let slot_of = |installed: &Installed| {
+            let slot = installed.watch.alarm.slot.load(Ordering::Acquire);
+            // SAFETY: the VM is alive.
+            unsafe { (*slot).load(Ordering::Acquire) }
+        };
+        let normal_ptr =
+            interrupt as unsafe extern "C-unwind" fn(*mut ffi::lua_State, c_int) as *mut c_void;
+        let memory_ptr = interrupt_memory as unsafe extern "C-unwind" fn(*mut ffi::lua_State, c_int)
+            as *mut c_void;
+        vm1.watch.collect.set(true);
+        vm1.watch.alarm.set_hook(Hook::Memory);
+        vm2.watch.alarm.set_hook(Hook::Normal);
+        assert_eq!(slot_of(&vm1), memory_ptr, "VM1 carries Hook::Memory");
+        assert_eq!(
+            slot_of(&vm2),
+            normal_ptr,
+            "VM2 keeps Hook::Normal, unaffected by idle VM1's pending alarm"
+        );
+        // Running VM1 through its `Hook::Memory` services the collection and
+        // clears VM1's slot, leaving VM2's slot intact.
+        lua1.load("local n = 0 for i = 1, 200 do n += i end")
+            .exec()
+            .unwrap();
+        assert_eq!(
+            slot_of(&vm1),
+            std::ptr::null_mut(),
+            "VM1 cleared after service"
+        );
+        assert_eq!(slot_of(&vm2), normal_ptr, "VM2 unchanged");
+    }
+
+    /// Suspending and restoring a parent time alarm preserves any pending
+    /// memory-collection hook while disarming and re-arming the watchdog.
+    #[test]
+    fn suspend_and_restore_time_alarm_preserve_pending_memory_hook() {
+        let lua = Lua::new();
+        let limit = 8 << 20;
+        lua.set_memory_limit(limit).unwrap();
+        let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
+        let installed = install(&lua, Some(deadline), limit, None);
+        let due = Deadline::start(Duration::from_secs(10)).due().unwrap();
+        installed.publish(Some(due));
+        assert_eq!(installed.state(), (true, false));
+
+        // Simulate a pending memory-collection alarm: suspending the parent's
+        // time alarm disarms `due` while leaving the memory hook armed.
+        unsafe { on_memory(std::ptr::from_ref(&*installed.watch).cast()) };
+        let saved = installed.suspend_time_alarm();
+        assert_eq!(
+            installed.state(),
+            (false, true),
+            "due disarmed while pending memory collection keeps hook armed"
+        );
+
+        // Restoring the parent alarm re-arms `due` and keeps the pending
+        // memory hook intact until the next collection runs.
+        installed.restore_alarm(due, saved, Duration::ZERO);
+        assert_eq!(
+            installed.state(),
+            (true, true),
+            "restored alarm preserves pending memory collection hook"
+        );
+
+        // Running Luau services the pending collection and clears the hook,
+        // leaving only the unfired parent alarm armed.
+        lua.load("local n = 0 for i = 1, 200 do n += i end")
+            .exec()
+            .unwrap();
+        assert_eq!(installed.state(), (true, false));
+        installed.publish(None);
+        assert_eq!(installed.state(), (false, false));
+    }
+
+    /// Suspending an already-fired parent alarm snapshots `FIRED` and
+    /// `fired_at`, and restoring it immediately re-installs the hook
+    /// synchronously without waiting for another watchdog scan.
+    #[test]
+    fn restoring_an_already_fired_parent_alarm_rearms_hook_synchronously() {
+        let lua = Lua::new();
+        let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
+        // Install with no watchdog so nothing can arm the hook asynchronously:
+        // restoration itself must restore `FIRED` and install the hook.
+        let installed = install_on(None, &lua, Some(deadline), 0, None);
+        let due = Deadline::start(Duration::from_secs(10)).due().unwrap();
+        let fired_at = 42_000_000u64;
+        installed
+            .watch
+            .alarm
+            .fired_at
+            .store(fired_at, Ordering::Relaxed);
+        installed
+            .watch
+            .alarm
+            .due
+            .store(nanos(due) | FIRED, Ordering::SeqCst);
+        installed.watch.alarm.set(true);
+        assert!(installed.watch.alarm.fired());
+        assert_eq!(installed.state(), (true, true));
+
+        let saved = installed.suspend_time_alarm();
+        assert!(!installed.watch.alarm.fired());
+        assert_eq!(
+            installed.state(),
+            (false, false),
+            "suspended alarm clears due and hook"
+        );
+
+        installed.restore_alarm(due, saved, Duration::from_millis(50));
+        assert!(
+            installed.watch.alarm.fired(),
+            "restored alarm retains FIRED immediately"
+        );
+        assert_eq!(
+            installed.watch.alarm.fired_at.load(Ordering::Relaxed),
+            fired_at,
+            "restored alarm retains original firing timestamp"
+        );
+        assert_eq!(
+            installed.state(),
+            (true, true),
+            "hook restored synchronously without waiting for a watchdog scan"
+        );
+
+        installed.publish(None);
+        assert_eq!(installed.state(), (false, false));
+    }
+
+    /// Resuming an unfired parent whose shifted watchdog deadline is already
+    /// due arms `FIRED` and installs the hook synchronously without waiting
+    /// for another watchdog scan; a future unfired deadline restores without
+    /// arming the hook.
+    #[test]
+    fn restoring_an_overdue_unfired_parent_alarm_arms_hook_synchronously() {
+        let lua = Lua::new();
+        let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
+        // No watchdog thread: restoration itself must arm the overdue parent.
+        let installed = install_on(None, &lua, Some(deadline), 0, None);
+
+        // Future unfired parent: suspend + restore leaves it unfired & hook-free.
+        let future = Deadline::start(Duration::from_secs(10)).due().unwrap();
+        installed.publish(Some(future));
+        let saved_future = installed.suspend_time_alarm();
+        installed.restore_alarm(future, saved_future, Duration::ZERO);
+        assert!(!installed.watch.alarm.fired());
+        assert_eq!(installed.state(), (true, false));
+
+        // Overdue unfired parent (`due <= now`): suspend + restore marks FIRED
+        // and installs the hook synchronously.
+        let overdue = Deadline::start(Duration::ZERO).due().unwrap();
+        let saved_overdue = installed.suspend_time_alarm();
+        assert!(!installed.watch.alarm.fired());
+        assert_eq!(installed.state(), (false, false));
+        installed.restore_alarm(overdue, saved_overdue, Duration::ZERO);
+        assert!(
+            installed.watch.alarm.fired(),
+            "overdue parent marked FIRED synchronously"
+        );
+        assert_eq!(
+            installed.state(),
+            (true, true),
+            "overdue parent hook installed synchronously without watchdog scan"
+        );
+
+        installed.publish(None);
+        assert_eq!(installed.state(), (false, false));
+    }
+
+    /// Saving and restoring browser check pacing state across unbudgeted
+    /// nested calls preserves check progress (so repeated short tasks cannot
+    /// starve a budgeted parent's stride), shifts `looked` forward by the
+    /// paused wall duration (so long unbudgeted tasks do not crush the stride),
+    /// and preserves `OUT_OF_TIME` and `None`.
+    #[test]
+    fn wasm_looks_save_and_restore_preserve_progress_and_out_of_time() {
+        let now = Instant::now();
+        let looks = WasmLooks {
+            checks: Cell::new(1),
+            stride: Cell::new(4),
+            first: Cell::new(16),
+            looked: Cell::new(Some(now)),
+            call_first: Cell::new(16),
+        };
+        // Advance through 3 checks interleaved with save/restore cycles (as if
+        // an unbudgeted callback ran and even overwrote `looks` in between):
+        // progress accumulates until the 4th check triggers a clock lookup.
+        for expected_next in [2, 3, 0] {
+            assert!(!looks.should_check_time());
+            assert_eq!(looks.checks.get(), expected_next);
+            let saved = looks.save();
+            // Simulate a nested call clobbering `WASM_LOOKS`.
+            looks.checks.set(1);
+            looks.stride.set(256);
+            looks.first.set(256);
+            looks.looked.set(None);
+            looks.call_first.set(256);
+            looks.restore_shifted(saved, Duration::ZERO);
+            assert_eq!(looks.save(), saved);
+        }
+        assert!(
+            looks.should_check_time(),
+            "accumulated checks across suspensions trigger a clock lookup"
+        );
+
+        // Shifting `looked` forward by the paused duration excludes suspended
+        // callback time while leaving counter, stride, and `first` intact.
+        let paused = Duration::from_millis(150);
+        let saved = looks.save();
+        looks.restore_shifted(saved, paused);
+        assert_eq!(looks.looked.get(), now.checked_add(paused));
+        assert_eq!(looks.stride.get(), saved.stride);
+        assert_eq!(looks.first.get(), saved.first);
+
+        // `None` (lazy deadline not yet started) stays `None` when shifted.
+        looks.looked.set(None);
+        let lazy_saved = looks.save();
+        looks.restore_shifted(lazy_saved, paused);
+        assert_eq!(looks.looked.get(), None);
+
+        // `OUT_OF_TIME` also survives save/restore intact.
+        looks.checks.set(OUT_OF_TIME);
+        let oot = looks.save();
+        looks.checks.set(1);
+        looks.restore_shifted(oot, paused);
+        assert_eq!(looks.checks.get(), OUT_OF_TIME);
+        assert!(looks.should_check_time());
     }
 }

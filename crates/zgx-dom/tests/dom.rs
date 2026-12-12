@@ -1,7 +1,6 @@
 //! zgx views mounted as DOM, in a headless browser
 //! (`wasm-pack test --headless --chrome`, or `cargo test --target
 //! wasm32-unknown-unknown` with wasm-bindgen-test-runner).
-#![cfg(target_arch = "wasm32")]
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
@@ -15,13 +14,8 @@ use zgx::{
     style::{Styled, Styles},
 };
 
-wasm_bindgen_test_configure!(run_in_browser);
-
 fn host() -> web_sys::Element {
-    let document = web_sys::window().unwrap().document().unwrap();
-    let host = document.create_element("div").unwrap();
-    document.body().unwrap().append_child(&host).unwrap();
-    host
+    super::new_host(false)
 }
 
 /// The mounted view's own element (inside the root that carries the
@@ -114,6 +108,34 @@ fn styles_become_shared_classes_and_css() {
     );
     assert_eq!(row_style.get_property_value("column-gap").unwrap(), "8px");
     assert_eq!(row_style.get_property_value("padding-top").unwrap(), "4px");
+}
+
+/// An isolated view (`isolated`, CSS's `isolation` string) is CSS's
+/// isolated group, as natively: a blended node inside mixes within it.
+#[wasm_bindgen_test]
+fn an_isolated_view_is_an_isolated_group() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        row()
+            .child(column().w(40.).isolated(true))
+            .child(column().w(40.).css_isolation("isolate"))
+            .child(column().w(40.).css_isolation("auto")),
+    );
+    let view = first(&host);
+    let isolation = |i: u32| {
+        let child = view.children().item(i).unwrap();
+        (web_sys::window().unwrap().get_computed_style(&child))
+            .unwrap()
+            .unwrap()
+            .get_property_value("isolation")
+            .unwrap()
+    };
+    assert_eq!(isolation(0), "isolate");
+    assert_eq!(isolation(1), "isolate");
+    assert_eq!(isolation(2), "auto");
 }
 
 #[wasm_bindgen_test]
@@ -288,6 +310,73 @@ fn a_scroll_views_rows_keep_their_size() {
     assert_eq!(heights(&viewport)[..4], [40.; 4]);
     let list = viewport.children().item(4).unwrap();
     assert_eq!(heights(&list), [30.; 2]);
+    mounted.unmount();
+    host.remove();
+}
+
+/// A scroll view is the browser's scroll container, sized as on the
+/// desktop: as large as what it holds where nothing sizes it, shrinking
+/// with its siblings in a column too short, and growing from its content's
+/// length (a long one shrinks a fixed sibling unless it holds).
+#[wasm_bindgen_test]
+fn an_unsized_scroll_is_as_large_as_what_it_holds() {
+    let runtime = Runtime::new();
+    let at = || runtime.signal(0_f32);
+    let host = host();
+    let mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .w(600.)
+            .items_start()
+            .child(scroll(at()).id("fit").child(column().w(120.).h(30.)))
+            .child(
+                column()
+                    .w(200.)
+                    .h(200.)
+                    .child(column().id("head").h(40.))
+                    .child(scroll(at()).id("list").child(column().h(400.))),
+            )
+            .child(
+                column()
+                    .w(200.)
+                    .h(200.)
+                    .child(column().h(40.))
+                    .child(scroll(at()).id("short").grow().child(column().h(20.)))
+                    .child(column().h(30.)),
+            )
+            .child(
+                column()
+                    .w(200.)
+                    .h(200.)
+                    .child(column().id("held").h(40.).shrink_0())
+                    .child(scroll(at()).id("long").grow().child(column().h(400.))),
+            )
+            .child(
+                row()
+                    .w(300.)
+                    .h(100.)
+                    .child(column().w(80.))
+                    .child(scroll(at()).id("page").grow().child(column().h(300.))),
+            ),
+    );
+    zgx_dom::flush();
+    let document = web_sys::window().unwrap().document().unwrap();
+    let size = |id: &str| {
+        let r = document
+            .get_element_by_id(id)
+            .unwrap_or_else(|| panic!("no #{id}"))
+            .get_bounding_client_rect();
+        (r.width(), r.height())
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 0.02;
+    assert_eq!(size("fit"), (120., 30.));
+    let (head, list) = (size("head").1, size("list").1);
+    assert!(near(head, 18.18) && near(list, 181.82), "{head} {list}");
+    assert_eq!(size("short").1, 130.);
+    assert_eq!(size("held").1, 40.);
+    assert_eq!(size("long").1, 160.);
+    assert_eq!(size("page"), (220., 100.));
     mounted.unmount();
     host.remove();
 }
@@ -1083,4 +1172,45 @@ fn rows_alternating_between_two_shapes_stamp_each_right() {
     b.unmount();
     stamped.remove();
     full.remove();
+}
+
+#[wasm_bindgen_test]
+fn a_views_id_and_classes_are_the_elements_own() {
+    // As the app wrote them, beside zgx's own classes: what a page's CSS
+    // and `querySelector` find.
+    let runtime = Runtime::new();
+    let host = host();
+    let mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .id("sidebar")
+            .class("card  wide")
+            .child(text("Inside").class("note")),
+    );
+    let sidebar = first(&host);
+    assert_eq!(sidebar.id(), "sidebar");
+    assert_eq!(
+        sidebar.get_attribute("data-id"),
+        None,
+        "the id is written once, as the DOM's own"
+    );
+    let class = sidebar.get_attribute("class").unwrap_or_default();
+    let classes: Vec<&str> = class.split_whitespace().collect();
+    assert!(
+        classes.contains(&"card") && classes.contains(&"wide"),
+        "{class}"
+    );
+    // zgx's own (its look's rule) beside them.
+    assert!(
+        classes.iter().any(|c| !["card", "wide"].contains(c)),
+        "zgx's own class kept: {class}"
+    );
+    let note = host.query_selector("#sidebar .note").unwrap();
+    assert_eq!(
+        note.and_then(|n| n.text_content()).as_deref(),
+        Some("Inside")
+    );
+    mounted.unmount();
+    host.remove();
 }

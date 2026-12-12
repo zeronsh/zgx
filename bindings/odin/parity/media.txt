@@ -1,0 +1,393 @@
+# The `media` area (bindings/odin/zgx/media.odin).
+# One line per item: its Odin proc, or an exception with its reason
+# (crates/zgx-c/tests/odin_parity.rs).
+Bitmap.h                                      bitmap_size
+Bitmap.pixels                                 bitmap_pixels
+Bitmap.w                                      bitmap_size
+Canvas.circle                                 canvas_circle
+Canvas.clip                                   canvas_clip
+Canvas.fill                                   canvas_fill
+Canvas.image                                  canvas_image
+Canvas.line                                   canvas_line
+Canvas.measure_text                           canvas_measure_text
+Canvas.rect                                   canvas_rect
+Canvas.restore                                canvas_restore
+Canvas.shadow                                 canvas_shadow
+Canvas.stroke                                 canvas_stroke
+Canvas.text                                   canvas_text
+CanvasImageOptions.fit                        canvas_image.fit
+CanvasImageOptions.opacity                    canvas_image.opacity
+CanvasImageOptions.radius                     canvas_image.radius
+CanvasProps.bg_grid                           bg_grid
+CanvasProps.draw                              draw
+CanvasProps.draw_item                         each_item
+CanvasProps.each                              each_item
+CanvasProps.label                             label
+CanvasProps.view                              canvas_view
+CanvasTextOptions.align                       Text_Style.align
+CanvasTextOptions.baseline                    Text_Style.baseline
+CanvasTextOptions.color                       Text_Style.color
+CanvasTextOptions.font                        Text_Style.font
+CanvasTextOptions.italic                      Text_Style.italic
+CanvasTextOptions.letter_spacing              Text_Style.letter_spacing
+CanvasTextOptions.line_height                 Text_Style.line_height
+CanvasTextOptions.size                        Text_Style.size
+CanvasTextOptions.tabular                     Text_Style.tabular
+CanvasTextOptions.transform                   Text_Style.transform
+CanvasTextOptions.weight                      Text_Style.weight
+CanvasTextOptions.width                       Text_Style.width
+GlassProps.clear                              glass_clear
+GlassProps.corners                            glass_corners
+GlassProps.radius                             glass_radius
+GlassProps.tint                               tint
+GridFill.color                                bg_grid.color
+GridFill.dot                                  bg_grid.mark
+GridFill.lines                                bg_grid.lines
+GridFill.min_step                             bg_grid.min_step
+GridFill.step                                 bg_grid.step
+ImageProps.fallback                           fallback
+ImageProps.label                              label
+ImageProps.on_error                           on_error
+ImageProps.on_load                            on_load
+ImageProps.src                                src
+LayerShaderOptions.fps                        layer_shader_with.fps
+LayerShaderOptions.geometry                   Layer_Inputs.geometry
+LayerShaderOptions.images                     Layer_Inputs.images
+LayerShaderOptions.passes                     Layer_Inputs.passes
+NodeProps.bg_shader                           bg_shader
+NodeProps.layer_bleed                         layer_bleed
+NodeProps.layer_clock                         layer_clock
+NodeProps.layer_on                            layer_on
+NodeProps.layer_params                        layer_params
+NodeProps.layer_reach                         layer_reach
+NodeProps.layer_shader                        layer_shader
+NodeProps.mask                                mask_by
+NodeProps.shader_clock                        shader_clock
+NodeProps.shader_params                       shader_param
+Path.append                                   path_append
+Path.arc                                      path_arc
+Path.close                                    path_close
+Path.cubic                                    path_cubic
+Path.ellipse                                  path_ellipse
+Path.line                                     path_line
+Path.move                                     path_move
+Path.quad                                     path_quad
+Path.rect                                     path_rect
+Path.transform                                path_transform
+RenderCanvasOptions.append                    render_canvas
+RenderCanvasOptions.background                Render_Options.background
+RenderCanvasOptions.file                      render_canvas
+RenderCanvasOptions.format                    Render_Options.format
+RenderCanvasOptions.height                    Render_Options.height
+RenderCanvasOptions.quality                   Render_Options.quality
+RenderCanvasOptions.scale                     Render_Options.scale
+RenderCanvasOptions.width                     Render_Options.width
+RenderCanvasOptions.x                         Render_Options.x
+RenderCanvasOptions.y                         Render_Options.y
+ShaderPass.feedback                           Shader_Pass.feedback
+ShaderPass.format                             Shader_Pass.format
+ShaderPass.name                               Shader_Pass.name
+ShaderPass.once                               Shader_Pass.once
+ShaderPass.scale                              Shader_Pass.scale
+ShaderPass.shader                             Shader_Pass.shader
+ShaderPass.size                               Shader_Pass.size
+ShaderPass.steps                              Shader_Pass.steps
+SvgProps.code                                 svg_code
+SvgProps.label                                label
+SvgProps.src                                  src
+rust:View::canvas_view                        canvas_view
+rust:View::dither                             dither
+rust:View::hollow                             hollow
+rust:View::pixel_snap                         pixel_snap
+rust:View::shader_drive                       layer_params
+rust:View::svg_tint                           tint
+rust:View::with_transformation                transformation
+rust:zgx::compose::animated_image             image
+rust:zgx::compose::animated_image_controlled  playing
+rust:zgx::compose::async_image                src
+rust:zgx::compose::canvas                     canvas
+rust:zgx::compose::gpu_view                   gpu_view
+rust:zgx::compose::image                      image
+rust:zgx::compose::image_signal               src_fn
+rust:zgx::compose::svg                        svg
+rust:zgx::compose::svg_signal                 src_state
+rust:zgx_fx::*                                fx_make
+rust:zgx_fx::FADE                             FX_FADE
+rust:zgx_fx::Fx                               Fx
+rust:zgx_fx::Fx::apply                        not-for-apps: what an element drawing the effect does each frame (ui.fx), a Rust host's own drawing
+rust:zgx_fx::Fx::bleed                        Fx_Info.bleed
+rust:zgx_fx::Fx::drive                        not-for-apps: what an element drawing the effect keeps up each frame (ui.fx), a Rust host's own drawing
+rust:zgx_fx::Fx::fire                         fx_fire
+rust:zgx_fx::Fx::frost                        Fx_Info.frost
+rust:zgx_fx::Fx::is_animated                  Fx_Info.animated
+rust:zgx_fx::Fx::is_idle                      Fx_Info.idle
+rust:zgx_fx::Fx::kind                         Fx_Info.kind
+rust:zgx_fx::Fx::name                         fx_source
+rust:zgx_fx::Fx::rate                         Fx_Info.rate
+rust:zgx_fx::Fx::reach                        Fx_Info.reach
+rust:zgx_fx::Fx::shader                       not-for-apps: the compiled pipeline an element drawing the effect uses (ui.fx); its WGSL is fx_source's
+rust:zgx_fx::Fx::shots                        Fx_Info.one_shot
+rust:zgx_fx::Fx::source                       fx_source
+rust:zgx_fx::Fx::uniforms                     not-for-apps: the uniforms an element drawing the effect writes each frame (ui.fx), a Rust host's own drawing
+rust:zgx_fx::FxExt                            fx
+rust:zgx_fx::FxField                          Fx_Field
+rust:zgx_fx::FxKind                           Fx_Kind
+rust:zgx_fx::FxValue                          Fx_Value
+rust:zgx_fx::SHOTS                            FX_SHOTS
+rust:zgx_fx::Shots                            fx_fire
+rust:zgx_fx::Shots::alive                     Fx_Info.idle
+rust:zgx_fx::Shots::fire                      fx_fire
+rust:zgx_gpu::canvas                          render_canvas
+rust:zgx_gpu::canvas::CanvasCache                  not-for-apps: the renderer's cache of canvas rasters; an app draws with ui.canvas and the window keeps it
+rust:zgx_gpu::canvas::CanvasFonts                  not-for-apps: the fonts the renderer hands a canvas rasterizing its text, as the window shapes its own
+rust:zgx_gpu::canvas::FILE_BUDGET                  render_canvas
+rust:zgx_gpu::canvas::HeadlessCanvases             not-for-apps: what a headless renderer paints canvases with; Odin's headless interface does it
+rust:zgx_gpu::canvas::Placement                    not-for-apps: where the renderer draws a panned raster in its canvas's box
+rust:zgx_gpu::canvas::Raster                       not-for-apps: a raster in the renderer's canvas cache
+rust:zgx_gpu::canvas::TILE_SIZE                    not-for-apps: the renderer's canvas tile size
+rust:zgx_gpu::canvas::jpeg                         render_canvas
+rust:zgx_gpu::canvas::picture                      render_canvas_bitmap
+rust:zgx_gpu::canvas::picture_up_to                render_canvas
+rust:zgx_gpu::canvas::png                          render_canvas
+rust:zgx_gpu::canvas::rasterize                    render_canvas_bitmap
+rust:zgx_gpu::canvas::rasterize_viewed             render_canvas_bitmap
+rust:zgx_gpu::canvas::webp                         render_canvas
+rust:zgx_gpu::check_fill_shader               shader
+rust:zgx_gpu::check_layer_shader              layer_shader
+rust:zgx_gpu::svg                             svg
+rust:zgx_gpu::svg::SvgCache                        not-for-apps: the renderer's cache of SVG rasters; an app shows an SVG with ui.svg
+rust:zgx_gpu::warm_fill_shader                shader
+ui.bitmap                                     bitmap
+ui.canvas                                     canvas
+ui.conic                                      conic
+ui.decode_image                               decode_image
+ui.glass                                      glass
+ui.image                                      image
+ui.image_size                                 image_size
+ui.layer_shader                               layer_shader
+ui.linear                                     linear
+ui.path                                       path
+ui.radial                                     radial
+ui.render_canvas                              render_canvas
+ui.shader                                     shader
+ui.svg                                        svg
+
+rust:zgx::affine                              odin-core: Odin's transforms are [6]f32 matrices (x' = a x + c y + e, as transformation, Text_Style and path_transform take them), composed and inverted with core:math/linalg as any matrix is
+rust:zgx::background                          odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::canvas                              canvas
+rust:zgx::canvas::Brush                              Brush
+rust:zgx::canvas::Brush::conic                       conic
+rust:zgx::canvas::Brush::linear                      linear
+rust:zgx::canvas::Brush::radial                      radial_brush
+rust:zgx::canvas::Canvas                             Canvas
+rust:zgx::canvas::Canvas::clip                       canvas_clip
+rust:zgx::canvas::Canvas::commands                   not-for-apps: the commands a renderer reads back to draw a canvas; an app records them with the canvas_* procs
+rust:zgx::canvas::Canvas::extend                     each_item
+rust:zgx::canvas::Canvas::fill                       canvas_fill
+rust:zgx::canvas::Canvas::fill_rule                  canvas_fill
+rust:zgx::canvas::Canvas::image                      canvas_image
+rust:zgx::canvas::Canvas::layer                      not-for-apps: a renderer's split of a drawing into layers around its text, which it draws one over another
+rust:zgx::canvas::Canvas::layers                     not-for-apps: a renderer's split of a drawing into layers around its text, which it draws one over another
+rust:zgx::canvas::Canvas::new                        canvas
+rust:zgx::canvas::Canvas::parts                      not-for-apps: the parts a renderer draws again apart (each_item's items, which an app draws with each_item)
+rust:zgx::canvas::Canvas::raster_text                not-for-apps: the flag the window sets on a canvas that pans and zooms (canvas_view's), whose text it then draws into the raster; an app asks for it with canvas_view
+rust:zgx::canvas::Canvas::rasters_text               not-for-apps: what a renderer reads to rasterize a drawing's text (canvas_view asked for it)
+rust:zgx::canvas::Canvas::restore                    canvas_restore
+rust:zgx::canvas::Canvas::shadow                     canvas_shadow
+rust:zgx::canvas::Canvas::stroke                     canvas_stroke
+rust:zgx::canvas::Canvas::text                       canvas_text
+rust:zgx::canvas::Canvas::text_after                 not-for-apps: where a renderer finds a drawing's texts among its shapes, as it draws them
+rust:zgx::canvas::Canvas::text_clips                 not-for-apps: the clips a renderer cuts a drawing's texts by, as it draws them
+rust:zgx::canvas::Canvas::text_transform             not-for-apps: the matrix a renderer maps a drawn text by (canvas_text's Text_Style.transform gave it)
+rust:zgx::canvas::Canvas::text_transformed           canvas_text
+rust:zgx::canvas::Canvas::texts                      not-for-apps: a drawing's texts as a renderer reads them back to shape and draw
+rust:zgx::canvas::Canvas::texts_last                 not-for-apps: whether a renderer may draw a drawing's texts over all its shapes at once
+rust:zgx::canvas::Canvas::texts_transformed          not-for-apps: whether a renderer must map any of a drawing's texts by a matrix
+rust:zgx::canvas::CanvasLayer                        not-for-apps: a renderer's layer of a drawing, split around its text
+rust:zgx::canvas::CanvasPart                         not-for-apps: a part a renderer draws again apart (an each_item item)
+rust:zgx::canvas::CanvasText                         Text_Style
+rust:zgx::canvas::CanvasText::origin                 not-for-apps: where a renderer puts a shaped text's top left (Text_Style's align and baseline say it)
+rust:zgx::canvas::CanvasText::wrap                   Text_Style.width
+rust:zgx::canvas::Draw                               not-for-apps: one recorded command, as a renderer reads it back
+rust:zgx::canvas::FillRule                           canvas_fill
+rust:zgx::canvas::GradientStop                       linear
+rust:zgx::canvas::LineCap                            Line_Cap
+rust:zgx::canvas::LineJoin                           Line_Join
+rust:zgx::canvas::Path                               Path
+rust:zgx::canvas::Path::builder                      path
+rust:zgx::canvas::Path::ellipse                      path_ellipse
+rust:zgx::canvas::Path::line                         path_line
+rust:zgx::canvas::Path::rectangle                    path_rect
+rust:zgx::canvas::Path::rounded_rect                 path_rect
+rust:zgx::canvas::Path::segments                     not-for-apps: a built path's segments as a renderer reads them back to rasterize
+rust:zgx::canvas::Path::shape                        not-for-apps: the plain shape a renderer may draw a path as, without rasterizing it
+rust:zgx::canvas::PathBuilder                        path
+rust:zgx::canvas::PathBuilder::append                path_append
+rust:zgx::canvas::PathBuilder::arc                   path_arc
+rust:zgx::canvas::PathBuilder::build                 path
+rust:zgx::canvas::PathBuilder::close                 path_close
+rust:zgx::canvas::PathBuilder::cubic_to              path_cubic
+rust:zgx::canvas::PathBuilder::ellipse               path_ellipse
+rust:zgx::canvas::PathBuilder::line_to               path_line
+rust:zgx::canvas::PathBuilder::move_to               path_move
+rust:zgx::canvas::PathBuilder::quadratic_to          path_quad
+rust:zgx::canvas::PathBuilder::rounded_rect          path_rect
+rust:zgx::canvas::PathBuilder::transform             path_transform
+rust:zgx::canvas::Point                              odin-core: Odin passes a point as its two floats, x and y (or a [2]f32), as every canvas_* and path_* proc takes it
+rust:zgx::canvas::Segment                            not-for-apps: a built path's segment as a renderer reads it back
+rust:zgx::canvas::Shape                              not-for-apps: the plain shape a renderer may draw a path as, without rasterizing it
+rust:zgx::canvas::Stroke                             Line_Options
+rust:zgx::canvas::TextAnchor                         Text_Align
+rust:zgx::canvas::TextBaseline                       Text_Baseline
+rust:zgx::canvas::TextClip                           not-for-apps: a clip a renderer cuts a drawn text by
+rust:zgx::canvas::drawing_for                        render_canvas
+rust:zgx::canvas::measure_text                       canvas_measure_text
+rust:zgx::canvas::measure_text_in                    canvas_measure_text
+rust:zgx::decoration                          gradient
+rust:zgx::decoration::Background                     bg_image
+rust:zgx::decoration::BorderStyle                    border_style
+rust:zgx::decoration::Corners                        corners
+rust:zgx::decoration::Corners::all                   rounded
+rust:zgx::decoration::Decoration                     corners
+rust:zgx::decoration::FillShader                     Shader
+rust:zgx::decoration::FillShader::fps                shader
+rust:zgx::decoration::FillShader::id                 not-for-apps: what renderers key a shader's compiled pipeline by
+rust:zgx::decoration::FillShader::inputs             layer_shader_with
+rust:zgx::decoration::FillShader::new                shader
+rust:zgx::decoration::FillShader::reads_backdrop     not-for-apps: what a renderer reads of a layer shader's source to give it the backdrop
+rust:zgx::decoration::FillShader::reads_window       not-for-apps: what a renderer reads of a layer shader to draw it where it is in the window
+rust:zgx::decoration::FillShader::runs_each_frame    not-for-apps: what a renderer reads of a layer shader to draw it every frame
+rust:zgx::decoration::FillShader::source             shader
+rust:zgx::decoration::FillShader::with_inputs        layer_shader_with
+rust:zgx::decoration::Gradient                       gradient
+rust:zgx::decoration::PassFormat                     Pass_Format
+rust:zgx::decoration::PassSize                       Shader_Pass.size
+rust:zgx::decoration::RadialStops                    radial
+rust:zgx::decoration::ShaderInputs                   Layer_Inputs
+rust:zgx::decoration::ShaderPass                     Shader_Pass
+rust:zgx::decoration::ShaderUniforms                 not-for-apps: the uniforms the scene writes for a node's shader each frame (shader_param and layer_param set them)
+rust:zgx::decoration::color_filter_shader            hue_rotate
+rust:zgx::decoration::declare_layer_shader           layer_shader
+rust:zgx::decoration::declared_layer_shaders         not-for-apps: what renderers read to compile declared layer shaders ahead of their first draw
+rust:zgx::decoration::geometry_tag                   geometry
+rust:zgx::decoration::layer_shaders_declared         not-for-apps: what renderers read to compile declared layer shaders ahead of their first draw
+rust:zgx::decoration::radial_shader                  radial
+rust:zgx::decoration::radial_uniforms                radial
+rust:zgx::glass                               glass
+rust:zgx::glass::GlassPane                           not-for-apps: a host's handle on the system's glass view it made for a glass element, which Odin's glass makes and the window keeps
+rust:zgx::glass::GlassStyle                          glass
+rust:zgx::glass::GlassStyle::drawn                   not-for-apps: the drawn glass's numbers where the system has none, measured against the system's own
+rust:zgx::glass::GlassStyle::material_source         not-for-apps: the drawn material's shader source, for zgx's own tests of every shader
+rust:zgx::glass::GlassVariant                        glass_clear
+rust:zgx::gpu_view                            gpu_view
+rust:zgx::gpu_view::GpuFrame                         Gpu_Frame
+rust:zgx::gpu_view::GpuView                          Gpu_View
+rust:zgx::gpu_view::GpuView::animate                 gpu_view_animate
+rust:zgx::gpu_view::GpuView::animating               gpu_view_animate
+rust:zgx::gpu_view::GpuView::id                      Gpu_View
+rust:zgx::gpu_view::GpuView::invalidate              gpu_view_invalidate
+rust:zgx::gpu_view::GpuView::new                     gpu_view_new
+rust:zgx::gpu_view::GpuView::opaque                  gpu_view_set_opaque
+rust:zgx::gpu_view::GpuView::painter                 gpu_view_new
+rust:zgx::gpu_view::GpuView::set_opaque              gpu_view_set_opaque
+rust:zgx::gpu_view::any_mounted                      not-for-apps: what a host reads to hand a window showing GPU views to the GPU's renderer
+rust:zgx::gpu_view::painter                          not-for-apps: a renderer's lookup of a view's painter, to draw its frame
+rust:zgx::gpu_view::plane_frames                     not-for-apps: what a host reads to draw frames a renderer shows on planes of their own
+rust:zgx::gpu_view::planed                           not-for-apps: whether a renderer shows a view's box on a plane of its own (the renderer's to say)
+rust:zgx::gpu_view::set_planed                       not-for-apps: a renderer telling the scene it shows a view's box on a plane of its own
+rust:zgx::image                               image
+rust:zgx::image::AHEAD_MOST                          not-for-apps: how many decodes a virtual list asks for ahead of the rows it builds; ui.list does it for its rows' pictures
+rust:zgx::image::Ahead                               not-for-apps: a decode a virtual list asks for ahead of the rows it builds; ui.list does it for its rows' pictures
+rust:zgx::image::Decode                              decode_image
+rust:zgx::image::DecodeScaled                        decode_image
+rust:zgx::image::Decoding                            decode
+rust:zgx::image::Held                                not-for-apps: pixels a renderer holds decoded at the size it draws them
+rust:zgx::image::Holders                             not-for-apps: what a renderer asks of an image before freeing its texture
+rust:zgx::image::ImageData                           Bitmap
+rust:zgx::image::ImageData::animated                 image
+rust:zgx::image::ImageData::animation                image
+rust:zgx::image::ImageData::bytes                    not-for-apps: what a cache counts an image against its budget, the host's image budget for Odin's pictures
+rust:zgx::image::ImageData::characters               characters
+rust:zgx::image::ImageData::decode_ahead             not-for-apps: a decode a virtual list asks for ahead of the rows it builds; ui.list does it for its rows' pictures
+rust:zgx::image::ImageData::decoding                 decode
+rust:zgx::image::ImageData::dither                   dither
+rust:zgx::image::ImageData::dithered                 dither
+rust:zgx::image::ImageData::effect                   dither
+rust:zgx::image::ImageData::gpu_frame                not-for-apps: a GPU view's frame as a renderer draws it from the view's texture
+rust:zgx::image::ImageData::height                   bitmap_size
+rust:zgx::image::ImageData::holders                  not-for-apps: what a renderer asks of an image before freeing its texture
+rust:zgx::image::ImageData::id                       not-for-apps: what renderers key a picture's GPU upload by
+rust:zgx::image::ImageData::is_premultiplied         not-for-apps: whether pixels came premultiplied from a renderer's readback; bitmap_pixels gives them straight
+rust:zgx::image::ImageData::keeps_file               not-for-apps: whether a picture keeps its file and decodes as drawn, which decode governs
+rust:zgx::image::ImageData::kept                     decode_image
+rust:zgx::image::ImageData::kept_scaled              decode_image
+rust:zgx::image::ImageData::new                      bitmap_rgba
+rust:zgx::image::ImageData::new_premultiplied        not-for-apps: a renderer's premultiplied readback; render_canvas_bitmap hands Odin a drawing's as a bitmap
+rust:zgx::image::ImageData::on_demand                bitmap_rgba
+rust:zgx::image::ImageData::on_demand_premultiplied  not-for-apps: a renderer's premultiplied frame made when read; render_canvas_bitmap hands Odin a drawing's as a bitmap
+rust:zgx::image::ImageData::paint_bounds             not-for-apps: where a renderer paints a transformed picture in its box (transformation gave the matrix)
+rust:zgx::image::ImageData::paint_transform          not-for-apps: the matrix a renderer paints a picture by in its box (transformation gave it)
+rust:zgx::image::ImageData::pixels                   bitmap_pixels
+rust:zgx::image::ImageData::pixels_arc               bitmap_pixels
+rust:zgx::image::ImageData::pixels_at                not-for-apps: pixels a renderer asks for at the size it draws them
+rust:zgx::image::ImageData::pixels_now               bitmap_pixels
+rust:zgx::image::ImageData::set_decoding             decode
+rust:zgx::image::ImageData::transform                transformation
+rust:zgx::image::ImageData::transformed              transformation
+rust:zgx::image::ImageData::width                    bitmap_size
+rust:zgx::image::ImageEffect                         dither
+rust:zgx::image::ImageEffect::size                   dither
+rust:zgx::image::ImageRendering                      image_rendering
+rust:zgx::image::ImageSlice                          slice
+rust:zgx::image::ImageSlice::new                     slice
+rust:zgx::image::SYNC_PIXELS                         decode
+rust:zgx::image::ahead_room                          not-for-apps: whether a virtual list may ask for another decode ahead; ui.list does it for its rows' pictures
+rust:zgx::image::decoded_budget                      not-for-apps: the window's budget for decoded pictures, which the desktop host sets from the screen's size
+rust:zgx::image::decoded_bytes                       not-for-apps: what decoded pictures hold now, against the budget the desktop host sets
+rust:zgx::image::decodes                             not-for-apps: a count of decodes for zgx's tests and benches
+rust:zgx::image::fitted_size                         not-for-apps: the texture size a renderer decodes a picture to for its drawn size
+rust:zgx::image::premultiply                         not-for-apps: the renderer's premultiplying of straight pixels as it uploads them
+rust:zgx::image::release_decoded                     not-for-apps: the desktop host giving back decoded pictures once a renderer holds them as textures
+rust:zgx::image::set_decoded_budget                  not-for-apps: the window's budget for decoded pictures, which the desktop host sets from the screen's size
+rust:zgx::image::set_decoded_wake                    not-for-apps: how a host learns to draw again when pixels a renderer waited for are decoded
+rust:zgx::image::set_decoder_rest                    not-for-apps: the desktop host's allocator hook run as the decoding thread rests
+rust:zgx::image::set_whole_frames_on_this_thread     not-for-apps: a host's choice that a thread's frames (a test's, a capture's) wait for every picture
+rust:zgx::image::whole_frames_on_this_thread         not-for-apps: a host's choice that a thread's frames (a test's, a capture's) wait for every picture
+rust:zgx::image_cache                         not-for-apps: a Rust host's async loader (futures over its own fetch); Odin's image src loads files and URLs through the host's cache, telling it with on_load and on_error
+rust:zgx::native_surface                      not-for-apps: macOS CoreVideo frames a Rust host (zgx-video) hands the scene; Odin plays video with the video procs and shows its pictures as bitmaps
+rust:zgx::shader_drive                        layer_params
+rust:zgx::shader_drive::ShaderDrive                  layer_params
+rust:zgx::shader_drive::ShaderDrive::apply           not-for-apps: the scene putting a drive's uniforms on its node each frame
+rust:zgx::shader_drive::ShaderTokens                 layer_param
+rust:zgx::shader_drive::attach                       layer_params
+rust:zgx::shader_drive::attach_themed                layer_param
+rust:zgx::svg                                 svg
+rust:zgx::svg::SvgData                               svg
+rust:zgx::svg::SvgData::bytes                        svg_code
+rust:zgx::svg::SvgData::current_color                tint_current
+rust:zgx::svg::SvgData::follows_text_color           tint_current
+rust:zgx::svg::SvgData::new                          svg_code
+rust:zgx::svg::SvgData::paint_bounds                 not-for-apps: where a renderer paints a transformed SVG in its box (transformation gave the matrix)
+rust:zgx::svg::SvgData::paint_transform              not-for-apps: the matrix a renderer paints an SVG by in its box (transformation gave it)
+rust:zgx::svg::SvgData::same_pixels                  not-for-apps: whether a renderer may reuse an SVG's raster for another
+rust:zgx::svg::SvgData::source_id                    not-for-apps: what renderers key an SVG's raster by
+rust:zgx::svg::SvgData::tint                         tint
+rust:zgx::svg::SvgData::tinted                       tint
+rust:zgx::svg::SvgData::transform                    transformation
+rust:zgx::svg::SvgData::transformed                  transformation
+rust:zgx::animation                                  image
+rust:zgx::animation::Animation                       image
+rust:zgx::animation::Animation::at                   not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::bytes                not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::cycle_duration       image
+rust:zgx::animation::Animation::frame                not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::frames               not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::is_empty             not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::is_streamed          not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::len                  not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::loop_count           image
+rust:zgx::animation::Animation::new                  not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::streamed             not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Frame                           not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::FrameStream                     not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::LoopCount                       image

@@ -56,12 +56,18 @@ def main():
             window = xdo("search", "--onlyvisible", "--pid", app.pid).splitlines()[0]
             xdo("windowactivate", "--sync", window)
             x, y, width, height = map(float, bounds.groups())
+            # Each activation's line, waited for: a fixed fifth of a second
+            # was too little with the other probes starting beside this one
+            # (the click counted, the Return not yet).
+            def activated(count):
+                deadline = time.monotonic() + 10
+                while f"RICH_LINK count={count}" not in log_path.read_text():
+                    assert time.monotonic() < deadline and app.poll() is None, log_path.read_text()
+                    time.sleep(.05)
             xdo("mousemove", "--window", window, int(x+8), int(y+height/2), "click", 1)
-            time.sleep(.2)
-            assert "RICH_LINK count=1" in log_path.read_text(), log_path.read_text()
+            activated(1)
             xdo("key", "--clearmodifiers", "Return")
-            time.sleep(.2)
-            assert "RICH_LINK count=2" in log_path.read_text(), log_path.read_text()
+            activated(2)
             from PIL import ImageGrab
             image = ImageGrab.grab(xdisplay=display)
             image.save(args.output / "rich-text.png")

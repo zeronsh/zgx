@@ -1,7 +1,6 @@
 //! A frame's backdrop blur timed pass by pass (`debug_time_passes`): each
 //! part reported in the order it ran, the pixels the same as untimed, and
 //! nothing reported while off.
-#![cfg(target_os = "macos")]
 use zgx::{compose::prelude::*, style::rgb, widgets::Ui};
 use zgx_gpu::GpuRenderer;
 

@@ -8,7 +8,7 @@
 //! then, if it likes: "loading" until they come); the rows are virtual, so
 //! a tree of thousands builds only what shows.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
@@ -16,7 +16,7 @@ use std::{
 use zgx::{
     compose::{Context, NodeHandle, View, component, div, text, text_signal, virtual_list},
     input::{EventPhase, InputEvent, Key, PointerButton},
-    reactive::Signal,
+    reactive::{Effect, Signal, WeakRuntime},
     scene::{Color, Direction},
     semantics::Role,
     style::{Styled, Styles},
@@ -78,16 +78,179 @@ struct Row {
 }
 
 /// The rows showing: the roots, and the children of each open item.
-fn rows(children: &dyn Fn(Option<&str>) -> TreeChildren, open: &HashSet<String>) -> Vec<Row> {
-    fn walk(
-        children: &dyn Fn(Option<&str>) -> TreeChildren,
-        open: &HashSet<String>,
+#[derive(Default)]
+struct TreeRows {
+    rows: Vec<Row>,
+    indices: HashMap<String, usize>,
+}
+
+impl TreeRows {
+    fn index(&self, id: &str) -> Option<usize> {
+        self.indices.get(id).copied()
+    }
+
+    fn children_of(&self, parent: Option<&str>) -> Option<(std::ops::Range<usize>, usize)> {
+        let Some(id) = parent else {
+            return Some((0..self.rows.len(), 1));
+        };
+        let index = self.index(id)?;
+        let row = &self.rows[index];
+        if !row.open {
+            return None;
+        }
+        let start = index + 1;
+        let end = start
+            + self.rows[start..]
+                .iter()
+                .take_while(|r| r.level > row.level)
+                .count();
+        Some((start..end, row.level + 1))
+    }
+
+    fn replace(
+        &mut self,
+        range: std::ops::Range<usize>,
+        rows: Vec<Row>,
+        watches: &mut HashMap<String, Effect>,
+    ) {
+        let start = range.start;
+        let removed = range.len();
+        let added = rows.len();
+        for row in &self.rows[range.clone()] {
+            self.indices.remove(&row.item.id);
+            if row.open {
+                watches.remove(&row.item.id);
+            }
+        }
+        drop(self.rows.splice(range, rows));
+        let end = start + added;
+        for (i, row) in self.rows[start..end].iter().enumerate() {
+            self.indices.insert(row.item.id.clone(), start + i);
+        }
+        if added != removed {
+            for (i, row) in self.rows[end..].iter().enumerate() {
+                *self.indices.get_mut(&row.item.id).unwrap() = end + i;
+            }
+        }
+    }
+}
+
+type Children = dyn Fn(Option<&str>) -> TreeChildren;
+
+struct TreeBranches {
+    shown: Signal<TreeRows>,
+    children: Rc<Children>,
+    reload_roots: Signal<()>,
+    initial_children: Cell<Option<TreeChildren>>,
+    runtime: WeakRuntime,
+    open: RefCell<HashSet<String>>,
+    watches: RefCell<HashMap<String, Effect>>,
+}
+
+impl TreeBranches {
+    fn watch_roots(self: &Rc<Self>) -> Effect {
+        let branches = Rc::downgrade(self);
+        self.runtime.upgrade().unwrap().effect(move || {
+            if let Some(branches) = branches.upgrade() {
+                branches.reload_roots.get();
+                let children = (branches.children)(None);
+                branches.replace_children(None, children);
+            }
+        })
+    }
+
+    // Read once inside the new subscription. The caller folds these first
+    // children into the same splice as their parent. Later reads update
+    // just this branch.
+    fn subscribe(self: &Rc<Self>, id: String) -> (Effect, TreeChildren) {
+        let weak = Rc::downgrade(self);
+        let mut first = true;
+        let effect = self.runtime.upgrade().unwrap().effect_now(move || {
+            if let Some(branches) = weak.upgrade() {
+                let children = (branches.children)(Some(&id));
+                if std::mem::take(&mut first) {
+                    branches.initial_children.set(Some(children));
+                } else {
+                    branches.replace_children(Some(&id), children);
+                }
+            }
+        });
+        (effect, self.initial_children.take().unwrap())
+    }
+
+    fn set_open(self: &Rc<Self>, next: HashSet<String>) {
+        let previous = self.open.replace(next);
+        let open = self.open.borrow();
+        self.shown.mutate(|shown| {
+            let mut changed = false;
+            let mut watches = self.watches.borrow_mut();
+            for id in previous.difference(&open) {
+                if let Some((range, _)) = shown.children_of(Some(id)) {
+                    let index = range.start - 1;
+                    shown.rows[index].open = false;
+                    watches.remove(id);
+                    shown.replace(range, Vec::new(), &mut watches);
+                    changed = true;
+                }
+            }
+            changed
+        });
+        for id in open.difference(&previous) {
+            if self.shown.mutate(|shown| {
+                let Some(i) = shown.index(id) else {
+                    return false;
+                };
+                let row = &mut shown.rows[i];
+                if !row.item.parent || row.open {
+                    return false;
+                }
+                row.open = true;
+                true
+            }) {
+                let (effect, children) = self.subscribe(id.clone());
+                self.watches.borrow_mut().insert(id.clone(), effect);
+                self.replace_children(Some(id), children);
+            }
+        }
+    }
+
+    fn replace_children(self: &Rc<Self>, parent: Option<&str>, children: TreeChildren) {
+        let Some((range, level)) = self.shown.with_untracked(|shown| shown.children_of(parent))
+        else {
+            return;
+        };
+        let mut rows = Vec::new();
+        let mut subscriptions = Vec::new();
+        self.flatten(parent, level, children, &mut rows, &mut subscriptions);
+        let moved = parent.is_some()
+            && self.shown.with_untracked(|shown| {
+                rows.iter()
+                    .any(|r| shown.index(&r.item.id).is_some_and(|i| !range.contains(&i)))
+            });
+        if moved {
+            // The destination ran before the old parent. Reconcile moves
+            // (including swaps) against a single snapshot of the roots.
+            self.reload_roots.mutate(|_| true);
+            return;
+        }
+        self.shown.mutate(|shown| {
+            let mut watches = self.watches.borrow_mut();
+            shown.replace(range, rows, &mut watches);
+            watches.extend(subscriptions);
+            true
+        });
+    }
+
+    fn flatten(
+        self: &Rc<Self>,
         parent: Option<&str>,
         level: usize,
-        out: &mut Vec<Row>,
+        children: TreeChildren,
+        rows: &mut Vec<Row>,
+        watches: &mut Vec<(String, Effect)>,
     ) {
-        match children(parent) {
-            TreeChildren::Loading => out.push(Row {
+        let TreeChildren::Ready(items) = children else {
+            rows.push(Row {
                 item: TreeItem::leaf(format!("{}\u{0}loading", parent.unwrap_or("")), "Loading…"),
                 level,
                 open: false,
@@ -95,36 +258,112 @@ fn rows(children: &dyn Fn(Option<&str>) -> TreeChildren, open: &HashSet<String>)
                 siblings: 1,
                 parent: parent.map(str::to_owned),
                 loading: true,
-            }),
-            TreeChildren::Ready(items) => {
-                let n = items.len();
-                for (i, item) in items.into_iter().enumerate() {
-                    let is_open = item.parent && open.contains(&item.id);
-                    let id = item.id.clone();
-                    out.push(Row {
-                        item,
-                        level,
-                        open: is_open,
-                        position: i + 1,
-                        siblings: n,
-                        parent: parent.map(str::to_owned),
-                        loading: false,
-                    });
-                    if is_open {
-                        walk(children, open, Some(&id), level + 1, out);
-                    }
-                }
+            });
+            return;
+        };
+        let siblings = items.len();
+        for (i, item) in items.into_iter().enumerate() {
+            let open = item.parent && self.open.borrow().contains(&item.id);
+            let branch = open.then(|| item.id.clone());
+            rows.push(Row {
+                item,
+                level,
+                open,
+                position: i + 1,
+                siblings,
+                parent: parent.map(str::to_owned),
+                loading: false,
+            });
+            if let Some(id) = branch {
+                let (effect, children) = self.subscribe(id.clone());
+                self.flatten(Some(&id), level + 1, children, rows, watches);
+                watches.push((id, effect));
             }
         }
     }
-    let mut out = Vec::new();
-    walk(children, open, None, 1, &mut out);
-    out
 }
 
 /// A row's height, and how far each level indents.
 const ROW: f32 = 26.;
 const INDENT: f32 = 16.;
+
+enum TreeAction {
+    Select(String),
+    SetOpen(String, bool),
+    Activate(String),
+    Keep,
+}
+
+impl TreeRows {
+    fn key_action(
+        &self,
+        key: &Key,
+        selected: Option<&str>,
+        direction: Direction,
+        search: &RefCell<(String, Instant)>,
+        typeahead: bool,
+    ) -> Option<TreeAction> {
+        let rows = &self.rows;
+        if rows.is_empty() {
+            return None;
+        }
+        let at = selected.and_then(|id| self.index(id));
+        let current = at.map(|i| &rows[i]);
+        let select = |i: usize| TreeAction::Select(rows[i].item.id.clone());
+        let (open, close) = if direction == Direction::Rtl {
+            (Key::ArrowLeft, Key::ArrowRight)
+        } else {
+            (Key::ArrowRight, Key::ArrowLeft)
+        };
+        let action = match key {
+            Key::ArrowDown => select(at.map_or(0, |i| (i + 1).min(rows.len() - 1))),
+            Key::ArrowUp => select(at.map_or(0, |i| i.saturating_sub(1))),
+            Key::Home => select(0),
+            Key::End => select(rows.len() - 1),
+            k if *k == open => match current {
+                Some(r) if r.item.parent && !r.open => TreeAction::SetOpen(r.item.id.clone(), true),
+                Some(r) if r.item.parent => at
+                    .filter(|i| i + 1 < rows.len())
+                    .map_or(TreeAction::Keep, |i| select(i + 1)),
+                _ => TreeAction::Keep,
+            },
+            k if *k == close => match current {
+                Some(r) if r.item.parent && r.open => TreeAction::SetOpen(r.item.id.clone(), false),
+                Some(r) => r
+                    .parent
+                    .as_deref()
+                    .and_then(|id| self.index(id))
+                    .map_or(TreeAction::Keep, select),
+                None => TreeAction::Keep,
+            },
+            Key::Enter => current
+                .filter(|r| !r.loading)
+                .map_or(TreeAction::Keep, |r| {
+                    TreeAction::Activate(r.item.id.clone())
+                }),
+            Key::Character(typed) if typeahead => {
+                let mut search = search.borrow_mut();
+                let now = Instant::now();
+                if now.duration_since(search.1) > Duration::from_millis(750) {
+                    search.0.clear();
+                }
+                search.0.push_str(&typed.to_lowercase());
+                search.1 = now;
+                let start = at.map_or(0, |i| i + usize::from(search.0.chars().count() == 1));
+                let n = rows.len();
+                (0..n)
+                    .map(|i| (start + i) % n)
+                    .find(|&i| {
+                        let row = &rows[i];
+                        !row.loading && row.item.label.to_lowercase().starts_with(&search.0)
+                    })
+                    .map_or(TreeAction::Keep, select)
+            }
+            _ => return None,
+        };
+        Some(action)
+    }
+}
 
 /// A tree of what `children` gives for each item (`None`: the roots), its
 /// open items' ids in `open` and the chosen one in `selected`, both
@@ -145,13 +384,23 @@ pub fn tree(
         // gave one (`FollowedLabel::around`).
         let followed = zgx::compose::FollowedLabel::take(cx);
         let runtime = cx.runtime();
-        let shown = runtime.signal(Vec::<Row>::new());
+        let shown = runtime.signal(TreeRows::default());
         {
-            let (children, open, shown) = (children.clone(), open.clone(), shown.clone());
-            cx.retain(runtime.effect(move || {
-                let open: HashSet<String> = open.get().into_iter().collect();
-                shown.set(rows(&*children, &open));
+            let branches = Rc::new(TreeBranches {
+                shown: shown.clone(),
+                children: children.clone(),
+                reload_roots: runtime.signal(()),
+                initial_children: Cell::new(None),
+                runtime: runtime.downgrade(),
+                open: RefCell::default(),
+                watches: RefCell::default(),
+            });
+            let open = open.clone();
+            let state = branches.clone();
+            cx.retain(runtime.effect_now(move || {
+                state.set_open(open.get().into_iter().collect());
             }));
+            cx.retain(branches.watch_roots());
         }
         let offset = runtime.signal(0_f32);
         let tree_node: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
@@ -189,9 +438,7 @@ pub fn tree(
             cx.retain(runtime.effect(move || {
                 let id = selected.get();
                 mounted.with(|_| ());
-                let index = id
-                    .as_ref()
-                    .and_then(|id| shown.with(|rows| rows.iter().position(|r| r.item.id == *id)));
+                let index = id.as_ref().and_then(|id| shown.with(|rows| rows.index(id)));
                 let Some(handle) = tree_node.borrow().clone() else {
                     return;
                 };
@@ -211,20 +458,30 @@ pub fn tree(
                         offset.set(top + ROW - height);
                     }
                 }
-                let target = id.and_then(|id| row_nodes.borrow().get(&id).map(NodeHandle::node));
+                let target = id.and_then(|id| {
+                    row_nodes
+                        .borrow()
+                        .get(&id)
+                        .filter(|n| n.is_mounted())
+                        .map(NodeHandle::node)
+                });
                 handle.update_semantics(|node| node.active_descendant = target);
                 // Each row's place: its level, and where among its siblings.
-                let nodes = row_nodes.borrow();
-                shown.with(|rows| {
-                    for r in rows {
-                        if let Some(n) = nodes.get(&r.item.id) {
-                            n.update_semantics(|node| {
-                                node.level = Some(r.level);
-                                node.position_in_set = Some(r.position);
-                                node.size_of_set = Some(r.siblings);
+                shown.with(|shown| {
+                    row_nodes.borrow_mut().retain(|id, handle| {
+                        if !handle.is_mounted() {
+                            return false;
+                        }
+                        if let Some(i) = shown.index(id) {
+                            let row = &shown.rows[i];
+                            handle.update_semantics(|node| {
+                                node.level = Some(row.level);
+                                node.position_in_set = Some(row.position);
+                                node.size_of_set = Some(row.siblings);
                             });
                         }
-                    }
+                        true
+                    });
                 });
             }));
         }
@@ -241,7 +498,7 @@ pub fn tree(
             move |index: Signal<usize>, key: String, _: &mut Context| {
                 let row = {
                     let (shown, index) = (shown.clone(), index.clone());
-                    move || shown.with(|rows| rows.get(index.get()).cloned())
+                    move || shown.with(|rows| rows.rows.get(index.get()).cloned())
                 };
                 let current = row().unwrap_or_else(|| Row {
                     item: TreeItem::leaf(key.clone(), ""),
@@ -351,8 +608,15 @@ pub fn tree(
             offset,
             ROW,
             6,
-            move || count.with(Vec::len),
-            move |i| keys.with(|rows| rows.get(i).map(|r| r.item.id.clone()).unwrap_or_default()),
+            move || count.with(|shown| shown.rows.len()),
+            move |i| {
+                keys.with(|rows| {
+                    rows.rows
+                        .get(i)
+                        .map(|r| r.item.id.clone())
+                        .unwrap_or_default()
+                })
+            },
             row_view,
         );
         let (key_shown, key_selected, key_toggle, key_activate) = (
@@ -376,92 +640,34 @@ pub fn tree(
                     // Focused with nothing chosen: the first item is current.
                     if matches!(cx.event, InputEvent::Focus)
                         && key_selected.with_untracked(Option::is_none)
-                        && let Some(first) = key_shown.with_untracked(|r| r.first().cloned())
+                        && let Some(first) = key_shown
+                            .with_untracked(|shown| shown.rows.first().map(|r| r.item.id.clone()))
                     {
-                        key_selected.set(Some(first.item.id));
+                        key_selected.set(Some(first));
                     }
                     return;
                 };
-                let rows = key_shown.with_untracked(Clone::clone);
-                if rows.is_empty() {
-                    return;
-                }
-                let at = key_selected
-                    .with_untracked(Clone::clone)
-                    .and_then(|id| rows.iter().position(|r| r.item.id == id));
-                let rtl = key_tree
+                let direction = key_tree
                     .borrow()
                     .as_ref()
                     .and_then(NodeHandle::scene)
-                    .is_some_and(|scene| {
-                        scene.borrow().direction(cx.current_target) == Direction::Rtl
+                    .map_or(Direction::Ltr, |scene| {
+                        scene.borrow().direction(cx.current_target)
                     });
-                let (open_key, close_key) = if rtl {
-                    (Key::ArrowLeft, Key::ArrowRight)
-                } else {
-                    (Key::ArrowRight, Key::ArrowLeft)
-                };
-                let go = |i: usize| {
-                    key_selected.set(Some(rows[i].item.id.clone()));
-                };
-                let current = at.map(|i| &rows[i]);
-                match key {
-                    Key::ArrowDown => go(at.map_or(0, |i| (i + 1).min(rows.len() - 1))),
-                    Key::ArrowUp => go(at.map_or(0, |i| i.saturating_sub(1))),
-                    Key::Home => go(0),
-                    Key::End => go(rows.len() - 1),
-                    k if *k == open_key => match current {
-                        Some(r) if r.item.parent && !r.open => key_toggle(&r.item.id, Some(true)),
-                        Some(r) if r.item.parent => {
-                            if let Some(i) = at.filter(|i| i + 1 < rows.len()) {
-                                go(i + 1);
-                            }
-                        }
-                        _ => {}
-                    },
-                    k if *k == close_key => match current {
-                        Some(r) if r.item.parent && r.open => key_toggle(&r.item.id, Some(false)),
-                        Some(r) => {
-                            if let Some(p) = r
-                                .parent
-                                .as_ref()
-                                .and_then(|p| rows.iter().position(|x| x.item.id == *p))
-                            {
-                                go(p);
-                            }
-                        }
-                        None => {}
-                    },
-                    Key::Enter => {
-                        if let Some(r) = current.filter(|r| !r.loading) {
-                            key_activate(&r.item.id);
-                        }
+                let typeahead = !(modifiers.meta || modifiers.control || modifiers.alt);
+                let action = key_selected.with_untracked(|selected| {
+                    key_shown.with_untracked(|shown| {
+                        shown.key_action(key, selected.as_deref(), direction, &search, typeahead)
+                    })
+                });
+                match action {
+                    Some(TreeAction::Select(id)) => {
+                        key_selected.set(Some(id));
                     }
-                    Key::Character(typed)
-                        if !(modifiers.meta || modifiers.control || modifiers.alt) =>
-                    {
-                        let mut search = search.borrow_mut();
-                        if search.1.elapsed() > Duration::from_millis(750) {
-                            search.0.clear();
-                        }
-                        search.0.push_str(&typed.to_lowercase());
-                        search.1 = Instant::now();
-                        let start = at.map_or(0, |i| {
-                            if search.0.chars().count() == 1 {
-                                i + 1
-                            } else {
-                                i
-                            }
-                        });
-                        let n = rows.len();
-                        if let Some(i) = (0..n).map(|k| (start + k) % n).find(|&k| {
-                            !rows[k].loading
-                                && rows[k].item.label.to_lowercase().starts_with(&search.0)
-                        }) {
-                            go(i);
-                        }
-                    }
-                    _ => return,
+                    Some(TreeAction::SetOpen(id, open)) => key_toggle(&id, Some(open)),
+                    Some(TreeAction::Activate(id)) => key_activate(&id),
+                    Some(TreeAction::Keep) => {}
+                    None => return,
                 }
                 cx.prevent_default();
                 cx.stop_propagation();

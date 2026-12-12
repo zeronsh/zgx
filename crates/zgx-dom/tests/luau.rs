@@ -283,7 +283,7 @@ async fn luau_tweens_springs_and_anime_run_in_the_browser() {
     assert!(text.contains("n 50"), "{text}");
     assert!(text.contains("at 100"), "{text}");
     let width = host
-        .query_selector("[data-id=box]")
+        .query_selector("[id=box]")
         .unwrap()
         .map(|el| el.get_bounding_client_rect().width());
     assert_eq!(width, Some(120.), "the tween reached its target");
@@ -410,6 +410,60 @@ fn runaway_luau_is_stopped_by_its_budget_in_the_browser() {
             }
         }
     }
+}
+
+#[wasm_bindgen_test]
+fn memory_only_luau_collects_repeatedly_without_time_budget_in_the_browser() {
+    // A browser VM with an explicit heap cap and no time budget must service
+    // allocator memory alarms immediately on every collection burst rather
+    // than waiting on the time-budget stride.
+    let runtime = Runtime::new();
+    let limits = zgx_script::Limits {
+        memory: Some(4 << 20),
+        ..zgx_script::Limits::default()
+    };
+    let host = ScriptHost::inline(
+        &runtime,
+        "churn",
+        r#"local big = {}
+        for i = 1, 1000 do big["k" .. i] = i end
+        local map = ui.state("map", big)
+        for _ = 1, 250 do map:set(table.clone(map:peek())) end
+        return ui.div {}"#,
+    )
+    .limits(limits);
+    host.reload()
+        .expect("repeated garbage bursts are collected");
+}
+
+#[wasm_bindgen_test]
+fn budgeted_load_times_out_despite_repeated_unbudgeted_tasks_in_the_browser() {
+    // Returning from an unbudgeted nested call (`call: None`) must preserve
+    // the browser parent's timeout-check progress and `OUT_OF_TIME` state
+    // instead of resetting its check counter back to 1.
+    let runtime = Runtime::new();
+    let limits = zgx_script::Limits {
+        load: Some(std::time::Duration::from_millis(40)),
+        call: None,
+        ..zgx_script::Limits::default()
+    };
+    let host = ScriptHost::inline(
+        &runtime,
+        "repeated-tasks",
+        r#"local sum = 0
+        while true do
+            ui.task(function() end)
+            for i = 1, 200 do sum += i end
+        end"#,
+    )
+    .limits(limits);
+    let error = host
+        .reload()
+        .expect_err("budgeted load must time out despite repeated unbudgeted tasks");
+    assert!(
+        format!("{error:?}").contains("time budget"),
+        "expected time budget error, got {error:?}"
+    );
 }
 
 #[wasm_bindgen_test]

@@ -278,6 +278,52 @@ impl LayoutOptions {
         }
         self
     }
+    /// Whether `normalized` leaves it as it is: asked in place, where
+    /// comparing with `normalized` copied it whole (each node appended or
+    /// restyled with options asks).
+    pub(crate) fn is_normalized(&self) -> bool {
+        let finite = |value: &Option<Length>| match value {
+            Some(Length::Px(value) | Length::Percent(value)) => value.is_finite(),
+            Some(Length::Auto) | None => true,
+        };
+        let lengths = [
+            &self.basis,
+            &self.gap_x,
+            &self.gap_y,
+            &self.min_width,
+            &self.max_width,
+            &self.min_height,
+            &self.max_height,
+        ];
+        let edges = [&self.inset, &self.margin, &self.padding];
+        let inline = [
+            &self.inset_inline,
+            &self.margin_inline,
+            &self.padding_inline,
+        ];
+        lengths.into_iter().all(finite)
+            && edges.into_iter().all(|edges| {
+                [&edges.top, &edges.right, &edges.bottom, &edges.left]
+                    .into_iter()
+                    .all(finite)
+            })
+            && inline
+                .into_iter()
+                .all(|edges| finite(&edges.start) && finite(&edges.end))
+            && self
+                .aspect_ratio
+                .is_none_or(|ratio| ratio.is_finite() && ratio >= 0.)
+            && self.columns.is_none_or(|count| count >= 1)
+            && self.rows.is_none_or(|count| count >= 1)
+            && [self.column_start, self.row_start]
+                .into_iter()
+                .flatten()
+                .all(|start| (-GRID_LINES..=GRID_LINES).contains(&start))
+            && [self.column_span, self.row_span]
+                .into_iter()
+                .flatten()
+                .all(|span| span <= GRID_LINES as u16)
+    }
     /// Whether it sets nothing.
     pub fn is_empty(self) -> bool {
         self == Self::default()
@@ -323,5 +369,95 @@ impl LayoutOptions {
         !(self.inset_inline.is_empty()
             && self.margin_inline.is_empty()
             && self.padding_inline.is_empty())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `is_normalized` answers as comparing with `normalized` does, for each
+    /// value `normalized` changes or keeps, in each field it looks at.
+    #[test]
+    fn is_normalized_is_normalized_unchanged() {
+        let lengths = [
+            None,
+            Some(Length::Auto),
+            Some(Length::Px(4.)),
+            Some(Length::Px(-0.)),
+            Some(Length::Px(f32::NAN)),
+            Some(Length::Percent(f32::INFINITY)),
+            Some(Length::Percent(50.)),
+        ];
+        let mut cases = Vec::new();
+        for length in lengths {
+            cases.push(LayoutOptions {
+                basis: length,
+                ..Default::default()
+            });
+            cases.push(LayoutOptions {
+                max_height: length,
+                ..Default::default()
+            });
+            cases.push(LayoutOptions {
+                padding: EdgeLengths {
+                    left: length,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            cases.push(LayoutOptions {
+                margin_inline: InlineEdges {
+                    end: length,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
+        for ratio in [
+            None,
+            Some(1.5),
+            Some(0.),
+            Some(-0.),
+            Some(-1.),
+            Some(f32::NAN),
+        ] {
+            cases.push(LayoutOptions {
+                aspect_ratio: ratio,
+                ..Default::default()
+            });
+        }
+        for count in [None, Some(0), Some(1), Some(7)] {
+            cases.push(LayoutOptions {
+                columns: count,
+                rows: count,
+                ..Default::default()
+            });
+        }
+        for start in [
+            None,
+            Some(0),
+            Some(-GRID_LINES),
+            Some(GRID_LINES),
+            Some(i16::MIN),
+            Some(i16::MAX),
+        ] {
+            cases.push(LayoutOptions {
+                row_start: start,
+                ..Default::default()
+            });
+        }
+        for span in [None, Some(1), Some(GRID_LINES as u16), Some(u16::MAX)] {
+            cases.push(LayoutOptions {
+                column_span: span,
+                ..Default::default()
+            });
+        }
+        for options in cases {
+            assert_eq!(
+                options.is_normalized(),
+                options.normalized() == options,
+                "{options:?}"
+            );
+        }
     }
 }

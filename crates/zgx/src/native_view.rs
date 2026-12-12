@@ -633,18 +633,26 @@ fn intersect(clip: Option<Rect>, other: Option<Rect>) -> Option<Rect> {
         (a, b) => a.or(b),
     }
 }
-/// A box's corner radii, clamped as the renderer clamps them.
+/// A box's corner radii as its clips hold them: fitted as CSS fits them,
+/// all scaled by one factor, the least of a side's length over its two
+/// radii, where a side's overflow it; then each held to half the box (a
+/// clip's corners don't reach past its middle, as a box's own may).
 pub fn corner_radii(kind: &NodeKind, bounds: Rect) -> [f32; 4] {
     let (NodeKind::Quad(quad) | NodeKind::Panel { quad, .. }) = kind else {
         return [0.; 4];
     };
-    let corners = quad
-        .decoration
-        .as_ref()
-        .and_then(|detail| detail.corners)
-        .unwrap_or(crate::decoration::Corners::all(quad.radius));
-    let most = bounds.width.min(bounds.height).max(0.) / 2.;
-    [
+    let (width, height) = (bounds.width.max(0.), bounds.height.max(0.));
+    let most = width.min(height) / 2.;
+    // One radius for all fits as it is held to half the box.
+    let Some(corners) = quad.decoration.as_ref().and_then(|detail| detail.corners) else {
+        let radius = if quad.radius.is_finite() {
+            quad.radius.clamp(0., most)
+        } else {
+            0.
+        };
+        return [radius; 4];
+    };
+    let r = [
         corners.top_left,
         corners.top_right,
         corners.bottom_right,
@@ -652,11 +660,21 @@ pub fn corner_radii(kind: &NodeKind, bounds: Rect) -> [f32; 4] {
     ]
     .map(|radius| {
         if radius.is_finite() {
-            radius.clamp(0., most)
+            radius.max(0.)
         } else {
             0.
         }
-    })
+    });
+    let fit = [
+        (width, r[0] + r[1]),
+        (width, r[3] + r[2]),
+        (height, r[0] + r[3]),
+        (height, r[1] + r[2]),
+    ]
+    .into_iter()
+    .filter(|&(_, sum)| sum > 0.)
+    .fold(1_f32, |fit, (side, sum)| fit.min(side / sum));
+    r.map(|radius| (radius * fit).min(most))
 }
 /// Whether an item draws anything of its own.
 fn paints(item: &PaintItem<'_>) -> bool {
@@ -1282,5 +1300,39 @@ impl PlaneSplit {
             }
         }
         (PointerRoute::Ui, RouteWhy::NothingHit)
+    }
+}
+
+#[cfg(test)]
+mod corner_fit_tests {
+    use super::corner_radii;
+    use crate::decoration::{Corners, Decoration};
+    use crate::scene::{NodeKind, QuadStyle, Rect};
+
+    fn radii(r: [f32; 4], w: f32, h: f32) -> [f32; 4] {
+        let quad = QuadStyle {
+            decoration: Some(std::sync::Arc::new(Decoration {
+                corners: Some(Corners {
+                    top_left: r[0],
+                    top_right: r[1],
+                    bottom_right: r[2],
+                    bottom_left: r[3],
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        corner_radii(&NodeKind::Quad(quad), Rect::new(0., 0., w, h))
+    }
+
+    #[test]
+    fn clip_corners_fit_as_css_fits_them_then_hold_to_half() {
+        // The top overflows (110 on 100): all scaled by 100/110, then held
+        // to half the box: 63.6 → 50, and 36.4 kept (clamped alone, 40).
+        let [a, b, c, d] = radii([70., 40., 0., 0.], 100., 100.);
+        assert_eq!((a, c, d), (50., 0., 0.));
+        assert!((b - 400. / 11.).abs() < 1e-4, "{b}");
+        // Nothing overflows: as given, held to half.
+        assert_eq!(radii([8., 2., 30., 0.], 100., 40.), [8., 2., 20., 0.]);
     }
 }

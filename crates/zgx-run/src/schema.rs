@@ -111,6 +111,27 @@ fn window_with_blocks() -> Map<String, Value> {
     keys
 }
 
+/// The schema of a `limits` object (root VM or a named script's VM).
+fn limits_schema(description: Option<&str>) -> Value {
+    let mut object = Map::new();
+    object.insert("type".into(), json!("object"));
+    if let Some(description) = description {
+        object.insert("description".into(), json!(description));
+    }
+    object.insert(
+        "properties".into(),
+        json!({
+            "memory_mb": { "type": "number", "minimum": 1.0_f64 / 1_048_576.0_f64 },
+            "load_ms": { "type": "number", "minimum": 0 },
+            "call_ms": { "type": "number", "minimum": 0 },
+            "voices": { "type": "number", "minimum": 0 },
+            "count_state": { "type": "boolean" }
+        }),
+    );
+    object.insert("additionalProperties".into(), json!(false));
+    Value::Object(object)
+}
+
 /// The schema of the app's key `key`: one of `APP_KEYS` or
 /// `zgx_script::app_config::KEYS`.
 fn app_key(key: &str) -> Value {
@@ -131,6 +152,9 @@ fn app_key(key: &str) -> Value {
             "description": "Windows by name, each with the window keys of the top level, which it starts from.",
             "additionalProperties": { "$ref": "#/$defs/named_window" }
         }),
+        "limits" => limits_schema(Some(
+            "Optional limits for the app's root script VM (and any module overrides it evaluates): memory_mb, load_ms, call_ms, voices and count_state; each left out is unbounded.",
+        )),
         "packages" => names_and_paths(
             "Module folders outside the app it may require, by name: { \"kit\": \"../shared/kit\" }.",
         ),
@@ -153,17 +177,7 @@ fn app_key(key: &str) -> Value {
                         "type": "object",
                         "properties": {
                             "path": { "type": "string" },
-                            "limits": {
-                                "type": "object",
-                                "properties": {
-                                    "memory_mb": { "type": "number", "minimum": 0 },
-                                    "load_ms": { "type": "number", "minimum": 0 },
-                                    "call_ms": { "type": "number", "minimum": 0 },
-                                    "voices": { "type": "number", "minimum": 0 },
-                                    "count_state": { "type": "boolean" }
-                                },
-                                "additionalProperties": false
-                            }
+                            "limits": limits_schema(None)
                         },
                         "required": ["path"],
                         "additionalProperties": false

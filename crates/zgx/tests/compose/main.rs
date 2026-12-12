@@ -1,11 +1,15 @@
 //! Composition, widgets and lifecycle. One test binary for the area (see AGENTS.md):
 //! a test file goes in the group for its area, listed here.
+#[path = "../border_device_widths.rs"]
+mod border_device_widths;
 #[path = "../composition.rs"]
 mod composition;
 #[path = "../composition_checkbox.rs"]
 mod composition_checkbox;
 #[path = "../composition_initial_failure.rs"]
 mod composition_initial_failure;
+#[path = "../composition_portable.rs"]
+mod composition_portable;
 #[path = "../composition_progress.rs"]
 mod composition_progress;
 #[path = "../composition_slider.rs"]

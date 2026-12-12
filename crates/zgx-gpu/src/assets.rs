@@ -120,42 +120,168 @@ fn png_scaled(bytes: &[u8], size: (u32, u32)) -> Result<(u32, u32, Arc<[u8]>), S
     }
     let channels = reader.output_color_type().0.samples();
     let mut out = vec![0u8; out_w * out_h * 4];
+    let k = k as usize;
+    let width_usize = width as usize;
+    if k == 1 {
+        let mut y = 0usize;
+        while let Some(row) = reader.next_row().map_err(|e| e.to_string())? {
+            let data = row.data();
+            let dst = &mut out[y * out_w * 4..(y + 1) * out_w * 4];
+            match channels {
+                1 => {
+                    let mut x = 0usize;
+                    while x < width_usize {
+                        let v = data[x];
+                        let d = x * 4;
+                        dst[d] = v;
+                        dst[d + 1] = v;
+                        dst[d + 2] = v;
+                        dst[d + 3] = 255;
+                        x += 1;
+                    }
+                }
+                2 => {
+                    let mut x = 0usize;
+                    while x < width_usize {
+                        let a = data[x * 2 + 1];
+                        if a != 0 {
+                            let v = data[x * 2];
+                            let d = x * 4;
+                            dst[d] = v;
+                            dst[d + 1] = v;
+                            dst[d + 2] = v;
+                            dst[d + 3] = a;
+                        }
+                        x += 1;
+                    }
+                }
+                3 => {
+                    let mut x = 0usize;
+                    while x < width_usize {
+                        let s = x * 3;
+                        let d = x * 4;
+                        dst[d] = data[s];
+                        dst[d + 1] = data[s + 1];
+                        dst[d + 2] = data[s + 2];
+                        dst[d + 3] = 255;
+                        x += 1;
+                    }
+                }
+                _ => {
+                    dst.copy_from_slice(&data[..width_usize * 4]);
+                    let mut d = 0usize;
+                    while d < width_usize * 4 {
+                        if dst[d + 3] == 0 {
+                            dst[d] = 0;
+                            dst[d + 1] = 0;
+                            dst[d + 2] = 0;
+                        }
+                        d += 4;
+                    }
+                }
+            }
+            y += 1;
+        }
+        return Ok((out_w as u32, out_h as u32, out.into()));
+    }
     // Alpha-weighted colour sums and alpha sums of the block row in progress.
     let mut sums = vec![[0u64; 4]; out_w];
-    let k = k as usize;
     let mut rows_in_block = 0u64;
     let mut block_row = 0usize;
     let mut flush = |sums: &mut [[u64; 4]], rows: u64, block_row: usize| {
-        for (ox, sum) in sums.iter_mut().enumerate() {
-            let columns = (k.min(width as usize - ox * k)) as u64;
+        let mut ox = 0usize;
+        while ox < out_w {
+            let sum = &mut sums[ox];
+            let columns = (k.min(width_usize - ox * k)) as u64;
             let n = rows * columns;
             let at = (block_row * out_w + ox) * 4;
-            if let Some(half) = (sum[3] > 0).then_some(sum[3] / 2) {
-                for c in 0..3 {
-                    out[at + c] = ((sum[c] + half) / sum[3]) as u8;
-                }
+            if sum[3] > 0 {
+                let half = sum[3] / 2;
+                out[at] = ((sum[0] + half) / sum[3]) as u8;
+                out[at + 1] = ((sum[1] + half) / sum[3]) as u8;
+                out[at + 2] = ((sum[2] + half) / sum[3]) as u8;
                 out[at + 3] = ((sum[3] + n / 2) / n) as u8;
             }
             *sum = [0; 4];
+            ox += 1;
         }
     };
     let mut y = 0usize;
     while let Some(row) = reader.next_row().map_err(|e| e.to_string())? {
         let data = row.data();
-        for x in 0..width as usize {
-            let p = &data[x * channels..(x + 1) * channels];
-            let (rgb, a) = match channels {
-                1 => ([p[0]; 3], 255),
-                2 => ([p[0]; 3], p[1]),
-                3 => ([p[0], p[1], p[2]], 255),
-                _ => ([p[0], p[1], p[2]], p[3]),
-            };
-            let sum = &mut sums[x / k];
-            let a = u64::from(a);
-            for c in 0..3 {
-                sum[c] += u64::from(rgb[c]) * a;
+        let mut ox = 0usize;
+        let mut rem = k;
+        match channels {
+            1 => {
+                let mut x = 0usize;
+                while x < width_usize {
+                    let v = data[x] as u64 * 255;
+                    let sum = &mut sums[ox];
+                    sum[0] += v;
+                    sum[1] += v;
+                    sum[2] += v;
+                    sum[3] += 255;
+                    rem -= 1;
+                    if rem == 0 {
+                        ox += 1;
+                        rem = k;
+                    }
+                    x += 1;
+                }
             }
-            sum[3] += a;
+            2 => {
+                let mut x = 0usize;
+                while x < width_usize {
+                    let a = data[x * 2 + 1] as u64;
+                    let v = data[x * 2] as u64 * a;
+                    let sum = &mut sums[ox];
+                    sum[0] += v;
+                    sum[1] += v;
+                    sum[2] += v;
+                    sum[3] += a;
+                    rem -= 1;
+                    if rem == 0 {
+                        ox += 1;
+                        rem = k;
+                    }
+                    x += 1;
+                }
+            }
+            3 => {
+                let mut x = 0usize;
+                while x < width_usize {
+                    let s = x * 3;
+                    let sum = &mut sums[ox];
+                    sum[0] += data[s] as u64 * 255;
+                    sum[1] += data[s + 1] as u64 * 255;
+                    sum[2] += data[s + 2] as u64 * 255;
+                    sum[3] += 255;
+                    rem -= 1;
+                    if rem == 0 {
+                        ox += 1;
+                        rem = k;
+                    }
+                    x += 1;
+                }
+            }
+            _ => {
+                let mut x = 0usize;
+                while x < width_usize {
+                    let s = x * 4;
+                    let a = data[s + 3] as u64;
+                    let sum = &mut sums[ox];
+                    sum[0] += data[s] as u64 * a;
+                    sum[1] += data[s + 1] as u64 * a;
+                    sum[2] += data[s + 2] as u64 * a;
+                    sum[3] += a;
+                    rem -= 1;
+                    if rem == 0 {
+                        ox += 1;
+                        rem = k;
+                    }
+                    x += 1;
+                }
+            }
         }
         y += 1;
         rows_in_block += 1;
@@ -354,6 +480,19 @@ fn widen(buffer: &mut [u8], channels: usize, pixels: usize) {
 /// Rasterize an SVG at the requested physical size. External resources are disabled.
 /// SVG text needs conversion to outlines; the lightweight SVG dependency disables fonts.
 pub fn decode_svg(bytes: &[u8], width: u32, height: u32) -> Result<Arc<ImageData>, GpuError> {
+    decode_svg_in(bytes, width, height, None, None)
+}
+/// [`decode_svg`] with `currentColor` painting `color` (black when `None`),
+/// drawn into `viewport` (a view's box, in points: its document's viewport,
+/// as an image's box is a page's) scaled to `width` by `height`. Without a
+/// viewport, the document's own size is fitted whole (`contain`).
+pub(crate) fn decode_svg_in(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    color: Option<zgx::scene::Color>,
+    viewport: Option<(f32, f32)>,
+) -> Result<Arc<ImageData>, GpuError> {
     if bytes.len() > 4 * 1024 * 1024
         || width == 0
         || height == 0
@@ -390,7 +529,7 @@ pub fn decode_svg(bytes: &[u8], width: u32, height: u32) -> Result<Arc<ImageData
             None,
         );
     } else {
-        render_svg(bytes, width, height, &mut pixmap)?;
+        render_svg(bytes, width, height, color, viewport, &mut pixmap)?;
     }
     let mut pixels = pixmap.take();
     for p in pixels.as_chunks_mut::<4>().0 {
@@ -424,24 +563,57 @@ fn contain(w: f32, h: f32, width: u32, height: u32) -> tiny_skia::Transform {
     )
 }
 
-/// An SVG document drawn into `pixmap`, fitted to it (`contain`).
+/// An SVG document drawn into `pixmap`, its `currentColor` painting
+/// `color`: in `viewport` scaled to the pixmap, or fitted to it
+/// (`contain`) without one.
 #[cfg(feature = "svg")]
 fn render_svg(
     bytes: &[u8],
     width: u32,
     height: u32,
+    color: Option<zgx::scene::Color>,
+    viewport: Option<(f32, f32)>,
     pixmap: &mut tiny_skia::Pixmap,
 ) -> Result<(), GpuError> {
     let mut options = resvg::usvg::Options::default();
-    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    let tree =
-        resvg::usvg::Tree::from_data(bytes, &options).map_err(|e| GpuError(e.to_string()))?;
-    let transform = contain(tree.size().width(), tree.size().height(), width, height);
+    let mut resolvers = resvg::usvg::Resolvers::default();
+    resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
+    // As the colour a page's inline `<svg>` inherits: usvg reads this sheet
+    // before the document's own, whose rules win.
+    options.style_sheet = color.map(|c| {
+        format!(
+            "svg{{color:rgba({},{},{},{})}}",
+            c.0,
+            c.1,
+            c.2,
+            f32::from(c.3) / 255.
+        )
+    });
+    // As Blink draws an SVG image: the box is its viewport, which the
+    // root's `viewBox` fits by its `preserveAspectRatio` (and a root with a
+    // size but no `viewBox` stretches to).
+    options.viewport = viewport.and_then(|(w, h)| resvg::usvg::Size::from_wh(w, h));
+    let tree = resvg::usvg::Tree::from_data(bytes, &options, &resolvers)
+        .map_err(|e| GpuError(e.to_string()))?;
+    let transform = match options.viewport {
+        Some(_) => tiny_skia::Transform::from_scale(
+            width as f32 / tree.size().width(),
+            height as f32 / tree.size().height(),
+        ),
+        None => contain(tree.size().width(), tree.size().height(), width, height),
+    };
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     Ok(())
 }
 #[cfg(not(feature = "svg"))]
-fn render_svg(_: &[u8], _: u32, _: u32, _: &mut tiny_skia::Pixmap) -> Result<(), GpuError> {
+fn render_svg(
+    _: &[u8],
+    _: u32,
+    _: u32,
+    _: Option<zgx::scene::Color>,
+    _: Option<(f32, f32)>,
+    _: &mut tiny_skia::Pixmap,
+) -> Result<(), GpuError> {
     Err(GpuError("SVG images need zgx-gpu's `svg` feature".into()))
 }
 
@@ -669,6 +841,59 @@ mod tests {
                 [0, 255, 255, 0]
             );
         }
+    }
+    /// A pattern's tile repeats at its own size, a fraction of a pixel
+    /// included, as in Chrome: 7.5-pixel tiles put a square at 15, not 16.
+    #[cfg(feature = "svg")]
+    #[test]
+    fn a_pattern_repeats_at_its_fractional_tile() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="4"><pattern id="p" patternUnits="userSpaceOnUse" width="7.5" height="4"><rect width="3.75" height="4"/></pattern><rect width="30" height="4" fill="url(#p)"/></svg>"#;
+        let image = super::decode_svg(svg, 30, 4).unwrap();
+        // Covered or not (the tile is resampled: an edge pixel is nearly so).
+        let inked = |x: usize| image.pixels()[(2 * 30 + x) * 4 + 3] > 200;
+        assert_eq!(
+            [1, 5, 8, 15, 19, 23].map(inked),
+            [true, false, true, true, false, true]
+        );
+    }
+    /// A pattern placed half a pixel over is drawn half a pixel over, as
+    /// Chrome samples it, not snapped to the pixel before.
+    #[cfg(feature = "svg")]
+    #[test]
+    fn a_pattern_keeps_its_fractional_phase() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="2"><pattern id="p" patternUnits="userSpaceOnUse" x="0.5" width="10" height="2"><rect width="5" height="2"/></pattern><rect width="20" height="2" fill="url(#p)"/></svg>"#;
+        let image = super::decode_svg(svg, 20, 2).unwrap();
+        // Ink from 0.5 to 5.5 (and 10.5 to 15.5): its end pixels half covered.
+        let alpha = |x: usize| image.pixels()[(20 + x) * 4 + 3];
+        let half = |a: u8| (100..156).contains(&a);
+        assert!(
+            half(alpha(0)) && alpha(3) == 255 && half(alpha(5)) && alpha(8) == 0,
+            "{:?}",
+            [0, 3, 5, 8].map(alpha)
+        );
+        assert!(half(alpha(10)) && half(alpha(15)));
+    }
+    /// A non-scaling stroke keeps its width under its group's scale, as in
+    /// Chrome: one pixel wide under `scale(4)`, not four.
+    #[cfg(feature = "svg")]
+    #[test]
+    fn a_non_scaling_stroke_keeps_its_width_under_a_scale() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><g transform="scale(4)"><path d="M0 1.125H5" stroke="#000" vector-effect="non-scaling-stroke"/></g></svg>"##;
+        let image = super::decode_svg(svg, 20, 10).unwrap();
+        // The line's centre is at 4.5: one row, the 4th, whole.
+        let alpha = |y: usize| image.pixels()[(y * 20 + 10) * 4 + 3];
+        assert_eq!([3, 4, 5].map(alpha), [0, 255, 0]);
+    }
+    /// A radial gradient's focal radius (`fr`): the first stop fills the
+    /// circle it bounds.
+    #[cfg(feature = "svg")]
+    #[test]
+    fn a_radial_gradient_keeps_its_focal_radius() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><radialGradient id="g" fr="0.4" r="0.5"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></radialGradient><rect width="20" height="20" fill="url(#g)"/></svg>"##;
+        let image = super::decode_svg(svg, 20, 20).unwrap();
+        // Six pixels right of the centre: inside the focal circle (8).
+        let p = &image.pixels()[(10 * 20 + 16) * 4..][..4];
+        assert_eq!(p, [255, 0, 0, 255]);
     }
     /// A format left out fails to decode, with an error naming the feature
     /// that brings it back.

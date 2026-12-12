@@ -296,6 +296,10 @@ fn recycle<T, U>(mut list: Vec<T>) -> Vec<U> {
 }
 
 impl Viewport for Renderer {
+    fn supports_shared_submission(&self) -> bool {
+        true
+    }
+
     fn render(&mut self, frame: &mut ViewportFrame<'_>) {
         let Some(world) = self.world.upgrade() else {
             return;

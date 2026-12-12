@@ -222,3 +222,33 @@ fn a_rust_functions_error_names_the_script_line_that_called_it() {
         "{error}"
     );
 }
+
+#[test]
+fn a_states_initial_value_given_as_its_key_is_an_error() {
+    // `ui.state(0)` would be a state named "0" holding nil: an animation of
+    // it, or the list offset it is, stays put until something sets it.
+    for (call, says) in [
+        (
+            "ui.state(0)",
+            "ui.state(0) names a state \"0\" that starts as nil",
+        ),
+        ("ui.persist(1.5)", "ui.persist(1.5) names a state \"1.5\""),
+        ("ui.shared(2)", "ui.shared(2) names a state \"2\""),
+    ] {
+        let error = TestApp::try_new(|runtime| {
+            ScriptHost::inline(
+                runtime,
+                "app",
+                format!("local s = {call}\nreturn ui.text {{ \"x\" }}\n"),
+            )
+        })
+        .err()
+        .expect("it fails to load");
+        assert!(error.contains(&format!("app:1: {says}")), "{error}");
+    }
+    // A number key with an initial value stays a key, as before.
+    let mut app = TestApp::inline(
+        "local s = ui.state(7, 3)\nreturn ui.text { id = \"s\", function() return tostring(s:get()) end }\n",
+    );
+    assert_eq!(app.text("s"), "3");
+}

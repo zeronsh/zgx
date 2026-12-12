@@ -1,0 +1,42 @@
+name: Luau tools
+description: >
+  StyLua and luau-lsp, kept between runs and fetched with retries when
+  missing (`fetch_release.sh`: a release download that timed out, HTTP 504,
+  failed the job before a test ran). Puts stylua on the PATH and points
+  LUAU_LSP at luau-lsp, which zgx-script's check tests and `zgx check` use.
+
+inputs:
+  token:
+    description: A GitHub token for the release downloads.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.local/stylua-2.6.0
+          ~/.local/luau-lsp-1.70.1
+        key: ${{ env.ZGX_CACHE_KIND }}luau-tools-stylua-2.6.0-luau-lsp-1.70.1-linux-x86_64
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        set -eu
+        dir="$HOME/.local/stylua-2.6.0"
+        if [ ! -x "$dir/stylua" ]; then
+          mkdir -p "$dir"
+          scripts/fetch_release.sh JohnnyMorganz/StyLua v2.6.0 stylua-linux-x86_64.zip "$dir.zip"
+          unzip -q -o "$dir.zip" -d "$dir"
+          chmod +x "$dir/stylua"
+        fi
+        echo "$dir" >> "$GITHUB_PATH"
+        dir="$HOME/.local/luau-lsp-1.70.1"
+        if [ ! -x "$dir/luau-lsp" ]; then
+          mkdir -p "$dir"
+          scripts/fetch_release.sh JohnnyMorganz/luau-lsp 1.70.1 luau-lsp-linux-x86_64.zip "$dir.zip"
+          unzip -q -o "$dir.zip" -d "$dir"
+          chmod +x "$dir/luau-lsp"
+        fi
+        echo "LUAU_LSP=$dir/luau-lsp" >> "$GITHUB_ENV"

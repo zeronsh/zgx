@@ -21,7 +21,8 @@ ui.component<P>(build: (props: P) -> Node) -> (props: P) -> Node
 ui.on_mount(f: () -> ...unknown) -> ()
 ui.slot(name: string, props: Props?) -> Node
 ui.contribute(name: string, node: Node) -> ()
-ui.contribute({ target: string, before: Node?, after: Node?, replace: Node? }) -> ()
+ui.contribute({ target: string, before: Node?, after: Node?, replace: Node?, prepend: Node?, append: Node?, remove: boolean? }) -> ()
+ui.portable(key: string, node: Node) -> Node
 ui.set<T>(state: State<T>, value: T) -> Action
 ui.toggle(state: State<boolean>) -> Action
 ui.add(state: State<number>, by: number?) -> Action
@@ -679,7 +680,7 @@ Back and forward come from the platform's own input as well: the mouse's back an
 
 ## Plugins and slots
 
-A host loads scripts beside its root script (`ScriptHost::set_scripts`, `scripts_in`, or zgx.json's `scripts`), each in a VM of its own ([plugins](../plugins.md)). Every script is equal: each reaches every host action, shared state and element the root does. One beside the root returns nothing; it adds nodes to the root's slots with `ui.contribute(name, node)`. `ui.slot(name, props)` is a column holding every contribution to `name`, in load order; `props` style it. Scripts share the `ui.shared` state; each one's `ui.state` is its own.
+A host loads scripts beside its root script (`ScriptHost::set_scripts`, `scripts_in`, or zgx.json's `scripts`), each in a VM of its own ([plugins](../plugins.md)). Every script is equal: each reaches every host action, shared state and element the root does. One beside the root returns nothing; it adds nodes to the root's slots with `ui.contribute(name, node)`. `ui.slot(name, props)` (deprecated: a named element is a slot already, `ui.column { id = "sidebar" }` taking `ui.contribute { target = "#sidebar", append = node }`, and what else owners do there) is a column holding every contribution to `name`, by script (a file script by its path from the app's folder, one given as code by its name), then in the order each script made them (never load order); `props` style it. Scripts share the `ui.shared` state; each one's `ui.state` is its own.
 
 ```lua
 -- file: app.luau
@@ -708,12 +709,12 @@ ui.contribute(
 
 ### Hooks
 
-`ui.contribute { target, before | after | replace = node }` adds at an element of the root script's without a slot. `target` takes the inspector's and `zgx test`'s selectors, matched against what the app's source writes as the interface is built:
+`ui.contribute { target, before | after | replace | prepend | append = node }` (or `remove = true`, or `wrap = function(el)`) adds at an element without a slot: the root script's, or one another script or native code added. `target` takes the inspector's and `zgx test`'s selectors, matched against what the app's source writes as the interface is built:
 
 - `#id`; `hook:name` (an element declaring `hook = "name"`); `.class`, every element with that class (`class = "session-row"`), and `.a.b`, both; `role:button "Save"` or a name (its `role` or its kind's, its `label` or literal text). Parts in one element narrow it: `#save .primary`.
 - `a >> b`: `b` anywhere inside `a`, as `#sidebar >> .session-row`. A chain is checked as each element mounts, so it holds inside list rows and components built later; where it doesn't, nothing is added.
 - A target matching several elements contributes at each. `@n`, `row` and `[n]` are refused: they are known only once the interface shows.
-- Targets match only the root script's elements, never what a script contributed.
+- Targets match the root script's elements and what owners added (other scripts, native code), never what the same script added, and never inside what the contribution itself added: so each applies once at most along a path, and two scripts targeting each other's additions end. A node another script put in a slot is no target.
 
 Under strict types a `target` is one of the app's ids, declared hooks or classes (`HookTarget`, which `zgx types` writes from its source, for an editor to offer), a chain (`HookChain`, any text: its parts combine freely, and `zgx lint` warns of each `#id`, `hook:` or `.class` in it that the app doesn't declare), or `ui.selector('role:button "Save"')` for a role or a name, which marks it as the app's internals.
 
@@ -721,6 +722,9 @@ Under strict types a `target` is one of the app's ids, declared hooks or classes
 - At the root of a `ui.show`'s or `ui.switch`'s branch, a component or a `ui.presence`'s content, they are siblings in the parent's flow that come and go with it (a presence's leave when its exit ends) and read what the root provides; at the app's root or a window's root, which can't have siblings, they are an error (`contributions()`).
 - At the root of a `ui.each` or `ui.list` row they apply a row each: what is added lays out as the list's own items, moves with its row as the list reorders, goes with it when it is removed, and reads what the row's root provides (`ui.use_context`), live. What a script adds reads what the app provides above where it lands, nearest first: a value converted into the script's VM, a state as the same state, which it may write. A function can't cross: an error naming it.
 - `replace` takes the element's place (an element in a container's children, or the root of a `ui.presence`'s content at any depth, each entry replaced as it enters and leaving with it: not the app's root, nor a split's panes); the last script's wins.
+- `prepend` and `append` add the element's first and last child. Its own children stay as they are, their state kept, as these come and go. The first script or owner adding so (where none did as the interface was built) builds the interface again, once.
+- `remove = true` leaves the element out: it isn't built at all. Of a removal and a replacement at one element, the later in the order below shows. When the removal goes (the script reloads without it, or its owner is taken back), the element is built fresh: its state starts again. A native tree's element (C, Odin: made once) is hidden instead, as if it weren't there: it takes no room in layout and has no accessible node, no focus (one it had goes) or tab stop, no hits and no paint, and no frame lays out or walks any of it. As the removal goes it shows again as it was, its state kept.
+- `wrap = function(el) return … end` puts the element inside the node the function returns, `el` standing for the element. The function runs once, as a component's does. Wraps at one element stack by `priority`, the lowest innermost; the element moves between them as they come and go, its state kept (the first owner wrapping, where none did as the interface was built, builds the interface again, once). A function that fails or returns no node is reported, and the element shows unwrapped.
 - `host.contributions()` (`zgx inspect contributions`, MCP `zgx_contributions`) says what each does now: its script, target, place, how many elements it applies at (0: its target matches nothing showing) and its latest error, then each command's shortcut dropped because the root script's command (or an earlier script's) holds it (place `shortcut`; typed: `host.dropped_shortcuts()`). `host.elements(&ui, &handle)` (`zgx inspect elements`, MCP `zgx_elements`) lists the app's ids, classes and hooks grouped by the elements that provide context, with a selector that reaches each group and the names it provides and inherits: where a script can put something, and what it can read there.
 
 With the app above, a script adds a button before its Save:
@@ -730,18 +734,25 @@ With the app above, a script adds a button before its Save:
 ui.contribute { target = "#save", before = ui.button { label = "Preview" } }
 ```
 
-`ui.filter { target, text | label | hidden | disabled | tooltip | items | order = fn }` passes an element's prop through a function of the script's, which takes the value as it is and returns it changed. It runs in that script's VM, again whenever what it reads changes (the app's state the value follows, the script's own), never per frame.
+`ui.filter { target, text | label | hidden | disabled | tooltip | items | order | class | <style> | on_<event> = fn }` passes an element's prop through a function of the script's, which takes the value as it is and returns it changed. It runs in that script's VM, again whenever what it reads changes (the app's state the value follows, the script's own), never per frame. A value instead of a function sets the prop (a state: to what it holds, followed); a handler takes a function only.
 
 - `text` is the element's text, or a button's or item's (its first child's); `label` its accessible name.
 - `hidden` and `disabled` take and return a boolean.
 - `tooltip` is a written tooltip's text, passed through as the element is built.
 - `items` is what a `ui.each` or a `ui.list` with `data` shows: a list in, a list out.
 - `order` is the element's children's order: it gets their ids (a position from 1 for one without) and returns those it puts first; the rest follow as they were. A changed order rebuilds the element's children; an unchanged one keeps them.
-- Nothing else is filtered: its handlers, styles and state stay the app's. A filter that fails is reported as the script's error, and the value shows as it was.
+- `class` is the element's classes as one string (`"card selected"`), read as it is built; selectors then find what it returns.
+- Any style by its name (`w`, `bg`, `opacity`, `p`…), or several as `style = { … }`: given as a script writes it (a number, `"50%"`, `"auto"`, a colour's `"#rrggbbaa"`; nil where the element sets none), returned as any value of that style.
+- A handler (`on_click`, `on_press`, `on_release`, `on_aux_click`, `on_double_click`, `on_pointer_lock`, `on_navigate`, `on_file_drop`, `on_file_hover`, `on_hover`, `on_pointer_move`, `on_key`, `on_key_up`, `on_focus`, `on_blur`, `on_wheel`, `on_pinch`) is `function(original, ...)`: called as the element's would be, given it (`original(...)` calls it) and what it was called with. Only a handler the element has is filtered. Of several, the last by order is called first, its `original` the one before it.
+- Its state stays the app's. A filter that fails is reported as the script's error, and the value shows as it was (a handler's: the element's isn't called).
+- A native element (a C or Odin tree's, made once, or a Rust `point`) takes every one of these but `items` (its lists hold a count and a row function, no values): a style's filter is given the element's own value, a handler's the event's table (`x`, `y`, `dx`, `dy`, `key`, `button`, `hovered`, `direction`…), and taken back each is as it was, the element not made again.
 
 ```luau
 -- file: scripts/shout.luau
 ui.filter { target = "#title", text = function(text) return string.upper(text) end }
+ui.filter { target = "#save", style = { bg = "$accent", p = 8 }, on_click = function(original)
+	if confirmed:get() then original() end
+end }
 ui.filter {
 	target = "#tasks",
 	items = function(items)
@@ -751,6 +762,25 @@ ui.filter {
 		end
 		return open
 	end,
+}
+```
+
+`ui.portable(key, node)` is `node`, moved rather than built again when a rebuild takes it out and mounts the same `key` elsewhere before the next frame: its nodes, its state and its effects are kept under the new parent. A panel moving between columns, or content a branch shows in one place or another, keeps what it holds. A key not mounted again by then goes as any removal does; one mount per key at a time. Rust's `compose::portable(key, view)` and Odin's `portable(key, child)` are the same.
+
+```lua
+local Panel = ui.component(function()
+	local clicks = ui.use_state(0)
+	return ui.button {
+		on_click = function() clicks:set(clicks:peek() + 1) end,
+		ui.text { function() return `Clicked {clicks:get()}` end },
+	}
+end)
+local wide = ui.state("wide", true)
+local panel = ui.portable("panel", Panel {})
+return ui.column {
+	ui.button { on_click = ui.toggle(wide), "Turn" },
+	-- The panel moves between a row and a column, still counting.
+	ui.show(wide, ui.row { panel, ui.text { "Main" } }, ui.column { ui.text { "Main" }, panel }),
 }
 ```
 

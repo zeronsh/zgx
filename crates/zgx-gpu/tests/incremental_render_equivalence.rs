@@ -156,7 +156,10 @@ fn mutate(scene: &mut Scene, tree: &Tree, step: u64) {
                 let t = scene.transform(group);
                 // A layer moved part of a pixel shows its texture resampled,
                 // where a fresh render rasterizes it there: alike, not equal.
-                if tree.layers && scene.is_layer(group) {
+                // The groups `layered` makes layers, not `is_layer`: a group
+                // at opacity 0 is one too (grouped, showing nothing), decided
+                // as a flush starts, and the replay flushes once.
+                if tree.layers && tree.groups[1..].contains(&group) {
                     continue;
                 }
                 scene.set_transform(
@@ -296,8 +299,12 @@ fn matches_a_fresh_render(layers: bool) {
     assert!(!layers || partial > 0, "no layer repainted where damaged");
 }
 
-/// Plain frames encoded with Metal directly (macOS) draw exactly the pixels
-/// of the same frames encoded through wgpu.
+/// Plain frames encoded with Metal directly (macOS) draw the pixels of the
+/// same frames encoded through wgpu, within a level: the two compile the
+/// shader from their own Metal source (the direct one with an inline
+/// sampler, wgpu's at its own language version), and a product of two
+/// partial coverages (a box's edge over its shadow's clipped edge) rounded
+/// a level apart between them, at a few pixels of a frame.
 #[test]
 fn direct_metal_frames_match_wgpu_frames() {
     let (mut scene, tree) = build();
@@ -309,9 +316,26 @@ fn direct_metal_frames_match_wgpu_frames() {
         let report = scene.flush();
         direct.render(&scene, &report.damage).unwrap();
         wgpu.render(&scene, &report.damage).unwrap();
+        let (direct_pixels, wgpu_pixels) = (direct.readback().unwrap(), wgpu.readback().unwrap());
+        let worst = direct_pixels
+            .iter()
+            .zip(&wgpu_pixels)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(worst <= 1, "frame {step} differs by {worst} levels");
+        let differing = direct_pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(wgpu_pixels.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        // (At most 14 of its 76,800 differ, along one shadowed edge: more is
+        // a real divergence, over an area.)
         assert!(
-            direct.readback().unwrap() == wgpu.readback().unwrap(),
-            "frame {step} differs"
+            differing <= 16,
+            "frame {step}: {differing} pixels differ by a level"
         );
         mutate(&mut scene, &tree, step);
     }

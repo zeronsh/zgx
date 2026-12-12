@@ -2336,3 +2336,116 @@ fn a_selection_across_a_button_leaves_its_label_out() {
         );
     }
 }
+
+/// Reading `selected_text`, `selected_html`, or `copy_selection_from` after a
+/// selected node was removed from the scene (before the next frame syncs the
+/// selection) ignores stale `NodeId`s instead of panicking in
+/// `Scene::document_order`.
+#[test]
+fn selected_text_and_html_ignore_stale_nodes_before_sync() {
+    let mut ui = Ui::new(400., 300.);
+    let show_middle = ui.signal(true);
+    let show_start = ui.signal(true);
+    let offset = ui.signal(0.);
+    ui.mount(
+        column()
+            .w(300.)
+            .text_size(10.)
+            .line_height(20.)
+            .selectable(true)
+            .child(switch(
+                {
+                    let show_start = show_start.clone();
+                    move || show_start.get()
+                },
+                |show, _| {
+                    if show {
+                        text("Start").id("stale-start")
+                    } else {
+                        div()
+                    }
+                },
+            ))
+            .child(switch(
+                {
+                    let show_middle = show_middle.clone();
+                    move || show_middle.get()
+                },
+                |show, _| {
+                    if show {
+                        text("Middle").id("stale-middle")
+                    } else {
+                        div()
+                    }
+                },
+            ))
+            .child(
+                virtual_list(
+                    offset,
+                    20.,
+                    0,
+                    || 10,
+                    |i| i,
+                    |_, key, _| text(format!("Row {key}")),
+                )
+                .w(300.)
+                .h(40.)
+                .row_text(|i| (i < 10).then(|| format!("Row {i}"))),
+            )
+            .child(text("Footer").id("live-footer")),
+    );
+    ui.prepare_frame();
+    let start = texts(&ui)[0];
+    let middle = texts(&ui)[1];
+    assert!(ui.select_all_text(start));
+    assert!(ui.selected_text().contains("Start"));
+    assert!(ui.selected_text().contains("Middle"));
+    assert!(ui.selected_text().contains("Row 9"));
+    assert!(ui.selected_text().contains("Footer"));
+
+    // Remove a selected intermediate node reactively WITHOUT running
+    // `prepare_frame()` / `sync_selection()` first: `anchor` and `focus` stay
+    // live so `provided_rows` walks `state.shown` containing the stale `middle`
+    // `NodeId`.
+    show_middle.set(false);
+    assert!(!ui.scene.borrow().contains(middle));
+
+    let copied = ui.selected_text();
+    assert!(copied.contains("Start"), "{copied:?}");
+    assert!(!copied.contains("Middle"), "{copied:?}");
+    assert!(copied.contains("Row 0"), "{copied:?}");
+    assert!(copied.contains("Row 9"), "{copied:?}");
+    assert!(copied.contains("Footer"), "{copied:?}");
+
+    let html = ui.selected_html();
+    assert!(html.contains("Start"), "{html:?}");
+    assert!(!html.contains("Middle"), "{html:?}");
+    assert!(html.contains("Row 9"), "{html:?}");
+    assert!(html.contains("Footer"), "{html:?}");
+
+    // Removing the anchor node itself before sync also remains panic-free.
+    show_start.set(false);
+    assert!(!ui.scene.borrow().contains(start));
+    let copied = ui.selected_text();
+    assert!(!copied.contains("Start"), "{copied:?}");
+    assert!(copied.contains("Footer"), "{copied:?}");
+    let html = ui.selected_html();
+    assert!(!html.contains("Start"), "{html:?}");
+    assert!(html.contains("Footer"), "{html:?}");
+
+    // `Scene::document_order` itself is also total and panic-free on stale ids.
+    let live = texts(&ui)[0];
+    let scene = ui.scene.borrow();
+    assert_eq!(
+        scene.document_order(middle, middle),
+        std::cmp::Ordering::Equal
+    );
+    assert_ne!(
+        scene.document_order(middle, live),
+        std::cmp::Ordering::Equal
+    );
+    assert_eq!(
+        scene.document_order(middle, live),
+        scene.document_order(live, middle).reverse()
+    );
+}

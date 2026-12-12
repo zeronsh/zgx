@@ -1,7 +1,6 @@
 //! Planes around native views: the base renderer leaves out paint above a
 //! native view; an overlay renderer draws just that paint, into a surface
 //! covering only its box (`zgx::native_view`).
-#![cfg(target_os = "macos")]
 use std::rc::Rc;
 use zgx::{
     native_view::{Plane, PlaneSplit},

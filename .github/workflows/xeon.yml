@@ -1,0 +1,31 @@
+# xeon's heartbeat: a job on xeon, the self-hosted runner perf prefers, every
+# 15 minutes. plan.py sends perf there only while one of these (or a perf
+# job) started there recently: listing runners would need an Administration
+# token in Actions, reading this workflow's jobs needs none (plan.py,
+# perf_runner). With xeon down, this run waits; the next one replaces it.
+name: xeon
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: xeon-heartbeat
+  cancel-in-progress: true
+permissions: {}
+jobs:
+  heartbeat:
+    if: github.repository == 'zeronsh/zgx'
+    runs-on: xeon
+    timeout-minutes: 5
+    container: ubuntu:24.04
+    steps:
+      - run: echo "xeon is up"
+  # The xeon-linux runners' heartbeat (plan.py's linux_runner): one of the
+  # instances takes it.
+  heartbeat-linux:
+    if: github.repository == 'zeronsh/zgx'
+    runs-on: xeon-linux
+    timeout-minutes: 5
+    container: ubuntu:24.04
+    steps:
+      - run: echo "xeon-linux is up"

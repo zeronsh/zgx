@@ -19,9 +19,11 @@ chunk at the longest reply costs more than FLAT times one at the shortest
 """
 import argparse
 import collections
+import concurrent.futures
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -95,7 +97,7 @@ def total(binary, sections, chunks, scratch):
     out = scratch / f'md-chunk-{sections}-{chunks}.out'
     env = {**os.environ, 'SECTIONS': str(sections), 'CHUNKS': str(chunks), 'ZGX_GATE': '1', 'ZGX_ASSISTIVE': '0'}
     command = ['valgrind', '--tool=callgrind', f'--callgrind-out-file={out}', str(binary)]
-    if subprocess.run(['which', 'setarch'], capture_output=True).returncode == 0:
+    if shutil.which('setarch'):
         command = ['setarch', '-R', *command]
     subprocess.run(command, env=env, check=True, capture_output=True)
     return counts(out)
@@ -108,15 +110,37 @@ def per_chunk(binary, sections, scratch):
     return tuple((y - x) // (many - few) for x, y in zip(a, b))
 
 
+def measure_all(binary, scratch, jobs=1):
+    """Run all `(sections, chunks)` pairs, up to `jobs` in parallel (largest
+    first so the slowest callgrind run starts immediately), returning
+    `(whole, own)` per-chunk tuples in `SIZES` order."""
+    few, many = CHUNKS
+    tasks = [(s, c) for s in reversed(SIZES) for c in (many, few)]
+    jobs = max(1, min(jobs, len(tasks)))
+    if jobs == 1:
+        raw = {task: total(binary, task[0], task[1], scratch) for task in tasks}
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            futures = {task: pool.submit(total, binary, task[0], task[1], scratch) for task in tasks}
+            raw = {task: fut.result() for task, fut in futures.items()}
+    return [tuple((y - x) // (many - few) for x, y in zip(raw[(s, few)], raw[(s, many)])) for s in SIZES]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--report', action='store_true', help='print, never fail')
     parser.add_argument('--markdown', type=pathlib.Path, help='append the table here too')
+    parser.add_argument(
+        '--jobs',
+        type=int,
+        default=int(os.environ.get('ZGX_GATE_JOBS', '0')) or min(len(SIZES) * len(CHUNKS), os.cpu_count() or 1),
+        help='parallel callgrind jobs (default: ZGX_GATE_JOBS or CPU count, capped at 8)',
+    )
     args = parser.parse_args()
     target = pathlib.Path(os.environ.get('ZGX_GATE_TARGET', ROOT / 'target' / 'flat-chunks'))
     binary = build(target)
     with tempfile.TemporaryDirectory() as scratch:
-        chunks = [per_chunk(binary, s, pathlib.Path(scratch)) for s in SIZES]
+        chunks = measure_all(binary, pathlib.Path(scratch), jobs=args.jobs)
     whole, own = [c[0] for c in chunks], [c[1] for c in chunks]
     growth = own[-1] / own[0]
     lines = ['| sections | ' + ' | '.join(str(s) for s in SIZES) + ' |',

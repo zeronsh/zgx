@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Validate responsive wrapped editing on an owned X11 desktop."""
 import argparse
+import font_pitch
 import json
 import os
 import pathlib
@@ -97,7 +98,10 @@ def main():
         assert b["focus"]==b["anchor"]==len(b["model"]), rows
         assert c["width"]==380 and c["height"]>b["height"], rows
         assert c["model"]==b["model"] and c["focus"]==b["focus"], rows
-        assert 62 <= c["caret_y"] <= 184, rows
+        # The caret's line within the editor's content box (54 + 8 to
+        # 54 + 160 - 8), a line of the face's own pitch at 16 px.
+        line = font_pitch.pitch("sans-serif", 16)
+        assert 62 <= c["caret_y"] <= 206 - line, (line, rows)
         marker=d["model"].index("CLICK")
         assert 0<marker<150 and d["model"].replace("CLICK", "", 1)==c["model"], rows
         assert e["model"]=="Short wrapped text" and e["height"]<c["height"], rows

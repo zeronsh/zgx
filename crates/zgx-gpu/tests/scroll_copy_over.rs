@@ -12,7 +12,46 @@ use zgx::{
     scene::{BoxShadow, Color, Rect, Transform},
     widgets::Ui,
 };
-use zgx_gpu::GpuRenderer;
+use zgx_gpu::{GpuContext, GpuRenderer};
+
+thread_local! {
+    static CONTEXT: std::cell::RefCell<Option<GpuContext>> = const { std::cell::RefCell::new(None) };
+}
+
+struct GpuFixture;
+
+impl Drop for GpuFixture {
+    fn drop(&mut self) {
+        CONTEXT.with(|slot| {
+            slot.borrow_mut().take();
+        });
+        let (lock, cvar) = gpu_slots();
+        *lock.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+        cvar.notify_one();
+    }
+}
+
+fn gpu_slots() -> &'static (std::sync::Mutex<usize>, std::sync::Condvar) {
+    static SLOTS: std::sync::OnceLock<(std::sync::Mutex<usize>, std::sync::Condvar)> =
+        std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| {
+        let limit = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .clamp(1, 4);
+        (std::sync::Mutex::new(limit), std::sync::Condvar::new())
+    })
+}
+
+fn renderer(width: u32, height: u32) -> Result<GpuRenderer, zgx_gpu::GpuError> {
+    CONTEXT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(GpuContext::new()?);
+        }
+        GpuRenderer::new_with_context(width, height, slot.as_ref().unwrap())
+    })
+}
 
 /// Whether `gpu` has presentation routes to count: not on wgpu's no-op
 /// backend, as under Direct3D 11 (`ZGX_D3D11`), which draws into what it
@@ -21,11 +60,14 @@ fn routes(gpu: &GpuRenderer) -> bool {
     gpu.adapter_info().backend != zgx_gpu::wgpu::Backend::Noop
 }
 
-fn gpu_fixture() -> std::sync::MutexGuard<'static, ()> {
-    static DEVICE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    DEVICE_TEST
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+fn gpu_fixture() -> GpuFixture {
+    let (lock, cvar) = gpu_slots();
+    let mut free = lock.lock().unwrap_or_else(|p| p.into_inner());
+    while *free == 0 {
+        free = cvar.wait(free).unwrap_or_else(|p| p.into_inner());
+    }
+    *free -= 1;
+    GpuFixture
 }
 
 const W: f32 = 240.;
@@ -68,7 +110,7 @@ fn run(
     change: impl FnMut(usize),
 ) {
     let (w, h) = ((W * scale) as u32, (H * scale) as u32);
-    let gpu = GpuRenderer::new(w, h).unwrap();
+    let gpu = renderer(w, h).unwrap();
     run_on(gpu, name, scale, ui, offset, steps, dy, change);
 }
 
@@ -108,6 +150,41 @@ fn drawn_alike(
     drawn_alike_on(&mut gpu, name, scale, ui, offset, steps, dy, levels, change)
 }
 
+/// First pixel index where `a` and `b` differ in any channel by more than
+/// `levels`, using slice equality (`memcmp`) to skip matching runs quickly in
+/// unoptimized test builds.
+fn first_diff_pixel(a: &[u8], b: &[u8], levels: u8) -> Option<usize> {
+    if a == b {
+        return None;
+    }
+    const STRIDE: usize = 256;
+    for (block, (ca, cb)) in a.chunks(STRIDE).zip(b.chunks(STRIDE)).enumerate() {
+        if ca == cb {
+            continue;
+        }
+        for (p, (pa, pb)) in ca
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(cb.as_chunks::<4>().0.iter())
+            .enumerate()
+        {
+            if levels == 0 {
+                if pa != pb {
+                    return Some(block * (STRIDE / 4) + p);
+                }
+            } else if pa[0].abs_diff(pb[0]) > levels
+                || pa[1].abs_diff(pb[1]) > levels
+                || pa[2].abs_diff(pb[2]) > levels
+                || pa[3].abs_diff(pb[3]) > levels
+            {
+                return Some(block * (STRIDE / 4) + p);
+            }
+        }
+    }
+    None
+}
+
 /// `drawn_alike` on a renderer the caller keeps, to ask after it how it drew.
 #[allow(clippy::too_many_arguments)]
 fn drawn_alike_on(
@@ -126,7 +203,7 @@ fn drawn_alike_on(
     gpu.debug_enable_single_pass();
     // (Copies on every platform, so what a copy leaves is what's checked.)
     gpu.debug_allow_scroll_copies();
-    let mut whole = GpuRenderer::new(w, h).unwrap();
+    let mut whole = renderer(w, h).unwrap();
     whole.set_scale_factor(scale);
     whole.debug_enable_single_pass();
     let full = Rect::new(0., 0., W, H);
@@ -138,11 +215,7 @@ fn drawn_alike_on(
         whole.render(&ui.scene.borrow(), &[full]).unwrap();
         let fresh = whole.debug_present_offscreen().unwrap();
         let w = w as usize;
-        let off = |a: &[u8], b: &[u8]| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > levels);
-        let wrong = partial
-            .chunks(4)
-            .zip(fresh.chunks(4))
-            .position(|(a, b)| off(a, b));
+        let wrong = first_diff_pixel(&partial, &fresh, levels);
         assert!(
             wrong.is_none(),
             "{name} at {scale}x, {label}: a stale pixel at {:?} (points {:?})",
@@ -415,7 +488,7 @@ fn a_label_running_past_its_box_over_a_scrolling_list() {
     let _gpu = gpu_fixture();
     for scale in SCALES {
         let (w, h) = ((W * scale) as u32, (H * scale) as u32);
-        let gpu = GpuRenderer::new(w, h).unwrap();
+        let gpu = renderer(w, h).unwrap();
         let mut ui = Ui::new(W, H);
         gpu.install_text(&mut ui.scene.borrow_mut());
         let offset = ui.signal(0_f32);
@@ -464,7 +537,7 @@ fn in_a_view(
     mut change: impl FnMut(usize),
 ) -> u64 {
     let (w, h) = ((W * scale) as u32, (H * scale) as u32);
-    let gpu = GpuRenderer::new(w, h).unwrap();
+    let gpu = renderer(w, h).unwrap();
     let mut ui = Ui::new(W, H);
     gpu.install_text(&mut ui.scene.borrow_mut());
     let offset = ui.signal(0_f32);
@@ -493,6 +566,141 @@ fn in_a_view(
         1,
         &mut change,
     )
+}
+
+/// A box whose background is laid over the window (CSS's
+/// `background-attachment: fixed`) in a scrolling list: drawn again as it
+/// moves, its stripes staying put in the window, not copied along with it.
+#[test]
+fn a_fixed_background_stays_put_as_its_box_scrolls() {
+    use zgx::decoration::{BackgroundAttachment, BackgroundSize};
+    let _gpu_fixture = gpu_fixture();
+    let stop = |offset, color| zgx::canvas::GradientStop { offset, color };
+    let (red, blue) = (Color(200, 40, 40, 255), Color(40, 40, 200, 255));
+    for scale in SCALES {
+        in_a_view(
+            "a fixed background",
+            scale,
+            false,
+            6,
+            7.,
+            |_| {
+                column()
+                    .w(W)
+                    .child(div().w(W).h(60.))
+                    .child(
+                        div()
+                            .w(W - 40.)
+                            .h(120.)
+                            // Top to bottom: stripes across, which a scroll
+                            // down would move.
+                            .bg_gradient(
+                                std::f32::consts::FRAC_PI_2,
+                                [
+                                    stop(0., red),
+                                    stop(0.5, red),
+                                    stop(0.5, blue),
+                                    stop(1., blue),
+                                ],
+                            )
+                            .bg_size(BackgroundSize::parse("24px 24px").unwrap())
+                            .bg_attachment(BackgroundAttachment::Fixed),
+                    )
+                    .child(div().w(W).h(400.))
+            },
+            |_| {},
+        );
+    }
+}
+
+/// A scroll view whose background is laid over what it holds (CSS's
+/// `background-attachment: local`): its stripes scroll with the content
+/// (with `scroll`, they stay put), drawn again as it moves, not left where
+/// they were, and only inside its border (they're painted with what it
+/// scrolls, as Chrome's are), not under it.
+#[test]
+fn a_local_background_scrolls_with_the_content() {
+    use zgx::decoration::{BackgroundAttachment, BackgroundSize};
+    let _gpu_fixture = gpu_fixture();
+    let stop = |offset, color| zgx::canvas::GradientStop { offset, color };
+    let (red, blue) = (Color(200, 40, 40, 255), Color(40, 40, 200, 255));
+    // Top to bottom: stripes 12 points tall, which a scroll down moves.
+    let striped = |offset: Signal<f32>, attachment| {
+        scroll(offset)
+            .w(W)
+            .h(H)
+            .bg_gradient(
+                std::f32::consts::FRAC_PI_2,
+                [
+                    stop(0., red),
+                    stop(0.5, red),
+                    stop(0.5, blue),
+                    stop(1., blue),
+                ],
+            )
+            .bg_size(BackgroundSize::parse("24px 24px").unwrap())
+            .bg_attachment(attachment)
+            .border_color(Color(0, 0, 0, 0))
+            .border_edges(zgx::scene::Insets::all(8.))
+            .child(column().w(W).h(600.))
+    };
+    for scale in SCALES {
+        let (w, h) = ((W * scale) as u32, (H * scale) as u32);
+        // What a pixel in the stripes shows, then once scrolled 12 down,
+        // and one under the border.
+        let before_and_after = |attachment| {
+            let mut gpu = renderer(w, h).unwrap();
+            gpu.set_scale_factor(scale);
+            gpu.debug_enable_single_pass();
+            let mut ui = Ui::new(W, H);
+            let offset = ui.signal(0_f32);
+            ui.mount(striped(offset.clone(), attachment));
+            let mut shown = || {
+                ui.prepare_frame();
+                ui.scene.borrow_mut().flush();
+                gpu.render(&ui.scene.borrow(), &[Rect::new(0., 0., W, H)])
+                    .unwrap();
+                let pixels = gpu.debug_present_offscreen().unwrap();
+                let at = |x: f32, y: f32| {
+                    let (x, y) = ((x * scale) as usize, (y * scale) as usize);
+                    pixels[(y * w as usize + x) * 4..][..4].to_vec()
+                };
+                (at(W * 0.5, 66.), at(W * 0.5, 4.))
+            };
+            let (before, border) = shown();
+            offset.set(12.);
+            (before, shown().0, border)
+        };
+        let striped_at = |pixel: &[u8]| pixel[..3] == [200, 40, 40] || pixel[..3] == [40, 40, 200];
+        let (before, after, border) = before_and_after(BackgroundAttachment::Local);
+        assert_ne!(before, after, "at {scale}x: the stripes stayed put");
+        assert!(
+            !striped_at(&border),
+            "at {scale}x: stripes under the border"
+        );
+        let (before, after, border) = before_and_after(BackgroundAttachment::Scroll);
+        assert_eq!(before, after, "at {scale}x: the stripes moved");
+        assert!(
+            striped_at(&border),
+            "at {scale}x: {border:?} under the border"
+        );
+        let gpu = renderer(w, h).unwrap();
+        let mut ui = Ui::new(W, H);
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        let offset = ui.signal(0_f32);
+        ui.mount(striped(offset.clone(), BackgroundAttachment::Local));
+        drawn_alike(
+            gpu,
+            "a local background",
+            scale,
+            &mut ui,
+            &offset,
+            6,
+            7.,
+            1,
+            |_| {},
+        );
+    }
 }
 
 /// A stripe of cells across `width`, its own colours.
@@ -570,7 +778,7 @@ fn a_view_fading_as_far_as_it_overflows() {
     let _gpu = gpu_fixture();
     for scale in SCALES {
         let (w, h) = ((W * scale) as u32, (H * scale) as u32);
-        let gpu = GpuRenderer::new(w, h).unwrap();
+        let gpu = renderer(w, h).unwrap();
         let mut ui = Ui::new(W, H);
         let offset = ui.signal(0_f32);
         let mut page = column().w(W);
@@ -639,7 +847,7 @@ fn clips_fading_at_their_head_as_the_view_comes_back() {
     let _gpu = gpu_fixture();
     for scale in SCALES {
         let (w, h) = ((W * scale) as u32, (H * scale) as u32);
-        let mut gpu = GpuRenderer::new(w, h).unwrap();
+        let mut gpu = renderer(w, h).unwrap();
         // (Off macOS, a see-through window's frames don't draw in a single
         // pass, so none goes straight to the screen, below.)
         gpu.set_background(zgx::scene::Color(0, 0, 0, 255));
@@ -857,7 +1065,7 @@ fn opaque_rows_under_their_own_fade_over_a_changing_card() {
     let _gpu = gpu_fixture();
     for scale in SCALES {
         let (w, h) = ((W * scale) as u32, (H * scale) as u32);
-        let gpu = GpuRenderer::new(w, h).unwrap();
+        let gpu = renderer(w, h).unwrap();
         let mut ui = Ui::new(W, H);
         let offset = ui.signal(0_f32);
         let alpha = ui.signal(1_f32);
@@ -1079,7 +1287,7 @@ fn stacked_boxes_in_the_bands_with_a_blurred_layer_in_view() {
 #[test]
 fn a_view_that_cant_copy_stays_direct() {
     let _gpu = gpu_fixture();
-    let mut gpu = GpuRenderer::new(W as u32, H as u32).unwrap();
+    let mut gpu = renderer(W as u32, H as u32).unwrap();
     gpu.set_scale_factor(1.);
     // (Off macOS, a see-through window's frames don't draw in a single pass.)
     gpu.set_background(zgx::scene::Color(0, 0, 0, 255));
@@ -1149,7 +1357,7 @@ fn a_shader_with_a_pass_running_each_frame_still_blocks() {
         // (Checked by its refusal: a second renderer's pass would have run
         // more often, on the frames the first has nothing to draw.)
         let (w, h) = ((W * scale) as u32, (H * scale) as u32);
-        let mut gpu = GpuRenderer::new(w, h).unwrap();
+        let mut gpu = renderer(w, h).unwrap();
         gpu.set_scale_factor(scale);
         gpu.debug_allow_scroll_copies();
         let mut ui = Ui::new(W, H);
@@ -1181,7 +1389,7 @@ fn a_shader_with_a_pass_running_each_frame_still_blocks() {
 #[test]
 fn a_scroll_ending_leaves_whole_frames_direct() {
     let _gpu = gpu_fixture();
-    let mut gpu = GpuRenderer::new(W as u32, H as u32).unwrap();
+    let mut gpu = renderer(W as u32, H as u32).unwrap();
     gpu.set_scale_factor(1.);
     // (Off macOS, a see-through window's frames don't draw in a single pass.)
     gpu.set_background(zgx::scene::Color(0, 0, 0, 255));
@@ -1325,11 +1533,11 @@ fn narrowing_in(
         "“What?” she said, and then nothing more for a while, looking at the window.",
     ];
     let (w, h) = ((W * scale) as u32, (H * scale) as u32);
-    let mut gpu = GpuRenderer::new(w, h).unwrap();
-    let mut whole = GpuRenderer::new(w, h).unwrap();
+    let mut gpu = renderer(w, h).unwrap();
+    let mut whole = renderer(w, h).unwrap();
     // A frame drawn whole from a kept frame, patched: a window's after most
     // of it changed.
-    let mut patched_whole = GpuRenderer::new(w, h).unwrap();
+    let mut patched_whole = renderer(w, h).unwrap();
     let mut ui = Ui::new(W, H);
     ui.scene.borrow_mut().set_pixel_scale(scale);
     for gpu in [&mut gpu, &mut whole, &mut patched_whole] {
@@ -1403,10 +1611,7 @@ fn narrowing_in(
         let fresh = whole.debug_present_offscreen().unwrap();
         patched += (patched_whole.render(&ui.scene.borrow(), &[full]).unwrap()).patched_items;
         let patched_frame = patched_whole.debug_present_offscreen().unwrap();
-        let wrong = patched_frame
-            .chunks(4)
-            .zip(fresh.chunks(4))
-            .position(|(a, b)| a != b);
+        let wrong = first_diff_pixel(&patched_frame, &fresh, 0);
         let w_ = w as usize;
         assert!(
             wrong.is_none(),
@@ -1415,32 +1620,34 @@ fn narrowing_in(
             wrong.map(|p| ((p % w_) as f32 / scale, (p / w_) as f32 / scale)),
         );
         let w = w as usize;
-        let first = partial
-            .chunks(4)
-            .zip(fresh.chunks(4))
-            .position(|(a, b)| a != b);
-        let count = partial
-            .chunks(4)
-            .zip(fresh.chunks(4))
-            .filter(|(a, b)| a != b)
-            .count();
-        assert!(
-            first.is_none(),
-            "{name} at {scale}x, fit {fit}, listed {listed}, rich {rich}, long {long}, {label}: {count} stale pixels, the first at points {:?} \
-             (damage {damage:?})",
-            first.map(|p| ((p % w) as f32 / scale, (p / w) as f32 / scale)),
-        );
+        if let Some(first) = first_diff_pixel(&partial, &fresh, 0) {
+            let count = partial
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(fresh.as_chunks::<4>().0.iter())
+                .filter(|(a, b)| a != b)
+                .count();
+            panic!(
+                "{name} at {scale}x, fit {fit}, listed {listed}, rich {rich}, long {long}, {label}: {count} stale pixels, the first at points {:?} \
+                 (damage {damage:?})",
+                ((first % w) as f32 / scale, (first / w) as f32 / scale),
+            );
+        }
     };
     frame(&mut ui, "first");
     frame(&mut ui, "settled");
-    for step in 0..12 {
+    // Lines only shortened and back repeat their two frames: a frame is kept
+    // again by step 3 and patched from step 4 or 5, each way by step 7.
+    let shortened = name.contains("shortened") && !name.contains("narrowing");
+    for step in 0..if shortened { 8 } else { 12 } {
         change(step, &width, &version);
         frame(&mut ui, &format!("step {step}"));
     }
     let _ = frame;
     // (Lines shortened in place patch a kept frame: else nothing here
     // checked those.)
-    if name.contains("shortened") && !name.contains("narrowing") && !rich {
+    if shortened && !rich {
         assert!(patched > 0, "{name} at {scale}x: no frame was patched");
     }
 }
@@ -1835,7 +2042,7 @@ fn a_popup_blurs_what_a_copying_window_moved() {
         let root = root.get().expect("mounted");
         ui.scene.borrow_mut().set_popup(root, true);
         let window = |copies: bool| {
-            let mut gpu = GpuRenderer::new(w, h).unwrap();
+            let mut gpu = renderer(w, h).unwrap();
             gpu.set_scale_factor(scale);
             gpu.debug_enable_single_pass();
             if copies {
@@ -1911,5 +2118,64 @@ fn layers_staying_put_over_a_scrolling_list() {
                 .child(div().size(120., 40.).rounded(8.).bg(rgb(0xd0d0e0)))
         },
         None,
+    );
+}
+
+/// A sibling bordered card under a scrolling list at fractional zoom (e.g. 110%
+/// on a 2x display -> 2.2x): when rounding places the scroll clip slightly into
+/// the card's 1 px border, `uniform_across` repaints the thin border sliver
+/// instead of abandoning the whole scroll copy.
+#[test]
+fn bordered_card_under_fractional_zoom_copies_with_exact_pixels() {
+    let _gpu = gpu_fixture();
+    let scale = 2.2_f32;
+    let mut ui = Ui::new(W, H);
+    let offset = ui.signal(0_f32);
+    // Card at (10, 10) with 1 px border; scroll list inset by 0.9 logical px
+    // (0.1 px inside the border, matching 110% zoom rounding).
+    ui.mount(
+        overlay()
+            .w(W)
+            .h(H)
+            .bg(rgb(0x141418))
+            .child(
+                div()
+                    .absolute()
+                    .left(10.)
+                    .top(10.)
+                    .size(200., 150.)
+                    .rounded(12.)
+                    .bg(rgba(0x1f2228cc))
+                    .border(1.)
+                    .border_color(rgba(0xffffff33)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(10.9)
+                    .top(10.9)
+                    .size(198.2, 148.2)
+                    .overflow_hidden()
+                    .child(list(offset.clone(), None).size(198.2, 148.2)),
+            ),
+    );
+    let (w, h) = ((W * scale) as u32, (H * scale) as u32);
+    let gpu = renderer(w, h).unwrap();
+    // Step by 10 / 2.2 ≈ 4.5454545 logical px (= exactly 10 device px at 2.2x).
+    let dy = 10. / scale;
+    let copies = drawn_alike(
+        gpu,
+        "bordered card at 2.2x",
+        scale,
+        &mut ui,
+        &offset,
+        8,
+        dy,
+        0,
+        |_| {},
+    );
+    assert!(
+        copies >= 6,
+        "bordered card at 2.2x should keep copying pixels, got only {copies} copies"
     );
 }

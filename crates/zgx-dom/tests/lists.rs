@@ -1,7 +1,6 @@
 //! Variable and measured virtual lists in the DOM: rows at their own
 //! heights, measured as they lay out, the view kept on its row as heights
 //! above it change.
-#![cfg(target_arch = "wasm32")]
 
 use wasm_bindgen_test::*;
 use zgx::{
@@ -10,13 +9,8 @@ use zgx::{
     style::Styled,
 };
 
-wasm_bindgen_test_configure!(run_in_browser);
-
 fn host() -> web_sys::Element {
-    let document = web_sys::window().unwrap().document().unwrap();
-    let host = document.create_element("div").unwrap();
-    document.body().unwrap().append_child(&host).unwrap();
-    host
+    super::new_host(true)
 }
 
 /// The list: the mounted view's own element.

@@ -50,7 +50,7 @@ pub unsafe fn add_focus_forwarder_to_window_class(class_name: &str) {
 // The rest of this file is copied from objc2 with only minor adaptations,
 // to allow a method to be added to an existing class.
 
-unsafe fn add_method<T, F>(class: *mut AnyClass, sel: Sel, func: F)
+pub(crate) unsafe fn try_add_method<T, F>(class: *mut AnyClass, sel: Sel, func: F) -> bool
 where
     T: Message + ?Sized,
     F: MethodImplementation<Callee = T>,
@@ -67,15 +67,24 @@ where
     );
 
     let types = method_type_encoding(&F::Return::ENCODING_RETURN, encs);
-    let success = Bool::from_raw(unsafe {
+    Bool::from_raw(unsafe {
         class_addMethod(
             class as *mut _,
             sel.as_ptr(),
             Some(func.__imp()),
             types.as_ptr(),
         )
-    });
-    assert!(success.as_bool(), "Failed to add method {sel:?}");
+    })
+    .as_bool()
+}
+
+unsafe fn add_method<T, F>(class: *mut AnyClass, sel: Sel, func: F)
+where
+    T: Message + ?Sized,
+    F: MethodImplementation<Callee = T>,
+{
+    let success = unsafe { try_add_method(class, sel, func) };
+    assert!(success, "Failed to add method {sel:?}");
 }
 
 fn count_args(sel: Sel) -> usize {

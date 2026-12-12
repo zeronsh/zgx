@@ -1,0 +1,98 @@
+[package]
+name = "zgx-c"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "zgx for other languages: a C interface building views, states and handlers (the Odin bindings' library)."
+# Unnamed for release until its interface is agreed.
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[features]
+# What zgx-run has: terminals drawn by zgx on every platform, web views on
+# Linux (WebKitGTK, opened at run time), HTTP requests and WebSockets.
+default = ["terminal", "webkitgtk", "fetch", "socket"]
+# HTTP requests (`zgx_fetch`, Odin's `ui.fetch`).
+fetch = ["dep:ureq"]
+# WebSockets (`zgx_socket_open`, Odin's `ui.socket`), `ws://` and `wss://`:
+# zgx-run's transport, TLS by rustls with Mozilla's roots.
+socket = ["dep:tungstenite", "dep:rustls", "dep:webpki-roots", "dep:polling"]
+# zgx-desktop's: `ui.terminal` drawn by zgx (a pseudoterminal and its
+# screen); `ghostty` draws them with Ghostty on macOS (builds it with Zig).
+terminal = ["zgx-desktop/terminal"]
+ghostty = ["zgx-desktop/ghostty"]
+# zgx-desktop's: web views on Linux (WebKitGTK), on Windows (WebView2), and
+# Ladybird pages where the host has it. macOS's WKWebView needs none.
+webkitgtk = ["zgx-desktop/webkitgtk"]
+webview2 = ["zgx-desktop/webview2"]
+ladybird = ["zgx-desktop/ladybird"]
+# Sound on the system's output: the app's engine (zgx-desktop's `audio`),
+# made as first asked for. Off by default, as in zgx-run: without it an
+# app's sounds play nothing, and an offline or pulled engine still plays.
+audio = ["zgx-desktop/audio"]
+# Ogg Vorbis, MP3 and Ogg Opus sounds and music (zgx-audio's); WAV is
+# always there.
+audio-vorbis = ["zgx-audio/vorbis"]
+audio-mp3 = ["zgx-audio/mp3"]
+audio-opus = ["zgx-audio/opus"]
+# 3D scenes (`zgx_scene_*`, kind `ZGX_KIND_SCENE3D`): meshes, lights, glTF
+# models and environments drawn by zgx-3d. Off by default, as in zgx-script:
+# it links the 3D renderer. The prebuilt library has it.
+scene3d = ["dep:zgx-3d", "zgx-script/scene3d", "zgx-script/gltf"]
+# Videos (`zgx_video_*`, `src/embed/video.rs`): compositions rendered to
+# files, stills, stages, films, an encoder, sounds for drawing, captions,
+# and a player. Off by default: it links zgx-video. The prebuilt library
+# has it.
+video = ["dep:zgx-video", "dep:serde_json"]
+
+[dependencies]
+zgx = { path = "../zgx", default-features = false }
+zgx-script = { path = "../zgx-script", default-features = false, features = ["native", "components"] }
+# Ready-made effects (`zgx_fx_*`, `src/media/fx.rs`): linked into an app
+# only as it makes one.
+zgx-fx = { path = "../zgx-fx" }
+# Dates and fuzzy matching outside a tree (`src/components.rs`).
+zgx-components = { path = "../zgx-components" }
+# The window an app runs in.
+zgx-desktop = { path = "../zgx-desktop" }
+# Sound: sounds, voices, buses and effects (`src/embed/audio.rs`); the
+# system's output only with `audio`. Binaural sound (`hrtf`) has no
+# dependencies of its own.
+zgx-audio = { path = "../zgx-audio", features = ["hrtf"] }
+# 3D scenes (`src/embed/scene3d.rs`), with `scene3d`.
+zgx-3d = { path = "../zgx-3d", features = ["gltf"], optional = true }
+# Videos (`src/embed/video.rs`), with `video`; its props are JSON.
+zgx-video = { path = "../zgx-video", default-features = false, optional = true }
+serde_json = { version = "1", optional = true }
+# Terminal sessions of the app's own, with no view (`zgx_session_*`).
+zgx-terminal = { path = "../zgx-terminal" }
+# Text measured with no window (`zgx_headless_*`, for tests).
+zgx-gpu = { path = "../zgx-gpu", default-features = false }
+# `zgx_fetch`'s transport (zgx-run's, built as this crate's own): HTTP and
+# HTTPS, TLS by rustls with Mozilla's roots. `~3.5` as zgx-run's.
+ureq = { version = "~3.5", default-features = false, features = ["rustls", "gzip"], optional = true }
+# `zgx_socket_open`'s transport (zgx-run's, built as this crate's own), as
+# zgx-run has them.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
+polling = { version = "3", optional = true }
+
+# An app on the main thread, offscreen (`ZGX_OFFSCREEN`, read once).
+[[test]]
+name = "idle_post"
+harness = false
+
+# An app's windows, opened, declared and by item: offscreen, on the main
+# thread, one app a process.
+[[test]]
+name = "app_windows"
+harness = false
+
+[dev-dependencies]
+zgx-fingerprint = { path = "../../scripts/perf/fingerprint" }
+zgx-workload = { path = "../../comparisons/workload" }

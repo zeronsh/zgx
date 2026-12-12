@@ -328,3 +328,48 @@ fn a_single_char_chip_atom_combines_lead_and_trail_padding() {
         "1-char chip must include both lead (21) and trail (7): extra={extra:.2}"
     );
 }
+
+#[test]
+fn ime_preedit_before_styled_atom_on_cjk_text_does_not_panic_and_keeps_atom_aligned() {
+    let text = "我想输入错误布局 Ada Lovelace 结束";
+    let start = text.find("Ada").unwrap();
+    let end = start + "Ada Lovelace".len();
+    let (mut ui, editor, _) = field(text, (start, end), 300., Some(mention()));
+    ui.input.focus(&ui.scene, Some(editor.node));
+    // Place the caret before multibyte CJK text preceding the styled atom and
+    // start an ASCII pinyin preedit via `ImePreedit`: previously atom spans
+    // kept committed byte offsets, landing mid-character in display text and
+    // panicking in `editor_lines::picture_runs`.
+    editor.set_selection(0, 0);
+    ui.dispatch(InputEvent::ImePreedit {
+        text: "a".to_owned(),
+        cursor: Some((1, 1)),
+    });
+    ui.prepare_frame();
+    let run = run_at(&ui, &editor, "Ada");
+    assert_eq!(run.color, INK);
+    assert_eq!(run.font.weight, 500);
+    assert_eq!(icons(&ui, &editor).len(), 1);
+
+    // Varying preedit lengths and multibyte composition text stay safe.
+    editor.set_composition("zhong", Some((5, 5)), &[]);
+    ui.prepare_frame();
+    assert_eq!(run_at(&ui, &editor, "Ada").color, INK);
+
+    editor.set_composition("中文", Some((6, 6)), &[]);
+    ui.prepare_frame();
+    assert_eq!(run_at(&ui, &editor, "Ada").color, INK);
+
+    // Preedit replacing a selection that overlaps the atom hides its styled
+    // span cleanly rather than slicing stale offsets.
+    editor.set_selection(start, end);
+    editor.set_composition("x", Some((1, 1)), &[]);
+    ui.prepare_frame();
+    assert!(icons(&ui, &editor).is_empty());
+
+    // Cancelling preedit restores the atom's style and icon.
+    editor.cancel_composition();
+    ui.prepare_frame();
+    assert_eq!(run_at(&ui, &editor, "Ada").color, INK);
+    assert_eq!(icons(&ui, &editor).len(), 1);
+}

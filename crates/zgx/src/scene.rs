@@ -1432,6 +1432,112 @@ impl Default for QuadStyle {
         }
     }
 }
+/// A border width (logical) on whole device pixels at `scale`, as
+/// Chrome lays out and paints border widths: one under a device pixel but
+/// above none is one, any other floored to whole ones (1.5 is 1 at 1x, 3
+/// at 2x). None, negative or not finite, it stays as it is.
+#[doc(hidden)]
+pub fn device_border_width(width: f32, scale: f32) -> f32 {
+    if width.is_nan() || width <= 0. || !width.is_finite() || scale <= 0. {
+        return width;
+    }
+    let device = width * scale;
+    // (A thousandth's slack for f32's rounding: 1.5 at 2x is 3, not
+    // 2.9999998.)
+    let whole = if device < 1. {
+        1.
+    } else {
+        (device + 1e-3).floor()
+    };
+    whole / scale
+}
+/// An outline on whole device pixels at `scale`, as Chrome holds one
+/// (`OutlineInfo`): its width as a border's (`device_border_width`), its
+/// offset under a device pixel one, any other cut toward none
+/// (`ConvertOutlineOffset`). Not finite, or no scale, as it is.
+fn device_outline(outline: Outline, scale: f32) -> Outline {
+    let offset = outline.offset * scale;
+    if !offset.is_finite() || scale <= 0. {
+        return outline;
+    }
+    // (A thousandth's slack for f32's rounding, as `device_border_width`'s.)
+    let whole = match offset.abs() {
+        0. => 0.,
+        under if under < 1. => offset.signum(),
+        over => (over + 1e-3).floor().copysign(offset),
+    };
+    Outline {
+        width: device_border_width(outline.width, scale),
+        offset: whole / scale,
+        ..outline
+    }
+}
+/// A box's border as it was given, where its kind holds it rounded to
+/// device pixels (`ColdMaps::authored_borders`): its width all round, and
+/// its decoration (per-side widths) with the one rounded from it at
+/// `scale`, which the same decoration given again at that scale takes
+/// rather than rounding anew; and its outline (`device_outline`).
+#[derive(Clone)]
+struct AuthoredBorder {
+    width: f32,
+    scale: f32,
+    outline: Option<Outline>,
+    decoration: Option<(
+        Arc<crate::decoration::Decoration>,
+        Arc<crate::decoration::Decoration>,
+    )>,
+}
+/// `quad`'s border widths, as given, on whole device pixels at `scale`
+/// (`device_border_width`): what it was given, if that differs, for the
+/// next scale to round again. `kept`: what the box was given before, whose
+/// rounded decoration serves if the decoration is the same one.
+fn round_border(
+    quad: &mut QuadStyle,
+    scale: f32,
+    kept: Option<&AuthoredBorder>,
+) -> Option<AuthoredBorder> {
+    let width = quad.border_width;
+    quad.border_width = device_border_width(width, scale);
+    let mut decoration = None;
+    if let Some(given) = &quad.decoration
+        && let Some(sides) = given.border_widths
+    {
+        let at = |width| device_border_width(width, scale);
+        let rounded = Insets {
+            top: at(sides.top),
+            right: at(sides.right),
+            bottom: at(sides.bottom),
+            left: at(sides.left),
+        };
+        if rounded != sides {
+            let made = match kept.filter(|kept| kept.scale == scale) {
+                Some(AuthoredBorder {
+                    decoration: Some((was, made)),
+                    ..
+                }) if Arc::ptr_eq(was, given) => made.clone(),
+                _ => Arc::new(crate::decoration::Decoration {
+                    border_widths: Some(rounded),
+                    ..(**given).clone()
+                }),
+            };
+            decoration = Some((given.clone(), made.clone()));
+            quad.decoration = Some(made);
+        }
+    }
+    let outline = quad.outline;
+    if let Some(given) = outline {
+        quad.outline = Some(device_outline(given, scale));
+    }
+    (quad.border_width.to_bits() != width.to_bits()
+        || decoration.is_some()
+        || quad.outline != outline)
+        .then_some(AuthoredBorder {
+            width,
+            scale,
+            outline,
+            decoration,
+        })
+}
 impl QuadStyle {
     /// Its border's widths (top, right, bottom, left): per side from the
     /// decoration, or `border_width` all round.
@@ -1984,6 +2090,20 @@ const OFF_GRID: u8 = 4;
 /// lane's `OFF_GRID` (#2354). Each bit is set and cleared on its own (`|=`,
 /// `& !`), never the whole byte written.
 const DRAWING: u8 = 8;
+/// Translucent and watched for overlap (`Isolation::Watched`).
+const WATCHED: u8 = 16;
+/// Translucent and queued to be looked at for overlap (`Isolation::Queued`).
+const QUEUED: u8 = 32;
+/// A layer (`isolated`) for its opacity, or for its colour filter over a
+/// blend, not isolated (`Isolation::Grouped`).
+const GROUPED: u8 = 64;
+/// `boxed`: a scroll view (`set_scroll_fits`), as large as what it holds
+/// where nothing sizes it, as a CSS scroll container (`scroll_natural`),
+/// and its content (`fitting_bits`).
+const SCROLL_FITS: u8 = 128;
+/// `Scene::ended`'s room: the nodes whose opacity came to or left an end
+/// in one frame, as many as a flush looks at one by one.
+const ENDED: usize = 16;
 /// Whether `new` differs from `old` in colour alone (`PAINT_ONLY`): a rect's
 /// colour, a text's colour, a box's fill or border colour (with no
 /// decoration, whose rasters are kept apart).
@@ -2131,6 +2251,7 @@ struct Node {
     /// measured under (`Scene::reads_available`): `READS_KNOWN` once worked
     /// out, cleared with its layout.
     reads: std::cell::Cell<u8>,
+    /// A layer: isolated, or grouped for its opacity (`Node::isolation`).
     isolated: bool,
     /// Scale, rotation and skew, and its zoom; a node with either paints as
     /// a layer. Boxed: few nodes have one, and every node's size costs each
@@ -2216,9 +2337,25 @@ struct PlainLook {
     /// past the one after it, a look finds the nodes among every node.
     read: u64,
 }
+/// What a node's mask is made from at the flush, for its box's size
+/// (`place_mask_gradients`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MadeMask {
+    /// `set_mask_gradient`'s.
+    Gradient(crate::decoration::Gradient),
+    /// `set_clip_path`'s.
+    Clip(crate::decoration::CssClipPath),
+}
+/// A scroll view's question of its content, the answer, and the axes the
+/// answer sized (1 width, 2 height): `ColdMaps::scroll_naturals`.
+type ScrollNatural = (Constraints, (f32, f32), u8);
 /// What few scenes have, by node; each entry goes with its node.
 #[derive(Default)]
 struct ColdMaps {
+    /// The border widths boxes were given (`border_width`, per side), of
+    /// those whose kind holds them rounded to device pixels instead
+    /// (`Scene::device_border`): what the next pixel scale rounds again.
+    authored_borders: NodeMap<AuthoredBorder>,
     /// Absolute nodes moved by an inset alone since the last layout
     /// (`move_by_insets`), arranged at the next (`lay_out_moved`).
     moved: Vec<NodeId>,
@@ -2238,6 +2375,12 @@ struct ColdMaps {
     /// (`sync_cold`): removed nodes' entries are let go as it grows, and
     /// never name another node (`NodeId` is generational).
     outside_fade: NodeMap<OutsideFade>,
+    /// Blended nodes (`set_blend`), which `bound_blends` looks up from;
+    /// those gone or no longer blended are let go there.
+    blended: Vec<NodeId>,
+    /// The colour-filtered nodes `bound_blends` made groups for a blended
+    /// node under them.
+    blend_bounds: Vec<NodeId>,
     /// Nodes that stick in their scroll view (`set_sticky`).
     sticky: NodeMap<Sticky>,
     /// Nodes whose translation rests on whole device pixels
@@ -2248,6 +2391,12 @@ struct ColdMaps {
     /// at the next frame (`snap_once`: a finished animation's box). A node
     /// gone is let go of as the pass runs: its id can't come back.
     snapping: rustc_hash::FxHashMap<NodeId, bool>,
+    /// Scroll views whose answers took what they hold as their size along
+    /// an axis nothing else sized (`scroll_natural`): the question asked
+    /// of the content, its answer, and the axes taken (1 width, 2 height).
+    /// Their viewport, laid out alone, checks its content still answers so
+    /// (`scroll_natural_moved`).
+    scroll_naturals: NodeMap<Vec<ScrollNatural>>,
     /// Columns streamed into (`KEPT_COLUMN`).
     column_memos: NodeMap<ColumnMemo>,
     /// What columns resumed at their end keep aside while they are arranged
@@ -2285,15 +2434,19 @@ struct ColdMaps {
     outline_styles: NodeMap<crate::decoration::BorderStyle>,
     /// Boxes with continuous corners (`set_corner_curve`): no circular one.
     corner_curves: NodeMap<crate::decoration::CornerCurve>,
+    /// Boxes with corners of their own: radii per corner, or rounded with a
+    /// style's border width per side (`has_corner_radii`).
+    corner_radii: NodeMap<PerCorner>,
     /// Outlines' inner rings (`set_outline_inner`).
     outline_inners: NodeMap<(f32, Color)>,
     /// Boxes whose width their content doesn't size (`set_contained`).
     contained: NodeMap<Contained>,
     /// Text filled with a gradient (`set_text_gradient`).
     text_gradients: NodeMap<TextGradient>,
-    /// Gradient masks (`set_mask_gradient`), each with the size its mask
-    /// image was last made at.
-    mask_gradients: NodeMap<(crate::decoration::Gradient, (f32, f32))>,
+    /// Masks made at the flush for their boxes (`set_mask_gradient`,
+    /// `set_clip_path`), each with the size (and a clip's scale) its image
+    /// was last made at.
+    mask_gradients: NodeMap<(MadeMask, (f32, f32, f32))>,
     /// The languages nodes say their text is in (`set_language`), for what
     /// they hold.
     languages: NodeMap<Arc<str>>,
@@ -2363,6 +2516,9 @@ impl HitTarget {
         own
     }
 }
+/// A box with radii of its own per corner (`Scene::has_corner_radii`). Its
+/// own type, not `()`, as `Flat`.
+struct PerCorner;
 /// A node whose children lay out in its place. Its own type, not `()`: a
 /// second user of `NodeMap<()>`'s insert stops it inlining into the label
 /// queue's, on every mount.
@@ -2381,6 +2537,66 @@ struct Sticky {
     /// The translation this last gave it: any other is a new `own`.
     placed: f32,
 }
+/// `Node::isolation()`: whether it paints as a group into a layer of its own,
+/// and, translucent, whether its opacity has to. Opacity groups, as CSS's
+/// does: what a translucent node holds composites as one picture, so where
+/// its parts overlap the one under doesn't show through the one over it.
+/// Where nothing it paints overlaps, opacity applied to each part is the
+/// same picture, with no layer: so only overlap makes one (`Grouped`).
+/// Whether it is a layer, the walks read from `Node::isolated`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Isolation {
+    /// Opaque (or at opacity 0, painting nothing) and not isolated:
+    /// nothing to group.
+    None = 0,
+    /// Translucent, nothing it paints overlapping when last looked at:
+    /// each part takes its opacity. A change inside it queues it.
+    Watched = 2,
+    /// Translucent, something inside it changed since it was looked at:
+    /// `Scene::regroup` looks again as the next flush starts.
+    Queued = 3,
+    /// Translucent over overlapping content, or holding a blended node: a
+    /// group, as `Isolated` is, until it is opaque (or invisible) again.
+    /// Or colour-filtered over a blended node (`bound_blends`), while it is.
+    Grouped = 4,
+    /// Isolated by `Scene::set_isolated`.
+    Isolated = 5,
+}
+impl Node {
+    /// What it is of `Isolation`: `isolated` and `boxed`'s
+    /// `WATCHED`, `QUEUED` and `GROUPED` bits, in the bytes a node had (a field added
+    /// grows every node).
+    #[inline(always)]
+    fn isolation(&self) -> Isolation {
+        match (self.isolated, self.boxed & (WATCHED | QUEUED | GROUPED)) {
+            (true, GROUPED) => Isolation::Grouped,
+            (true, _) => Isolation::Isolated,
+            (false, WATCHED) => Isolation::Watched,
+            (false, QUEUED) => Isolation::Queued,
+            (false, _) => Isolation::None,
+        }
+    }
+    /// Sets what it is of `Isolation`.
+    #[inline(always)]
+    fn set_isolation(&mut self, now: Isolation) {
+        self.isolated = now.layer();
+        self.boxed = self.boxed & !(WATCHED | QUEUED | GROUPED)
+            | match now {
+                Isolation::Watched => WATCHED,
+                Isolation::Queued => QUEUED,
+                Isolation::Grouped => GROUPED,
+                Isolation::None | Isolation::Isolated => 0,
+            };
+    }
+}
+impl Isolation {
+    /// Whether it paints as a layer, isolated or grouped.
+    #[inline(always)]
+    fn layer(self) -> bool {
+        self as u8 >= Isolation::Grouped as u8
+    }
+}
 /// `Node::special`: a contents node.
 const CONTENTS: u8 = 1;
 /// `Node::special`: a zoomed node.
@@ -2393,9 +2609,19 @@ const COLD: u8 = 4;
 /// `ColdMaps::column_memos`: `measure_special` looks there before it lays
 /// out whole (`Scene::column_end`).
 const KEPT_COLUMN: u8 = 8;
+/// `Node::special`: it lays out as few nodes do, by `measure_fitting`: a
+/// scroll view as large as what it holds and its content (`SCROLL_FITS`),
+/// or a row or column a child of which grows and clips or stops at a
+/// maximum (`may_defer`), laid out last (`line_deferring`). Set as such a
+/// child comes or takes such a style, never cleared: a stale one costs a
+/// look at the line's children. No style's concern, nor what lays out
+/// alone: `measure_special` sends it to `measure_fitting`, so the measure
+/// of every other node is the one it was.
+const FITS: u8 = 16;
 /// `Scene::contents_count`'s unit for a node with any `special` bit.
 const SPECIAL_UNIT: u64 = 1 << 32;
-/// `Node::special`'s bits (`CONTENTS`, `ZOOMED`, `COLD`), as an enum rather than a
+/// `Node::special`'s bits (`CONTENTS`, `ZOOMED`, `COLD`, `KEPT_COLUMN`,
+/// `FITS`), as an enum rather than a
 /// `u8`: its unused values are a niche, as a `bool`'s are, so `Node` lays
 /// its byte fields out as it did with `contents: bool` (a field moved puts
 /// `invalidate_layout`'s two-byte store off its alignment).
@@ -2418,6 +2644,22 @@ enum Special {
     KeptColdContents = 13,
     KeptColdZoomed = 14,
     KeptColdBoth = 15,
+    Fits = 16,
+    FitsContents = 17,
+    FitsZoomed = 18,
+    FitsBoth = 19,
+    FitsCold = 20,
+    FitsColdContents = 21,
+    FitsColdZoomed = 22,
+    FitsColdBoth = 23,
+    FitsKept = 24,
+    FitsKeptContents = 25,
+    FitsKeptZoomed = 26,
+    FitsKeptBoth = 27,
+    FitsKeptCold = 28,
+    FitsKeptColdContents = 29,
+    FitsKeptColdZoomed = 30,
+    FitsKeptColdBoth = 31,
 }
 impl Special {
     /// Whether it has any bit: the one test a node without any pays.
@@ -2425,12 +2667,18 @@ impl Special {
     fn any(self) -> bool {
         self != Special::None
     }
-    /// Whether it has a bit `contents_count` counts: all but `KEPT_COLUMN`,
-    /// no style's concern, which leaves a scene streaming into a column to
-    /// the styles' path it had.
+    /// Whether it has a bit `contents_count` counts: all but `KEPT_COLUMN`
+    /// and `FITS`, no style's concern, which leaves a scene streaming into
+    /// a column, or with scroll views, to the styles' path it had.
     #[inline(always)]
     fn counted(self) -> bool {
-        self as u8 & !KEPT_COLUMN != 0
+        self as u8 & !(KEPT_COLUMN | FITS) != 0
+    }
+    /// Whether it has a bit but `FITS`: what keeps a node from laying out
+    /// alone, which `FITS` does as any node does.
+    #[inline(always)]
+    fn any_but_fits(self) -> bool {
+        self as u8 & !FITS != 0
     }
     /// Whether it lays out specially, contents or zoomed: asked past `any`.
     #[inline(always)]
@@ -2464,7 +2712,23 @@ impl Special {
             12 => Special::KeptCold,
             13 => Special::KeptColdContents,
             14 => Special::KeptColdZoomed,
-            _ => Special::KeptColdBoth,
+            15 => Special::KeptColdBoth,
+            16 => Special::Fits,
+            17 => Special::FitsContents,
+            18 => Special::FitsZoomed,
+            19 => Special::FitsBoth,
+            20 => Special::FitsCold,
+            21 => Special::FitsColdContents,
+            22 => Special::FitsColdZoomed,
+            23 => Special::FitsColdBoth,
+            24 => Special::FitsKept,
+            25 => Special::FitsKeptContents,
+            26 => Special::FitsKeptZoomed,
+            27 => Special::FitsKeptBoth,
+            28 => Special::FitsKeptCold,
+            29 => Special::FitsKeptColdContents,
+            30 => Special::FitsKeptColdZoomed,
+            _ => Special::FitsKeptColdBoth,
         }
     }
 }
@@ -2806,11 +3070,19 @@ fn drawing_fill(style: &Style, placed: Constraints) -> Constraints {
 /// `Scene::relevant` for `node`, whose `reads_bits` are `bits`.
 #[inline(always)]
 fn relevant_to(node: &Node, bits: u8, mut constraints: Constraints) -> Constraints {
-    relevant_to_in_place(node, bits, &mut constraints);
+    relevant_to_as::<false>(node, bits, &mut constraints);
     constraints
 }
 #[inline(always)]
 fn relevant_to_in_place(node: &Node, bits: u8, constraints: &mut Constraints) {
+    relevant_to_as::<true>(node, bits, constraints);
+}
+/// `relevant_to_in_place`. `IN_MEMORY`: `constraints` are (`measured`'s), so
+/// a scroll content's call (`fitting_room`) costs nothing past its branch;
+/// by value (`relevant_to`), the room is worked out in line, which keeps
+/// them in registers.
+#[inline(always)]
+fn relevant_to_as<const IN_MEMORY: bool>(node: &Node, bits: u8, constraints: &mut Constraints) {
     if bits & OWN_PERCENT_WIDTH == 0 {
         constraints.percent_width = None;
     }
@@ -2819,8 +3091,19 @@ fn relevant_to_in_place(node: &Node, bits: u8, constraints: &mut Constraints) {
     }
     // Scroll content is as large as its content along an axis nothing
     // sizes it on: the viewport's room does not fit it (it scrolls),
-    // so nothing in it shrinks or wraps to the viewport there.
+    // so nothing in it shrinks or wraps to the viewport there. A scroll's
+    // that fits what it holds (`SCROLL_FITS`) takes that room as its basis
+    // instead where it reads it (`fitting_bits`), which it fills at least
+    // (`scroll_content_style`), as a CSS scroll container lays its content
+    // out in all of its box; measured with none (`scroll_natural`), it is
+    // its content's size alone.
     if node.scroll_copy {
+        if node.boxed & SCROLL_FITS != 0 {
+            match IN_MEMORY {
+                true => fitting_room(node, bits, constraints),
+                false => fitting_room_in_line(node, bits, constraints),
+            }
+        }
         if node.style.width.is_none() && node.style.width_percent.is_none() {
             constraints.width = None;
         }
@@ -2833,6 +3116,30 @@ fn relevant_to_in_place(node: &Node, bits: u8, constraints: &mut Constraints) {
     }
     if constraints.force_height.is_some() || bits & READS_HEIGHT == 0 {
         constraints.height = constraints.force_height;
+    }
+}
+/// `relevant_to_in_place` for the content of a scroll view that fits what it
+/// holds: along an axis nothing sizes it on, its viewport's room is its
+/// basis where it reads one (`fitting_bits`).
+#[cold]
+#[inline(never)]
+fn fitting_room(node: &Node, bits: u8, constraints: &mut Constraints) {
+    fitting_room_in_line(node, bits, constraints);
+}
+/// `fitting_room`, in its caller.
+#[inline(always)]
+fn fitting_room_in_line(node: &Node, bits: u8, constraints: &mut Constraints) {
+    if node.style.width.is_none()
+        && node.style.width_percent.is_none()
+        && bits & OWN_PERCENT_WIDTH != 0
+    {
+        constraints.percent_width = constraints.percent_width.or(constraints.width);
+    }
+    if node.style.height.is_none()
+        && node.style.height_percent.is_none()
+        && bits & OWN_PERCENT_HEIGHT != 0
+    {
+        constraints.percent_height = constraints.percent_height.or(constraints.height);
     }
 }
 /// Put `evicted` (most recent first) ahead of `sizes`' older entries, each
@@ -2868,6 +3175,13 @@ fn flexed(size: f32) -> f32 {
         size
     }
 }
+/// Whether a row's or column's child with `style` may be measured after
+/// the others, its size what they leave (`line_deferring`): it grows, and
+/// clips or stops at a maximum.
+#[inline]
+fn may_defer(style: &Style) -> bool {
+    style.flex_grow > 0. && (style.clip || style.max_width.is_some() || style.max_height.is_some())
+}
 /// Whether a node clips its content on either axis, which makes it a
 /// scroll container to CSS: its automatic minimum is 0.
 pub(crate) fn clips(style: &Style) -> bool {
@@ -2876,6 +3190,35 @@ pub(crate) fn clips(style: &Style) -> bool {
             .layout_options
             .as_deref()
             .is_some_and(|o| o.clip_x == Some(true) || o.clip_y == Some(true))
+}
+/// Whether `kind` is a box with radii of its own per corner. (A rounded box
+/// a style gives a border width per side has corners of its own too: compose
+/// says so, `set_kind_known`.)
+#[inline(always)]
+fn per_corner(kind: &NodeKind) -> bool {
+    match kind {
+        NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } => quad
+            .decoration
+            .as_ref()
+            .is_some_and(|detail| detail.corners.is_some()),
+        _ => false,
+    }
+}
+/// Whether `kind` is a box with a border or an outline, which a pixel
+/// scale puts on device pixels (`Scene::round_appended`).
+#[inline(always)]
+fn bordered(kind: &NodeKind) -> bool {
+    match kind {
+        NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } => {
+            quad.border_width > 0.
+                || quad.outline.is_some()
+                || quad
+                    .decoration
+                    .as_ref()
+                    .is_some_and(|detail| detail.border_widths.is_some())
+        }
+        _ => false,
+    }
 }
 /// Whether a node is text that ends in an ellipsis where it overflows:
 /// CSS's `text-overflow: ellipsis`, which needs `overflow: hidden`, so it
@@ -3164,10 +3507,12 @@ fn stale() -> ! {
 }
 /// Whether a text's stated size is the one shaping measured
 /// (`Scene::state_text_size`): its height exactly, its width to within a
-/// 256th of a point, what summing a grid's cell advances in EM leaves.
+/// 256th of a point, what summing a grid's cell advances in EM leaves, and
+/// a 64th more: shaping's is rounded up to one (`text_layout::layout_width`),
+/// a grid's stated size not.
 #[cfg(debug_assertions)]
 fn stated_size_agrees(stated: (f32, f32), measured: (f32, f32)) -> bool {
-    (stated.0 - measured.0).abs() <= 1. / 256. && stated.1 == measured.1
+    (stated.0 - measured.0).abs() <= 1. / 64. + 1. / 256. && stated.1 == measured.1
 }
 /// A context's bits, to compare a kept one with one worked out again.
 #[cfg(test)]
@@ -3373,7 +3718,7 @@ impl BakedLoop {
 /// extras, and whether it is a border pass.
 #[derive(Clone, Debug)]
 pub struct Inherited {
-    transform: Transform,
+    transform: (f64, f64),
     opacity: f32,
     clip: Option<Rect>,
     extras: Option<std::rc::Rc<PaintExtras>>,
@@ -3582,7 +3927,30 @@ pub struct Scene {
     overflow_fades: Vec<(NodeId, [f32; 4])>,
     /// Nodes the platform paints (native views): their box is their ink.
     platform_nodes: Vec<NodeId>,
+    /// Nodes isolated (`Isolation::Isolated`): layers, with any of which
+    /// the invalidation walks mark their ancestors. Groups have their list.
     isolation_count: usize,
+    /// Translucent nodes something inside changed under since they were
+    /// looked at for overlap (`Isolation::Queued`): `regroup` looks again.
+    regroup: Vec<NodeId>,
+    /// Translucent nodes nothing they paint overlapped when looked at
+    /// (`Isolation::Watched`), with their own ink and box then: `rewatch` looks
+    /// at each as a flush starts for a change under it.
+    watched: Vec<(NodeId, Option<Rect>, Rect)>,
+    /// `overlaps_within`'s nodes to look in and inks, kept for the next.
+    overlap_stack: Vec<NodeId>,
+    overlap_inks: Vec<Rect>,
+    /// Translucent nodes over overlapping content (`Isolation::Grouped`):
+    /// layers the invalidation walks don't mark, `mark_groups` does.
+    grouped: Vec<NodeId>,
+    /// The first `ENDED` nodes whose opacity came to or left an end, 0 or
+    /// 1, since the last flush (by `ended_count`, past which that flush
+    /// looks at every changed node): `settle_opacities`.
+    ended: [NodeId; ENDED],
+    ended_count: usize,
+    /// Any of `ended`, `regroup`, `watched` or `grouped` holds something:
+    /// the flush's one test for all of them (`groups_changed`).
+    grouping: bool,
     /// A paint walk since the last `take_painted_fades` passed a node that
     /// fades its edges (set where the walk works its mask out anyway).
     painted_fades: std::cell::Cell<bool>,
@@ -3665,6 +4033,11 @@ pub struct Scene {
     /// the one its text is in. Kept out of the cold maps so that a text in
     /// a scene with none pays one test for it (`set_font`).
     languages: bool,
+    /// A font set is adjusted before it is kept (`set_font_adjusted`): a
+    /// node says a language (`languages`), or the pixel scale rounds a
+    /// normal line otherwise (`LineHeight::normal_at`). One test in
+    /// `set_font` for both, and only for a font that changed.
+    adjusts_fonts: bool,
     /// Two counts in one word, each a single test: below `SPECIAL_UNIT`,
     /// the nodes whose children's changes and styles need looking at
     /// (contents nodes, zoomed ones and parents painting raised children in
@@ -3672,6 +4045,13 @@ pub struct Scene {
     /// `special` bit, `COLD` too (`has_special_nodes`). A scene with only
     /// cold styles (a text shadow, a grid template) keeps the first at 0.
     contents_count: u64,
+    /// How many boxes have radii of their own per corner (the cold
+    /// `corner_radii`'s), so asking whether any do is one load.
+    corner_boxes: u32,
+    /// Whether `set_kind_known` has more to do than set a kind: boxes with
+    /// radii of their own (`corner_boxes`), or a pixel scale to put borders
+    /// on (`set_box_kind`). One load, as `corner_boxes` alone was.
+    kinds_watched: bool,
     /// Absolute nodes whose containing block is an ancestor above their
     /// parent: their parents leave them out, and `place_escaped` positions
     /// them once the block is laid out. May hold duplicates and stale ids.
@@ -3772,16 +4152,25 @@ pub struct Scene {
     /// Nodes the hit walk visited (`hit_nodes_walked`), debug builds alone.
     #[cfg(debug_assertions)]
     hit_walked: std::cell::Cell<u64>,
+    /// Nodes layout and the paint walk visited (`nodes_walked`), debug
+    /// builds alone.
+    #[cfg(debug_assertions)]
+    walked: std::cell::Cell<u64>,
     cursor_styles: usize,
-    /// Scroll content translated since the last flush: its transform before
+    /// Scroll content translated since the last flush: its exact transform before
     /// the first move, and how often it moved again (see `resolve_moves`).
-    pending_moves: Vec<(NodeId, Transform, u8)>,
+    pending_moves: Vec<(NodeId, (f64, f64), u8)>,
+    /// Exact `f64` pixel-snapped translation for `scroll_copy` nodes so
+    /// non-power-of-two scales (e.g. 110% zoom = 2.2x) at large offsets
+    /// (500,000+ pt) keep whole-pixel `ScrollMove` deltas and exact child
+    /// alignment without `f32` ULP loss.
+    scroll_exact: Vec<(NodeId, (f64, f64))>,
     /// Where scroll content that moved again sat between its first move and
     /// its last, since the last flush, while nothing was transformed or
     /// filtered: the damage taken there moves on with the copy
     /// (`resolve_moved_again`). The first `moved_between_len` are kept;
     /// past `BETWEEN_KEPT`, none are used.
-    moved_between: [(NodeId, Transform); BETWEEN_KEPT],
+    moved_between: [(NodeId, (f64, f64)); BETWEEN_KEPT],
     moved_between_len: u8,
     /// Device pixels a point (`set_pixel_scale`): scroll content moves by
     /// whole ones. 0 until a host says.
@@ -3834,6 +4223,9 @@ pub struct Scene {
     /// paths address.
     asked: std::cell::OnceCell<Box<AskedFor>>,
     recording: std::cell::Cell<bool>,
+    /// A renderer reads `text_recolors`: until one does, a colour set notes
+    /// nothing.
+    recolors_read: std::cell::Cell<bool>,
 }
 /// A visual line of text, for assistive technology (`Scene::text_lines`).
 #[derive(Clone, Debug, PartialEq)]
@@ -3846,6 +4238,11 @@ pub struct TextLine {
     /// its end's included: a grapheme's left and right edges (right to
     /// left, they decrease).
     pub carets: Vec<f32>,
+    /// Each grapheme's trailing edge, where the shaper gives it
+    /// (`LineCarets::ends`): the next caret but where the direction changes
+    /// after the grapheme. Empty: each grapheme ends at the next caret.
+    #[doc(hidden)]
+    pub ends: Vec<f32>,
     /// It runs right to left.
     pub rtl: bool,
 }
@@ -3966,12 +4363,13 @@ impl Scene {
             overflow_fades: Vec::new(),
             platform_nodes: Vec::new(),
             pending_moves: Vec::new(),
+            scroll_exact: Vec::new(),
             moved_between: [(
                 NodeId {
                     index: 0,
                     generation: 0,
                 },
-                Transform { x: 0., y: 0. },
+                (0., 0.),
             ); BETWEEN_KEPT],
             moved_between_len: 0,
             pixel_scale: 0.,
@@ -3981,11 +4379,23 @@ impl Scene {
             repaints: Vec::new(),
             asked: std::cell::OnceCell::new(),
             recording: std::cell::Cell::new(false),
+            recolors_read: std::cell::Cell::new(false),
             repaints_from: 1,
             repaint_flushes: 0,
             repaints_read: std::cell::Cell::new(false),
             repaints_unread: REPAINTS_UNREAD,
             isolation_count: 0,
+            regroup: Vec::new(),
+            watched: Vec::new(),
+            overlap_stack: Vec::new(),
+            overlap_inks: Vec::new(),
+            grouped: Vec::new(),
+            ended: [NodeId {
+                index: 0,
+                generation: 0,
+            }; ENDED],
+            ended_count: 0,
+            grouping: false,
             painted_fades: std::cell::Cell::new(false),
             transformed: 0,
             filtered: std::cell::Cell::new(0),
@@ -4021,7 +4431,10 @@ impl Scene {
             overfull: Vec::new(),
             relative_count: 0,
             languages: false,
+            adjusts_fonts: false,
             contents_count: 0,
+            corner_boxes: 0,
+            kinds_watched: false,
             escaped: Vec::new(),
             #[cfg(test)]
             measure_calls: 0,
@@ -4064,6 +4477,8 @@ impl Scene {
             hit_memo: Default::default(),
             #[cfg(debug_assertions)]
             hit_walked: Default::default(),
+            #[cfg(debug_assertions)]
+            walked: Default::default(),
             cursor_styles: 0,
             contents_styles: Default::default(),
             hidden_when_empty: Default::default(),
@@ -4395,6 +4810,7 @@ impl Scene {
             + vec_bytes(&self.overfull)
             + vec_bytes(&self.escaped)
             + vec_bytes(&self.pending_moves)
+            + vec_bytes(&self.scroll_exact)
             + vec_bytes(&self.moves)
             + vec_bytes(&self.repaints)
             + vec_bytes(&self.inert)
@@ -4424,6 +4840,18 @@ impl Scene {
             !self.slots[id.index as usize].dead,
             "layout or paint reached a removed node"
         );
+        #[cfg(debug_assertions)]
+        self.walked.set(self.walked.get() + 1);
+    }
+    /// How many nodes layout (measuring and placing) and the paint walk
+    /// have visited so far: a test's measure of their work. Debug builds
+    /// count; a release build says 0.
+    #[doc(hidden)]
+    pub fn nodes_walked(&self) -> u64 {
+        #[cfg(debug_assertions)]
+        return self.walked.get();
+        #[cfg(not(debug_assertions))]
+        0
     }
     /// Always false: a scene keeps its root.
     pub fn is_empty(&self) -> bool {
@@ -4470,6 +4898,9 @@ impl Scene {
     /// `bounds`, read by the scene's and the frame's own work: noted by no
     /// mount.
     pub(crate) fn world_bounds(&self, id: NodeId) -> Rect {
+        if !self.scroll_exact.is_empty() {
+            return self.world_bounds_exact(id);
+        }
         // `world`'s bounds, without the opacity and clip it also works out:
         // observed bounds are read for every observed node on every frame
         // that moves anything.
@@ -4483,6 +4914,21 @@ impl Scene {
             parent = ancestor.parent;
         }
         node.bounds.translated(transform)
+    }
+    #[cold]
+    #[inline(never)]
+    fn world_bounds_exact(&self, id: NodeId) -> Rect {
+        let node = self.node(id);
+        let mut transform = self.exact_transform(id, node);
+        let mut parent = node.parent;
+        while let Some(id) = parent {
+            let ancestor = self.tree_node(id);
+            let t = self.exact_transform(id, ancestor);
+            transform.0 += t.0;
+            transform.1 += t.1;
+            parent = ancestor.parent;
+        }
+        translate_rect(node.bounds, transform)
     }
     /// Changes to geometry that drop every kept sum: all but a scroll, a
     /// leaf's move and layout (`unmoved`). While it holds, a node's
@@ -4501,6 +4947,9 @@ impl Scene {
     /// A node's ancestors stay its ancestors as long as it lives (a move
     /// mounts it again), and layout's boxes are read as they are now.
     pub(crate) fn world_bounds_kept(&self, id: NodeId, kept: &mut Option<ScrollAnchor>) -> Rect {
+        if !self.scroll_exact.is_empty() {
+            return self.world_bounds_exact(id);
+        }
         let node = self.node(id);
         let own = node.transform;
         let anchor = match kept {
@@ -5453,7 +5902,105 @@ impl Scene {
         if mode != BlendMode::Normal && !std::mem::replace(&mut node.promoted, true) {
             self.promoted_count += 1;
         }
+        if mode != BlendMode::Normal {
+            self.blend_inside(id);
+        }
         self.invalidate(id, COMPOSITE);
+    }
+    /// `id` blends from now on: each translucent node watched for overlap
+    /// above it, up to the nearest layer, is looked at again as the next
+    /// flush starts (`regroup`), as a blended node in it groups it; and
+    /// the flush looks up from it for a colour filter (`bound_blends`).
+    #[cold]
+    #[inline(never)]
+    fn blend_inside(&mut self, id: NodeId) {
+        let blended = &mut self.cold.get_or_insert_default().blended;
+        if !blended.contains(&id) {
+            blended.push(id);
+        }
+        let mut current = self.node(id).parent;
+        while let Some(at) = current {
+            let node = self.node(at);
+            if node.isolation() == Isolation::Watched {
+                self.node_mut(at).set_isolation(Isolation::Queued);
+                self.regroup.push(at);
+                self.grouping = true;
+            }
+            let node = self.node(at);
+            if node.isolated || node.transformed() || node.effect_layer() {
+                break;
+            }
+            current = node.parent;
+        }
+    }
+    /// As a flush starts, its opacities settled: each blended node's
+    /// nearest colour-filtered ancestor (`Effects::color_matrix`) below any
+    /// layer is made a group, as CSS's filter isolates: the blend mixes
+    /// with what the group holds, and the filter takes the group's colours.
+    /// A group made here no longer wanted goes (a translucent one is looked
+    /// at again for overlap). Whether any group came or went.
+    #[cold]
+    #[inline(never)]
+    fn bound_blends(&mut self) -> bool {
+        let Some(cold) = &mut self.cold else {
+            return false;
+        };
+        let mut blended = std::mem::take(&mut cold.blended);
+        let bound = std::mem::take(&mut cold.blend_bounds);
+        blended.retain(|&id| self.contains(id) && self.node(id).blend != BlendMode::Normal);
+        let mut wanted = Vec::new();
+        for &id in &blended {
+            let mut current = self.node(id).parent;
+            while let Some(at) = current {
+                let node = self.node(at);
+                if at != self.root && node.effects.color_matrix().is_some() {
+                    if !wanted.contains(&at) {
+                        wanted.push(at);
+                    }
+                    break;
+                }
+                if node.isolated || node.transformed() || node.effect_layer() {
+                    break;
+                }
+                current = node.parent;
+            }
+        }
+        let mut changed = false;
+        for &at in &wanted {
+            if self.is_layer(at) {
+                continue;
+            }
+            self.damage_subtree(at);
+            self.node_mut(at).set_isolation(Isolation::Grouped);
+            self.grouped.push(at);
+            self.invalidate(at, PAINT);
+            self.mark_layers_above(at);
+            changed = true;
+        }
+        for &at in &bound {
+            if wanted.contains(&at)
+                || !self.contains(at)
+                || self.node(at).isolation() != Isolation::Grouped
+            {
+                continue;
+            }
+            let now = match translucent(self.node(at).effects.opacity) {
+                true => Isolation::Queued,
+                false => Isolation::None,
+            };
+            self.damage_subtree(at);
+            self.node_mut(at).set_isolation(now);
+            if now == Isolation::Queued {
+                self.regroup.push(at);
+            }
+            self.invalidate(at, PAINT);
+            changed = true;
+        }
+        self.grouping |= changed;
+        let cold = self.cold.get_or_insert_default();
+        cold.blended = blended;
+        cold.blend_bounds = wanted;
+        changed
     }
     /// Whether any node composites through a layer shader: a renderer that
     /// draws none (the software raster) hands such a window to the GPU's.
@@ -5650,21 +6197,7 @@ impl Scene {
                 0 => self.world(*id).0,
                 _ => self.transformed_world_bounds(*id),
             };
-            let radii = match &self.node(*id).kind {
-                NodeKind::Panel { quad, .. } | NodeKind::Quad(quad) => {
-                    let corners = (quad.decoration.as_ref())
-                        .and_then(|decoration| decoration.corners)
-                        .unwrap_or(crate::decoration::Corners::all(quad.radius));
-                    [
-                        corners.top_left,
-                        corners.top_right,
-                        corners.bottom_right,
-                        corners.bottom_left,
-                    ]
-                    .map(|radius| radius.min(bounds.width.min(bounds.height) / 2.))
-                }
-                _ => [0.; 4],
-            };
+            let radii = crate::native_view::corner_radii(&self.node(*id).kind, bounds);
             out.push((bounds, radii));
         }
     }
@@ -6728,16 +7261,29 @@ impl Scene {
         if self.has_hit_targets() {
             return self.hit_test_targets(x, y);
         }
+        if !self.scroll_exact.is_empty() {
+            return self.hit_test_all_exact(x, y);
+        }
         // A scene where no node's children ever outgrew a long list's
         // (`long_lists`) walks every child: no node asks whether to search
         // them (two instructions a node, and code moved around them).
         match (self.plain_walks(), self.long_lists) {
-            (true, false) => self.hit_test_walk::<false, false>(x, y),
-            (true, true) => self.hit_test_walk::<false, true>(x, y),
-            (false, false) => self.hit_test_walk::<true, false>(x, y),
+            (true, false) => self.hit_test_walk::<false, false, Transform>(x, y),
+            (true, true) => self.hit_test_walk::<false, true, Transform>(x, y),
+            (false, false) => self.hit_test_walk::<true, false, Transform>(x, y),
             // A raised node or a popup anywhere takes this walk: its long
             // columns are searched too, where they paint in document order.
-            (false, true) => self.hit_test_walk::<true, true>(x, y),
+            (false, true) => self.hit_test_walk::<true, true, Transform>(x, y),
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn hit_test_all_exact(&self, x: f32, y: f32) -> Vec<NodeId> {
+        match (self.plain_walks(), self.long_lists) {
+            (true, false) => self.hit_test_walk::<false, false, (f64, f64)>(x, y),
+            (true, true) => self.hit_test_walk::<false, true, (f64, f64)>(x, y),
+            (false, false) => self.hit_test_walk::<true, false, (f64, f64)>(x, y),
+            (false, true) => self.hit_test_walk::<true, true, (f64, f64)>(x, y),
         }
     }
     /// Whether some node takes hits where it's going (`set_hit_target`).
@@ -7019,7 +7565,11 @@ impl Scene {
     /// `SEARCH`: some node may hold a long column (`long_lists`), whose rows
     /// are searched (`hit_rows`); without, no node asks, and the walk
     /// compiles as it did.
-    fn hit_test_walk<const POPUPS: bool, const SEARCH: bool>(&self, x: f32, y: f32) -> Vec<NodeId> {
+    fn hit_test_walk<const POPUPS: bool, const SEARCH: bool, T: TransformAcc>(
+        &self,
+        x: f32,
+        y: f32,
+    ) -> Vec<NodeId> {
         let inside = |r: Rect, (x, y): (f32, f32)| {
             x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height
         };
@@ -7028,7 +7578,7 @@ impl Scene {
         // Only a descent with siblings left to visit needs a stack entry.
         let roots = [self.root];
         let mut siblings = roots.iter();
-        let mut parent_transform = Transform::default();
+        let mut parent_transform = T::zero();
         let mut parent_opacity = 1.0;
         let mut parent_clip = self.viewport;
         let mut parent_point = (x, y);
@@ -7057,11 +7607,9 @@ impl Scene {
                 true => UNCLIPPED,
                 false => parent_clip,
             };
-            let transform = Transform {
-                x: parent_transform.x + node.transform.x,
-                y: parent_transform.y + node.transform.y,
-            };
-            let bounds = node.bounds.translated(transform);
+            let own = T::from_node(self, id, node);
+            let transform = parent_transform.add(own);
+            let bounds = transform.translate(node.bounds);
             let opacity = if own_visible(&node.style) {
                 node.effects.opacity * parent_opacity
             } else {
@@ -7117,7 +7665,8 @@ impl Scene {
             // as a plain one is; moved, past its box by more than the walk's
             // rounding (`hit_outside_at`). (Not a node hit where it's going,
             // `hit_test_targets`, which its box doesn't bound.)
-            if !hit && self.hit_outside_at(node, bounds, point, transform) {
+            let approx = transform.to_approx();
+            if !hit && self.hit_outside_at(node, bounds, point, approx) {
                 continue;
             }
             if !siblings.as_slice().is_empty() {
@@ -7139,13 +7688,13 @@ impl Scene {
                         && all.len() >= SEARCHED_CHILDREN
                         && std::ptr::eq(all.as_ptr(), self.children_raw(node).as_ptr()) =>
                     {
-                        self.hit_rows(all, transform, point).iter()
+                        self.hit_rows(all, approx, point).iter()
                     }
                     all => all.iter(),
                 },
                 false => match self.children_raw(node) {
                     all if SEARCH && all.len() >= SEARCHED_CHILDREN => {
-                        self.hit_rows(all, transform, point).iter()
+                        self.hit_rows(all, approx, point).iter()
                     }
                     all => all.iter(),
                 },
@@ -7180,7 +7729,7 @@ impl Scene {
         // Only a descent with siblings left to visit needs a stack entry.
         let roots = [self.root];
         let mut siblings = roots.iter();
-        let mut parent_transform = Transform::default();
+        let mut parent_transform = (0.0_f64, 0.0_f64);
         let mut parent_opacity = 1.0;
         let mut parent_clip = self.viewport;
         let mut parent_point = (x, y);
@@ -7209,20 +7758,22 @@ impl Scene {
                 true => UNCLIPPED,
                 false => parent_clip,
             };
-            let transform = Transform {
-                x: parent_transform.x + node.transform.x,
-                y: parent_transform.y + node.transform.y,
-            };
-            let bounds = node.bounds.translated(transform);
+            let own = self.exact_transform(id, node);
+            let transform = (parent_transform.0 + own.0, parent_transform.1 + own.1);
+            let bounds = translate_rect(node.bounds, transform);
             let (transform, bounds, local) = match targets.and_then(|targets| targets.get(&id)) {
                 Some(target) if target.gone => continue,
                 Some(target) => {
                     let own = target.place(node);
-                    let transform = Transform {
-                        x: parent_transform.x + own.x,
-                        y: parent_transform.y + own.y,
-                    };
-                    (transform, node.bounds.translated(transform), target.local)
+                    let transform = (
+                        parent_transform.0 + f64::from(own.x),
+                        parent_transform.1 + f64::from(own.y),
+                    );
+                    (
+                        transform,
+                        translate_rect(node.bounds, transform),
+                        target.local,
+                    )
                 }
                 None => (transform, bounds, None),
             };
@@ -7282,7 +7833,18 @@ impl Scene {
             // scrolls under a pointer, where only the moved node's proof (and
             // its ancestors') was cleared; past its box by more than the
             // walk's rounding (`hit_outside_at`).
-            if !hit && !POPUPS && self.hit_outside_at(node, bounds, point, transform) {
+            if !hit
+                && !POPUPS
+                && self.hit_outside_at(
+                    node,
+                    bounds,
+                    point,
+                    Transform {
+                        x: transform.0 as f32,
+                        y: transform.1 as f32,
+                    },
+                )
+            {
                 continue;
             }
             if !siblings.as_slice().is_empty() {
@@ -7554,7 +8116,7 @@ impl Scene {
         let held = self.tree_node(parent);
         let stands = flow_kept
             && held.measurement.is_some()
-            && !held.special.any()
+            && !held.special.any_but_fits()
             && self.isolation_count + self.promoted_count == 0;
         if !stands {
             self.invalidate_layout(parent);
@@ -7642,8 +8204,8 @@ impl Scene {
         if node.font == *font && node.align_logical == logical {
             return;
         }
-        if self.languages {
-            return self.set_font_in_language(id, font.clone(), logical);
+        if self.adjusts_fonts {
+            return self.set_font_adjusted(id, font.clone(), logical);
         }
         self.store_font(id, font.clone(), logical);
     }
@@ -7666,11 +8228,12 @@ impl Scene {
             return;
         }
         // The language its text is in, where it or what holds it says one
-        // (`language_features`): looked at only for a font that changed (a
-        // text that took one compares unequal until it has taken it again).
-        // Most text is in no scene that says a language.
-        if self.languages {
-            return self.set_font_in_language(id, font, logical);
+        // (`language_features`), and a normal line at the pixel scale
+        // (`LineHeight::normal_at`): looked at only for a font that changed
+        // (a text that took one compares unequal until it has taken it
+        // again). Most text is in a scene that says no language, at 1x.
+        if self.adjusts_fonts {
+            return self.set_font_adjusted(id, font, logical);
         }
         self.store_font(id, font, logical);
     }
@@ -7688,17 +8251,26 @@ impl Scene {
         self.invalidate(id, PAINT);
         self.invalidate_layout(id);
     }
-    /// `set_font` in a scene where a node says a language: `font` given
-    /// the one its text is in (`language_features`) first.
+    /// `set_font` in a scene that adjusts fonts (`adjusts_fonts`): `font`
+    /// given the language its text is in (`language_features`), where a
+    /// node says one, and a normal line the pixel scale's
+    /// (`LineHeight::normal_at`): its font's metrics round at the device's
+    /// pixels, as Chrome's do there (12 px of Geist is 15.5 points at 2x,
+    /// not 16).
     #[cold]
     #[inline(never)]
-    fn set_font_in_language(
+    fn set_font_adjusted(
         &mut self,
         id: NodeId,
         mut font: crate::text_layout::FontStyle,
         logical: Option<crate::text_layout::TextAlign>,
     ) {
-        font.features = self.language_features(id, &font.features);
+        if font.line_height.is_normal() {
+            font.line_height = crate::text_layout::LineHeight::normal_at(self.pixel_scale);
+        }
+        if self.languages {
+            font.features = self.language_features(id, &font.features);
+        }
         if self.node(id).font == font && self.node(id).align_logical == logical {
             return;
         }
@@ -7990,7 +8562,7 @@ impl Scene {
                 // Each caret where it shows across the line's middle; the
                 // line's box around its mapped corners.
                 let middle = line.rect.y + line.rect.height / 2.;
-                for caret in &mut line.carets {
+                for caret in line.carets.iter_mut().chain(&mut line.ends) {
                     *caret = placement.matrix.point(*caret, middle).0;
                 }
                 line.rect = placement.matrix.bounds(line.rect);
@@ -8018,6 +8590,7 @@ impl Scene {
                     .map(|line| {
                         let carets: Vec<f32> =
                             line.carets.into_iter().map(|x| bounds.x + x).collect();
+                        let ends = line.ends.into_iter().map(|x| bounds.x + x).collect();
                         let (left, right) = carets
                             .iter()
                             .fold((f32::MAX, f32::MIN), |(l, r), x| (l.min(*x), r.max(*x)));
@@ -8031,6 +8604,7 @@ impl Scene {
                                 line.height,
                             ),
                             carets,
+                            ends,
                         }
                     })
                     .collect(),
@@ -8072,6 +8646,7 @@ impl Scene {
                 range: range.clone(),
                 rect: Rect::new(left, bounds.y + top.y, (right - left).max(0.), top.height),
                 carets,
+                ends: Vec::new(),
             });
             // On past the line's break, or where it wrapped.
             let next = if text[range.end..].starts_with("\r\n") {
@@ -8202,7 +8777,7 @@ impl Scene {
     ) -> Box<dyn crate::text_layout::TextLayout> {
         if let Some(shaper) = &self.font_shaper {
             shaper.shape(text, size, width, font)
-        } else if font.line_height != crate::text_layout::LineHeight::NORMAL
+        } else if !font.line_height.is_normal()
             || font.letter_spacing != crate::text_layout::LetterSpacing::ZERO
             || !matches!(
                 font.align,
@@ -8230,7 +8805,7 @@ impl Scene {
             // aligned (its rows moved as the font says) at its own line height.
             Some(shaper)
                 if font.letter_spacing != crate::text_layout::LetterSpacing::ZERO
-                    || font.line_height == crate::text_layout::LineHeight::NORMAL =>
+                    || font.line_height.is_normal() =>
             {
                 Box::new(crate::text_layout::FallbackTextLayout::spaced(
                     shaper, text, size, width, font,
@@ -8254,7 +8829,7 @@ impl Scene {
         let font = font.clone();
         if let Some(shaper) = self.font_shaper.clone() {
             std::rc::Rc::new(move |text, width| shaper.shape(text, size, width, &font))
-        } else if font.line_height != crate::text_layout::LineHeight::NORMAL
+        } else if !font.line_height.is_normal()
             || font.letter_spacing != crate::text_layout::LetterSpacing::ZERO
         {
             match self.text_shaper.clone() {
@@ -8300,7 +8875,7 @@ impl Scene {
     ) -> (f32, f32) {
         if let Some(shaper) = &self.font_shaper {
             shaper.shape(text, size, width, font).size()
-        } else if font.line_height != crate::text_layout::LineHeight::NORMAL
+        } else if !font.line_height.is_normal()
             || font.letter_spacing != crate::text_layout::LetterSpacing::ZERO
         {
             self.measure_text_with_metrics(text, size, width, font)
@@ -8360,11 +8935,133 @@ impl Scene {
             node.dirty |= CHANGED | PAINT_MIXED;
             return;
         }
-        self.set_kind(id, kind);
+        // A text for a text (compose's only call): no box's corners kept
+        // or let go.
+        debug_assert!(!per_corner(&self.node(id).kind) && !per_corner(&kind));
+        self.set_node_kind_noted(id, kind);
     }
     /// Change what `id` is or paints, invalidating only what the change
     /// affects.
+    #[inline]
     pub fn set_kind(&mut self, id: NodeId, kind: NodeKind) {
+        // A text's colour change is noted while a renderer reads them
+        // (`text_recolors`). Here, not in `set_kind_known`: compose sets a
+        // text by `set_text_kind`, and its every other kind pays nothing.
+        if matches!(kind, NodeKind::Text { .. }) && self.recolors_read.get() {
+            return self.set_kind_noting(id, kind);
+        }
+        // Asked where the kind is made: of a text, nothing.
+        let corners = per_corner(&kind);
+        self.set_kind_known(id, kind, corners);
+    }
+    /// `set_kind` where the caller knows whether `kind` is a box with radii
+    /// of its own per corner (`corners`), as compose does from its style:
+    /// the kind isn't asked again. A kind equal to the node's own changes
+    /// nothing, so `corners` can be anything for it.
+    #[inline]
+    pub(crate) fn set_kind_known(&mut self, id: NodeId, kind: NodeKind, corners: bool) {
+        // (Compose says so of more: a rounded box its style gives a border
+        // width per side.)
+        debug_assert!(corners >= per_corner(&kind) || self.node(id).kind == kind);
+        // Corners and borders are asked after alone, where there are any
+        // or a pixel scale is set (`kinds_watched`).
+        if corners || self.kinds_watched {
+            self.set_kind_watched(id, kind, corners);
+        } else {
+            self.set_node_kind(id, kind);
+        }
+    }
+    /// `set_kind_known` where corners or a pixel scale are to be seen to.
+    #[inline(never)]
+    fn set_kind_watched(&mut self, id: NodeId, kind: NodeKind, corners: bool) {
+        // A box's border on device pixels, with a pixel scale set
+        // (`set_box_kind`). (Of a text, nothing: compose's text goes by
+        // `set_text_kind`.)
+        if self.pixel_scale > 0. && matches!(kind, NodeKind::Quad(_) | NodeKind::Panel { .. }) {
+            self.set_box_kind(id, kind);
+        } else {
+            self.set_node_kind(id, kind);
+        }
+        // Kept or let go here, out of `set_node_kind`, whose text path
+        // (`set_text_kind`) then runs as before.
+        if corners {
+            self.set_corner_radii(id, true);
+        } else if self.has_corner_radii() {
+            self.set_corner_radii(id, false);
+        }
+    }
+    /// `kinds_watched`, after the corners or pixel scale changed.
+    fn watch_kinds(&mut self) {
+        self.kinds_watched = self.corner_boxes != 0 || self.pixel_scale > 0.;
+    }
+    /// Box `id`'s border (`quad`'s) on device pixels at the pixel scale
+    /// (`round_border`), and what it was given kept for the next scale
+    /// (`ColdMaps::authored_borders`).
+    #[inline(never)]
+    fn device_border(&mut self, id: NodeId, quad: &mut QuadStyle) {
+        let kept = self
+            .cold
+            .as_ref()
+            .and_then(|cold| cold.authored_borders.get(&id));
+        match round_border(quad, self.pixel_scale, kept) {
+            Some(given) => {
+                let maps = self.cold.get_or_insert_default();
+                maps.authored_borders.insert(id, given);
+                self.set_special(id, COLD, true);
+            }
+            None => {
+                if let Some(maps) = &mut self.cold
+                    && maps.authored_borders.remove(&id).is_some()
+                {
+                    self.sync_cold(id);
+                }
+            }
+        }
+    }
+    /// How many boxes' given borders it keeps (`ColdMaps::authored_borders`).
+    #[cfg(test)]
+    pub(crate) fn authored_borders_len(&self) -> usize {
+        self.cold
+            .as_ref()
+            .map_or(0, |cold| cold.authored_borders.len())
+    }
+    /// `set_node_kind` for a box with a pixel scale set: its border on
+    /// device pixels, as Chrome rounds widths computing style, so layout and
+    /// paint read them so, before the unchanged-kind check.
+    #[inline(never)]
+    fn set_box_kind(&mut self, id: NodeId, mut kind: NodeKind) {
+        if let NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } = &mut kind {
+            self.device_border(id, quad);
+        }
+        self.set_node_kind(id, kind);
+    }
+    /// A node just appended (`append`) where corners or a pixel scale are
+    /// to be seen to (`kinds_watched`).
+    #[inline(never)]
+    fn appended_watched(&mut self, id: NodeId, corners: bool) {
+        if corners {
+            self.set_corner_radii(id, true);
+        }
+        if self.pixel_scale > 0. && bordered(&self.node(id).kind) {
+            self.round_appended(id);
+        }
+    }
+    /// A box just appended, its border on device pixels at the pixel scale
+    /// (`device_border`).
+    fn round_appended(&mut self, id: NodeId) {
+        let mut kind = std::mem::replace(
+            &mut self.node_mut(id).kind,
+            NodeKind::Container(Layout::Overlay),
+        );
+        if let NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } = &mut kind {
+            self.device_border(id, quad);
+        }
+        self.node_mut(id).kind = kind;
+    }
+    /// `set_kind` but for the boxes with corners of their own it keeps
+    /// (`set_kind_known`).
+    #[inline(never)]
+    fn set_node_kind(&mut self, id: NodeId, kind: NodeKind) {
         if self.node(id).kind == kind {
             return;
         }
@@ -8444,6 +9141,46 @@ impl Scene {
             self.invalidate_layout(id);
         }
     }
+    /// `set_node_kind` for a text (`set_text_kind`): while a renderer reads
+    /// them (`text_recolors`), its colour change is noted
+    /// (`set_node_kind_noting`). Until one does, a flag's test.
+    #[inline]
+    fn set_node_kind_noted(&mut self, id: NodeId, kind: NodeKind) {
+        if self.recolors_read.get() {
+            self.set_node_kind_noting(id, kind);
+        } else {
+            self.set_node_kind(id, kind);
+        }
+    }
+    /// `set_node_kind_noted` while a renderer reads text recolours.
+    #[inline(never)]
+    fn set_node_kind_noting(&mut self, id: NodeId, kind: NodeKind) {
+        let recolor = self.recolors(id, &kind);
+        self.set_node_kind(id, kind);
+        if recolor {
+            self.note_text_recolor(id);
+        }
+    }
+    /// `set_kind` of a text while a renderer reads text recolours.
+    #[inline(never)]
+    fn set_kind_noting(&mut self, id: NodeId, kind: NodeKind) {
+        let recolor = self.recolors(id, &kind);
+        self.set_kind_known(id, kind, false);
+        if recolor {
+            self.note_text_recolor(id);
+        }
+    }
+    /// Whether `kind` is `id`'s text in another colour: the same text at
+    /// the same size (`paints_only`).
+    fn recolors(&self, id: NodeId, kind: &NodeKind) -> bool {
+        matches!(
+            (&self.node(id).kind, kind),
+            (
+                NodeKind::Text { text: a, color: c, font_size: x },
+                NodeKind::Text { text: b, color: d, font_size: y },
+            ) if c != d && x == y && a == b
+        )
+    }
     /// `set_kind` for a text node becoming another text (a canvas's line,
     /// `CanvasLabels::show`), damaged under its parent's `context`, which a
     /// run of its siblings changed one after another shares: worked out by
@@ -8507,6 +9244,9 @@ impl Scene {
         self.invalidate(id, if same_box { PAINT | PAINT_ONLY } else { PAINT });
         if !same_box {
             self.invalidate_layout(id);
+        } else if self.recolors_read.get() {
+            // Its colour alone changed, as `set_kind` notes.
+            self.note_text_recolor(id);
         }
     }
     /// Show `image`, a GPU view's next frame (`crate::gpu_view`), where `id`
@@ -8554,20 +9294,56 @@ impl Scene {
     /// be long grows as ever, so that its outgrowing is seen (`append_as`).
     /// No more than the first room (`FIRST_CHILD_ROOM`), it takes none.
     pub(crate) fn reserve_children(&mut self, parent: NodeId, count: usize) {
-        let children = self.node_mut(parent).children.get_mut();
+        let held = self.node_mut(parent);
+        let children = held.children.get_mut();
         if count > FIRST_CHILD_ROOM && children.len() + count < COLUMN_KEPT_FROM {
+            // Room taken before its first child: `append_as` won't grow it.
+            let first = children.capacity() == 0;
             children.reserve_exact(count);
+            if first && translucent_bits(held.effects.opacity) {
+                self.child_added(parent);
+            }
+        }
+    }
+    /// Room for `nodes` more nodes made together (a long list's rows), past
+    /// the freed slots they take first: the slots grow once, rather than
+    /// doubling as they come and moving every node each time.
+    pub(crate) fn reserve_nodes(&mut self, nodes: usize) {
+        let more = nodes.saturating_sub(self.free.len());
+        if more > 0 {
+            self.slots.reserve(more);
         }
     }
     /// Append a node of `kind` with `style` as `parent`'s last child.
+    #[inline]
     pub fn append(&mut self, parent: NodeId, kind: NodeKind, style: Style) -> NodeId {
+        // Asked where the kind is made: of a container or a text, nothing.
+        let corners = per_corner(&kind);
+        let id = self.append_node(parent, kind, style);
+        // Its corners, and its border on device pixels with a pixel scale
+        // set (`kinds_watched`).
+        if corners || self.kinds_watched {
+            self.appended_watched(id, corners);
+        }
+        id
+    }
+    /// `append` but for the radii it keeps (`set_corner_radii`).
+    #[inline(never)]
+    fn append_node(&mut self, parent: NodeId, kind: NodeKind, style: Style) -> NodeId {
         self.append_as::<false>(parent, kind, style)
     }
     /// `append` into `parent`, a box of a fixed size (a canvas's labels'
     /// group): what it holds changes neither its size nor its place, so the
     /// walk stops at it (`invalidate_children_layout`).
     pub(crate) fn append_held(&mut self, parent: NodeId, kind: NodeKind, style: Style) -> NodeId {
-        self.append_as::<true>(parent, kind, style)
+        let corners = per_corner(&kind);
+        let id = self.append_as::<true>(parent, kind, style);
+        // Its corners, and its border on device pixels with a pixel scale
+        // set (`kinds_watched`).
+        if corners || self.kinds_watched {
+            self.appended_watched(id, corners);
+        }
+        id
     }
     #[inline(always)]
     fn append_as<const HELD: bool>(
@@ -8577,26 +9353,26 @@ impl Scene {
         mut style: Style,
     ) -> NodeId {
         self.content_revision = self.content_revision.wrapping_add(1);
-        if let Some(options) = &style.layout_options {
-            let normalized = (**options).normalized();
-            if normalized != **options {
-                style.layout_options = Some(Arc::new(normalized));
-            }
+        if let Some(options) = &style.layout_options
+            && !options.is_normalized()
+        {
+            style.layout_options = Some(Arc::new((**options).normalized()));
         }
-        self.node(parent);
+        // It runs as its parent does until it says otherwise (and the
+        // parent must be live).
+        let rtl = self.node(parent).rtl;
         self.relative_count += usize::from(style.relative);
         let overflow_fade = style.fade_overflow;
-        // It runs as its parent does until it says otherwise.
-        let rtl = self.node(parent).rtl;
         let way = Way {
             own: rtl,
             parent: rtl,
         };
         let given = (!laid_out_as_given(&style, way)).then(|| style.clone());
-        let style = match given {
-            Some(_) => laid_out_style(style, way),
-            None => style,
-        };
+        // Reassigned only when it changes: a `match` taking it back moved
+        // every node's style once more.
+        if given.is_some() {
+            style = laid_out_style(style, way);
+        }
         let node = Node {
             cursor: None,
             parent: Some(parent),
@@ -8656,7 +9432,8 @@ impl Scene {
                 generation: self.new_slot_generation,
             }
         };
-        let siblings = self.node_mut(parent).children.get_mut();
+        let held = self.node_mut(parent);
+        let siblings = held.children.get_mut();
         // On the test `push` makes anyway, and no other where there is room: a
         // long list outgrowing it, which it only does as it doubles. (A short
         // one outgrows it often: every list's first child.) Three pushes, each
@@ -8667,7 +9444,15 @@ impl Scene {
                 self.children_outgrown(parent);
                 self.node_mut(parent).children.get_mut().push(id);
             } else {
+                // A first child (a list empty and never grown, as a leaf's
+                // is) goes this way: its parent may be translucent, and
+                // was looked at for nothing (`opacity_at_an_end`). Its
+                // opacity read past the push, on this way alone.
+                let first = siblings.is_empty();
                 siblings.push(id);
+                if first && translucent_bits(held.effects.opacity) {
+                    self.child_added(parent);
+                }
             }
         } else {
             siblings.push(id);
@@ -8695,6 +9480,74 @@ impl Scene {
     pub(crate) fn remove_held(&mut self, id: NodeId) {
         self.remove_as::<false, true>(id, 0);
     }
+    /// Take `id` and its subtree out of the tree, keeping them: damaged where
+    /// they painted, and with no parent until [`Scene::attach`] gives them
+    /// one (`compose::portable`, a subtree moved rather than built again).
+    /// Nothing reaches a detached subtree; panics for the root.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn detach(&mut self, id: NodeId) {
+        self.settle_children();
+        self.content_revision = self.content_revision.wrapping_add(1);
+        assert_ne!(id, self.root, "cannot detach scene root");
+        self.damage_subtree(id);
+        let parent = self.node(id).parent.unwrap();
+        self.finish_pending_children();
+        self.node_mut(parent)
+            .children
+            .get_mut()
+            .retain(|child| *child != id);
+        self.node_mut(id).parent = None;
+        self.invalidate_layout(parent);
+        if self.kept_any.get() {
+            self.children_moved(parent);
+        }
+        self.children_changed(parent);
+    }
+    /// Give `id`, a subtree [`Scene::detach`] took out, `parent` as its last
+    /// child: laid out and painted again there.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn attach(&mut self, id: NodeId, parent: NodeId) {
+        self.settle_children();
+        self.finish_pending_children();
+        self.content_revision = self.content_revision.wrapping_add(1);
+        debug_assert!(self.node(id).parent.is_none(), "attach of an attached node");
+        self.node_mut(id).parent = Some(parent);
+        self.node_mut(parent).children.get_mut().push(id);
+        self.mark_subtree_moved(id);
+        self.invalidate_layout(parent);
+        self.children_changed(parent);
+    }
+    /// Whether `id` is live and reached from the root, not in a subtree
+    /// [`Scene::detach`] took out.
+    pub(crate) fn attached(&self, id: NodeId) -> bool {
+        let mut at = id;
+        while self.contains(at) {
+            if at == self.root {
+                return true;
+            }
+            match self.node(at).parent {
+                Some(parent) => at = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+    /// Every node of `id`'s subtree laid out and painted again, as nodes new
+    /// to their place are (`attach`).
+    fn mark_subtree_moved(&mut self, id: NodeId) {
+        let mut stack = vec![id];
+        while let Some(at) = stack.pop() {
+            let node = self.node_mut(at);
+            node.dirty |= LAYOUT | PAINT;
+            node.arrange_dirty = true;
+            node.ink.set(None);
+            node.bounds_valid.set(0);
+            self.dirty.push(at);
+            stack.extend_from_slice(self.children(at));
+        }
+    }
     /// `append_held`, for a caller off the hot path (a canvas's text cut
     /// by a clip or wrapped): `append_held` keeps its one caller, a
     /// canvas's plain line, and is inlined there.
@@ -8706,7 +9559,14 @@ impl Scene {
         kind: NodeKind,
         style: Style,
     ) -> NodeId {
-        self.append_as::<true>(parent, kind, style)
+        let corners = per_corner(&kind);
+        let id = self.append_as::<true>(parent, kind, style);
+        // Its corners, and its border on device pixels with a pixel scale
+        // set (`kinds_watched`).
+        if corners || self.kinds_watched {
+            self.appended_watched(id, corners);
+        }
+        id
     }
     /// `remove_held`, for a caller off the hot path, as `append_held_aside`.
     #[cold]
@@ -8926,6 +9786,9 @@ impl Scene {
     /// What the scene keeps about `node`, gone, but in the lists `kill`
     /// filters.
     fn forget(&mut self, id: NodeId, node: &Node) {
+        if node.scroll_copy {
+            self.scroll_exact.retain(|(n, _)| *n != id);
+        }
         if node.boxed & OFF_GRID != 0 {
             self.off_grid_count -= 1;
         }
@@ -8938,7 +9801,7 @@ impl Scene {
         self.cursor_styles -= usize::from(node.cursor.is_some());
         self.relative_count -= usize::from(node.style.relative);
         if node.isolated {
-            self.isolation_count -= 1;
+            self.recount(node.isolation(), Isolation::None);
         }
         if node.special.any() {
             if node.contents() {
@@ -9223,12 +10086,14 @@ impl Scene {
                 || cold.image_slices.contains_key(&id)
                 || cold.outline_styles.contains_key(&id)
                 || cold.corner_curves.contains_key(&id)
+                || cold.corner_radii.contains_key(&id)
                 || cold.outline_inners.contains_key(&id)
                 || cold.contained.contains_key(&id)
                 || cold.mask_gradients.contains_key(&id)
                 || cold.text_gradients.contains_key(&id)
                 || cold.languages.contains_key(&id)
                 || cold.drop_shadows.contains_key(&id)
+                || cold.authored_borders.contains_key(&id)
         }) || self.has_own_text_shadows(id);
         self.set_special(id, COLD, cold);
     }
@@ -9342,10 +10207,6 @@ impl Scene {
     pub fn numeric_step(&self, id: NodeId) -> Option<f64> {
         self.cold.as_ref()?.steps.get(&id).copied()
     }
-    /// Whether any node says a language (`set_language`).
-    fn has_languages(&self) -> bool {
-        self.languages
-    }
     /// `features`, a text's of node `id`, with the language its text is in:
     /// their own where they say one (a span's `lang`), else the nearest of
     /// `id` and its ancestors' (`set_language`), marked inherited to be
@@ -9367,37 +10228,51 @@ impl Scene {
         });
         features.with_inherited_han(han)
     }
-    /// `rich`, paragraph `id`'s, its runs taking the language their text is
-    /// in (`language_features`), where any node says one. (Runs as a
-    /// paragraph builds them carry no inherited language: one a language
-    /// gave is taken away with it, `retake_languages`.)
+    /// `rich`, paragraph `id`'s, its runs' fonts adjusted as a text's are
+    /// (`set_font_adjusted`): taking the language their text is in
+    /// (`language_features`), where any node says one, and a normal line the
+    /// pixel scale's (`LineHeight::normal_at`). (Runs as a paragraph builds
+    /// them carry neither: what a language or a scale gave is taken away
+    /// with it, `retake_languages`, `set_pixel_scale`.)
     pub(crate) fn rich_with_languages(
         &self,
         id: NodeId,
         rich: std::sync::Arc<crate::rich_text::RichText>,
     ) -> std::sync::Arc<crate::rich_text::RichText> {
-        if !self.has_languages() {
+        if !self.adjusts_fonts {
             return rich;
         }
-        self.relayered(id, &rich).map_or(rich, std::sync::Arc::new)
+        self.relayered(id, &rich, self.languages)
+            .map_or(rich, std::sync::Arc::new)
     }
-    /// `rich` with its runs' languages taken again, if any changed.
+    /// `rich` with its runs' fonts adjusted again (`rich_with_languages`),
+    /// if any changed: their languages taken again where `languages` (in a
+    /// scene that says one, or after one changed: what it gave is taken
+    /// away).
     #[cold]
     #[inline(never)]
     fn relayered(
         &self,
         id: NodeId,
         rich: &crate::rich_text::RichText,
+        languages: bool,
     ) -> Option<crate::rich_text::RichText> {
+        let line = crate::text_layout::LineHeight::normal_at(self.pixel_scale);
         let mut changed = false;
         let runs: Vec<_> = rich
             .runs()
             .iter()
             .map(|run| {
-                let features = self.language_features(id, &run.font.features);
-                changed |= features != run.font.features;
                 let mut run = run.clone();
-                run.font.features = features;
+                if languages {
+                    let features = self.language_features(id, &run.font.features);
+                    changed |= features != run.font.features;
+                    run.font.features = features;
+                }
+                if run.font.line_height.is_normal() {
+                    changed |= run.font.line_height != line;
+                    run.font.line_height = line;
+                }
                 run
             })
             .collect();
@@ -9426,7 +10301,7 @@ impl Scene {
                     }
                 }
                 NodeKind::RichText { text } => {
-                    if let Some(rich) = self.relayered(node, text) {
+                    if let Some(rich) = self.relayered(node, text, true) {
                         self.set_kind(
                             node,
                             NodeKind::RichText {
@@ -9457,6 +10332,7 @@ impl Scene {
         };
         maps.language_revision += 1;
         self.languages = !maps.languages.is_empty();
+        self.adjusts_fonts = self.languages || rounds_lines(self.pixel_scale);
         self.sync_cold(id);
         self.retake_languages(id);
     }
@@ -9513,7 +10389,7 @@ impl Scene {
             * match align {
                 TextAlign::Center => 0.5,
                 TextAlign::Right | TextAlign::End => 1.,
-                TextAlign::Start | TextAlign::Left => 0.,
+                TextAlign::Start | TextAlign::Left | TextAlign::Justify => 0.,
             };
         (wrap, inset)
     }
@@ -9699,29 +10575,75 @@ impl Scene {
             .as_ref()
             .is_some_and(|cold| !cold.size_calcs.is_empty())
     }
-    /// Gradient masks' images (`set_mask_gradient`) and gradient text's
-    /// (`set_text_gradient`) made again for nodes laid out at another size
-    /// since: the gradient is the box's.
+    /// A clip path's mask (`set_clip_path`) for node `id`, `size` points at
+    /// `scale`: its shape against the box's borders, padding and corners.
+    /// Where none is kept, a mask of nothing, not none.
+    fn clip_mask(
+        &self,
+        id: NodeId,
+        clip: &crate::decoration::CssClipPath,
+        size: (f32, f32),
+        scale: f32,
+    ) -> Option<ImageMask> {
+        let (borders, corners) = match &self.node(id).kind {
+            NodeKind::Quad(q) | NodeKind::Panel { quad: q, .. } => (
+                q.border_sides(),
+                q.decoration
+                    .as_ref()
+                    .and_then(|d| d.corners)
+                    .unwrap_or(crate::decoration::Corners::all(q.radius)),
+            ),
+            _ => (Insets::default(), crate::decoration::Corners::all(0.)),
+        };
+        let padding = self.padding(id);
+        let mask = clip.mask(size, borders, padding, corners, scale);
+        mask.or_else(|| {
+            let image = crate::image::ImageData::new(1, 1, vec![0; 4]).ok()?;
+            Some(ImageMask {
+                image: Arc::new(image),
+                offset: (0., 0.),
+                size: (1., 1.),
+            })
+        })
+    }
+    /// Gradient masks' images (`set_mask_gradient`) and clip paths'
+    /// (`set_clip_path`), and gradient text's (`set_text_gradient`), made
+    /// again for nodes laid out at another size since (a clip's, at another
+    /// scale too): the gradient is the box's.
     #[cold]
     #[inline(never)]
     fn place_mask_gradients(&mut self) {
         let Some(maps) = &mut self.cold else { return };
         let mut masks = std::mem::take(&mut maps.mask_gradients);
-        for (id, (gradient, made)) in &mut masks {
+        let scale = if self.pixel_scale > 0. {
+            self.pixel_scale
+        } else {
+            1.
+        };
+        for (id, (of, made)) in &mut masks {
             if !self.contains(*id) {
                 continue;
             }
             let bounds = self.world_bounds(*id);
             let size = (bounds.width, bounds.height);
-            if *made == size {
+            let key = match of {
+                MadeMask::Gradient(_) => (size.0, size.1, 0.),
+                MadeMask::Clip(_) => (size.0, size.1, scale),
+            };
+            if *made == key {
                 continue;
             }
-            *made = size;
-            let mask = gradient.image(size.0, size.1).map(|image| ImageMask {
-                image: Arc::new(image),
-                offset: (0., 0.),
-                size,
-            });
+            *made = key;
+            let mask = match of {
+                MadeMask::Gradient(gradient) => {
+                    gradient.image(size.0, size.1).map(|image| ImageMask {
+                        image: Arc::new(image),
+                        offset: (0., 0.),
+                        size,
+                    })
+                }
+                MadeMask::Clip(clip) => self.clip_mask(*id, clip, size, scale),
+            };
             self.set_mask(*id, mask);
         }
         if let Some(maps) = &mut self.cold {
@@ -9901,6 +10823,40 @@ impl Scene {
         }
         self.sync_cold(parent);
     }
+    /// Whether box `id` has radii of its own per corner, kept for
+    /// `has_corner_radii`.
+    #[cold]
+    #[inline(never)]
+    fn set_corner_radii(&mut self, id: NodeId, has: bool) {
+        let maps = self.cold.get_or_insert_default();
+        match has {
+            true => {
+                if maps.corner_radii.insert(id, PerCorner).is_none() {
+                    self.corner_boxes += 1;
+                }
+            }
+            false => {
+                if maps.corner_radii.remove(&id).is_some() {
+                    self.corner_boxes -= 1;
+                }
+            }
+        }
+        self.watch_kinds();
+        self.sync_cold(id);
+    }
+    /// Whether any box has corners of its own: radii per corner (a
+    /// decoration's `corners`), which alone can reach past a box's middle,
+    /// or rounded with a style's border width per side (where two differ,
+    /// its inner corners are ellipses). A renderer asks the others nothing.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn has_corner_radii(&self) -> bool {
+        debug_assert_eq!(
+            self.corner_boxes as usize,
+            self.cold.as_ref().map_or(0, |cold| cold.corner_radii.len())
+        );
+        self.corner_boxes != 0
+    }
     /// `id` gone: what the side maps held of it.
     #[cold]
     #[inline(never)]
@@ -9924,6 +10880,12 @@ impl Scene {
             maps.image_slices.remove(&id);
             maps.outline_styles.remove(&id);
             maps.corner_curves.remove(&id);
+            maps.authored_borders.remove(&id);
+            if maps.corner_radii.remove(&id).is_some() {
+                self.corner_boxes -= 1;
+                // (`watch_kinds`, beside the maps borrowed.)
+                self.kinds_watched = self.corner_boxes != 0 || self.pixel_scale > 0.;
+            }
             maps.outline_inners.remove(&id);
             maps.steps.remove(&id);
             maps.contained.remove(&id);
@@ -9932,6 +10894,7 @@ impl Scene {
             if maps.languages.remove(&id).is_some() {
                 maps.language_revision += 1;
                 self.languages = !maps.languages.is_empty();
+                self.adjusts_fonts = self.languages || rounds_lines(self.pixel_scale);
             }
             if maps.drop_shadows.remove(&id).is_some() {
                 self.filtered.set(self.filtered.get() - 1);
@@ -10283,11 +11246,9 @@ impl Scene {
                     .layout_options
                     .as_ref()
                     .is_some_and(|old| Arc::ptr_eq(old, options))
+                && !options.is_normalized()
             {
-                let normalized = (**options).normalized();
-                if normalized != **options {
-                    style.layout_options = Some(Arc::new(normalized));
-                }
+                style.layout_options = Some(Arc::new((**options).normalized()));
             }
             let special = self.node(id).special;
             if self.contents_count > 0 && special.any() && special.laid_out() {
@@ -10424,12 +11385,11 @@ impl Scene {
         let (scroll_copy, from, transparent) =
             (node.scroll_copy, node.transform, node.effects.opacity <= 0.);
         if scroll_copy {
-            transform = self.on_pixels(transform);
-        }
-        if from == transform {
-            return;
-        }
-        if scroll_copy {
+            let exact = self.on_pixels_exact(transform);
+            let from_exact = self.scroll_exact_or(id, from);
+            if from_exact == exact {
+                return;
+            }
             // Resolved at flush: a copy plus the exposed strip, or full damage.
             match self.pending_moves.iter_mut().find(|(node, ..)| *node == id) {
                 Some((.., again)) => {
@@ -10437,15 +11397,22 @@ impl Scene {
                     // Where nothing is transformed or filtered, a copy can
                     // carry what changed here (`resolve_moved_again`).
                     if self.transformed + self.filtered.get() == 0 {
-                        self.moved_again(id, from);
+                        self.moved_again(id, from_exact);
                     }
                 }
-                None => self.pending_moves.push((id, from, 0)),
+                None => self.pending_moves.push((id, from_exact, 0)),
             }
             self.move_context = None;
-            self.node_mut(id).transform = transform;
+            self.set_scroll_exact(id, exact);
+            self.node_mut(id).transform = Transform {
+                x: exact.0 as f32,
+                y: exact.1 as f32,
+            };
             self.unmoved = self.unmoved.wrapping_add(1);
             self.invalidate(id, COMPOSITE);
+            return;
+        }
+        if from == transform {
             return;
         }
         // Fully transparent, it paints nothing in either place (a caret the
@@ -10673,14 +11640,16 @@ impl Scene {
         if self.node(id).effects == effects {
             return;
         }
-        if (self.node(id).effects.opacity <= 0.) != (effects.opacity <= 0.) {
-            self.geometry_revision = self.geometry_revision.wrapping_add(1);
+        // Shown or hidden, translucent or not: only where either is at an end.
+        let old = self.node(id).effects.opacity;
+        if either_at_an_end(old, effects.opacity) {
+            self.opacity_at_an_end(id, old, effects.opacity);
         }
-        let old_blur = self.node(id).effects.blur_radius > 0.0;
-        if !old_blur && effects.blur_radius > 0.0 {
+        let old_blur = blurs(self.node(id).effects.blur_radius);
+        if !old_blur && blurs(effects.blur_radius) {
             self.blur_nodes.push(id);
         }
-        if old_blur && effects.blur_radius == 0.0 {
+        if old_blur && !blurs(effects.blur_radius) {
             self.blur_nodes.retain(|entry| *entry != id);
         }
         // A content blur's spread damages under the old effects, then the new.
@@ -10758,19 +11727,362 @@ impl Scene {
         self.invalidate(id, COMPOSITE);
         self.keep_context(parent, context);
     }
+    /// `id`'s opacity is to be `opacity` from `old`, either at an end, 0
+    /// or 1 (`at_an_end`): shown or hidden, its geometry changes;
+    /// translucent or no longer, it is noted for the next flush to look at
+    /// (`settle_opacities`). Stores alone: a call here, however rare, cost
+    /// every write around it reloads and spills.
+    #[inline(always)]
+    fn opacity_at_an_end(&mut self, id: NodeId, old: f32, opacity: f32) {
+        if (old <= 0.) != (opacity <= 0.) {
+            self.geometry_revision = self.geometry_revision.wrapping_add(1);
+        }
+        // A node that never held anything has nothing to overlap: a child
+        // appended looks at it (`child_added`).
+        if translucent(old) != translucent(opacity) && !never_held(self.node(id)) {
+            self.ended[self.ended_count % ENDED] = id;
+            self.ended_count += 1;
+            self.grouping = true;
+        }
+    }
+    /// As a flush starts, each node whose opacity came to or left an end
+    /// since the last (`opacity_at_an_end`) is translucent or not as its
+    /// opacity is now (`translucent_changed`). Past `ENDED` of them, every
+    /// changed node is looked at: each such write changed it.
+    #[inline(never)]
+    fn settle_opacities(&mut self) {
+        let count = std::mem::take(&mut self.ended_count);
+        if count <= ENDED {
+            let ended = self.ended;
+            for &id in &ended[..count] {
+                self.settle_opacity(id);
+            }
+            return;
+        }
+        let dirty = std::mem::take(&mut self.dirty);
+        for &id in &dirty {
+            self.settle_opacity(id);
+        }
+        // Those it ungrouped were invalidated meanwhile.
+        let added = std::mem::replace(&mut self.dirty, dirty);
+        self.dirty.extend(added);
+    }
+    fn settle_opacity(&mut self, id: NodeId) {
+        if self.contains(id) {
+            let translucent = translucent(self.node(id).effects.opacity);
+            self.translucent_changed(id, translucent);
+        }
+    }
+    /// `id` is translucent (`translucent`) or opaque or invisible, as a
+    /// flush starts: turned translucent, it is looked at for overlap
+    /// (`regroup`); no longer, a group it made for its opacity goes, the
+    /// same pixels without it.
+    #[cold]
+    #[inline(never)]
+    fn translucent_changed(&mut self, id: NodeId, translucent: bool) {
+        // The root paints as no layer of its own.
+        if id == self.root {
+            return;
+        }
+        let node = self.node(id);
+        let was = node.isolation();
+        let now = match (was, translucent) {
+            // Holding nothing, nothing overlaps (`child_added`).
+            (Isolation::None, true) if never_held(node) => return,
+            (Isolation::None, true) => Isolation::Queued,
+            (Isolation::Watched | Isolation::Queued | Isolation::Grouped, false) => Isolation::None,
+            _ => return,
+        };
+        // (None of these is counted: `recount`.)
+        self.node_mut(id).set_isolation(now);
+        match (was, now) {
+            (_, Isolation::Queued) => self.regroup.push(id),
+            (Isolation::Grouped, _) => self.invalidate(id, PAINT),
+            _ => {}
+        }
+    }
+    /// A first child was appended to translucent `parent`, which held
+    /// nothing so was looked at for nothing: it is looked at for overlap as
+    /// the next flush starts.
+    #[cold]
+    #[inline(never)]
+    fn child_added(&mut self, parent: NodeId) {
+        if parent != self.root && self.node(parent).isolation() == Isolation::None {
+            self.node_mut(parent).set_isolation(Isolation::Queued);
+            self.regroup.push(parent);
+            self.grouping = true;
+        }
+    }
+    /// Looks again at each translucent node something inside changed under
+    /// (`Isolation::Queued`), its layout done: a group where what it paints
+    /// overlaps, each part taking its opacity where nothing does. A group
+    /// stays one until it is opaque (or invisible) again: either paints it right, and a
+    /// layer coming and going as its parts move would repaint it each time.
+    #[inline(never)]
+    fn regroup(&mut self) {
+        let mut stack = std::mem::take(&mut self.overlap_stack);
+        let mut inks = std::mem::take(&mut self.overlap_inks);
+        while let Some(id) = self.regroup.pop() {
+            if !self.contains(id) || self.node(id).isolation() != Isolation::Queued {
+                continue;
+            }
+            if never_held(self.node(id)) {
+                // It holds nothing, as it never has: a first child queues it.
+                self.node_mut(id).set_isolation(Isolation::None);
+            } else if self.overlaps_within(id, &mut stack, &mut inks) {
+                self.damage_subtree(id);
+                self.node_mut(id).set_isolation(Isolation::Grouped);
+                self.grouped.push(id);
+                self.invalidate(id, PAINT);
+                // Past `mark_groups`: layers holding it repaint now.
+                self.mark_layers_above(id);
+            } else {
+                self.node_mut(id).set_isolation(Isolation::Watched);
+                let own = self.own_overlap_ink(id);
+                let bounds = self.node(id).bounds;
+                self.watched.push((id, own, bounds));
+            }
+        }
+        self.overlap_stack = stack;
+        self.overlap_inks = inks;
+    }
+    /// `id` became a group as a flush starts, after `mark_groups`: each
+    /// layer holding it (isolated, grouped or promoted) paints it anew.
+    fn mark_layers_above(&mut self, id: NodeId) {
+        let mut current = self.node(id).parent;
+        while let Some(at) = current {
+            let node = self.node_mut(at);
+            if node.isolated || node.promoted {
+                node.layer_revision = node.layer_revision.wrapping_add(1);
+            }
+            current = node.parent;
+        }
+    }
+    /// What `id` paints of its own, as the look for overlap takes it
+    /// (`overlaps_within`), and as a watched node's is compared
+    /// (`still_watched`): a box filling nothing paints none (a clear box
+    /// filled where it is then changes it), and, as `ink` takes them, a
+    /// box's own paint (its shadows) isn't cut by its clip, a text's is.
+    fn own_overlap_ink(&self, id: NodeId) -> Option<Rect> {
+        let node = self.node(id);
+        match &node.kind {
+            NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } if quad.paints_nothing() => None,
+            NodeKind::Quad(_) | NodeKind::Panel { .. } => self.own_ink_apart(id),
+            _ => self
+                .own_ink_apart(id)
+                .and_then(|ink| clipped_bounds(Some(ink), node.bounds, &node.style)),
+        }
+    }
+    /// Whether anything `id` paints overlaps anything else it paints, as far
+    /// as their inks tell: its own box against each child's ink, the
+    /// children's against each other's, and so on down; a layer inside it
+    /// paints as one. Inks are bounds, so overlap may be found where shapes
+    /// only come near: a group then, which paints them right all the same.
+    /// A blended node in it (`set_blend`) is overlap too: it mixes with what
+    /// the group holds, not with what lies under `id`.
+    fn overlaps_within(&self, id: NodeId, stack: &mut Vec<NodeId>, inks: &mut Vec<Rect>) -> bool {
+        stack.clear();
+        stack.push(id);
+        while let Some(at) = stack.pop() {
+            let node = self.node(at);
+            let children = self.children_raw(node);
+            if children.is_empty() {
+                continue;
+            }
+            inks.clear();
+            inks.extend(self.own_overlap_ink(at));
+            for &child in children {
+                let Some(ink) = self
+                    .ink_alone(child)
+                    .and_then(|ink| clipped_bounds(Some(ink), node.bounds, &node.style))
+                else {
+                    continue;
+                };
+                inks.push(ink);
+                let held = self.tree_node(child);
+                // A blended node mixes with what the group holds under it,
+                // as CSS's opacity isolates: a group, or it would mix with
+                // what lies under the node.
+                if held.blend != BlendMode::Normal {
+                    return true;
+                }
+                if !(held.isolated || held.transformed() || held.effect_layer()) {
+                    stack.push(child);
+                }
+            }
+            if any_overlap(inks) {
+                return true;
+            }
+        }
+        false
+    }
+    /// As a flush starts, its layout done, each translucent node nothing
+    /// it painted overlapped (`Isolation::Watched`) is looked at again
+    /// (`regroup`) where something under it changed: a child's cached ink
+    /// cleared, as an invalidation walk clears it up from any change below
+    /// (the look worked each out), or its own ink other than it was. Its
+    /// own fade or move clears its own alone: no look. Its own cached ink
+    /// still there (as painting works it out), nothing under it or of it
+    /// changed: a walk up from any change clears it. Before anything in
+    /// the flush asks for inks again.
+    #[cold]
+    #[inline(never)]
+    fn rewatch(&mut self) {
+        let mut at = 0;
+        while let Some(&(id, _, bounds)) = self.watched.get(at) {
+            if self.watched_unchanged(id, bounds) || self.still_watched(at) {
+                at += 1;
+                continue;
+            }
+            self.watched.swap_remove(at);
+        }
+    }
+    /// Whether watched `id`, looked at in `bounds`, is still watched with
+    /// nothing under it or of it changed: its own cached ink still there (a
+    /// walk up from any change under it or of it clears it), or, laid out
+    /// again in place (which clears it too: a box nothing paints has it
+    /// cleared each flush and never asked for again), its children's inks
+    /// there and its own paint as it was. Looked at with no call.
+    #[inline(always)]
+    fn watched_unchanged(&self, id: NodeId, bounds: Rect) -> bool {
+        self.slots.get(id.index as usize).is_some_and(|slot| {
+            slot.generation == id.generation
+                && slot.node.as_ref().is_some_and(|node| {
+                    node.isolation() == Isolation::Watched
+                        && (node.bounds_valid.get() & INK_VALID != 0
+                            || node.dirty & (PAINT | PAINTED) == 0
+                                && same_box(node.bounds, bounds)
+                                && self.children_raw(node).iter().all(|&child| {
+                                    self.tree_node(child).bounds_valid.get() & INK_VALID != 0
+                                }))
+                })
+        })
+    }
+    /// `rewatch` for the watched node at `at` that `watched_unchanged`
+    /// can't tell is as it was: whether it stays watched, nothing under it
+    /// changed and its own ink as it was (its box kept for the next look);
+    /// queued for `regroup` if it changed.
+    #[cold]
+    #[inline(never)]
+    fn still_watched(&mut self, at: usize) -> bool {
+        let (id, own, _) = self.watched[at];
+        if !self.contains(id) || self.node(id).isolation() != Isolation::Watched {
+            return false;
+        }
+        let node = self.node(id);
+        let held = self
+            .children_raw(node)
+            .iter()
+            .all(|&child| self.tree_node(child).bounds_valid.get() & INK_VALID != 0);
+        if held && self.own_overlap_ink(id) == own {
+            self.watched[at].2 = self.node(id).bounds;
+            return true;
+        }
+        self.node_mut(id).set_isolation(Isolation::Queued);
+        self.regroup.push(id);
+        false
+    }
+    /// Moves `id`'s count from `from` to `to`: isolated nodes are counted
+    /// (`isolation_count`); watched and grouped ones have their lists.
+    #[inline(never)]
+    fn recount(&mut self, from: Isolation, to: Isolation) {
+        if from == Isolation::Isolated {
+            self.isolation_count -= 1;
+        }
+        if to == Isolation::Isolated {
+            self.isolation_count += 1;
+        }
+    }
+    /// As a flush starts, after `rewatch`: each group's layer changes
+    /// (`layer_revision`) where what it paints did, its own paint or place
+    /// (its marks), or anything under it, which clears a child's cached ink
+    /// as for `rewatch` (`groups_settled` works them out again, for the
+    /// next change to clear). A group isn't counted in `isolation_count`,
+    /// so an app whose only layers are groups keeps main's walks, marking
+    /// none.
+    #[inline(never)]
+    fn mark_groups(&mut self) {
+        let mut grouped = std::mem::take(&mut self.grouped);
+        grouped.retain(|&id| self.contains(id) && self.node(id).isolation() == Isolation::Grouped);
+        for &id in &grouped {
+            let node = self.node(id);
+            let changed = node.dirty & (LAYOUT | PAINT | PAINTED) != 0
+                || self
+                    .children_raw(node)
+                    .iter()
+                    .any(|&child| self.tree_node(child).bounds_valid.get() & INK_VALID == 0);
+            if changed {
+                let node = self.node_mut(id);
+                node.layer_revision = node.layer_revision.wrapping_add(1);
+            }
+        }
+        self.grouped = grouped;
+    }
+    /// What changed noted (`opacity_at_an_end`, `child_added`, `rewatch`,
+    /// `mark_groups`), as a flush starts, its layout done: before anything
+    /// asks for inks, which would hide what cleared them.
+    /// Whether anything is then left to settle (`groups_settled`): a node
+    /// queued, or a group. Watched nodes alone, nothing.
+    #[inline(never)]
+    fn groups_changed(&mut self) -> bool {
+        if self.ended_count != 0 {
+            self.settle_opacities();
+        }
+        // Nearly always all unchanged: looked at here with no call, so
+        // nothing is saved and restored around one.
+        if !self
+            .watched
+            .iter()
+            .all(|&(id, _, bounds)| self.watched_unchanged(id, bounds))
+        {
+            self.rewatch();
+        }
+        if !self.grouped.is_empty() {
+            self.mark_groups();
+            return true;
+        }
+        if !self.regroup.is_empty() {
+            return true;
+        }
+        self.grouping = !self.watched.is_empty();
+        false
+    }
+    /// After `groups_changed` and the drop shadows' inks: what's queued is
+    /// looked at (`regroup`), and each group's children's inks worked out
+    /// for the next change under it to clear.
+    #[inline(never)]
+    fn groups_settled(&mut self) {
+        if !self.regroup.is_empty() {
+            self.regroup();
+        }
+        for &id in &self.grouped {
+            let node = self.node(id);
+            for &child in self.children_raw(node) {
+                if self.tree_node(child).bounds_valid.get() & INK_VALID == 0 {
+                    self.ink_alone(child);
+                }
+            }
+        }
+        self.grouping = self.ended_count != 0
+            || !self.regroup.is_empty()
+            || !self.watched.is_empty()
+            || !self.grouped.is_empty();
+    }
     /// Bookkeeping before a node's effects change, ahead of its old damage.
     // Keep bookkeeping in each entry even when its application body is shared,
     // so the public setter does not gain calls from the style specialization.
     #[inline(always)]
     fn effects_changing(&mut self, id: NodeId, effects: &Effects) {
-        if (self.node(id).effects.opacity <= 0.) != (effects.opacity <= 0.) {
-            self.geometry_revision = self.geometry_revision.wrapping_add(1);
+        // Shown or hidden, translucent or not: only where either is at an end.
+        let old = self.node(id).effects.opacity;
+        if either_at_an_end(old, effects.opacity) {
+            self.opacity_at_an_end(id, old, effects.opacity);
         }
-        let old_blur = self.node(id).effects.blur_radius > 0.0;
-        if !old_blur && effects.blur_radius > 0.0 {
+        let old_blur = blurs(self.node(id).effects.blur_radius);
+        if !old_blur && blurs(effects.blur_radius) {
             self.blur_nodes.push(id);
         }
-        if old_blur && effects.blur_radius == 0.0 {
+        if old_blur && !blurs(effects.blur_radius) {
             self.blur_nodes.retain(|entry| *entry != id);
         }
     }
@@ -10914,7 +12226,7 @@ impl Scene {
                 parent.alternates.is_empty()
                     && parent.sizes.is_empty()
                     && parent.measurement.is_some()
-                    && !parent.special.any()
+                    && !parent.special.any_but_fits()
                     && (parent.reads.get() & (READS_KNOWN | READS_KEPT) != 0
                         || (self.relative_count != 0
                             && parent.style.absolute
@@ -11199,7 +12511,7 @@ impl Scene {
         if !node.alternates.is_empty()
             || !node.sizes.is_empty()
             || node.measurement.is_none()
-            || node.special.any()
+            || node.special.any_but_fits()
         {
             return false;
         }
@@ -11229,7 +12541,7 @@ impl Scene {
                     ..
                 }
         ) && parent.advanced_layout.is_none()
-            && (!parent.special.any() || parent.special == Special::Kept)
+            && (!parent.special.any_but_fits() || parent.special == Special::Kept)
             && parent.measurement.is_some()
             && parent.alternates.is_empty()
             && parent.sizes.is_empty()
@@ -11326,7 +12638,9 @@ impl Scene {
         // its own size answers as it did. Asked only under a row or column
         // that shrank (`shrank`).
         let floor = flexed.is_none() && !self.shrank.is_empty() && self.shrank_bit(parent);
-        let stands = (held || flexed.is_none())
+        // Or grown to its maximum, its line's one flexible child: what it
+        // holds decides nothing of its size (`sole_flexed`).
+        let stands = (held || flexed.is_none_or(|size| self.held_at_maximum(id, parent, size)))
             && self.reads_bits(id) == kept_reads
             && self.measure_full(id, asked) == was
             && !(floor && self.floor_dropped_alone(id));
@@ -11337,6 +12651,51 @@ impl Scene {
             node.sizes.clear();
         }
         stands
+    }
+    /// Whether `id`, laid out at `size` along the axis of `parent` (a plain
+    /// row or column), is held there at its maximum as the line's one
+    /// flexible child in a line of fixed length that never shrank its
+    /// children: grown to that maximum, it stays there whatever it holds,
+    /// as long as the others are as they were (`sole_flexed`).
+    #[cold]
+    #[inline(never)]
+    fn held_at_maximum(&self, id: NodeId, parent: NodeId, size: f32) -> bool {
+        let line = self.tree_node(parent);
+        let Some(asked) = line.measurement.as_ref().map(|m| m.constraints) else {
+            return false;
+        };
+        let horizontal = matches!(
+            line.kind,
+            NodeKind::Container(Layout::Row)
+                | NodeKind::Panel {
+                    layout: Layout::Row,
+                    ..
+                }
+        );
+        let s = &line.style;
+        let fixed = match horizontal {
+            true => asked
+                .force_width
+                .or(s.width)
+                .or_else(|| percentage(s.width_percent, asked.percent_width)),
+            false => asked
+                .force_height
+                .or(s.height)
+                .or_else(|| percentage(s.height_percent, asked.percent_height)),
+        };
+        let style = &self.tree_node(id).style;
+        let max = match horizontal {
+            true => style.max_width,
+            false => style.max_height,
+        };
+        fixed.is_some()
+            && style.flex_grow > 0.
+            && max == Some(size)
+            && !self.shrank_bit(parent)
+            && self.children_raw(line).iter().all(|child| {
+                let s = &self.tree_node(*child).style;
+                *child == id || s.absolute || (s.flex_grow <= 0. && s.flex_shrink <= 0.)
+            })
     }
     /// The children walks stopped at (`stops_alone`), before any other
     /// layout this pass: each measured again (`relayout_alone`) and, if it
@@ -12917,6 +14276,18 @@ impl Scene {
     }
     /// Pixels this node itself can touch, matching what damage covers.
     fn own_ink(&self, id: NodeId) -> Option<Rect> {
+        self.own_ink_with::<true>(id)
+    }
+    /// `own_ink` for overlap (`overlaps_within`, `rewatch`): out of line,
+    /// and a text's selection highlights left out, so `ink` keeps
+    /// `own_ink` and all it calls inlined as its own.
+    #[inline(never)]
+    fn own_ink_apart(&self, id: NodeId) -> Option<Rect> {
+        self.own_ink_with::<false>(id)
+    }
+    /// `own_ink`, a text's selection highlights with it or not
+    /// (`HIGHLIGHTS`).
+    fn own_ink_with<const HIGHLIGHTS: bool>(&self, id: NodeId) -> Option<Rect> {
         let node = self.node(id);
         let blur = node.effects.blur_radius;
         if matches!(node.kind, NodeKind::Container(_))
@@ -12930,9 +14301,10 @@ impl Scene {
             NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } => quad.paint_bounds(bounds),
             NodeKind::Image(image) => image.paint_bounds(bounds),
             NodeKind::Svg(svg) => svg.paint_bounds(bounds),
-            NodeKind::Text { .. } | NodeKind::RichText { .. } => {
+            NodeKind::Text { .. } | NodeKind::RichText { .. } if HIGHLIGHTS => {
                 self.highlight_ink(id, bounds, self.text_ink(id, bounds))
             }
+            NodeKind::Text { .. } | NodeKind::RichText { .. } => self.text_ink(id, bounds),
             _ => bounds,
         })
     }
@@ -12979,11 +14351,10 @@ impl Scene {
                 same.then_some(size)
             });
         // Measured here, the size serves this node's next damage too: a box
-        // of fixed size is not measured by layout.
+        // of fixed size is not measured by layout. A box of no area is not
+        // measured (`paints_no_text`).
         let remember = |size: (f32, f32)| {
-            if cached.is_none() {
-                TextSizes::remember(&node.text_size, limit, revision, size);
-            }
+            TextSizes::remember(&node.text_size, limit, revision, size);
             size
         };
         // ASCII holds none: a reply streaming in is checked a word at a
@@ -13013,10 +14384,18 @@ impl Scene {
                 {
                     return bounds;
                 }
-                let size = remember(cached.unwrap_or_else(|| match &self.font_measurer {
-                    Some(measure) => measure(text, *font_size, limit, &node.font),
-                    None => self.measure_text_with_font(text, *font_size, limit, &node.font),
-                }));
+                let size = match cached {
+                    Some(size) => size,
+                    None if (bounds.width <= 0. || bounds.height <= 0.)
+                        && self.paints_no_text(id) =>
+                    {
+                        return bounds;
+                    }
+                    None => remember(match &self.font_measurer {
+                        Some(measure) => measure(text, *font_size, limit, &node.font),
+                        None => self.measure_text_with_font(text, *font_size, limit, &node.font),
+                    }),
+                };
                 let line = node.font.line_height.resolve(*font_size);
                 (size, *font_size, line, node.font.align)
             }
@@ -13027,9 +14406,15 @@ impl Scene {
                 {
                     return bounds;
                 }
-                let size = remember(
-                    cached.unwrap_or_else(|| self.rich_measurer.measure_mounted(text, limit)),
-                );
+                let size = match cached {
+                    Some(size) => size,
+                    None if (bounds.width <= 0. || bounds.height <= 0.)
+                        && self.paints_no_text(id) =>
+                    {
+                        return bounds;
+                    }
+                    None => remember(self.rich_measurer.measure_mounted(text, limit)),
+                };
                 let font_size = text
                     .runs()
                     .iter()
@@ -13054,7 +14439,9 @@ impl Scene {
             return bounds;
         }
         let x = match align {
-            crate::text_layout::TextAlign::Start | crate::text_layout::TextAlign::Left => bounds.x,
+            crate::text_layout::TextAlign::Start
+            | crate::text_layout::TextAlign::Left
+            | crate::text_layout::TextAlign::Justify => bounds.x,
             crate::text_layout::TextAlign::Center => bounds.x + (bounds.width - width) / 2.,
             crate::text_layout::TextAlign::Right | crate::text_layout::TextAlign::End => {
                 bounds.x + bounds.width - width
@@ -13063,6 +14450,20 @@ impl Scene {
         // Italic and antialiased edges reach past advances and line boxes.
         let pad = (font_size * 0.3).max(2.);
         Rect::new(x - pad, bounds.y - pad, width + 2. * pad, height + 2. * pad)
+    }
+    /// Whether text box `id`, its box of no area, paints no text: a
+    /// renderer cuts a text to its box (outside a layer, and where no shadow
+    /// reaches past it), and a box of no area cuts all of it. Its ink is not
+    /// measured then: a new row's texts, measured but not yet placed (their
+    /// boxes the default), were each broken at a width of 0 as its old place
+    /// was damaged. Asked only where its ink would be measured and its box
+    /// has no area (tested inline): out of line, it costs a text whose size
+    /// is kept, or whose box has area, nothing.
+    #[inline(never)]
+    fn paints_no_text(&self, id: NodeId) -> bool {
+        let node = self.node(id);
+        !(node.isolated || node.transformed() || node.effect_layer())
+            && !(self.has_text_shadows() && !self.text_shadows(id).is_empty())
     }
     /// Whether anything `id` holds is displayed: a child neither
     /// `display: none` nor invisible, looking into a contents child (which
@@ -13442,6 +14843,34 @@ impl Scene {
             || options.is_some_and(|o| percent(o.min_height) || percent(o.max_height));
         (widths, heights)
     }
+    /// Whether scroll content `id` fills its viewport along the way it
+    /// scrolls when it holds less (something in it grows, an auto margin, a
+    /// `justify`), and so reads the viewport's room as a basis there
+    /// (`relevant_to_in_place`): (across a row, down a column).
+    #[cold]
+    #[inline(never)]
+    fn scroll_fills(&self, id: NodeId) -> (bool, bool) {
+        let node = self.node(id);
+        if !node.scroll_copy {
+            return (false, false);
+        }
+        let horizontal = matches!(node.kind, NodeKind::Container(Layout::Row));
+        let auto =
+            |m: Option<crate::layout::Length>| matches!(m, Some(crate::layout::Length::Auto));
+        let fills = node.style.justify != Justify::Start
+            || self.children_raw(node).iter().any(|child| {
+                let s = &self.node(*child).style;
+                !s.absolute
+                    && (s.flex_grow > 0.
+                        || s.layout_options
+                            .as_deref()
+                            .is_some_and(|o| match horizontal {
+                                true => auto(o.margin.left) || auto(o.margin.right),
+                                false => auto(o.margin.top) || auto(o.margin.bottom),
+                            }))
+            });
+        (horizontal && fills, !horizontal && fills)
+    }
     /// `percent_bases`, from the bits cached with what `id` reads.
     #[inline]
     pub(super) fn own_percent_bases(&self, id: NodeId) -> (bool, bool) {
@@ -13463,6 +14892,12 @@ impl Scene {
     fn reads_available(&self, id: NodeId) -> (bool, bool) {
         let bits = self.reads_bits(id);
         (bits & READS_WIDTH != 0, bits & READS_HEIGHT != 0)
+    }
+    /// Whether `id`, stretched across a column to the width it already has,
+    /// lays out as it is: nothing in it is a percentage of that width.
+    #[inline(never)]
+    fn keeps_its_width(&self, id: NodeId) -> bool {
+        !self.percentages_within(id).0
     }
     /// Whether anything in `id`'s subtree sizes itself by a percentage of a
     /// width (or a height) above it: what a definite size given to `id`
@@ -13545,8 +14980,40 @@ impl Scene {
             | if percent_h { PERCENT_HEIGHT } else { 0 }
             | if own_w { OWN_PERCENT_WIDTH } else { 0 }
             | if own_h { OWN_PERCENT_HEIGHT } else { 0 };
+        let bits = match node.boxed & SCROLL_FITS {
+            0 => bits,
+            _ => self.fitting_bits(id, bits),
+        };
         // A row or column's own flex loop may have marked it already.
         node.reads.set(bits);
+        bits
+    }
+    /// `read_bits`' `bits` for a scroll view that fits what it holds, or its
+    /// content: the content reads its viewport's room as its own basis
+    /// (`relevant_to_in_place`) across, along the way it scrolls where it
+    /// fills it (`scroll_fills`), and wherever something in it takes a
+    /// percentage.
+    #[cold]
+    #[inline(never)]
+    fn fitting_bits(&self, id: NodeId, mut bits: u8) -> u8 {
+        let node = self.node(id);
+        if !node.scroll_copy {
+            return bits;
+        }
+        let (fill_w, fill_h) = self.scroll_fills(id);
+        if fill_w {
+            bits |= OWN_PERCENT_WIDTH | PERCENT_WIDTH;
+        }
+        if fill_h {
+            bits |= OWN_PERCENT_HEIGHT | PERCENT_HEIGHT;
+        }
+        let horizontal = matches!(node.kind, NodeKind::Container(Layout::Row));
+        if !horizontal || bits & PERCENT_WIDTH != 0 {
+            bits |= OWN_PERCENT_WIDTH;
+        }
+        if horizontal || bits & PERCENT_HEIGHT != 0 {
+            bits |= OWN_PERCENT_HEIGHT;
+        }
         bits
     }
     /// `id`'s size under `constraints`, for a probe: a kept size serves,
@@ -13852,39 +15319,321 @@ impl Scene {
         // Measuring recurses into the children: one level of the tree more.
         self.measure_depth += 1;
         let size = crate::deep(self.measure_depth, || {
-            self.measure_uncached(id, *constraints)
+            self.measure_uncached::<false>(id, *constraints)
         });
         self.measure_depth -= 1;
         size
     }
+    /// Scroll view `id`'s content measured as large as what it holds: none
+    /// of a viewport's room along the way it scrolls, and across, `id`'s
+    /// own width or height (`explicit_w`, `explicit_h`) where it has one.
+    /// With whether its viewport is in its flow: a horizontal scroll as
+    /// tall as what it holds, whose viewport takes the width `id` was last
+    /// laid out at, which says nothing of what it holds.
+    #[cold]
+    #[inline(never)]
+    fn scroll_natural(
+        &mut self,
+        id: NodeId,
+        explicit_w: Option<f32>,
+        explicit_h: Option<f32>,
+    ) -> Option<((f32, f32), bool)> {
+        let viewport = *self.children_raw(self.tree_node(id)).first()?;
+        let in_flow = !self.tree_node(viewport).style.absolute;
+        let content = *self.children_raw(self.tree_node(viewport)).first()?;
+        if self.tree_node(content).boxed & SCROLL_FITS == 0 {
+            return None;
+        }
+        let insets = self.content_insets(id);
+        let horizontal = matches!(
+            self.tree_node(content).kind,
+            NodeKind::Container(Layout::Row)
+        );
+        // Across, the room its viewport gives it there, as that layout asks
+        // (`relevant_to_in_place`): the same question, so the basis and
+        // the layout are one measure, kept.
+        let constraints = match horizontal {
+            true => Constraints {
+                percent_height: explicit_h.map(|h| (h - insets.top - insets.bottom).max(0.)),
+                ..Constraints::default()
+            },
+            false => Constraints {
+                percent_width: explicit_w.map(|w| (w - insets.left - insets.right).max(0.)),
+                ..Constraints::default()
+            },
+        };
+        let natural = self.measure(content, constraints);
+        let taken = u8::from(explicit_w.is_none()) | u8::from(explicit_h.is_none()) << 1;
+        // Not `get_or_insert_default`: its one copy, inlined in the setters
+        // that make the maps, stays theirs alone.
+        if self.cold.is_none() {
+            self.cold = Some(Box::default());
+        }
+        let Some(cold) = self.cold.as_mut() else {
+            return Some((natural, in_flow));
+        };
+        let asked = cold.scroll_naturals.entry(id).or_default();
+        match asked.iter_mut().find(|(c, ..)| *c == constraints) {
+            Some(entry) => *entry = (constraints, natural, entry.2 | taken),
+            None => asked.push((constraints, natural, taken)),
+        }
+        Some((natural, in_flow))
+    }
+    /// The layout roots that are viewports whose content moved
+    /// (`scroll_natural_moved`), taken out of `layout_roots` and their
+    /// ancestors marked for layout: whether there was one, which lays the
+    /// scene out from its root.
+    #[cold]
+    #[inline(never)]
+    fn scroll_naturals_moved(&mut self) -> bool {
+        let mut roots = std::mem::take(&mut self.layout_roots);
+        let mut moved = false;
+        roots.retain(|&id| {
+            let stays = !self.contains(id)
+                || self.node(id).dirty & LAYOUT == 0
+                || self.node(id).measurement.is_none()
+                || !self.scroll_natural_moved(id);
+            if !stays {
+                moved = true;
+                self.invalidate_layout_to_root(id);
+            }
+            stays
+        });
+        roots.append(&mut self.layout_roots);
+        self.layout_roots = roots;
+        moved && self.node(self.root).dirty & LAYOUT != 0
+    }
+    /// Whether viewport `id`, about to be laid out alone, is a scroll view's whose
+    /// answers took its content's size (`scroll_natural`) and whose content
+    /// now answers otherwise there: then the scroll view's own answers have
+    /// changed, and its ancestors are laid out.
+    #[cold]
+    #[inline(never)]
+    fn scroll_natural_moved(&mut self, id: NodeId) -> bool {
+        let node = self.node(id);
+        let (Some(root), Some(&content)) = (node.parent, self.children_raw(node).first()) else {
+            return false;
+        };
+        if !node.style.absolute || self.tree_node(root).boxed & SCROLL_FITS == 0 {
+            return false;
+        }
+        let Some(asked) = self
+            .cold
+            .as_mut()
+            .and_then(|cold| cold.scroll_naturals.remove(&root))
+        else {
+            return false;
+        };
+        let moved = asked.iter().any(|&(constraints, was, taken)| {
+            let now = self.measure(content, constraints);
+            (taken & 1 != 0 && now.0 != was.0) || (taken & 2 != 0 && now.1 != was.1)
+        });
+        if !moved && let Some(cold) = self.cold.as_mut() {
+            cold.scroll_naturals.insert(root, asked);
+        }
+        moved
+    }
+    /// The children of `id`, a row or column whose length is fixed (its
+    /// `explicit_w` or `explicit_h`, with its padding along it), measured,
+    /// if one grows and clips or stops at a maximum: that one after the
+    /// others (`sole_flexed`), the line's one flexible child taking what
+    /// they leave, whatever its basis. Whether there was one (none
+    /// measured if not: an overlay, a line of no fixed length, or none).
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn line_deferring(
+        &mut self,
+        (id, layout, explicit_w, explicit_h): (NodeId, Layout, Option<f32>, Option<f32>),
+        (horizontal_padding, vertical_padding): (f32, f32),
+        ids: &[NodeId],
+        asked: &mut [Constraints],
+        sizes: &mut Vec<(f32, f32)>,
+        kept: &mut Vec<Constraints>,
+        allocated: &mut Vec<bool>,
+    ) -> bool {
+        let horizontal = layout == Layout::Row;
+        let (fixed, padding) = match horizontal {
+            true => (explicit_w, horizontal_padding),
+            false => (explicit_h, vertical_padding),
+        };
+        let Some(length) = fixed.filter(|_| layout != Layout::Overlay) else {
+            return false;
+        };
+        let Some(deferred) = ids
+            .iter()
+            .position(|child| may_defer(&self.tree_node(*child).style))
+        else {
+            return false;
+        };
+        for i in 0..ids.len() {
+            if i == deferred {
+                sizes.push((0., 0.));
+                kept.push(asked[i]);
+                continue;
+            }
+            let (size, under) = self.measure_kept(ids[i], asked[i]);
+            sizes.push(size);
+            kept.push(under);
+        }
+        allocated.clear();
+        allocated.resize(ids.len(), false);
+        let style = &self.tree_node(id).style;
+        let limit = match horizontal {
+            true => dimension(length, style.min_width, style.max_width),
+            false => dimension(length, style.min_height, style.max_height),
+        } - padding;
+        let gap = style.gap;
+        self.sole_flexed(
+            (deferred, horizontal, limit, gap),
+            ids,
+            asked,
+            sizes,
+            kept,
+            allocated,
+        );
+        true
+    }
+    /// Child `i` of a row or column whose length is fixed (`limit`, inside
+    /// its padding), a growing child left unmeasured: if it is the line's
+    /// one flexible child (the others neither grow nor shrink), its size is
+    /// what CSS's flexing gives it whatever its basis, where that is known
+    /// without it: what the others leave if it clips and shrinks too (its
+    /// automatic minimum is 0), or its maximum if they leave more (the
+    /// automatic minimum is no more than that). Measured there alone, its
+    /// content is laid out once, not for a basis as well. Otherwise it is
+    /// measured as every child is, for the flex rounds after.
+    #[cold]
+    #[inline(never)]
+    fn sole_flexed(
+        &mut self,
+        (i, horizontal, limit, gap): (usize, bool, f32, f32),
+        ids: &[NodeId],
+        asked: &mut [Constraints],
+        sizes: &mut [(f32, f32)],
+        kept: &mut [Constraints],
+        allocated: &mut [bool],
+    ) {
+        let main_margin = |s: &Style| match horizontal {
+            true => s.margin.left + s.margin.right,
+            false => s.margin.top + s.margin.bottom,
+        };
+        let style = &self.node(ids[i]).style;
+        let min_elsewhere = style
+            .layout_options
+            .as_deref()
+            .is_some_and(|o| match horizontal {
+                true => o.min_width.is_some(),
+                false => o.min_height.is_some(),
+            });
+        let clipped = clips(style) && style.flex_shrink > 0.;
+        let sole = style.flex_grow > 0.
+            && !min_elsewhere
+            && ids.iter().enumerate().all(|(j, child)| {
+                let s = &self.node(*child).style;
+                j == i || (s.flex_grow <= 0. && s.flex_shrink <= 0.)
+            });
+        let (own_min, max) = match horizontal {
+            true => (style.min_width, style.max_width),
+            false => (style.min_height, style.max_height),
+        };
+        let mut used = main_margin(style) + gap * ids.len().saturating_sub(1) as f32;
+        for (j, child) in ids.iter().enumerate() {
+            if j != i {
+                let size = sizes[j];
+                used += main_margin(&self.node(*child).style)
+                    + if horizontal { size.0 } else { size.1 };
+            }
+        }
+        let wanted = flexed(limit - used);
+        let size = dimension(wanted, own_min.or(Some(0.)), max);
+        // Grown to its maximum: its basis and its automatic minimum (capped
+        // by that maximum) decide nothing.
+        let capped = max.is_some_and(|max| wanted >= max);
+        if !sole || !(capped || (clipped && (size - wanted).abs() <= 0.001)) {
+            (sizes[i], kept[i]) = self.measure_kept(ids[i], asked[i]);
+            return;
+        }
+        match horizontal {
+            true => asked[i].force_width = Some(size),
+            false => asked[i].force_height = Some(size),
+        }
+        allocated[i] = true;
+        (sizes[i], kept[i]) = self.measure_kept(ids[i], asked[i]);
+    }
+    /// `measure_uncached` for a `FITS` node, from `measure_special`: what
+    /// few nodes lay out with (`line_deferring`, `scroll_natural`, its
+    /// content's style within its viewport) in a copy of its own, so that
+    /// `measured`'s, every other node's, has none of it.
+    #[cold]
+    #[inline(never)]
+    fn measure_fitting(&mut self, id: NodeId, constraints: Constraints) -> (f32, f32) {
+        self.measure_uncached::<true>(id, constraints)
+    }
+    /// `measure_advanced` for a `FITS` node: scroll content that fits its
+    /// viewport lays out with its style within the viewport's room
+    /// (`scroll_content_style`), which it holds while taffy reads it, so
+    /// that `measure_advanced` stays every other node's as it is.
+    #[cold]
+    #[inline(never)]
+    fn measure_advanced_fitting(
+        &mut self,
+        id: NodeId,
+        layout: Layout,
+        constraints: Constraints,
+    ) -> (f32, f32) {
+        let node = self.node(id);
+        if !node.scroll_copy || node.boxed & SCROLL_FITS == 0 {
+            return self.measure_advanced(id, layout, constraints);
+        }
+        let mut within = node.style.clone();
+        advanced_layout::scroll_content_style(&mut within, &node.kind, constraints);
+        let own = std::mem::replace(&mut self.node_mut(id).style, within);
+        let size = self.measure_advanced(id, layout, constraints);
+        self.node_mut(id).style = own;
+        size
+    }
     /// `measured`, when nothing kept serves.
-    /// A contents or zoomed node goes to `measure_special`.
-    fn measure_uncached(&mut self, id: NodeId, constraints: Constraints) -> (f32, f32) {
+    /// A contents or zoomed node goes to `measure_special`, a `FITS` one
+    /// to `measure_fitting` (`FITTING`: that copy).
+    fn measure_uncached<const FITTING: bool>(
+        &mut self,
+        id: NodeId,
+        constraints: Constraints,
+    ) -> (f32, f32) {
         // Timed for devtools' layout attribution while they trace.
         let _traced = crate::profile::layout_span(id);
         // Checked by `measured`, its one caller.
         let node = self.tree_node(id);
         // Not `laid_out` here: joined to this test it's a mask on every
         // measure's path. `measure_special` asks.
-        if node.special.any()
+        if !FITTING
+            && node.special.any()
             && let Some(size) = self.measure_special(id, constraints)
         {
             return size;
         }
-        if let Some(size) = self.measure_sized_box(id, constraints) {
+        // (`measure_fitting`'s lays an empty box out as the rest does.)
+        if !FITTING && let Some(size) = self.measure_sized_box(id, constraints) {
             return size;
         }
         let node = self.tree_node(id);
         if let NodeKind::Container(layout) | NodeKind::Panel { layout, .. } = node.kind
             && self.uses_advanced_layout(id)
         {
-            return self.measure_advanced(id, layout, constraints);
+            return match FITTING {
+                true => self.measure_advanced_fitting(id, layout, constraints),
+                false => self.measure_advanced(id, layout, constraints),
+            };
         }
         let node = self.tree_node_mut(id);
         if node.advanced_layout.is_some() {
             node.advanced_layout = None;
         }
-        let style = self.resolved_leaf_style(id, constraints);
+        let style = match FITTING {
+            true => self.fitting_leaf_style(id, constraints),
+            false => self.resolved_leaf_style(id, constraints),
+        };
         let padding = style.padding_edges.unwrap_or(Insets::all(style.padding));
         // A container's layout, and the room its border takes.
         let (layout, border) = match &self.tree_node(id).kind {
@@ -13951,7 +15700,11 @@ impl Scene {
         };
         children.clear();
         let (mut width, mut height) = match layout {
-            None => self.leaf_size(id, &style, available_w),
+            None => match FITTING {
+                // `measure_special` sends no leaf to `measure_fitting`.
+                true => (0., 0.),
+                false => self.leaf_size(id, &style, available_w),
+            },
             // An empty box (a bar, a swatch, a spacer): its padding and size,
             // as the flex pass below works them out with nothing in it.
             Some(layout) if self.children_raw(self.tree_node(id)).is_empty() => {
@@ -14059,14 +15812,29 @@ impl Scene {
                 }));
                 sizes.clear();
                 kept.clear();
-                for i in 0..ids.len() {
-                    let (size, under) = self.measure_kept(ids[i], asked[i]);
-                    sizes.push(size);
-                    kept.push(under);
+                // In a line whose length is fixed, a child that grows and
+                // clips or stops at a maximum is measured after the others
+                // (`line_deferring`).
+                if !FITTING
+                    || !self.line_deferring(
+                        (id, layout, explicit_w, explicit_h),
+                        (horizontal_padding, vertical_padding),
+                        &ids,
+                        &mut asked,
+                        &mut sizes,
+                        &mut kept,
+                        &mut allocated,
+                    )
+                {
+                    for i in 0..ids.len() {
+                        let (size, under) = self.measure_kept(ids[i], asked[i]);
+                        sizes.push(size);
+                        kept.push(under);
+                    }
+                    // Children whose main size flex distribution decided.
+                    allocated.clear();
+                    allocated.resize(ids.len(), false);
                 }
-                // Children whose main size flex distribution decided.
-                allocated.clear();
-                allocated.resize(ids.len(), false);
                 let main_margin = |s: &Style| {
                     if horizontal {
                         s.margin.left + s.margin.right
@@ -14180,9 +15948,16 @@ impl Scene {
                                 let floor = match floors[i] {
                                     Some(floor) => floor,
                                     None => {
-                                        let floor = self.automatic_minimum::<false>(
-                                            *child, asked[i], horizontal, bases[i],
-                                        );
+                                        // `measure_fitting`'s takes the cold
+                                        // copy: this one keeps one caller.
+                                        let floor = match FITTING {
+                                            true => self.automatic_minimum::<true>(
+                                                *child, asked[i], horizontal, bases[i],
+                                            ),
+                                            false => self.automatic_minimum::<false>(
+                                                *child, asked[i], horizontal, bases[i],
+                                            ),
+                                        };
                                         floors[i] = Some(floor);
                                         floor
                                     }
@@ -14318,9 +16093,21 @@ impl Scene {
                     if !stretch_w && !stretch_h {
                         continue;
                     }
+                    // Already as wide as a column stretches it (its widest
+                    // child, a scroll's content measured as large as it
+                    // is): laid out at that width it is as it is, unless a
+                    // width below it is a percentage, which that resolves.
+                    let width = (inner_w - m.left - m.right).max(0.0);
+                    if stretch_w
+                        && sizes[i].0 == width
+                        && layout == Layout::Column
+                        && self.keeps_its_width(*child)
+                    {
+                        continue;
+                    }
                     asked[i] = Constraints {
                         force_width: match stretch_w {
-                            true => Some((inner_w - m.left - m.right).max(0.0)),
+                            true => Some(width),
                             false => asked[i].force_width,
                         },
                         force_height: match stretch_h {
@@ -14427,7 +16214,28 @@ impl Scene {
                     weights,
                     margins,
                 });
-                (natural_w, natural_h)
+                // A scroll view nothing sizes along an axis is as large as
+                // what it holds there, as a CSS scroll container is: its
+                // viewport, placed at its size, gave none (out of its flow),
+                // or the width it was last laid out at (a horizontal one as
+                // tall as what it holds).
+                if FITTING
+                    && layout == Layout::Overlay
+                    && style.clip
+                    && (explicit_w.is_none() || explicit_h.is_none())
+                    && self.tree_node(id).boxed & SCROLL_FITS != 0
+                    && let Some((natural, in_flow)) =
+                        self.scroll_natural(id, explicit_w, explicit_h)
+                {
+                    let width = if in_flow {
+                        natural.0
+                    } else {
+                        natural_w.max(natural.0)
+                    };
+                    (width, natural_h.max(natural.1))
+                } else {
+                    (natural_w, natural_h)
+                }
             }
         };
         width = dimension(
@@ -15339,7 +17147,10 @@ impl Scene {
             return self.measure_flat(id, constraints);
         }
         if !self.tree_node(id).special.laid_out() {
-            return None;
+            let node = self.tree_node(id);
+            let fits = node.special.has(FITS)
+                && matches!(node.kind, NodeKind::Container(_) | NodeKind::Panel { .. });
+            return fits.then(|| self.measure_fitting(id, constraints));
         }
         let node = self.node(id);
         let contents = node.contents() && !self.children_raw(node).is_empty();
@@ -16040,6 +17851,15 @@ impl Scene {
             }
             false => full,
         };
+        // Scroll views' viewports whose content no longer answers as their
+        // scroll view's size took it: laid out with their ancestors.
+        let full = full
+            || (!self.layout_roots.is_empty()
+                && self
+                    .cold
+                    .as_ref()
+                    .is_some_and(|cold| !cold.scroll_naturals.is_empty())
+                && self.scroll_naturals_moved());
         // Columns streamed into (`column_end`): none in most scenes, which
         // make no call.
         // One a node laid out alone moved (a column centered in a box of a
@@ -16069,6 +17889,7 @@ impl Scene {
             .collect();
         keyed.sort_unstable_by_key(|(key, _)| *key);
         keyed.dedup_by_key(|(key, _)| *key);
+
         // Its room serves the next pass (a frame's changed canvases leave a
         // root each), unless a mount's or a resize's made it large.
         roots.clear();
@@ -16189,9 +18010,22 @@ impl Scene {
         {
             self.place_mask_gradients();
         }
+        // Opacity and overlap: what changed, ahead of anything asking for
+        // inks; then, those worked out, what to group.
+        let mut settling = self.grouping && self.groups_changed();
+        if self
+            .cold
+            .as_ref()
+            .is_some_and(|cold| !cold.blended.is_empty() || !cold.blend_bounds.is_empty())
+        {
+            settling |= self.bound_blends();
+        }
         // (Drop shadows and layer shaders both count in `filtered`.)
         if self.filtered.get() != 0 {
             self.ink_drop_shadows();
+        }
+        if settling {
+            self.groups_settled();
         }
         let _span = crate::profile::span(crate::profile::Phase::Damage);
         report.layout_nodes = std::mem::take(&mut self.pending_layout_nodes);
@@ -16408,11 +18242,67 @@ impl Scene {
             .entry(id)
             .or_insert(false);
     }
+    /// Mark scroll view `id`, and its `content`, as large as what it holds
+    /// along an axis nothing sizes it on, as a CSS scroll container (a
+    /// virtual list, which builds only the rows in view, is not).
+    /// Its `content` is scroll content (`set_scroll_copy`), and the line
+    /// it is in may lay it out last (`line_deferring`): one call, as
+    /// `compose` mounts a scroll.
+    // Not `cold`: its one caller, `compose`'s scroll, always makes it, and
+    // would be taken for cold too (and out of `mount_element`).
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn set_scroll_fits(&mut self, id: NodeId, content: NodeId) {
+        self.set_scroll_copy(content, true);
+        for node in [id, content] {
+            self.node_mut(node).boxed |= SCROLL_FITS;
+            self.set_fits(node);
+            self.invalidate_layout(node);
+        }
+        if let Some(parent) = self.node(id).parent {
+            self.set_fits(parent);
+        }
+    }
+    /// Note that `id`'s style may have its row or column lay it out last
+    /// (it grows, and clips or stops at a maximum: `may_defer`), which the
+    /// line then does (`line_deferring`, `FITS`): asked by `compose` of a
+    /// node with a maximum size, as it applies its rare styles, so that
+    /// adding or styling any other node asks nothing. Layout is the same
+    /// without; a line told so measures that child once, not for a basis
+    /// first.
+    #[doc(hidden)]
+    pub fn note_deferring(&mut self, id: NodeId) {
+        let node = self.node(id);
+        if may_defer(&node.style)
+            && let Some(parent) = node.parent
+        {
+            self.set_fits(parent);
+        }
+    }
+    /// Mark `id` `FITS`: a scroll view as large as what it holds or its
+    /// content, or a row or column a child of which may be laid out last
+    /// (`may_defer`). A column streamed into no longer looks at its end
+    /// alone (`measure_special` asks that first). Not `cold`, as
+    /// `set_scroll_fits`.
+    #[inline(never)]
+    fn set_fits(&mut self, id: NodeId) {
+        let special = self.node(id).special;
+        if special.has(FITS) {
+            return;
+        }
+        if special.has(KEPT_COLUMN) {
+            self.drop_column_end(id);
+        }
+        self.set_special(id, FITS, true);
+    }
     /// Mark `id` as scroll content: translating it reports a `ScrollMove`
     /// instead of damaging everything it paints, and it moves by whole
     /// device pixels (`set_pixel_scale`).
     pub fn set_scroll_copy(&mut self, id: NodeId, enabled: bool) {
         self.node_mut(id).scroll_copy = enabled;
+        if !enabled {
+            self.scroll_exact.retain(|(n, _)| *n != id);
+        }
         self.geometry_revision = self.geometry_revision.wrapping_add(1);
     }
     /// How many device pixels a point is (the window's scale factor).
@@ -16432,6 +18322,8 @@ impl Scene {
             return;
         }
         self.pixel_scale = scale;
+        self.adjusts_fonts = self.languages || rounds_lines(scale);
+        self.watch_kinds();
         // Which boxes lie off the new grid (`off_grid`), each node's.
         self.off_grid_count = 0;
         for node in self.slots.iter_mut().filter_map(|slot| slot.node.as_mut()) {
@@ -16439,12 +18331,17 @@ impl Scene {
             node.boxed = node.boxed & !OFF_GRID | if off_grid { OFF_GRID } else { 0 };
             self.off_grid_count += usize::from(off_grid);
         }
-        // What scrolled before is put on the new grid.
-        let mut contents = Vec::new();
+        // What scrolled before is put on the new grid, and borders on it
+        // (`round_border`), from the widths they were given.
+        let (mut contents, mut boxes) = (Vec::new(), Vec::new());
         let mut stack = vec![self.root()];
         while let Some(id) = stack.pop() {
-            if self.node(id).scroll_copy {
+            let node = self.node(id);
+            if node.scroll_copy {
                 contents.push(id);
+            }
+            if matches!(node.kind, NodeKind::Quad(_) | NodeKind::Panel { .. }) {
+                boxes.push(id);
             }
             stack.extend_from_slice(self.children(id));
         }
@@ -16452,23 +18349,161 @@ impl Scene {
             let transform = self.node(id).transform;
             self.set_transform(id, transform);
         }
+        for id in boxes {
+            self.round_again(id);
+        }
+        // Normal lines round at the new scale (`set_font_adjusted`): each node's
+        // is stored so, and text lays out again (a box only holds its font
+        // for what it holds, as `set_font_text_shaper` relays text alone).
+        let scaled = crate::text_layout::LineHeight::normal_at(scale);
+        let lines: Vec<NodeId> = self
+            .ids()
+            .filter(|id| {
+                let line = self.node(*id).font.line_height;
+                line.is_normal() && line != scaled
+            })
+            .collect();
+        for id in lines {
+            let text = matches!(self.node(id).kind, NodeKind::Text { .. });
+            if text {
+                self.damage_subtree(id);
+            }
+            self.node_mut(id).font.line_height = scaled;
+            if text {
+                self.invalidate(id, PAINT);
+                self.invalidate_layout(id);
+            }
+        }
+        // A paragraph's runs carry fonts of their own (`relayered`).
+        let paragraphs: Vec<NodeId> = self
+            .ids()
+            .filter(|id| matches!(self.node(*id).kind, NodeKind::RichText { .. }))
+            .collect();
+        for id in paragraphs {
+            let NodeKind::RichText { text } = &self.node(id).kind else {
+                continue;
+            };
+            if let Some(rich) = self.relayered(id, text, self.languages) {
+                self.set_kind(
+                    id,
+                    NodeKind::RichText {
+                        text: std::sync::Arc::new(rich),
+                    },
+                );
+            }
+        }
+    }
+    /// Box `id`'s border on device pixels at a new pixel scale, from the
+    /// widths it was given: where they paint otherwise it paints again,
+    /// and where they lay out otherwise it lays out again (alone, if its
+    /// size is its own: only where its content goes changes).
+    fn round_again(&mut self, id: NodeId) {
+        let given = self
+            .cold
+            .as_mut()
+            .and_then(|cold| cold.authored_borders.remove(&id));
+        let mut kind = self.node(id).kind.clone();
+        let (NodeKind::Quad(quad) | NodeKind::Panel { quad, .. }) = &mut kind else {
+            return;
+        };
+        if let Some(given) = &given {
+            quad.border_width = given.width;
+            quad.outline = given.outline;
+            if let Some((decoration, _)) = &given.decoration {
+                quad.decoration = Some(decoration.clone());
+            }
+        }
+        match round_border(quad, self.pixel_scale, None) {
+            Some(given) => {
+                let maps = self.cold.get_or_insert_default();
+                maps.authored_borders.insert(id, given);
+                self.set_special(id, COLD, true);
+            }
+            None if given.is_some() => self.sync_cold(id),
+            None => {}
+        }
+        let quad = quad.clone();
+        let (NodeKind::Quad(was) | NodeKind::Panel { quad: was, .. }) = &self.node(id).kind else {
+            return;
+        };
+        // (Its border alone changes: comparing that, not the kinds, keeps
+        // `NodeKind`'s comparison inlined where `set_kind` makes it.)
+        let same_decoration = match (&was.decoration, &quad.decoration) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if was.border_width.to_bits() == quad.border_width.to_bits()
+            && same_decoration
+            && was.outline == quad.outline
+        {
+            return;
+        }
+        let relaid =
+            matches!(kind, NodeKind::Panel { .. }) && was.layout_border() != quad.layout_border();
+        self.node_mut(id).kind = kind;
+        self.invalidate(id, PAINT);
+        if relaid {
+            self.invalidate_children_layout(id);
+        }
     }
     /// Device pixels a point, as the host set it (`set_pixel_scale`); 0
     /// when unset.
     pub fn pixel_scale(&self) -> f32 {
         self.pixel_scale
     }
-    /// `transform` moved to the nearest whole device pixels.
-    fn on_pixels(&self, mut transform: Transform) -> Transform {
-        let scale = self.pixel_scale;
+    /// `transform` moved to the nearest whole device pixels, in `f64`.
+    fn on_pixels_exact(&self, transform: Transform) -> (f64, f64) {
+        let (mut x, mut y) = (f64::from(transform.x), f64::from(transform.y));
+        let scale = f64::from(self.pixel_scale);
         if scale > 0. {
-            transform.x = (transform.x * scale).round() / scale;
-            transform.y = (transform.y * scale).round() / scale;
+            x = (x * scale).round() / scale;
+            y = (y * scale).round() / scale;
             // No negative zero: an unmoved view stays as it was.
-            transform.x += 0.;
-            transform.y += 0.;
+            x += 0.;
+            y += 0.;
         }
-        transform
+        (x, y)
+    }
+    /// Exact `f64` translation of `id` when `scroll_copy` is set, else its
+    /// `f32` `transform`.
+    #[inline]
+    fn exact_transform(&self, id: NodeId, node: &Node) -> (f64, f64) {
+        if node.scroll_copy {
+            return self.scroll_exact_or(id, node.transform);
+        }
+        (f64::from(node.transform.x), f64::from(node.transform.y))
+    }
+    #[inline]
+    fn scroll_exact_or(&self, id: NodeId, fallback: Transform) -> (f64, f64) {
+        if let Some((_, exact)) = self.scroll_exact.iter().find(|(n, _)| *n == id) {
+            return *exact;
+        }
+        (f64::from(fallback.x), f64::from(fallback.y))
+    }
+    fn set_scroll_exact(&mut self, id: NodeId, exact: (f64, f64)) {
+        // Only store an exact `f64` entry when `f32` cannot represent the
+        // snapped translation losslessly (non-dyadic scales such as 110% zoom
+        // or offsets past `f32`'s 24-bit mantissa). When empty, every hot tree
+        // walk stays on its pure `f32` fast path.
+        if f64::from(exact.0 as f32) == exact.0 && f64::from(exact.1 as f32) == exact.1 {
+            if !self.scroll_exact.is_empty() {
+                self.scroll_exact.retain(|(n, _)| *n != id);
+            }
+            return;
+        }
+        if let Some((_, slot)) = self.scroll_exact.iter_mut().find(|(n, _)| *n == id) {
+            *slot = exact;
+        } else {
+            self.scroll_exact.push((id, exact));
+        }
+    }
+    /// `transform` moved to the nearest whole device pixels.
+    fn on_pixels(&self, transform: Transform) -> Transform {
+        let (x, y) = self.on_pixels_exact(transform);
+        Transform {
+            x: x as f32,
+            y: y as f32,
+        }
     }
     /// The largest band of `clip` a move can copy: clear of every backdrop blur
     /// that shows, and of what such a bar paints around itself (a shadow, which
@@ -16625,6 +18660,55 @@ impl Scene {
         self.dirty.iter().any(|id| {
             !self.contains(*id) || self.tree_node(*id).dirty & (CHILDREN | COMPOSITE) != 0
         })
+    }
+    /// How many texts' colour changes the scene has noted
+    /// (`text_recolors`): a renderer that read as many has missed none.
+    #[doc(hidden)]
+    #[inline]
+    pub fn text_recolor_count(&self) -> u64 {
+        self.asked
+            .get()
+            .and_then(|asked| asked.recolors.get())
+            .map_or(0, |recolors| recolors.dropped + recolors.noted.len() as u64)
+    }
+    /// The text nodes whose colour changed after the first `from` noted
+    /// (`text_recolor_count`), for a renderer that keys a text's glyphs by
+    /// its colour: none if some of those were given up, or with no `from`
+    /// (it looks over all it keeps); and how many are noted now. Noted from
+    /// its first read on, within a bound; the rest of a change (a new text,
+    /// a size) is as it is for any other.
+    #[doc(hidden)]
+    pub fn text_recolors(&self, from: Option<u64>) -> (u64, Option<&[NodeId]>) {
+        // From now on a text's colour change is noted.
+        self.recolors_read.set(true);
+        let recolors = self
+            .asked
+            .get_or_init(Box::default)
+            .recolors
+            .get_or_init(Default::default);
+        let count = recolors.dropped + recolors.noted.len() as u64;
+        let since = from
+            .and_then(|from| from.checked_sub(recolors.dropped))
+            .map(|at| &recolors.noted[(at as usize).min(recolors.noted.len())..]);
+        (count, since)
+    }
+    /// Note text `id`'s colour changed (`text_recolors`), while a renderer
+    /// reads them. Cold: a colour set runs as it did.
+    #[cold]
+    #[inline(never)]
+    fn note_text_recolor(&mut self, id: NodeId) {
+        let Some(recolors) = self
+            .asked
+            .get_mut()
+            .and_then(|asked| asked.recolors.get_mut())
+        else {
+            return;
+        };
+        if recolors.noted.len() >= TEXT_RECOLORS_KEPT {
+            recolors.dropped += recolors.noted.len() as u64;
+            recolors.noted.clear();
+        }
+        recolors.noted.push(id);
     }
     /// The nodes removed in the flushes given (every flush counted, as
     /// [`Scene::repaints`]), and since: each node of a subtree removed, so a
@@ -16872,7 +18956,7 @@ impl Scene {
     /// (`moved_between`). Out of line: one move a frame is the common case.
     #[cold]
     #[inline(never)]
-    fn moved_again(&mut self, id: NodeId, at: Transform) {
+    fn moved_again(&mut self, id: NodeId, at: (f64, f64)) {
         let len = self.moved_between_len as usize;
         if len < BETWEEN_KEPT {
             self.moved_between[len] = (id, at);
@@ -16891,7 +18975,7 @@ impl Scene {
     /// again: it repaints all it shows.
     #[cold]
     #[inline(never)]
-    fn resolve_moved_again(&mut self, pending: &mut [(NodeId, Transform, u8)]) {
+    fn resolve_moved_again(&mut self, pending: &mut [(NodeId, (f64, f64), u8)]) {
         let kept = std::mem::take(&mut self.moved_between_len) as usize;
         if kept > BETWEEN_KEPT || self.transformed + self.filtered.get() > 0 {
             return;
@@ -16909,7 +18993,7 @@ impl Scene {
                 continue;
             }
             let clip = self.world_clip(id).unwrap_or(self.viewport);
-            let to = self.node(id).transform;
+            let to = self.scroll_exact_or(id, self.node(id).transform);
             self.damage_where_it_ends(id, clip, to, between);
             *again = 0;
         }
@@ -16925,8 +19009,8 @@ impl Scene {
         &mut self,
         id: NodeId,
         clip: Rect,
-        to: Transform,
-        between: &[(NodeId, Transform)],
+        to: (f64, f64),
+        between: &[(NodeId, (f64, f64))],
     ) {
         let inside: Vec<Rect> = self
             .damage
@@ -16935,8 +19019,8 @@ impl Scene {
             .collect();
         for &(_, at) in between.iter().filter(|(node, _)| *node == id) {
             let rest = Transform {
-                x: to.x - at.x,
-                y: to.y - at.y,
+                x: (to.0 - at.0) as f32,
+                y: (to.1 - at.1) as f32,
             };
             for rect in &inside {
                 if let Some(rect) = rect.translated(rest).intersection(clip) {
@@ -16961,8 +19045,8 @@ impl Scene {
             if !self.contains(id) {
                 continue;
             }
-            let to = self.node(id).transform;
-            let (dx, dy) = (to.x - from.x, to.y - from.y);
+            let to = self.scroll_exact_or(id, self.node(id).transform);
+            let (dx, dy) = ((to.0 - from.0) as f32, (to.1 - from.1) as f32);
             // A layer's pixels are its own: a copy of the window's moves
             // nothing in it.
             let layered = std::iter::once(id)
@@ -17098,31 +19182,66 @@ impl Scene {
             }
         }
     }
-    /// Isolates this subtree into an offscreen group. Opacity then applies once to
-    /// overlapping children. Legacy nodes retain per-primitive inherited opacity.
+    /// Isolates this subtree into an offscreen group, whatever it holds:
+    /// its opacity, filters and blend then apply once, to the group. A
+    /// translucent node groups without it where what it paints overlaps
+    /// (`Isolation`); isolated, it is a layer even where nothing does, and
+    /// keeps its pixels across transform and opacity changes.
     pub fn set_isolated(&mut self, id: NodeId, isolated: bool) {
-        if self.node(id).isolated == isolated {
+        let node = self.node(id);
+        // Grouped, a layer not isolated, is looked at again out of line.
+        if node.isolated == isolated && (!isolated || node.boxed & GROUPED == 0) {
+            return;
+        }
+        self.isolation_changed(id, isolated);
+    }
+    /// `set_isolated` changing it. Out of line: the setter, called with
+    /// what nearly always is already so, stays a test.
+    #[inline(never)]
+    fn isolation_changed(&mut self, id: NodeId, isolated: bool) {
+        let was = self.node(id).isolation();
+        if (was == Isolation::Isolated) == isolated {
+            return;
+        }
+        let now = match isolated {
+            true => Isolation::Isolated,
+            // Translucent: looked at for overlap as the next flush starts.
+            false if translucent(self.node(id).effects.opacity) => Isolation::Queued,
+            false => Isolation::None,
+        };
+        // A group already, it stays one: nothing paints otherwise.
+        if was.layer() && now == Isolation::Isolated {
+            self.node_mut(id).set_isolation(now);
+            self.recount(was, now);
             return;
         }
         self.damage_subtree(id);
-        if isolated {
-            self.isolation_count += 1;
-        } else {
-            self.isolation_count -= 1;
+        self.recount(was, now);
+        if now == Isolation::Queued {
+            self.regroup.push(id);
+            self.grouping = true;
         }
-        self.node_mut(id).isolated = isolated;
+        self.node_mut(id).set_isolation(now);
         self.invalidate(id, PAINT);
     }
-    /// Whether `id` renders as a group into a cached layer (`isolated`).
+    /// Whether `set_isolated` isolated `id`. A translucent node over
+    /// overlapping content paints as a group too (`is_layer`).
     pub fn is_isolated(&self, id: NodeId) -> bool {
-        self.node(id).isolated
+        self.node(id).isolation() == Isolation::Isolated
+    }
+    /// Whether `id` is translucent over content that overlaps, so composites
+    /// as a group (a layer) without being isolated: what CSS's opacity does.
+    #[doc(hidden)]
+    pub fn is_grouped(&self, id: NodeId) -> bool {
+        self.node(id).isolation() == Isolation::Grouped
     }
     /// Counts changes to `id`'s layer contents: a renderer repaints its
     /// cached layer when this changes.
     pub fn layer_revision(&self, id: NodeId) -> u64 {
         self.node(id).layer_revision
     }
-    /// The isolated nodes.
+    /// The nodes that paint as groups: isolated, or translucent over
+    /// overlapping content.
     pub fn isolated_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.slots.iter().enumerate().filter_map(|(index, slot)| {
             slot.node
@@ -17201,7 +19320,13 @@ impl Scene {
     /// True when any node applies a backdrop blur or reads the backdrop, whose
     /// output depends on pixels outside its own subtree.
     pub fn has_backdrop_blur(&self) -> bool {
-        !self.blur_nodes.is_empty() || !self.backdrop_readers().is_empty()
+        self.has_blur_filter() || !self.backdrop_readers().is_empty()
+    }
+    /// Whether any node applies a blur filter, excluding shaders that only
+    /// read the backdrop. The renderer can skip its search for filter draws.
+    #[doc(hidden)]
+    pub fn has_blur_filter(&self) -> bool {
+        !self.blur_nodes.is_empty()
     }
     /// Whether something in `id`'s subtree draws from outside it, which a
     /// copy of its pixels can't carry: a backdrop filter, or a layer shader
@@ -17720,13 +19845,15 @@ impl Scene {
         }
     }
     /// An item's box (`snapped_bounds`) and its clip on whole device
-    /// pixels, its clip by the same rule (each edge to the pixels whose
-    /// centres it holds), as a scroll's copy moves it (`resolve_moves`).
-    /// An item sharing nothing with its clip keeps both as laid out, as
-    /// main paints it: its clip snapped, a hairline beside it would show
-    /// inside, as would the box's own pixel each way. A walk leaves out
-    /// such an item only where its ink misses its clip, so the walks that
-    /// leave it out and those that keep it paint alike.
+    /// pixels, its clip by the same rule (each edge to its nearest pixel,
+    /// `snap_box`), as a scroll's copy moves it (`resolve_moves`).
+    /// An item sharing nothing with its clip keeps its box as laid out,
+    /// its clip in to the pixels it holds whole (`clip_within`): snapped
+    /// to the nearest, a hairline beside it would show inside, as would
+    /// the box's own pixel each way, or the part of a pixel its edge
+    /// covers past the clip's. A walk leaves out such an item only where
+    /// its ink misses its clip, so the walks that leave it out and those
+    /// that keep it paint alike.
     #[inline]
     fn snap_item(
         &self,
@@ -17766,7 +19893,10 @@ impl Scene {
         if !moves && !clip_moves {
             return;
         }
-        if clip.is_some_and(|laid| !bounds.intersects(laid)) {
+        if let Some(laid) = *clip
+            && !bounds.intersects(laid)
+        {
+            *clip = Some(clip_within(laid, self.pixel_scale));
             return;
         }
         if clip_moves {
@@ -17797,6 +19927,7 @@ impl Scene {
                     | NodeKind::Quad(_)
                     | NodeKind::Panel { .. }
                     | NodeKind::Image(_)
+                    | NodeKind::Svg(_)
                     | NodeKind::Container(_)
             )
         {
@@ -17838,11 +19969,19 @@ impl Scene {
     #[doc(hidden)]
     pub fn box_in(&self, id: NodeId, inherited: &Inherited) -> (Rect, &NodeKind) {
         let node = self.node(id);
-        let transform = Transform {
-            x: inherited.transform.x + node.transform.x,
-            y: inherited.transform.y + node.transform.y,
+        let bounds = if self.scroll_exact.is_empty() {
+            node.bounds.translated(Transform {
+                x: inherited.transform.0 as f32 + node.transform.x,
+                y: inherited.transform.1 as f32 + node.transform.y,
+            })
+        } else {
+            let own = self.exact_transform(id, node);
+            translate_rect(
+                node.bounds,
+                (inherited.transform.0 + own.0, inherited.transform.1 + own.1),
+            )
         };
-        (node.bounds.translated(transform), &node.kind)
+        (bounds, &node.kind)
     }
     /// Paint item `id` worked out alone, from what it `inherited` in the walk
     /// that recorded it (`layer_items_recorded`), its ancestors unchanged
@@ -17862,11 +20001,18 @@ impl Scene {
         {
             return None;
         }
-        let transform = Transform {
-            x: inherited.transform.x + node.transform.x,
-            y: inherited.transform.y + node.transform.y,
+        let bounds = if self.scroll_exact.is_empty() {
+            node.bounds.translated(Transform {
+                x: inherited.transform.0 as f32 + node.transform.x,
+                y: inherited.transform.1 as f32 + node.transform.y,
+            })
+        } else {
+            let own = self.exact_transform(id, node);
+            translate_rect(
+                node.bounds,
+                (inherited.transform.0 + own.0, inherited.transform.1 + own.1),
+            )
         };
-        let bounds = node.bounds.translated(transform);
         let mut effects = node.effects;
         effects.opacity *= inherited.opacity;
         if effects.opacity <= 0.0 || !own_visible(&node.style) {
@@ -17916,9 +20062,15 @@ impl Scene {
         from: Option<(NodeId, &Inherited)>,
         around: Option<NodeId>,
     ) -> Vec<PaintItem<'_>> {
-        let mut items = self.layer_items_walk_body::<POPUPS, RECORD, CLIPS, AROUND, LONG>(
-            root, damage, inherited, from, around,
-        );
+        let mut items = if self.scroll_exact.is_empty() {
+            self.layer_items_walk_body::<POPUPS, RECORD, CLIPS, AROUND, LONG>(
+                root, damage, inherited, from, around,
+            )
+        } else {
+            self.layer_items_walk_body_exact::<POPUPS, RECORD, CLIPS, AROUND, LONG>(
+                root, damage, inherited, from, around,
+            )
+        };
         // Its boxes on whole device pixels (`snap_items`), after it, so the
         // walk is compiled as though it had none. A call alone here, its
         // test inside: the renderers that inline this were reshaped by
@@ -17926,7 +20078,9 @@ impl Scene {
         snap_items_entry(self, root, from.map(|(id, _)| id), &mut items);
         items
     }
-    /// `layer_items_walk`'s walk.
+    /// `layer_items_walk`'s walk. Monomorphic on `Transform` (pure `f32`) so
+    /// its MIR inlining and hot-path codegen stay unchanged when no scroll
+    /// container holds a non-`f32`-exact translation.
     fn layer_items_walk_body<
         const POPUPS: bool,
         const RECORD: bool,
@@ -17941,375 +20095,41 @@ impl Scene {
         from: Option<(NodeId, &Inherited)>,
         around: Option<NodeId>,
     ) -> Vec<PaintItem<'_>> {
-        self.settle_children();
-        let reach = damage.map(|damage| {
-            damage
-                .iter()
-                .copied()
-                .reduce(Rect::union)
-                .unwrap_or_default()
-        });
-        let touches = |ink: Option<Rect>, transform: Transform| -> bool {
-            let (Some(damage), Some(reach)) = (damage, reach) else {
-                return true;
-            };
-            let Some(ink) = ink else {
-                return false;
-            };
-            let ink = ink.translated(transform);
-            // One rect (a scroll's frame, most): `reach` is it.
-            ink.intersects(reach) && (damage.len() == 1 || damage.iter().any(|d| d.intersects(ink)))
-        };
-        // Whether ink (its parent's space, at `transform`) shows within
-        // `clip`: children of a layer are walked in its own space, so a
-        // node whose children are walked here is translated, never turned.
-        let within = |ink: Option<Rect>, transform: Transform, clip: Option<Rect>| -> bool {
-            let Some(clip) = clip else {
-                return true;
-            };
-            // (No ink, or an empty one, nothing to place: kept, as before.)
-            ink.is_none_or(|ink| {
-                ink.width <= 0. || ink.height <= 0. || ink.translated(transform).intersects(clip)
-            })
-        };
-        let start = root.unwrap_or(self.root);
-        if from.is_none() && !self.layout_visible(start) {
-            return Vec::new();
-        }
-        if self.kept_any.get() {
-            self.walk_starts(start);
-        }
-        if let Some((id, _)) = from {
-            self.node(id);
-        }
-        let mut transform = Transform::default();
-        let mut parent = self.node(start).parent;
-        while let Some(id) = parent {
-            let n = self.node(id);
-            transform.x += n.transform.x;
-            transform.y += n.transform.y;
-            parent = n.parent;
-        }
-        let clip = if root.is_some() {
-            None
-        } else {
-            Some(self.viewport)
-        };
-        // Sized as the last walk of its kind was, rather than grown from
-        // nothing each frame.
-        let walk = if AROUND {
-            2
-        } else {
-            usize::from(damage.is_some())
-        };
-        let (stack_hint, items_hint) = match from {
-            None => self.walk_hints[walk].get(),
-            Some(_) => (1, 0),
-        };
-        let mut stack = Vec::with_capacity(stack_hint.max(1));
-        // Each entry: a node, what its parent passes on (translation,
-        // opacity, clip, and the fade mask, rounded clips and colour filters
-        // as shared `PaintExtras`), and whether it is a border pass.
-        stack.push(match from {
-            None => (
-                start,
-                transform,
-                1.,
-                clip,
-                None::<std::rc::Rc<PaintExtras>>,
-                false,
-            ),
-            Some((id, from)) => (
-                id,
-                from.transform,
-                from.opacity,
-                from.clip,
-                from.extras.clone(),
-                from.border,
-            ),
-        });
-        let mut result = Vec::with_capacity(items_hint);
-        let mut deepest = 0;
-        while let Some((id, parent_transform, parent_opacity, parent_clip, context, border)) =
-            stack.pop()
-        {
-            self.visit(id);
-            // `start` and `from` looked up checked before the walk; the rest
-            // its children, reached through the tree.
-            let node = self.tree_node(id);
-            let is_root = root == Some(id);
-            // A popup window draws it (`set_popup`).
-            if POPUPS && !is_root && self.popups.contains(&id) {
-                continue;
-            }
-            let transform = Transform {
-                x: parent_transform.x + node.transform.x,
-                y: parent_transform.y + node.transform.y,
-            };
-            let bounds = node.bounds.translated(transform);
-            let transformed = node.transformed();
-            let effect = node.effect_layer();
-            let isolated = (node.isolated || transformed || effect) && !is_root;
-            let mut effects = if is_root {
-                Effects::default()
-            } else {
-                node.effects
-            };
-            effects.opacity *= parent_opacity;
-            // Its colour filters after its ancestors' (a layer root's own
-            // apply at its composite).
-            let own_color = if is_root {
-                None
-            } else {
-                node.effects.color_matrix()
-            };
-            // Fully transparent subtrees contribute no cached pixels or layer
-            // bounds. An explicit layer root keeps opacity external above.
-            if effects.opacity <= 0.0 || !own_visible(&node.style) {
-                continue;
-            }
-            if RECORD {
-                inherited.push(Inherited {
-                    transform: parent_transform,
-                    opacity: parent_opacity,
-                    clip: parent_clip,
-                    extras: context.clone(),
-                    border,
-                });
-            }
-            // A transformed layer clips itself, inside, to its rotated box; a
-            // blurred or masked one clips inside, before its effect.
-            let matrix = (isolated && transformed).then(|| node.projective(bounds));
-            // A border pass (its border and outline over what it holds)
-            // isn't cut by its own clip, as CSS doesn't cut an outline.
-            let clip = match (isolated && (transformed || effect)) || border {
-                true => parent_clip,
-                false => clipped_bounds(parent_clip, bounds, &node.style),
-            };
-            // Most nodes add no fade, rounded clip, clip inset or colour
-            // filter: they and their children carry what was passed on.
-            let plain = own_color.is_none()
-                && matrix.is_none()
-                && node.clip_inset.is_none()
-                && !fades(&node.style)
-                && !(matches!(node.kind, NodeKind::Quad(_) | NodeKind::Panel { .. })
-                    && (clips_both(&node.style) || node.corners_clip()));
-            // What it adds to what was passed on: none for a plain node, which
-            // passes on what it was given (most nodes, so none of this is
-            // worked out for them).
-            let (clip, inset, own) = if plain {
-                (clip, None, None)
-            } else {
-                let inherited = context.as_deref();
-                let mask = inherited.and_then(|c| c.mask);
-                let outer_mask = inherited.and_then(|c| c.outer_mask);
-                let rounded = inherited.map_or_else(RoundedClip::default, |c| c.rounded);
-                let parent_color = inherited.and_then(|c| c.color);
-                let color = compose_color(parent_color, own_color);
-                let child_mask = fade_mask(mask, clip, &node.style, self.overflow_of(id, node));
-                // A fade of its own: the one it replaces fades its children too.
-                let child_outer_mask = match child_mask != mask {
-                    true => mask,
-                    false => outer_mask,
-                };
-                if child_mask != mask {
-                    self.painted_fades.set(true);
-                }
-                let mut child_rounded = rounded_clip(rounded, node, bounds);
-                // Its clip inset: on its item and descendants here, on the
-                // composite of an untransformed layer (after its effect), and
-                // inside a transformed one, where its own space is.
-                let inset = node
-                    .clip_inset
-                    .as_deref()
-                    .filter(|_| match (is_root, isolated) {
-                        (true, _) => transformed,
-                        (false, true) => !transformed,
-                        (false, false) => true,
-                    })
-                    .map(|inset| inset.apply(bounds));
-                let clip = match inset {
-                    None => clip,
-                    Some(inset) => Some(
-                        clip.map_or(inset, |clip| clip.intersection(inset).unwrap_or_default()),
-                    ),
-                };
-                // Its rounded clip rounds the inset box instead.
-                let mut item_rounded = rounded;
-                if let Some(inset) = inset
-                    && child_rounded != rounded
-                {
-                    child_rounded = round_inset(child_rounded, inset);
-                    item_rounded = child_rounded;
-                }
-                let own = Own {
-                    mask,
-                    outer_mask,
-                    rounded,
-                    parent_color,
-                    color,
-                    child_mask,
-                    child_outer_mask,
-                    child_rounded,
-                    item_rounded,
-                };
-                (clip, inset, Some(own))
-            };
-            // Its border over what it holds: a second item once they paint.
-            let border_over = matches!(&node.kind,
-                NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } if quad.paints_over());
-            // The item's extras and its children's, shared with what passed
-            // them on wherever they are the same.
-            let extras = match &own {
-                Some(own)
-                    if matrix.is_some()
-                        || own.item_rounded != own.rounded
-                        || own.color != own.parent_color =>
-                {
-                    PaintExtras {
-                        // Affine where it is; in perspective, the map
-                        // before the tilt, with the whole map beside it.
-                        matrix: matrix
-                            .map(|map| map.affine().unwrap_or_else(|| node.flat_matrix(bounds))),
-                        mask: own.mask,
-                        outer_mask: own.outer_mask,
-                        rounded: own.item_rounded,
-                        color: own.color,
-                        projective: matrix.filter(|map| map.affine().is_none()),
-                    }
-                    .shared()
-                }
-                _ => context.clone(),
-            };
-            if !isolated && !border && border_over {
-                let opacity = parent_opacity;
-                stack.push((
-                    id,
-                    parent_transform,
-                    opacity,
-                    parent_clip,
-                    context.clone(),
-                    true,
-                ));
-            }
-            if !isolated && !border {
-                let passed = match own {
-                    None => context,
-                    Some(own)
-                        if own.child_mask == own.mask
-                            && own.child_rounded == own.rounded
-                            && own.color == own.parent_color =>
-                    {
-                        context
-                    }
-                    Some(own)
-                        if matrix.is_none()
-                            && own.child_rounded == own.item_rounded
-                            && own.child_mask == own.mask =>
-                    {
-                        extras.clone()
-                    }
-                    Some(own) => PaintExtras {
-                        matrix: None,
-                        mask: own.child_mask,
-                        outer_mask: own.child_outer_mask,
-                        rounded: own.child_rounded,
-                        color: own.color,
-                        projective: None,
-                    }
-                    .shared(),
-                };
-                let children = match POPUPS {
-                    _ if AROUND && around == Some(id) => &[][..],
-                    true => self.paint_order(id, node),
-                    false => match (reach, self.children_raw(node)) {
-                        (Some(reach), all) if all.len() >= SEARCHED_CHILDREN => {
-                            self.searched(id, node, all, transform, reach)
-                        }
-                        // A walk cut to its clips (a whole repaint) or a kept
-                        // frame's (`RECORD`) searches long lists by their
-                        // clip, as a damaged one does by its damage: the
-                        // rows that can show, not every row. (A kept
-                        // frame's leaves its other children as they are:
-                        // testing each against its clip costs more than
-                        // the few it would leave out.)
-                        (None, all)
-                            if LONG && (CLIPS || RECORD) && all.len() >= SEARCHED_CHILDREN =>
-                        {
-                            match clip {
-                                Some(clip) => {
-                                    let found = self.searched(id, node, all, transform, clip);
-                                    #[cfg(debug_assertions)]
-                                    if RECORD {
-                                        self.left_out_cant_show(all, found);
-                                    }
-                                    found
-                                }
-                                None => all,
-                            }
-                        }
-                        (_, all) => all,
-                    },
-                };
-                stack.extend(
-                    children
-                        .iter()
-                        .rev()
-                        // What it holds is cut to `clip`: a child whose ink
-                        // misses it paints nothing here (a scroll view's
-                        // rows out of view), on a whole repaint (`CLIPS`; a
-                        // damaged walk prunes by its damage). A kept
-                        // frame's walk leaves out only a long list's rows
-                        // out of view (above); what comes into view later
-                        // reaches it through a splice of an ancestor that
-                        // changed (`Scene::ink_may_show`).
-                        .filter(|child| {
-                            let ink = self.child_ink(**child);
-                            touches(ink, transform) && (!CLIPS || within(ink, transform, clip))
-                        })
-                        .map(|child| {
-                            let opacity = effects.opacity;
-                            (*child, transform, opacity, clip, passed.clone(), false)
-                        }),
-                );
-                deepest = deepest.max(stack.len());
-            }
-            // A box's own paint (fill, border, shadows) isn't cut by its own
-            // overflow clip: CSS clips what an element holds, not its
-            // box-shadow. Its clip inset (clip-path) still cuts it.
-            let own_clip = match &node.kind {
-                NodeKind::Quad(_) | NodeKind::Panel { .. } => match inset {
-                    None => parent_clip,
-                    Some(inset) => Some(
-                        parent_clip
-                            .map_or(inset, |clip| clip.intersection(inset).unwrap_or_default()),
-                    ),
-                },
-                _ => clip,
-            };
-            result.push(PaintItem {
-                isolated,
-                id,
-                bounds,
-                kind: &node.kind,
-                font: &node.font,
-                text_options: node.style.text_options,
-                effects,
-                clip: own_clip,
-                border_pass: border,
-                extras,
-            });
-        }
-        // (A subtree's walk leaves the window's hints.)
-        if from.is_none() {
-            self.walk_hints[walk].set((deepest, result.len()));
-        }
-        // Painted outside their parent's fade (a scroll view's scrollbar):
-        // put right after the walk, which takes no check for them.
-        if self.has_outside_fade() {
-            self.outside_own_fades(&mut result);
-        }
-        result
+        layer_items_walk_impl!(
+            self, root, damage, inherited, from, around, POPUPS, RECORD, CLIPS, AROUND, LONG,
+            Transform
+        )
+    }
+    #[cold]
+    #[inline(never)]
+    fn layer_items_walk_body_exact<
+        const POPUPS: bool,
+        const RECORD: bool,
+        const CLIPS: bool,
+        const AROUND: bool,
+        const LONG: bool,
+    >(
+        &self,
+        root: Option<NodeId>,
+        damage: Option<&[Rect]>,
+        inherited: &mut Vec<Inherited>,
+        from: Option<(NodeId, &Inherited)>,
+        around: Option<NodeId>,
+    ) -> Vec<PaintItem<'_>> {
+        layer_items_walk_impl!(
+            self,
+            root,
+            damage,
+            inherited,
+            from,
+            around,
+            POPUPS,
+            RECORD,
+            CLIPS,
+            AROUND,
+            LONG,
+            (f64, f64)
+        )
     }
     /// `items` of nodes painted outside their parent's own fade
     /// (`set_outside_fade`) and their subtrees, painted under the fade the
@@ -18360,7 +20180,7 @@ impl Scene {
         self.settle_children();
         PaintIter {
             scene: self,
-            stack: vec![(self.root, Transform::default(), 1.0, self.viewport, None)],
+            stack: vec![(self.root, (0.0, 0.0), 1.0, self.viewport, None)],
         }
     }
 }
@@ -18379,7 +20199,20 @@ struct AskedFor {
     /// What `paints_plainly` knows of the nodes that may paint otherwise,
     /// made at its first look.
     plain: std::cell::OnceCell<Box<std::cell::RefCell<PlainLook>>>,
+    /// The texts whose colour changed (`text_recolors`), made as a renderer
+    /// first reads them: a scene none reads notes none.
+    recolors: std::cell::OnceCell<TextRecolors>,
 }
+/// `Scene::text_recolors`: the texts noted, after `dropped` given up.
+#[derive(Default)]
+struct TextRecolors {
+    noted: Vec<NodeId>,
+    dropped: u64,
+}
+/// The most texts `TextRecolors` keeps: past them, a renderer behind
+/// looks over all it keeps.
+const TEXT_RECOLORS_KEPT: usize = 4096;
+
 #[derive(Default)]
 struct ResourceChanges {
     noted: Vec<NodeId>,
@@ -18530,19 +20363,38 @@ fn snap_items_entry(
 fn snap_clip(rect: Rect, scale: f32) -> Rect {
     snap_box(rect, scale)
 }
+/// `rect` in to the device pixels at `scale` it holds whole: the clip of
+/// an item sharing nothing with it (`Scene::snap_item`), whose scissor,
+/// put on pixels outward (zgx-gpu), then opens none its box touches.
+#[cold]
+#[inline(never)]
+fn clip_within(rect: Rect, scale: f32) -> Rect {
+    // (An edge an ulp off a pixel, as at 2.2x, is on it.)
+    let inward = |v: f32| (v * scale - 1e-3).ceil() / scale;
+    let outward = |v: f32| (v * scale + 1e-3).floor() / scale;
+    let (x, y) = (inward(rect.x), inward(rect.y));
+    let (right, bottom) = (outward(rect.x + rect.width), outward(rect.y + rect.height));
+    Rect::new(x, y, (right - x).max(0.), (bottom - y).max(0.))
+}
 /// `rect`'s edges on whole device pixels at `scale`, each on its own (boxes
-/// sharing an edge share it still): the pixels painted are those whose
-/// centres lie in `rect`, so a press on any of them hits it (an edge half
-/// a pixel in rounds inward, `ceil(v - 0.5)`). A box with any size keeps a
-/// pixel each way.
+/// sharing an edge share it still): each edge to its nearest pixel, one
+/// half a pixel across going right or down, `floor(v + 0.5)`, as Blink
+/// rounds a box's painted edges (`LayoutUnit::Round`). The pixels painted
+/// are those whose centres lie in `rect`, a centre on its left or top edge
+/// left to the box before it. A box with any size keeps a pixel each way.
+/// Whether a normal line rounds otherwise at pixel scale `scale`
+/// (`LineHeight::normal_at`): at any but 1x, or none.
+fn rounds_lines(scale: f32) -> bool {
+    crate::text_layout::LineHeight::normal_at(scale) != crate::text_layout::LineHeight::NORMAL
+}
 fn snap_box(rect: Rect, scale: f32) -> Rect {
-    // `ceil` without a call: x86-64's baseline has no rounding instruction.
-    // Truncation is `ceil` for what's at or below zero; above it, one up
-    // unless already whole.
+    // `floor` without a call: x86-64's baseline has no rounding
+    // instruction. Truncation is `floor` for what's at or above zero;
+    // below it, one down unless already whole.
     #[inline(always)]
-    fn ceil(at: f32) -> i32 {
+    fn floor(at: f32) -> i32 {
         let whole = at as i32;
-        whole + i32::from((whole as f32) < at)
+        whole - i32::from((whole as f32) > at)
     }
     // An edge's device pixel, and whether it lies on it already: such an
     // edge keeps its own value, as a pixel's multiple at a scale like 2.2
@@ -18554,7 +20406,7 @@ fn snap_box(rect: Rect, scale: f32) -> Rect {
         if at.is_nan() || at.abs() >= 2e9 {
             return (0, true);
         }
-        let pixel = ceil(at - 0.5);
+        let pixel = floor(at + 0.5);
         (pixel, (at - pixel as f32).abs() < 1e-3)
     }
     let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
@@ -18596,7 +20448,7 @@ fn snap_flagged(rect: Rect, scale: f32) -> Rect {
     }
     Rect::new(left, top, right - left, bottom - top)
 }
-/// `edges` at `scale`: each one's device pixel, `ceil(v * scale - 0.5)`;
+/// `edges` at `scale`: each one's device pixel, `floor(v * scale + 0.5)`;
 /// the edge as painted, that pixel back in points, or the edge as it is
 /// where it lies on its pixel already (or past an `i32`, or not a
 /// number); and which kept theirs. SSE2 and NEON are each target's
@@ -18612,11 +20464,11 @@ fn snap_edges(edges: [f32; 4], scale: f32) -> ([i32; 4], [f32; 4], [bool; 4]) {
         let value = _mm_setr_ps(edges[0], edges[1], edges[2], edges[3]);
         let scale = _mm_set1_ps(scale);
         let at = _mm_mul_ps(value, scale);
-        let centre = _mm_sub_ps(at, _mm_set1_ps(0.5));
-        // `ceil`: truncated, one up where that fell below (a mask is -1).
+        let centre = _mm_add_ps(at, _mm_set1_ps(0.5));
+        // `floor`: truncated, one down where that rose above (a mask is -1).
         let whole = _mm_cvttps_epi32(centre);
-        let below = _mm_cmplt_ps(_mm_cvtepi32_ps(whole), centre);
-        let pixel = _mm_sub_epi32(whole, _mm_castps_si128(below));
+        let above = _mm_cmpgt_ps(_mm_cvtepi32_ps(whole), centre);
+        let pixel = _mm_add_epi32(whole, _mm_castps_si128(above));
         let pixel_at = _mm_cvtepi32_ps(pixel);
         let unsigned = |v| _mm_andnot_ps(_mm_set1_ps(-0.), v);
         let on = _mm_cmplt_ps(unsigned(_mm_sub_ps(at, pixel_at)), _mm_set1_ps(1e-3));
@@ -18654,7 +20506,7 @@ fn snap_edges(edges: [f32; 4], scale: f32) -> ([i32; 4], [f32; 4], [bool; 4]) {
         let value = core::mem::transmute::<[f32; 4], float32x4_t>(edges);
         let scale = vdupq_n_f32(scale);
         let at = vmulq_f32(value, scale);
-        let pixel_at = vrndpq_f32(vsubq_f32(at, vdupq_n_f32(0.5)));
+        let pixel_at = vrndmq_f32(vaddq_f32(at, vdupq_n_f32(0.5)));
         let on = vcltq_f32(vabdq_f32(at, pixel_at), vdupq_n_f32(1e-3));
         // Past an `i32`, or not a number (no comparison holds for it).
         let tame = vcltq_f32(vabsq_f32(at), vdupq_n_f32(2e9));
@@ -18684,7 +20536,7 @@ fn snap_edges(edges: [f32; 4], scale: f32) -> ([i32; 4], [f32; 4], [bool; 4]) {
         if at.is_nan() || at.abs() >= 2e9 {
             continue;
         }
-        let pixel = (at - 0.5).ceil();
+        let pixel = (at + 0.5).floor();
         pixels[lane] = pixel as i32;
         if (at - pixel).abs() >= 1e-3 {
             (out[lane], on[lane]) = (pixel / scale, false);
@@ -18758,21 +20610,46 @@ fn rounded_clip(inherited: RoundedClip, node: &Node, bounds: Rect) -> RoundedCli
         Some(detail) => (detail.corners, detail.clip_feather),
         None => (None, 0.),
     };
-    let corners = corners.unwrap_or(crate::decoration::Corners::all(quad.radius));
-    let most = bounds.width.min(bounds.height).max(0.) / 2.;
-    let radius = |value: f32| {
-        if value.is_finite() {
-            value.clamp(0., most)
-        } else {
-            0.
+    if corners.is_some() {
+        return fitted_clip(inherited, node, quad, bounds, feather);
+    }
+    own_clip::<false>(inherited, node, quad, bounds, feather)
+}
+/// `rounded_clip` for a box with radii of its own per corner, out of the
+/// way of the many with one.
+#[cold]
+#[inline(never)]
+fn fitted_clip(
+    inherited: RoundedClip,
+    node: &Node,
+    quad: &QuadStyle,
+    bounds: Rect,
+    feather: f32,
+) -> RoundedClip {
+    own_clip::<true>(inherited, node, quad, bounds, feather)
+}
+/// A box's own rounded clip ahead of `inherited`: its corners `FITTED` as
+/// CSS fits them (`native_view::corner_radii`), or its one radius, then
+/// each held to half the box.
+#[inline(always)]
+fn own_clip<const FITTED: bool>(
+    inherited: RoundedClip,
+    node: &Node,
+    quad: &QuadStyle,
+    bounds: Rect,
+    feather: f32,
+) -> RoundedClip {
+    let radii = match FITTED {
+        true => crate::native_view::corner_radii(&node.kind, bounds),
+        false => {
+            let most = bounds.width.min(bounds.height).max(0.) / 2.;
+            let radius = match quad.radius.is_finite() {
+                true => quad.radius.clamp(0., most),
+                false => 0.,
+            };
+            [radius; 4]
         }
     };
-    let radii = [
-        radius(corners.top_left),
-        radius(corners.top_right),
-        radius(corners.bottom_right),
-        radius(corners.bottom_left),
-    ];
     if radii.iter().all(|radius| *radius <= 0.) && feather <= 0. {
         return inherited;
     }
@@ -18853,6 +20730,74 @@ fn quantized(rect: Rect) -> Rect {
         (rect.y + rect.height).ceil() - rect.y.floor(),
     )
 }
+/// Whether `node` has never held a child: its list has no room, so the
+/// first one appended grows it (`append_as`), where a translucent parent
+/// is looked for (`child_added`). One emptied keeps its room, and is watched instead.
+fn never_held(node: &Node) -> bool {
+    // SAFETY: only its capacity is read, as `children_raw` reads its length.
+    unsafe { &*node.children.get() }.capacity() == 0
+}
+/// Whether an opacity makes a group of what overlaps: one painting nothing
+/// or all of it needs none.
+#[inline(always)]
+fn translucent(opacity: f32) -> bool {
+    opacity > 0. && opacity < 1.
+}
+/// `translucent` on a stored opacity's bits less one, as `either_at_an_end`
+/// (0's wrap to the largest; -0's, and any negative, are above 1's): one
+/// integer test where a first child is appended (`append_as`). Not in the
+/// setters: there it compiled their opacity tests worse.
+#[inline(always)]
+fn translucent_bits(opacity: f32) -> bool {
+    opacity.to_bits().wrapping_sub(1) < 1f32.to_bits() - 1
+}
+/// Whether two boxes are the same, bit for bit: integer compares, no
+/// unordered case (a box `-0` wide against `0` differs, a look for nothing).
+#[inline(always)]
+fn same_box(a: Rect, b: Rect) -> bool {
+    [a.x, a.y, a.width, a.height].map(f32::to_bits)
+        == [b.x, b.y, b.width, b.height].map(f32::to_bits)
+}
+/// Whether either of two opacities (clamped, `finite_opacity`) may be at
+/// an end, 0 or 1, on their bits less one: 0's wrap to the largest, 1's is
+/// `1f32.to_bits() - 1`, and each between is below it. Two between can OR
+/// to it (rarely): a look for nothing. As cheap as main's test for 0 it
+/// takes the place of, where an animation sets opacities between each
+/// frame.
+#[inline(always)]
+fn either_at_an_end(a: f32, b: f32) -> bool {
+    (a.to_bits().wrapping_sub(1) | b.to_bits().wrapping_sub(1)) >= 1f32.to_bits() - 1
+}
+/// Whether a radius (clamped, `finite_radius`: 0 or positive) blurs, on its
+/// bits: no zero to compare with kept in a register.
+#[inline(always)]
+fn blurs(radius: f32) -> bool {
+    radius.to_bits() as i32 > 0
+}
+/// Whether any two of `inks` share area (touching edges share none).
+/// Sorted by their tops, each is compared with those starting above its
+/// bottom: a column or a row of boxes costs about its sort.
+fn any_overlap(inks: &mut [Rect]) -> bool {
+    if inks.len() < 2 {
+        return false;
+    }
+    inks.sort_unstable_by(|a, b| a.y.total_cmp(&b.y));
+    for (at, a) in inks.iter().enumerate() {
+        if a.width <= 0. || a.height <= 0. {
+            continue;
+        }
+        let bottom = a.y + a.height;
+        for b in &inks[at + 1..] {
+            if b.y >= bottom {
+                break;
+            }
+            if b.width > 0. && b.height > 0. && b.x < a.x + a.width && a.x < b.x + b.width {
+                return true;
+            }
+        }
+    }
+    false
+}
 fn clipped_bounds(parent: Option<Rect>, bounds: Rect, style: &Style) -> Option<Rect> {
     let (x, y) = clip_axes(style);
     if !x && !y {
@@ -18873,9 +20818,504 @@ struct PaintIter<'a> {
 }
 /// A node `PaintIter` will visit, with what its parent passes on: its
 /// translation, opacity, clip, fade mask, rounded clips and colour filters.
+macro_rules! layer_items_walk_impl {
+    (
+        $self:expr,
+        $root:expr,
+        $damage:expr,
+        $inherited:expr,
+        $from:expr,
+        $around:expr,
+        $popups:expr,
+        $record:expr,
+        $clips:expr,
+        $around_flag:expr,
+        $long:expr,
+        $acc:ty
+    ) => {{
+        type Acc = $acc;
+        let scene = $self;
+        let root = $root;
+        let damage = $damage;
+        let inherited = $inherited;
+        let from = $from;
+        let around = $around;
+        scene.settle_children();
+        let reach = damage.map(|damage| {
+            damage
+                .iter()
+                .copied()
+                .reduce(Rect::union)
+                .unwrap_or_default()
+        });
+        let touches = |ink: Option<Rect>, transform: Acc| -> bool {
+            let (Some(damage), Some(reach)) = (damage, reach) else {
+                return true;
+            };
+            let Some(ink) = ink else {
+                return false;
+            };
+            let ink = <Acc as TransformAcc>::translate(transform, ink);
+            // One rect (a scroll's frame, most): `reach` is it.
+            ink.intersects(reach) && (damage.len() == 1 || damage.iter().any(|d| d.intersects(ink)))
+        };
+        // Whether ink (its parent's space, at `transform`) shows within
+        // `clip`: children of a layer are walked in its own space, so a
+        // node whose children are walked here is translated, never turned.
+        let within = |ink: Option<Rect>, transform: Acc, clip: Option<Rect>| -> bool {
+            let Some(clip) = clip else {
+                return true;
+            };
+            // (No ink, or an empty one, nothing to place: kept, as before.)
+            ink.is_none_or(|ink| {
+                ink.width <= 0.
+                    || ink.height <= 0.
+                    || <Acc as TransformAcc>::translate(transform, ink).intersects(clip)
+            })
+        };
+        let start = root.unwrap_or(scene.root);
+        if from.is_none() && !scene.layout_visible(start) {
+            return Vec::new();
+        }
+        if scene.kept_any.get() {
+            scene.walk_starts(start);
+        }
+        if let Some((id, _)) = from {
+            scene.node(id);
+        }
+        let mut transform = <Acc as TransformAcc>::zero();
+        let mut parent = scene.node(start).parent;
+        while let Some(id) = parent {
+            let n = scene.node(id);
+            transform = <Acc as TransformAcc>::add(
+                transform,
+                <Acc as TransformAcc>::from_node(scene, id, n),
+            );
+            parent = n.parent;
+        }
+        let clip = if root.is_some() {
+            None
+        } else {
+            Some(scene.viewport)
+        };
+        // Sized as the last walk of its kind was, rather than grown from
+        // nothing each frame.
+        let walk = if $around_flag {
+            2
+        } else {
+            usize::from(damage.is_some())
+        };
+        let (stack_hint, items_hint) = match from {
+            None => scene.walk_hints[walk].get(),
+            Some(_) => (1, 0),
+        };
+        let mut stack = Vec::with_capacity(stack_hint.max(1));
+        // Each entry: a node, what its parent passes on (translation,
+        // opacity, clip, and the fade mask, rounded clips and colour filters
+        // as shared `PaintExtras`), and whether it is a border pass.
+        stack.push(match from {
+            None => (
+                start,
+                transform,
+                1.,
+                clip,
+                None::<std::rc::Rc<PaintExtras>>,
+                false,
+            ),
+            Some((id, from)) => (
+                id,
+                <Acc as TransformAcc>::from_inherited(from),
+                from.opacity,
+                from.clip,
+                from.extras.clone(),
+                from.border,
+            ),
+        });
+        let mut result = Vec::with_capacity(items_hint);
+        let mut deepest = 0;
+        while let Some((id, parent_transform, parent_opacity, parent_clip, context, border)) =
+            stack.pop()
+        {
+            scene.visit(id);
+            // `start` and `from` looked up checked before the walk; the rest
+            // its children, reached through the tree.
+            let node = scene.tree_node(id);
+            let is_root = root == Some(id);
+            // A popup window draws it (`set_popup`).
+            if $popups && !is_root && scene.popups.contains(&id) {
+                continue;
+            }
+            let own = <Acc as TransformAcc>::from_node(scene, id, node);
+            let transform = <Acc as TransformAcc>::add(parent_transform, own);
+            let bounds = <Acc as TransformAcc>::translate(transform, node.bounds);
+            let transformed = node.transformed();
+            let effect = node.effect_layer();
+            let isolated = (node.isolated || transformed || effect) && !is_root;
+            let mut effects = if is_root {
+                Effects::default()
+            } else {
+                node.effects
+            };
+            effects.opacity *= parent_opacity;
+            // Its colour filters after its ancestors' (a layer root's own
+            // apply at its composite).
+            let own_color = if is_root {
+                None
+            } else {
+                node.effects.color_matrix()
+            };
+            // Fully transparent subtrees contribute no cached pixels or layer
+            // bounds. An explicit layer root keeps opacity external above.
+            if effects.opacity <= 0.0 || !own_visible(&node.style) {
+                continue;
+            }
+            if $record {
+                inherited.push(Inherited {
+                    transform: <Acc as TransformAcc>::to_exact(parent_transform),
+                    opacity: parent_opacity,
+                    clip: parent_clip,
+                    extras: context.clone(),
+                    border,
+                });
+            }
+            // A transformed layer clips itself, inside, to its rotated box; a
+            // blurred or masked one clips inside, before its effect.
+            let matrix = (isolated && transformed).then(|| node.projective(bounds));
+            // A border pass (its border and outline over what it holds)
+            // isn't cut by its own clip, as CSS doesn't cut an outline.
+            let clip = match (isolated && (transformed || effect)) || border {
+                true => parent_clip,
+                false => clipped_bounds(parent_clip, bounds, &node.style),
+            };
+            // Most nodes add no fade, rounded clip, clip inset or colour
+            // filter: they and their children carry what was passed on.
+            let plain = own_color.is_none()
+                && matrix.is_none()
+                && node.clip_inset.is_none()
+                && !fades(&node.style)
+                && !(matches!(node.kind, NodeKind::Quad(_) | NodeKind::Panel { .. })
+                    && (clips_both(&node.style) || node.corners_clip()));
+            // What it adds to what was passed on: none for a plain node, which
+            // passes on what it was given (most nodes, so none of this is
+            // worked out for them).
+            let (clip, inset, own) = if plain {
+                (clip, None, None)
+            } else {
+                let inherited = context.as_deref();
+                let mask = inherited.and_then(|c| c.mask);
+                let outer_mask = inherited.and_then(|c| c.outer_mask);
+                let rounded = inherited.map_or_else(RoundedClip::default, |c| c.rounded);
+                let parent_color = inherited.and_then(|c| c.color);
+                let color = compose_color(parent_color, own_color);
+                let child_mask = fade_mask(mask, clip, &node.style, scene.overflow_of(id, node));
+                // A fade of its own: the one it replaces fades its children too.
+                let child_outer_mask = match child_mask != mask {
+                    true => mask,
+                    false => outer_mask,
+                };
+                if child_mask != mask {
+                    scene.painted_fades.set(true);
+                }
+                let mut child_rounded = rounded_clip(rounded, node, bounds);
+                // Its clip inset: on its item and descendants here, on the
+                // composite of an untransformed layer (after its effect), and
+                // inside a transformed one, where its own space is.
+                let inset = node
+                    .clip_inset
+                    .as_deref()
+                    .filter(|_| match (is_root, isolated) {
+                        (true, _) => transformed,
+                        (false, true) => !transformed,
+                        (false, false) => true,
+                    })
+                    .map(|inset| inset.apply(bounds));
+                let clip = match inset {
+                    None => clip,
+                    Some(inset) => Some(
+                        clip.map_or(inset, |clip| clip.intersection(inset).unwrap_or_default()),
+                    ),
+                };
+                // Its rounded clip rounds the inset box instead.
+                let mut item_rounded = rounded;
+                if let Some(inset) = inset
+                    && child_rounded != rounded
+                {
+                    child_rounded = round_inset(child_rounded, inset);
+                    item_rounded = child_rounded;
+                }
+                let own = Own {
+                    mask,
+                    outer_mask,
+                    rounded,
+                    parent_color,
+                    color,
+                    child_mask,
+                    child_outer_mask,
+                    child_rounded,
+                    item_rounded,
+                };
+                (clip, inset, Some(own))
+            };
+            // Its border over what it holds: a second item once they paint.
+            let border_over = matches!(&node.kind,
+                NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } if quad.paints_over());
+            // The item's extras and its children's, shared with what passed
+            // them on wherever they are the same.
+            let extras = match &own {
+                Some(own)
+                    if matrix.is_some()
+                        || own.item_rounded != own.rounded
+                        || own.color != own.parent_color =>
+                {
+                    PaintExtras {
+                        // Affine where it is; in perspective, the map
+                        // before the tilt, with the whole map beside it.
+                        matrix: matrix
+                            .map(|map| map.affine().unwrap_or_else(|| node.flat_matrix(bounds))),
+                        mask: own.mask,
+                        outer_mask: own.outer_mask,
+                        rounded: own.item_rounded,
+                        color: own.color,
+                        projective: matrix.filter(|map| map.affine().is_none()),
+                    }
+                    .shared()
+                }
+                _ => context.clone(),
+            };
+            if !isolated && !border && border_over {
+                let opacity = parent_opacity;
+                stack.push((
+                    id,
+                    parent_transform,
+                    opacity,
+                    parent_clip,
+                    context.clone(),
+                    true,
+                ));
+            }
+            if !isolated && !border {
+                let passed = match own {
+                    None => context,
+                    Some(own)
+                        if own.child_mask == own.mask
+                            && own.child_rounded == own.rounded
+                            && own.color == own.parent_color =>
+                    {
+                        context
+                    }
+                    Some(own)
+                        if matrix.is_none()
+                            && own.child_rounded == own.item_rounded
+                            && own.child_mask == own.mask =>
+                    {
+                        extras.clone()
+                    }
+                    Some(own) => PaintExtras {
+                        matrix: None,
+                        mask: own.child_mask,
+                        outer_mask: own.child_outer_mask,
+                        rounded: own.child_rounded,
+                        color: own.color,
+                        projective: None,
+                    }
+                    .shared(),
+                };
+                let children = match $popups {
+                    _ if $around_flag && around == Some(id) => &[][..],
+                    true => scene.paint_order(id, node),
+                    false => match (reach, scene.children_raw(node)) {
+                        (Some(reach), all) if all.len() >= SEARCHED_CHILDREN => scene.searched(
+                            id,
+                            node,
+                            all,
+                            <Acc as TransformAcc>::to_approx(transform),
+                            reach,
+                        ),
+                        // A walk cut to its clips (a whole repaint) or a kept
+                        // frame's (`RECORD`) searches long lists by their
+                        // clip, as a damaged one does by its damage: the
+                        // rows that can show, not every row. (A kept
+                        // frame's leaves its other children as they are:
+                        // testing each against its clip costs more than
+                        // the few it would leave out.)
+                        (None, all)
+                            if $long && ($clips || $record) && all.len() >= SEARCHED_CHILDREN =>
+                        {
+                            match clip {
+                                Some(clip) => {
+                                    let found = scene.searched(
+                                        id,
+                                        node,
+                                        all,
+                                        <Acc as TransformAcc>::to_approx(transform),
+                                        clip,
+                                    );
+                                    #[cfg(debug_assertions)]
+                                    if $record {
+                                        scene.left_out_cant_show(all, found);
+                                    }
+                                    found
+                                }
+                                None => all,
+                            }
+                        }
+                        (_, all) => all,
+                    },
+                };
+                stack.extend(
+                    children
+                        .iter()
+                        .rev()
+                        // What it holds is cut to `clip`: a child whose ink
+                        // misses it paints nothing here (a scroll view's
+                        // rows out of view), on a whole repaint (`CLIPS`; a
+                        // damaged walk prunes by its damage). A kept
+                        // frame's walk leaves out only a long list's rows
+                        // out of view (above); what comes into view later
+                        // reaches it through a splice of an ancestor that
+                        // changed (`Scene::ink_may_show`).
+                        .filter(|child| {
+                            let ink = scene.child_ink(**child);
+                            touches(ink, transform) && (!$clips || within(ink, transform, clip))
+                        })
+                        .map(|child| {
+                            let opacity = effects.opacity;
+                            (*child, transform, opacity, clip, passed.clone(), false)
+                        }),
+                );
+                deepest = deepest.max(stack.len());
+            }
+            // A box's own paint (fill, border, shadows) isn't cut by its own
+            // overflow clip: CSS clips what an element holds, not its
+            // box-shadow. Its clip inset (clip-path) still cuts it.
+            let own_clip = match &node.kind {
+                NodeKind::Quad(_) | NodeKind::Panel { .. } => match inset {
+                    None => parent_clip,
+                    Some(inset) => Some(
+                        parent_clip
+                            .map_or(inset, |clip| clip.intersection(inset).unwrap_or_default()),
+                    ),
+                },
+                _ => clip,
+            };
+            result.push(PaintItem {
+                isolated,
+                id,
+                bounds,
+                kind: &node.kind,
+                font: &node.font,
+                text_options: node.style.text_options,
+                effects,
+                clip: own_clip,
+                border_pass: border,
+                extras,
+            });
+        }
+        // (A subtree's walk leaves the window's hints.)
+        if from.is_none() {
+            scene.walk_hints[walk].set((deepest, result.len()));
+        }
+        // Painted outside their parent's fade (a scroll view's scrollbar):
+        // put right after the walk, which takes no check for them.
+        if scene.has_outside_fade() {
+            scene.outside_own_fades(&mut result);
+        }
+        result
+    }};
+}
+use layer_items_walk_impl;
+trait TransformAcc: Copy {
+    fn zero() -> Self;
+    fn from_node(scene: &Scene, id: NodeId, node: &Node) -> Self;
+    fn from_inherited(inherited: &Inherited) -> Self;
+    fn add(self, other: Self) -> Self;
+    fn translate(self, rect: Rect) -> Rect;
+    fn to_approx(self) -> Transform;
+    fn to_exact(self) -> (f64, f64);
+}
+impl TransformAcc for Transform {
+    #[inline(always)]
+    fn zero() -> Self {
+        Transform::default()
+    }
+    #[inline(always)]
+    fn from_node(_scene: &Scene, _id: NodeId, node: &Node) -> Self {
+        node.transform
+    }
+    #[inline(always)]
+    fn from_inherited(inherited: &Inherited) -> Self {
+        Transform {
+            x: inherited.transform.0 as f32,
+            y: inherited.transform.1 as f32,
+        }
+    }
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        Transform {
+            x: self.x + other.x,
+            y: self.y + other.y,
+        }
+    }
+    #[inline(always)]
+    fn translate(self, rect: Rect) -> Rect {
+        rect.translated(self)
+    }
+    #[inline(always)]
+    fn to_approx(self) -> Transform {
+        self
+    }
+    #[inline(always)]
+    fn to_exact(self) -> (f64, f64) {
+        (f64::from(self.x), f64::from(self.y))
+    }
+}
+impl TransformAcc for (f64, f64) {
+    #[inline(always)]
+    fn zero() -> Self {
+        (0., 0.)
+    }
+    #[inline(always)]
+    fn from_node(scene: &Scene, id: NodeId, node: &Node) -> Self {
+        scene.exact_transform(id, node)
+    }
+    #[inline(always)]
+    fn from_inherited(inherited: &Inherited) -> Self {
+        inherited.transform
+    }
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        (self.0 + other.0, self.1 + other.1)
+    }
+    #[inline(always)]
+    fn translate(self, rect: Rect) -> Rect {
+        translate_rect(rect, self)
+    }
+    #[inline(always)]
+    fn to_approx(self) -> Transform {
+        Transform {
+            x: self.0 as f32,
+            y: self.1 as f32,
+        }
+    }
+    #[inline(always)]
+    fn to_exact(self) -> (f64, f64) {
+        self
+    }
+}
+/// Translate a rect by an exact `f64` accumulated transform before rounding
+/// back to `f32`, canceling large scroll offsets with row offsets cleanly.
+#[inline]
+fn translate_rect(rect: Rect, transform: (f64, f64)) -> Rect {
+    Rect {
+        x: (f64::from(rect.x) + transform.0) as f32,
+        y: (f64::from(rect.y) + transform.1) as f32,
+        width: rect.width,
+        height: rect.height,
+    }
+}
 type PaintFrame = (
     NodeId,
-    Transform,
+    (f64, f64),
     f32,
     Rect,
     Option<std::rc::Rc<PaintExtras>>,
@@ -18890,11 +21330,9 @@ impl<'a> Iterator for PaintIter<'a> {
         let rounded = inherited.map_or_else(RoundedClip::default, |c| c.rounded);
         let parent_color = inherited.and_then(|c| c.color);
         let node = self.scene.node(id);
-        let transform = Transform {
-            x: parent_transform.x + node.transform.x,
-            y: parent_transform.y + node.transform.y,
-        };
-        let bounds = node.bounds.translated(transform);
+        let own = self.scene.exact_transform(id, node);
+        let transform = (parent_transform.0 + own.0, parent_transform.1 + own.1);
+        let bounds = translate_rect(node.bounds, transform);
         let mut effects = node.effects;
         if !own_visible(&node.style) {
             effects.opacity = 0.;
@@ -18997,10 +21435,11 @@ impl<'a> Iterator for PaintIter<'a> {
 
 #[cfg(test)]
 mod tests {
-    /// `snap_box` rounds each edge as `ceil(v * scale - 0.5)` would, without
-    /// the call: below zero, at halves, on whole pixels, at 1x and 2x.
+    /// `snap_box` rounds each edge as `floor(v * scale + 0.5)` would,
+    /// without the call: below zero, at halves (up, as Blink rounds), on
+    /// whole pixels, at 1x and 2x.
     #[test]
-    fn snapped_edges_are_ceil_of_the_pixel_centres() {
+    fn snapped_edges_round_to_the_nearest_pixel_halves_up() {
         use super::{Rect, snap_box};
         for scale in [1f32, 2., 1.5] {
             for i in -400..400 {
@@ -19008,7 +21447,7 @@ mod tests {
                 let rect = snap_box(Rect::new(at, -at, 10., 10.), scale);
                 // Device pixels: at 1.5x a step's multiple and a division
                 // may part in the last bit.
-                let want = |v: f32| (v * scale - 0.5).ceil();
+                let want = |v: f32| (v * scale + 0.5).floor();
                 let pixel = |v: f32| (v * scale).round();
                 assert_eq!(pixel(rect.x), want(at), "{scale} x {at}");
                 assert_eq!(pixel(rect.y), want(-at), "{scale} y {at}");
@@ -19063,14 +21502,14 @@ mod tests {
         assert_eq!(width(&scene), Some(10.));
         // Off the grid now, laid out but not yet flushed: its bit, noted on
         // the grid, would paint it 10.5 wide, between pixels. Its right edge
-        // is on the pixel whose centre it holds: 10.
+        // is on its nearest pixel, half a pixel rounding right: 11.
         scene.set_style(panel, sized(10.5));
         scene.prepare_layout();
-        assert_eq!(width(&scene), Some(10.));
+        assert_eq!(width(&scene), Some(11.));
         // And so after the flush that notes it.
         scene.flush();
         assert!(scene.node(panel).boxed & OFF_GRID != 0);
-        assert_eq!(width(&scene), Some(10.));
+        assert_eq!(width(&scene), Some(11.));
     }
     /// The vector rounding of an off-grid box is `snap_box`'s, bit for bit:
     /// edges between pixels and on them, slivers, at whole and other
@@ -19148,6 +21587,34 @@ mod tests {
         }
         assert!(scene.long_lists, "a long list's outgrowing is seen");
     }
+    /// A long list's rows take their nodes' room at once, as many again as
+    /// its first row makes, not doubling as they come; freed slots are
+    /// taken before more are made.
+    #[test]
+    fn a_long_lists_nodes_take_their_room_at_once() {
+        use crate::compose::prelude::*;
+        let mut ui = crate::widgets::Ui::new(400., 300.);
+        let rows = (0..100).map(|i| row().child(text(format!("{i}"))).child(text("MB")));
+        ui.mount(column().children(rows));
+        let scene = ui.scene.borrow();
+        assert_eq!(
+            scene.slots.capacity(),
+            scene.slots.len(),
+            "300 nodes made into the room reserved for them, once"
+        );
+        drop(scene);
+        let mut scene = Scene::new(200., 200.);
+        let root = scene.root();
+        let gone = scene.append(root, NodeKind::Container(Layout::Column), Style::default());
+        scene.remove(gone);
+        scene.flush();
+        let (len, free, room) = (scene.slots.len(), scene.free.len(), scene.slots.capacity());
+        assert!(free > 0, "a freed slot");
+        scene.reserve_nodes(free);
+        assert_eq!(scene.slots.capacity(), room, "the freed slots hold them");
+        scene.reserve_nodes(free + room);
+        assert!(scene.slots.capacity() >= len + room, "room for the rest");
+    }
     /// `given_size` reads the width and height `style` gives: a plain node's,
     /// one laid out otherwise than given (right to left), and a contents
     /// node's own.
@@ -19199,7 +21666,9 @@ mod tests {
         .unwrap()
         .with_inline_boxes(vec![InlineBox::new(0)])
         .unwrap();
-        let relayered = scene.relayered(id, &rich).expect("its features changed");
+        let relayered = scene
+            .relayered(id, &rich, true)
+            .expect("its features changed");
         assert_eq!(relayered.inline_boxes().len(), 1);
         assert!(relayered.has_inline_boxes());
     }
@@ -19794,6 +22263,33 @@ mod tests {
     /// A node painted outside its parent's fade, removed, leaves its entry
     /// (let go only as the map grows): asking what paints plainly passes
     /// it by rather than looking it up.
+    /// A translucent box given room for its children before the first
+    /// (`reserve_children`, as mounting does) is looked at all the same.
+    #[test]
+    fn a_translucent_box_given_room_then_overlapping_children_groups() {
+        let mut scene = Scene::new(200., 200.);
+        let root = scene.root();
+        let group = scene.append(root, NodeKind::Container(Layout::Overlay), Style::default());
+        scene.set_effects(
+            group,
+            Effects {
+                opacity: 0.5,
+                ..Effects::default()
+            },
+        );
+        scene.flush();
+        scene.reserve_children(group, 8);
+        let square = || Style {
+            width: Some(50.),
+            height: Some(50.),
+            ..Style::default()
+        };
+        for _ in 0..8 {
+            scene.append(group, NodeKind::Rect(Color(220, 38, 38, 255)), square());
+        }
+        scene.flush();
+        assert!(scene.is_grouped(group), "its squares overlap one another");
+    }
     #[test]
     fn paints_plainly_passes_removed_nodes_by() {
         let mut scene = Scene::new(200., 200.);
@@ -21401,6 +23897,60 @@ mod tests {
             "clipped away"
         );
     }
+    /// A text box of no area paints nothing (a renderer cuts a text to its
+    /// box), so damage measures no ink for it: a row mounting under a
+    /// laid-out column has its texts measured where they lay out, never at
+    /// a width of 0 for the place they had not been given (its old place,
+    /// damaged before they are placed). In a layer a text is not cut to its
+    /// box, and one of no area is measured for its ink.
+    #[test]
+    fn a_text_box_of_no_area_is_not_measured_for_its_ink() {
+        let mut scene = Scene::new(300., 200.);
+        let widths = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = widths.clone();
+        scene.set_font_text_measurer(move |text, _, width, _| {
+            seen.borrow_mut().push(width);
+            (text.chars().count() as f32 * 4., 10.)
+        });
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Column));
+        scene.append(scene.root(), text("above"), Style::default());
+        scene.flush();
+        let row = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Row),
+            Style::default(),
+        );
+        let labels = ["one", "two"].map(|label| scene.append(row, text(label), Style::default()));
+        widths.borrow_mut().clear();
+        scene.flush();
+        assert!(scene.bounds(labels[1]).width > 0., "placed");
+        assert!(
+            !widths.borrow().contains(&Some(0.)),
+            "measured at {:?}",
+            widths.borrow()
+        );
+        let boxed = scene.append(
+            scene.root(),
+            text("three"),
+            Style {
+                width: Some(0.),
+                height: Some(0.),
+                ..Style::default()
+            },
+        );
+        scene.flush();
+        let bounds = scene.bounds(boxed);
+        assert_eq!((bounds.width, bounds.height), (0., 0.));
+        assert_eq!(scene.text_ink(boxed, bounds), bounds, "nothing painted");
+        scene.set_isolated(boxed, true);
+        scene.flush();
+        let bounds = scene.bounds(boxed);
+        assert_ne!(
+            scene.text_ink(boxed, bounds),
+            bounds,
+            "a layer's text past its box"
+        );
+    }
     /// A text's proof that it holds no right-to-left script goes with its
     /// text: changed to Hebrew, its ink is its whole box again.
     #[test]
@@ -21615,10 +24165,205 @@ mod tests {
             }
         }
     }
+    /// A mail window's reading pane, a stretching column: its widest child,
+    /// a message, is as wide as the column stretches it, so it is not laid
+    /// out again at that width (probed with no width, as a scroll measures
+    /// its content, nor placed), while its subject, narrower, is stretched.
+    /// A message whose box is a percentage of its width is laid out at it.
+    #[test]
+    fn a_column_lays_out_no_child_again_at_the_width_it_has() {
+        let build = |percent: bool| {
+            let mut scene = Scene::new(2000.0, 600.0);
+            scene.set_text_measurer(|text: &str, _: f32, limit: Option<f32>| {
+                let width = text.len() as f32 * 7.0;
+                let room = limit.unwrap_or(width).max(7.0);
+                (width.min(room), (width / room).ceil().max(1.0) * 18.0)
+            });
+            let window = scene.append(
+                scene.root(),
+                NodeKind::Container(Layout::Row),
+                Style::default(),
+            );
+            let pane = scene.append(
+                window,
+                NodeKind::Container(Layout::Column),
+                Style {
+                    align: Align::Stretch,
+                    gap: 8.0,
+                    ..Style::default()
+                },
+            );
+            let subject = scene.append(pane, text("a subject"), Style::default());
+            let message = scene.append(
+                pane,
+                NodeKind::Container(Layout::Column),
+                Style {
+                    padding: 6.0,
+                    ..Style::default()
+                },
+            );
+            let wrap = Style {
+                text_wrap: true,
+                ..Style::default()
+            };
+            for i in 0..3 {
+                let words = format!("paragraph {i} ").repeat(10);
+                scene.append(message, text(&words), wrap.clone());
+            }
+            let quote = scene.append(
+                message,
+                NodeKind::Container(Layout::Column),
+                Style {
+                    width_percent: percent.then_some(0.5),
+                    height: Some(10.0),
+                    ..Style::default()
+                },
+            );
+            (scene, pane, subject, message, quote)
+        };
+        let (mut scene, pane, subject, message, quote) = build(false);
+        let before = scene.measure_calls;
+        scene.flush();
+        // The root, window and pane, the subject and message, the message's
+        // four children, and the subject stretched: the message and what it
+        // holds aren't laid out again at the width they have.
+        assert_eq!(scene.measure_calls - before, 10);
+        // Probed with no width, as a scroll measures its content: the pane,
+        // its subject and message, the message's four children, and the
+        // subject stretched.
+        let before = scene.measure_calls;
+        let size = scene.measure(pane, Constraints::default());
+        assert_eq!(scene.measure_calls - before, 8);
+        // Its paragraphs on a line each, 120 letters, in its padding.
+        let width = 120.0 * 7.0 + 12.0;
+        assert_eq!(size.0, width);
+        // Placed, the subject is stretched and the message as it measured.
+        assert_eq!(scene.bounds(pane).width, width);
+        assert_eq!(scene.bounds(subject).width, width);
+        assert_eq!(scene.bounds(message).width, width);
+        assert_eq!(scene.bounds(quote).width, 0.0);
+        // A box below it a percentage of its width: at the width it has.
+        let (mut scene, _, subject, message, quote) = build(true);
+        scene.flush();
+        assert_eq!(scene.bounds(subject).width, width);
+        assert_eq!(scene.bounds(message).width, width);
+        assert_eq!(scene.bounds(quote).width, (width - 12.0) / 2.0);
+    }
     /// A column whose height is its children's, a reply streaming into it:
     /// its last child growing, or a child appended, is laid out alone, its
     /// earlier children kept where they were, and every box is where a
     /// column built at the end puts it.
+    /// A row's one growing child, which the row's room grows past its
+    /// maximum (a chat's message bubble, as wide as its longest line up to a
+    /// limit): its size is that maximum whatever its basis, as CSS's
+    /// flexing gives it, so its text changing (on one line, its size kept)
+    /// lays it out at that width alone, the row left as it was.
+    #[test]
+    fn a_growing_child_held_at_its_maximum_is_laid_out_alone() {
+        let mut scene = Scene::new(800.0, 600.0);
+        scene.set_text_measurer(|text: &str, _: f32, limit: Option<f32>| {
+            let width = text.len() as f32 * 7.0;
+            (limit.map_or(width, |room| width.min(room)), 18.0)
+        });
+        let row = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Row),
+            Style {
+                width: Some(600.0),
+                ..Style::default()
+            },
+        );
+        let bubble = scene.append(
+            row,
+            NodeKind::Container(Layout::Column),
+            Style {
+                flex_grow: 1.0,
+                max_width: Some(400.0),
+                ..Style::default()
+            },
+        );
+        let said = scene.append(bubble, text("a reply"), Style::default());
+        // Told so (`compose` asks as it mounts a maximum), its row lays it
+        // out last (`FITS`).
+        scene.note_deferring(bubble);
+        assert!(scene.node(row).special.has(FITS));
+        scene.flush();
+        let mut words = String::from("a reply");
+        for more in 0..3 {
+            // Shorter than the maximum: its basis is less than its size.
+            words.push_str(" and more");
+            let before = scene.measure_calls;
+            scene.set_text(said, words.as_str());
+            scene.flush();
+            assert!(
+                scene.measure_calls - before <= 2,
+                "grow {more}: {} measures",
+                scene.measure_calls - before
+            );
+            assert_eq!(scene.bounds(bubble).width, 400.0, "grow {more}");
+        }
+    }
+    /// A row on taffy's path (a child with a basis) of fixed height, whose
+    /// other child, stretched, holds text: that child is that height
+    /// whatever its text, so a change to the text lays it out once, at
+    /// it, as Blink does, not at its content's height first and then at
+    /// the row's.
+    #[test]
+    fn a_stretched_item_in_a_taffy_line_of_fixed_height_is_laid_out_once() {
+        let mut scene = Scene::new(800.0, 600.0);
+        scene.set_text_measurer(|text: &str, _: f32, limit: Option<f32>| {
+            let width = text.len() as f32 * 7.0;
+            let room = limit.unwrap_or(width).max(7.0);
+            (width.min(room), (width / room).ceil().max(1.0) * 18.0)
+        });
+        let row = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Row),
+            Style {
+                width: Some(600.0),
+                height: Some(100.0),
+                align: Align::Stretch,
+                ..Style::default()
+            },
+        );
+        scene.append(
+            row,
+            text("the rest"),
+            Style {
+                flex_grow: 1.0,
+                layout_options: Some(Arc::new(crate::layout::LayoutOptions {
+                    basis: Some(crate::layout::Length::Px(0.0)),
+                    ..Default::default()
+                })),
+                ..Style::default()
+            },
+        );
+        let pane = scene.append(
+            row,
+            NodeKind::Container(Layout::Column),
+            Style {
+                width: Some(100.0),
+                ..Style::default()
+            },
+        );
+        let said = scene.append(pane, text("a few words"), Style::default());
+        scene.flush();
+        assert_eq!(scene.bounds(pane).height, 100.0);
+        let mut words = String::from("a few words");
+        for more in 0..3 {
+            words.push_str(" and more");
+            let before = scene.measure_calls;
+            scene.set_text(said, words.as_str());
+            scene.flush();
+            // 11 when the pane was measured at its text's height first.
+            assert!(
+                scene.measure_calls - before <= 9,
+                "grow {more}: {} measures",
+                scene.measure_calls - before
+            );
+            assert_eq!(scene.bounds(pane).height, 100.0, "grow {more}");
+        }
+    }
     #[test]
     fn a_column_growing_at_its_end_lays_out_only_its_end() {
         let build = |words: &[String]| {
@@ -25955,6 +28700,7 @@ mod nonfinite_effect_tests {
         );
         scene.flush();
         assert_eq!(scene.blur_nodes, vec![node]);
+        assert!(scene.has_blur_filter());
         scene.set_effects(
             node,
             Effects {
@@ -25974,7 +28720,7 @@ mod nonfinite_effect_tests {
                 ..Default::default()
             }
         );
-        assert!(scene.blur_nodes.is_empty());
+        assert!(!scene.has_blur_filter());
         assert!(!scene.layer_items(None).iter().any(|p| p.id == node));
         scene.flush();
         scene.set_effects(
@@ -28506,6 +31252,42 @@ mod local_transform_tests {
         assert_eq!(&changed[5..7], &[second, second_cell], "then the second's");
     }
     #[test]
+    fn text_recolors_name_the_texts_whose_colour_changed() {
+        let mut scene = Scene::new(100., 100.);
+        let root = scene.root();
+        let text = |s: &str, g: u8| NodeKind::Text {
+            text: s.into(),
+            color: Color(g, g, g, 255),
+            font_size: 13.,
+        };
+        let a = scene.append(root, text("a", 0), Style::default());
+        let b = scene.append(root, text("b", 0), Style::default());
+        // Unread, none are noted: a first read looks over all.
+        scene.set_kind(a, text("a", 10));
+        assert_eq!(scene.text_recolor_count(), 0);
+        let (count, since) = scene.text_recolors(None);
+        assert_eq!((count, since), (0, None));
+        scene.set_kind(a, text("a", 20));
+        scene.set_kind(b, text("b2", 0));
+        scene.set_kind(b, text("b2", 30));
+        assert_eq!(
+            scene.text_recolor_count(),
+            2,
+            "a colour alone, twice; a text alone, not"
+        );
+        assert_eq!(scene.text_recolors(Some(0)), (2, Some(&[a, b][..])));
+        assert_eq!(scene.text_recolors(Some(1)), (2, Some(&[b][..])));
+        assert_eq!(scene.text_recolors(Some(2)), (2, Some(&[][..])));
+        // Past the bound, a reader behind has missed some: none, look over all.
+        for g in 0..TEXT_RECOLORS_KEPT as u16 + 1 {
+            scene.set_kind(a, text("a", (g % 2) as u8 * 50 + 1));
+        }
+        let (count, since) = scene.text_recolors(Some(2));
+        assert_eq!(count, 2 + TEXT_RECOLORS_KEPT as u64 + 1);
+        assert_eq!(since, None);
+        assert_eq!(scene.text_recolors(Some(count)).1, Some(&[][..]));
+    }
+    #[test]
     fn resource_changes_name_the_nodes_whose_resources_changed() {
         let image = |n: u8| Arc::new(crate::image::ImageData::new(1, 1, vec![n; 4]).unwrap());
         let mut scene = Scene::new(100., 100.);
@@ -28972,6 +31754,107 @@ mod leaf_move_tests {
         scene.flush();
         scene.set_transform(leaf, Transform { x: 0., y: 4. });
         assert_eq!(scene.flush().damage, [Rect::new(0., 0., 40., 14.)]);
+    }
+
+    /// Scrolling a long transcript (570k+ pt) at a non-power-of-two scale
+    /// (e.g. 110% zoom on 2x Retina = 2.2x) keeps exact whole-device-pixel
+    /// `ScrollMove` deltas and child alignment without `f32` ULP loss.
+    #[test]
+    fn scroll_exact_preserves_whole_device_pixels_at_large_offset_and_zoom() {
+        let scale = 2.2_f32;
+        let mut scene = Scene::new(1331., 1267.);
+        scene.set_pixel_scale(scale);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Column));
+        let clip = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Column),
+            Style {
+                width: Some(1037.),
+                height: Some(1178.),
+                clip: true,
+                ..Default::default()
+            },
+        );
+        let content = scene.append(
+            clip,
+            NodeKind::Container(Layout::Column),
+            Style {
+                width: Some(1037.),
+                height: Some(600_000.),
+                ..Default::default()
+            },
+        );
+        scene.set_scroll_copy(content, true);
+        scene.append(
+            content,
+            NodeKind::Rect(Color(18, 20, 24, 255)),
+            Style {
+                width: Some(1000.),
+                height: Some(571_600.),
+                ..Default::default()
+            },
+        );
+        let row = scene.append(
+            content,
+            NodeKind::Rect(Color(40, 44, 52, 255)),
+            Style {
+                width: Some(1000.),
+                height: Some(48.),
+                ..Default::default()
+            },
+        );
+        scene.prepare_layout();
+        let mut offset = 571_547.0_f64;
+        scene.set_transform(
+            content,
+            Transform {
+                x: 0.,
+                y: -offset as f32,
+            },
+        );
+        scene.flush();
+
+        let mut moved_frames = 0;
+        let mut prev_row_y = scene.world_bounds(row).y;
+        for step in 1..=60 {
+            // 13.7 pt/frame: non-integer device pixels, snapped by `Scene`.
+            offset -= 13.7;
+            let requested = -offset as f32;
+            scene.set_transform(
+                content,
+                Transform {
+                    x: 0.,
+                    y: requested,
+                },
+            );
+            scene.flush();
+            let moves = scene.scroll_moves();
+            assert_eq!(moves.len(), 1, "step {step}: expected a scroll copy");
+            let dy_px = f64::from(moves[0].dy) * f64::from(scale);
+            assert!(
+                (dy_px - dy_px.round()).abs() < 1e-3,
+                "step {step}: non-whole pixel scroll delta dy={} (dy_px={dy_px})",
+                moves[0].dy,
+            );
+            moved_frames += 1;
+            // Child world bounds must shift by the exact `ScrollMove` delta
+            // and align with the `f64`-snapped offset.
+            let row_y = scene.world_bounds(row).y;
+            let snapped = (f64::from(requested) * f64::from(scale)).round() / f64::from(scale);
+            let expected = (571_600.0 + snapped) as f32;
+            assert!(
+                (row_y - expected).abs() < 1e-3,
+                "step {step}: row_y={row_y} vs expected={expected}"
+            );
+            assert!(
+                ((row_y - prev_row_y) - moves[0].dy).abs() < 1e-3,
+                "step {step}: row moved by {} vs scroll_move dy={}",
+                row_y - prev_row_y,
+                moves[0].dy,
+            );
+            prev_row_y = row_y;
+        }
+        assert_eq!(moved_frames, 60);
     }
 }
 /// An id for a node outside any scene: `zgx-dom`'s, by its DOM node.

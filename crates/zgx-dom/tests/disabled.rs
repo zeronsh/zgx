@@ -2,7 +2,6 @@
 //! are: no clicks or focus reach them, their own disabled styles show, and
 //! they are heard disabled. Enabled again, each is as it was, its own
 //! disabled state kept.
-#![cfg(target_arch = "wasm32")]
 
 use std::{cell::Cell, rc::Rc};
 use wasm_bindgen::JsCast;
@@ -13,13 +12,8 @@ use zgx::{
     style::Styled,
 };
 
-wasm_bindgen_test_configure!(run_in_browser);
-
 fn host() -> web_sys::Element {
-    let document = web_sys::window().unwrap().document().unwrap();
-    let host = document.create_element("div").unwrap();
-    document.body().unwrap().append_child(&host).unwrap();
-    host
+    super::new_host(true)
 }
 fn find(host: &web_sys::Element, selector: &str) -> web_sys::HtmlElement {
     host.query_selector(selector)
@@ -78,10 +72,10 @@ fn a_disabled_element_disables_what_it_holds_and_gives_it_back() {
             ),
     );
     let (group, go, locked_button, styled) = (
-        find(&host, "[data-id=group]"),
-        find(&host, "[data-id=go]"),
-        find(&host, "[data-id=locked]"),
-        find(&host, "[data-id=styled]"),
+        find(&host, "[id=group]"),
+        find(&host, "[id=go]"),
+        find(&host, "[id=locked]"),
+        find(&host, "[id=styled]"),
     );
     assert_eq!(
         group.get_attribute("aria-disabled").as_deref(),

@@ -733,7 +733,11 @@ impl Window {
             match (&old_fullscreen, &fullscreen) {
                 (_, Some(Fullscreen::Exclusive(video_mode))) => {
                     let monitor = video_mode.monitor();
-                    let monitor_info = monitor::get_monitor_info(monitor.hmonitor()).unwrap();
+                    let Ok(monitor_info) = monitor::get_monitor_info(monitor.hmonitor()) else {
+                        tracing::warn!("invalid monitor handle when entering exclusive fullscreen");
+                        window_state.lock().unwrap().fullscreen = old_fullscreen.clone();
+                        return;
+                    };
 
                     let res = unsafe {
                         ChangeDisplaySettingsExW(
@@ -888,7 +892,8 @@ impl Window {
 
     #[inline]
     pub fn current_monitor(&self) -> Option<MonitorHandle> {
-        Some(monitor::current_monitor(self.hwnd()))
+        let monitor = monitor::current_monitor(self.hwnd());
+        (monitor.hmonitor() != 0).then_some(monitor)
     }
 
     #[inline]

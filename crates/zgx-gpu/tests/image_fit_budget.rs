@@ -1,10 +1,42 @@
 //! Full-size pictures drawn small, however they come: a texture of the size
 //! drawn, no issue raised, none left out, and no frame failing for them.
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Once, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Condvar, Mutex, Once, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 use zgx::{image::ImageData, scene::*};
-use zgx_gpu::{GpuRenderer, GpuStats};
+use zgx_gpu::{GpuContext, GpuError, GpuRenderer, GpuStats};
+
+struct GpuFixture;
+
+impl Drop for GpuFixture {
+    fn drop(&mut self) {
+        CONTEXT.with(|slot| {
+            slot.borrow_mut().take();
+        });
+    }
+}
+
+thread_local! {
+    static CONTEXT: std::cell::RefCell<Option<GpuContext>> = const { std::cell::RefCell::new(None) };
+}
+
+fn gpu_fixture() -> GpuFixture {
+    GpuFixture
+}
+
+/// Reuse one GPU context within a test so multiple renderers (windows/scales)
+/// share a device without re-creating devices and recompiling shaders, while
+/// dropping cleanly before thread exit when `GpuFixture` drops.
+fn renderer(width: u32, height: u32) -> Result<GpuRenderer, GpuError> {
+    CONTEXT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(GpuContext::new()?);
+        }
+        GpuRenderer::new_with_context(width, height, slot.as_ref().unwrap())
+    })
+}
 
 /// As a window's snapshot on a large display: about 52 MiB decoded.
 const W: u32 = 5100;
@@ -13,21 +45,50 @@ const DRAWN: (f32, f32) = (300., 157.);
 /// Two textures of the size drawn, with room for rounding.
 const TWO_DRAWN: usize = 2 * 301 * 158 * 4;
 
+fn solid_pixels(width: u32, height: u32, c: [u8; 4]) -> Vec<u8> {
+    // Build via stdlib `slice::repeat` (compiled optimized) instead of a
+    // byte-by-byte iterator in unoptimized test code.
+    c.repeat(width as usize).repeat(height as usize)
+}
+
 fn raw(width: u32, height: u32, c: [u8; 4]) -> Arc<ImageData> {
-    let pixels: Vec<u8> = c
-        .iter()
-        .copied()
-        .cycle()
-        .take((width * height * 4) as usize)
-        .collect();
-    Arc::new(ImageData::new(width, height, pixels).unwrap())
+    Arc::new(ImageData::new(width, height, solid_pixels(width, height, c)).unwrap())
 }
 fn kept(width: u32, height: u32, c: [u8; 4]) -> Arc<ImageData> {
-    let mut png = Vec::new();
-    image::RgbaImage::from_pixel(width, height, image::Rgba(c))
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .unwrap();
-    let image = zgx_gpu::assets::decode_image_kept(Arc::from(png)).unwrap();
+    // Cache only the encoded PNG bytes; each call still runs `decode_image_kept`
+    // fresh so decoding, downscaling, and `release_decoded` behave identically.
+    type PngCache = HashMap<(u32, u32, [u8; 4]), Arc<[u8]>>;
+    static PNGS: OnceLock<Mutex<PngCache>> = OnceLock::new();
+    let key = (width, height, c);
+    let png = {
+        let cache = PNGS.get_or_init(Default::default);
+        if let Some(existing) = cache.lock().unwrap().get(&key).cloned() {
+            existing
+        } else {
+            let mut buf = Vec::new();
+            let encoder = image::codecs::png::PngEncoder::new_with_quality(
+                &mut buf,
+                image::codecs::png::CompressionType::Fast,
+                image::codecs::png::FilterType::NoFilter,
+            );
+            image::ImageEncoder::write_image(
+                encoder,
+                &solid_pixels(width, height, c),
+                width,
+                height,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+            let bytes: Arc<[u8]> = Arc::from(buf);
+            cache
+                .lock()
+                .unwrap()
+                .entry(key)
+                .or_insert_with(|| bytes.clone())
+                .clone()
+        }
+    };
+    let image = zgx_gpu::assets::decode_image_kept(png).unwrap();
     assert!(image.keeps_file());
     image
 }
@@ -104,15 +165,21 @@ const MAKERS: [(&str, Make); 2] = [("raw", raw), ("kept", kept)];
 /// from under it (a decoded copy it reads, or one its frames wait on). One that
 /// releases runs alone; the rest together.
 static KEPT_COPIES: RwLock<()> = RwLock::new(());
-fn decoded_kept() -> RwLockReadGuard<'static, ()> {
-    KEPT_COPIES
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+fn decoded_kept() -> (RwLockReadGuard<'static, ()>, GpuFixture) {
+    (
+        KEPT_COPIES
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        gpu_fixture(),
+    )
 }
-fn releases_decoded() -> RwLockWriteGuard<'static, ()> {
-    KEPT_COPIES
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+fn releases_decoded() -> (RwLockWriteGuard<'static, ()>, GpuFixture) {
+    (
+        KEPT_COPIES
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        gpu_fixture(),
+    )
 }
 
 #[test]
@@ -128,7 +195,7 @@ fn two_snapshots_crossfading_take_the_size_they_are_drawn() {
             let stack = stack(&mut scene);
             let a = scene.append(stack, NodeKind::Image(a), sized(DRAWN));
             let b = scene.append(stack, NodeKind::Image(b), sized(DRAWN));
-            let mut gpu = GpuRenderer::new(window.0, window.1).unwrap();
+            let mut gpu = renderer(window.0, window.1).unwrap();
             for (fade, red, blue) in [(0., 230, 0), (0.5, 60, 100), (1., 20, 230)] {
                 let opacity = |opacity: f32| Effects {
                     opacity,
@@ -182,7 +249,7 @@ fn a_mask_takes_the_size_it_is_drawn_and_fails_no_frame() {
                 }),
             );
         }
-        let mut gpu = GpuRenderer::new(window.0, window.1).unwrap();
+        let mut gpu = renderer(window.0, window.1).unwrap();
         let all = Rect::new(0., 0., window.0 as f32, window.1 as f32);
         let _ = scene.flush();
         // Every frame stands; until decoded, nothing shows where it masks.
@@ -243,7 +310,7 @@ fn a_fitted_mask_masks_in_the_right_place_and_follows_its_size() {
         size,
     };
     scene.set_mask(n, Some(mask((100., 50.))));
-    let mut gpu = GpuRenderer::new(window.0, window.1).unwrap();
+    let mut gpu = renderer(window.0, window.1).unwrap();
     settle(&mut gpu, &mut scene, window);
     assert_eq!(pixel(&mut gpu, window, (20, 25))[0], 200, "its opaque half");
     assert_eq!(pixel(&mut gpu, window, (80, 25))[0], 0, "its clear half");
@@ -290,7 +357,7 @@ fn a_picture_past_the_budget_uploads_once() {
                 sized((width as f32, height as f32)),
             ));
         }
-        let mut gpu = GpuRenderer::new(window.0, window.1).unwrap();
+        let mut gpu = renderer(window.0, window.1).unwrap();
         // (They come to their shares over a frame or two.)
         for _ in 0..4 {
             settle(&mut gpu, &mut scene, window);
@@ -352,7 +419,7 @@ fn pictures_past_the_budget_take_their_shares_however_slowly_they_decode() {
         let image = ImageData::kept(SIDE.0, SIDE.1, Arc::from(&b"file"[..]), slowly).unwrap();
         scene.append(card, NodeKind::Image(Arc::new(image)), sized(size));
     }
-    let mut gpu = GpuRenderer::new(window.0, window.1).unwrap();
+    let mut gpu = renderer(window.0, window.1).unwrap();
     let uploads = settle(&mut gpu, &mut scene, window);
     assert_eq!(uploads, 3, "uploads: each once");
     assert_eq!(settle(&mut gpu, &mut scene, window), 0);
@@ -386,7 +453,7 @@ fn pictures_on_screen_stay_as_the_share_moves_until_their_replacements_are_ready
     }
     let all = Rect::new(0., 0., WINDOW as f32, WINDOW as f32);
     for (name, make) in [("raw", raw_one as fn() -> ImageData), ("kept", kept_one)] {
-        let Ok(mut gpu) = GpuRenderer::new(WINDOW, WINDOW) else {
+        let Ok(mut gpu) = renderer(WINDOW, WINDOW) else {
             return;
         };
         let mut scene = Scene::new(WINDOW as f32, WINDOW as f32);
@@ -404,7 +471,10 @@ fn pictures_on_screen_stay_as_the_share_moves_until_their_replacements_are_ready
         zgx::image::release_decoded();
         add(&mut scene, 1200.);
         let _ = scene.flush();
-        let (mut most, mut uploads, mut started, mut settled) = (0, 0, Instant::now(), 0);
+        // Since when it has waited on pictures being made, without a frame
+        // that didn't: not the frames after it (2000 × 2000, read back:
+        // together they took more than a minute on a loaded machine).
+        let (mut most, mut uploads, mut waiting_since, mut settled) = (0, 0, None, 0);
         while settled < 3 {
             uploads += gpu.render(&scene, &[all]).expect("a frame").image_uploads;
             let waiting = gpu.images_decoded();
@@ -416,10 +486,12 @@ fn pictures_on_screen_stay_as_the_share_moves_until_their_replacements_are_ready
             most = most.max(gpu.debug_cache_stats().image_bytes);
             settled = if waiting { 0 } else { settled + 1 };
             if waiting {
-                started = Instant::now();
+                let since = *waiting_since.get_or_insert_with(Instant::now);
+                assert!(since.elapsed() < STALL, "{name}: never settled");
                 std::thread::sleep(Duration::from_millis(4));
+            } else {
+                waiting_since = None;
             }
-            assert!(started.elapsed() < STALL, "{name}: never settled");
         }
         let pixels = gpu.readback().unwrap();
         for (x, y) in CORNERS {
@@ -450,12 +522,7 @@ fn a_budget_used_up_leaves_no_picture_out() {
     let _decoded = decoded_kept();
     let window = WINDOWS[0];
     let (width, height) = (1400u32, 1400u32);
-    let pixels: Arc<[u8]> = [20u8, 200, 20, 255]
-        .iter()
-        .copied()
-        .cycle()
-        .take((width * height * 4) as usize)
-        .collect();
+    let pixels: Arc<[u8]> = Arc::from(solid_pixels(width, height, [20, 200, 20, 255]));
     let mut scene = Scene::new(window.0 as f32, window.1 as f32);
     let stack = stack(&mut scene);
     const COUNT: usize = 48;
@@ -467,7 +534,7 @@ fn a_budget_used_up_leaves_no_picture_out() {
             sized((width as f32, height as f32)),
         );
     }
-    let mut gpu = GpuRenderer::new(window.0, window.1).unwrap();
+    let mut gpu = renderer(window.0, window.1).unwrap();
     settle(&mut gpu, &mut scene, window);
     let stats = gpu.debug_cache_stats();
     assert_eq!(stats.image_textures, COUNT);
@@ -502,7 +569,7 @@ fn kept_files_past_the_budget_decode_no_more_than_they_show() {
             sized((width as f32, height as f32)),
         );
     }
-    let mut gpu = GpuRenderer::new(window.0, window.1).unwrap();
+    let mut gpu = renderer(window.0, window.1).unwrap();
     settle(&mut gpu, &mut scene, window);
     let stats = gpu.debug_cache_stats();
     assert_eq!(stats.image_textures, 4);
@@ -541,7 +608,7 @@ fn the_memory_report_names_what_went_softer() {
         },
     );
     scene.set_isolated(layer, true);
-    let mut gpu = GpuRenderer::new(window.0, window.1).unwrap();
+    let mut gpu = renderer(window.0, window.1).unwrap();
     settle(&mut gpu, &mut scene, window);
     assert_eq!(gpu.take_issues(), Vec::<String>::new());
     let mut report = zgx::memory::Report::default();
@@ -583,7 +650,7 @@ fn pictures_past_the_budget_share_it_evenly() {
     let first = scene.append(stack, NodeKind::Image(a.clone()), sized(full));
     scene.append(stack, NodeKind::Image(b.clone()), sized(full));
     scene.append(stack, NodeKind::Image(small.clone()), sized((100., 50.)));
-    let mut gpu = GpuRenderer::new(window.0, window.1).unwrap();
+    let mut gpu = renderer(window.0, window.1).unwrap();
     for _ in 0..4 {
         settle(&mut gpu, &mut scene, window);
     }
@@ -637,7 +704,7 @@ fn a_picture_scaled_down_by_its_parent_takes_what_it_shows() {
             ..Default::default()
         },
     );
-    let mut gpu = GpuRenderer::new(window.0, window.1).unwrap();
+    let mut gpu = renderer(window.0, window.1).unwrap();
     settle(&mut gpu, &mut scene, window);
     let stats = gpu.debug_cache_stats();
     // A sixteenth, the finest it goes: about a megabyte, where it took 13.
@@ -658,7 +725,7 @@ impl Crowded {
     const WINDOW: u32 = 2000;
     const CORNERS: [(usize, usize); 3] = [(100, 100), (700, 700), (1300, 1300)];
     fn new() -> Option<Self> {
-        let gpu = GpuRenderer::new(Self::WINDOW, Self::WINDOW).ok()?;
+        let gpu = renderer(Self::WINDOW, Self::WINDOW).ok()?;
         let mut scene = Scene::new(Self::WINDOW as f32, Self::WINDOW as f32);
         let root = scene.root();
         scene.set_kind(root, NodeKind::Container(Layout::Overlay));

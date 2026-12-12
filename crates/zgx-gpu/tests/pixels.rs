@@ -1,14 +1,38 @@
 use zgx::scene::*;
 use zgx_gpu::GpuRenderer;
-// These tests create independent devices on the same adapter. Keep their resource
-// lifetimes separate rather than multiplying driver threads/caches by the test
-// runner's CPU count. Tests that exercise shared devices still create multiple
-// renderers within one fixture.
-fn gpu_fixture() -> std::sync::MutexGuard<'static, ()> {
-    static DEVICE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    DEVICE_TEST
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+// These tests create independent devices on the same adapter. Bound concurrent
+// device lifetimes to at most 4 (rather than serializing to 1 or multiplying
+// driver threads/caches by a 32-core host).
+struct GpuFixture;
+
+impl Drop for GpuFixture {
+    fn drop(&mut self) {
+        let (lock, cvar) = gpu_slots();
+        *lock.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+        cvar.notify_one();
+    }
+}
+
+fn gpu_slots() -> &'static (std::sync::Mutex<usize>, std::sync::Condvar) {
+    static SLOTS: std::sync::OnceLock<(std::sync::Mutex<usize>, std::sync::Condvar)> =
+        std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| {
+        let limit = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .clamp(1, 4);
+        (std::sync::Mutex::new(limit), std::sync::Condvar::new())
+    })
+}
+
+fn gpu_fixture() -> GpuFixture {
+    let (lock, cvar) = gpu_slots();
+    let mut free = lock.lock().unwrap_or_else(|p| p.into_inner());
+    while *free == 0 {
+        free = cvar.wait(free).unwrap_or_else(|p| p.into_inner());
+    }
+    *free -= 1;
+    GpuFixture
 }
 fn fixed(w: f32, h: f32) -> Style {
     Style {
@@ -300,8 +324,13 @@ fn image_and_svg_decoding_are_bounded_and_alpha_correct() {
 fn text_metrics_match_editor_line_pitch() {
     let _gpu_fixture = gpu_fixture();
     let mut fonts = cosmic_text::FontSystem::new();
-    assert_eq!(zgx_gpu::measure_text(&mut fonts, "", 14., None).1, 20.);
-    assert_eq!(zgx_gpu::measure_text(&mut fonts, "a\nb", 14., None).1, 40.);
+    // `normal`: the default face's own pitch (`line_pitch_is_the_fonts_own`).
+    let pitch = zgx_gpu::text::line_pitch(&mut fonts, &Default::default(), 14.);
+    assert_eq!(zgx_gpu::measure_text(&mut fonts, "", 14., None).1, pitch);
+    assert_eq!(
+        zgx_gpu::measure_text(&mut fonts, "a\nb", 14., None).1,
+        2. * pitch
+    );
 }
 
 #[test]
@@ -385,7 +414,9 @@ fn thousand_streaming_frames_keep_caches_bounded_and_reuse_vertices() {
         let c = gpu.debug_cache_stats();
         assert!(c.shaped_nodes <= 2);
         assert!(c.shaped_bytes <= 8 * 1024 * 1024);
-        assert_eq!(c.swash_images, 0);
+        // Glyphs' coverage kept for their other classes (white and red text
+        // on Windows and Linux: `text::glyph_coverage`), at most 1024.
+        assert!(c.swash_images <= 1024, "{} kept", c.swash_images);
         assert_eq!(c.swash_outlines, 0);
         assert!(
             c.vertex_buffers <= 4,
@@ -501,7 +532,8 @@ fn shaped_hit_caret_and_disjoint_bidi_selection_use_visual_clusters() {
         assert!([0, 3, 4].contains(&cursor.byte_index));
     }
     let lines = ShapedText::new(&mut fonts, "a\r\nb", 14., None);
-    assert_eq!(lines.hit_test(0., 25.).unwrap().byte_index, 3);
+    let pitch = zgx_gpu::text::line_pitch(&mut fonts, &Default::default(), 14.);
+    assert_eq!(lines.hit_test(0., pitch + 5.).unwrap().byte_index, 3);
     assert_eq!(
         lines
             .caret(TextCursor {
@@ -510,7 +542,7 @@ fn shaped_hit_caret_and_disjoint_bidi_selection_use_visual_clusters() {
             })
             .unwrap()
             .y,
-        20.
+        pitch
     );
 }
 
@@ -518,6 +550,7 @@ fn shaped_hit_caret_and_disjoint_bidi_selection_use_visual_clusters() {
 fn scene_installs_native_text_geometry() {
     let _gpu_fixture = gpu_fixture();
     let fonts = std::rc::Rc::new(std::cell::RefCell::new(cosmic_text::FontSystem::new()));
+    let pitch = zgx_gpu::text::line_pitch(&mut fonts.borrow_mut(), &Default::default(), 14.);
     let mut scene = Scene::new(100., 100.);
     scene.set_text_shaper(
         move |text: &str, size: f32, width: Option<f32>| -> Box<dyn zgx::text_layout::TextLayout> {
@@ -531,7 +564,7 @@ fn scene_installs_native_text_geometry() {
     );
     let layout = scene.shape_text("אבג", 14., None);
     assert!(layout.caret(0).x > layout.caret(6).x);
-    assert_eq!(scene.measure_text("a\nb", 14., None).1, 40.);
+    assert_eq!(scene.measure_text("a\nb", 14., None).1, 2. * pitch);
 }
 
 #[test]
@@ -769,13 +802,15 @@ fn layer_texture_budget_rasterizes_coarser_and_recovers_after_removal() {
 fn image_count_budget_leaves_images_out_and_recovers_after_removal() {
     let _gpu_fixture = gpu_fixture();
     let mut gpu = GpuRenderer::new(8, 8).unwrap();
+    // A budget of 64 does what 16,384 does (the next test holds that many).
+    gpu.debug_set_max_images(64);
     let mut scene = Scene::new(8., 8.);
     let stack = scene.append(
         scene.root(),
         NodeKind::Container(Layout::Overlay),
         fixed(8., 8.),
     );
-    let images: Vec<_> = (0..16_385)
+    let images: Vec<_> = (0..65)
         .map(|_| {
             let image = zgx::image::ImageData::new(1, 1, vec![255, 0, 0, 255]).unwrap();
             scene.append(
@@ -2568,7 +2603,16 @@ fn inherited_line_height_reflows_glyphs_and_editor_without_rasterizing_again() {
     };
     let (initial, _) = render(&ui, &mut gpu);
     let mut previous = initial.clone();
-    for (height, expected) in [(Some(40.), 40.), (Some(12.), 12.), (None, 28.)] {
+    // `normal`: the monospaced face's own pitch at 20.
+    let normal = zgx_gpu::text::line_pitch(
+        &mut gpu.text_system().borrow_mut(),
+        &zgx::text_layout::FontStyle {
+            family: FontFamily::Monospace,
+            ..Default::default()
+        },
+        20.,
+    );
+    for (height, expected) in [(Some(40.), 40.), (Some(12.), 12.), (None, normal)] {
         pitch.set(height);
         let (pixels, stats) = render(&ui, &mut gpu);
         assert!(
@@ -6465,6 +6509,58 @@ fn what_a_clip_cuts_and_what_lies_inside_it_share_a_draw() {
     );
 }
 
+/// Lines of text running past a clipping box's edge share draws: their
+/// glyphs lie within their own boxes, so the box's clip cuts them as their
+/// own (each a row of it) does, and an editor's lines draw as one, not a
+/// draw a line. Every pixel is as each line cut alone.
+#[test]
+fn lines_running_past_a_clip_share_a_draw() {
+    let _gpu_fixture = gpu_fixture();
+    use zgx::{compose::prelude::*, widgets::Ui};
+    let render = |own_boxes: bool| {
+        let mut gpu = GpuRenderer::new(600, 400).unwrap();
+        gpu.set_scale_factor(2.);
+        let mut ui = Ui::new(300., 200.);
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        let line = |i: usize| {
+            let text = text(format!("{i} MWMWMWMWMWMWMWMWMWMWMWMWMWMW"))
+                .text_size(13.)
+                .text_wrap(false)
+                .text_color(rgb(0x202020));
+            // Each line in a clipping box of its own, the column's width:
+            // drawn apart, a clip a line.
+            match own_boxes {
+                true => row().w(100.3).h(16.).overflow_hidden().child(text),
+                false => row().h(16.).child(text),
+            }
+        };
+        let lines = column()
+            .w(100.3)
+            .h(160.)
+            .overflow_hidden()
+            .children((0..10).map(line));
+        ui.mount(div().size(300., 200.).bg(rgb(0xffffff)).child(lines));
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        let draws = gpu.render(&ui.scene.borrow(), &damage).unwrap().draw_calls;
+        (draws, gpu.readback().unwrap())
+    };
+    let (draws, shared) = render(false);
+    // Thirteen before: a draw a line whose glyphs the edge cut.
+    assert!(draws <= 4, "{draws} draw calls");
+    let (apart, own) = render(true);
+    assert!(apart >= 10, "{apart} draw calls, each line clipped alone");
+    let differing = shared
+        .chunks(4)
+        .zip(own.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        differing, 0,
+        "{differing} pixels differ from lines cut alone"
+    );
+}
+
 /// Opaque rounded and bordered panels draw a flat interior with the basic
 /// shader and only their edge bands with the full one: the same bytes as one
 /// quad, at fractional positions and sizes, per-corner radii and any scale.
@@ -6678,8 +6774,28 @@ fn text_lands_on_whole_device_pixels() {
     };
     let on = draw(10., 10.);
     assert!(on.chunks(4).any(|p| p[3] == 255), "drawn");
-    assert!(on == draw(10.3, 10.3), "0.3 off draws as on the pixel");
-    assert!(draw(11., 11.) == draw(10.7, 10.7), "0.7 off as on the next");
+    // On macOS a text keeps its place along the line within the pixel, by
+    // quarters, as Chrome's there does: only its line snaps.
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(on == draw(10.3, 10.3), "0.3 off draws as on the pixel");
+        assert!(draw(11., 11.) == draw(10.7, 10.7), "0.7 off as on the next");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        assert!(on == draw(10., 10.3), "0.3 down draws as on the pixel");
+        assert!(draw(10., 11.) == draw(10., 10.7), "0.7 down as on the next");
+        assert!(on == draw(10.1, 10.), "a tenth along as on the pixel");
+        assert!(
+            draw(10.25, 10.) == draw(10.3, 10.),
+            "0.3 along as a quarter"
+        );
+        assert!(on != draw(10.25, 10.), "a quarter along is drawn so");
+        assert!(
+            draw(11., 10.) == draw(10.9, 10.),
+            "0.9 along as on the next"
+        );
+    }
 }
 
 /// A long text scrolled in a clipping view makes quads for the lines that
@@ -7504,17 +7620,20 @@ fn large_photos_in_small_cards_hold_their_cards_pixels() {
     use zgx::image::ImageData;
     let _gpu_fixture = gpu_fixture();
     let (w, h) = (4000usize, 3000usize);
+    // Red `shade`, green across, blue down (each row of a blue made once:
+    // 12 million pixels one at a time took a second unoptimized).
     let photo = |shade: u8| {
-        let pixels: Vec<u8> = (0..w * h)
-            .flat_map(|p| {
-                [
-                    shade,
-                    ((p % w) * 255 / w) as u8,
-                    ((p / w) * 255 / h) as u8,
-                    255,
-                ]
-            })
-            .collect();
+        let mut rows: Vec<Option<Vec<u8>>> = vec![None; 256];
+        let mut pixels = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            let blue = y * 255 / h;
+            let row = rows[blue].get_or_insert_with(|| {
+                (0..w)
+                    .flat_map(|x| [shade, (x * 255 / w) as u8, blue as u8, 255])
+                    .collect()
+            });
+            pixels.extend_from_slice(row);
+        }
         Arc::new(ImageData::new(w as u32, h as u32, pixels).unwrap())
     };
     let mut gpu = GpuRenderer::new(1400, 1000).unwrap();
@@ -7555,10 +7674,13 @@ fn large_photos_in_small_cards_hold_their_cards_pixels() {
         zoomed > 3 * 1120 * 840 * 4 && zoomed < 4000 * 3000 * 4,
         "{zoomed}"
     );
-    // Back down: kept as it is (no churn).
+    // Back down: kept as it is (no churn): one node alone draws it, so no
+    // mip levels either, nor an upload on a frame after.
     scene.set_local_transform(first, LocalTransform::IDENTITY);
     let report = scene.flush();
     assert_eq!(gpu.render(&scene, &report.damage).unwrap().image_uploads, 0);
+    let whole = [Rect::new(0., 0., 700., 500.)];
+    assert_eq!(gpu.render(&scene, &whole).unwrap().image_uploads, 0);
 }
 
 /// One layer as large as a 2x window (2880 by 1800, 20.7 MB) is drawn at
@@ -7805,4 +7927,172 @@ fn a_wide_backdrop_blur_averages_down_by_eight_in_two_halves() {
     }
     let (_, through_wgpu) = frame(12., false);
     assert!(through_wgpu == pixels, "wgpu draws what Metal does");
+}
+
+/// A line of normal height at a device scale is as tall as Chrome lays it
+/// out there: its font's ascent, descent and gap each rounded to a whole
+/// device pixel. 12 px of Geist is 31 device pixels at 2x (Chrome's), not
+/// twice 1x's 16; what follows it starts there. At 1x nothing moves, and a
+/// scene given its scale after its text lays it out again.
+#[test]
+fn a_normal_line_at_a_device_scale_rounds_its_metrics_there() {
+    let _gpu_fixture = gpu_fixture();
+    use zgx::{compose::prelude::*, widgets::Ui};
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+    // The first device row of the blue box under a line of `size`, drawn
+    // at `scale`; the scale given before the text mounts, or after its
+    // first frame; the line a text's, or a rich paragraph's (whose runs
+    // hold fonts of their own).
+    let first_blue = |size: f32, scale: f32, before: bool, rich: bool| -> usize {
+        let (w, h) = ((80. * scale) as u32, (60. * scale) as u32);
+        let mut gpu = GpuRenderer::new(w, h).unwrap();
+        gpu.set_scale_factor(scale);
+        zgx_gpu::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut gpu.text_system().borrow_mut());
+        let mut ui = Ui::new(80., 60.);
+        if before {
+            ui.scene.borrow_mut().set_pixel_scale(scale);
+        }
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        ui.mount(
+            column()
+                .size(80., 60.)
+                .bg(rgb(0xffffff))
+                .child(if rich {
+                    rich_text()
+                        .child(text_span("Ag"))
+                        .font_family("Geist")
+                        .text_size(size)
+                        .text_color(rgb(0xffffff))
+                        .into()
+                } else {
+                    text("Ag")
+                        .font_family("Geist")
+                        .text_size(size)
+                        .text_color(rgb(0xffffff))
+                })
+                .child(div().w(10.).h(10.).bg(rgb(0x2563eb))),
+        );
+        let draw = |ui: &mut Ui, gpu: &mut GpuRenderer| {
+            ui.prepare_frame();
+            let damage = ui.scene.borrow_mut().flush().damage;
+            gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        };
+        draw(&mut ui, &mut gpu);
+        if !before {
+            ui.scene.borrow_mut().set_pixel_scale(scale);
+            draw(&mut ui, &mut gpu);
+        }
+        let pixels = gpu.readback().unwrap();
+        let x = (5. * scale) as usize;
+        (0..h as usize)
+            .find(|y| {
+                let at = (y * w as usize + x) * 4;
+                pixels[at..at + 3] == [0x25, 0x63, 0xeb]
+            })
+            .expect("the blue box drawn")
+    };
+    for rich in [false, true] {
+        for before in [true, false] {
+            let at = |size, scale| first_blue(size, scale, before, rich);
+            let case = format!("rich {rich}, scale before mount {before}");
+            // Chrome's line boxes: 16 and 23 at 1x; 31, 47, 67 and 73 at
+            // 2x (26 px of Geist was 68, its text a device pixel low).
+            assert_eq!(at(12., 1.), 16, "12 at 1x, {case}");
+            assert_eq!(at(18., 1.), 23, "18 at 1x, {case}");
+            assert_eq!(at(12., 2.), 31, "12 at 2x, {case}");
+            assert_eq!(at(18., 2.), 47, "18 at 2x, {case}");
+            assert_eq!(at(26., 2.), 67, "26 at 2x, {case}");
+            assert_eq!(at(28., 2.), 73, "28 at 2x, {case}");
+            // 13 px rounds the same either way: 34.
+            assert_eq!(at(13., 2.), 34, "13 at 2x, {case}");
+        }
+    }
+}
+
+/// Opacity groups, as CSS's does: two overlapping opaque squares under
+/// opacity 0.5 show the top one alone where they overlap, at half, not the
+/// bottom one through it; two that touch only at a corner take their
+/// opacity each, with no layer. Through wgpu and through Metal directly.
+#[test]
+fn translucent_overlap_composites_as_a_group_and_apart_takes_no_layer() {
+    let _gpu_fixture = gpu_fixture();
+    let square = |left: f32, top: f32| Style {
+        absolute: true,
+        margin: Insets {
+            left,
+            top,
+            ..Insets::default()
+        },
+        ..fixed(30., 30.)
+    };
+    for direct in [true, false] {
+        let mut gpu = GpuRenderer::new(120, 60).unwrap();
+        gpu.set_direct_metal(direct);
+        let mut scene = Scene::new(120., 60.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        let mut groups = Vec::new();
+        for (left, second) in [(0., 15.), (60., 30.)] {
+            let group = scene.append(
+                scene.root(),
+                NodeKind::Container(Layout::Overlay),
+                square(left, 0.),
+            );
+            scene.append(group, NodeKind::Rect(Color(255, 0, 0, 255)), square(0., 0.));
+            scene.append(
+                group,
+                NodeKind::Rect(Color(0, 0, 255, 255)),
+                square(second, second),
+            );
+            scene.set_effects(
+                group,
+                Effects {
+                    opacity: 0.5,
+                    ..Default::default()
+                },
+            );
+            groups.push(group);
+        }
+        let d = scene.flush().damage;
+        let stats = gpu.render(&scene, &d).unwrap();
+        assert_eq!(stats.layer_repaints, 1, "the overlapping pair alone");
+        #[cfg(target_os = "macos")]
+        assert_eq!(gpu.debug_metal_frames() > 0, direct, "direct {direct}");
+        let p = gpu.readback().unwrap();
+        let at = |x, y| at_of(&p, x, y);
+        // Overlapping: blue at half alone, where each at half would leave
+        // red under it, [64, 0, 128, 191].
+        assert!(near(at(20, 20), &[0, 0, 128, 128]), "{:?}", at(20, 20));
+        assert!(near(at(5, 5), &[128, 0, 0, 128]), "{:?}", at(5, 5));
+        assert!(near(at(40, 40), &[0, 0, 128, 128]), "{:?}", at(40, 40));
+        // Apart: each at half, as before.
+        assert!(near(at(65, 5), &[128, 0, 0, 128]), "{:?}", at(65, 5));
+        assert!(near(at(95, 35), &[0, 0, 128, 128]), "{:?}", at(95, 35));
+        assert_eq!(at(95, 5), &[0, 0, 0, 0]);
+        // The same pixels as the group isolated by hand, and apart, as
+        // without a group.
+        let grouped = p.clone();
+        scene.set_isolated(groups[0], true);
+        let d = scene.flush().damage;
+        gpu.render(&scene, &d).unwrap();
+        assert_eq!(gpu.readback().unwrap(), grouped, "direct {direct}");
+        // Opaque again, the layer goes.
+        for group in &groups {
+            scene.set_isolated(*group, false);
+            scene.set_effects(*group, Effects::default());
+        }
+        let d = scene.flush().damage;
+        gpu.render(&scene, &d).unwrap();
+        assert_eq!(gpu.debug_cache_stats().layer_textures, 0);
+        assert!(near(
+            at_of(&gpu.readback().unwrap(), 20, 20),
+            &[0, 0, 255, 255]
+        ));
+    }
+}
+/// The pixel at (`x`, `y`) of a 120-wide readback.
+fn at_of(p: &[u8], x: usize, y: usize) -> &[u8] {
+    &p[(y * 120 + x) * 4..(y * 120 + x) * 4 + 4]
 }

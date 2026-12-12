@@ -132,6 +132,36 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
     }
     Some(out)
 }
+/// WebView2's certificate error status in words.
+fn certificate_status(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> String {
+    match status {
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT => "wrong host".into(),
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED => "expired".into(),
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED => "revoked".into(),
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID => "invalid".into(),
+        COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS => {
+            "client certificate".into()
+        }
+        other => format!("certificate error ({})", other.0),
+    }
+}
+/// A `WWW-Authenticate` header's scheme (lowercase) and realm.
+fn auth_header(header: &str) -> (String, String) {
+    let scheme = header
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let realm = header
+        .split("realm=")
+        .nth(1)
+        .map(|rest| {
+            let rest = rest.trim_start_matches('"');
+            rest.split(['"', ',']).next().unwrap_or("").to_owned()
+        })
+        .unwrap_or_default();
+    (scheme, realm)
+}
 fn take(get: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
     let mut value = PWSTR::null();
     match get(&mut value) {
@@ -1349,6 +1379,97 @@ impl Page {
                             let link = link.clone();
                             page.post(move |web| {
                                 web.update_state(|state| state.hovered_link = link)
+                            });
+                        });
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+            }
+            // Certificate errors are the app's to hear, never to load past:
+            // WebView2 keeps a proceed for the host and certificate, and even
+            // with its decisions cleared at once, the same view's next load
+            // from that server went through unasked (a TLS session or
+            // connection kept). A proceed that can't be held to one load is
+            // refused: each error is cancelled and the app told it can't
+            // proceed, as on WebKitGTK.
+            if let Ok(view14) = view.cast::<ICoreWebView2_14>() {
+                let page = on.clone();
+                let _ = view14.add_ServerCertificateErrorDetected(
+                    &ServerCertificateErrorDetectedEventHandler::create(Box::new(
+                        move |_, args| {
+                            let Some(args) = args else { return Ok(()) };
+                            let _ =
+                                args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL);
+                            let url = take(|v| args.RequestUri(v));
+                            let host = zgx::web_view::site_host(&url).unwrap_or_default();
+                            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                            let _ = args.ErrorStatus(&mut status);
+                            let error = certificate_status(status);
+                            page(&|page| {
+                                let (url, host, error) = (url.clone(), host.clone(), error.clone());
+                                page.post(move |web| {
+                                    web.certificate_error(
+                                        zgx::web_view::CertificateError::new(
+                                            url, host, error, false,
+                                        ),
+                                        zgx::web_view::CertificateResponder::new(false, |_| {}),
+                                    );
+                                });
+                            });
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                );
+            }
+            // Credentials a server asks for are the app's, for that
+            // challenge; without an answer the page gets the refusal.
+            if let Ok(view10) = view.cast::<ICoreWebView2_10>() {
+                let page = on.clone();
+                let _ = view10.add_BasicAuthenticationRequested(
+                    &BasicAuthenticationRequestedEventHandler::create(Box::new(move |_, args| {
+                        let Some(args) = args else { return Ok(()) };
+                        let url = take(|v| args.Uri(v));
+                        let header = take(|v| args.Challenge(v));
+                        let (scheme, realm) = auth_header(&header);
+                        let host = zgx::web_view::site_host(&url).unwrap_or_default();
+                        let deferral = args.GetDeferral()?;
+                        let answer = move |credentials: Option<(String, String)>| {
+                            // WebView2 on the UI thread, where answers come
+                            // (inside the handlers' `unsafe` block).
+                            match credentials {
+                                Some((user, password)) => {
+                                    if let Ok(response) = args.Response() {
+                                        let _ = response.SetUserName(&HSTRING::from(user));
+                                        let _ = response.SetPassword(&HSTRING::from(password));
+                                    }
+                                }
+                                None => {
+                                    let _ = args.SetCancel(true);
+                                }
+                            }
+                            let _ = deferral.Complete();
+                        };
+                        let answer = Rc::new(RefCell::new(Some(answer)));
+                        page(&|page| {
+                            let answer = answer.clone();
+                            let challenge = zgx::web_view::AuthChallenge::new(
+                                url.clone(),
+                                host.clone(),
+                                realm.clone(),
+                                scheme.clone(),
+                                false,
+                                false,
+                            );
+                            page.post(move |web| {
+                                let responder =
+                                    zgx::web_view::AuthResponder::new(move |credentials| {
+                                        if let Some(answer) = answer.borrow_mut().take() {
+                                            answer(credentials);
+                                        }
+                                    });
+                                web.auth_challenge(challenge, responder);
                             });
                         });
                         Ok(())

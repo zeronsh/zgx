@@ -36,9 +36,24 @@ kerning pairs and mark anchors work their deltas out again the same way.
 5. `heap_bytes` on `UnicodeBuffer` and `ShapePlan` (its OpenType and AAT
    maps): what each holds on the heap, for zgx's memory report
    (zgx-harfrust 0.5.4). Read when a report asks; nothing else changes.
+6. `src/hb/aat/layout_trak_table.rs`: a tracking table's (`trak`)
+   adjustment at the shaper's point size is worked out once, when the
+   shaper is built (`tracking`), not parsed and interpolated again for
+   every run shaped (zgx-harfrust 0.5.5). zgx gives every face with one its
+   point size (Chrome's SF advances include it), so every run in SF read it.
+7. `src/hb/aat/mod.rs`: a face's AAT subtable caches (`morx`, `kern`,
+   `kerx`) are made the first time a shape applies the table
+   (`SubtableCaches`, a `OnceLock` with `std`), not when the face's
+   `ShaperData` is made (zgx-harfrust 0.5.6). Making them walks every glyph
+   the table names: a face with GPOS never applies its legacy `kern`, and a
+   CJK or emoji fallback face's made hundreds of thousands of set
+   insertions at an app's first frame (startup, 40 faces: about a tenth of
+   its count). `kerning.rs`, `layout_morx_table.rs` and `layout_kerx_table.rs`
+   read them through it. Builds without `std` make them with the face, as
+   before.
 
 A shaper's instance is fixed for its life, so a glyph's advance and a delta
-set's delta are too: neither cache changes a glyph, offset or advance.
+set's delta are too, and so is its point size: no cache changes a glyph, offset or advance.
 
 Drop the fork when cosmic-text shapes with a harfrust that takes font
 functions of its own (0.9+, `FontFuncs`), keeping the advances there, and

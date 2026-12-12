@@ -273,3 +273,93 @@ fn a_style_without_track_lists_clears_them() {
     near(bounds(&ui, &view, "b").x, 200.);
     assert_eq!(ui.scene.borrow().grid_template_count(), 0);
 }
+
+/// A column that settles on a cell's min-content width (an unbreakable token
+/// wider than the track's share, or a header's `min_w`) lays the row out at
+/// the cell's wrapped height at that width, not the one-word-per-line height
+/// the min-content width probe produced.
+#[test]
+fn a_min_content_grid_track_sizes_its_row_to_the_wrapped_height() {
+    let long_prose = "very_long_unbreakable_token_here_zzzzzzzzz \
+        one two three four five six seven eight nine ten \
+        eleven twelve thirteen fourteen fifteen sixteen";
+    let short_words = "One two three four five six seven eight nine ten";
+    let mut ui = Ui::new(800., 800.);
+    let offset = ui.runtime.signal(0.);
+    let view = ui.mount(
+        column()
+            .w(400.)
+            .child(
+                scroll_x(offset).w(300.).child(
+                    div()
+                        .grid()
+                        .grid_template_columns(tracks("minmax(min-content, 298)"))
+                        .child(
+                            div()
+                                .id("token-grid")
+                                .grid()
+                                .justify_stretch()
+                                .grid_template_columns(tracks(
+                                    "minmax(min-content, 40fr) minmax(min-content, 40fr)",
+                                ))
+                                .child(
+                                    column()
+                                        .id("token-cell")
+                                        .items_start()
+                                        .px(12.)
+                                        .py(8.)
+                                        .child(text(long_prose).id("token-text").text_wrap(true)),
+                                )
+                                .child(column().items_start().px(12.).py(8.).child(
+                                    text("side_column_wide_token_1234567890").text_wrap(true),
+                                ))
+                                .child(div().id("token-next").h(20.))
+                                .child(div().h(20.)),
+                        ),
+                ),
+            )
+            .child(
+                div()
+                    .id("minw-grid")
+                    .grid()
+                    .w(240.)
+                    .justify_stretch()
+                    .grid_template_columns(tracks(
+                        "minmax(min-content, 40fr) minmax(min-content, 40fr)",
+                    ))
+                    .child(
+                        column()
+                            .id("minw-cell")
+                            .min_w(144.)
+                            .items_start()
+                            .px(12.)
+                            .py(8.)
+                            .child(text(short_words).id("minw-text").text_wrap(true)),
+                    )
+                    .child(
+                        column()
+                            .min_w(144.)
+                            .items_start()
+                            .px(12.)
+                            .py(8.)
+                            .child(text("other").text_wrap(true)),
+                    )
+                    .child(div().id("minw-next").h(20.))
+                    .child(div().h(20.)),
+            ),
+    );
+    ui.prepare_frame();
+
+    let token_cell = bounds(&ui, &view, "token-cell");
+    let token_text = bounds(&ui, &view, "token-text");
+    let token_next = bounds(&ui, &view, "token-next");
+    near(token_cell.height, token_text.height + 16.);
+    near(token_next.y, token_cell.y + token_cell.height);
+
+    let minw_cell = bounds(&ui, &view, "minw-cell");
+    let minw_text = bounds(&ui, &view, "minw-text");
+    let minw_next = bounds(&ui, &view, "minw-next");
+    near(minw_cell.width, 144.);
+    near(minw_cell.height, minw_text.height + 16.);
+    near(minw_next.y, minw_cell.y + minw_cell.height);
+}

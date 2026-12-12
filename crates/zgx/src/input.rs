@@ -386,7 +386,7 @@ impl EventContext {
     pub(crate) fn take_dom_drag(&mut self) -> Option<(crate::actions::Action, Option<(f32, f32)>)> {
         self.drag_request
             .take()
-            .map(|(_, payload, pressed)| (payload, pressed))
+            .map(|(_, payload, pressed, _)| (payload, pressed))
     }
 }
 /// Which part of its route an event is in, as the DOM's.
@@ -399,8 +399,30 @@ pub enum EventPhase {
     /// Going back up from the target to the root.
     Bubble,
 }
-/// Source, payload and optional window press position of a requested drag.
-type DragRequest = (NodeId, crate::actions::Action, Option<(f32, f32)>);
+/// Source, payload, optional window press position, and session id of an
+/// accepted drag request.
+type DragRequest = (NodeId, crate::actions::Action, Option<(f32, f32)>, u64);
+/// Scoped guard that clears a pending drag request from its dispatcher on drop
+/// and flushes (or defers on unwind) end notifications if the drag did not
+/// become active.
+struct PendingDragGuard {
+    state: Rc<RefCell<State>>,
+    id: u64,
+}
+impl Drop for PendingDragGuard {
+    fn drop(&mut self) {
+        let unwinding = crate::reactive::unwinding();
+        if let Ok(mut s) = self.state.try_borrow_mut() {
+            s.drag_pending.remove(self.id);
+            if unwinding {
+                drag::defer_drag_end_notify(&mut s, self.id);
+            }
+        }
+        if !unwinding {
+            drag::flush_drag_end_notify(&self.state, self.id);
+        }
+    }
+}
 /// An event on its route, as a listener gets it: what it is, where it is
 /// going, and what listeners so far decided.
 pub struct EventContext {
@@ -431,6 +453,10 @@ pub struct EventContext {
     key_code: Option<Rc<str>>,
     /// `take_pointer`'s taker: what the pointer was pressed on gives it up.
     take_pointer: Option<NodeId>,
+    /// Shared state of the `InputDispatcher` routing this event, if any.
+    state: Option<Rc<RefCell<State>>>,
+    /// Scoped guard for a pending drag request exposed on `state`.
+    pending_drag_guard: Option<PendingDragGuard>,
     /// The node whose listener first prevented the default: a scroll view
     /// that took a wheel gesture, which latches to it.
     prevented_by: Option<NodeId>,
@@ -458,26 +484,81 @@ impl EventContext {
             drag_moves_window: false,
             key_code: None,
             take_pointer: None,
+            state: None,
+            pending_drag_guard: None,
             prevented_by: None,
+        }
+    }
+    /// Run `payload` while exposing `source` as a starting drag on this
+    /// dispatcher's state so lists in this window keep its row even if
+    /// `payload` folds it, without affecting other windows or clobbering outer
+    /// windows during nested dispatch.
+    pub(crate) fn starting_drag<R>(&self, source: NodeId, payload: impl FnOnce() -> R) -> (u64, R) {
+        drag::starting_drag(self.state.as_ref(), source, payload)
+    }
+    /// Flush any thin-row drag-end notifications if a provisional `session`
+    /// declined before becoming pending or active.
+    pub(crate) fn flush_declined_drag(&self, session: u64) {
+        if let Some(state) = &self.state {
+            drag::flush_drag_end_notify(state, session);
         }
     }
     /// Request a typed drag from this listener during a pointer move.
     /// Start a drag from this pointer move; the current position is the grab point.
     pub fn start_drag<T: 'static>(&mut self, payload: T) {
-        self.request_drag(payload, None);
+        self.request_drag(payload, None, None);
     }
     /// Start a drag whose grab point is the earlier press at window `x`/`y`.
     pub fn start_drag_from<T: 'static>(&mut self, payload: T, x: f32, y: f32) {
-        self.request_drag(payload, Some((x, y)));
+        self.request_drag(payload, Some((x, y)), None);
     }
-    fn request_drag<T: 'static>(&mut self, payload: T, pressed_at: Option<(f32, f32)>) {
+    /// Start a drag from `on_drag` carrying the provisional `session` id used
+    /// while the payload callback ran.
+    pub(crate) fn start_drag_from_session<T: 'static>(
+        &mut self,
+        payload: T,
+        x: f32,
+        y: f32,
+        session: u64,
+    ) {
+        self.request_drag(payload, Some((x, y)), Some(session));
+    }
+    fn request_drag<T: 'static>(
+        &mut self,
+        payload: T,
+        pressed_at: Option<(f32, f32)>,
+        session: Option<u64>,
+    ) {
         if matches!(self.event, InputEvent::PointerMove { .. }) && self.drag_request.is_none() {
+            let id = session.unwrap_or_else(drag::next_drag_id);
             self.drag_request = Some((
                 self.current_target,
                 crate::actions::Action::new(payload),
                 pressed_at,
+                id,
             ));
+            if let Some(state) = &self.state {
+                let installed = {
+                    let mut s = state.borrow_mut();
+                    if s.drag.is_none() {
+                        s.drag_pending.push(id, self.current_target);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if installed {
+                    self.pending_drag_guard = Some(PendingDragGuard {
+                        state: state.clone(),
+                        id,
+                    });
+                } else {
+                    drag::flush_drag_end_notify(state, id);
+                }
+            }
             self.prevent_default();
+        } else if let Some(id) = session {
+            self.flush_declined_drag(id);
         }
     }
     /// On a drag's Start, at its source: what it carries to other apps
@@ -529,6 +610,11 @@ impl EventContext {
     /// Stop the event at this node: no ancestor's listener hears it.
     pub fn stop_propagation(&mut self) {
         self.stopped = true;
+    }
+    /// Whether a listener stopped the rest of this node's
+    /// (`stop_immediate_propagation`).
+    pub(crate) fn stopped_immediately(&self) -> bool {
+        self.immediate
     }
     /// Stop remaining listeners on this node as well as propagation to ancestors.
     pub fn stop_immediate_propagation(&mut self) {
@@ -924,11 +1010,29 @@ struct State {
     /// The system's drag threshold, once the host gives it.
     drag_threshold: Option<f32>,
     drag: Option<drag::DragSession>,
-    /// Listeners of the drag's source removed while it went on (a drop that
-    /// moves the dragged thing elsewhere): they still hear the drag end.
-    drag_orphans: Vec<Callback>,
-    /// The source of a drag being finished (its drop and end delivering).
-    drag_ending: Option<NodeId>,
+    /// Listeners of a drag's source removed while it went on (a drop that
+    /// moves the dragged thing elsewhere), tagged by drag session id so nested
+    /// drags never deliver End to or drain another live session's listeners.
+    drag_orphans: Vec<(u64, Callback)>,
+    /// Session ids and sources of drags whose `on_drag` payload callbacks are
+    /// running on this dispatcher (stacked so nested starts do not hide outer
+    /// starting sessions).
+    drag_starting: drag::DragSlots,
+    /// Session ids and sources of accepted drag requests awaiting installation
+    /// by `begin_drag` on this dispatcher.
+    drag_pending: drag::DragSlots,
+    /// Session ids and sources of drags being finished (their drop and end
+    /// delivering).
+    drag_ending: drag::DragSlots,
+    /// Signals registered by lists that kept a below-threshold row mounted
+    /// because it was dragged; notified once the session clears.
+    drag_end_notify: Vec<(u64, crate::reactive::Signal<u64>)>,
+    /// Drag-end notifications deferred during a caught panic unwind; drained
+    /// on the next safe UI turn (`prepare_frame` or input dispatch).
+    deferred_drag_end_notify: Vec<crate::reactive::Signal<u64>>,
+    /// Detached drag-source listeners deferred during a caught panic unwind;
+    /// dropped outside the dispatcher borrow on the next safe UI turn.
+    deferred_drag_orphans: Vec<Callback>,
     /// A drag from another window over this one (`drag_over`).
     visit: Option<drag::Visit>,
     /// How the last drag ended, until its host takes it (`take_drag_ended`).
@@ -1029,10 +1133,8 @@ impl Drop for InputBinding {
                     .position(|entry| entry.token == self.token)?;
                 Some(listeners.remove(index))
             });
-            if let Some(entry) = &removed
-                && s.drag.as_ref().map(|drag| drag.source).or(s.drag_ending) == Some(self.node)
-            {
-                s.drag_orphans.push(entry.callback.clone());
+            if let Some(entry) = &removed {
+                drag::save_drag_orphan(&mut s, self.node, &entry.callback);
             }
             let mut disabled_observer = None;
             if s.entries.get(&self.node).is_some_and(Vec::is_empty) {
@@ -1721,12 +1823,8 @@ impl InputDispatcher {
     pub fn unregister(&self, node: NodeId) {
         let mut s = self.state.borrow_mut();
         let removed = s.entries.remove(&node);
-        if let Some(entries) = &removed
-            && s.drag.as_ref().map(|drag| drag.source).or(s.drag_ending) == Some(node)
-        {
-            let callbacks: Vec<Callback> =
-                entries.iter().map(|entry| entry.callback.clone()).collect();
-            s.drag_orphans.extend(callbacks);
+        if let Some(entries) = &removed {
+            drag::save_drag_orphans(&mut s, node, entries);
         }
         let observer = s.disabled_observers.remove(&node);
         // A hollow node has options: only one removed can be.
@@ -1785,7 +1883,7 @@ impl InputDispatcher {
                 .chain(s.file_hovered.iter().copied())
                 .chain(s.scroll_latch.map(|latch| latch.node))
                 .chain(s.drag.iter().flat_map(drag::DragSession::nodes))
-                .chain(s.drag_ending)
+                .chain(s.drag_ending.sources())
                 .chain(s.visit.as_ref().and_then(drag::Visit::node))
                 .chain(
                     s.scopes
@@ -2740,6 +2838,7 @@ impl InputDispatcher {
             click_count,
             drag_threshold: self.drag_threshold(),
             key_code,
+            state: matches!(event, InputEvent::PointerMove { .. }).then(|| self.state.clone()),
             ..EventContext::new(event, target)
         };
         let phases = path
@@ -3206,6 +3305,7 @@ impl InputDispatcher {
             }
         }
         let _unwinding = Unwinding(&self.state);
+        self.flush_deferred_drag_end();
         if let Some(held) = modifiers {
             self.state.borrow_mut().modifiers = held;
         }
@@ -3528,7 +3628,7 @@ impl InputDispatcher {
         };
         let mut prevented = false;
         if let Some(id) = target {
-            let ctx = self.route_pointer(
+            let mut ctx = self.route_pointer(
                 scene,
                 id,
                 event.clone(),
@@ -3571,10 +3671,10 @@ impl InputDispatcher {
                         turn: 0.,
                     });
             }
-            if let Some((source, payload, pressed_at)) = ctx.drag_request.clone()
-                && let InputEvent::PointerMove { x, y } = event
+            if let InputEvent::PointerMove { x, y } = event
+                && let Some(request) = ctx.drag_request.take()
             {
-                self.begin_drag(scene, source, payload, x, y, pressed_at.unwrap_or((x, y)));
+                self.begin_drag(scene, request, (x, y), ctx.pending_drag_guard.take());
             }
             if let Some(taker) = ctx.take_pointer {
                 let (pressed, captured) = {
@@ -4969,7 +5069,6 @@ mod disabled_observer_tests {
 
 #[path = "input_drag.rs"]
 mod drag;
-pub(crate) use drag::starting_drag;
 pub use drag::{DragEnded, DragEvent, DragItem, DragPhase, DragState, DraggedText, SPRING_DELAY};
 
 #[cfg(test)]

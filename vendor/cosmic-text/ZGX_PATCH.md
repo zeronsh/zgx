@@ -525,13 +525,51 @@ fallbacks, `scanned`, codepoint support, weight axes, monospace ids, the
 parsed-font table). Walked when asked; nothing is counted as text shapes.
 zgx-gpu's `shaping_counts_the_buffers_and_caches_it_keeps` checks it.
 
+## A face's own line metrics (zgx-cosmic-text 0.19.15)
+
+`Font::line_metrics`: ascent, descent and line gap over units per em, as
+Chrome reads them for CSS's `normal` line height: `hhea` on macOS, and
+elsewhere skrifa's metrics (OS/2's typographic ones where `USE_TYPO_METRICS`
+is set, else `hhea`), as FreeType gives Chrome. `FontSystem::primary_font`:
+the face a family's first character would take (its first face, or the
+first fallback for a family with none installed, through the matches shaping
+keeps), and `FontSystem::primary_line_metrics` that face's metrics cached by
+family, weight and style. `FontSystem::primary_line_pitch` keeps the pitch a
+caller works out from them by a `PitchKey`, two words compared as they are
+(the caller's packing of size, weight and style, and a named family's name
+by its `Arc<str>`'s address, which the kept pitch holds), and
+`FontSystem::kept_line_pitch` reads it back: a layout checks the key it last
+found, or looks through a dense array of keys, and the family, attrs and
+name (`PitchAsk`) are asked for only where a key isn't kept, a copy of a
+name not seen before found by its letters. Each cache holds at most 64 and
+is forgotten in `db_mut`. zgx-text's `line_pitch_is_the_fonts_own`,
+`a_kept_pitch_is_the_familys_by_name` and
+`line_pitch_on_macos_is_chromes` check them.
+
+
+## A line's strut (zgx-cosmic-text 0.20.0)
+
+`LayoutRunIter::last_strut`: the ascent, descent and line height of the text
+of the line `next` last gave, its own (`max_ascent`, `max_descent`, its
+height). Asked of the iterator, not kept on each run, so walking lines pays
+nothing for it. zgx-gpu places each line's baseline from it at its own
+scale, as CSS does in device pixels (the ascent and descent each rounded, the
+half leading above floored: zgx-text's `Baselines`). A CSS line box
+(`inline_line_box`) is marked `LayoutLine::css_box` and has no strut: its
+baseline stays where layout put it. The flag sits in the line's padding, as
+any more would make every line larger and each copy of one longer.
+
 ## The platform's fallback, tracked
 
 `FontSystem::set_platform_fallback` installs a platform's own choice of face
 for a character a run's face lacks; `FontFallbackIter` asks it after the
 run's family and before the fallback lists (`platform_face`), for the word's
-non-ASCII characters, once a character, weight and size
-(`FontSystem::platform_faces`, forgotten with the database). It gives a face
+non-ASCII characters, once a character, weight, size and run face
+(`FontSystem::platform_faces`, forgotten with the database). It is given the
+run's own face (the one its family's query picked; none for a family not
+installed), which the platform's search starts from, as Blink's does from
+the run's font: Core Text's cascade from an app's font differs from the
+system font's. It gives a face
 by PostScript name and file: the file is loaded if the database lacks it,
 and a variable face's named instance (Core Text's
 `.CJKSymbolsFallbackSC-Medium`) is found as the face it instances, in the
@@ -541,13 +579,13 @@ no face of its own takes its scripts' fallback from `first_fallback` only
 when the platform has no face for its characters, which go by characters,
 not scripts.
 
-A face the platform's fallback gave is tracked: its `trak` table applies at
-the optical size (pixels) as harfrust's point size (`Font::new_at`'s
-`track`), as Chrome's advances in those faces include it, and it is an
-instance a size (`Font::sized`). Other faces with a `trak` table (SF) are
-not tracked yet, though Chrome tracks them as HarfBuzz does: SF's tracking
-is a change of its own, which moves Latin text. Instances a size, tracked or
-with an optical size axis,
+A face with a `trak` table (and `STAT`, no `sbix`) is tracked: the table
+applies at the optical size (pixels) as harfrust's point size
+(`Font::new_at`), as Chrome's advances include it, HarfBuzz applying it
+where Chrome shapes: SF (system-ui) and the faces the platform's fallback
+gives alike. Without a point size harfrust takes 12, where SF's tracking
+is 0, so SF matched Chrome at 12 px alone. A tracked face is an instance a
+size (`Font::sized`). Instances a size, tracked or with an optical size axis,
 are kept at most `SIZES` a face and weight, the size farthest from the one
 made going (`load_font_at`, out of line: a hit is the lookup it was, and
 the font system is one pointer larger than it was, the platform's state
@@ -560,3 +598,22 @@ A record separator (U+001E) ends a line as a line feed does (`LineEnding::Rs`,
 `LineIter`): an editor's own break inside one of its lines (a note's soft
 break, a table cell's line), so the text's lines stay the editor's and a
 line can show several rows.
+
+A glyph's hinted outline is kept by glyph and size (`Hinted` in
+`swash.rs`), so a glyph rasterized again, at another subpixel place or after
+its image was dropped, is drawn from it, not scaled and hinted again:
+hinting moves points the same at every place, the place's offset applying
+after. Its image is the one `Render` draws, byte for byte (zgx-text's
+`each_place_is_drawn_from_one_hinted_outline_as_by_itself`). Colour,
+bitmap, thickened, slanted and pixel-font glyphs aren't kept. The map is
+made by the first glyph kept, holds at most 2,048 outlines, and is dropped
+by `SwashCache::release_hinted` (zgx-gpu's `trim`, a renderer at rest).
+
+Up to 32 shape plans are kept (`NUM_SHAPE_PLANS`), not 6, first made first
+dropped as before. A feed in several scripts, faces and feature sets (a chat
+in Latin, CJK, Cyrillic and Devanagari, with bold and code) uses about 94
+plans; with 6 kept its next words kept wanting the plans just pushed out,
+and zgx's startup bench made 600 (7% of its start). At 32 it makes 121 (64
+make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
+plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
+held 9 KB. `FontSystem::shape_plans_made` counts them for a test.

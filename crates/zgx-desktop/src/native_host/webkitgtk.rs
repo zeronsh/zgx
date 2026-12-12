@@ -134,7 +134,8 @@ fn started() -> bool {
                 let _ = sender.send(ready);
                 if ready {
                     // SAFETY: GDK's error trap and GTK's main loop, on its
-                    // thread; it never returns. The trap stays: on X11, GDK
+                    // thread; it returns only at the process's exit
+                    // (`stop_gtk`). The trap stays: on X11, GDK
                     // asks the server about the pages' offscreen windows,
                     // which have none of their own there, and an error
                     // would end the program (GTK's connection is its own:
@@ -143,6 +144,16 @@ fn started() -> bool {
                         (api.gdk_error_trap_push)();
                         (api.gtk_main)();
                     }
+                    // Nothing of GTK's or WebKit's runs here again: the
+                    // process is exiting, and its teardown has them alone.
+                    let (stopped, told) = &STOPPED;
+                    *stopped
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+                    told.notify_all();
+                    loop {
+                        std::thread::park();
+                    }
                 }
             });
         let ready = thread.is_ok() && receiver.recv().unwrap_or(false);
@@ -150,8 +161,56 @@ fn started() -> bool {
             eprintln!("zgx: web views unavailable: GTK found no display");
         }
         LIVE.store(ready, std::sync::atomic::Ordering::Relaxed);
+        if ready {
+            // Registered after GTK's and WebKit's own exit handlers, so run
+            // before them (exit runs them last first).
+            // SAFETY: `stop_at_exit` is a C function taking nothing.
+            unsafe { libc::atexit(stop_at_exit) };
+        }
         ready
     })
+}
+
+/// Whether GTK's thread has left its loop for good (`stop_gtk`).
+static STOPPED: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+/// How long the process's exit waits for GTK's thread to stop.
+const STOP_AT_MOST: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// At the process's exit (`std::process::exit`, or `main` returning), with
+/// pages live or not: GTK's thread stops first. Exit runs the libraries'
+/// teardown (WebKit's, GLib's, Mesa's statics) on the exiting thread, and
+/// GTK's thread, still in its loop, ran WebKit on what they freed: the
+/// web-view-schemes probe died of SIGSEGV after its last check
+/// (47942060415).
+extern "C" fn stop_at_exit() {
+    stop_gtk(STOP_AT_MOST);
+}
+
+/// Ends GTK's loop and waits up to `at_most` for its thread to leave it,
+/// for good (it parks): whether it did. Called on GTK's own thread (a page's
+/// callback exiting the process), there is no loop to wait for: false.
+fn stop_gtk(at_most: std::time::Duration) -> bool {
+    if std::thread::current().name() == Some("zgx-webkitgtk") {
+        return false;
+    }
+    let (stopped, told) = &STOPPED;
+    let lock = || {
+        stopped
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    };
+    if !*lock() {
+        on_gtk(|_| {
+            if let Some(api) = gtk::api() {
+                // SAFETY: on GTK's thread, inside its loop (a job).
+                unsafe { (api.gtk_main_quit)() };
+            }
+        });
+    }
+    let (done, _) = told
+        .wait_timeout_while(lock(), at_most, |stopped| !*stopped)
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *done
 }
 
 /// Run `job` on GTK's thread, at its loop's next turn.
@@ -430,10 +489,19 @@ struct Page {
     /// The link last reported under the pointer (`on_mouse_target`).
     hovered: RefCell<Option<String>>,
     html: RefCell<Option<(String, Option<String>)>>,
+    /// The address the app last loaded (`Command::LoadUrl`) until it
+    /// commits, and how often it was loaded again after a cancel no one
+    /// asked for (`on_load_failed`); `retrying` while that load's own end
+    /// and the next one's start are the app's one navigation.
+    asked: Rc<RefCell<Option<(String, u8)>>>,
+    retrying: Rc<Cell<bool>>,
     /// The app's zoom of the page, and device pixels a point.
     zoom: Cell<(f64, f64)>,
     decisions: RefCell<HashMap<u64, Ptr>>,
     next_decision: Cell<u64>,
+    /// Credentials challenges the app answers (`on_authenticate`), held
+    /// (a reference each) until `Command::Authenticate`.
+    challenges: RefCell<HashMap<u64, Ptr>>,
     new_windows: bool,
     nonce: String,
     /// Buttons held, as GDK's state mask.
@@ -689,9 +757,12 @@ impl Gtk {
                 hovered: RefCell::new(None),
                 draw_queued: Cell::new(false),
                 html: RefCell::new(None),
+                asked: Rc::default(),
+                retrying: Rc::default(),
                 zoom: Cell::new((1., 1.)),
                 decisions: RefCell::new(HashMap::new()),
                 next_decision: Cell::new(0),
+                challenges: RefCell::new(HashMap::new()),
                 new_windows: spec.new_windows,
                 nonce,
                 buttons: Cell::new(0),
@@ -758,6 +829,22 @@ impl Gtk {
                     false,
                 );
             }
+            connect(
+                api,
+                view,
+                "load-failed-with-tls-errors",
+                handler(on_tls_errors as *const ()),
+                data,
+                false,
+            );
+            connect(
+                api,
+                view,
+                "authenticate",
+                handler(on_authenticate as *const ()),
+                data,
+                false,
+            );
             connect(
                 api,
                 view,
@@ -983,6 +1070,11 @@ impl Gtk {
             for (_, decision) in page.decisions.borrow_mut().drain() {
                 (api.webkit_policy_decision_ignore)(decision);
                 (api.g_object_unref)(decision);
+            }
+            // Challenges the app never answered: cancelled.
+            for (_, request) in page.challenges.borrow_mut().drain() {
+                (api.webkit_authentication_request_cancel)(request);
+                (api.g_object_unref)(request);
             }
             page.forget_images();
             page.choose(None);
@@ -1679,6 +1771,21 @@ impl Page {
         // strings live through each call.
         unsafe {
             let view = self.view;
+            // Another navigation of the app's: no load made again for the
+            // last (`on_load_failed`).
+            if matches!(
+                command,
+                Command::LoadUrl(_)
+                    | Command::LoadHtml { .. }
+                    | Command::Reload
+                    | Command::Stop
+                    | Command::GoBack
+                    | Command::GoForward
+                    | Command::GoToHistory(_)
+            ) {
+                self.asked.replace(None);
+                self.retrying.set(false);
+            }
             match command {
                 Command::LoadUrl(url) => {
                     self.html.replace(None);
@@ -1688,6 +1795,7 @@ impl Page {
                         url
                     };
                     (api.webkit_web_view_load_uri)(view, c(&url).as_ptr());
+                    self.asked.replace(Some((url, 0)));
                 }
                 Command::LoadHtml { html, base_url } => {
                     let base = base_url.as_deref().map(c);
@@ -1903,6 +2011,37 @@ impl Page {
                     );
                     (api.gtk_clipboard_set_text)(clipboard, c(&text).as_ptr(), -1);
                     GTK.with(|gtk| *gtk.clipboard.borrow_mut() = text);
+                }
+                Command::Authenticate {
+                    challenge,
+                    credentials,
+                } => {
+                    if let Some(request) = self.challenges.borrow_mut().remove(&challenge) {
+                        match credentials {
+                            Some((user, password)) => {
+                                // WEBKIT_CREDENTIAL_PERSISTENCE_NONE: stored nowhere
+                                // (libsoup still reuses it for the server this session).
+                                let credential = (api.webkit_credential_new)(
+                                    c(&user).as_ptr(),
+                                    c(&password).as_ptr(),
+                                    0,
+                                );
+                                (api.webkit_authentication_request_authenticate)(
+                                    request, credential,
+                                );
+                                (api.webkit_credential_free)(credential);
+                            }
+                            // Without credentials: the request goes on to the
+                            // server's refusal, which the page shows, as a
+                            // browser's cancelled dialog does (`_cancel` would
+                            // abort the whole load and keep the last page).
+                            None => (api.webkit_authentication_request_authenticate)(
+                                request,
+                                std::ptr::null_mut(),
+                            ),
+                        }
+                        (api.g_object_unref)(request);
+                    }
                 }
                 Command::Decide { decision, allowed } => {
                     if let Some(decision) = self.decisions.borrow_mut().remove(&decision) {
@@ -2304,15 +2443,21 @@ impl Page {
                 }
             }
             Ime::Commit(text) => {
-                if !std::mem::take(&mut *self.preedit.borrow_mut()).0.is_empty() {
-                    emit(c"preedit-changed");
-                    emit(c"preedit-finished");
-                }
+                let composing = !std::mem::take(&mut *self.preedit.borrow_mut()).0.is_empty();
                 let text = c(&text);
                 // SAFETY: as above, with the signal's one string argument.
+                // Committed first, as GTK's own input methods do (the UI
+                // thread held the empty preedit winit sent before it,
+                // `CompositionEnd`): WebKit confirms the composition with the
+                // text (one compositionend carrying it), and the end after
+                // changes nothing.
                 unsafe {
                     (api.g_signal_emit_by_name)(self.im, c"committed".as_ptr(), text.as_ptr())
                 };
+                if composing {
+                    emit(c"preedit-changed");
+                    emit(c"preedit-finished");
+                }
             }
         }
     }
@@ -2632,6 +2777,13 @@ unsafe extern "C" fn on_load_changed(_: Ptr, event: c_int, data: Ptr) {
     // SAFETY: GTK passes this handler's page.
     let page = unsafe { page(data) };
     let url = page.uri();
+    // A load made again (`on_load_failed`): its failure's end and the new
+    // one's start aren't the app's to hear.
+    if page.retrying.get() && (event == 0 || event == 3) {
+        page.retrying.set(event == 3);
+        page.report(true);
+        return;
+    }
     match event {
         // WEBKIT_LOAD_STARTED.
         0 => page.post(move |web| {
@@ -2640,6 +2792,7 @@ unsafe extern "C" fn on_load_changed(_: Ptr, event: c_int, data: Ptr) {
         }),
         // WEBKIT_LOAD_COMMITTED: a new document, whose images come anew.
         2 => {
+            page.asked.replace(None);
             page.forget_images();
             page.post(move |web| web.emit(WebViewEvent::NavigationCommitted { url }))
         }
@@ -2658,22 +2811,94 @@ unsafe extern "C" fn on_load_changed(_: Ptr, event: c_int, data: Ptr) {
         page.report_plug();
     }
 }
+/// `page`'s `url` loaded again in `after` milliseconds (on GTK's thread,
+/// not inside a signal of the load it replaces), unless another navigation
+/// came first: the app's (`asked` changed) or the page's (its start ended
+/// `retrying`).
+fn load_after(page: &Page, url: &str, after: u32) {
+    let api = gtk::api().expect("GTK runs");
+    type Later = (
+        Ptr,
+        String,
+        Rc<RefCell<Option<(String, u8)>>>,
+        Rc<Cell<bool>>,
+        u8,
+    );
+    unsafe extern "C" fn load(data: Ptr) -> gtk::gboolean {
+        let api = gtk::api().expect("GTK runs");
+        // SAFETY: the box made below, taken back once here.
+        let (view, url, asked, retrying, tries) = *unsafe { Box::from_raw(data as *mut Later) };
+        let wanted = retrying.get()
+            && asked
+                .borrow()
+                .as_ref()
+                .is_some_and(|(asked, now)| *asked == url && *now == tries);
+        // SAFETY: the view referenced below, live until released here.
+        unsafe {
+            if wanted {
+                (api.webkit_web_view_load_uri)(view, c(&url).as_ptr());
+            }
+            (api.g_object_unref)(view);
+        }
+        0
+    }
+    let tries = page.asked.borrow().as_ref().map_or(0, |(_, tries)| *tries);
+    let later: Box<Later> = Box::new((
+        // SAFETY: the page's live view, referenced for the callback.
+        unsafe { (api.g_object_ref)(page.view) },
+        url.to_owned(),
+        page.asked.clone(),
+        page.retrying.clone(),
+        tries,
+    ));
+    // SAFETY: `load` takes back the box it's given.
+    unsafe { (api.g_timeout_add_full)(0, after, load, Box::into_raw(later) as Ptr, None) };
+}
 unsafe extern "C" fn on_load_failed(
     _: Ptr,
-    _: c_int,
+    event: c_int,
     uri: *const c_char,
     error: *const gtk::GError,
     data: Ptr,
 ) -> gtk::gboolean {
+    let api = gtk::api().expect("GTK runs");
     // SAFETY: GTK passes the failing URI, the error and this handler's page.
-    let (page, url, message, code) = unsafe {
+    let (page, url, message, code, domain) = unsafe {
         (
             page(data),
             string(uri),
             string((*error).message),
             (*error).code,
+            (*error).domain,
         )
     };
+    // G_IO_ERROR_CANCELLED, as the app's load began (WEBKIT_LOAD_STARTED):
+    // no one cancelled it (the app's stop, or a new navigation, is
+    // WebKit's 302 below). WebKit opens a connection for each load the app
+    // makes ahead of it, which the load takes over while it's still being
+    // made; a certificate that connection's own check refuses cancels it,
+    // and the load with it, instead of failing on the certificate (9% of
+    // loads of an untrusted server on a loaded runner, Dec 10). Loaded
+    // again, at once and then further apart: the next load may be cancelled
+    // as well, likelier each time while the machine is as slow (12 loads of
+    // 150 needed a second, 2 a third, 1 a fourth).
+    // SAFETY: a static string.
+    let io = unsafe { (api.g_quark_from_static_string)(c"g-io-error-quark".as_ptr()) };
+    let again = (event == 0 && domain == io && code == 19)
+        .then(|| match page.asked.borrow_mut().as_mut() {
+            Some((asked, tries)) if *asked == url && *tries < 5 => {
+                let after = if *tries == 0 { 0 } else { 100 << *tries };
+                *tries += 1;
+                Some(after)
+            }
+            _ => None,
+        })
+        .flatten();
+    if let Some(after) = again {
+        page.retrying.set(true);
+        load_after(page, &url, after);
+        return 1;
+    }
     // WEBKIT_NETWORK_ERROR_CANCELLED (a new navigation replaced it), and
     // WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE (a policy
     // cancelled it, or a download).
@@ -2806,6 +3031,105 @@ unsafe extern "C" fn on_decide_policy(
             }
         });
     });
+    1
+}
+/// A load failed on its server's certificate: the app hears it. WebKitGTK
+/// could only load past it by trusting the certificate for the host for the
+/// rest of the session, so it can't proceed (`can_proceed` false), and the
+/// load stays failed as WebKit fails it.
+unsafe extern "C" fn on_tls_errors(
+    _: Ptr,
+    uri: *const c_char,
+    _: Ptr,
+    errors: c_uint,
+    data: Ptr,
+) -> gtk::gboolean {
+    // SAFETY: GTK passes the failing URI (valid for the call) and this
+    // handler's page.
+    let (page, url) = unsafe { (page(data), string(uri)) };
+    let error = tls_errors(errors);
+    page.post(move |web| {
+        let host = zgx::web_view::site_host(&url).unwrap_or_default();
+        web.certificate_error(
+            zgx::web_view::CertificateError::new(url, host, error, false),
+            zgx::web_view::CertificateResponder::new(false, |_| {}),
+        );
+    });
+    // WebKit's own handling: the load fails.
+    0
+}
+/// GLib's `GTlsCertificateFlags` in words.
+fn tls_errors(flags: c_uint) -> String {
+    let named = [
+        (1, "unknown issuer"),
+        (2, "wrong host"),
+        (4, "not yet valid"),
+        (8, "expired"),
+        (16, "revoked"),
+        (32, "insecure"),
+        (64, "invalid"),
+    ];
+    let words: Vec<&str> = named
+        .iter()
+        .filter(|(bit, _)| flags & bit != 0)
+        .map(|(_, word)| *word)
+        .collect();
+    if words.is_empty() {
+        "invalid".into()
+    } else {
+        words.join(", ")
+    }
+}
+/// A server asks for credentials: the app's handler answers, or cancels.
+unsafe extern "C" fn on_authenticate(_: Ptr, request: Ptr, data: Ptr) -> gtk::gboolean {
+    let api = gtk::api().expect("GTK runs");
+    // SAFETY: the request GTK passes, read now and kept with a reference
+    // until the app answers (`Command::Authenticate`); this handler's page.
+    let (page, challenge) = unsafe {
+        let page = page(data);
+        let scheme = match (api.webkit_authentication_request_get_scheme)(request) {
+            2 => "basic",
+            3 => "digest",
+            4 => "form",
+            5 => "ntlm",
+            6 => "negotiate",
+            7 | 9 => "client-certificate",
+            8 => "server-trust",
+            _ => "default",
+        };
+        let challenge = zgx::web_view::AuthChallenge::new(
+            page.uri(),
+            string((api.webkit_authentication_request_get_host)(request)),
+            string((api.webkit_authentication_request_get_realm)(request)),
+            scheme,
+            (api.webkit_authentication_request_is_for_proxy)(request) != 0,
+            (api.webkit_authentication_request_is_retry)(request) != 0,
+        );
+        (api.g_object_ref)(request);
+        (page, challenge)
+    };
+    let id = page.next_decision.get() + 1;
+    page.next_decision.set(id);
+    page.challenges.borrow_mut().insert(id, request);
+    let page_id = page.id;
+    deliver(move || {
+        let answer = move |credentials: Option<(String, String)>| {
+            on_gtk(move |gtk| {
+                if let Some(page) = gtk.page(page_id) {
+                    page.run(Command::Authenticate {
+                        challenge: id,
+                        credentials,
+                    });
+                }
+            });
+        };
+        let responder = zgx::web_view::AuthResponder::new(answer);
+        match ui_page(page_id).and_then(|page| page.web.upgrade()) {
+            Some(web) => web.auth_challenge(challenge, responder),
+            None => responder.cancel(),
+        }
+    });
+    // Answered (later): WebKit shows no dialog of its own.
     1
 }
 unsafe extern "C" fn on_terminated(_: Ptr, reason: c_int, data: Ptr) {
@@ -4220,6 +4544,12 @@ enum Command {
         decision: u64,
         allowed: bool,
     },
+    /// A credentials challenge answered: a user name and password, or
+    /// cancelled.
+    Authenticate {
+        challenge: u64,
+        credentials: Option<(String, String)>,
+    },
     /// An item of the `<select>` popup chosen, or none: it closed.
     Choose(Option<u32>),
     /// zgx's clipboard text, for a paste (`BRIDGED`).
@@ -4366,10 +4696,45 @@ pub(crate) fn accessibility_sent() {
     }
 }
 
+/// The end of a page's composition, held on the UI thread to the end of the
+/// loop's turn. winit empties the preedit just before it commits, in the
+/// same turn (one Wayland `done`, one X11 key press). Sent in that order,
+/// WebKit set an empty composition (the page's compositionend with no text,
+/// its field emptied) and then inserted the commit with a second
+/// compositionend; held on GTK's side, the end raced the commit there (a
+/// loaded machine let GTK's loop go idle between the two). Here the events
+/// are in order: a commit goes alone, and GTK's side ends the composition
+/// after it, as GTK's own input methods order them; anything else the page
+/// is sent, or the turn's end (`end_compositions`), sends the end first.
+#[derive(Default)]
+struct CompositionEnd {
+    held: bool,
+}
+impl CompositionEnd {
+    /// Holds `ime` if it empties the preedit (an end, or nothing composing):
+    /// `true` if held.
+    fn hold(&mut self, ime: &Ime) -> bool {
+        let end = matches!(ime, Ime::Preedit(text, _) if text.is_empty());
+        self.held |= end;
+        end
+    }
+    /// Whether the held end goes before `command`: not before a commit,
+    /// which ends the composition with its text.
+    fn before(&mut self, command: &Command) -> bool {
+        std::mem::take(&mut self.held) && !matches!(command, Command::Ime(Ime::Commit(_)))
+    }
+    /// The turn's end: whether the held end goes now.
+    fn take(&mut self) -> bool {
+        std::mem::take(&mut self.held)
+    }
+}
+
 struct UiPage {
     id: u64,
     /// Commands kept back while focus enters the page (`Hold`).
     held: RefCell<Hold<Command>>,
+    /// A composition's end, until the loop's turn ends (`CompositionEnd`).
+    ending: RefCell<CompositionEnd>,
     web: WeakWebView,
     gpu: zgx::gpu_view::GpuView,
     schemes: Vec<SchemeHandler>,
@@ -4455,8 +4820,21 @@ impl UiPage {
         }
     }
     fn send(&self, command: Command) {
+        if self.ending.borrow_mut().before(&command) {
+            self.pass(Command::Ime(Ime::Preedit(String::new(), 0)));
+        }
+        self.pass(command);
+    }
+    fn pass(&self, command: Command) {
         if let Some(command) = self.held.borrow_mut().pass(command) {
             self.run_on_gtk(command);
+        }
+    }
+    /// An input method's event: an emptied preedit held to the turn's end
+    /// (`CompositionEnd`), the rest sent.
+    fn ime(&self, ime: Ime) {
+        if !self.ending.borrow_mut().hold(&ime) {
+            self.send(Command::Ime(ime));
         }
     }
     fn run_on_gtk(&self, command: Command) {
@@ -4997,6 +5375,7 @@ fn backend(
         dragging: RefCell::new(None),
         exporting: RefCell::new(None),
         held: RefCell::new(Hold::default()),
+        ending: RefCell::default(),
     });
     let spec = Spec {
         id: web.id(),
@@ -5500,8 +5879,41 @@ pub(crate) fn page_ime(ui: &Ui, target: Option<NodeId>, event: &winit::event::Im
         }
         winit::event::Ime::Commit(text) => Ime::Commit(text.clone()),
     };
-    page.send(Command::Ime(ime));
+    page.ime(ime);
+    #[cfg(debug_assertions)]
+    ime_gap();
     true
+}
+/// The loop's turn is over: compositions whose end an input method sent
+/// in it, and no commit after, end now (`CompositionEnd`).
+pub(crate) fn end_compositions() {
+    if !live() {
+        return;
+    }
+    let pages: Vec<_> =
+        UI_PAGES.with(|pages| pages.borrow().values().filter_map(Weak::upgrade).collect());
+    for page in pages {
+        if page.ending.borrow_mut().take() {
+            page.pass(Command::Ime(Ime::Preedit(String::new(), 0)));
+        }
+    }
+}
+/// After each input method event a page takes, in a test of a loaded
+/// machine (`ZGX_WEBKITGTK_IME_GAP_MS`), the UI thread waits that long: GTK's
+/// loop runs what it was sent before the next event is (a commit after the
+/// preedit's end). Debug builds only (the probes').
+#[cfg(debug_assertions)]
+fn ime_gap() {
+    static GAP: OnceLock<u64> = OnceLock::new();
+    let gap = *GAP.get_or_init(|| {
+        std::env::var("ZGX_WEBKITGTK_IME_GAP_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .unwrap_or(0)
+    });
+    if gap > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(gap));
+    }
 }
 
 /// The GDK key value of a key as the layout made it.
@@ -5794,6 +6206,129 @@ struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> 
 mod tests {
     use super::*;
 
+    /// Exiting the process with a page live and running script never dies
+    /// on a signal: GTK's thread leaves WebKit, within the bound, before
+    /// the libraries' teardown (`stop_at_exit`). Each try is a process of
+    /// its own (this test, run again); five tries, as the crash came
+    /// rarely. Each exit is timed, from just before `process::exit` until
+    /// the process is gone, against one that never started GTK (which has
+    /// no handler to run) and one whose GTK thread is stuck (the bound).
+    /// Needs a display (CI runs it under Xvfb); skipped without one.
+    #[test]
+    fn exiting_with_a_live_page_stops_gtk_first() {
+        const CHILD: &str = "ZGX_WEBKITGTK_EXIT_CHILD";
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+        };
+        if let Some(mode) = std::env::var_os(CHILD) {
+            let exit = || {
+                use std::io::Write;
+                println!("EXIT-CHILD exiting at {}", now().as_nanos());
+                let _ = std::io::stdout().flush();
+                std::process::exit(0)
+            };
+            if mode == "bare" {
+                exit();
+            }
+            if !started() {
+                println!("EXIT-CHILD no display");
+                std::process::exit(0);
+            }
+            let (sender, receiver) = std::sync::mpsc::channel();
+            on_gtk(move |_| {
+                let api = gtk::api().expect("GTK runs");
+                // SAFETY: on GTK's thread: a WebKit view in an offscreen
+                // window, kept until the process ends, loading a page
+                // whose script runs on until then.
+                unsafe {
+                    let window = page_window(api);
+                    let view = (api.g_object_new)(
+                        (api.webkit_web_view_get_type)(),
+                        std::ptr::null::<c_char>(),
+                    );
+                    (api.gtk_container_add)(window, view);
+                    (api.gtk_widget_show_all)(window);
+                    let html = c"<script>setInterval(() => { document.title = Math.random() }, 1)</script>";
+                    (api.webkit_web_view_load_html)(view, html.as_ptr(), c"about:blank".as_ptr());
+                }
+                let _ = sender.send(());
+            });
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("GTK made the page");
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            if mode == "stop" {
+                let start = std::time::Instant::now();
+                let stopped = stop_gtk(STOP_AT_MOST);
+                println!("EXIT-CHILD stopped {stopped} in {:?}", start.elapsed());
+                assert!(stop_gtk(std::time::Duration::ZERO), "stopped stays stopped");
+            }
+            if mode == "blocked" {
+                // GTK's thread busy past the bound when the process exits.
+                on_gtk(|_| std::thread::sleep(std::time::Duration::from_secs(10)));
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            exit();
+        }
+        let run = |mode: &str| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "native_host::webkitgtk::tests::exiting_with_a_live_page_stops_gtk_first",
+                ])
+                .args(["--nocapture", "--test-threads", "1"])
+                .env(CHILD, mode)
+                .output()
+                .expect("the test runs again");
+            let gone = now();
+            let said = String::from_utf8_lossy(&output.stdout).into_owned();
+            let took = said
+                .split("EXIT-CHILD exiting at ")
+                .nth(1)
+                .and_then(|rest| rest.split_whitespace().next()?.parse::<u128>().ok())
+                .map(|at| std::time::Duration::from_nanos((gone.as_nanos() - at) as u64));
+            (output, said, took)
+        };
+        let (stopped, said, _) = run("stop");
+        if said.contains("EXIT-CHILD no display") {
+            eprintln!("skipped: no display");
+            return;
+        }
+        assert!(stopped.status.success(), "{stopped:?}");
+        assert!(
+            said.contains("EXIT-CHILD stopped true"),
+            "GTK's thread stopped in time: {said}"
+        );
+        let times = |mode: &str, tries: usize| {
+            (0..tries)
+                .map(|_| {
+                    let (exited, _, took) = run(mode);
+                    assert!(
+                        exited.status.success(),
+                        "exit ({mode}): {:?}\n{}",
+                        exited.status,
+                        String::from_utf8_lossy(&exited.stderr)
+                    );
+                    took.expect("the child said when it exited")
+                })
+                .collect::<Vec<_>>()
+        };
+        let bare = times("bare", 5);
+        let live = times("exit", 5);
+        let blocked = times("blocked", 1);
+        eprintln!("exit took: no web view {bare:?}; a live page {live:?}; GTK stuck {blocked:?}");
+        assert!(
+            blocked[0] >= STOP_AT_MOST,
+            "a stuck GTK thread is waited for, up to the bound"
+        );
+        assert!(
+            blocked[0] < STOP_AT_MOST + std::time::Duration::from_secs(3),
+            "and no longer: {blocked:?}"
+        );
+    }
+
     /// Commands sent as focus enters a page (its focus, the Tab into it,
     /// keys typed meanwhile) are kept back and then sent all, in order;
     /// once released, they pass straight through.
@@ -5809,6 +6344,86 @@ mod tests {
         assert_eq!(hold.release(), vec![2, 3, 4, 5, 6]);
         assert_eq!(hold.release(), Vec::<i32>::new());
         assert_eq!(hold.pass(7), Some(7));
+    }
+
+    /// What a page's GTK side is sent for each event of a turn, and at its
+    /// end, as `UiPage::ime`, `send` and `end_compositions` send them.
+    fn sent(turns: Vec<Vec<Command>>) -> Vec<String> {
+        let mut end = CompositionEnd::default();
+        let mut sent = Vec::new();
+        let send = |command: &Command, sent: &mut Vec<String>| {
+            sent.push(match command {
+                Command::Ime(Ime::Preedit(text, _)) if text.is_empty() => "end".to_owned(),
+                Command::Ime(Ime::Preedit(text, _)) => format!("preedit {text}"),
+                Command::Ime(Ime::Commit(text)) => format!("commit {text}"),
+                Command::Focus(focus) => format!("focus {focus}"),
+                _ => "other".to_owned(),
+            })
+        };
+        for turn in turns {
+            for command in turn {
+                if let Command::Ime(ime) = &command
+                    && end.hold(ime)
+                {
+                    continue;
+                }
+                if end.before(&command) {
+                    send(&Command::Ime(Ime::Preedit(String::new(), 0)), &mut sent);
+                }
+                send(&command, &mut sent);
+            }
+            if end.take() {
+                send(&Command::Ime(Ime::Preedit(String::new(), 0)), &mut sent);
+            }
+        }
+        sent
+    }
+    fn preedit(text: &str) -> Command {
+        Command::Ime(Ime::Preedit(text.into(), 0))
+    }
+    fn commit(text: &str) -> Command {
+        Command::Ime(Ime::Commit(text.into()))
+    }
+
+    /// winit empties the preedit just before it commits, in one turn: the
+    /// commit goes alone (GTK's side ends the composition after it, one
+    /// compositionend carrying the text), however late the UI thread sends
+    /// it. A preedit emptied with nothing after it (Escape) ends at the
+    /// turn's end; a key or the focus after it in the same turn finds it
+    /// ended first.
+    #[test]
+    fn a_composition_ends_once_with_its_commit_and_otherwise_at_the_turns_end() {
+        assert_eq!(
+            sent(vec![
+                vec![preedit("ni hao")],
+                vec![preedit("你好")],
+                vec![preedit(""), commit("你好")],
+            ]),
+            ["preedit ni hao", "preedit 你好", "commit 你好"],
+        );
+        assert_eq!(
+            sent(vec![
+                vec![preedit("ni")],
+                vec![preedit("")],
+                vec![preedit("n")]
+            ]),
+            ["preedit ni", "end", "preedit n"],
+        );
+        assert_eq!(
+            sent(vec![
+                vec![preedit("ni")],
+                vec![preedit(""), Command::Focus(false)],
+            ]),
+            ["preedit ni", "end", "focus false"],
+        );
+        // A commit and the next composition's first preedit, in one done.
+        assert_eq!(
+            sent(vec![
+                vec![preedit("ni")],
+                vec![preedit(""), commit("你"), preedit("h")],
+            ]),
+            ["preedit ni", "commit 你", "preedit h"],
+        );
     }
 
     /// With no frame to send accessibility (an idle window), the held

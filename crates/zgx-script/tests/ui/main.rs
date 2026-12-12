@@ -122,6 +122,8 @@ mod measure_text;
 mod mentions;
 #[path = "../modal_focus.rs"]
 mod modal_focus;
+#[path = "../panel_width_auto.rs"]
+mod panel_width_auto;
 #[path = "../pointer_lock.rs"]
 mod pointer_lock;
 #[path = "../pointer_through.rs"]
@@ -170,6 +172,8 @@ mod text_props;
 mod theme;
 #[path = "../transcript_over_composer.rs"]
 mod transcript_over_composer;
+#[path = "../typing_cost.rs"]
+mod typing_cost;
 #[path = "../ui.rs"]
 mod ui;
 #[path = "../ui_controls.rs"]

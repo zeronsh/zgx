@@ -949,6 +949,189 @@ fn drawables_show(host: &objc2_quartz_core::CALayer) -> bool {
     })
 }
 
+/// The host's `CAMetalLayer` sublayer (the drawable layer), if present.
+#[cfg(target_os = "macos")]
+fn drawable_layer(
+    host: &objc2_quartz_core::CALayer,
+) -> Option<objc2::rc::Retained<objc2_quartz_core::CAMetalLayer>> {
+    // SAFETY: the host's live sublayer array, read on the main thread; the
+    // class-name check verifies the sublayer is a `CAMetalLayer`.
+    unsafe { host.sublayers() }.and_then(|subs| {
+        subs.iter().find_map(|sub| {
+            let class = sub.class().name().to_str().unwrap_or("");
+            (class == "CAMetalLayer").then(|| unsafe { objc2::rc::Retained::cast_unchecked(sub) })
+        })
+    })
+}
+
+/// Switching from plain tiles to `CAMetalLayer` drawables must synchronize the
+/// first drawable inside the `CATransaction` that unhides the layer and hides
+/// the tiles (`presentsWithTransaction = true`, not async `commit_presenting`),
+/// clear the layer's contents when hiding it back to tiles so an older frame
+/// can never flash on re-entry, and restore async zero-wait presentation on the
+/// following steady-state drawable frame (for both direct Metal and wgpu).
+#[cfg(target_os = "macos")]
+fn plain_to_drawable_transitions_present_transactionally_without_stale_contents() {
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+
+    let mut window = Window::new(1);
+    window.gpu.debug_present_drawable(true);
+    window.show();
+    // Wait out the initial 500 ms resize settle so drawables are eligible.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+
+    let mut live = 2u32;
+    let render_only = |window: &mut Window, value: u32| {
+        window.live.set(value);
+        window.ui.prepare_frame();
+        let damage = window.ui.scene.borrow_mut().flush().damage;
+        window
+            .gpu
+            .render(&window.ui.scene.borrow(), &damage)
+            .unwrap();
+    };
+    let present_and_check = |window: &mut Window, value: u32, what: &str| {
+        window.gpu.present().unwrap();
+        let shown = window.gpu.shown_pixels().expect("a surface shown").2;
+        assert!(
+            shown == Window::new(value).show(),
+            "{what}, frame {value}: shown pixels differ from drawing whole"
+        );
+    };
+
+    // 1) First plain -> drawable transition (fresh CAMetalLayer, direct Metal).
+    window.gpu.set_full_rate(true);
+    render_only(&mut window, live);
+    assert!(
+        !window.gpu.frame_presents_itself(),
+        "first plain -> drawable frame must wait and present transactionally"
+    );
+    present_and_check(&mut window, live, "initial plain -> drawable");
+    live += 1;
+    let metal_layer = drawable_layer(&window.host).expect("a CAMetalLayer sublayer");
+    assert!(
+        metal_layer.presentsWithTransaction(),
+        "first plain -> drawable frame must present with transaction"
+    );
+    assert!(drawables_show(&window.host), "drawables layer must show");
+
+    // 2) Second drawable frame (steady-state direct Metal): async zero-wait.
+    render_only(&mut window, live);
+    assert!(
+        window.gpu.frame_presents_itself(),
+        "steady-state direct drawable frame should present asynchronously"
+    );
+    present_and_check(&mut window, live, "steady-state direct drawable");
+    live += 1;
+    assert!(
+        !metal_layer.presentsWithTransaction(),
+        "steady-state direct drawable frame should restore async presentation"
+    );
+
+    let queue_before_hide: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&*metal_layer, contents] };
+
+    // 3) drawable -> plain: hides CAMetalLayer while keeping its CAImageQueue
+    // (`contents`) intact so later async `presentDrawable:` calls still reach
+    // the screen.
+    window.gpu.set_full_rate(false);
+    render_only(&mut window, live);
+    assert!(!window.gpu.frame_presents_itself());
+    present_and_check(&mut window, live, "drawable -> plain");
+    live += 1;
+    assert!(!drawables_show(&window.host), "drawables layer must hide");
+    let queue_after_hide: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&*metal_layer, contents] };
+    assert_eq!(
+        queue_after_hide.is_some(),
+        queue_before_hide.is_some(),
+        "hiding the drawable layer must not detach CAMetalLayer's contents/CAImageQueue"
+    );
+
+    // 4) Re-entering plain -> drawable on reused CAMetalLayer (direct Metal).
+    window.gpu.set_full_rate(true);
+    render_only(&mut window, live);
+    assert!(
+        !window.gpu.frame_presents_itself(),
+        "re-entry plain -> drawable must present transactionally"
+    );
+    present_and_check(&mut window, live, "re-entry direct plain -> drawable");
+    live += 1;
+    assert!(
+        metal_layer.presentsWithTransaction(),
+        "re-entry plain -> drawable must present with transaction"
+    );
+
+    // Follow-up steady-state direct drawable restores async presentation.
+    render_only(&mut window, live);
+    assert!(window.gpu.frame_presents_itself());
+    present_and_check(&mut window, live, "re-entry steady-state direct drawable");
+    live += 1;
+    assert!(!metal_layer.presentsWithTransaction());
+
+    // 5) Re-entering plain -> drawable on the wgpu path (e.g. new glyph uploads).
+    window.gpu.set_full_rate(false);
+    render_only(&mut window, live);
+    present_and_check(&mut window, live, "drawable -> plain before wgpu");
+    live += 1;
+
+    window.gpu.set_direct_metal(false);
+    window.gpu.set_full_rate(true);
+    render_only(&mut window, live);
+    assert!(!window.gpu.frame_presents_itself());
+    present_and_check(&mut window, live, "re-entry wgpu plain -> drawable");
+    live += 1;
+    assert!(
+        metal_layer.presentsWithTransaction(),
+        "wgpu plain -> drawable transition must present with transaction"
+    );
+
+    // Follow-up steady-state wgpu drawable restores async presentation (no
+    // PollType::Wait or align_wait stall when layer shaders or blends take wgpu).
+    render_only(&mut window, live);
+    assert!(
+        window.gpu.frame_presents_itself(),
+        "steady-state wgpu drawable frame should present asynchronously"
+    );
+    present_and_check(&mut window, live, "steady-state wgpu drawable");
+    assert!(
+        !metal_layer.presentsWithTransaction(),
+        "steady-state wgpu drawable should restore async presentation"
+    );
+    // `shown_frame().read(...)` must also synchronize with async wgpu drawables.
+    let via_shown_frame = window
+        .gpu
+        .shown_frame()
+        .expect("shown frame")
+        .read(0, 0, u32::MAX, u32::MAX)
+        .expect("pixels")
+        .2;
+    assert!(
+        via_shown_frame == Window::new(live).show(),
+        "shown_frame readback after async wgpu drawable must match drawing whole"
+    );
+
+    // 6) Clearing `present_with_native_views` after a native view closes must
+    // re-enable drawables rather than leaving the window stuck on plain tiles.
+    live += 1;
+    window.gpu.set_direct_metal(true);
+    window.gpu.present_with_native_views(true);
+    render_only(&mut window, live);
+    present_and_check(&mut window, live, "with native view active");
+    assert!(
+        !drawables_show(&window.host),
+        "native views active must show plain tiles"
+    );
+    live += 1;
+    window.gpu.present_with_native_views(false);
+    render_only(&mut window, live);
+    present_and_check(&mut window, live, "after native view cleared");
+    assert!(
+        drawables_show(&window.host),
+        "clearing native views must restore drawables"
+    );
+}
+
 #[cfg(target_os = "macos")]
 fn switches_between_tiles_and_drawables_match_drawing_whole() {
     let mut window = Window::new(1);
@@ -999,8 +1182,17 @@ fn switches_between_tiles_and_drawables_match_drawing_whole() {
         );
         assert!(drawables_show(&window.host), "no drawables after the trim");
     }
-    // A trim while drawables show.
+    // A trim while drawables show hands the shown frame back to a plain tile
+    // and drops the drawable pool so idle windows hold one surface.
     window.gpu.trim();
+    assert!(
+        !drawables_show(&window.host)
+            && !layer_classes(&window.host)
+                .iter()
+                .any(|c| c == "CAMetalLayer"),
+        "a trim on drawables left the drawable pool alive ({:?})",
+        layer_classes(&window.host),
+    );
     for frame in 0..2 {
         check(
             &mut window,
@@ -1231,6 +1423,10 @@ fn main() {
         println!("layer_frames: full-rate frames through drawables match drawing whole");
         switches_between_tiles_and_drawables_match_drawing_whole();
         println!("layer_frames: switches between tiles and drawables match drawing whole");
+        plain_to_drawable_transitions_present_transactionally_without_stale_contents();
+        println!(
+            "layer_frames: plain -> drawable transitions present transactionally without stale contents"
+        );
         a_scroll_under_glass_copies_beside_it_and_matches_drawing_whole();
         println!("layer_frames: a scroll under glass copies beside it and matches drawing whole");
         faded_scrolls_copy_their_interior_and_match_drawing_whole();

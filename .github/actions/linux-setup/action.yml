@@ -1,0 +1,86 @@
+name: Linux job setup
+description: >
+  What every Linux job of ci.yml but perf starts with: disk room, the
+  packages of .github/linux-packages.txt (last month's .debs kept), and the
+  private patched Vulkan loader on LD_LIBRARY_PATH.
+
+inputs:
+  save:
+    description: Save the .debs and the loader when missing from the cache (one job does, so the jobs don't race for one key).
+    default: "false"
+  vulkan:
+    description: Build or restore the private Vulkan loader and put it on LD_LIBRARY_PATH.
+    default: "true"
+
+outputs:
+  packages:
+    description: The package install's outcome (success or failure).
+    value: ${{ steps.linux-packages.outcome }}
+
+runs:
+  using: composite
+  steps:
+    # Room on the disk: a job's target/ reached about 40 GB when Linux ran
+    # as one job, more than some runners have left after their image (two
+    # runs died of a full disk on Oct 31). The image's toolchains no job
+    # runs (Android, .NET, Haskell, Swift, CodeQL, PowerShell: about 28 GB)
+    # go while it builds.
+    - shell: bash
+      if: env.ZGX_CACHE_KIND == ''
+      run: |
+        df -h /
+        sudo nohup rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/local/share/powershell > /dev/null 2>&1 &
+    # Ubuntu mirrors are sometimes very slow; reuse last month's .debs.
+    - id: apt-key
+      if: env.ZGX_CACHE_KIND == ''
+      shell: bash
+      run: echo "month=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@v4
+      id: apt-cache
+      if: env.ZGX_CACHE_KIND == ''
+      with:
+        path: ~/apt-archives
+        key: apt-u26-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}-${{ hashFiles('.github/linux-packages.txt') }}
+        # A changed package list still starts from the last month's .debs
+        # of the same image.
+        restore-keys: apt-u26-${{ runner.arch }}-
+    # Three tries, off the Azure mirror when it stops resolving
+    # (.github/apt-install.sh).
+    - name: Linux packages
+      id: linux-packages
+      shell: bash
+      # In the CI image (xeon-linux) they're installed: .github/ci/linux-image.
+      run: |
+        if [ -n "${ZGX_CI_IMAGE:-}" ]; then echo "in the CI image: installed"; exit 0; fi
+        timeout 15m sh .github/apt-install.sh $(grep -v '^#' .github/linux-packages.txt)
+    - uses: actions/cache/save@v4
+      if: inputs.save == 'true' && env.ZGX_CACHE_KIND == '' && steps.apt-cache.outputs.cache-hit != 'true'
+      with:
+        path: ~/apt-archives
+        key: ${{ steps.apt-cache.outputs.cache-primary-key }}
+    # Every Linux test runs on a loader with Vulkan-Loader#1866's fix:
+    # older ones (26.04's is 1.4.341) crash in vkSetDebugUtilsObjectNameEXT
+    # when devices are made on several threads at once, and zgx-gpu leaves
+    # its debug layer off on them; on this one the tests keep it.
+    # The loader is built from pinned revisions, so it is kept between
+    # runs until the script changes.
+    - uses: actions/cache/restore@v4
+      id: vulkan-loader
+      if: inputs.vulkan == 'true' && env.ZGX_CACHE_KIND == ''
+      with:
+        path: ~/zgx-vulkan-loader/build/loader
+        key: vulkan-loader-u26-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_vulkan_loader.sh') }}
+    - name: Build private patched Vulkan loader
+      if: inputs.vulkan == 'true' && env.ZGX_CACHE_KIND == '' && steps.vulkan-loader.outputs.cache-hit != 'true'
+      shell: bash
+      run: scripts/build_vulkan_loader.sh ~/zgx-vulkan-loader
+    - uses: actions/cache/save@v4
+      if: inputs.vulkan == 'true' && inputs.save == 'true' && env.ZGX_CACHE_KIND == '' && steps.vulkan-loader.outputs.cache-hit != 'true'
+      with:
+        path: ~/zgx-vulkan-loader/build/loader
+        key: ${{ steps.vulkan-loader.outputs.cache-primary-key }}
+    - name: Use the private Vulkan loader
+      if: inputs.vulkan == 'true'
+      shell: bash
+      # The CI image's (ZGX_VULKAN_LOADER), or the one built or restored above.
+      run: printf 'LD_LIBRARY_PATH=%s\n' "${ZGX_VULKAN_LOADER:-$HOME/zgx-vulkan-loader/build/loader}" >> "$GITHUB_ENV"

@@ -10,6 +10,7 @@ description = "zgx views as browser DOM (WebAssembly): fine-grained signals boun
 keywords = ["gui", "ui", "wasm", "dom", "reactive"]
 categories = ["gui", "wasm", "web-programming"]
 publish = false
+autotests = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -31,14 +32,14 @@ audio-streams = ["audio", "zgx-script/audio-streams"]
 # Built for wasm32 only: elsewhere the crate is empty, and zgx's `dom`
 # feature, enabled only here, stays off in every native build.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-zgx = { path = "../zgx", version = "0.2.0", default-features = false, features = ["dom"] }
+zgx = { path = "../zgx", version = "0.3.0", default-features = false, features = ["dom"] }
 wasm-bindgen = "=0.2.127"
 js-sys = "0.3.104"
 rustc-hash = "2.1"
 # The browser's clock, as zgx's timers read it.
 web-time = "1.1"
 web-sys = { version = "0.3.104", features = ["Document", "Element", "HtmlElement", "Node", "Window", "Performance", "console"] }
-zgx-script = { path = "../zgx-script", version = "0.2.0", default-features = false, optional = true }
+zgx-script = { path = "../zgx-script", version = "0.3.0", default-features = false, optional = true }
 # The fetcher's requests awaited (`luau`).
 wasm-bindgen-futures = { version = "0.4.77", optional = true }
 
@@ -46,8 +47,28 @@ wasm-bindgen-futures = { version = "0.4.77", optional = true }
 # Tracing on in tests: its clock is the browser's (`zgx::time`).
 zgx = { path = "../zgx", default-features = false, features = ["dom", "trace"] }
 wasm-bindgen-test = "=0.3.77"
+# The parity scenes' own pictures, made as PNGs (`dom_parity`).
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 wasm-bindgen-futures = "0.4.77"
 web-sys = { version = "0.3.104", features = ["Document", "DomRect", "Element", "Event", "EventInit", "HtmlButtonElement", "HtmlElement", "HtmlInputElement", "HtmlCollection", "KeyboardEvent", "KeyboardEventInit", "MouseEvent", "MouseEventInit", "Node", "NodeList", "PointerEvent", "PointerEventInit", "Window", "CssStyleDeclaration", "FocusEvent", "CanvasRenderingContext2d", "HtmlCanvasElement", "ImageData", "ClipboardEvent", "ClipboardEventInit", "DataTransfer", "DragEvent", "DragEventInit", "InputEvent", "InputEventInit", "CompositionEvent", "CompositionEventInit", "Selection", "Range", "StaticRange", "StaticRangeInit", "Text"] }
+
+# Area binary (see AGENTS.md): one wasm link and headless browser launch.
+[[test]]
+name = "dom"
+path = "tests/dom/main.rs"
+
+# Standalone: page-global CSP / deleted prototype / caught trap / MENU_HOST, or extra features.
+[[test]]
+name = "menus"
+
+[[test]]
+name = "panics"
+
+[[test]]
+name = "sheets"
+
+[[test]]
+name = "sheets_fallback"
 
 # The table benchmark (`bench/`): a page's module, built for wasm32.
 [[test]]
@@ -74,6 +95,12 @@ name = "bench"
 crate-type = ["cdylib"]
 
 # A Luau app (`bench/build.sh luau`).
+# Chrome parity of the DOM target (`scripts/parity/dom.py`): zgx-gpu's
+# chrome_parity scenes mounted as a page's elements.
+[[example]]
+name = "dom_parity"
+crate-type = ["cdylib"]
+
 [[example]]
 name = "luau"
 crate-type = ["cdylib"]

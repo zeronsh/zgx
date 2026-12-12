@@ -19,6 +19,53 @@ pub(crate) const WATCHDOG: Duration = Duration::from_millis(250);
 /// `refresh_period` judges from.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) const PERIOD_SAMPLES: usize = 8;
+/// Plausible consecutive refresh spacing bounds (2 ms = 500 Hz to 100 ms = 10 Hz).
+/// Longer gaps come from a stopped link (`VSYNC_RESYNC` or display sleep), not a
+/// slower refresh mode.
+#[cfg(any(target_os = "macos", test))]
+const PLAUSIBLE_SPACING_NS: std::ops::RangeInclusive<u64> = 2_000_000..=100_000_000;
+/// Record one observed output-time spacing into `spacings` if it represents
+/// consecutive refreshes rather than a pause or sleep gap. Returns whether the
+/// sample was recorded.
+#[cfg(test)]
+pub(crate) fn record_spacing(
+    spacings: &mut [u64; PERIOD_SAMPLES],
+    cursor: &mut usize,
+    spacing_ns: u64,
+) -> bool {
+    if !PLAUSIBLE_SPACING_NS.contains(&spacing_ns) {
+        return false;
+    }
+    spacings[*cursor % PERIOD_SAMPLES] = spacing_ns;
+    *cursor = cursor.wrapping_add(1);
+    true
+}
+/// Full refresh rate to request from `CADisplayLink` when demanding full-rate
+/// frames. Prefers the screen's hardware maximum (`NSScreen.maximumFramesPerSecond`)
+/// and otherwise takes the faster (smaller non-zero period) of the view and
+/// display link grids so a stale or throttled 60 Hz period from display sleep or
+/// ProMotion idle ramp-down never clamps `CADisplayLink` below the panel's rate.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn resolve_full_hz(
+    screen_max_hz: Option<f32>,
+    view_period_ns: u64,
+    display_period_ns: u64,
+) -> f32 {
+    if let Some(hz) = screen_max_hz.filter(|hz| hz.is_finite() && *hz >= 24.) {
+        return hz.clamp(60., 480.);
+    }
+    let min_period = match (view_period_ns > 0, display_period_ns > 0) {
+        (true, true) => view_period_ns.min(display_period_ns),
+        (true, false) => view_period_ns,
+        (false, true) => display_period_ns,
+        (false, false) => 0,
+    };
+    if min_period > 0 {
+        ((1e9 / min_period as f64) as f32).clamp(60., 480.)
+    } else {
+        120.
+    }
+}
 /// The display's refresh period from what its link delivers: the shortest of
 /// the recent spacings between consecutive output times (`spacings`, in
 /// nanoseconds, 0 where none yet), which sit on the display's refresh grid. A
@@ -32,7 +79,7 @@ pub(crate) fn refresh_period(nominal: Duration, spacings: &[u64; PERIOD_SAMPLES]
     let plausible = spacings
         .iter()
         .copied()
-        .filter(|ns| (2_000_000..=100_000_000).contains(ns));
+        .filter(|ns| PLAUSIBLE_SPACING_NS.contains(ns));
     match plausible.clone().count() >= 3 {
         true => plausible.min().map_or(nominal, Duration::from_nanos),
         false => nominal,
@@ -326,6 +373,17 @@ mod display_link {
         /// The view's `CADisplayLink` delivers, not the display's link
         /// (`DisplayLink::set_view_clock`).
         view_clock: AtomicBool,
+        /// Host time (`mach_absolute_time` ticks) when the most recently
+        /// delivered refresh started (`CADisplayLink.timestamp` or
+        /// `CVDisplayLink`'s callback time), for refresh-to-scanout timing.
+        fired_host: AtomicU64,
+        /// Host time (`mach_absolute_time` ticks) when the display-link
+        /// callback actually executed, so `stale_drawable_tick` only drops
+        /// ticks queued before the previous drawable finished presenting
+        /// (on ProMotion, `CADisplayLink.timestamp` is ~3–3.5 ms before the
+        /// callback runs, so comparing `timestamp` against `presented_at`
+        /// falsely drops live 120 Hz refreshes after any ~5 ms frame).
+        dispatched_host: AtomicU64,
         deliver: Box<dyn Fn(Frame) + Send + Sync>,
     }
     /// The refresh a display's link last reported starting (host time), and
@@ -389,10 +447,16 @@ mod display_link {
             .refreshed
             .swap(output.host_time, Ordering::AcqRel);
         if previous != 0 && output.host_time > previous {
-            let at = entry.spaced.fetch_add(1, Ordering::Relaxed) as usize % super::PERIOD_SAMPLES;
-            let spacing =
-                nanos(output.host_time as i128 - previous as i128).clamp(0, u64::MAX as i128);
-            entry.spacings[at].store(spacing as u64, Ordering::Relaxed);
+            let spacing = nanos(output.host_time as i128 - previous as i128)
+                .clamp(0, u64::MAX as i128) as u64;
+            // Ignore stop/start gaps (`VSYNC_RESYNC` or display sleep): writing
+            // >100 ms gaps into the 8-slot ring evicts real refresh spacings and
+            // forces `refresh_period` back to the mode's nominal 60 Hz period.
+            if super::PLAUSIBLE_SPACING_NS.contains(&spacing) {
+                let at =
+                    entry.spaced.fetch_add(1, Ordering::Relaxed) as usize % super::PERIOD_SAMPLES;
+                entry.spacings[at].store(spacing, Ordering::Relaxed);
+            }
         }
         let spacings = std::array::from_fn(|at| entry.spacings[at].load(Ordering::Relaxed));
         let interval = super::refresh_period(nominal, &spacings);
@@ -430,6 +494,10 @@ mod display_link {
                 }
             }
             if !subscriber.pending.swap(true, Ordering::AcqRel) {
+                subscriber.fired_host.store(host_now, Ordering::Release);
+                subscriber
+                    .dispatched_host
+                    .store(host_now, Ordering::Release);
                 (subscriber.deliver)(frame);
             }
         }
@@ -534,9 +602,17 @@ mod display_link {
                     msg_send![link, duration],
                 )
             };
-            let interval = match duration > 0. && duration.is_finite() {
-                true => Duration::from_secs_f64(duration),
-                false => DEFAULT_INTERVAL,
+            let prev_period = tick.grid.period.load(Ordering::Acquire);
+            let interval = if duration > 0. && duration.is_finite() {
+                let d = Duration::from_secs_f64(duration);
+                tick.grid
+                    .period
+                    .store(d.as_nanos() as u64, Ordering::Release);
+                d
+            } else if prev_period > 0 {
+                Duration::from_nanos(prev_period)
+            } else {
+                DEFAULT_INTERVAL
             };
             // Host ticks from host seconds: the inverse of `nanos`.
             let ns_per_tick = nanos(1_000_000_000) as f64 / 1e9;
@@ -544,9 +620,6 @@ mod display_link {
             tick.grid
                 .refreshed
                 .store(ticks(timestamp), Ordering::Release);
-            tick.grid
-                .period
-                .store(interval.as_nanos() as u64, Ordering::Release);
             let subscriber = &tick.subscriber;
             if !subscriber.active.load(Ordering::Acquire)
                 || !subscriber.view_clock.load(Ordering::Acquire)
@@ -554,7 +627,8 @@ mod display_link {
                 return;
             }
             // SAFETY: reads the monotonic host clock.
-            let now = nanos(unsafe { mach_absolute_time() } as i128) as f64 / 1e9;
+            let host_now = unsafe { mach_absolute_time() };
+            let now = nanos(host_now as i128) as f64 / 1e9;
             let ahead = (target - now).clamp(0., 1.);
             let index = (target / interval.as_secs_f64()).round().max(0.) as u64;
             let frame = Frame {
@@ -571,16 +645,46 @@ mod display_link {
                 }
             }
             if !subscriber.pending.swap(true, Ordering::AcqRel) {
+                subscriber
+                    .fired_host
+                    .store(ticks(timestamp), Ordering::Release);
+                subscriber
+                    .dispatched_host
+                    .store(host_now, Ordering::Release);
                 (subscriber.deliver)(frame);
             }
         }
     }
+    /// QuartzCore's `CAFrameRateRange` (`{CAFrameRateRange=fff}`), passed to
+    /// `CADisplayLink -setPreferredFrameRateRange:` so ProMotion and high-rate
+    /// displays hold their full refresh rate during scrolling and animation.
+    #[repr(C)]
+    #[derive(Clone, Copy, PartialEq)]
+    struct CaFrameRateRange {
+        minimum: f32,
+        maximum: f32,
+        preferred: f32,
+    }
+    // SAFETY: Matches QuartzCore's `CAFrameRateRange` layout and ObjC encoding.
+    unsafe impl objc2::Encode for CaFrameRateRange {
+        const ENCODING: objc2::Encoding = objc2::Encoding::Struct(
+            "CAFrameRateRange",
+            &[
+                <f32 as objc2::Encode>::ENCODING,
+                <f32 as objc2::Encode>::ENCODING,
+                <f32 as objc2::Encode>::ENCODING,
+            ],
+        );
+    }
+
     /// The view's `CADisplayLink` and its target (`DisplayLink::set_view_clock`).
     struct ViewLink {
         link: Retained<AnyObject>,
         _target: Retained<LinkTarget>,
         /// The refreshes its ticks report.
         grid: Arc<Grid>,
+        supports_rate_range: bool,
+        last_range: Option<CaFrameRateRange>,
     }
     impl ViewLink {
         fn new(view: &AnyObject, subscriber: Arc<Subscriber>) -> Option<Self> {
@@ -608,6 +712,10 @@ mod display_link {
                     msg_send![view, displayLinkWithTarget: &*target, selector: sel!(tick:)];
                 let link = link?;
                 let _: () = msg_send![&*link, setPaused: true];
+                let supports_rate_range: bool = msg_send![
+                    &*link,
+                    respondsToSelector: sel!(setPreferredFrameRateRange:)
+                ];
                 let run_loop: Retained<AnyObject> =
                     msg_send![objc2::class!(NSRunLoop), mainRunLoop];
                 // Added in the common modes alone, by their name, it never
@@ -620,12 +728,41 @@ mod display_link {
                     link,
                     _target: target,
                     grid,
+                    supports_rate_range,
+                    last_range: None,
                 })
             }
         }
         fn set_paused(&self, paused: bool) {
             // SAFETY: CADisplayLink's -setPaused:, on the main thread.
             let _: () = unsafe { msg_send![&*self.link, setPaused: paused] };
+        }
+        fn set_preferred_rate(&mut self, full_hz: f32, hz: Option<f64>) {
+            if !self.supports_rate_range {
+                return;
+            }
+            let full = full_hz.clamp(60., 480.);
+            let range = match hz.filter(|hz| hz.is_finite() && *hz > 0.) {
+                Some(target) => {
+                    let target = (target as f32).clamp(1., full);
+                    CaFrameRateRange {
+                        minimum: target.min(30.),
+                        maximum: full,
+                        preferred: target,
+                    }
+                }
+                None => CaFrameRateRange {
+                    minimum: full,
+                    maximum: full,
+                    preferred: full,
+                },
+            };
+            if self.last_range == Some(range) {
+                return;
+            }
+            self.last_range = Some(range);
+            // SAFETY: CADisplayLink's -setPreferredFrameRateRange:, checked above.
+            let _: () = unsafe { msg_send![&*self.link, setPreferredFrameRateRange: range] };
         }
     }
     impl Drop for ViewLink {
@@ -640,6 +777,9 @@ mod display_link {
     pub(crate) struct DisplayLink {
         view: Retained<AnyObject>,
         display: u32,
+        /// The hardware maximum refresh rate of the window's screen
+        /// (`NSScreen.maximumFramesPerSecond`), refreshed when following displays.
+        max_refresh_hz: Option<f32>,
         subscriber: Arc<Subscriber>,
         /// `display`'s.
         grid: Arc<Grid>,
@@ -667,6 +807,7 @@ mod display_link {
             let view: Retained<AnyObject> =
                 unsafe { Retained::retain(handle.ns_view.as_ptr().cast())? };
             let display = display_of(&view)?;
+            let max_refresh_hz = max_refresh_of(&view);
             if !ensure_link(display) {
                 return None;
             }
@@ -680,6 +821,8 @@ mod display_link {
                     pending: AtomicBool::new(false),
                     max_rate: AtomicU64::new(0),
                     view_clock: AtomicBool::new(false),
+                    fired_host: AtomicU64::new(0),
+                    dispatched_host: AtomicU64::new(0),
                     deliver: Box::new(deliver),
                 });
                 let entry = registry.displays.get_mut(&display)?;
@@ -689,11 +832,15 @@ mod display_link {
             Some(Self {
                 view,
                 display,
+                max_refresh_hz,
                 subscriber,
                 grid,
                 checked: Instant::now(),
                 view_link: None,
             })
+        }
+        pub(crate) fn max_refresh_hz(&self) -> Option<f32> {
+            self.max_refresh_hz
         }
         pub(crate) fn running(&self) -> bool {
             self.subscriber.active.load(Ordering::Acquire)
@@ -720,6 +867,9 @@ mod display_link {
             if self.on_view_clock() == on {
                 return;
             }
+            if on && self.max_refresh_hz.is_none() {
+                self.max_refresh_hz = max_refresh_of(&self.view);
+            }
             if on && self.view_link.is_none() {
                 self.view_link = ViewLink::new(&self.view, self.subscriber.clone());
                 if self.view_link.is_none() {
@@ -735,6 +885,27 @@ mod display_link {
         }
         pub(crate) fn on_view_clock(&self) -> bool {
             self.subscriber.view_clock.load(Ordering::Acquire)
+        }
+        fn host_to_instant(host: u64) -> Option<Instant> {
+            if host == 0 {
+                return None;
+            }
+            // SAFETY: reads the monotonic host clock.
+            let host_now = unsafe { mach_absolute_time() };
+            let ago = nanos(host_now as i128 - host as i128).clamp(0, 1_000_000_000) as u64;
+            Instant::now().checked_sub(Duration::from_nanos(ago))
+        }
+        /// When the most recently delivered refresh started (`Instant`),
+        /// from `CADisplayLink.timestamp` or `CVDisplayLink`'s callback time.
+        pub(crate) fn last_fired_at(&self) -> Option<Instant> {
+            Self::host_to_instant(self.subscriber.fired_host.load(Ordering::Acquire))
+        }
+        /// When the most recently delivered display-link callback executed
+        /// (`Instant`), used to distinguish queued stale callbacks from live
+        /// refreshes on ProMotion displays where `CADisplayLink.timestamp`
+        /// precedes callback dispatch by several milliseconds.
+        pub(crate) fn last_dispatched_at(&self) -> Option<Instant> {
+            Self::host_to_instant(self.subscriber.dispatched_host.load(Ordering::Acquire))
         }
         /// How far into a refresh of the window's display now is, and the
         /// refresh period, on the display's refresh grid as the link last
@@ -768,15 +939,26 @@ mod display_link {
             self.subscriber.pending.store(false, Ordering::Release);
         }
         /// Deliver at most `hz` refreshes (whole-refresh spacing); `None`
-        /// for every refresh.
+        /// for every refresh. Updates `CADisplayLink`'s preferred frame-rate
+        /// range using the screen's hardware maximum refresh rate so ProMotion
+        /// holds full rate during scrolling even after sleep or idle ramp-down.
         pub(crate) fn set_preferred_rate(&mut self, hz: Option<f64>) {
             let rate = hz
                 .filter(|hz| hz.is_finite() && *hz > 0.)
                 .map_or(0, |hz| (hz * 1000.) as u64);
             self.subscriber.max_rate.store(rate, Ordering::Relaxed);
+            if let Some(view_link) = &mut self.view_link {
+                let full_hz = super::resolve_full_hz(
+                    self.max_refresh_hz,
+                    view_link.grid.period.load(Ordering::Acquire),
+                    self.grid.period.load(Ordering::Acquire),
+                );
+                view_link.set_preferred_rate(full_hz, hz);
+            }
         }
         /// Move the subscription when the window moves to another display.
         fn follow_display(&mut self) {
+            self.max_refresh_hz = max_refresh_of(&self.view).or(self.max_refresh_hz);
             let Some(display) = display_of(&self.view) else {
                 return;
             };
@@ -830,6 +1012,25 @@ mod display_link {
                 msg_send![&*description?, objectForKey: &*key];
             let id: u32 = msg_send![&*number?, unsignedIntValue];
             Some(id)
+        }
+    }
+
+    /// The hardware maximum refresh rate of the screen showing `view`'s window
+    /// (`NSScreen.maximumFramesPerSecond`, macOS 12+), or `None` if unavailable.
+    fn max_refresh_of(view: &AnyObject) -> Option<f32> {
+        // SAFETY: NSView -window, NSWindow -screen (each object or nil),
+        // NSObject -respondsToSelector:, and NSScreen -maximumFramesPerSecond
+        // (`NSInteger`), all on the main thread (`DisplayLink`'s view).
+        unsafe {
+            let window: Option<Retained<AnyObject>> = msg_send![view, window];
+            let screen: Option<Retained<AnyObject>> = msg_send![&*window?, screen];
+            let screen = screen?;
+            let has: bool = msg_send![&*screen, respondsToSelector: sel!(maximumFramesPerSecond)];
+            if !has {
+                return None;
+            }
+            let fps: isize = msg_send![&*screen, maximumFramesPerSecond];
+            (24..=480).contains(&fps).then_some(fps as f32)
         }
     }
 }
@@ -1382,5 +1583,55 @@ mod tests {
         assert_eq!(interval_for(Some(0.)), DEFAULT_INTERVAL);
         assert_eq!(interval_for(Some(f64::NAN)), DEFAULT_INTERVAL);
         assert_eq!(interval_for(Some(120.)), Duration::from_secs_f64(1. / 120.));
+    }
+
+    #[test]
+    fn pause_and_resync_gaps_never_evict_measured_refresh_spacings() {
+        let (fast, slow) = (8_333_333_u64, 16_666_667_u64);
+        let nominal = Duration::from_nanos(slow);
+        let mut spacings = [0; PERIOD_SAMPLES];
+        let mut cursor = 0;
+        for _ in 0..PERIOD_SAMPLES {
+            assert!(record_spacing(&mut spacings, &mut cursor, fast));
+        }
+        assert_eq!(
+            refresh_period(nominal, &spacings),
+            Duration::from_nanos(fast)
+        );
+        // Repeated 1-second `VSYNC_RESYNC` gaps or display-sleep wakes must not
+        // overwrite the ring and force a fallback to a 60 Hz nominal mode.
+        for gap in [1_000_000_000_u64, 2_500_000_000, 150_000_000, 1_000] {
+            for _ in 0..PERIOD_SAMPLES {
+                assert!(!record_spacing(&mut spacings, &mut cursor, gap));
+            }
+        }
+        assert_eq!(
+            refresh_period(nominal, &spacings),
+            Duration::from_nanos(fast)
+        );
+        // Genuine consecutive 60 Hz refreshes still turn over the ring.
+        for _ in 0..PERIOD_SAMPLES {
+            assert!(record_spacing(&mut spacings, &mut cursor, slow));
+        }
+        assert_eq!(
+            refresh_period(nominal, &spacings),
+            Duration::from_nanos(slow)
+        );
+    }
+
+    #[test]
+    fn resolve_full_hz_prefers_panel_max_over_stale_or_throttled_periods() {
+        let fast_ns = 8_333_333_u64;
+        let slow_ns = 16_666_667_u64;
+        let sleep_ns = 41_666_667_u64;
+        // Hardware screen max wins even if both links recorded 60 Hz / 24 Hz.
+        assert_eq!(resolve_full_hz(Some(120.), slow_ns, sleep_ns), 120.);
+        assert_eq!(resolve_full_hz(Some(60.), fast_ns, fast_ns), 60.);
+        // Without screen max, pick the faster (smaller non-zero) clock, never
+        // `.max()` which picks the slower/stale link.
+        assert!((resolve_full_hz(None, fast_ns, slow_ns) - 120.).abs() < 0.1);
+        assert!((resolve_full_hz(None, slow_ns, fast_ns) - 120.).abs() < 0.1);
+        assert!((resolve_full_hz(None, 0, fast_ns) - 120.).abs() < 0.1);
+        assert_eq!(resolve_full_hz(None, 0, 0), 120.);
     }
 }

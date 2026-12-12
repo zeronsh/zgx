@@ -23,6 +23,17 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--target-dir', type=Path, default=Path('target'))
     parser.add_argument('--interactive', action='store_true')
+    parser.add_argument(
+        '--ci',
+        action='store_true',
+        help='CI mode: skip archiving source.tar.gz (git HEAD/status/diff are still recorded).',
+    )
+    parser.add_argument(
+        '--crates-ran',
+        action='store_true',
+        help="The job's crate tests ran zgx-desktop's library tests (scripts/macos_tests.py): "
+             "skip its accessibility:: ones here.",
+    )
     args = parser.parse_args()
     if platform.system() != 'Darwin':
         parser.error('This bundle requires an actual macOS host; cross-compilation is not runtime validation.')
@@ -74,24 +85,25 @@ def main():
         results['git_status'] = run('git-status', ['git', 'status', '--porcelain=v1'])
         run('source-diff', ['git', 'diff', '--binary', 'HEAD'])
         results['source_diff_sha256'] = hashlib.sha256((args.output / 'source-diff.log').read_bytes()).hexdigest()
-        paths = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], cwd=root).split(b'\0')
-        source_hashes = {}
-        with tarfile.open(args.output / 'source.tar.gz', 'w:gz') as archive:
-            for raw in sorted(set(paths)):
-                if not raw:
-                    continue
-                relative = Path(os.fsdecode(raw))
-                # Historical evidence is immutable and can dwarf the code archive.
-                if (relative.parts[0] not in ('crates', 'scripts', '.github', 'assets', 'comparisons')
-                        and not (relative.parts[0] == 'docs' and len(relative.parts) == 2)
-                        and len(relative.parts) != 1):
-                    continue
-                path = root / relative
-                if path.is_file() and not path.is_symlink():
-                    source_hashes[str(relative)] = hashlib.sha256(path.read_bytes()).hexdigest()
-                    archive.add(path, arcname=str(relative), recursive=False)
-        (args.output / 'source-files.json').write_text(json.dumps(source_hashes, indent=2) + '\n')
-        results['source_archive_sha256'] = hashlib.sha256((args.output / 'source.tar.gz').read_bytes()).hexdigest()
+        if not args.ci:
+            paths = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], cwd=root).split(b'\0')
+            source_hashes = {}
+            with tarfile.open(args.output / 'source.tar.gz', 'w:gz') as archive:
+                for raw in sorted(set(paths)):
+                    if not raw:
+                        continue
+                    relative = Path(os.fsdecode(raw))
+                    # Historical evidence is immutable and can dwarf the code archive.
+                    if (relative.parts[0] not in ('crates', 'scripts', '.github', 'assets', 'comparisons')
+                            and not (relative.parts[0] == 'docs' and len(relative.parts) == 2)
+                            and len(relative.parts) != 1):
+                        continue
+                    path = root / relative
+                    if path.is_file() and not path.is_symlink():
+                        source_hashes[str(relative)] = hashlib.sha256(path.read_bytes()).hexdigest()
+                        archive.add(path, arcname=str(relative), recursive=False)
+            (args.output / 'source-files.json').write_text(json.dumps(source_hashes, indent=2) + '\n')
+            results['source_archive_sha256'] = hashlib.sha256((args.output / 'source.tar.gz').read_bytes()).hexdigest()
         run('rust-toolchain', ['rustc', '-vV'])
         run('os-version', ['sw_vers'])
         run('hardware', ['sysctl', 'hw.model', 'hw.memsize', 'hw.ncpu', 'machdep.cpu.brand_string'])
@@ -106,15 +118,20 @@ def main():
                         if key in allowed or isinstance(item, (dict, list))}
             return value
         results['displays'] = display_summary(display_data)
-        run('metal-rendering-tests', ['cargo', 'test', '-p', 'zgx-gpu', '--locked', '--', '--test-threads=1'], 1800)
-        run('accessibility-projection-tests', ['cargo', 'test', '-p', 'zgx-desktop', '--lib', 'accessibility::', '--locked'])
+        run('metal-rendering-tests', ['cargo', 'test', '-p', 'zgx-gpu', '--locked'], 1800)
+        # The job's crate tests ran zgx-desktop's whole library, these with it.
+        if not args.crates_ran:
+            run('accessibility-projection-tests', ['cargo', 'test', '-p', 'zgx-desktop', '--lib', 'accessibility::', '--locked'])
         # What VoiceOver reads of the components and charts, from live windows.
         run('accessibility-tree', [sys.executable, str(root / 'scripts/macos_accessibility_probe.py'),
             '--target-dir', str(args.target_dir)], 600)
-        examples = ['native_surfaces', 'rich_text', 'platform_services', 'dynamic_menus', 'atspi',
-                    'form', 'native_ime', 'layout', 'paint_styles', 'canvas', 'svg_transform', 'animated_image',
-                    'component_workload', 'windows', 'window_controls', 'native_platform', 'drag_drop', 'actions', 'cursors',
-                    'transparency']
+        automated_examples = ['native_surfaces', 'rich_text', 'component_workload',
+                              'windows', 'window_controls', 'transparency']
+        manual_examples = ['platform_services', 'dynamic_menus', 'atspi', 'form',
+                           'native_ime', 'layout', 'paint_styles', 'canvas',
+                           'svg_transform', 'animated_image', 'native_platform',
+                           'drag_drop', 'actions', 'cursors']
+        examples = automated_examples + (manual_examples if args.interactive else [])
         command = ['cargo', 'build', '-p', 'zgx-desktop', '--locked']
         for example in examples:
             command += ['--example', example]
@@ -137,7 +154,11 @@ def main():
         assert re.findall(r'^STAGE (\w+)', log, re.M) == ['initial', 'blue', 'hidden', 'restored', 'resized'], log
         assert re.search(r'^PASS$', log, re.M) and 'FAIL' not in log, log
         log = run('rich-text-window', [str(directory / 'rich_text'), '--smoke-test'], 30)
-        assert 'RICH_CLAMP height=56' in log, log
+        # Two lines at 20 px in the system font (SF, SFNS.ttf) at its own
+        # `normal` pitch, as Chrome takes it: hhea's ascent 1980, descent 432
+        # and line gap 0 over 2048 units, each rounded, round(19.34) +
+        # round(4.22) + 0 = 23 a line (`zgx_text::line_pitch`).
+        assert 'RICH_CLAMP height=46' in log, log
         checklist = []
         for index, (example, instruction) in enumerate(checks):
             entry = results['manual'][index]

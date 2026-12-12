@@ -93,7 +93,9 @@ unsafe extern "system" fn monitor_enum_proc(
     data: LPARAM,
 ) -> BOOL {
     let monitors = data as *mut VecDeque<MonitorHandle>;
-    unsafe { (*monitors).push_back(MonitorHandle::new(hmonitor)) };
+    if hmonitor != 0 {
+        unsafe { (*monitors).push_back(MonitorHandle::new(hmonitor)) };
+    }
     true.into() // continue enumeration
 }
 
@@ -128,7 +130,7 @@ impl Window {
 
     pub fn primary_monitor(&self) -> Option<MonitorHandle> {
         let monitor = primary_monitor();
-        Some(monitor)
+        (monitor.hmonitor() != 0).then_some(monitor)
     }
 }
 
@@ -152,13 +154,15 @@ impl MonitorHandle {
 
     #[inline]
     pub fn name(&self) -> Option<String> {
-        let monitor_info = get_monitor_info(self.0).unwrap();
+        // zgx patch: a stale `HMONITOR` after disconnect / RDP / topology change
+        // fails `GetMonitorInfoW` with `ERROR_INVALID_MONITOR_HANDLE` (1461).
+        let monitor_info = get_monitor_info(self.0).ok()?;
         Some(decode_wide(&monitor_info.szDevice).to_string_lossy().to_string())
     }
 
     #[inline]
     pub fn native_identifier(&self) -> String {
-        self.name().unwrap()
+        self.name().unwrap_or_default()
     }
 
     #[inline]
@@ -168,11 +172,15 @@ impl MonitorHandle {
 
     #[inline]
     pub fn size(&self) -> PhysicalSize<u32> {
-        let rc_monitor = get_monitor_info(self.0).unwrap().monitorInfo.rcMonitor;
-        PhysicalSize {
-            width: (rc_monitor.right - rc_monitor.left) as u32,
-            height: (rc_monitor.bottom - rc_monitor.top) as u32,
-        }
+        get_monitor_info(self.0)
+            .map(|info| {
+                let rc_monitor = info.monitorInfo.rcMonitor;
+                PhysicalSize {
+                    width: rc_monitor.right.saturating_sub(rc_monitor.left).max(0) as u32,
+                    height: rc_monitor.bottom.saturating_sub(rc_monitor.top).max(0) as u32,
+                }
+            })
+            .unwrap_or_else(|_| PhysicalSize::new(0, 0))
     }
 
     #[inline]
@@ -235,7 +243,10 @@ impl MonitorHandle {
 
             const REQUIRED_FIELDS: u32 =
                 DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
-            assert!(has_flag(mode.dmFields, REQUIRED_FIELDS));
+            if !has_flag(mode.dmFields, REQUIRED_FIELDS) {
+                i += 1;
+                continue;
+            }
 
             // Use Ord impl of RootVideoModeHandle
             modes.insert(RootVideoModeHandle {

@@ -70,6 +70,10 @@ webp = ["zgx-gpu/webp"]
 gif = ["zgx-gpu/gif"]
 # Windows: Vulkan where Direct3D 12 has no adapter (see zgx-gpu).
 vulkan = ["zgx-gpu/vulkan"]
+# Views built from a flat description another language writes
+# (`zgx_script::native`, for zgx-c): literal styles mean what they mean in
+# a script. Off by default: no script host links it.
+native = []
 # Devtools for agents (`zgx_script::inspect`): a running app answers
 # `zgx inspect` over a user-only local socket when its host serves it. Off
 # by default: an app shipped without it cannot be driven. zgx-run turns it
@@ -77,15 +81,15 @@ vulkan = ["zgx-gpu/vulkan"]
 inspect = ["zgx/trace", "dep:png"]
 
 [dependencies]
-zgx = { path = "../zgx", version = "0.2.0", default-features = false }
-zgx-components = { path = "../zgx-components", version = "0.2.0", optional = true }
-zgx-3d = { path = "../zgx-3d", version = "0.2.0", optional = true }
-zgx-audio = { path = "../zgx-audio", version = "0.2.0", optional = true }
+zgx = { path = "../zgx", version = "0.3.0", default-features = false }
+zgx-components = { path = "../zgx-components", version = "0.3.0", optional = true }
+zgx-3d = { path = "../zgx-3d", version = "0.3.0", optional = true }
+zgx-audio = { path = "../zgx-audio", version = "0.3.0", optional = true }
 # Image decoding for `ui.image` (PNG, JPEG).
 mlua = { package = "zgx-mlua", version = "0.12.11", path = "../../vendor/mlua", features = ["luau"] }
 # Named so build.rs reads whether Luau was built without its asserts (its
 # `ndebug` metadata reaches only the crates depending on it themselves).
-mlua-sys = { package = "zgx-mlua-sys", version = "0.13.1", path = "../../vendor/mlua-sys", features = ["luau"] }
+mlua-sys = { package = "zgx-mlua-sys", version = "0.13.2", path = "../../vendor/mlua-sys", features = ["luau"] }
 memchr = "2.7"
 # The system's loader for native modules (`modules`).
 libloading = { version = "0.8", optional = true }
@@ -121,10 +125,10 @@ icu_locale_core = { version = "~2.4", default-features = false }
 web-time = "1.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-zgx-gpu = { path = "../zgx-gpu", version = "0.2.0", default-features = false }
+zgx-gpu = { path = "../zgx-gpu", version = "0.3.0", default-features = false }
 # Native modules' interface: their manifests are read for `zgx types` in
 # every build but the browser's, which loads no library (nothing but std).
-zgx-module = { path = "../zgx-module", version = "0.2.0", default-features = false }
+zgx-module = { path = "../zgx-module", version = "0.3.0", default-features = false }
 
 # SHA-256 by the CPU's own instructions on ARM (sha2 uses them there only
 # through `asm`; on x86 it always does): a bundle's files are hashed as
@@ -216,6 +220,43 @@ name = "memory_named"
 path = "tests/memory_named.rs"
 
 [[test]]
+# Its own process: it counts every allocation with a global allocator.
+name = "compose_memory_native"
+path = "tests/compose_memory_native.rs"
+required-features = ["native"]
+
+[[test]]
+# Its own binary: it builds native trees (the `native` feature), which the
+# area binaries are built without.
+name = "compose_remove_native"
+path = "tests/compose_remove_native.rs"
+required-features = ["native"]
+
+# The windows area's kinds in a native tree: also the `native` feature.
+[[test]]
+name = "windows_native"
+path = "tests/windows_native.rs"
+required-features = ["native"]
+
+# A menu's items in a native tree: also the `native` feature.
+[[test]]
+name = "overlays_native"
+path = "tests/overlays_native.rs"
+required-features = ["native"]
+
+# An input's editing options in a native tree: also the `native` feature.
+[[test]]
+name = "editing_native"
+path = "tests/editing_native.rs"
+required-features = ["native"]
+
+# Styles given as arrays in a native tree: also the `native` feature.
+[[test]]
+name = "styles_native"
+path = "tests/styles_native.rs"
+required-features = ["native"]
+
+[[test]]
 # Its own process: it points `TMPDIR` at a directory of its own.
 name = "test_runner_temp"
 path = "tests/test_runner_temp.rs"
@@ -224,6 +265,11 @@ path = "tests/test_runner_temp.rs"
 # Its own process: it runs itself again as a child, reading its stderr.
 name = "print_whole_lines"
 path = "tests/print_whole_lines.rs"
+
+[[test]]
+# Its own process: it checks no thread of zgx's timers was ever made.
+name = "test_app_timers"
+path = "tests/test_app_timers.rs"
 
 [[test]]
 # Its own process: it counts with `ZGX_PROFILE` (`zgx::profile::take`).

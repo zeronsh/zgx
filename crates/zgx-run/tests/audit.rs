@@ -14,7 +14,7 @@ fn example(name: &str) -> PathBuf {
 
 #[test]
 fn the_examples_audit_clean_through_what_they_open() {
-    for name in [
+    let names = [
         "catalog",
         "dashboard",
         "mail",
@@ -26,14 +26,19 @@ fn the_examples_audit_clean_through_what_they_open() {
         "popups",
         "selectable",
         "composer_states",
-    ] {
+    ];
+    let mut catalog = None;
+    for name in names {
         let audit = audit_app(&example(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(audit.findings.is_empty(), "{name}: {}", audit.to_json());
         assert!(audit.errors.is_empty(), "{name}: {}", audit.to_json());
+        if name == "catalog" {
+            catalog = Some(audit);
+        }
     }
     // The catalogue's commands, its buttons pressed (its menu, popover,
     // dialog, toasts) and more are each a state of their own.
-    let catalog = audit_app(&example("catalog")).unwrap();
+    let catalog = catalog.expect("catalog audited");
     for state in [
         "start",
         "command:palette",
@@ -159,6 +164,72 @@ return router.view {
         found,
         [("no-name", "#reply-1", "route:/thread/1")],
         "{}",
+        audit.to_json()
+    );
+}
+
+/// `zgx audit` runs apps with unbounded defaults (`Limits::default()`), so a
+/// slow handler or load (>50 ms) is never aborted mid-scene.
+#[test]
+fn slow_scenes_are_not_aborted_during_audit() {
+    let dir = tempfile_dir::Dir::new("zgx-audit-slow");
+    std::fs::write(
+        dir.path().join("app.luau"),
+        r#"local open = ui.state("open", false)
+local function spin(secs)
+	local start = os.clock()
+	while os.clock() - start < secs do end
+end
+spin(0.08)
+return ui.column {
+	p = 16,
+	ui.button { id = "go", "Run", on_click = function()
+		spin(0.08)
+		open:set(true)
+	end },
+	ui.show(open, ui.text { "Done" }),
+}
+"#,
+    )
+    .unwrap();
+    let audit = audit_app(dir.path()).unwrap();
+    assert!(audit.errors.is_empty(), "{}", audit.to_json());
+    assert!(audit.findings.is_empty(), "{}", audit.to_json());
+    assert!(
+        audit.states.iter().any(|s| s == "press:#go"),
+        "{:?}",
+        audit.states
+    );
+}
+
+/// An app can opt its root VM back into time/memory limits via top-level
+/// `"limits"` in `zgx.json`, enforced by `zgx audit` (and `zgx run`/`zgx test`).
+#[test]
+fn root_limits_in_zgx_json_opt_in_during_audit() {
+    let dir = tempfile_dir::Dir::new("zgx-audit-root-limits");
+    std::fs::write(
+        dir.path().join("zgx.json"),
+        r#"{ "limits": { "call_ms": 20 } }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("app.luau"),
+        r#"return ui.column {
+	p = 16,
+	ui.button { id = "go", "Run", on_click = function()
+		while true do end
+	end },
+}
+"#,
+    )
+    .unwrap();
+    let audit = audit_app(dir.path()).unwrap();
+    assert!(
+        audit
+            .errors
+            .iter()
+            .any(|(state, err)| state == "press:#go" && err.contains("time budget")),
+        "expected root call_ms budget error on press:#go, got {}",
         audit.to_json()
     );
 }

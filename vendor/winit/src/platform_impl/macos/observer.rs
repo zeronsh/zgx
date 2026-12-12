@@ -255,13 +255,17 @@ impl EventLoopWaker {
     pub(crate) fn new() -> Self {
         extern "C" fn wakeup_main_loop(_timer: CFRunLoopTimerRef, _info: *mut c_void) {}
         unsafe {
-            // Create a timer with a 0.1µs interval (1ns does not work) to mimic polling.
-            // It is initially setup with a first fire time really far into the
-            // future, but that gets changed to fire immediately in did_finish_launching
+            // zgx patch: a timer repeating every 0.1µs (upstream's, to mimic
+            // polling) is armed again as it fires, before `cleared` moves it to
+            // the next deadline, so the kernel queues a second wake: every
+            // timed wake ran the loop twice. Repeating once in ~31 years, it
+            // only fires when it is set to; polling sets it each turn
+            // (`start`). It is set up far in the future, and changed to fire
+            // at once in did_finish_launching.
             let timer = CFRunLoopTimerCreate(
                 ptr::null_mut(),
                 f64::MAX,
-                0.000_000_1,
+                1.0e9,
                 0,
                 0,
                 wakeup_main_loop,
@@ -280,10 +284,9 @@ impl EventLoopWaker {
     }
 
     pub fn start(&mut self) {
-        if self.next_fire_date != Some(self.start_instant) {
-            self.next_fire_date = Some(self.start_instant);
-            unsafe { CFRunLoopTimerSetNextFireDate(self.timer, f64::MIN) }
-        }
+        // zgx patch: each time, as the timer no longer repeats by itself.
+        self.next_fire_date = Some(self.start_instant);
+        unsafe { CFRunLoopTimerSetNextFireDate(self.timer, CFAbsoluteTimeGetCurrent()) }
     }
 
     pub fn start_at(&mut self, instant: Option<Instant>) {

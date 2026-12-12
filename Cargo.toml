@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/zgx", "crates/zgx-3d", "crates/zgx-audio", "crates/zgx-components", "crates/zgx-desktop", "crates/zgx-dom", "crates/zgx-fx", "crates/zgx-video", "crates/zgx-ghostty-sys", "crates/zgx-ladybird-sys", "crates/zgx-gpu", "crates/zgx-module", "crates/zgx-module/fixture", "crates/zgx-module/fixture-typed", "crates/zgx-module/macros", "crates/zgx-script", "crates/zgx-run", "crates/zgx-terminal", "crates/zgx-text", "comparisons/workload", "comparisons/demo", "scripts/perf/fingerprint"]
+members = ["crates/zgx", "crates/zgx-3d", "crates/zgx-audio", "crates/zgx-c", "crates/zgx-components", "crates/zgx-desktop", "crates/zgx-dom", "crates/zgx-fx", "crates/zgx-video", "crates/zgx-ghostty-sys", "crates/zgx-ladybird-sys", "crates/zgx-gpu", "crates/zgx-module", "crates/zgx-module/fixture", "crates/zgx-module/fixture-typed", "crates/zgx-module/macros", "crates/zgx-script", "crates/zgx-run", "crates/zgx-terminal", "crates/zgx-text", "comparisons/workload", "comparisons/demo", "scripts/perf/fingerprint"]
 exclude = [
     "comparisons/gpui",
     "comparisons/quickgui",
@@ -12,10 +12,13 @@ exclude = [
     "vendor/arboard",
     "vendor/cosmic-text",
     "vendor/harfrust",
+    "vendor/skrifa",
     "vendor/swash",
     "vendor/mlua",
     "vendor/mlua-sys",
+    "vendor/resvg",
     "vendor/taffy",
+    "vendor/usvg",
     "vendor/vte",
     "vendor/winit",
     "vendor/zune-jpeg",
@@ -24,7 +27,7 @@ resolver = "2"
 
 [workspace.package]
 # One version for every published crate (see docs/releasing.md).
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/zeronsh/zgx"
@@ -64,6 +67,15 @@ codegen-units = 1
 [profile.bench]
 lto = "thin"
 codegen-units = 1
+
+# Browser tests of Luau and audio on wasm32: a debug Luau VM is too slow for a
+# browser, while release's ThinLTO and codegen-units = 1 cost 6+ minutes in CI
+# with no test benefit.
+[profile.wasm-test]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
 
 # Text shaping (and the shaper under it), layout, the Luau bindings and the
 # terminal's screen model are forks published as zgx's own crates

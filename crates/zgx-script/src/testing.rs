@@ -383,6 +383,11 @@ pub struct TestApp {
     /// How many times its tasks asked a window's event loop to wake
     /// ([`TestApp::wakes`]).
     wakes: Arc<AtomicU64>,
+    /// zgx's own timers (`zgx::timer::sleep`: a list estimating its rows, a
+    /// task's pause), fired as a window's event loop fires them, from
+    /// [`TestApp::settle`] on the app's thread, and not by a thread of their
+    /// own: a sleep wakes at the app's step, as in a window.
+    timers: zgx::timer::Hosted,
 }
 
 impl TestApp {
@@ -461,6 +466,8 @@ impl TestApp {
         wrap: impl FnOnce(View) -> View,
         spare_time: bool,
     ) -> Result<Self, String> {
+        // Before anything sleeps: no scheduler thread is made for it.
+        let timers = zgx::timer::host(|| {});
         let mut ui = Ui::new(400., 300.);
         if spare_time {
             ui.host_spare_time();
@@ -510,6 +517,7 @@ impl TestApp {
             natives,
             desktop: None,
             wakes,
+            timers,
         };
         app.settle();
         // A window lays out before its first frame.
@@ -562,6 +570,7 @@ impl TestApp {
             natives,
             desktop: self.desktop.clone(),
             wakes: self.wakes.clone(),
+            timers: zgx::timer::host(|| {}),
         };
         app.settle();
         app.lay_out();
@@ -597,10 +606,15 @@ impl TestApp {
     pub fn wakes(&self) -> u64 {
         self.wakes.load(Ordering::Relaxed)
     }
-    /// Run what is ready (handlers' tasks, settled host calls) until
-    /// nothing is.
+    /// Run what is ready (handlers' tasks, settled host calls, zgx's timers
+    /// due by now) until nothing is.
     pub fn settle(&self) {
-        while self.executor.borrow_mut().tick() > 0 {}
+        loop {
+            self.timers.fire();
+            if self.executor.borrow_mut().tick() == 0 {
+                break;
+            }
+        }
     }
     /// Deliver one 60 Hz display frame and lay out, as a window does. The
     /// timers due by its time fire first: a test's time moves only here

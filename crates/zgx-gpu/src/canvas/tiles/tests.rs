@@ -36,12 +36,13 @@ fn composed(out: &[(Raster, Placement)], scale: f32) -> Vec<u8> {
             (placement.uv[0] * TILE as f32).round() as usize,
             (placement.uv[1] * TILE as f32).round() as usize,
         );
+        let copy_cols = w.min(size[0] - x);
+        let copy_bytes = copy_cols * 4;
+        let src_pixels = pixels.pixels();
         for row in 0..h.min(size[1] - y) {
-            for col in 0..w.min(size[0] - x) {
-                let src = ((v + row) * TILE as usize + u + col) * 4;
-                let dst = ((y + row) * size[0] + x + col) * 4;
-                image[dst..dst + 4].copy_from_slice(&pixels.pixels()[src..src + 4]);
-            }
+            let src = ((v + row) * TILE as usize + u) * 4;
+            let dst = ((y + row) * size[0] + x) * 4;
+            image[dst..dst + copy_bytes].copy_from_slice(&src_pixels[src..src + copy_bytes]);
         }
     }
     image
@@ -341,13 +342,19 @@ fn a_change_to_one_part_is_told_where_it_is_and_shows_once_made() {
         1.
     ));
 }
+/// Shadows a card: one makes the box's raster take half a second in a
+/// debug build on an M5, sixty times the frame's wait (`CHANGE_WAIT`). Four
+/// made these tests take 30 to 50 s on a CI runner, sharing the tile
+/// threads with the other tests, and over 60 on a loaded one, past their
+/// 20 s waits (Dec 9).
+const SHADOWS: usize = 1;
 /// A drawing whose every tile takes long to make: blurred shadows all over.
 fn slow(shade: u8) -> Arc<Canvas> {
     let mut canvas = Canvas::new();
     for row in 0..8 {
         for col in 0..10 {
             let card = Rect::new(col as f32 * 90., row as f32 * 70., 80., 60.);
-            for _ in 0..4 {
+            for _ in 0..SHADOWS {
                 canvas.shadow(
                     Path::rounded_rect(card, 8.).unwrap(),
                     Color(0, 0, 0, 40),
@@ -553,25 +560,42 @@ fn a_shaded_board_zoomed_shows_its_raster() {
 /// (what antialiasing rounded the other way can make), and there in less
 /// than one pixel in 20.
 pub(crate) fn alike(a: &[u8], b: &[u8], width: usize) -> bool {
+    if a == b {
+        return true;
+    }
     let height = a.len() / 4 / width;
+    let row_bytes = width * 4;
     let at = |image: &[u8], x: usize, y: usize, c: usize| image[(y * width + x) * 4 + c];
     let (mut off, mut flat) = (0, 0);
     for y in 0..height {
+        let row_start = y * row_bytes;
+        let row_a = &a[row_start..row_start + row_bytes];
+        let row_b = &b[row_start..row_start + row_bytes];
+        if row_a == row_b {
+            continue;
+        }
         for x in 0..width {
-            let d = (0..4)
-                .map(|c| at(a, x, y, c).abs_diff(at(b, x, y, c)))
-                .max()
-                .unwrap();
+            let p = x * 4;
+            if row_a[p..p + 4] == row_b[p..p + 4] {
+                continue;
+            }
+            let d = row_a[p]
+                .abs_diff(row_b[p])
+                .max(row_a[p + 1].abs_diff(row_b[p + 1]))
+                .max(row_a[p + 2].abs_diff(row_b[p + 2]))
+                .max(row_a[p + 3].abs_diff(row_b[p + 3]));
             if d <= 2 {
                 continue;
             }
             off += 1;
-            let contrast = (y.saturating_sub(2)..(y + 3).min(height))
-                .flat_map(|ny| (x.saturating_sub(2)..(x + 3).min(width)).map(move |nx| (nx, ny)))
-                .flat_map(|(nx, ny)| (0..4).map(move |c| (nx, ny, c)))
-                .map(|(nx, ny, c)| at(b, nx, ny, c).abs_diff(at(b, x, y, c)))
-                .max()
-                .unwrap();
+            let mut contrast = 0u8;
+            for ny in y.saturating_sub(2)..(y + 3).min(height) {
+                for nx in x.saturating_sub(2)..(x + 3).min(width) {
+                    for c in 0..4 {
+                        contrast = contrast.max(at(b, nx, ny, c).abs_diff(at(b, x, y, c)));
+                    }
+                }
+            }
             // (The raster compared with is cut at the box's edge too.)
             let border = x < 2 || y < 2 || x + 2 >= width || y + 2 >= height;
             if d > contrast && !border {

@@ -22,7 +22,7 @@ ui.list(props: ListProps) -> Node
 | `scrollbar` | `boolean` \| [`Scrollbar`](#a-scrollbar-of-your-own) | `false` | an interactive scrollbar over the trailing edge: drag it, click its track to page; overlay style (hidden until scrolling) where the system has overlay scrollbars. A table draws and times it as the app's own |
 | `overscroll` | `"auto"` \| `"contain"` | `"auto"` | `"contain"`: a wheel or trackpad gesture that starts over it stays with it at its edges, momentum included, as CSS's `overscroll-behavior: contain`: the scroll views around it neither move nor stretch (a transcript inside a page). `"auto"` hands what it can't scroll on to them |
 | `scroll_padding` | `number` \| `{ top, bottom, left, right }` | `0` | points kept clear inside its edges as a focused control scrolls into view, as CSS's `scroll-padding`: what floats over them (a composer over the bottom, a title bar over the top) doesn't cover it. One number for every side; a side not given is 0. A state or a function saying it is followed: what floats over the edge growing (a composer to more lines) takes its room as it does |
-| `w`, `h` | `Length` | `320` by `240` when nothing else sizes it | a stretching parent, `grow`, `w`/`h` or `w_full` size it instead |
+| `w`, `h` | `Length` | as large as what it holds, as a CSS scroll container | a stretching parent, `grow`, `w`/`h` or `w_full` size it instead |
 | `gap`, `items`, `p`… | | | lay out the content as a column's (a row's for `scroll_x`) |
 | `overflow` | `Overflow` | `"hidden"` | |
 
@@ -200,7 +200,7 @@ A text has:
 | Field | Default | |
 | --- | --- | --- |
 | `field` | required | the field holding it |
-| `size`, `line` | `14`, 1.4 times `size` | its font's size and a line's height |
+| `size`, `line` | `14`, 1.3 times `size` | its font's size and a line's height (`normal` is the face's own: 1.2 to 1.4 times `size`) |
 | `char` | `0.5` | a narrow character's average width, in ems; wide characters (Han, kana, Hangul, emoji) count an em |
 | `word` | `5` | an average word's length in characters: wrapping leaves about half of one unused on each line |
 | `inset`, `most`, `minus`, `share` | `0`, none, `0`, `1` | its column: `share` of (the list less `inset`, at most `most`, less `minus`) |
@@ -305,7 +305,8 @@ return ui.row {
 - A list row is built once for its index, before it comes into view. Reading state in `row` (`items:get()[i]`) takes the value at that moment; to follow a change, read it in a function property or text inside the row (`ui.text(function() return items:get()[i].name end)`), or change `count`. Rows are keyed by index, so a row's own state stays with its position, not its data.
 - In a `selectable` region, a selection runs through a list as through any text: dragging past its edge scrolls it, the selection outlives the rows scrolled away (each end keeps its place in its row), and copying takes the rows between, mounted or not (see `row_text`).
 - List rows do not stretch across the list: give a row's root `w_full = true`.
-- A `scroll` with no size and nothing sizing it is 320 by 240 along its scrolling axis; across it, a column or row stretches it (the default `items`), and inside one with `items = "start"` it keeps 320. Use `w_full = true`, `grow = 1` or a stretching parent.
+- A `scroll` with no size and nothing sizing it is as large as what it holds, as a CSS scroll container (`overflow: auto`) is, so it doesn't scroll; across it, a column or row stretches it (the default `items`). Give it `h`, `grow = 1` in a column of some height, or a stretching parent.
+- A growing `scroll` starts from its content's length, as CSS's `flex: 1 1 auto` does: once what it holds is longer than the room, the column (or row) shrinks what has a fixed length beside it with it, each down to its content's, as Chrome does (a `h = 52` header to its 28-point button). `shrink = 0` on what must keep its size holds it; `basis = 0` on the scroll (CSS's `flex: 1`) does too. `zgx lint` flags it (`scroll-basis`).
 - All of a `scroll`'s children stay mounted however far away they are; past a few thousand rows, use `list`.
 - `offset` counts points from the top (the left for `scroll_x`). Setting it beyond the content clamps it, and a binding to a state that is not a number reads as 0.
 - There is no scrollbar unless asked (`scrollbar = true`): a viewport scrolls by wheel, touchpad, keyboard focus and `offset`, and with the keys as a page does (Space, Shift+Space, Page Up/Down, Home/End, arrows) once it has been pressed in or is under the pointer, while nothing has focus (a focused control keeps its keys).

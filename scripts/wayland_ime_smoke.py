@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise real text-input-v3 composition in an owned Sway/Fcitx5 session."""
-from sway_host import wait_for_openbox, sway_config
+from sway_host import openbox_command, wait_for_openbox, sway_config
 import argparse
 import json
 import os
@@ -28,6 +28,9 @@ def main():
     parser.add_argument('--input-modes', action='store_true',
                         help="native_ime --input-modes: each field's input mode reaches the input method as its "
                              "content purpose (email, then digits)")
+    parser.add_argument('--content-hints', action='store_true',
+                        help="native_ime --content-hints: a field whose spelling is checked tells the input method "
+                             "so (text-input-v3's spellcheck hint), the next field doesn't")
     args = parser.parse_args()
     for name in ('Xvfb', 'openbox', 'sway', 'swaymsg', 'dbus-daemon', 'fcitx5', 'fcitx5-remote', 'xdotool', 'xwininfo', 'grim'):
         if not shutil.which(name):
@@ -62,7 +65,7 @@ def main():
             bus = launch('dbus', ['dbus-daemon','--config-file='+str(bus_config),'--nofork','--print-address=1'], stdout=subprocess.PIPE, text=True, start_new_session=True)
             if not select.select([bus.stdout], [], [], 10)[0]: raise RuntimeError('D-Bus timeout')
             env['DBUS_SESSION_BUS_ADDRESS'] = bus.stdout.readline().strip()
-            wm = launch('openbox', ['openbox'])
+            wm = launch('openbox', openbox_command(args.output))
             wait_for_openbox(env, args.output, wm)
             compositor = launch('sway', ['sway','--unsupported-gpu','--config',str(config)])
             deadline = time.monotonic()+10
@@ -92,7 +95,7 @@ def main():
                 if time.monotonic()>deadline or ime.poll() is not None: raise RuntimeError('Fcitx startup failed')
                 time.sleep(.1)
             with (args.output/'protocol.log').open('w') as protocol, (args.output/'application.log').open('w') as log:
-                command = [str(args.binary.resolve())] + (['--input-modes'] if args.input_modes else []) + (['--atom'] if args.atom else [])
+                command = [str(args.binary.resolve())] + (['--input-modes'] if args.input_modes else []) + (['--content-hints'] if args.content_hints else []) + (['--atom'] if args.atom else [])
                 app = subprocess.Popen(command, env=native, stdout=log, stderr=protocol)
                 deadline = time.monotonic()+10
                 while 'MODEL ' not in (args.output/'application.log').read_text():
@@ -141,11 +144,13 @@ def main():
                     snapshots.append(sample)
                     (args.output/'snapshots.json').write_text(json.dumps(snapshots,indent=2)+'\n')
                     subprocess.run(['grim',str((args.output/f'ime-{stage}.png').resolve())],env=env,check=True)
-                if args.input_modes:
+                if args.input_modes or args.content_hints:
                     # text-input-v3's content types, as the app sends them
-                    # with each enable: (hint, purpose), email 6, digits 2.
+                    # with each enable: (hint, purpose), email 6, digits 2;
+                    # the spellcheck hint 2 on a normal (0) field.
                     sent = []
-                    for y, purpose in ((82, 6), (174, 2)):
+                    fields = ((82, 6, 0), (174, 2, 0)) if args.input_modes else ((82, 0, 2), (174, 0, 0))
+                    for y, purpose, hint in fields:
                         offset = len((args.output/'protocol.log').read_text())
                         click(100, y)
                         deadline = time.monotonic()+6
@@ -155,12 +160,15 @@ def main():
                             if found or time.monotonic()>deadline or app.poll() is not None: break
                             time.sleep(.05)
                         sent.append((y, purpose, found))
-                        if not found or int(found[-1][1]) != purpose:
-                            raise AssertionError(f'the field at y={y} sent content types {found}, not purpose {purpose}')
+                        if not found or (int(found[-1][0]), int(found[-1][1])) != (hint, purpose):
+                            raise AssertionError(f'the field at y={y} sent content types {found}, '
+                                                 f'not hint {hint} and purpose {purpose}')
                     subprocess.run(['swaymsg',f'[pid={app.pid}] kill'],env=env,capture_output=True)
                     app.wait(timeout=25)
+                    checks = (['email content purpose','digits content purpose'] if args.input_modes else
+                              ['spellcheck hint on a checked field','no hint on the next'])
                     result=dict(result='pass', backend='native Wayland text-input-v3 / Sway / Fcitx5',
-                                checks=['email content purpose','digits content purpose'], sent=sent)
+                                checks=checks, sent=sent)
                     (args.output/'result.json').write_text(json.dumps(result,indent=2)+'\n')
                     print('PASS: '+', '.join(result['checks']))
                     return

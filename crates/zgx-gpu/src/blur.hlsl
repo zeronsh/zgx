@@ -188,9 +188,9 @@ float4 along(Vertex v_7, int2 step_)
             w = (_e53 * _e54);
             float _e56 = ratio;
             ratio = (_e56 * (q * q));
-            float _e59 = w;
-            int _e60 = i_1;
-            float wb = ((_e60 < r) ? _e59 : 0.0);
+            float _e60 = w;
+            int _e61 = i_1;
+            float wb = ((_e61 < r) ? _e60 : 0.0);
             int _e64 = i_1;
             if ((asint(asuint(asint(asuint(at) - asuint(_e64))) - asuint(int(1))) >= int(0))) {
                 int _e72 = i_1;

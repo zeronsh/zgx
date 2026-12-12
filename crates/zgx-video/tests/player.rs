@@ -436,19 +436,47 @@ fn a_looping_player_unseen_past_its_end_resumes_where_time_has_it() {
     let mut shown = shown(&dir, |view| view);
     shown.player.open("Run", json!({}), 0);
     shown.player.looping(true);
+    shown.until(|frame| frame == Some(0));
+    // Its clock is at (now - started) * 30, started once `play` is read:
+    // after it's asked, and by when each frame it draws is seen, at most
+    // that frame's time before (but frame 1, drawn as it starts with 0
+    // shown). A frame is seen a while after it's due, as long as a loaded
+    // machine takes: guessed from one, the clock was 5 frames off on a
+    // macOS runner (Dec 9).
+    let asked = Instant::now();
     shown.player.play(true);
-    let before = shown.until(|frame| frame.is_some_and(|f| f >= 3)).unwrap();
+    let deadline = asked + Duration::from_secs(30);
+    let mut started_by = None::<Instant>;
+    loop {
+        shown.stage.step().unwrap();
+        let frame = shown.frame().unwrap();
+        if frame >= 2 {
+            let by = Instant::now() - Duration::from_secs_f64(frame as f64 / 30.);
+            started_by = Some(started_by.map_or(by, |was: Instant| was.min(by)));
+        }
+        if frame >= 3 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "it never played: {frame}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let started_by = started_by.unwrap();
     shown.player.watch(false);
-    let hidden = Instant::now();
     shown.watch_for(Duration::from_millis(1500));
-    shown.player.watch(true);
-    let seen_at = Instant::now();
     let held = shown.frame();
+    let seen_at = Instant::now();
+    shown.player.watch(true);
     let resumed = shown.until(|frame| frame != held).unwrap();
-    // Half a pass on from where it was: not back at its start.
-    let due = (before as f64 + (seen_at - hidden).as_secs_f64() * 30.) % 30.;
-    let off = ((resumed as f64 - due + 45.) % 30.) - 15.;
-    assert!(off.abs() <= 4., "resumed at {resumed}, due about {due:.1}");
+    let come = Instant::now();
+    // The frame due as it was seen again, or by the time that frame came,
+    // some passes on: half a pass on from where it was, not at its start.
+    let due = |at: Instant, started: Instant| (at - started).as_secs_f64() * 30.;
+    let (low, high) = (due(seen_at, started_by) - 1., due(come, asked) + 1.);
+    let pass = ((low - resumed as f64) / 30.).ceil();
+    assert!(
+        resumed as f64 + 30. * pass <= high,
+        "resumed at {resumed}, due {low:.1}..{high:.1} (30 a pass)"
+    );
 }
 
 #[test]
@@ -542,7 +570,9 @@ fn a_player_keeps_frames_only_paused_and_gives_them_back_at_rest() {
     let (player, _host) = held.unwrap();
     // A frame of 100 by 50, RGBA.
     let frame_bytes = 100 * 50 * 4;
-    player.keep_frames_for(Duration::from_millis(300));
+    // Kept for as long as the test runs, until it shortens the wait: a
+    // loaded runner may take any time to see what the player did.
+    player.keep_frames_for(Duration::from_secs(3600));
     let mut wait_for = |what: &dyn Fn() -> bool, why: &str| {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !what() {
@@ -582,12 +612,18 @@ fn a_player_keeps_frames_only_paused_and_gives_them_back_at_rest() {
     player.play(false);
     player.seek(5);
     wait_for(&|| player.cached_bytes() == frame_bytes, "kept no frame");
-    let rest = Instant::now();
-    wait_for(&|| player.cached_bytes() == 0, "kept frames at rest");
-    assert!(
-        rest.elapsed() >= Duration::from_millis(250),
-        "gave back too soon"
+    // At rest: kept while its wait runs, then given back.
+    let steps = std::cell::Cell::new(0);
+    wait_for(
+        &|| {
+            steps.set(steps.get() + 1);
+            steps.get() > 20
+        },
+        "",
     );
+    assert_eq!(player.cached_bytes(), frame_bytes, "gave back too soon");
+    player.keep_frames_for(Duration::ZERO);
+    wait_for(&|| player.cached_bytes() == 0, "kept frames at rest");
 }
 
 #[test]

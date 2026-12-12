@@ -1,6 +1,5 @@
 //! WebP decodes (`assets::decode_image`, and kept as drawn), as the lossless
 //! picture it was encoded from.
-#![cfg(feature = "webp")]
 use image::{ExtendedColorType, ImageEncoder};
 
 fn webp_of(width: u32, height: u32, alpha: bool) -> (Vec<u8>, Vec<u8>) {

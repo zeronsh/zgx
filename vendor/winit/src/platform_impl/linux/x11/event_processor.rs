@@ -103,13 +103,16 @@ impl EventProcessor {
         // Drain IME events.
         while let Ok((window, event)) = self.ime_event_receiver.try_recv() {
             let window_id = mkwid(window as xproto::Window);
+            // zgx patch: a preedit's feedback, read while it is handled.
+            let mut feedback = Vec::new();
             let event = match event {
                 ImeEvent::Enabled => WindowEvent::Ime(Ime::Enabled),
                 ImeEvent::Start => {
                     self.is_composing = true;
                     WindowEvent::Ime(Ime::Preedit("".to_owned(), None))
                 },
-                ImeEvent::Update(text, position) if self.is_composing => {
+                ImeEvent::Update(text, position, runs) if self.is_composing => {
+                    feedback = runs;
                     WindowEvent::Ime(Ime::Preedit(text, Some((position, position))))
                 },
                 ImeEvent::End => {
@@ -124,7 +127,9 @@ impl EventProcessor {
                 _ => continue,
             };
 
-            callback(&self.target, Event::WindowEvent { window_id, event });
+            super::ime::with_preedit_feedback(feedback, || {
+                callback(&self.target, Event::WindowEvent { window_id, event })
+            });
         }
     }
 
@@ -1145,12 +1150,18 @@ impl EventProcessor {
             }
 
             if let Some(mut key_processor) = self.xkb_context.key_context() {
+                // zgx patch: the X event, for the app's own input method.
+                let x11 = crate::platform::x11::KeyEventX11 {
+                    keysym: key_processor.state.get_one_sym_raw(keycode),
+                    keycode,
+                    state: xev.state,
+                };
                 let event = key_processor.process_key_event(keycode, state, repeat);
                 let event = Event::WindowEvent {
                     window_id,
                     event: WindowEvent::KeyboardInput { device_id, event, is_synthetic: false },
                 };
-                callback(&self.target, event);
+                super::with_key_event(x11, || callback(&self.target, event));
             }
 
             // Restore the client's modifiers state after replay.
@@ -1302,9 +1313,17 @@ impl EventProcessor {
         let window_id = mkwid(window);
         let new_cursor_pos = (event.event_x, event.event_y);
 
+        // zgx patch: a move is one on the screen too. A window that follows
+        // the pointer (an app moving it by a drag) has it at the same place
+        // in the window after each step it has caught up with; the step is
+        // still a move, which the app needs to follow the next.
         let cursor_moved = self.with_window(window, |window| {
             let mut shared_state_lock = window.shared_state_lock();
-            util::maybe_change(&mut shared_state_lock.cursor_pos, new_cursor_pos)
+            let on_screen = util::maybe_change(
+                &mut shared_state_lock.cursor_root_pos,
+                (event.root_x, event.root_y),
+            );
+            util::maybe_change(&mut shared_state_lock.cursor_pos, new_cursor_pos) | on_screen
         });
 
         if cursor_moved == Some(true) {

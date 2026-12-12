@@ -351,7 +351,17 @@ impl GpuRenderer {
         mut items: Vec<PaintItem<'a>>,
     ) -> Vec<PaintItem<'a>> {
         let plays = self.plays_loops();
-        scene.set_plays_loops(plays && zgx::switches::baked_loops());
+        // Treat both active scrolling and lingering drawable presentation
+        // between flicks as scroll-active so `bake_loop` never stalls a
+        // 120 Hz scroll frame on the main thread (up to 3–12 ms).
+        let scroll_active = self.layer_present.as_ref().is_some_and(|present| {
+            present.scrolling
+                || present
+                    .layer
+                    .as_ref()
+                    .is_some_and(|layer| layer.drawables_shown())
+        });
+        scene.set_plays_loops(plays && !scroll_active && zgx::switches::baked_loops());
         let baked = scene.baked_loops();
         if baked.is_empty() && self.loop_sheets.is_empty() {
             return items;
@@ -370,6 +380,31 @@ impl GpuRenderer {
                 return true;
             };
             if plays && loop_shows(scene, item, scale) {
+                if scroll_active {
+                    let params = scene.shader_uniforms(item.id).params;
+                    match self.loop_sheets.iter().find(|sheet| sheet.node == item.id) {
+                        // No sheet yet, or scale/params/kind changed: refuse
+                        // so the animation ticks live instead of stalling a
+                        // scroll frame in `bake_loop`; anime re-offers after
+                        // scrolling settles.
+                        None => {
+                            loop_.refuse();
+                            return true;
+                        }
+                        Some(sheet)
+                            if sheet.scale != scale
+                                || sheet.params != params
+                                || sheet.kind != *item.kind =>
+                        {
+                            loop_.refuse();
+                            return true;
+                        }
+                        // Existing sheet still matches (even if sub-pixel
+                        // fraction shifted during scroll): reuse without
+                        // re-baking.
+                        Some(_) => {}
+                    }
+                }
                 placed.push((item.clone(), loop_.clone()));
                 return false;
             }
@@ -398,9 +433,9 @@ impl GpuRenderer {
                 sheet.scale != scale
                     || sheet.params != params
                     || sheet.kind != *item.kind
-                    || (sheet.fraction != fraction && sheet.seen == bounds)
+                    || (!scroll_active && sheet.fraction != fraction && sheet.seen == bounds)
             });
-            if at.is_none() || stale {
+            if !scroll_active && (at.is_none() || stale) {
                 self.loop_sheets.retain(|sheet| sheet.node != item.id);
                 let Some(sheet) = self.bake_loop(scene, &item, &loop_, fraction) else {
                     loop_.refuse();

@@ -44,9 +44,9 @@ const LONG_FRAME_MS: f64 = 50.;
 const WINDOW_MS: f64 = 1000.;
 /// How long past its window a measure waits for frames that don't come (a
 /// hidden window's) before it ends.
-const GRACE: Duration = Duration::from_millis(250);
+pub(crate) const GRACE: Duration = Duration::from_millis(250);
 /// The longest `ui.frames.begin` records.
-const CAP: Duration = Duration::from_secs(30);
+pub(crate) const CAP: Duration = Duration::from_secs(30);
 
 pub(crate) fn install(lua: &Lua, ui: &Table) -> mlua::Result<()> {
     let frames = lua.create_table()?;

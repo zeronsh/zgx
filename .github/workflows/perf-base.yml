@@ -1,15 +1,15 @@
 name: Perf base binaries
 
 # perf's binaries for every commit pushed to main, kept for pull requests to
-# measure against (CI's perf job, .github/ci/gate_base.py): without them a
-# pull request's perf job builds its base as well as its own side, about 25
-# of its 60 minutes. CI's main runs keep their commit's binaries too, but a
-# push waiting for the run before is superseded by the next one: in busy
-# hours 27 of 30 main pushes never ran, and the pull requests based on them
-# built their base, each one.
+# measure against (CI's perf jobs, .github/ci/gate_base.py): without them a
+# pull request's perf jobs build its base as well as its own side, about 25
+# of its 60 minutes. Only here: CI's main runs, which kept them too, are
+# superseded by the next push while they wait (in busy hours 27 of 30 main
+# pushes never ran), and now build the gate's parts in separate jobs.
 #
-# Only the head stage of the gate (scripts/perf/gate.py --stage head), the
-# same build in the same place as the perf job's, on its dependency cache.
+# Only the head stage of the gate (scripts/perf/gate.py --stage head), all
+# its parts: the same build in the same place as CI's perf-main and
+# perf-rest, on their dependency cache.
 # Skipped when the push changes nothing perf builds (docs, tests, other
 # platforms' code): the binaries of the commit before stand for it then.
 # Afterwards the cache entries CI no longer needs go (prune_caches.py).
@@ -38,6 +38,9 @@ jobs:
     # ubuntu-24.04, as ci.yml's perf job: the gate compares counts made on
     # one image (-latest moved to 26.04 on Nov 14).
     runs-on: ubuntu-24.04
+    environment:
+      name: ci-cache-write
+      deployment: false
     timeout-minutes: 45
     permissions:
       contents: read
@@ -51,44 +54,65 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
         run: python3 .github/ci/gate_base.py needed "$BEFORE" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      # If perf-xeon on main already saved gate-bin-u24-<sha>, skip rebuilding.
+      - uses: actions/cache/restore@v4
+        id: existing
+        if: steps.needed.outputs.build != 'false'
+        with:
+          path: ${{ runner.temp }}/gate-bin
+          key: gate-bin-u24-${{ github.sha }}
+          lookup-only: true
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.needed.outputs.build != 'false'
+        if: steps.needed.outputs.build != 'false' && steps.existing.outputs.cache-hit != 'true'
       - id: apt-key
-        if: steps.needed.outputs.build != 'false'
+        if: steps.needed.outputs.build != 'false' && steps.existing.outputs.cache-hit != 'true'
         run: echo "month=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
-        if: steps.needed.outputs.build != 'false'
+        if: steps.needed.outputs.build != 'false' && steps.existing.outputs.cache-hit != 'true'
         with:
           path: ~/apt-archives
           key: apt-perf-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}
           restore-keys: apt-perf-${{ runner.arch }}-
       - name: Packages
-        if: steps.needed.outputs.build != 'false'
+        if: steps.needed.outputs.build != 'false' && steps.existing.outputs.cache-hit != 'true'
         timeout-minutes: 10
         run: sh .github/apt-install.sh valgrind cmake pkg-config fonts-dejavu-core libdbus-1-dev libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxrandr-dev
+      # The release dependencies CI's perf-main and perf-rest restore
+      # (shared-key perf-gate-perf: this job's key, `perf-gate` and its name).
+      # Saved here, where every part builds; each of those builds some.
       - uses: Swatinem/rust-cache@v2
-        if: steps.needed.outputs.build != 'false'
+        if: steps.needed.outputs.build != 'false' && steps.existing.outputs.cache-hit != 'true'
         with:
           key: perf-gate
-          save-if: false
+          cache-on-failure: true
+      # After rust-cache, whose key reads RUST* variables.
+      - uses: ./.github/actions/sccache
+        if: steps.needed.outputs.build != 'false' && steps.existing.outputs.cache-hit != 'true'
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: x24
       # The base argument is unused by the head stage: HEAD keeps the
       # checkout shallow.
       - name: Binaries
         id: head
-        if: steps.needed.outputs.build != 'false'
+        if: steps.needed.outputs.build != 'false' && steps.existing.outputs.cache-hit != 'true'
         env:
           ZGX_GATE_TARGET: target/perf-gate
           ZGX_GATE_BIN_CACHE: ${{ runner.temp }}/gate-bin
         run: |
           python3 scripts/perf/gate.py HEAD --stage head
           if [ -f "$ZGX_GATE_BIN_CACHE/built-from" ]; then echo "binaries=yes" >> "$GITHUB_OUTPUT"; fi
-      # Already kept when CI's main run of this commit saved them first.
       - uses: actions/cache/save@v4
         if: steps.head.outputs.binaries == 'yes'
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/gate-bin
           key: gate-bin-u24-${{ github.sha }}
+      - name: Remote compile cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        shell: bash
+        run: "\"$RUSTC_WRAPPER\" --show-stats"
       - name: Prune caches
         if: ${{ !cancelled() }}
         continue-on-error: true

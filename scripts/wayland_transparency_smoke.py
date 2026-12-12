@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Check native Wayland source-over alpha on an owned nested Sway compositor."""
-from sway_host import wait_for_openbox, sway_config
+"""Check native Wayland source-over alpha on an owned headless Sway compositor.
+
+Headless, not nested over X11: a loaded runner's wlroots X11 output sheared
+the composed frame across the output (Dec 9, the window's rows smeared over
+all 1200 pixels of it), as it did the web view's probes."""
+from sway_host import sway_config
 import argparse
 import json
 import os
 from pathlib import Path
-import re
-import select
 import subprocess
 import tempfile
 import time
 
 from PIL import Image
 from platform_smoke import stop
+from wayland_keyboard import VirtualKeyboard
 
 
 def main():
@@ -42,8 +45,8 @@ def main():
                               'border none, resize set width 320 px height 240 px, '
                               'move position 160 px 140 px\n')
             (args.output / "sway.conf").write_text(config.read_text())
-            env = dict(os.environ, XDG_RUNTIME_DIR=runtime, WLR_BACKENDS="x11",
-                       WLR_X11_OUTPUTS="1", WLR_RENDERER="pixman",
+            env = dict(os.environ, XDG_RUNTIME_DIR=runtime, WLR_BACKENDS="headless",
+                       WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1",
                        XDG_CONFIG_HOME=runtime + "/config",
                        XDG_CACHE_HOME=runtime + "/cache",
                        XDG_DATA_HOME=runtime + "/data",
@@ -54,12 +57,6 @@ def main():
                          "XMODIFIERS", "SDL_IM_MODULE", "GLFW_IM_MODULE",
                          "IBUS_ADDRESS", "FCITX_DBUS_ADDRESS"):
                 env.pop(name, None)
-            xvfb = launch("xvfb", ["Xvfb", "-r", "-noreset", "-displayfd", "1", "-screen", "0",
-                                   "1400x1000x24", "-ac"], stdout=subprocess.PIPE, text=True)
-            assert select.select([xvfb.stdout], [], [], 30)[0], "owned Xvfb startup timed out"
-            env["DISPLAY"] = ":" + xvfb.stdout.readline().strip()
-            wm = launch("openbox", ["openbox"], env=env)
-            wait_for_openbox(env, args.output, wm)
             compositor = launch("sway", ["sway", "--unsupported-gpu", "--config", str(config)], env=env)
             deadline = time.monotonic() + 8
             while True:
@@ -80,24 +77,11 @@ def main():
                 response = ipc(*parts)
                 assert all(item.get("success") for item in response), response
 
-            def xdo(*parts):
-                return subprocess.check_output(["xdotool", *map(str, parts)], env=env, text=True).strip()
-
             output_name = ipc("-t", "get_outputs")[0]["name"]
-            deadline = time.monotonic() + 8
-            while True:
-                tree = subprocess.check_output(["xwininfo", "-root", "-tree"], env=env, text=True)
-                match = re.search(r'(0x[0-9a-f]+) "wlroots - X11-1".*1200x800', tree)
-                if match:
-                    break
-                if time.monotonic() > deadline:
-                    raise RuntimeError("owned compositor X11 window did not map")
-                time.sleep(.05)
-            (args.output / "x11-tree.log").write_text(tree)
-            outer_window = match.group(1)
-            xdo("windowfocus", "--sync", outer_window)
+            # Keys from a virtual keyboard; no pointer at all (no devices), so
+            # no hover or cursor in the samples.
+            keyboard = VirtualKeyboard(runtime, displays[0].name)
             native_env = dict(env, WINIT_UNIX_BACKEND="wayland")
-            native_env.pop("DISPLAY", None)
             backdrop = launch("background-initial", ["swaybg", "-o", output_name, "-c", "#204060"], env=native_env)
             protocol_file = (args.output / "protocol.log").open("w")
             logs.append(protocol_file)
@@ -126,8 +110,6 @@ def main():
             assert node["shell"] == "xdg_shell", node
             criterion = "[con_id=" + str(node["id"]) + "]"
             command(criterion, "focus")
-            # Pointer stays outside the client, avoiding button hover and cursor samples.
-            xdo("mousemove", "--window", outer_window, 1100, 700)
 
             def blend(color, behind):
                 return tuple(round(color[i] * color[3] / 255 + behind[i] * (1 - color[3] / 255)) for i in range(3))
@@ -170,20 +152,20 @@ def main():
             background = (32, 64, 96)
             rect = dict(x=160, y=140, width=320, height=240)
             sample("initial", rect, checks(red, background))
-            xdo("key", "c")
+            keyboard.key("c")
             sample("color-update", rect, checks(blue, background))
-            xdo("key", "v")
+            keyboard.key("v")
             sample("hidden-panel", rect, checks(blue, background, False))
             command(criterion, "resize set width 400 px height 300 px, move position 100 px 120 px")
             rect = dict(x=100, y=120, width=400, height=300)
             sample("moved-resized", rect, checks(blue, background, False) + [(380, 280, background)])
-            xdo("key", "v")
+            keyboard.key("v")
             sample("restored-panel", rect, checks(blue, background))
             stop(backdrop)
             background = (112, 48, 16)
             launch("background-changed", ["swaybg", "-o", output_name, "-c", "#703010"], env=native_env)
             sample("backdrop-change", rect, checks(blue, background) + [(380, 280, background)])
-            xdo("key", "Escape")
+            keyboard.key("Escape")
             app.wait(timeout=10)
             assert app.returncode == 0, app.returncode
             assert compositor.poll() is None, "compositor exited"
@@ -193,7 +175,7 @@ def main():
             application = (args.output / "application.log").read_text()
             assert "TRANSPARENCY blue=true visible=true" in application, application
             (args.output / "results.json").write_text(json.dumps(dict(
-                passed=True, backend="native Wayland / owned Sway X11 / Xvfb / pixman",
+                passed=True, backend="native Wayland / owned headless Sway / pixman",
                 compositor=subprocess.check_output(["sway", "--version"], text=True).strip(),
                 client_display_unset="DISPLAY" not in native_env, client_shell="xdg_shell",
                 client_pid=app.pid, protocol_log="protocol.log", tolerance=2, stages=stages), indent=2) + "\n")

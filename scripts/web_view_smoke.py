@@ -20,7 +20,9 @@ Sway with `--wayland`), checked as the page's composition events and value.
 `--slow-replies`: WebKit's answers 800 ms late, as on a loaded machine: on
 each key, after Ctrl is up (a shortcut the page leaves alone still reaches
 the app with the modifiers it was pressed with); with `--ime`, where the
-caret is, after IBus's candidates showed (they still go under it).
+caret is, after IBus's candidates showed (they still go under it), and the
+app's thread 100 ms behind each input method event, so GTK's loop runs
+what came before the next (the preedit's end, its commit still to come).
 `--transparent`: a transparent page with no background of its own shows
 its box's yellow through it. `--orca` (X11): over a private AT-SPI bus, the
 page's own accessible tree is a child of its box (an internal frame) and
@@ -55,6 +57,7 @@ import time
 
 from platform_smoke import private_runtime, stop, use_ibus_engine, wait_for_ibus_xim, wait_for_wm
 from sway_host import sway_config
+import trust_servers
 from wayland_keyboard import VirtualKeyboard
 from wayland_pointer import VirtualPointer
 
@@ -208,7 +211,11 @@ class Session:
         return lambda x, y: image.getpixel((self.origin[0] + x, self.origin[1] + y))
 
     def clipboard(self, text=None):
-        """Another client's view of the clipboard: read it, or copy `text`."""
+        """Another client's view of the clipboard: read it, or copy `text`
+        and wait until it is there. xclip and wl-copy return before the
+        daemon each forks has taken the selection (xclip's 16 ms later on an
+        idle machine): one taking it late took it back from a copy the page
+        made meanwhile, and the probe read its own text."""
         if self.wayland:
             command = ["wl-copy"] if text is not None else ["wl-paste", "--no-newline"]
             env = self.wayland
@@ -216,7 +223,9 @@ class Session:
             command = ["xclip", "-selection", "clipboard"] + (["-i"] if text is not None else ["-o"])
             env = self.env
         found = subprocess.run(command, env=env, input=text, capture_output=text is None, text=True, timeout=5)
-        return found.stdout if text is None else None
+        if text is None:
+            return found.stdout
+        self.wait(lambda: self.clipboard() == text, f"the clipboard never held {text!r}")
 
     def lines(self, prefix):
         log = self.stderr if prefix.startswith("WEB_") else self.log
@@ -718,6 +727,46 @@ def page_checks(session, ime, transparent=False, unaccelerated=False):
     session.key("ctrl+h")
     session.wait(lambda: "16x16" in session.lines("FAVICON "), "the page's icon never reached its state", 20)
     checks["favicon"] = True
+    # A server whose certificate isn't trusted: the app hears it, told it
+    # can't proceed (WebKitGTK could only trust it for the session), and
+    # proceeding still leaves the load failed: no page from it.
+    # Five times: WebKit connects ahead of each load the app makes, and a
+    # certificate refused on that connection cancelled the load instead
+    # ("Operation was cancelled", no certificate error) for 9% of loads on a
+    # loaded runner until zgx loaded it again.
+    tls_server = TRUST[0][0]
+    for attempt in range(5):
+        certs, failed = session.lines("CERT "), len(session.lines("FAILED "))
+        connections, pressed = len(tls_server.connections), time.strftime("%H:%M:%S")
+        session.key("ctrl+t")
+        try:
+            session.wait(lambda: any(line.startswith("127.0.0.1 can_proceed=false")
+                                     for line in session.lines("CERT ")[len(certs):]),
+                         "the certificate error never reached the app")
+            session.wait(lambda: len(session.lines("FAILED ")) > failed, "the load never failed")
+        except AssertionError as error:
+            # Whether WebKit reached the server, and how the load ended if it did.
+            seen = tls_server.connections[connections:] or ["no connection"]
+            raise AssertionError(f"{error} (load {attempt + 1}); after Ctrl+T at {pressed} the server saw {seen}; "
+                                 f"the app's failed loads: {session.lines('FAILED ')[failed:] or 'none'}") from None
+    time.sleep(2)
+    if any("tls" in message for message, _, _ in session.messages()):
+        raise AssertionError("a page loaded past a certificate the app couldn't proceed past")
+    checks["certificate error"] = True
+    # Credentials: a responder dropped unanswered gets the server's refusal;
+    # the app's answer loads the page. Dropped first: once answered, WebKit
+    # sends the credentials to that server again for the session unasked.
+    session.key("ctrl+n")
+    session.wait(lambda: any(m.get("auth") == "refused" for m, _, _ in session.messages()),
+                 "a dropped responder didn't leave the server's refusal")
+    if not session.lines("AUTH "):
+        raise AssertionError("the refusal came without the app's handler asked")
+    session.key("ctrl+b")
+    session.wait(lambda: any(m.get("auth") == "ok" for m, _, _ in session.messages()),
+                 "the app's credentials never loaded the page")
+    if not any(line.startswith("zgx basic") for line in session.lines("AUTH ")):
+        raise AssertionError(f"the challenges heard were {session.lines('AUTH ')!r}")
+    checks["credentials"] = True
     return checks
 
 
@@ -915,25 +964,67 @@ def composing(session, seconds=20):
         session.key("BackSpace")
 
 
-def compose(session, checks):
-    """Pinyin "nihao", then Space: 你好 composed in the page's field."""
+def compose(session, checks, typing, nudge=False):
+    """Pinyin "nihao", then Space: 你好 composed in the page's field, as one
+    composition: one compositionend, carrying 你好. zgx once emptied the
+    preedit before committing, and WebKit ended the composition with no text
+    (an end with no data, the field cleared) and inserted the commit with a
+    second end. The field still reads empty for an instant inside the one
+    end: WebKit's own confirmation deletes the composition before inserting
+    its text, as in any WebKitGTK app (Editor::setComposition,
+    Source/WebCore/editing/Editor.cpp:2515-2521 at WebKit 90afb9b2b2). Then
+    two compositions ended as zgx's order before ended them (measured on
+    IBus and Fcitx5): Escape cancels it, one end with no data and the field
+    as it was; the focus leaving the page has the input method commit what
+    it showed (IBus its candidate, Fcitx5 the letters), one end with that
+    text after 你好. `typing` composes "ni" again. With `nudge` (IBus over
+    XIM), an end not heard 1.5 s after Escape gets one F24, a key libpinyin
+    ignores: IBus (1.5.34 on Ubuntu 26.04) can hold its preedit update until
+    its next XIM event (IBus took the Escape, gave back only its release, and
+    sent the app no X event at all until another key, as `native_ime_smoke.py`
+    found). A GtkEntry over XIM, zgx's native editor and this page driven
+    alone never missed the end in 2,560 Escapes; only this probe's run did.
+    The nudge is recorded, and the end it lets go is checked as any other."""
     session.wait(lambda: any(m[0].get("composition") == "start" for m in session.messages()), "no composition started", 15)
+    started = next(i for i, m in enumerate(session.messages()) if m[0].get("composition") == "start")
     session.key("space")
-    session.wait(lambda: any(m[0].get("value") == "你好" for m in session.messages()), "你好 never reached the field", 15)
-    # The field shows the composition before it is committed: its end comes
-    # after, with what was committed.
-    shown_at = time.monotonic()
-    def ended():
-        return [m[0] for m in session.messages() if m[0].get("composition") == "end"]
-    last = session.wait(ended, "the composition never ended", 15)[-1]
-    if last.get("data") != "你好":
-        # What came after, for the failure to say: an empty end has been seen
-        # once, under load.
-        time.sleep(4)
-        heard = [m[0] for m in session.messages() if "composition" in m[0] or "value" in m[0]]
-        raise AssertionError(f"composition ended as {last}; the page heard {heard[-12:]}")
+    def committed():
+        return any(m[0].get("composition") == "end" and m[0].get("data") == "你好" for m in session.messages())
+    session.wait(committed, "你好 was never committed", 15)
+    time.sleep(1)  # anything the page hears after the commit, for the check
+    heard = [m[0] for m in session.messages()[started:] if "composition" in m[0] or "value" in m[0]]
+    ends = [m.get("data") for m in heard if m.get("composition") == "end"]
+    if ends != ["你好"]:
+        raise AssertionError(f"one composition should end once with 你好; the page heard {heard[-12:]}")
     checks["composed"] = "你好"
-    checks["ended after the field showed it, ms"] = round((time.monotonic() - shown_at) * 1000)
+    for cancel, how in (("Escape", lambda: session.key("Escape")), ("focus leaving", lambda: session.click(700, 250))):
+        before = len(session.messages())
+        typing()
+        session.wait(lambda: any(m[0].get("composition") == "start" for m in session.messages()[before:]),
+                     f"no composition started before {cancel}", 15)
+        how()
+        def ended():
+            return [m[0] for m in session.messages()[before:] if m[0].get("composition") == "end"]
+        if nudge and cancel == "Escape":
+            try:
+                session.wait(ended, "", 1.5)
+            except AssertionError:
+                checks["nudged"] = checks.get("nudged", []) + [cancel]
+                session.key("F24")
+        end = session.wait(ended, f"{cancel} never ended the composition", 15)[-1]
+        time.sleep(1)
+        ends = ended()
+        values = [m[0]["value"] for m in session.messages()[before:] if "value" in m[0]]
+        kept = "你好" + (end.get("data") or "")
+        cancelled = cancel == "Escape" and not end.get("data")
+        committed = cancel != "Escape" and end.get("data")
+        if len(ends) != 1 or not (cancelled or committed) or not values or values[-1] != kept:
+            raise AssertionError(f"{cancel}: one end, {'with no data and 你好 kept' if cancel == 'Escape' else 'with what the input method showed, after 你好'}: "
+                                 f"it ended {ends}, the field went {values}")
+        checks[f"{cancel} ends it"] = end.get("data") or "cancelled"
+        if cancel == "Escape":
+            continue
+        session.click(120, 80)  # the field again, after the focus left
     return checks
 
 
@@ -1233,6 +1324,7 @@ def x11(args, output, private):
         env["ZGX_WEB_MENU"] = "1"
         env["ZGX_PROBE_SAVE_DIR"] = save_folder(private)
         env["ZGX_PROBE_ICON_PAGE"] = ICON_PAGE
+        env["ZGX_PROBE_TLS_URL"], env["ZGX_PROBE_AUTH_URL"] = TRUST[0][1], TRUST[1][1]
         ime = None
         if args.ime or args.orca:
             with (output / "dbus.log").open("w") as log:
@@ -1305,7 +1397,10 @@ def x11(args, output, private):
                         found.append((x, y))
                 return found
             checks["candidates at the caret"] = session.wait(candidates, "IBus's candidates are not under the page's caret")[0]
-            return compose(session, checks)
+            def typing():
+                composing(session)
+                session.type("i")
+            return compose(session, checks, typing, nudge=True)
         def read(session, checks):
             return orca_checks(session, env, output, checks)
         if args.media:
@@ -1330,6 +1425,7 @@ def wayland(args, output, private):
         env["ZGX_WEB_MENU"] = "1"
         env["ZGX_PROBE_SAVE_DIR"] = save_folder(private)
         env["ZGX_PROBE_ICON_PAGE"] = ICON_PAGE
+        env["ZGX_PROBE_TLS_URL"], env["ZGX_PROBE_AUTH_URL"] = TRUST[0][1], TRUST[1][1]
         # A private session bus: Fcitx5 talks on it, and nothing else starts.
         bus_config = pathlib.Path(private, "dbus.conf")
         bus_config.write_text("<busconfig><type>session</type><listen>unix:tmpdir=" + private + "</listen><auth>EXTERNAL</auth>"
@@ -1408,10 +1504,12 @@ def wayland(args, output, private):
                 time.sleep(.1)
             subprocess.run(["fcitx5-remote", "-o"], env=env, check=True)
             time.sleep(.3)
-            for character in "nihao":
-                session.xdo("type", "--clearmodifiers", "--delay", 90, character)
-                time.sleep(.3)
-            return compose(session, checks)
+            def typing(word="ni"):
+                for character in word:
+                    session.xdo("type", "--clearmodifiers", "--delay", 90, character)
+                    time.sleep(.3)
+            typing("nihao")
+            return compose(session, checks, typing)
         if args.inspector:
             return inspector_checks(session), "Wayland"
         return page_checks(session, ime_wayland if args.ime else None, args.transparent, args.unaccelerated), "Wayland"
@@ -1446,6 +1544,9 @@ def serve_icon_page():
 
 
 ICON_PAGE = serve_icon_page()
+# The certificate and credentials cases' servers (`trust_servers`), for the
+# probe's Ctrl+T, Ctrl+B and Ctrl+N.
+TRUST = (trust_servers.https(), trust_servers.basic_auth())
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1459,7 +1560,7 @@ def main():
     parser.add_argument("--inspector", action="store_true", help="Web Inspector opens in a window of its own and takes input")
     parser.add_argument("--unaccelerated", action="store_true", help="the page painted on the CPU, uploading what changed")
     parser.add_argument("--slow-replies", action="store_true",
-                        help="WebKit's answers come 800 ms late (ZGX_WEBKITGTK_REPLY_DELAY_MS, debug builds only): on keys, after Ctrl is up; on the caret, after its frame")
+                        help="WebKit's answers come 800 ms late (ZGX_WEBKITGTK_REPLY_DELAY_MS, debug builds only): on keys, after Ctrl is up; on the caret, after its frame; and the app's thread 100 ms behind each input method event (ZGX_WEBKITGTK_IME_GAP_MS)")
     args = parser.parse_args()
     needed = ["sway", "swaymsg", "grim", "dbus-daemon", "wl-copy", "wl-paste"] + (["fcitx5", "fcitx5-remote"] if args.ime else []) \
         if args.wayland else ["Xvfb", "openbox", "xdotool", "xwininfo"]
@@ -1474,6 +1575,7 @@ def main():
     (args.output / "result.json").unlink(missing_ok=True)
     if args.slow_replies:
         os.environ["ZGX_WEBKITGTK_REPLY_DELAY_MS"] = "800"
+        os.environ["ZGX_WEBKITGTK_IME_GAP_MS"] = "100"
     with private_runtime("zgx-web-view-") as private:
         checks, backend = (wayland if args.wayland else x11)(args, args.output, private)
     result = {"result": "pass", "backend": backend + (" IME" if args.ime else "") + (" Orca" if args.orca else "") + (" media" if args.media else "") + (" transparent" if args.transparent else "") + (" unaccelerated" if args.unaccelerated else ""), "checks": checks}

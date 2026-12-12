@@ -24,8 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .run(move |cx| {
             let host = ScriptHost::new(&cx.ui.runtime, dir.join("app.luau"))
-                .limits(zgx_script::Limits::app_budgets())
-                .scripts_in(dir.join("plugins"), zgx_script::Limits::app_budgets());
+                .scripts_in(dir.join("plugins"), zgx_script::Limits::default());
 
             // Rust owns the data; scripts bind to it by name.
             let size = host.shared("window", "");

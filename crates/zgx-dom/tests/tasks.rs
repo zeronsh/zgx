@@ -1,6 +1,5 @@
 //! A view's tasks and zgx's timers in a headless browser: the page's event
 //! loop runs them, and an idle page has no timeout armed.
-#![cfg(target_arch = "wasm32")]
 
 use std::time::Duration;
 use wasm_bindgen_test::*;
@@ -9,13 +8,8 @@ use zgx::{
     reactive::Runtime,
 };
 
-wasm_bindgen_test_configure!(run_in_browser);
-
 fn host() -> web_sys::Element {
-    let document = web_sys::window().unwrap().document().unwrap();
-    let host = document.create_element("div").unwrap();
-    document.body().unwrap().append_child(&host).unwrap();
-    host
+    super::new_host(true)
 }
 
 /// Wait `ms` of the browser's time, its tasks running meanwhile.

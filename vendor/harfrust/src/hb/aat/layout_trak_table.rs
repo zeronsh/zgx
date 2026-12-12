@@ -6,23 +6,37 @@ use read_fonts::tables::trak::TrackTableEntry;
 use read_fonts::types::{BigEndian, Fixed};
 use read_fonts::FontData;
 
-use crate::hb::{buffer::hb_buffer_t, hb_font_t, ot_shape_plan::hb_ot_shape_plan_t};
+use crate::hb::{
+    aat::AatTables, buffer::hb_buffer_t, hb_font_t, ot_shape_plan::hb_ot_shape_plan_t,
+};
 
-pub fn apply(_plan: &hb_ot_shape_plan_t, face: &hb_font_t, buffer: &mut hb_buffer_t) -> Option<()> {
-    let trak = face.aat_tables.trak.as_ref()?;
-    let mut ptem = face.points_per_em.unwrap_or(0.0);
+/// zgx: the tracking `apply` adds, horizontal and vertical, at `points_per_em`
+/// (12 where none is given, as CoreText takes): made once, at build.
+pub(crate) fn tracking(aat_tables: &AatTables, points_per_em: Option<f32>) -> (i32, i32) {
+    let Some(trak) = aat_tables.trak.as_ref() else {
+        return (0, 0);
+    };
+    let mut ptem = points_per_em.unwrap_or(0.0);
     if ptem <= 0.0 {
         ptem = 12.0; // CoreText fallback
     }
+    (
+        trak.get_h_tracking(ptem, 0.0),
+        trak.get_v_tracking(ptem, 0.0),
+    )
+}
+
+pub fn apply(_plan: &hb_ot_shape_plan_t, face: &hb_font_t, buffer: &mut hb_buffer_t) -> Option<()> {
+    face.aat_tables.trak.as_ref()?;
 
     if !buffer.have_positions {
         buffer.clear_positions();
     }
 
     let advance_to_add = if buffer.direction.is_horizontal() {
-        trak.get_h_tracking(ptem, 0.0)
+        face.tracking.0
     } else {
-        trak.get_v_tracking(ptem, 0.0)
+        face.tracking.1
     };
 
     foreach_grapheme!(buffer, start, end, {

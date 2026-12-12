@@ -1,0 +1,92 @@
+# The image ci.yml's Linux jobs run in on xeon (.github/ci/linux-image/
+# Dockerfile), built from main alone, on a hosted runner, when a file it reads
+# changes (linux_image.py's INPUTS). It's pushed to ghcr as
+# zgx-ci-linux:<linux_image.py tag>, and never over a tag that exists: a tag
+# names its inputs, so the image under it is the one they built. This is the
+# only job that may write packages; every other reads at most.
+name: Linux image
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/ci/linux-image/**
+      - .github/linux-packages.txt
+      - scripts/build_vulkan_loader.sh
+      - .github/ci/linux_image.py
+      - .github/workflows/linux-image.yml
+  workflow_dispatch:
+concurrency:
+  group: linux-image
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  build:
+    if: github.repository == 'zeronsh/zgx' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # Its secrets in reach, to be checked for (main deploys it alone).
+    environment:
+      name: ci-cache-write
+      deployment: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - id: image
+        run: |
+          echo "ref=$(python3 .github/ci/linux_image.py ref)" >> "$GITHUB_OUTPUT"
+          echo "tag=$(python3 .github/ci/linux_image.py tag)" >> "$GITHUB_OUTPUT"
+      - name: Already built
+        id: built
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: echo "exists=$(python3 .github/ci/linux_image.py exists)" >> "$GITHUB_OUTPUT"
+      - name: Build
+        if: steps.built.outputs.exists == 'no'
+        run: docker build -f .github/ci/linux-image/Dockerfile -t "${{ steps.image.outputs.ref }}" .
+      # Nothing secret may be in the image: a secret's value anywhere in its
+      # layers (deleted files too) or its filesystem fails the build before
+      # anything is pushed. The values are compared, never printed.
+      - name: No secret in the image
+        if: steps.built.outputs.exists == 'no'
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+          S1: ${{ secrets.ZGX_CACHE_URL }}
+          S2: ${{ secrets.ZGX_CACHE_RW_TOKEN }}
+          S3: ${{ secrets.ZGX_CACHE_RO_TOKEN }}
+          S4: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          docker save "$IMAGE" | tar -x -C "$dir"
+          # Layers as docker saves them, unpacked whatever their compression.
+          find "$dir" -type f | while read -r f; do
+            case "$(file -b --mime-type "$f")" in
+              application/gzip) mkdir -p "$f.d" && tar -xzf "$f" -C "$f.d" 2>/dev/null || true ;;
+              application/zstd) mkdir -p "$f.d" && tar --zstd -xf "$f" -C "$f.d" 2>/dev/null || true ;;
+              application/x-tar) mkdir -p "$f.d" && tar -xf "$f" -C "$f.d" 2>/dev/null || true ;;
+            esac
+          done
+          id=$(docker create "$IMAGE")
+          docker export "$id" > "$dir/flat.tar"
+          docker rm "$id" > /dev/null
+          checked=0
+          for name in S1 S2 S3 S4; do
+            value=${!name}
+            [ -n "$value" ] || continue
+            checked=$((checked + 1))
+            if grep -rqaF -- "$value" "$dir"; then
+              echo "::error::the value of secret $name is in the image; nothing is pushed"
+              exit 1
+            fi
+          done
+          echo "no secret's value in the image ($checked checked)"
+          [ "$checked" -gt 0 ]
+      - name: Push
+        if: steps.built.outputs.exists == 'no'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "${{ steps.image.outputs.ref }}"

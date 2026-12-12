@@ -1,9 +1,10 @@
 //! A colour animating through font smoothing's levels draws its text's
 //! glyphs again at each level it passes, and leaves the last level's
 //! behind: the glyph atlas gives those back as it fills rather than
-//! growing, as it would for new text. Grown, it would stay grown, and a
-//! grown and shrunk Metal texture leaves its pages in the footprint (some
-//! 19 MB after a page's colour tween). A binary of its own: the smoothing
+//! growing past the room the page and one level need, as it would for new
+//! text. Grown, it would stay grown, and a grown and shrunk Metal texture
+//! leaves its pages in the footprint (some 19 MB after a page's colour
+//! tween). A binary of its own: the smoothing
 //! setting is the process's.
 #![cfg(target_os = "macos")]
 use zgx::scene::*;
@@ -14,8 +15,8 @@ const LATIN: &str = "The quick brown fox jumps over the lazy dog. Pack my box wi
 const CJK: &str = "你好世界我们的生活中有很多美好的东西学习工作朋友家人时间快乐幸福健康天气今天明天昨天\
 東京大阪日本語の文章を書くことは難しいですが楽しいです漢字平仮名片仮名";
 
-/// A page at 2x: a light band and a dark one, each four texts of Latin and
-/// CJK at 12 to 24 points. The dark band's texts, for its ink to animate.
+/// A page at 2x: a light band and a dark one, each six texts of Latin and
+/// CJK at six sizes from 12 to 24 points. The dark band's texts, for its ink to animate.
 fn page(scene: &mut Scene, width: f32, height: f32) -> Vec<NodeId> {
     scene.set_kind(scene.root(), NodeKind::Container(Layout::Column));
     let mut dark = Vec::new();
@@ -36,7 +37,7 @@ fn page(scene: &mut Scene, width: f32, height: f32) -> Vec<NodeId> {
             },
         );
         scene.set_kind(parent, NodeKind::Container(Layout::Column));
-        for (row, size) in [12f32, 14., 18., 24.].into_iter().enumerate() {
+        for (row, size) in [12f32, 13., 14., 16., 18., 24.].into_iter().enumerate() {
             let first = if (band + row) % 2 == 0 { LATIN } else { CJK };
             let node = scene.append(
                 parent,
@@ -77,12 +78,20 @@ fn a_colour_animating_through_smoothing_levels_does_not_grow_the_atlas() {
     );
     scene.flush();
     gpu.render(&scene, &all).unwrap();
-    // The page's first frame grows the atlas to hold it: from there, the
-    // page's light band and the dark band's current level are what it holds.
+    // The page's first frame grows the atlas to hold it, and the levels the
+    // dark band takes at most once more over a pass down and back up (the
+    // page and a level of it held while the level before goes; each level's
+    // glyphs re-keyed as its colour changes, the last level's given back as
+    // the atlas fills): from there, the page's light band and the dark
+    // band's current level are what it holds.
     let first = gpu.debug_cache_stats().atlas_bytes;
+    let mut settled = None;
     let mut previous = gpu.debug_cache_stats().atlas_entries;
     let mut fills = 0;
-    for gray in (0..4).flat_map(|_| grays.into_iter().chain(grays.into_iter().rev())) {
+    for (step, gray) in (0..4)
+        .flat_map(|_| grays.into_iter().chain(grays.into_iter().rev()))
+        .enumerate()
+    {
         for &node in &dark {
             if let NodeKind::Text {
                 text, font_size, ..
@@ -104,8 +113,16 @@ fn a_colour_animating_through_smoothing_levels_does_not_grow_the_atlas() {
         let entries = gpu.debug_cache_stats().atlas_entries;
         fills += usize::from(entries < previous);
         previous = entries;
+        if step == 2 * grays.len() - 1 {
+            settled = Some(gpu.debug_cache_stats().atlas_bytes);
+        }
     }
     text::set_font_smoothing(None);
     assert!(fills > 2, "the atlas filled again and again: {fills}");
-    assert_eq!(gpu.debug_cache_stats().atlas_bytes, first, "grew");
+    let settled = settled.expect("a pass through the levels");
+    assert!(
+        settled <= first * 4,
+        "grew {first} to {settled} in a pass down and up"
+    );
+    assert_eq!(gpu.debug_cache_stats().atlas_bytes, settled, "grew");
 }

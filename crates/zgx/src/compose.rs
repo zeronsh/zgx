@@ -2,7 +2,7 @@
 //! reactive properties update individual nodes without rebuilding their component.
 use crate::{
     affine::Affine,
-    compose_style::{Typography, Variants, mount_style_with_intrinsic},
+    compose_style::{Typography, mount_style_with_intrinsic},
     input::{EventContext, EventPhase, InputEvent, Navigation, PointerButton},
     reactive::{Runtime, ServiceScope, Signal},
     scene::{Layout, NodeId, NodeKind},
@@ -468,8 +468,14 @@ enum Kind {
         multiline: bool,
     },
     Component(Builder),
+    /// A tooltip's wrapper (`View::tooltip`): a component, told apart so
+    /// what filters its text finds it (`View::filter_tooltip`).
+    Tooltip(Builder),
     /// `confined`: a box holding what it mounts, portals included.
     Confined(Box<View>),
+    /// `portable`: its key, what it mounts, and a node mounted elsewhere it
+    /// takes as its subtree if its key names none yet (`portable_adopting`).
+    Portable(Rc<str>, Box<View>, Option<NodeId>),
     Provider(Box<dyn FnOnce(&mut Context)>, Box<View>),
     Slot(Slot),
     Region(RegionBuilder),
@@ -515,21 +521,55 @@ pub struct View {
     kind: Kind,
     styles: Styles,
     children: Vec<View>,
-    variants: Variants,
+    /// Its hover, active, focus and disabled styles; `disabled`, `events`
+    /// and `focusable` are in `rare`: few views set them, and every
+    /// by-value move copies the view whole.
+    variants: crate::compose_style::ViewVariants,
     reactive_style: Option<crate::compose_style::DynamicStyle>,
-    disabled: Option<Box<dyn FnMut() -> bool>>,
     click: Option<Box<dyn FnMut(crate::input::Modifiers)>>,
-    events: Vec<EventListener>,
-    focusable: Option<bool>,
     id: Option<String>,
-    contents: Contents,
-    mounted: Vec<Box<dyn FnOnce(NodeHandle)>>,
+    /// Whose box it lays out as, and whether selectors find it.
+    bits: Bits,
+    /// What runs once it mounts, chained (`on_mount`): one box, no list.
+    mounted: Option<Box<dyn FnOnce(NodeHandle)>>,
     /// What few views set, boxed: views move by value through every
     /// builder call and mount level, and most carry none of it.
     rare: Option<Box<Rare>>,
 }
+/// Whose box a view lays out as (`Contents`, the low bits), and whether
+/// selectors find it (`TARGETED`): one byte, made in one store, as
+/// `contents` alone was (a field more in every view's making took `div`,
+/// `row` and `column` past what thin LTO imports into their callers).
+#[derive(Clone, Copy, PartialEq)]
+struct Bits(u8);
+impl Bits {
+    /// Its id, classes, hook name or label were given (`View::id`,
+    /// `class`, `hook`, `label`): what selectors find, made a mount point
+    /// as it mounts while the thread composes (`set_targeting`).
+    const TARGETED: u8 = 0x80;
+    fn contents(self) -> Contents {
+        match self.0 & !Self::TARGETED {
+            0 => Contents::Own,
+            1 => Contents::Child,
+            _ => Contents::ChildIfUnstyled,
+        }
+    }
+    fn set_contents(&mut self, contents: Contents) {
+        self.0 = (self.0 & Self::TARGETED) | contents as u8;
+    }
+    fn targeted(self) -> bool {
+        self.0 & Self::TARGETED != 0
+    }
+    fn set_targeted(&mut self, on: bool) {
+        match on {
+            true => self.0 |= Self::TARGETED,
+            false => self.0 &= !Self::TARGETED,
+        }
+    }
+}
 /// Whose box a view lays out as (`View::contents`).
 #[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
 enum Contents {
     /// Its own.
     Own,
@@ -671,9 +711,119 @@ pub(crate) struct Rare {
     /// `conditional`'s, to the DOM.
     #[cfg(feature = "dom")]
     pub(crate) dom_conditional: Vec<__dom::Region>,
+    /// Its classes and hook name (`View::class`, `View::hook`).
+    pub(crate) targets: Option<Box<Targets>>,
     /// Its context menu, to the DOM (`context_menu`, `DOM_ONLY`).
     #[cfg(feature = "dom")]
     pub(crate) dom_menu: Option<__dom::DomMenu>,
+    /// `View::disabled`, `disabled_when`: whether it takes input, followed.
+    pub(crate) disabled: Option<Box<dyn FnMut() -> bool>>,
+    /// `View::on_event` and the handlers built on it.
+    pub(crate) events: Vec<EventListener>,
+    /// `View::focusable`: whether it takes focus, where it said.
+    pub(crate) focusable: Option<bool>,
+    /// `View::reactive_interaction`.
+    pub(crate) reactive_interaction: Option<crate::compose_style::InteractionStyles>,
+}
+/// What selectors find a view by besides its id: its classes, apart by
+/// spaces, and its hook name; for a tooltip's wrapper, which selectors
+/// find in its view's place, that view's id, role and label too
+/// (`View::lift_targets`).
+#[derive(Default)]
+pub(crate) struct Targets {
+    pub(crate) classes: String,
+    pub(crate) hook: Option<String>,
+    pub(crate) id: Option<String>,
+    pub(crate) role: Option<Role>,
+    pub(crate) label: Option<String>,
+}
+/// What selectors match of a view (`View::targets`): its id, classes and
+/// hook name, and its role and accessible label.
+#[doc(hidden)]
+pub struct ViewTargets<'a> {
+    pub id: Option<&'a str>,
+    pub classes: &'a str,
+    pub hook: Option<&'a str>,
+    pub role: Option<Role>,
+    pub label: Option<&'a str>,
+}
+/// What a named view becomes as it mounts (`set_targeting`).
+type Targeting = fn(View) -> View;
+thread_local! {
+    static TARGETING: Cell<Option<Targeting>> = const { Cell::new(None) };
+}
+/// What a view given an id, classes or a hook becomes as it mounts on this
+/// thread (a composition's mount point: zgx-script's registry sets it);
+/// `None`, as it was.
+#[doc(hidden)]
+pub fn set_targeting(targeting: Option<Targeting>) {
+    TARGETING.with(|t| t.set(targeting));
+}
+/// A debug build's note of named views mounted on a runtime while its
+/// thread composed nothing (no targeting): they are no mount points, and
+/// its first composition says so once (`composes`).
+#[cfg(debug_assertions)]
+#[derive(Default)]
+struct NamedEarly {
+    named: Cell<bool>,
+    told: Cell<bool>,
+}
+/// A named view mounting on `runtime` (a debug build): noted if its
+/// thread composes nothing yet.
+#[cfg(debug_assertions)]
+#[cold]
+#[inline(never)]
+fn named_mounting(runtime: &Runtime) {
+    if TARGETING.with(Cell::get).is_none() {
+        runtime.extension(|_| NamedEarly::default()).named.set(true);
+    }
+}
+/// `runtime` composes from now on (its first registry, zgx-script's): in a
+/// debug build, if views named (`View::id`, `class`, `hook`, `label`)
+/// mounted on it before, it says once that selectors don't find them, and
+/// that its composition is made before they mount. A release build does
+/// nothing.
+#[doc(hidden)]
+pub fn composes(runtime: &Runtime) {
+    #[cfg(debug_assertions)]
+    if let Some(early) = runtime.existing_extension::<NamedEarly>()
+        && early.named.get()
+        && !early.told.replace(true)
+    {
+        eprintln!(
+            "zgx: views named by id, class, hook or label mounted before this runtime's \
+             first composition, and its selectors don't find them: make the composition \
+             (`Composition::of(runtime)` or `host.composition()`) before mounting them"
+        );
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = runtime;
+}
+/// Whether `runtime` said its first composition came after named views
+/// mounted (`composes`): a debug build's, for tests; never in a release
+/// build.
+#[doc(hidden)]
+pub fn told_late(runtime: &Runtime) -> bool {
+    #[cfg(debug_assertions)]
+    return runtime
+        .existing_extension::<NamedEarly>()
+        .is_some_and(|early| early.told.get());
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = runtime;
+        false
+    }
+}
+/// A view given an id, classes or a hook, as the thread's targeting makes
+/// it, once.
+#[cold]
+#[inline(never)]
+fn targeted(mut view: View) -> View {
+    view.bits.set_targeted(false);
+    match TARGETING.with(Cell::get) {
+        Some(targeting) => targeting(view),
+        None => view,
+    }
 }
 /// `Rare::merge_into`'s part for assistive technology (a control a row already
 /// stands for, hidden from outside it): each part the outer view set wins.
@@ -692,6 +842,34 @@ fn merge_accessibility(
             Some(own) => (*outer).merge_into(own),
             None => inner.accessibility = Some(outer),
         }
+    }
+}
+
+/// `Rare::merge_into`'s part for a view composition targets (rare: out of
+/// line, so `refine` stays as it was for every other view).
+#[cold]
+#[inline(never)]
+// Boxed as `Rare` holds it: a pointer passed, nothing moved in `refine`.
+#[allow(clippy::boxed_local)]
+fn merge_targets(outer: Box<Targets>, inner: &mut Rare) {
+    let own = inner.targets.get_or_insert_default();
+    if !outer.classes.is_empty() {
+        if !own.classes.is_empty() {
+            own.classes.push(' ');
+        }
+        own.classes.push_str(&outer.classes);
+    }
+    if outer.hook.is_some() {
+        own.hook = outer.hook;
+    }
+    if outer.id.is_some() {
+        own.id = outer.id;
+    }
+    if outer.role.is_some() {
+        own.role = outer.role;
+    }
+    if outer.label.is_some() {
+        own.label = outer.label;
     }
 }
 impl Rare {
@@ -718,6 +896,16 @@ impl Rare {
     }
     /// `View::refine`'s part: what an outer view sets over its inner one.
     fn merge_into(self, inner: &mut Rare) {
+        inner.events.extend(self.events);
+        if self.focusable.is_some() {
+            inner.focusable = self.focusable;
+        }
+        if self.disabled.is_some() {
+            inner.disabled = self.disabled;
+        }
+        if let Some(outer) = self.targets {
+            merge_targets(outer, inner);
+        }
         if self.trigger_id.is_some() {
             inner.trigger_id = self.trigger_id;
         }
@@ -1015,15 +1203,12 @@ impl View {
             kind,
             styles: Styles::new(),
             children: Vec::new(),
-            variants: Variants::default(),
+            variants: Default::default(),
             reactive_style: None,
-            disabled: None,
             click: None,
-            events: Vec::new(),
-            focusable: None,
             id: None,
-            contents: Contents::Own,
-            mounted: Vec::new(),
+            bits: Bits(Contents::Own as u8),
+            mounted: None,
 
             rare: None,
         }
@@ -1037,14 +1222,14 @@ impl View {
     /// origin. For a region that shows one view at a time (`switch`) and
     /// should not be a layout box of its own; see `Scene::set_contents`.
     pub fn contents(mut self) -> Self {
-        self.contents = Contents::Child;
+        self.bits.set_contents(Contents::Child);
         self
     }
     /// Undo `contents`: a box of its own again, for a host that puts a
     /// region it built in a flow of its own choosing after all (with
     /// `display_contents`, its children in its parent's).
     pub fn not_contents(mut self) -> Self {
-        self.contents = Contents::Own;
+        self.bits.set_contents(Contents::Own);
         self
     }
     /// A checkbox's mixed state, while `mixed` is true: a dash in place of
@@ -1339,6 +1524,225 @@ impl View {
         self.children.push(child.into());
         self
     }
+    /// Add `child` before the existing children (what an owner adds as an
+    /// element's first child).
+    #[doc(hidden)]
+    pub fn first_child(mut self, child: impl Into<View>) -> Self {
+        self.children.insert(0, child.into());
+        self
+    }
+    /// Whether it is an element children are added to (a container, a
+    /// button, a scroll), not a text, a widget or a region.
+    #[doc(hidden)]
+    pub fn holds_children(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Container(_) | Kind::Button | Kind::Scroll { .. }
+        )
+    }
+    /// A text (`text`, `text_fn`) showing what `f` makes of its content,
+    /// followed as `text_fn`'s function is; any other view as it is (what
+    /// filters a text at a point composition reaches).
+    #[doc(hidden)]
+    pub fn filter_text(mut self, f: impl Fn(String) -> String + 'static) -> Self {
+        self.kind = match std::mem::replace(&mut self.kind, Kind::Button) {
+            Kind::Text(text) => Kind::BoundText(Box::new(move || f(text.clone()))),
+            Kind::BoundText(mut text) => Kind::BoundText(Box::new(move || f(text()))),
+            kind => kind,
+        };
+        self
+    }
+    /// Styles `f` sets over the view's own and its `reactive_style`'s,
+    /// given the view's own as it was built (`written`) and its
+    /// `reactive_style`'s so far (`out`) to read, followed as what `f`
+    /// reads changes (what filters a style at a point composition
+    /// reaches). Setting none leaves the view's as they are.
+    #[doc(hidden)]
+    pub fn more_style(mut self, mut f: impl FnMut(&Styles, &mut Option<Styles>) + 'static) -> Self {
+        let mut own = self.reactive_style.take();
+        let written = self.styles.clone();
+        self.reactive_style = Some(Box::new(move |out: &mut Option<Styles>| {
+            if let Some(own) = &mut own {
+                own(out);
+            }
+            f(&written, out);
+        }));
+        self
+    }
+    /// Whether it is disabled as `f` makes of whether it was, followed as
+    /// what `f` reads changes (what filters `disabled` at a point
+    /// composition reaches).
+    #[doc(hidden)]
+    pub fn filter_disabled(mut self, mut f: impl FnMut(bool) -> bool + 'static) -> Self {
+        let mut own = self.rare.as_mut().and_then(|rare| rare.disabled.take());
+        self.rare_mut().disabled = Some(Box::new(move || f(own.as_mut().is_some_and(|own| own()))));
+        self
+    }
+    /// The name assistive technology reads for it as `f` makes of its own
+    /// (none: unnamed), followed as `accessible_label_when`'s is (what
+    /// filters a label at a point composition reaches).
+    #[doc(hidden)]
+    pub fn filter_label(
+        mut self,
+        mut f: impl FnMut(Option<String>) -> Option<String> + 'static,
+    ) -> Self {
+        // A menu item's own is its label, the name it draws.
+        let item = match &self.kind {
+            Kind::MenuItem(label) => Some(label.clone()),
+            _ => None,
+        };
+        let rare = self.rare_mut();
+        let written = rare.accessible_label.take().or(item);
+        let mut followed = rare.accessibility.as_mut().and_then(|a| a.label.take());
+        let accessibility = self.accessibility_mut();
+        accessibility.label = Some(Box::new(move || {
+            let own = match &mut followed {
+                Some(followed) => Some(followed()),
+                None => written.clone(),
+            };
+            f(own).unwrap_or_default()
+        }));
+        accessibility.label_optional = true;
+        self
+    }
+    /// Its tooltip's text, if it has one of text (`tooltip`), as `f` makes
+    /// of it, followed as what `f` reads changes (what filters a tooltip at
+    /// a point composition reaches). Any other view stays as it is.
+    #[doc(hidden)]
+    pub fn filter_tooltip(mut self, f: impl Fn(String) -> String + 'static) -> Self {
+        self.kind = match std::mem::replace(&mut self.kind, Kind::Button) {
+            Kind::Tooltip(build) => {
+                let f: Rc<dyn Fn(String) -> String> = Rc::new(f);
+                Kind::Tooltip(Box::new(move |cx| {
+                    crate::compose_tooltip::filtering(f, || build(cx))
+                }))
+            }
+            kind => kind,
+        };
+        self
+    }
+    /// Whether its outermost layer is a tooltip (`tooltip`).
+    #[doc(hidden)]
+    pub fn has_tooltip(&self) -> bool {
+        matches!(self.kind, Kind::Tooltip(_))
+    }
+    /// The view a tooltip is over (`tooltip`) as `f` makes it, as the
+    /// tooltip mounts: what filters an element with a tooltip at a point
+    /// composition reaches change the element, not what shows its tooltip.
+    /// Any other view stays as it is.
+    #[doc(hidden)]
+    pub fn map_tooltip_anchor(mut self, f: impl FnOnce(View) -> View + 'static) -> Self {
+        self.kind = match std::mem::replace(&mut self.kind, Kind::Button) {
+            Kind::Tooltip(build) => Kind::Tooltip(Box::new(move |cx| {
+                crate::compose_tooltip::anchored(Box::new(f), || build(cx))
+            })),
+            kind => kind,
+        };
+        self
+    }
+    /// Its own children (those it has now) in the order `f` gives, given
+    /// their ids, as their places now (`None`: as they are), reordered as
+    /// what `f` reads changes: moved, not made again (what filters an
+    /// element's `order` at a point composition reaches). Children added
+    /// after this are left where they are.
+    #[doc(hidden)]
+    pub fn order_children_when(
+        mut self,
+        mut f: impl FnMut(&[Option<String>]) -> Option<Vec<usize>> + 'static,
+    ) -> Self {
+        if self.children.len() < 2 {
+            return self;
+        }
+        let ids: Vec<Option<String>> = self.children.iter().map(|child| child.id.clone()).collect();
+        let slots: Rc<RefCell<Vec<Option<NodeId>>>> =
+            Rc::new(RefCell::new(vec![None; self.children.len()]));
+        for (at, child) in self.children.iter_mut().enumerate() {
+            let slots = slots.clone();
+            child.push_mounted(Box::new(move |handle: NodeHandle| {
+                slots.borrow_mut()[at] = Some(handle.node())
+            }));
+        }
+        self.on_mount(move |handle| {
+            let Some(mut ui) = handle.ui() else {
+                return;
+            };
+            let (parent, scene) = (handle.node(), ui.scene.clone());
+            ui.bind(parent, move || {
+                let order = f(&ids);
+                let own: Vec<NodeId> = slots.borrow().iter().flatten().copied().collect();
+                let mut scene = scene.borrow_mut();
+                let now = scene.children(parent).to_vec();
+                // Where its own children are, the others staying put.
+                let places: Vec<usize> = now
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, id)| own.contains(id))
+                    .map(|(at, _)| at)
+                    .collect();
+                let wanted: Vec<NodeId> = match order {
+                    Some(order) => order
+                        .iter()
+                        .filter_map(|&at| own.get(at).copied())
+                        .collect(),
+                    None => own.clone(),
+                };
+                if wanted.len() != places.len() {
+                    return;
+                }
+                let mut next = now.clone();
+                for (place, id) in places.iter().zip(wanted) {
+                    next[*place] = id;
+                }
+                if next != now {
+                    scene.reorder_children(parent, &next);
+                }
+            });
+        })
+    }
+    /// Its event listeners heard through `f`: each event is given to `f`
+    /// with what runs them, which it calls or not (what filters a handler
+    /// at a point composition reaches). A view with none stays without.
+    #[doc(hidden)]
+    pub fn filter_events(
+        mut self,
+        mut f: impl FnMut(&mut EventContext, &mut dyn FnMut(&mut EventContext)) + 'static,
+    ) -> Self {
+        let Some(rare) = self
+            .rare
+            .as_deref_mut()
+            .filter(|rare| !rare.events.is_empty())
+        else {
+            return self;
+        };
+        let mut listeners = std::mem::take(&mut rare.events);
+        rare.events.push(Box::new(move |cx: &mut EventContext| {
+            f(cx, &mut |cx: &mut EventContext| {
+                for listener in &mut listeners {
+                    listener(cx);
+                    if cx.stopped_immediately() {
+                        break;
+                    }
+                }
+            })
+        }));
+        self
+    }
+    /// Its click handler, if it has one, called through `f`, given the
+    /// handler and the modifier keys held (what filters a click at a point
+    /// composition reaches). A view with none stays without.
+    #[doc(hidden)]
+    pub fn filter_click(
+        mut self,
+        f: impl Fn(&Rc<dyn Fn(crate::input::Modifiers)>, crate::input::Modifiers) + 'static,
+    ) -> Self {
+        if let Some(click) = self.click.take() {
+            let click = std::cell::RefCell::new(click);
+            let original: Rc<dyn Fn(crate::input::Modifiers)> =
+                Rc::new(move |modifiers| (click.borrow_mut())(modifiers));
+            self.click = Some(Box::new(move |modifiers| f(&original, modifiers)));
+        }
+        self
+    }
     /// Add `children` after the existing children, in order.
     pub fn children(mut self, children: impl IntoIterator<Item = View>) -> Self {
         let children = children.into_iter();
@@ -1354,7 +1758,8 @@ impl View {
     }
     /// `children`, already a vector: taken as it is when this view has none,
     /// where `children` would move each view (hundreds of bytes) again.
-    #[inline]
+    /// Always inlined: out of line, each call moves this view in and out.
+    #[inline(always)]
     pub fn children_vec(mut self, mut children: Vec<View>) -> Self {
         match self.children.is_empty() {
             true => self.children = children,
@@ -1425,9 +1830,105 @@ impl View {
         self.rare_mut().dom_conditional.push(dom);
         self
     }
-    /// Name the view, so tests and `ViewHandle::find` can reach its node.
+    /// Name the view, so tests and `ViewHandle::find` can reach its node,
+    /// and a composition's `#id` targets it.
     pub fn id(mut self, id: impl Into<String>) -> Self {
         self.id = Some(id.into());
+        self.bits.set_targeted(true);
+        self
+    }
+    /// Classes a composition's `.class` targets find it by, apart by
+    /// spaces, after any it has (the DOM's `class` too).
+    #[doc(hidden)]
+    pub fn class(mut self, classes: impl AsRef<str>) -> Self {
+        let own = &mut self.rare_mut().targets.get_or_insert_default().classes;
+        for class in classes.as_ref().split_whitespace() {
+            if !own.is_empty() {
+                own.push(' ');
+            }
+            own.push_str(class);
+        }
+        self.bits.set_targeted(true);
+        self
+    }
+    /// The name a composition's `hook:name` targets find it by.
+    #[doc(hidden)]
+    pub fn hook(mut self, name: impl Into<String>) -> Self {
+        self.rare_mut().targets.get_or_insert_default().hook = Some(name.into());
+        self.bits.set_targeted(true);
+        self
+    }
+    /// Its name, for two readers at once: assistive technology reads it,
+    /// as [`View::accessible_label`] sets it, and a composition's selectors
+    /// find the view by it, `role:button "Save"` (its role its own,
+    /// `role`, or its kind's: a button's), as a script element's `label`
+    /// does. The difference is only that second reader:
+    /// `accessible_label` names the view to assistive technology alone, and
+    /// no target finds it, so a view an owner should never reach (or one in
+    /// an app with no composition) takes `accessible_label`.
+    #[doc(hidden)]
+    pub fn label(self, label: impl Into<String>) -> Self {
+        let mut view = self.accessible_label(label);
+        view.bits.set_targeted(true);
+        view
+    }
+    /// What selectors match of it: its id, classes, hook name, role and
+    /// accessible label.
+    #[doc(hidden)]
+    pub fn targets(&self) -> ViewTargets<'_> {
+        let rare = self.rare.as_deref();
+        let targets = rare.and_then(|rare| rare.targets.as_deref());
+        ViewTargets {
+            id: self
+                .id
+                .as_deref()
+                .or_else(|| targets.and_then(|t| t.id.as_deref())),
+            classes: targets.map_or("", |t| t.classes.as_str()),
+            hook: targets.and_then(|t| t.hook.as_deref()),
+            role: rare
+                .and_then(|rare| rare.accessibility.as_deref())
+                .and_then(|a| a.role)
+                .or_else(|| targets.and_then(|t| t.role))
+                .or(matches!(self.kind, Kind::Button).then_some(Role::Button)),
+            label: rare
+                .and_then(|rare| rare.accessible_label.as_deref())
+                .or_else(|| targets.and_then(|t| t.label.as_deref())),
+        }
+    }
+    /// Whether it names itself to a composition (`id`, `class`, `hook`,
+    /// `label`).
+    pub(crate) fn is_targeted(&self) -> bool {
+        self.bits.targeted()
+    }
+    /// Its names, for what wraps it to be found by in its place (a
+    /// tooltip's wrapper: what filters its tooltip reaches the wrapper),
+    /// and it no target of its own.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn names(&mut self) -> Box<Targets> {
+        self.bits.set_targeted(false);
+        let found = self.targets();
+        Box::new(Targets {
+            classes: found.classes.to_owned(),
+            hook: found.hook.map(str::to_owned),
+            id: found.id.map(str::to_owned),
+            role: found.role,
+            label: found.label.map(str::to_owned),
+        })
+    }
+    /// Found by `targets` ([`View::names`]).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn lifted(mut self, targets: Box<Targets>) -> View {
+        self.rare_mut().targets = Some(targets);
+        self.bits.set_targeted(true);
+        self
+    }
+    /// Not a target of its own, whatever names it has: a script's element
+    /// (whose script composes it) or a native tree's.
+    #[doc(hidden)]
+    pub fn untargeted(mut self) -> Self {
+        self.bits.set_targeted(false);
         self
     }
     /// Run `callback` when the view is clicked, or pressed from the keyboard
@@ -1444,11 +1945,24 @@ impl View {
         self.click = Some(Box::new(callback));
         self
     }
+    /// Run `first` as the view is activated, before the click handler it
+    /// has (a control's own, or `on_click`'s): a control's sound.
+    #[doc(hidden)]
+    pub fn before_click(mut self, mut first: impl FnMut() + 'static) -> Self {
+        let mut then = self.click.take();
+        self.click = Some(Box::new(move |held| {
+            first();
+            if let Some(then) = &mut then {
+                then(held);
+            }
+        }));
+        self
+    }
     /// Append an owned listener for capture, target and bubble events.
     /// Inspect `EventContext::phase` to select a phase. Listeners run in declaration
     /// order, before built-in handlers; component wrapper listeners follow inner ones.
     pub fn on_event(mut self, callback: impl FnMut(&mut EventContext) + 'static) -> Self {
-        self.events.push(Box::new(callback));
+        self.rare_mut().events.push(Box::new(callback));
         self
     }
     /// Add scoped bindings and literal key contexts to this retained component.
@@ -1505,7 +2019,7 @@ impl View {
     /// Override whether this root accepts focus and participates in Tab traversal.
     /// Registering an event listener alone does not make a passive view focusable.
     pub fn focusable(mut self, focusable: bool) -> Self {
-        self.focusable = Some(focusable);
+        self.rare_mut().focusable = Some(focusable);
         self
     }
     /// Styles merged over the view's own while the pointer is over it.
@@ -1538,18 +2052,18 @@ impl View {
         mut self,
         styles: impl FnMut() -> Option<[Option<Styles>; 4]> + 'static,
     ) -> Self {
-        self.variants.reactive = Some(Box::new(styles));
+        self.rare_mut().reactive_interaction = Some(Box::new(styles));
         self
     }
     /// Disable the view: it takes no clicks or focus, shows its
     /// `disabled_style`, and assistive technology reports it disabled.
     pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = Some(Box::new(move || disabled));
+        self.rare_mut().disabled = Some(Box::new(move || disabled));
         self
     }
     /// `disabled`, followed: it changes as what `disabled` reads does.
     pub fn disabled_when(mut self, disabled: impl FnMut() -> bool + 'static) -> Self {
-        self.disabled = Some(Box::new(disabled));
+        self.rare_mut().disabled = Some(Box::new(disabled));
         self
     }
     /// Keep an editor selectable and focusable while preventing user edits.
@@ -1565,7 +2079,9 @@ impl View {
     }
     /// The name assistive technology reads for this node, instead of one
     /// made from its text: a switch, or a button showing only an icon. A
-    /// node without a role of its own becomes a named group.
+    /// node without a role of its own becomes a named group. A
+    /// composition's `role:` targets don't find it by this name;
+    /// `label` names it to both.
     pub fn accessible_label(mut self, label: impl Into<String>) -> Self {
         self.rare_mut().accessible_label = Some(label.into());
         self
@@ -1711,8 +2227,9 @@ impl View {
     pub fn adjustable_keys(mut self) -> Self {
         let adjust = self.accessibility_mut().adjust.as_mut();
         adjust.expect("adjustable_keys follows adjustable").keys = true;
-        if self.focusable.is_none() {
-            self.focusable = Some(true);
+        let rare = self.rare_mut();
+        if rare.focusable.is_none() {
+            rare.focusable = Some(true);
         }
         self
     }
@@ -1814,8 +2331,18 @@ impl View {
     }
     /// Run `f` with the mounted node once the view has mounted.
     pub fn on_mount(mut self, f: impl FnOnce(NodeHandle) + 'static) -> Self {
-        self.mounted.push(Box::new(f));
+        self.push_mounted(Box::new(f));
         self
+    }
+    /// `f` to run once it mounts, after what is already given.
+    fn push_mounted(&mut self, f: Box<dyn FnOnce(NodeHandle)>) {
+        self.mounted = Some(match self.mounted.take() {
+            None => f,
+            Some(first) => Box::new(move |handle: NodeHandle| {
+                first(handle.clone());
+                f(handle)
+            }),
+        });
     }
     /// [`scroll_padding`](Self::scroll_padding), followed: `padding` is read
     /// again whenever what it reads changes (a composer growing).
@@ -2313,6 +2840,17 @@ impl View {
         self.rare_mut().row_text = Some(std::rc::Rc::new(text));
         self
     }
+    /// Whether it is a virtual list: what takes `row_text`.
+    #[doc(hidden)]
+    pub fn is_virtual_list(&self) -> bool {
+        matches!(self.kind, Kind::VirtualList(_))
+    }
+    /// Whether it is a component: built as it mounts, what is set on it
+    /// set on the view it builds (a measured list's, say).
+    #[doc(hidden)]
+    pub fn is_component(&self) -> bool {
+        matches!(self.kind, Kind::Component(_))
+    }
     /// `row_text`, for a list that also says how many rows it has
     /// (`count`): a copy's hook asked where a selection ends past them all
     /// reads the count, building no row.
@@ -2361,12 +2899,8 @@ impl View {
     }
     // Wrapper properties refine the component's actual root without an extra layout box.
     fn refine(self, mut inner: View) -> View {
-        inner.events.extend(self.events);
-        if self.focusable.is_some() {
-            inner.focusable = self.focusable;
-        }
-        if self.contents != Contents::Own {
-            inner.contents = self.contents;
+        if self.bits.contents() != Contents::Own {
+            inner.bits.set_contents(self.bits.contents());
         }
         inner.styles.merge(&self.styles);
         inner.children.extend(self.children);
@@ -2378,12 +2912,18 @@ impl View {
                 }
             }
         }
-        merge_variant(&mut inner.variants.hover, self.variants.hover);
-        merge_variant(&mut inner.variants.active, self.variants.active);
-        merge_variant(&mut inner.variants.focus, self.variants.focus);
-        merge_variant(&mut inner.variants.disabled, self.variants.disabled);
-        if let Some(outer) = self.variants.reactive {
-            inner.variants.reactive = Some(match inner.variants.reactive.take() {
+        let outer = self.variants;
+        merge_variant(&mut inner.variants.hover, outer.hover);
+        merge_variant(&mut inner.variants.active, outer.active);
+        merge_variant(&mut inner.variants.focus, outer.focus);
+        merge_variant(&mut inner.variants.disabled, outer.disabled);
+        let mut outer_rare = self.rare;
+        if let Some(outer) = outer_rare
+            .as_mut()
+            .and_then(|r| r.reactive_interaction.take())
+        {
+            let rest = inner.rare_mut();
+            rest.reactive_interaction = Some(match rest.reactive_interaction.take() {
                 // Both change: each's latest, the outer's over the inner's.
                 Some(original) => {
                     let (mut original, mut outer) = (original, outer);
@@ -2426,17 +2966,19 @@ impl View {
                 None => outer,
             });
         }
-        if self.disabled.is_some() {
-            inner.disabled = self.disabled;
-        }
         if self.click.is_some() {
             inner.click = self.click;
         }
         if self.id.is_some() {
             inner.id = self.id;
         }
-        inner.mounted.extend(self.mounted);
-        if let Some(rare) = self.rare {
+        if self.bits.targeted() {
+            inner.bits.set_targeted(true);
+        }
+        if let Some(mounted) = self.mounted {
+            inner.push_mounted(mounted);
+        }
+        if let Some(rare) = outer_rare {
             rare.merge_into(inner.rare_mut());
         }
         inner
@@ -3335,9 +3877,6 @@ fn mount_ancestor_list(
     let mut defaults = Styles::new();
     defaults.merge(&view.styles);
     view.styles = defaults;
-    if keyboard_navigation && view.variants.focus.is_none() {
-        view.variants.defaults[2] = Some(focus_ring(&view.styles));
-    }
     let (contain, edges) = match rare {
         Some(rare) => (rare.overscroll_contain, rare.edges.take()),
         None => (false, None),
@@ -3346,7 +3885,7 @@ fn mount_ancestor_list(
     let size = crate::scene::Style {
         height: None,
         intrinsic_height: false,
-        ..scroll_default_size(false)
+        ..list_default_size()
     };
     let root = ui.container(parent, Layout::Overlay, size);
     ui.semantics
@@ -3354,12 +3893,14 @@ fn mount_ancestor_list(
         .set(root, SemanticNode::new(Role::ScrollView, ""));
     (root, region)
 }
-fn scroll_default_size(horizontal: bool) -> crate::scene::Style {
+/// A virtual list's size where nothing sizes it, 320 by 240: unlike a
+/// `scroll`, it is not as tall as what it holds, which would build every row.
+fn list_default_size() -> crate::scene::Style {
     crate::scene::Style {
         width: Some(320.),
-        height: (!horizontal).then_some(240.),
+        height: Some(240.),
         intrinsic_width: true,
-        intrinsic_height: !horizontal,
+        intrinsic_height: true,
         ..Default::default()
     }
 }
@@ -3602,6 +4143,24 @@ pub fn hoist(
 pub fn confined(child: View) -> View {
     View::new(Kind::Confined(Box::new(child)))
 }
+/// `view`, moved rather than built again when a rebuild takes it out and
+/// mounts the same `key` again before the next frame: its nodes, its
+/// state and its effects kept under its new parent (what a wrapper coming or
+/// going around an element keeps). A key not mounted again by then goes as
+/// any removal does. One mount at a time per key; `view` is mounted as it
+/// is (styles on the portable itself are not applied on a move).
+#[doc(hidden)]
+pub fn portable(key: impl Into<Rc<str>>, view: View) -> View {
+    View::new(Kind::Portable(key.into(), Box::new(view), None))
+}
+/// `portable`, which first takes `mounted`, a node mounted elsewhere (not
+/// as a portable), as its key's subtree if the key names none yet: an
+/// element made once becomes portable as it first moves, and costs nothing
+/// until then. `view` mounts only if neither is there.
+#[doc(hidden)]
+pub fn portable_adopting(key: impl Into<Rc<str>>, mounted: Option<NodeId>, view: View) -> View {
+    View::new(Kind::Portable(key.into(), Box::new(view), mounted))
+}
 /// A signal-controlled modal portal. Children and fluent styles describe its panel.
 pub fn modal(label: impl Into<String>, open: Signal<bool>) -> View {
     View::new(Kind::Modal {
@@ -3785,6 +4344,12 @@ pub fn editor_view(label: String, value: crate::widgets::EditorValue, multiline:
 /// state, services and tasks, and returns its view.
 pub fn component(build: impl FnOnce(&mut Context) -> View + 'static) -> View {
     View::new(Kind::Component(Box::new(build)))
+}
+impl View {
+    /// A tooltip's wrapper: a component, told apart (`filter_tooltip`).
+    pub(crate) fn tooltip_kind(build: impl FnOnce(&mut Context) -> View + 'static) -> View {
+        View::new(Kind::Tooltip(Box::new(build)))
+    }
 }
 /// `child`, with `value` provided to its subtree: components inside read it
 /// with [`Context::service`].
@@ -3993,7 +4558,7 @@ fn switch_with<K: PartialEq + Clone + 'static, const KEEP_FOCUS: bool, H: Hold>(
     if __dom::DOM_ONLY {
         let (_, _, region) = __dom::share_switch(select, build);
         let mut view = __dom::region_only(region);
-        view.contents = Contents::ChildIfUnstyled;
+        view.bits.set_contents(Contents::ChildIfUnstyled);
         return view;
     }
     #[cfg(feature = "dom")]
@@ -4051,7 +4616,7 @@ fn switch_with<K: PartialEq + Clone + 'static, const KEEP_FOCUS: bool, H: Hold>(
             selected = Some(key);
         });
     })));
-    region.contents = Contents::ChildIfUnstyled;
+    region.bits.set_contents(Contents::ChildIfUnstyled);
     #[cfg(feature = "dom")]
     let region = __dom::attach(region, dom);
     region
@@ -4494,6 +5059,947 @@ pub(crate) fn list_reveal(
     ui.retain(root, forget);
     reveal
 }
+type RowOverflow<K, V> = HashMap<(K, u32), V, rustc_hash::FxBuildHasher>;
+/// Mounted virtual list rows keyed by `K`, with a lazily allocated overflow
+/// map for repeated occurrences of the same key (`occ >= 1`). Lists with
+/// unique keys pay zero extra heap allocations and zero bytes per row.
+pub(crate) struct RowEntries<K, V> {
+    main: HashMap<K, V, rustc_hash::FxBuildHasher>,
+    overflow: Option<Box<RowOverflow<K, V>>>,
+}
+impl<K, V> Default for RowEntries<K, V> {
+    fn default() -> Self {
+        Self {
+            main: HashMap::default(),
+            overflow: None,
+        }
+    }
+}
+impl<K, V> RowEntries<K, V> {
+    #[inline(always)]
+    pub(crate) fn primary(&self) -> &HashMap<K, V, rustc_hash::FxBuildHasher> {
+        &self.main
+    }
+    #[inline(always)]
+    pub(crate) fn primary_mut(&mut self) -> &mut HashMap<K, V, rustc_hash::FxBuildHasher> {
+        &mut self.main
+    }
+    #[inline(always)]
+    pub(crate) fn len(&self) -> usize {
+        match self.overflow.as_deref() {
+            None => self.main.len(),
+            Some(extra) => self.main.len() + extra.len(),
+        }
+    }
+    pub(crate) fn iter_with_occ(&self) -> impl Iterator<Item = (&K, u32, &V)> {
+        self.main.iter().map(|(key, value)| (key, 0, value)).chain(
+            self.overflow
+                .as_deref()
+                .into_iter()
+                .flat_map(|extra| extra.iter().map(|((key, occ), value)| (key, *occ, value))),
+        )
+    }
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.main.iter().chain(
+            self.overflow
+                .as_deref()
+                .into_iter()
+                .flat_map(|extra| extra.iter().map(|((key, _), value)| (key, value))),
+        )
+    }
+    pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
+        self.main.values().chain(
+            self.overflow
+                .as_deref()
+                .into_iter()
+                .flat_map(|extra| extra.values()),
+        )
+    }
+}
+impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
+    /// Whether `key` is currently mounted, and if so whether it maps uniquely
+    /// to a single node or has duplicate occurrences in `overflow`.
+    #[inline(always)]
+    pub(crate) fn mounted(
+        &self,
+        key: &K,
+        node_of: impl FnOnce(&V) -> NodeId,
+    ) -> crate::spare::Mounted
+    where
+        K: Clone,
+    {
+        if self.overflow.is_some() && self.contains_overflow(key, 1) {
+            return crate::spare::Mounted::Duplicate;
+        }
+        match self.main.get(key) {
+            Some(entry) => crate::spare::Mounted::Unique(node_of(entry)),
+            None => crate::spare::Mounted::None,
+        }
+    }
+    /// Look up the mounted node for occurrence `occ` of `key`.
+    #[inline(always)]
+    pub(crate) fn node_at(
+        &self,
+        key: &K,
+        occ: u32,
+        node_of: impl FnOnce(&V) -> NodeId,
+    ) -> Option<NodeId>
+    where
+        K: Clone,
+    {
+        self.get(key, occ).map(node_of)
+    }
+    #[inline(always)]
+    pub(crate) fn get(&self, key: &K, occ: u32) -> Option<&V>
+    where
+        K: Clone,
+    {
+        if occ == 0 {
+            self.main.get(key)
+        } else {
+            self.get_overflow(key, occ)
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn get_overflow(&self, key: &K, occ: u32) -> Option<&V>
+    where
+        K: Clone,
+    {
+        self.overflow
+            .as_deref()
+            .and_then(|extra| extra.get(&(key.clone(), occ)))
+    }
+    #[inline(always)]
+    pub(crate) fn get_mut(&mut self, key: &K, occ: u32) -> Option<&mut V>
+    where
+        K: Clone,
+    {
+        if occ == 0 {
+            self.main.get_mut(key)
+        } else {
+            self.get_overflow_mut(key, occ)
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn get_overflow_mut(&mut self, key: &K, occ: u32) -> Option<&mut V>
+    where
+        K: Clone,
+    {
+        self.overflow
+            .as_deref_mut()
+            .and_then(|extra| extra.get_mut(&(key.clone(), occ)))
+    }
+    #[inline(always)]
+    pub(crate) fn contains(&self, key: &K, occ: u32) -> bool
+    where
+        K: Clone,
+    {
+        if occ == 0 {
+            self.main.contains_key(key)
+        } else {
+            self.contains_overflow(key, occ)
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn contains_overflow(&self, key: &K, occ: u32) -> bool
+    where
+        K: Clone,
+    {
+        self.overflow
+            .as_deref()
+            .is_some_and(|extra| extra.contains_key(&(key.clone(), occ)))
+    }
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.main.clear();
+        self.overflow = None;
+    }
+    #[inline]
+    pub(crate) fn reserve_primary(&mut self, additional: usize) {
+        self.main.reserve(additional);
+    }
+    /// Insert `value` at occurrence `0` when `key` is absent from `main`,
+    /// returning `true` if inserted or `false` if `key` already exists.
+    #[inline]
+    pub(crate) fn try_insert_primary(&mut self, key: K, value: V) -> bool {
+        match self.main.entry(key) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(value);
+                true
+            }
+            std::collections::hash_map::Entry::Occupied(_) => false,
+        }
+    }
+    #[inline]
+    pub(crate) fn remove(&mut self, key: &K, occ: u32) -> Option<V>
+    where
+        K: Clone,
+    {
+        if occ == 0 {
+            self.main.remove(key)
+        } else {
+            self.remove_overflow(key, occ)
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn remove_overflow(&mut self, key: &K, occ: u32) -> Option<V>
+    where
+        K: Clone,
+    {
+        let extra = self.overflow.as_mut()?;
+        let removed = extra.remove(&(key.clone(), occ));
+        if extra.is_empty() {
+            self.overflow = None;
+        }
+        removed
+    }
+    /// Remove and return all mounted `(occ, value)` entries for `key` in
+    /// ascending occurrence order, clearing `overflow` if it becomes empty.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn take_key(&mut self, key: &K) -> Vec<(u32, V)>
+    where
+        K: Clone,
+    {
+        let mut taken = Vec::new();
+        if let Some(value) = self.main.remove(key) {
+            taken.push((0, value));
+        }
+        if let Some(extra) = self.overflow.as_mut() {
+            let mut occ = 1u32;
+            while let Some(value) = extra.remove(&(key.clone(), occ)) {
+                taken.push((occ, value));
+                occ += 1;
+            }
+            if extra.is_empty() {
+                self.overflow = None;
+            }
+        }
+        taken
+    }
+    #[inline]
+    pub(crate) fn insert(&mut self, key: K, occ: u32, value: V) {
+        if occ == 0 {
+            self.main.insert(key, value);
+        } else {
+            self.insert_overflow(key, occ, value);
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn insert_overflow(&mut self, key: K, occ: u32, value: V) {
+        self.overflow
+            .get_or_insert_default()
+            .insert((key, occ), value);
+    }
+    #[inline(always)]
+    pub(crate) fn has_overflow(&self) -> bool {
+        self.overflow.is_some()
+    }
+    /// Insert newly constructed rows from the unique-key fast path (`occ`
+    /// empty). Uses compact `(K, V)` pairs and direct `self.main.entry(key)`
+    /// insertion; only if two fresh rows in the same pass share a key does it
+    /// outline into `insert_added_primary_duplicate` to populate `overflow`
+    /// and `occ`.
+    #[inline]
+    pub(crate) fn insert_added_primary<T>(
+        &mut self,
+        added: Vec<(K, V)>,
+        keys: &[T],
+        key_of: impl Fn(&T) -> &K,
+        occ: &mut Vec<u32>,
+    ) where
+        K: Clone,
+    {
+        if added.is_empty() {
+            return;
+        }
+        self.main.reserve(added.len());
+        let mut iter = added.into_iter();
+        while let Some((key, value)) = iter.next() {
+            match self.main.entry(key) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(value);
+                }
+                std::collections::hash_map::Entry::Occupied(slot) => {
+                    let key = slot.key().clone();
+                    self.insert_added_primary_duplicate(key, value, iter, keys, key_of, occ);
+                    return;
+                }
+            }
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn insert_added_primary_duplicate<T>(
+        &mut self,
+        first_key: K,
+        first_value: V,
+        rest: std::vec::IntoIter<(K, V)>,
+        keys: &[T],
+        key_of: impl Fn(&T) -> &K,
+        occ: &mut Vec<u32>,
+    ) where
+        K: Clone,
+    {
+        let extra = self.overflow.get_or_insert_default();
+        let mut next_dup: HashMap<K, u32, rustc_hash::FxBuildHasher> = Default::default();
+        next_dup.insert(first_key.clone(), 2);
+        extra.insert((first_key, 1), first_value);
+        for (key, value) in rest {
+            match self.main.entry(key) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(value);
+                }
+                std::collections::hash_map::Entry::Occupied(slot) => {
+                    let key = slot.key().clone();
+                    let next = next_dup.entry(key.clone()).or_insert(1);
+                    let at = *next;
+                    *next += 1;
+                    extra.insert((key, at), value);
+                }
+            }
+        }
+        occ.clear();
+        occ.reserve(keys.len());
+        let mut seen: HashMap<&K, u32, rustc_hash::FxBuildHasher> =
+            HashMap::with_capacity_and_hasher(keys.len(), Default::default());
+        for row in keys {
+            let count = seen.entry(key_of(row)).or_insert(0);
+            occ.push(*count);
+            *count += 1;
+        }
+    }
+    /// Insert newly constructed rows when `occ` was already populated on a
+    /// duplicate-key pass.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn insert_added_duplicates(&mut self, added: Vec<(K, u32, V)>) {
+        if added.is_empty() {
+            return;
+        }
+        let primary = added.iter().filter(|(_, at, _)| *at == 0).count();
+        if primary != 0 {
+            self.main.reserve(primary);
+        }
+        let overflow = added.len() - primary;
+        if overflow != 0 {
+            self.overflow.get_or_insert_default().reserve(overflow);
+        }
+        for (key, at, value) in added {
+            self.insert(key, at, value);
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn retain_overflow(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
+        if let Some(extra) = self.overflow.as_mut() {
+            extra.retain(|(key, _), value| keep(key, value));
+            if extra.is_empty() {
+                self.overflow = None;
+            }
+        }
+    }
+}
+/// Tracks the active drag session across list passes and remembers whether the
+/// dragged row's key was ever observed with multiple occurrences during that
+/// drag. Resets automatically when the drag ends or a new drag session starts.
+#[derive(Clone, Copy)]
+pub(crate) struct DragSessionMemory {
+    session: u64,
+    ambiguous: bool,
+    end_notify_armed: bool,
+}
+/// Tracks per-session drag ambiguity and end-notification state across list
+/// passes so nested same-dispatcher drags never reset an outer session's
+/// duplicate-key history. Allocates zero heap memory when idle (`Empty`) or
+/// during ordinary single-session drags (`One`), spilling to a `Vec` only when
+/// multiple live sessions overlap in the same list and pruning ended sessions.
+#[derive(Default)]
+pub(crate) enum DragMemory {
+    #[default]
+    Empty,
+    One(DragSessionMemory),
+    Many(Vec<DragSessionMemory>),
+}
+impl DragMemory {
+    #[inline(always)]
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        *self = Self::Empty;
+    }
+    /// Drop records whose drag session is no longer active on the dispatcher,
+    /// releasing any overflow buffer once nesting unwinds.
+    #[inline]
+    pub(crate) fn prune(&mut self, mut is_active: impl FnMut(u64) -> bool) {
+        match self {
+            Self::Empty => {}
+            Self::One(rec) => {
+                if !is_active(rec.session) {
+                    *self = Self::Empty;
+                }
+            }
+            Self::Many(list) => {
+                list.retain(|rec| is_active(rec.session));
+                match list.len() {
+                    0 => *self = Self::Empty,
+                    1 => *self = Self::One(list[0]),
+                    _ => {}
+                }
+            }
+        }
+    }
+    #[inline]
+    pub(crate) fn ensure(&mut self, session: u64) {
+        let fresh = DragSessionMemory {
+            session,
+            ambiguous: false,
+            end_notify_armed: false,
+        };
+        match self {
+            Self::Empty => *self = Self::One(fresh),
+            Self::One(rec) if rec.session == session => {}
+            Self::One(rec) => *self = Self::Many(vec![*rec, fresh]),
+            Self::Many(list) => {
+                if !list.iter().any(|rec| rec.session == session) {
+                    list.push(fresh);
+                }
+            }
+        }
+    }
+    #[inline]
+    pub(crate) fn is_ambiguous(&self, session: u64) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::One(rec) => rec.session == session && rec.ambiguous,
+            Self::Many(list) => list
+                .iter()
+                .find(|rec| rec.session == session)
+                .is_some_and(|rec| rec.ambiguous),
+        }
+    }
+    #[inline]
+    pub(crate) fn mark_ambiguous(&mut self, session: u64) {
+        self.ensure(session);
+        match self {
+            Self::Empty => {}
+            Self::One(rec) if rec.session == session => rec.ambiguous = true,
+            Self::One(_) => {}
+            Self::Many(list) => {
+                if let Some(rec) = list.iter_mut().find(|rec| rec.session == session) {
+                    rec.ambiguous = true;
+                }
+            }
+        }
+    }
+    /// Returns `true` once per drag session to avoid registering duplicate
+    /// session-end invalidation callbacks on repeated passes.
+    #[inline]
+    pub(crate) fn arm_end_notify(&mut self, session: u64) -> bool {
+        self.ensure(session);
+        match self {
+            Self::Empty => false,
+            Self::One(rec) if rec.session == session => {
+                !std::mem::replace(&mut rec.end_notify_armed, true)
+            }
+            Self::One(_) => false,
+            Self::Many(list) => list
+                .iter_mut()
+                .find(|rec| rec.session == session)
+                .is_some_and(|rec| !std::mem::replace(&mut rec.end_notify_armed, true)),
+        }
+    }
+}
+/// Identity of the mounted row holding a live drag source.
+pub(crate) struct DraggedRow<K> {
+    pub(crate) session: u64,
+    pub(crate) node: NodeId,
+    pub(crate) key: K,
+    pub(crate) occ: u32,
+    pub(crate) index: usize,
+}
+/// Mounted rows in a list that own currently live drag sessions on the list's
+/// dispatcher (priority order, newest first). Zero heap allocations when idle
+/// (`Empty`) or for ordinary single-session drags (`One`).
+pub(crate) enum DraggedRows<K> {
+    Empty,
+    One(DraggedRow<K>),
+    Many(Vec<DraggedRow<K>>),
+}
+impl<K> DraggedRows<K> {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[DraggedRow<K>] {
+        match self {
+            Self::Empty => &[],
+            Self::One(row) => std::slice::from_ref(row),
+            Self::Many(list) => list.as_slice(),
+        }
+    }
+    #[inline]
+    fn push(&mut self, row: DraggedRow<K>) {
+        match std::mem::replace(self, Self::Empty) {
+            Self::Empty => *self = Self::One(row),
+            Self::One(first) => *self = Self::Many(vec![first, row]),
+            Self::Many(mut list) => {
+                list.push(row);
+                *self = Self::Many(list);
+            }
+        }
+    }
+}
+/// Look up all mounted rows in `entries` that own currently live drag sessions
+/// on `ui.input`, pruning ended sessions from `memory` while preserving
+/// per-session ambiguity history across nested drags. Returns `Empty`
+/// immediately without scanning when no drag session exists on `ui.input`.
+#[inline(always)]
+pub(crate) fn dragged_rows<K: Eq + std::hash::Hash + Clone, V>(
+    ui: &Ui,
+    entries: &RowEntries<K, V>,
+    memory: &mut DragMemory,
+    node_of: impl Fn(&V) -> NodeId,
+    index_of: impl Fn(&V) -> usize,
+) -> DraggedRows<K> {
+    if !ui.input.has_drag_session() {
+        if !memory.is_empty() {
+            memory.clear();
+        }
+        return DraggedRows::Empty;
+    }
+    dragged_rows_cold(ui, entries, memory, node_of, index_of)
+}
+#[cold]
+#[inline(never)]
+fn dragged_rows_cold<K: Eq + std::hash::Hash + Clone, V>(
+    ui: &Ui,
+    entries: &RowEntries<K, V>,
+    memory: &mut DragMemory,
+    node_of: impl Fn(&V) -> NodeId,
+    index_of: impl Fn(&V) -> usize,
+) -> DraggedRows<K> {
+    memory.prune(|session| ui.input.is_drag_session_active(session));
+    let scene = ui.scene.borrow();
+    let mut found = DraggedRows::Empty;
+    ui.input.for_each_drag_session(|session, source| {
+        if !scene.contains(source) || found.as_slice().iter().any(|row| row.session == session) {
+            return;
+        }
+        if let Some((key, occ, entry)) = entries.iter_with_occ().find(|(_, _, entry)| {
+            let node = node_of(entry);
+            node == source || scene.ancestors(source).any(|a| a == node)
+        }) {
+            let dragged = DraggedRow {
+                session,
+                node: node_of(entry),
+                key: key.clone(),
+                occ,
+                index: index_of(entry),
+            };
+            memory.ensure(session);
+            if dragged.occ > 0 || entries.contains(&dragged.key, 1) {
+                memory.mark_ambiguous(session);
+            }
+            found.push(dragged);
+        }
+    });
+    found
+}
+struct ReconciledKey<K, V> {
+    key: K,
+    placed: Vec<(u32, u32)>,
+    retired: Vec<(u32, V)>,
+}
+/// Heap-boxed list of reconciled keys so `DragReconcile` stays two pointers on
+/// the hot virtual-list stack (`None` on every pass with no drag adjustments).
+struct ReconciledKeys<K, V>(Vec<ReconciledKey<K, V>>);
+impl<K, V> Default for ReconciledKeys<K, V> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+/// Ended folded drag source remembered so reconciliation aligns its key by row
+/// index without losing surviving duplicates.
+pub(crate) struct DragCleanup<K> {
+    pub(crate) row: DraggedRow<K>,
+    pub(crate) ambiguous: bool,
+}
+/// Per-pass metadata shared across drag-reconciliation calls.
+pub(crate) struct DragPass<'a> {
+    pub(crate) memory: &'a mut DragMemory,
+    pub(crate) length: usize,
+    pub(crate) length_changed: bool,
+}
+enum ReconcileTarget<'b, K> {
+    Active(&'b [DraggedRow<K>]),
+    Cleanup(&'b DragCleanup<K>),
+}
+/// Reverts pre-reconciliation drag slot adjustments in `RowEntries` if the
+/// pass unwinds (for example on a failing row constructor) or returns early.
+/// Kept to two pointers (`entries` + nullable `reconciled`) so passes with no
+/// drag adjustments pay zero heap allocations and one null check on drop.
+pub(crate) struct DragReconcile<'a, K: Eq + std::hash::Hash + Clone, V> {
+    entries: &'a mut RowEntries<K, V>,
+    reconciled: Option<Box<ReconciledKeys<K, V>>>,
+}
+impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
+    #[inline(always)]
+    pub(crate) fn new(entries: &'a mut RowEntries<K, V>) -> Self {
+        Self {
+            entries,
+            reconciled: None,
+        }
+    }
+    #[inline(always)]
+    pub(crate) fn has_adjustment(&self) -> bool {
+        self.reconciled.is_some()
+    }
+    /// Align mounted entries for `dragged[0].key` with `keys` before budgeting
+    /// and `stamp_rows`, protecting every live drag source in `dragged` that
+    /// shares that key and returning `true` if the key appeared in `keys`:
+    /// - Match every mounted entry (both dragged rows and surviving
+    ///   duplicates) whose prior row index still appears in `keys` for that
+    ///   key into its new occurrence slot, retiring every ambiguous active
+    ///   drag source when the list length changed.
+    /// - Only rebind an unmatched dragged entry for an unambiguous unique-key
+    ///   move (single mounted entry, single target, key was never seen with
+    ///   duplicates during this drag, and `dragged[0].index` no longer maps to
+    ///   that key).
+    /// - Retire every other unmatched entry so reconciliation never transfers
+    ///   an active drag onto a surviving or newly scrolled-in duplicate.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn prepare<T>(
+        &mut self,
+        pass: &mut DragPass<'_>,
+        dragged: &[DraggedRow<K>],
+        keys: &[T],
+        row_of: impl Fn(&T) -> (&K, usize),
+        entry_index_of: impl Fn(&V) -> usize,
+        key_at: &mut dyn FnMut(usize) -> K,
+    ) -> bool {
+        debug_assert!(!dragged.is_empty());
+        self.prepare_target(
+            pass,
+            ReconcileTarget::Active(dragged),
+            keys,
+            row_of,
+            entry_index_of,
+            key_at,
+        )
+    }
+    /// Reconcile an ended folded drag source's key before budgeting and
+    /// `stamp_rows`, returning `true` if `cleanup.row.key` appeared in `keys`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn prepare_cleanup<T>(
+        &mut self,
+        pass: &mut DragPass<'_>,
+        cleanup: &DragCleanup<K>,
+        keys: &[T],
+        row_of: impl Fn(&T) -> (&K, usize),
+        entry_index_of: impl Fn(&V) -> usize,
+        key_at: &mut dyn FnMut(usize) -> K,
+    ) -> bool {
+        self.prepare_target(
+            pass,
+            ReconcileTarget::Cleanup(cleanup),
+            keys,
+            row_of,
+            entry_index_of,
+            key_at,
+        )
+    }
+    fn prepare_target<T>(
+        &mut self,
+        pass: &mut DragPass<'_>,
+        target: ReconcileTarget<'_, K>,
+        keys: &[T],
+        row_of: impl Fn(&T) -> (&K, usize),
+        entry_index_of: impl Fn(&V) -> usize,
+        key_at: &mut dyn FnMut(usize) -> K,
+    ) -> bool {
+        let primary = match target {
+            ReconcileTarget::Active(group) => &group[0],
+            ReconcileTarget::Cleanup(cleanup) => &cleanup.row,
+        };
+        let key = &primary.key;
+        let mut target_count = 0u32;
+        let mut unchanged = true;
+        for row in keys {
+            let (row_key, index) = row_of(row);
+            if row_key == key {
+                if unchanged
+                    && !self
+                        .entries
+                        .get(key, target_count)
+                        .is_some_and(|entry| entry_index_of(entry) == index)
+                {
+                    unchanged = false;
+                }
+                target_count += 1;
+            }
+        }
+        let mut ambiguous = match target {
+            ReconcileTarget::Active(group) => {
+                if target_count > 1 {
+                    for d in group {
+                        if d.key == *key {
+                            pass.memory.mark_ambiguous(d.session);
+                        }
+                    }
+                    true
+                } else {
+                    group
+                        .iter()
+                        .any(|d| d.key == *key && pass.memory.is_ambiguous(d.session))
+                }
+            }
+            ReconcileTarget::Cleanup(cleanup) => cleanup.ambiguous || target_count > 1,
+        };
+        if target_count == 0 {
+            return false;
+        }
+        let retire_ambiguous_drag =
+            matches!(target, ReconcileTarget::Active(_)) && pass.length_changed && ambiguous;
+        if !retire_ambiguous_drag && unchanged && !self.entries.contains(key, target_count) {
+            return true;
+        }
+        let mut target_slots: HashMap<usize, usize, rustc_hash::FxBuildHasher> =
+            HashMap::with_capacity_and_hasher(target_count as usize, Default::default());
+        let mut occ_slot = 0usize;
+        for row in keys {
+            let (row_key, index) = row_of(row);
+            if row_key == key {
+                target_slots.entry(index).or_insert(occ_slot);
+                occ_slot += 1;
+            }
+        }
+        let single_mounted = primary.occ == 0 && !self.entries.contains(key, 1);
+        let dragged_in_targets = target_slots.contains_key(&primary.index);
+        // Query `key_at` before mutating `self.entries` so an unwinding
+        // application key callback leaves all mounted entries tracked.
+        let dragged_still_at_index = dragged_in_targets
+            || (!ambiguous
+                && single_mounted
+                && target_count == 1
+                && primary.index < pass.length
+                && key_at(primary.index) == *key);
+        if dragged_still_at_index && !dragged_in_targets {
+            ambiguous = true;
+            if let ReconcileTarget::Active(group) = target {
+                for d in group {
+                    if d.key == *key {
+                        pass.memory.mark_ambiguous(d.session);
+                    }
+                }
+            }
+        }
+        let saved = self.entries.take_key(key);
+        let saved_count = saved.len();
+        let mut assigned: Vec<Option<(u32, V)>> = std::iter::repeat_with(|| None)
+            .take(target_count as usize)
+            .collect();
+        let mut leftover = Vec::new();
+        for (old_occ, entry) in saved {
+            let old_index = entry_index_of(&entry);
+            let retire_source = match target {
+                ReconcileTarget::Active(group) if pass.length_changed => group.iter().any(|d| {
+                    d.key == *key && d.occ == old_occ && pass.memory.is_ambiguous(d.session)
+                }),
+                _ => false,
+            };
+            if !retire_source
+                && let Some(&new_occ) = target_slots.get(&old_index)
+                && assigned[new_occ].is_none()
+            {
+                assigned[new_occ] = Some((old_occ, entry));
+            } else {
+                leftover.push((old_occ, entry));
+            }
+        }
+        let allow_unique_move =
+            !ambiguous && !dragged_still_at_index && saved_count == 1 && target_count == 1;
+        let mut retired = Vec::new();
+        for (old_occ, entry) in leftover {
+            if old_occ == primary.occ && allow_unique_move && assigned[0].is_none() {
+                assigned[0] = Some((old_occ, entry));
+            } else {
+                retired.push((old_occ, entry));
+            }
+        }
+        let mut placed = Vec::new();
+        for (new_occ, entry_slot) in assigned.into_iter().enumerate() {
+            if let Some((old_occ, entry)) = entry_slot {
+                self.entries.insert(key.clone(), new_occ as u32, entry);
+                placed.push((old_occ, new_occ as u32));
+            }
+        }
+        if retired.is_empty()
+            && placed.len() == saved_count
+            && placed.iter().all(|(old, new)| old == new)
+        {
+            return true;
+        }
+        self.reconciled
+            .get_or_insert_with(Default::default)
+            .0
+            .push(ReconciledKey {
+                key: key.clone(),
+                placed,
+                retired,
+            });
+        true
+    }
+    /// Commit any slot adjustments, returning retired entries (if any) whose
+    /// scene nodes the caller must dispose alongside unstamped rows.
+    #[inline(always)]
+    pub(crate) fn take_retired(&mut self) -> Option<Vec<V>> {
+        self.reconciled.take().map(take_retired_cold)
+    }
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::boxed_local)]
+fn take_retired_cold<K, V>(records: Box<ReconciledKeys<K, V>>) -> Vec<V> {
+    records
+        .0
+        .into_iter()
+        .flat_map(|ReconciledKey { retired, .. }| retired.into_iter().map(|(_, entry)| entry))
+        .collect()
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::boxed_local)]
+fn revert_reconciled_cold<K: Eq + std::hash::Hash + Clone, V>(
+    entries: &mut RowEntries<K, V>,
+    records: Box<ReconciledKeys<K, V>>,
+) {
+    for ReconciledKey {
+        key,
+        placed,
+        retired,
+    } in records.0.into_iter().rev()
+    {
+        let mut restored = Vec::with_capacity(placed.len() + retired.len());
+        for (old_occ, new_occ) in placed {
+            if let Some(entry) = entries.remove(&key, new_occ) {
+                restored.push((old_occ, entry));
+            }
+        }
+        restored.extend(retired);
+        for (old_occ, entry) in restored {
+            entries.insert(key.clone(), old_occ, entry);
+        }
+    }
+}
+impl<K: Eq + std::hash::Hash + Clone, V> std::ops::Deref for DragReconcile<'_, K, V> {
+    type Target = RowEntries<K, V>;
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        self.entries
+    }
+}
+impl<K: Eq + std::hash::Hash + Clone, V> std::ops::DerefMut for DragReconcile<'_, K, V> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.entries
+    }
+}
+impl<K: Eq + std::hash::Hash + Clone, V> Drop for DragReconcile<'_, K, V> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if let Some(records) = self.reconciled.take() {
+            revert_reconciled_cold(self.entries, records);
+        }
+    }
+}
+/// Stamp kept rows in `entries` with `*run`, returning how many rows in
+/// `keys` need to be built and updating `occ` (kept empty with zero heap
+/// allocations on the unique-key happy path; repeated unmounted keys are
+/// disambiguated lazily inside `RowEntries::insert_added_primary`).
+#[inline]
+pub(crate) fn stamp_rows<K, V, T>(
+    entries: &mut RowEntries<K, V>,
+    keys: &[T],
+    key_of: impl Fn(&T) -> &K,
+    run: &mut u64,
+    run_of: impl Fn(&mut V) -> &mut u64,
+    occ: &mut Vec<u32>,
+) -> usize
+where
+    K: Eq + std::hash::Hash + Clone,
+{
+    if !occ.is_empty() {
+        *occ = Vec::new();
+    }
+    if entries.has_overflow() {
+        return stamp_duplicates(entries, keys, key_of, run, run_of, occ);
+    }
+    *run += 1;
+    let current = *run;
+    let mut fresh = 0;
+    let mut duplicate = false;
+    for row in keys {
+        match entries.main.get_mut(key_of(row)) {
+            Some(entry) => {
+                let stamped = run_of(entry);
+                if *stamped == current {
+                    duplicate = true;
+                } else {
+                    *stamped = current;
+                }
+            }
+            None => fresh += 1,
+        }
+    }
+    if !duplicate {
+        return fresh;
+    }
+    stamp_duplicates(entries, keys, key_of, run, run_of, occ)
+}
+#[cold]
+#[inline(never)]
+fn stamp_duplicates<K, V, T>(
+    entries: &mut RowEntries<K, V>,
+    keys: &[T],
+    key_of: impl Fn(&T) -> &K,
+    run: &mut u64,
+    run_of: impl Fn(&mut V) -> &mut u64,
+    occ: &mut Vec<u32>,
+) -> usize
+where
+    K: Eq + std::hash::Hash + Clone,
+{
+    *run += 1;
+    let current = *run;
+    let mut fresh = 0;
+    occ.clear();
+    occ.reserve(keys.len());
+    let mut seen: HashMap<&K, u32, rustc_hash::FxBuildHasher> =
+        HashMap::with_capacity_and_hasher(keys.len(), Default::default());
+    for row in keys {
+        let key = key_of(row);
+        let count = seen.entry(key).or_insert(0);
+        let at = *count;
+        *count += 1;
+        occ.push(at);
+        match entries.get_mut(key, at) {
+            Some(entry) => *run_of(entry) = current,
+            None => fresh += 1,
+        }
+    }
+    fresh
+}
 /// `keys`, with what spare time adds (`crate::spare`).
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
@@ -4501,7 +6007,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
     kept: &mut crate::spare::Kept<K>,
     keys: &mut Vec<(K, usize)>,
     weak: &WeakUi,
-    entries: &HashMap<K, (NodeId, Signal<usize>, Placed), rustc_hash::FxBuildHasher>,
+    entries: &RowEntries<K, (NodeId, Signal<usize>, Placed)>,
     key: &mut dyn FnMut(usize) -> K,
     view: crate::spare::KeptView,
     row_height: f32,
@@ -4520,7 +6026,8 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
             key,
             &|y| Some(((y.max(0.) as f64 / row_height as f64) as usize).min(last)),
             &|_| true,
-            &|key| entries.get(key).map(|entry| entry.0),
+            &|key| entries.mounted(key, |entry| entry.0),
+            &|key, occ| entries.node_at(key, occ, |entry| entry.0),
         )
     });
 }
@@ -4554,19 +6061,42 @@ pub fn virtual_list_passes() -> u64 {
 /// holding `keys` alone (each a row already), each placed at its index and
 /// at `width`.
 #[inline(never)]
-fn placed_as<K: Eq + std::hash::Hash>(
+fn placed_as<K: Eq + std::hash::Hash + Clone>(
     scene: &crate::scene::Scene,
     viewport: NodeId,
     height: f32,
-    entries: &HashMap<K, (NodeId, Signal<usize>, Placed), rustc_hash::FxBuildHasher>,
+    entries: &RowEntries<K, (NodeId, Signal<usize>, Placed)>,
     keys: &[(K, usize)],
+    occ: &[u32],
+    width: f32,
+) -> bool {
+    if occ.is_empty() {
+        let main = entries.primary();
+        return scene.given_size(viewport) == (Some(width), Some(height))
+            && entries.len() == keys.len()
+            && keys.iter().all(|(key, index)| {
+                main.get(key)
+                    .is_some_and(|(.., placed)| placed.at == Some((*index, width.to_bits())))
+            });
+    }
+    placed_as_duplicates(scene, viewport, height, entries, keys, occ, width)
+}
+#[cold]
+#[inline(never)]
+fn placed_as_duplicates<K: Eq + std::hash::Hash + Clone>(
+    scene: &crate::scene::Scene,
+    viewport: NodeId,
+    height: f32,
+    entries: &RowEntries<K, (NodeId, Signal<usize>, Placed)>,
+    keys: &[(K, usize)],
+    occ: &[u32],
     width: f32,
 ) -> bool {
     scene.given_size(viewport) == (Some(width), Some(height))
         && entries.len() == keys.len()
-        && keys.iter().all(|(key, index)| {
+        && keys.iter().enumerate().all(|(i, (key, index))| {
             entries
-                .get(key)
+                .get(key, occ[i])
                 .is_some_and(|(.., placed)| placed.at == Some((*index, width.to_bits())))
         })
 }
@@ -4574,19 +6104,223 @@ fn placed_as<K: Eq + std::hash::Hash>(
 /// index. A function of its own: in the pass's closure the loop shared
 /// registers with all the rest, and paid for it each row.
 #[inline(never)]
-fn index_rows<K: Eq + std::hash::Hash>(
-    entries: &HashMap<K, (NodeId, Signal<usize>, Placed), rustc_hash::FxBuildHasher>,
+fn index_rows<K: Eq + std::hash::Hash + Clone>(
+    entries: &RowEntries<K, (NodeId, Signal<usize>, Placed)>,
     keys: &[(K, usize)],
+    occ: &[u32],
 ) {
-    for (key, index) in keys {
-        entries[key].1.set(*index);
+    if occ.is_empty() {
+        let main = entries.primary();
+        for (key, index) in keys {
+            main[key].1.set(*index);
+        }
+        return;
+    }
+    index_rows_duplicates(entries, keys, occ);
+}
+#[cold]
+#[inline(never)]
+fn index_rows_duplicates<K: Eq + std::hash::Hash + Clone>(
+    entries: &RowEntries<K, (NodeId, Signal<usize>, Placed)>,
+    keys: &[(K, usize)],
+    occ: &[u32],
+) {
+    for (i, (key, index)) in keys.iter().enumerate() {
+        entries.get(key, occ[i]).expect("a row").1.set(*index);
+    }
+}
+struct PendingVirtualDrags<K> {
+    dragged: DraggedRows<K>,
+    groups: Vec<usize>,
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn prepare_virtual_drags<K: Eq + std::hash::Hash + Clone>(
+    ui: &Ui,
+    entries: &mut DragReconcile<'_, K, (NodeId, Signal<usize>, Placed)>,
+    drag_memory: &mut DragMemory,
+    length: usize,
+    length_changed: bool,
+    keys: &[(K, usize)],
+    has_kept: bool,
+    key: &mut dyn FnMut(usize) -> K,
+) -> Option<Box<PendingVirtualDrags<K>>> {
+    let dragged = dragged_rows(
+        ui,
+        entries,
+        drag_memory,
+        |(node, ..)| *node,
+        |(_, index, _)| index.with_untracked(|i| *i),
+    );
+    let dragged_slice = dragged.as_slice();
+    if dragged_slice.is_empty() {
+        return None;
+    }
+    let mut pass = DragPass {
+        memory: drag_memory,
+        length,
+        length_changed,
+    };
+    let mut pending_groups = Vec::new();
+    for (i, d) in dragged_slice.iter().enumerate() {
+        if dragged_slice[..i].iter().any(|prev| prev.key == d.key) {
+            continue;
+        }
+        let group = &dragged_slice[i..];
+        let in_shown = entries.prepare(
+            &mut pass,
+            group,
+            keys,
+            |(key, index)| (key, *index),
+            |(_, index, _)| index.with_untracked(|i| *i),
+            key,
+        );
+        if !in_shown && has_kept {
+            pending_groups.push(i);
+        }
+    }
+    if pending_groups.is_empty() {
+        None
+    } else {
+        Some(Box::new(PendingVirtualDrags {
+            dragged,
+            groups: pending_groups,
+        }))
+    }
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn prepare_pending_virtual_drags<K: Eq + std::hash::Hash + Clone>(
+    entries: &mut DragReconcile<'_, K, (NodeId, Signal<usize>, Placed)>,
+    drag_memory: &mut DragMemory,
+    length: usize,
+    length_changed: bool,
+    pending: &PendingVirtualDrags<K>,
+    keys: &[(K, usize)],
+    key: &mut dyn FnMut(usize) -> K,
+) {
+    let mut pass = DragPass {
+        memory: drag_memory,
+        length,
+        length_changed,
+    };
+    let dragged_slice = pending.dragged.as_slice();
+    for &i in &pending.groups {
+        entries.prepare(
+            &mut pass,
+            &dragged_slice[i..],
+            keys,
+            |(key, index)| (key, *index),
+            |(_, index, _)| index.with_untracked(|i| *i),
+            key,
+        );
+    }
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn build_duplicate_virtual_rows<K: Eq + std::hash::Hash + Clone>(
+    ui: &mut Ui,
+    runtime: &Runtime,
+    environment: &Environment,
+    content: NodeId,
+    navigation: &Option<crate::compose_virtual_keyboard::Navigation>,
+    row_height: f32,
+    run: u64,
+    fresh: usize,
+    entries: &mut RowEntries<K, (NodeId, Signal<usize>, Placed)>,
+    keys: &[(K, usize)],
+    occ: &[u32],
+    build: &mut dyn FnMut(Signal<usize>, K, &mut Context) -> View,
+) {
+    let mut added = Vec::with_capacity(fresh);
+    for (i, (key, index)) in keys.iter().enumerate() {
+        let at = occ[i];
+        if entries.contains(key, at) {
+            continue;
+        }
+        let index_signal = ui.signal(*index);
+        let mut cx = Context::new(runtime.clone(), environment.clone());
+        let view = build(index_signal.clone(), key.clone(), &mut cx);
+        let row = ui.container(content, Layout::Overlay, Default::default());
+        crate::selection::mount_row(ui, row, &index_signal);
+        let node = mount(ui, row, view, environment.clone());
+        cx.finish(ui, node);
+        if let Some(navigation) = navigation {
+            navigation.mount_row(ui, row, row_height);
+        }
+        added.push((
+            key.clone(),
+            at,
+            (row, index_signal, Placed { run, at: None }),
+        ));
+    }
+    entries.insert_added_duplicates(added);
+}
+#[cold]
+#[inline(never)]
+fn remove_retired_virtual_rows(
+    ui: &mut Ui,
+    navigation: &Option<crate::compose_virtual_keyboard::Navigation>,
+    retired: Vec<(NodeId, Signal<usize>, Placed)>,
+    removed_focus: &mut bool,
+) {
+    for (node, _, _) in retired {
+        if navigation.is_some()
+            && let Some(focused) = ui.input.focused()
+        {
+            let scene = ui.scene.borrow();
+            *removed_focus |= focused == node
+                || (scene.contains(focused)
+                    && scene.ancestors(focused).any(|ancestor| ancestor == node));
+        }
+        ui.remove(node);
+    }
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn place_duplicate_virtual_rows<K: Eq + std::hash::Hash + Clone>(
+    scene: &mut crate::scene::Scene,
+    entries: &mut RowEntries<K, (NodeId, Signal<usize>, Placed)>,
+    keys: &[(K, usize)],
+    occ: &[u32],
+    width: f32,
+    row_height: f32,
+    model: &crate::virtual_list::VirtualList,
+    order: &mut Vec<NodeId>,
+) {
+    for (i, (key, index)) in keys.iter().enumerate() {
+        let (node, _, placed) = entries.get_mut(key, occ[i]).expect("a row");
+        let at = Some((*index, width.to_bits()));
+        if placed.at != at {
+            placed.at = at;
+            scene.set_style(
+                *node,
+                crate::scene::Style {
+                    align: crate::scene::Align::Stretch,
+                    ..crate::widgets::fixed(width, row_height)
+                },
+            );
+            scene.set_transform(
+                *node,
+                crate::scene::Transform {
+                    x: 0.0,
+                    y: model.row_offset(*index),
+                },
+            );
+        }
+        order.push(*node);
     }
 }
 /// Fixed-height keyed rows; only the visible range plus overscan is mounted.
 /// `count` and `key` track reactive reads. `build` runs once per mounted key;
 /// its index signal updates when that key moves. Offscreen rows are disposed,
-/// so persistent row state belongs in the model. Keys must be unique among
-/// visible rows. `offset` is a bidirectional logical-pixel scroll position.
+/// so persistent row state belongs in the model. Repeated keys among visible
+/// rows are disambiguated deterministically by occurrence index. `offset` is a
+/// bidirectional logical-pixel scroll position.
 pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
     offset: Signal<f32>,
     row_height: f32,
@@ -4747,14 +6481,12 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
             }
             let weak = ui.downgrade();
             let runtime = ui.runtime.clone();
-            let mut entries: HashMap<
-                K,
-                (NodeId, Signal<usize>, Placed),
-                rustc_hash::FxBuildHasher,
-            > = HashMap::default();
+            let mut entries: RowEntries<K, (NodeId, Signal<usize>, Placed)> = RowEntries::default();
+            let mut drag_memory = DragMemory::default();
+            let mut last_length = 0usize;
             // Each run's number, which the rows it shows are stamped with.
             let mut run = 0_u64;
-            let (mut keys, mut order) = (Vec::new(), Vec::new());
+            let (mut keys, mut order, mut occ) = (Vec::new(), Vec::new(), Vec::new());
             let mut handled_request = 0;
             // Scroll-to-row requests (`NodeHandle::scroll_to_row`).
             let reveal = list_reveal(
@@ -4816,6 +6548,27 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                 let range = model.visible_range(position, height);
                 keys.clear();
                 keys.extend(range.map(|index| (key(index), index)));
+                let Some(mut ui) = weak.upgrade() else {
+                    return;
+                };
+                let mut entries = DragReconcile::new(&mut entries);
+                let mut pending_dragged = if ui.input.has_drag_session() {
+                    prepare_virtual_drags(
+                        &ui,
+                        &mut entries,
+                        &mut drag_memory,
+                        length,
+                        length != last_length,
+                        &keys,
+                        kept.is_some(),
+                        &mut key,
+                    )
+                } else {
+                    if !drag_memory.is_empty() {
+                        drag_memory.clear();
+                    }
+                    None
+                };
                 if let Some(kept) = &mut kept {
                     merge_kept(
                         kept,
@@ -4830,37 +6583,35 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                             width,
                             structure: length as u64,
                             settled: false,
+                            revision: u64::from(row_height.to_bits()),
                             focus_goes: keyboard_navigation,
                         },
                         row_height,
                         &runtime,
                     );
-                }
-                // Rows kept are stamped with this run: one shown twice is a
-                // key repeated, and those left unstamped go below.
-                run += 1;
-                let mut fresh = 0;
-                for (key, _) in &keys {
-                    match entries.get_mut(key) {
-                        Some((.., placed)) => {
-                            assert!(placed.run != run, "duplicate virtual list child key");
-                            placed.run = run;
-                        }
-                        None => fresh += 1,
+                    if let Some(pending) = pending_dragged.take() {
+                        prepare_pending_virtual_drags(
+                            &mut entries,
+                            &mut drag_memory,
+                            length,
+                            length != last_length,
+                            &pending,
+                            &keys,
+                            &mut key,
+                        );
                     }
                 }
-                if fresh > 1 {
-                    let mut new: std::collections::HashSet<&K, rustc_hash::FxBuildHasher> =
-                        Default::default();
-                    for (key, _) in &keys {
-                        if !entries.contains_key(key) {
-                            assert!(new.insert(key), "duplicate virtual list child key");
-                        }
-                    }
-                }
-                let Some(mut ui) = weak.upgrade() else {
-                    return;
-                };
+                // Rows kept are stamped with this run; repeated keys are
+                // disambiguated by occurrence index so every row keeps a
+                // distinct entry without panicking.
+                let fresh = stamp_rows(
+                    &mut entries,
+                    &keys,
+                    |(key, _)| key,
+                    &mut run,
+                    |(.., placed)| &mut placed.run,
+                    &mut occ,
+                );
                 // Scrolled with the view around it, which runs this at each of
                 // its steps: where that shows the rows it placed, each where it
                 // placed it, at the same width and count, all below would be
@@ -4868,6 +6619,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                 // the keyboard moves through has its focus to follow).
                 if !ui.scene.borrow().contains(root)
                     || (fresh == 0
+                        && !entries.has_adjustment()
                         && navigation.is_none()
                         && window.is_some()
                         && placed_as(
@@ -4876,6 +6628,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                             model.content_height(),
                             &entries,
                             &keys,
+                            &occ,
                             width,
                         ))
                 {
@@ -4888,29 +6641,57 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                     let mut transaction = MountTransaction::new(&ui, content);
                     // Construct first: a failed row constructor leaves old rows intact.
                     if fresh != 0 {
-                        let mut added = Vec::new();
-                        for (key, index) in &keys {
-                            if entries.contains_key(key) {
-                                continue;
+                        if occ.is_empty() {
+                            let mut added = Vec::with_capacity(fresh);
+                            for (key, index) in &keys {
+                                if entries.primary().contains_key(key) {
+                                    continue;
+                                }
+                                let index_signal = ui.signal(*index);
+                                let mut cx = Context::new(runtime.clone(), environment.clone());
+                                let view = build(index_signal.clone(), key.clone(), &mut cx);
+                                let row =
+                                    ui.container(content, Layout::Overlay, Default::default());
+                                crate::selection::mount_row(&mut ui, row, &index_signal);
+                                let node = mount(&mut ui, row, view, environment.clone());
+                                cx.finish(&mut ui, node);
+                                if let Some(navigation) = &navigation {
+                                    navigation.mount_row(&mut ui, row, row_height);
+                                }
+                                added.push((
+                                    key.clone(),
+                                    (row, index_signal, Placed { run, at: None }),
+                                ));
                             }
-                            let index_signal = ui.signal(*index);
-                            let mut cx = Context::new(runtime.clone(), environment.clone());
-                            let view = build(index_signal.clone(), key.clone(), &mut cx);
-                            let row = ui.container(content, Layout::Overlay, Default::default());
-                            crate::selection::mount_row(&mut ui, row, &index_signal);
-                            let node = mount(&mut ui, row, view, environment.clone());
-                            cx.finish(&mut ui, node);
-                            if let Some(navigation) = &navigation {
-                                navigation.mount_row(&mut ui, row, row_height);
-                            }
-                            added
-                                .push((key.clone(), (row, index_signal, Placed { run, at: None })));
+                            entries.insert_added_primary(added, &keys, |(key, _)| key, &mut occ);
+                        } else {
+                            build_duplicate_virtual_rows(
+                                &mut ui,
+                                &runtime,
+                                &environment,
+                                content,
+                                &navigation,
+                                row_height,
+                                run,
+                                fresh,
+                                &mut entries,
+                                &keys,
+                                &occ,
+                                &mut build,
+                            );
                         }
-                        entries.extend(added);
                     }
                     let mut removed_focus = false;
+                    if let Some(retired) = entries.take_retired() {
+                        remove_retired_virtual_rows(
+                            &mut ui,
+                            &navigation,
+                            retired,
+                            &mut removed_focus,
+                        );
+                    }
                     if entries.len() > keys.len() {
-                        entries.retain(|_, (node, _, placed)| {
+                        entries.primary_mut().retain(|_, (node, _, placed)| {
                             if placed.run == run {
                                 true
                             } else {
@@ -4928,8 +6709,28 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                                 false
                             }
                         });
+                        if entries.has_overflow() {
+                            entries.retain_overflow(|_, (node, _, placed)| {
+                                if placed.run == run {
+                                    true
+                                } else {
+                                    if navigation.is_some()
+                                        && let Some(focused) = ui.input.focused()
+                                    {
+                                        let scene = ui.scene.borrow();
+                                        removed_focus |= focused == *node
+                                            || (scene.contains(focused)
+                                                && scene
+                                                    .ancestors(focused)
+                                                    .any(|ancestor| ancestor == *node));
+                                    }
+                                    ui.remove(*node);
+                                    false
+                                }
+                            });
+                        }
                     }
-                    index_rows(&entries, &keys);
+                    index_rows(&entries, &keys, &occ);
                     {
                         let mut scene = ui.scene.borrow_mut();
                         // Scrolled with the view around it: as tall as its
@@ -4950,55 +6751,83 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                         );
                         stretch.place(&mut scene, if ancestor { 0. } else { position });
                         order.clear();
-                        for (key, index) in &keys {
-                            let (node, _, placed) = entries.get_mut(key).expect("a row");
-                            // A row placed as it was, at the same width, stays.
-                            let at = Some((*index, width.to_bits()));
-                            if placed.at != at {
-                                placed.at = at;
-                                // Its root fills its width, as a block does.
-                                scene.set_style(
-                                    *node,
-                                    crate::scene::Style {
-                                        align: crate::scene::Align::Stretch,
-                                        ..crate::widgets::fixed(width, row_height)
-                                    },
-                                );
-                                scene.set_transform(
-                                    *node,
-                                    crate::scene::Transform {
-                                        x: 0.0,
-                                        y: model.row_offset(*index),
-                                    },
-                                );
+                        if occ.is_empty() {
+                            let main = entries.primary_mut();
+                            for (key, index) in &keys {
+                                let (node, _, placed) = main.get_mut(key).expect("a row");
+                                // A row placed as it was, at the same width, stays.
+                                let at = Some((*index, width.to_bits()));
+                                if placed.at != at {
+                                    placed.at = at;
+                                    // Its root fills its width, as a block does.
+                                    scene.set_style(
+                                        *node,
+                                        crate::scene::Style {
+                                            align: crate::scene::Align::Stretch,
+                                            ..crate::widgets::fixed(width, row_height)
+                                        },
+                                    );
+                                    scene.set_transform(
+                                        *node,
+                                        crate::scene::Transform {
+                                            x: 0.0,
+                                            y: model.row_offset(*index),
+                                        },
+                                    );
+                                }
+                                order.push(*node);
                             }
-                            order.push(*node);
+                        } else {
+                            place_duplicate_virtual_rows(
+                                &mut scene,
+                                &mut entries,
+                                &keys,
+                                &occ,
+                                width,
+                                row_height,
+                                &model,
+                                &mut order,
+                            );
                         }
                         assert!(scene.reorder_children(content, &order));
                     }
                     transaction.commit();
+                    last_length = length;
                     extent.set(model.content_height());
                     let unchanged_request = offset.get().to_bits() == requested.to_bits();
                     if unchanged_request && !ancestor {
                         offset.set(position);
                     }
                     if let Some(navigation) = &navigation {
-                        navigation.update(
-                            &ui,
-                            root,
-                            length,
+                        let nav_rows = if occ.is_empty() {
+                            let main = entries.primary();
                             keys.iter()
-                                .map(|(key, index)| (*index, entries[key].0))
-                                .collect(),
-                        );
+                                .map(|(key, index)| (*index, main[key].0))
+                                .collect()
+                        } else {
+                            keys.iter()
+                                .enumerate()
+                                .map(|(i, (key, index))| {
+                                    (*index, entries.get(key, occ[i]).expect("a row").0)
+                                })
+                                .collect()
+                        };
+                        navigation.update(&ui, root, length, nav_rows);
                         if let Some((serial, _)) = request {
                             handled_request = serial;
                         }
                         if let Some(index) = target.filter(|_| unchanged_request) {
-                            if let Some((key, _)) =
-                                keys.iter().find(|(_, candidate)| *candidate == index)
+                            if let Some((i, (key, _))) = keys
+                                .iter()
+                                .enumerate()
+                                .find(|(_, (_, candidate))| *candidate == index)
                             {
-                                let item = navigation.item(entries[key].0);
+                                let item = navigation.item(
+                                    entries
+                                        .get(key, occ.get(i).copied().unwrap_or(0))
+                                        .expect("a row")
+                                        .0,
+                                );
                                 ui.input.focus(&ui.scene, Some(item));
                             }
                         } else if removed_focus && ui.input.focused().is_none() {
@@ -5072,6 +6901,28 @@ impl Drop for IdRegistration {
         }
     }
 }
+/// `compose::portable`: the subtree its key names moved here, or mounted.
+#[cold]
+#[inline(never)]
+fn mount_portable(
+    ui: &mut Ui,
+    parent: NodeId,
+    key: Rc<str>,
+    child: View,
+    adopt: Option<NodeId>,
+    view: View,
+    environment: Environment,
+) -> NodeId {
+    if let Some(mounted) = adopt {
+        ui.adopt_portable(&key, mounted);
+    }
+    if let Some(root) = ui.take_portable(&key, parent) {
+        return root;
+    }
+    let root = mount(ui, parent, view.refine(child), environment);
+    ui.mounted_portable(key, root);
+    root
+}
 /// `compose::confined`: a box clipping what it holds, portals included.
 #[cold]
 #[inline(never)]
@@ -5105,14 +6956,24 @@ pub(crate) fn mount(
     if crate::stack_low(depth) {
         return crate::on_segment(|| mount(ui, parent, view, environment));
     }
+    if view.bits.targeted() {
+        #[cfg(debug_assertions)]
+        named_mounting(&ui.runtime);
+        view = targeted(view);
+    }
     // Extract closures while retaining the root refinements on their wrapper.
     let kind = std::mem::replace(&mut view.kind, Kind::Container(Layout::Column));
     // Each kind mounts in a function of its own: mounting recurses once per
     // view, and in a debug build every value a function holds takes stack.
     ui.set_mount_depth(depth + 1);
     let root = match kind {
-        Kind::Component(build) => mount_component(ui, parent, build, view, environment),
+        Kind::Component(build) | Kind::Tooltip(build) => {
+            mount_component(ui, parent, build, view, environment)
+        }
         Kind::Confined(child) => mount_confined(ui, parent, *child, environment),
+        Kind::Portable(key, child, adopt) => {
+            mount_portable(ui, parent, key, *child, adopt, view, environment)
+        }
         Kind::Provider(provide, child) => {
             mount_provider(ui, parent, provide, *child, view, environment)
         }
@@ -5211,7 +7072,7 @@ fn mount_overlay(
             false,
         ),
         Kind::Submenu { label, open } => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut view.variants.disabled);
             // The app's own trigger row (a menu item with content), or the
             // label with a chevron.
             let trigger = view.rare.as_mut().and_then(|r| r.portal.as_mut());
@@ -5277,7 +7138,7 @@ fn mount_portal(
             ..Default::default()
         },
     );
-    if is_submenu && let Some(mut disabled) = view.disabled.take() {
+    if is_submenu && let Some(mut disabled) = view.rare.as_mut().and_then(|r| r.disabled.take()) {
         let weak = ui.downgrade();
         ui.bind(owner, move || {
             let disabled = disabled();
@@ -5618,7 +7479,7 @@ fn mount_portal_panel(
     });
     let explicit_placement = placement;
     let placement = placement.unwrap_or_default();
-    let panel_focusable = view.focusable.unwrap_or(true);
+    let panel_focusable = view.rare.as_ref().and_then(|r| r.focusable).unwrap_or(true);
     let layout_target = is_menu.then(|| ui.signal(None));
     if layout_target.is_some() || view.rare.is_some() {
         view.rare_mut().layout_target = layout_target.clone();
@@ -6023,9 +7884,9 @@ impl WidgetStyles {
 }
 /// Dimmed while disabled, as native controls are, unless the view says
 /// how it looks then (`disabled_style`).
-fn dim_when_disabled(view: &mut View) {
-    if view.variants.disabled.is_none() {
-        view.variants.disabled = Some(Box::new(Styles::new().opacity(0.45)));
+fn dim_when_disabled(disabled: &mut Option<Box<Styles>>) {
+    if disabled.is_none() {
+        *disabled = Some(Box::new(Styles::new().opacity(0.45)));
     }
 }
 /// A view disabled, or under one that is: what its children read (an
@@ -6268,7 +8129,7 @@ fn paragraph_effect<const LOCATING: bool>(
                                 ),
                             ),
                             None if icon.svg.follows_text_color() => {
-                                std::sync::Arc::new(icon.svg.tinted(color))
+                                std::sync::Arc::new(icon.svg.in_text_color(color))
                             }
                             None => icon.svg,
                         },
@@ -6767,7 +8628,10 @@ fn mount_element(
             || view.variants.active.is_some()
             || view.variants.focus.is_some()
             || view.variants.disabled.is_some()
-            || view.variants.reactive.is_some();
+            || view
+                .rare
+                .as_ref()
+                .is_some_and(|r| r.reactive_interaction.is_some());
         if boxed {
             let label = View::new(kind);
             view.children.push(label);
@@ -6851,7 +8715,7 @@ fn mount_element(
     // where the first room a list takes would not hold them (a dynamic
     // child, a list or `each`, takes one place; its rows grow its own).
     if opened.children.len() > crate::scene::FIRST_CHILD_ROOM {
-        reserve_children(ui, opened.child_parent, opened.children.len());
+        reserve_children(ui, opened.child_parent, &opened.children);
     }
     for child in std::mem::take(&mut opened.children) {
         mount(ui, opened.child_parent, child, opened.environment.clone());
@@ -6860,9 +8724,29 @@ fn mount_element(
 }
 /// `mount_element`'s reserve, out of line: most elements have no more
 /// children than a list's first room, and the call alone stays in it.
+/// The nodes and effects the children make get their room at once too: a
+/// list's rows are alike, so as many again as its first row's views (to a
+/// bound). Grown one by one, each table doubles, moving all it holds.
 #[inline(never)]
-fn reserve_children(ui: &Ui, parent: NodeId, count: usize) {
-    ui.scene.borrow_mut().reserve_children(parent, count);
+fn reserve_children(ui: &Ui, parent: NodeId, children: &[View]) {
+    let made = children.len() * views_in(&children[0], ROW_VIEWS_COUNTED);
+    let mut scene = ui.scene.borrow_mut();
+    scene.reserve_children(parent, children.len());
+    scene.reserve_nodes(made);
+    ui.runtime.reserve_effects(made);
+}
+/// How many of a row's views `reserve_children` counts, at most.
+const ROW_VIEWS_COUNTED: usize = 64;
+/// `view` and the views it holds, to `bound`.
+fn views_in(view: &View, bound: usize) -> usize {
+    let mut count = 1;
+    for child in &view.children {
+        if count >= bound {
+            break;
+        }
+        count += views_in(child, bound - count);
+    }
+    count.min(bound)
 }
 /// A scroll view's or a list's own scrollbar style, taken before its
 /// element opens (a list's edges go to its region there) and held for the
@@ -6895,7 +8779,7 @@ struct Opened {
     pointer_events: Option<Box<dyn FnMut() -> bool>>,
     accessible_label: Option<String>,
     accessibility: Option<Box<Accessibility>>,
-    mounted: Vec<Box<dyn FnOnce(NodeHandle)>>,
+    mounted: Option<Box<dyn FnOnce(NodeHandle)>>,
     /// Whether the view said if it takes focus.
     focusable_set: bool,
     environment: Environment,
@@ -6932,6 +8816,10 @@ fn open_element(
 ) -> Opened {
     // A text holds no views (above): no one reads what it passes on.
     let leaf = matches!(kind, Kind::Text(_) | Kind::BoundText(_));
+    // Its interaction styles, out of the view: what a widget adds (its own
+    // hover, press, focus and disabled looks) is written here, not into a
+    // box made for it, and the whole goes to its style below.
+    let mut variants = view.variants.take(rare.as_deref_mut());
     let is_scroll = matches!(kind, Kind::Scroll { .. });
     let mut scroll_offset = None;
     let is_image = matches!(kind, Kind::Image { .. });
@@ -7116,7 +9004,7 @@ fn open_element(
         }
         Kind::Container(layout) => ui.container(parent, layout, Default::default()),
         Kind::MenuItem(label) => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             // An item draws its label, unless it brings content of its own
             // (an icon, the label, a shortcut): the label stays its
             // accessible name and what typing finds it by.
@@ -7130,11 +9018,11 @@ fn open_element(
             }
             defaults.merge(&view.styles);
             view.styles = defaults;
-            if view.variants.hover.is_none() {
-                view.variants.defaults[0] = Some(|| widget_style(|w| &w.menu_hover));
+            if variants.hover.is_none() {
+                variants.defaults[0] = Some(|| widget_style(|w| &w.menu_hover));
             }
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(menu_focus(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(menu_focus(&view.styles));
             }
             let root = ui.container(parent, Layout::Row, Default::default());
             let mut semantic = SemanticNode::new(Role::MenuItem, label.clone());
@@ -7186,18 +9074,18 @@ fn open_element(
             root
         }
         Kind::Button => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             let mut defaults = widget_style(|w| &w.button);
             defaults.merge(&view.styles);
             view.styles = defaults;
-            if view.variants.hover.is_none() {
-                view.variants.defaults[0] = Some(|| widget_style(|w| &w.button_hover));
+            if variants.hover.is_none() {
+                variants.defaults[0] = Some(|| widget_style(|w| &w.button_hover));
             }
-            if view.variants.active.is_none() {
-                view.variants.defaults[1] = Some(|| widget_style(|w| &w.button_pressed));
+            if variants.active.is_none() {
+                variants.defaults[1] = Some(|| widget_style(|w| &w.button_pressed));
             }
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(focus_ring(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(focus_ring(&view.styles));
             }
             ui.container(parent, Layout::Row, Default::default())
         }
@@ -7213,13 +9101,13 @@ fn open_element(
             let mut defaults = Styles::new().gap(6.).items_center().px(4.).py(4.);
             defaults.merge(&view.styles);
             view.styles = defaults;
-            if view.variants.hover.is_none() {
-                view.variants.defaults[0] = Some(|| widget_style(|w| &w.button_hover));
+            if variants.hover.is_none() {
+                variants.defaults[0] = Some(|| widget_style(|w| &w.button_hover));
             }
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(focus_ring(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(focus_ring(&view.styles));
             }
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             let root = ui.container(parent, Layout::Row, Default::default());
             let mut semantics = SemanticNode::new(Role::CheckBox, label.clone());
             semantics.checked = Some(value.get());
@@ -7246,7 +9134,7 @@ fn open_element(
             root
         }
         Kind::Progress { label, value } => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             assert!(view.children.is_empty(), "progress views own their fill");
             let mut defaults = widget_style(|w| &w.progress);
             defaults.merge(&view.styles);
@@ -7264,7 +9152,7 @@ fn open_element(
             value,
             range,
         } => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             assert!(
                 view.children.is_empty(),
                 "slider views own their rail and thumb"
@@ -7272,8 +9160,8 @@ fn open_element(
             let mut defaults = widget_style(|w| &w.slider);
             defaults.merge(&view.styles);
             view.styles = defaults;
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(focus_ring(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(focus_ring(&view.styles));
             }
             let root = ui.container(parent, Layout::Overlay, Default::default());
             let mut semantic = SemanticNode::new(Role::Slider, label);
@@ -7289,7 +9177,7 @@ fn open_element(
             value,
             multiline,
         } => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             let mut defaults = widget_style(|w| match multiline {
                 true => &w.editor,
                 false => &w.editor_line,
@@ -7303,8 +9191,8 @@ fn open_element(
                 defaults = defaults.border_over(false);
             }
             view.styles = defaults;
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(focus_ring(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(focus_ring(&view.styles));
             }
             let handle = ui.text_input_styled(parent, label, value, multiline);
             let root = handle.node;
@@ -7315,9 +9203,11 @@ fn open_element(
             let mut defaults = Styles::new().overflow_hidden();
             defaults.merge(&view.styles);
             view.styles = defaults;
-            // 320 by 240 unless something sizes it: a parent stretching it
-            // across, `grow`, or its own `w`/`h` (which then hold).
-            let root = ui.container(parent, Layout::Overlay, scroll_default_size(horizontal));
+            // As large as what it holds unless something sizes it, as a CSS
+            // scroll container is: a parent stretching it across, its own
+            // `w`/`h`, or a line it shrinks in (it clips, so its automatic
+            // minimum is 0, and a growing scroll in a column fits).
+            let root = ui.container(parent, Layout::Overlay, Default::default());
             let mut semantics = SemanticNode::new(Role::ScrollView, "");
             semantics.scroll_axis = Some(if horizontal {
                 crate::semantics::ScrollAxis::Horizontal
@@ -7346,6 +9236,9 @@ fn open_element(
                 .and_then(|r| r.edges.as_deref())
                 .is_some_and(|edges| edges.ancestor)
             {
+                if keyboard_navigation && variants.focus.is_none() {
+                    variants.defaults[2] = Some(focus_ring(&view.styles));
+                }
                 let (root, built) = mount_ancestor_list(
                     ui,
                     parent,
@@ -7358,13 +9251,13 @@ fn open_element(
                 region = Some(built);
                 root
             } else {
-                // As a scroll view: 320 by 240 unless something sizes it (a
-                // parent stretching it across, `grow`, its own `w`/`h`).
+                // 320 by 240 unless something sizes it (a parent stretching
+                // it across, `grow`, its own `w`/`h`): `list_default_size`.
                 let mut defaults = Styles::new().overflow_hidden();
                 defaults.merge(&view.styles);
                 view.styles = defaults;
-                if keyboard_navigation && view.variants.focus.is_none() {
-                    view.variants.defaults[2] = Some(focus_ring(&view.styles));
+                if keyboard_navigation && variants.focus.is_none() {
+                    variants.defaults[2] = Some(focus_ring(&view.styles));
                 }
                 region = Some(virtual_region(
                     build,
@@ -7373,7 +9266,7 @@ fn open_element(
                     rare.as_deref().is_some_and(|r| r.overscroll_contain),
                     rare.as_deref_mut().and_then(|r| r.edges.take()),
                 ));
-                let root = ui.container(parent, Layout::Overlay, scroll_default_size(false));
+                let root = ui.container(parent, Layout::Overlay, list_default_size());
                 ui.semantics
                     .borrow_mut()
                     .set(root, SemanticNode::new(Role::ScrollView, ""));
@@ -7386,8 +9279,8 @@ fn open_element(
         }
         _ => unreachable!(),
     };
-    let as_child = view.contents != Contents::Own
-        && (view.contents == Contents::Child
+    let as_child = view.bits.contents() != Contents::Own
+        && (view.bits.contents() == Contents::Child
             || (view.styles.set_bits() == 0 && view.reactive_style.is_none()));
     if as_child {
         ui.scene.borrow_mut().set_contents(root, true);
@@ -7407,9 +9300,9 @@ fn open_element(
         Some(false) => ui.scene.borrow_mut().set_user_select(root, Some(false)),
         None => {}
     }
-    let focusable = view
-        .focusable
-        .unwrap_or(interactive || is_editor || is_slider || keyboard_navigation);
+    let own_focusable = rare.as_deref().and_then(|r| r.focusable);
+    let focusable =
+        own_focusable.unwrap_or(interactive || is_editor || is_slider || keyboard_navigation);
     // Prepend in reverse so declaration order is preserved even when a primitive
     // constructor (such as an editor) already registered its default handlers.
     if let Some(preview) = rare.as_deref_mut().and_then(|r| r.drag_preview.take()) {
@@ -7451,9 +9344,13 @@ fn open_element(
             environment.clone(),
         );
     }
-    for callback in view.events.into_iter().rev() {
-        let binding = ui.input.listen_first(root, callback);
-        ui.retain(root, binding);
+    if let Some(r) = rare.as_deref_mut()
+        && !r.events.is_empty()
+    {
+        for callback in std::mem::take(&mut r.events).into_iter().rev() {
+            let binding = ui.input.listen_first(root, callback);
+            ui.retain(root, binding);
+        }
     }
     if let Some(r) = rare.as_deref()
         && r.mount_flags != 0
@@ -7577,13 +9474,14 @@ fn open_element(
         false => rare.as_deref_mut().and_then(|r| r.layout_target.take()),
     };
     let image_fit = is_image.then(|| ui.signal(crate::style::ImagePlacement::default()));
-    if view.disabled.is_some()
+    let mut disabled = rare.as_deref_mut().and_then(|r| r.disabled.take());
+    if disabled.is_some()
         || environment
             .rare
             .as_ref()
             .is_some_and(|r| r.disabled.is_some())
     {
-        view.disabled = inherit_disabled(ui, root, &mut environment, view.disabled, &view.variants);
+        disabled = inherit_disabled(ui, root, &mut environment, disabled, &variants);
     }
     environment.typography = mount_style_with_intrinsic(
         ui,
@@ -7591,8 +9489,8 @@ fn open_element(
         view.styles,
         environment.typography,
         view.reactive_style,
-        view.variants,
-        view.disabled,
+        variants,
+        disabled,
         focusable,
         image_intrinsic,
         layout_target,
@@ -7631,7 +9529,9 @@ fn open_element(
             let mut data = source();
             // `currentColor`: the text colour here, as it changes.
             if data.follows_text_color() {
-                data = std::sync::Arc::new(data.tinted(typography.get().color_in(Some(&theme))));
+                data = std::sync::Arc::new(
+                    data.in_text_color(typography.get().color_in(Some(&theme))),
+                );
             }
             let mut scene = scene.borrow_mut();
             scene.set_kind(child, NodeKind::Svg(data));
@@ -7918,7 +9818,7 @@ fn open_element(
             },
             Default::default(),
         );
-        ui.scene.borrow_mut().set_scroll_copy(content, true);
+        ui.scene.borrow_mut().set_scroll_fits(root, content);
         scroll_layout_target.as_ref().unwrap().set(Some(content));
         (viewport, content)
     });
@@ -7934,7 +9834,7 @@ fn open_element(
         accessible_label: rare.as_deref_mut().and_then(|r| r.accessible_label.take()),
         accessibility: rare.and_then(|r| r.accessibility.take()),
         mounted: view.mounted,
-        focusable_set: view.focusable.is_some(),
+        focusable_set: own_focusable.is_some(),
         environment,
         root,
         child_parent,
@@ -8119,7 +10019,7 @@ fn close_element(ui: &mut Ui, opened: Opened) -> NodeId {
     }
     ui.close_element(root);
     update_button_labels(ui, root);
-    for mounted in mounted {
+    if let Some(mounted) = mounted {
         mounted(NodeHandle {
             ui: ui.downgrade(),
             node: root,
@@ -8175,6 +10075,7 @@ fn mount_flagged(
             },
             corrections: flags & AUTOCORRECT != 0,
         };
+        editor.set_corrected(asked.corrections);
         crate::editor_autocorrect::mount(ui, editor.clone(), platform, asked);
     }
     if flags & WINDOW_DRAG != 0 {
@@ -8818,19 +10719,29 @@ fn mount_scroll(
     // is taken as it is and decides whether the view stays pinned.
     let (applied, pinned) = (std::cell::Cell::new(0_f32), std::cell::Cell::new(true));
     let sized_by_content = std::cell::Cell::new(false);
+    // Whether a layout has sized it or what it holds: until one has, both
+    // are nothing, and an offset it starts at (a page's `scrollTop` set
+    // before it shows) waits for that layout to clamp it, not to nothing.
+    let measured = std::cell::Cell::new(false);
     let pixel_scale = ui.pixel_scale();
     ui.bind(root, move || {
         // Placed again from where it was asked to be at a new scale.
         let _ = pixel_scale.get();
         let (width, height) = size.get();
-        let limit = (main_size(extent.get()) - main_size((width, height))).max(0.);
+        let held = extent.get();
+        if !measured.get() && (width, height, held.0, held.1) != (0., 0., 0., 0.) {
+            measured.set(true);
+        }
+        let limit = (main_size(held) - main_size((width, height))).max(0.);
         let requested = offset.get();
         let position = if requested.is_nan() {
             0.
         } else if follow_end && pinned.get() && requested == applied.get() {
             limit
-        } else {
+        } else if measured.get() {
             requested.clamp(0., limit)
+        } else {
+            requested.max(0.)
         };
         if follow_end {
             applied.set(position);
@@ -8865,11 +10776,17 @@ fn mount_scroll(
             true => scene.set_style(viewport, style),
             false => scene.set_style_within(viewport, style, root),
         }
+        // Across, what it holds fills the viewport; along the axis it
+        // scrolls, it is at least as long: the scene's, from the viewport's
+        // room (`scroll_content_style`), so an unsized scroll measures as
+        // large as what it holds, as a CSS scroll container does.
         let mut content_style = scene.style(content);
-        content_style.width = (!horizontal).then_some(width);
+        content_style.width = None;
         content_style.height = (horizontal && !fitted).then_some(height);
         content_style.height_percent = fitted.then_some(1.);
         content_style.flex_shrink = 0.;
+        content_style.min_width = None;
+        content_style.min_height = None;
         scene.set_style(content, content_style);
         let rtl = rtl_of(&scene);
         // Fitting (resized, or its content shrank), it can't scroll and
@@ -9605,6 +11522,8 @@ pub(crate) struct Accessibility {
     modal: bool,
     focus_group: Option<crate::input::FocusGroup>,
     label: Option<Box<dyn FnMut() -> String>>,
+    /// `View::filter_label`: `label` names it only while it says something.
+    label_optional: bool,
     /// `View::adjustable`: what moves a custom slider (boxed: few views
     /// have one).
     adjust: Option<Box<Adjust>>,
@@ -9659,6 +11578,7 @@ impl Accessibility {
         }
         if outer.label.is_some() {
             inner.label = outer.label;
+            inner.label_optional = outer.label_optional;
         }
         if outer.adjust.is_some() {
             inner.adjust = outer.adjust;
@@ -9715,6 +11635,7 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
         modal,
         focus_group,
         label,
+        label_optional,
         adjust,
     } = accessibility;
     // Composite widgets keep one Tab stop, as a browser's do.
@@ -9776,16 +11697,20 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
     // that while none does (`Ui::set_assistive_technology`).
     let assistive = ui.assistive();
     if let Some(mut label) = label {
-        let tree = ui.semantics.clone();
-        tree.borrow_mut().update(root, |node| node.named = true);
         let assistive = assistive.clone();
-        ui.bind(root, move || {
-            if !assistive.get() {
-                return;
-            }
-            let label = label();
-            tree.borrow_mut().update(root, |node| node.label = label);
-        });
+        if label_optional {
+            optional_label(ui, root, assistive, label);
+        } else {
+            let tree = ui.semantics.clone();
+            tree.borrow_mut().update(root, |node| node.named = true);
+            ui.bind(root, move || {
+                if !assistive.get() {
+                    return;
+                }
+                let label = label();
+                tree.borrow_mut().update(root, |node| node.label = label);
+            });
+        }
     }
     if let Some(mut level) = level_when {
         let tree = ui.semantics.clone();
@@ -9980,6 +11905,49 @@ fn name_from_content(ui: &Ui, scene: &crate::scene::Scene, id: NodeId) {
         name_content(ui, scene, id);
     }
 }
+/// `root`'s label that may say nothing (`label_optional`, a mount point's
+/// filter): saying something it names `root`; saying nothing, `root` is
+/// named as one without a label is, by its content if that names it (a
+/// button's text), not by an empty name over it. Bound apart from a label
+/// that always names, which neither checks nor holds the `Ui`.
+#[cold]
+#[inline(never)]
+fn optional_label(
+    ui: &mut Ui,
+    root: NodeId,
+    assistive: Signal<bool>,
+    mut label: Box<dyn FnMut() -> String>,
+) {
+    let (tree, weak) = (ui.semantics.clone(), ui.downgrade());
+    ui.bind(root, move || {
+        if !assistive.get() {
+            return;
+        }
+        let label = label();
+        let named = !label.is_empty();
+        tree.borrow_mut().update(root, |node| {
+            node.named = named;
+            if named {
+                node.label = label;
+            }
+        });
+        if !named && let Some(ui) = weak.upgrade() {
+            unnamed_label(&ui, root);
+        }
+    });
+}
+/// `id`'s label as a label saying nothing leaves it (`label_optional`):
+/// from its content where that names it, else none.
+#[cold]
+#[inline(never)]
+fn unnamed_label(ui: &Ui, id: NodeId) {
+    let scene = ui.scene.borrow();
+    if named_by_content(&ui.semantics.borrow(), id) {
+        name_content(ui, &scene, id);
+    } else {
+        ui.semantics.borrow_mut().set_label(id, "");
+    }
+}
 /// `id`'s label from its text, its content naming it.
 fn name_content(ui: &Ui, scene: &crate::scene::Scene, id: NodeId) {
     let mut parts = Vec::new();
@@ -10015,6 +11983,11 @@ impl NodeHandle {
     /// The mounted node.
     pub fn node(&self) -> NodeId {
         self.node
+    }
+    /// The `Ui` it is mounted in, if it still exists.
+    #[doc(hidden)]
+    pub fn ui(&self) -> Option<Ui> {
+        self.ui.upgrade()
     }
     /// Whether it is `ui`'s (a window's, as nodes are: their ids say nothing
     /// in another).
@@ -10176,6 +12149,14 @@ impl NodeHandle {
             .borrow()
             .contains(self.node)
             .then(|| ui.observe_bounds(self.node))
+    }
+    /// Whether a non-zero scroll event was dispatched within `within`
+    /// (`Ui::recently_scrolled`).
+    #[doc(hidden)]
+    pub fn recently_scrolled(&self, within: std::time::Duration) -> bool {
+        self.ui
+            .upgrade()
+            .is_some_and(|ui| ui.recently_scrolled(within))
     }
     /// The node's laid-out size (its border box), republished after each
     /// layout that changes it: for what depends on a size alone (a
@@ -10539,11 +12520,14 @@ impl ViewHandle {
     pub fn find(&self, id: &str) -> Option<NodeId> {
         let ui = self.ui.upgrade()?;
         let registry = self.registry.borrow();
+        let scene = ui.scene.borrow();
+        // A parked portable's nodes are live, out of the tree.
+        let parked = ui.storage.portables.any_parked.get();
         registry
             .get(id)?
             .iter()
             .copied()
-            .find(|node| ui.scene.borrow().contains(*node))
+            .find(|node| scene.contains(*node) && (!parked || scene.attached(*node)))
     }
     /// Every mounted node named `id` in this tree (rows of a list may share
     /// one), in the order they were made.
@@ -10556,10 +12540,11 @@ impl ViewHandle {
         registry
             .get(id)
             .map(|nodes| {
+                let parked = ui.storage.portables.any_parked.get();
                 nodes
                     .iter()
                     .copied()
-                    .filter(|n| scene.contains(*n))
+                    .filter(|n| scene.contains(*n) && (!parked || scene.attached(*n)))
                     .collect()
             })
             .unwrap_or_default()
@@ -10777,6 +12762,77 @@ mod button_label_tests {
             ui.semantics.borrow().get(button).unwrap().label,
             "Save deep"
         );
+    }
+
+    /// A label that says nothing (a filter passing none on) leaves a
+    /// button named by its content, as one without a label is; one that
+    /// says something names it, and saying nothing again names it by its
+    /// content again.
+    #[test]
+    fn a_label_saying_nothing_leaves_a_button_named_by_its_content() {
+        let mut ui = Ui::new(200., 100.);
+        let said = ui.signal(None::<String>);
+        let read = said.clone();
+        let handle = ui.mount(
+            button()
+                .id("b")
+                .untargeted()
+                .child(text("Save"))
+                .filter_label(move |own| read.get().or(own)),
+        );
+        let button = handle.find("b").unwrap();
+        let label = |ui: &Ui| ui.semantics.borrow().get(button).unwrap().label.clone();
+        assert_eq!(label(&ui), "Save");
+        said.set(Some("Store".into()));
+        assert_eq!(label(&ui), "Store");
+        said.set(None);
+        assert_eq!(label(&ui), "Save");
+    }
+}
+#[cfg(test)]
+mod menu_item_label_tests {
+    use super::*;
+    use crate::reactive::Signal;
+    use crate::scene::NodeKind;
+
+    fn drawn(ui: &Ui) -> Vec<String> {
+        let scene = ui.scene.borrow();
+        let mut out = Vec::new();
+        let mut stack = vec![scene.root()];
+        while let Some(at) = stack.pop() {
+            if let NodeKind::Text { text, .. } = scene.kind(at) {
+                out.push(text.to_string());
+            }
+            stack.extend(scene.children(at).iter().copied());
+        }
+        out
+    }
+
+    /// A filter at a menu item (a composition's mount point) is given the
+    /// item's label as its own: passing it on, the item draws and is named
+    /// by it, not by nothing; saying something else, it draws that.
+    #[test]
+    fn a_menu_items_label_filtered_is_its_own_label_passed_on() {
+        let mut ui = Ui::new(400., 300.);
+        let said: Signal<Option<String>> = ui.signal(None);
+        let read = said.clone();
+        let open = ui.signal(true);
+        let handle = ui.mount(
+            menu("Edit", open, text("Menu")).child(
+                menu_item("Copy")
+                    .id("copy")
+                    .filter_label(move |own| read.get().or(own)),
+            ),
+        );
+        ui.prepare_frame();
+        assert!(drawn(&ui).contains(&"Copy".to_string()), "{:?}", drawn(&ui));
+        let item = handle.find("copy").unwrap();
+        let label = |ui: &Ui| ui.semantics.borrow().get(item).unwrap().label.clone();
+        assert_eq!(label(&ui), "Copy");
+        said.set(Some("Duplicate".into()));
+        ui.prepare_frame();
+        assert!(drawn(&ui).contains(&"Duplicate".to_string()));
+        assert_eq!(label(&ui), "Duplicate");
     }
 }
 #[cfg(test)]
@@ -11275,3 +13331,14 @@ mod keyed_removal_tests {
 #[doc(hidden)]
 #[path = "dom.rs"]
 pub mod __dom;
+#[cfg(test)]
+mod view_size_tests {
+    /// A view moves whole through every builder call and level of mounting:
+    /// past 512 bytes, each move copies another 128 (`memcpy`'s step). What
+    /// few views set is boxed (`rare`, `variants`) to keep it under.
+    #[test]
+    fn a_view_is_at_most_512_bytes() {
+        let size = std::mem::size_of::<super::View>();
+        assert!(size <= 512, "a view is {size} bytes");
+    }
+}

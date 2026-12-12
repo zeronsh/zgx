@@ -76,6 +76,9 @@ static THREADED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
 /// draw.wgsl's and copy_offset.wgsl's entry points, compiled ahead.
 const DRAW_VS: &[u8] = include_bytes!("dxbc/draw_vs.dxbc");
 const DRAW_FS: &[u8] = include_bytes!("dxbc/draw_fs.dxbc");
+/// `fs` without a shadow's corner tiles: `Shading::Plain`'s (draw.wgsl's
+/// `fs_plain`).
+const DRAW_FS_PLAIN: &[u8] = include_bytes!("dxbc/draw_fs_plain.dxbc");
 const BASIC_VS: &[u8] = include_bytes!("dxbc/draw_vs_basic.dxbc");
 const BASIC_FS: &[u8] = include_bytes!("dxbc/draw_fs_basic.dxbc");
 const COPY_VS: &[u8] = include_bytes!("dxbc/copy_offset_vs.dxbc");
@@ -148,8 +151,10 @@ pub(crate) fn left_out_so_far() -> Vec<&'static str> {
 /// What a draw binds: shaders, their input layout and blending.
 #[derive(Clone, Copy, PartialEq)]
 enum Bound {
-    Full,
-    FullClear,
+    /// `fs_plain`: `Shading::Plain`'s, and the vertex stage, layout and
+    /// blending app shaders' pixel stages draw with.
+    Plain,
+    PlainClear,
     Basic,
     Opaque,
     Copy,
@@ -157,6 +162,8 @@ enum Bound {
     /// Gradient text's (`Shading::SourceIn`, `Shading::Behind`).
     SourceIn,
     Behind,
+    /// `Shading::Full`'s: `fs`, a shadow's corner tiles too.
+    Full,
 }
 
 /// What an app's shader draws as: a shader fill (`Shading::Fill`) or a
@@ -219,7 +226,7 @@ fn start_app_shader(
     };
     let id = shader.id();
     crate::compile::Compiled::Pending(crate::compile::spawn(move || {
-        if !crate::fill_validates(&source) {
+        if !crate::validated_module(&source).is_some() {
             return None;
         }
         fragment(&source, entry)
@@ -317,8 +324,13 @@ impl BlurPipelines {
     }
 }
 
-/// A clamped sampler of `filter`, or none if Direct3D makes none.
-fn sampler_state(device: &ID3D11Device, filter: D3D11_FILTER) -> Option<ID3D11SamplerState> {
+/// A clamped sampler of `filter`, or none if Direct3D makes none. Mip levels
+/// from `0.` to `max_lod`: those of an image drawn smaller than it is held.
+fn sampler_state(
+    device: &ID3D11Device,
+    filter: D3D11_FILTER,
+    max_lod: f32,
+) -> Option<ID3D11SamplerState> {
     let desc = D3D11_SAMPLER_DESC {
         Filter: filter,
         AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -329,7 +341,7 @@ fn sampler_state(device: &ID3D11Device, filter: D3D11_FILTER) -> Option<ID3D11Sa
         ComparisonFunc: D3D11_COMPARISON_NEVER,
         BorderColor: [0.; 4],
         MinLOD: 0.,
-        MaxLOD: 32.,
+        MaxLOD: max_lod,
     };
     let mut state = None;
     // SAFETY: A plain sampler description.
@@ -342,7 +354,7 @@ pub(crate) struct Device {
     pub(crate) device: ID3D11Device,
     pub(crate) context: ID3D11DeviceContext,
     /// By `Bound`, in its order.
-    pipelines: [Pipeline; 8],
+    pipelines: [Pipeline; 9],
     /// Layer effects' passes (`Device::effects`): across, then down.
     effect_pipelines: [Pipeline; 2],
     /// Image effects' pixel stage (`Shading::ImageEffect`), made when an
@@ -454,7 +466,8 @@ impl Device {
             state.ok_or_else(|| GpuError("Direct3D 11 made no blend state".into()))
         };
         let (full_vs, basic_vs) = (vertex(DRAW_VS)?, vertex(BASIC_VS)?);
-        let (full_fs, basic_fs) = (pixel(DRAW_FS)?, pixel(BASIC_FS)?);
+        let (plain_fs, basic_fs) = (pixel(DRAW_FS_PLAIN)?, pixel(BASIC_FS)?);
+        let full_fs = pixel(DRAW_FS)?;
         let (full_layout, basic_layout) = (layout(&quads, DRAW_VS)?, layout(&quads, BASIC_VS)?);
         // Premultiplied alpha, as wgpu's PREMULTIPLIED_ALPHA_BLENDING, or
         // the colour replacing the target's; and lib.rs's SOURCE_IN and
@@ -473,8 +486,8 @@ impl Device {
             blend: blend.clone(),
         };
         let pipelines = [
-            pipeline(&full_vs, &full_fs, &full_layout, &over),
-            pipeline(&full_vs, &full_fs, &full_layout, &replace),
+            pipeline(&full_vs, &plain_fs, &full_layout, &over),
+            pipeline(&full_vs, &plain_fs, &full_layout, &replace),
             pipeline(&basic_vs, &basic_fs, &basic_layout, &over),
             pipeline(&basic_vs, &basic_fs, &basic_layout, &replace),
             Pipeline {
@@ -491,6 +504,7 @@ impl Device {
             },
             pipeline(&full_vs, &full_fs, &full_layout, &source_in),
             pipeline(&full_vs, &full_fs, &full_layout, &behind),
+            pipeline(&full_vs, &full_fs, &full_layout, &over),
         ];
         // Replacing, as effects.wgsl's pipelines write (no blending).
         let effect_vs = vertex(EFFECTS_VS)?;
@@ -526,7 +540,7 @@ impl Device {
             state.ok_or_else(|| GpuError("Direct3D 11 made no rasterizer state".into()))?
         };
         // Linear and clamped, as `GpuRenderer::texture_bind`'s.
-        let sampler = sampler_state(&device, D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT)
+        let sampler = sampler_state(&device, D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, 32.)
             .ok_or_else(|| GpuError("Direct3D 11 made no sampler".into()))?;
         let no_regions = raw_buffer(
             &device,
@@ -648,10 +662,30 @@ impl Device {
         target: bool,
         format: DXGI_FORMAT,
     ) -> Result<Surface, GpuError> {
+        self.surface_levels(width, height, 1, target, format)
+    }
+    /// As `surface`, sampled only, with `levels` mip levels (an image drawn
+    /// smaller than it is held), each written in turn (`write_level`).
+    pub(crate) fn mipped_surface(
+        &self,
+        width: u32,
+        height: u32,
+        levels: u32,
+    ) -> Result<Surface, GpuError> {
+        self.surface_levels(width, height, levels, false, DXGI_FORMAT_B8G8R8A8_UNORM)
+    }
+    fn surface_levels(
+        &self,
+        width: u32,
+        height: u32,
+        levels: u32,
+        target: bool,
+        format: DXGI_FORMAT,
+    ) -> Result<Surface, GpuError> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
-            MipLevels: 1,
+            MipLevels: levels,
             ArraySize: 1,
             Format: format,
             SampleDesc: DXGI_SAMPLE_DESC {
@@ -688,7 +722,17 @@ impl Device {
     }
 
     /// Write BGRA texels to `(x, y, width, height)` of `surface`.
-    pub(crate) fn write(&self, surface: &Surface, (x, y, width, height): Scissor, bgra: &[u8]) {
+    pub(crate) fn write(&self, surface: &Surface, area: Scissor, bgra: &[u8]) {
+        self.write_level(surface, 0, area, bgra);
+    }
+    /// `write` to mip `level` of `surface` (a `mipped_surface`).
+    pub(crate) fn write_level(
+        &self,
+        surface: &Surface,
+        level: u32,
+        (x, y, width, height): Scissor,
+        bgra: &[u8],
+    ) {
         let area = D3D11_BOX {
             left: x,
             top: y,
@@ -698,12 +742,12 @@ impl Device {
             back: 1,
         };
         // SAFETY: `bgra` holds `width`×`height` texels, rows of `width * 4`
-        // bytes, inside the texture (the caller's cell or rectangle); the
-        // runtime copies them before returning.
+        // bytes, inside the texture's level (the caller's cell or
+        // rectangle); the runtime copies them before returning.
         unsafe {
             self.context.UpdateSubresource(
                 &surface.texture,
-                0,
+                level,
                 Some(&area),
                 bgra.as_ptr().cast(),
                 width * 4,
@@ -1221,7 +1265,7 @@ impl Chain {
             .into_iter()
             .map(|(source, format)| {
                 let slot = crate::compile::start(here, move || {
-                    if !crate::fill_validates(&source) {
+                    if !crate::validated_module(&source).is_some() {
                         return None;
                     }
                     let stages = translate(&source, Module::Pass).and_then(|(hlsl, names)| {
@@ -1412,7 +1456,7 @@ impl Chain {
         let rtv = target.rtv.clone().expect("a render target");
         let context = &device.context;
         // Replacing, as a pass's pipeline writes (no blending).
-        let replace = &device.pipelines[Bound::FullClear as usize].blend;
+        let replace = &device.pipelines[Bound::PlainClear as usize].blend;
         // SAFETY: Live objects of this device, bound to its context; the
         // target is no texture it samples (`inputs` binds another, or
         // `nothing`), and what it last sampled is unbound before the target
@@ -2257,7 +2301,7 @@ impl Frame<'_> {
         };
         // Replacing (no blending), with the full pipeline's vertex stage
         // and layout.
-        self.bind(Bound::FullClear);
+        self.bind(Bound::PlainClear);
         self.current = None;
         self.scissor(rect);
         // SAFETY: A pixel stage reading what the full vertex stage writes
@@ -2304,7 +2348,8 @@ impl Frame<'_> {
         let sampler = match on {
             true => device
                 .nearest
-                .get_or_init(|| sampler_state(&device.device, D3D11_FILTER_MIN_MAG_MIP_POINT))
+                // Of the image's own texels: never a mip level's.
+                .get_or_init(|| sampler_state(&device.device, D3D11_FILTER_MIN_MAG_MIP_POINT, 0.))
                 .as_ref(),
             false => Some(&device.sampler),
         };
@@ -2384,7 +2429,7 @@ impl Frame<'_> {
                 shader
             });
             if let Some(pixel) = pixel {
-                self.bind(Bound::Full);
+                self.bind(Bound::Plain);
                 self.current = None;
                 // SAFETY: A pixel stage reading what the full vertex stage
                 // writes (draw.wgsl's `Out`), in the registers it binds.
@@ -2405,7 +2450,7 @@ impl Frame<'_> {
                 .get(&key)
                 .and_then(|entry| entry.pixel.as_ref()?.as_ref())
             {
-                self.bind(Bound::Full);
+                self.bind(Bound::Plain);
                 self.current = None;
                 // SAFETY: A pixel stage reading what the full vertex stage
                 // writes (the same `Out`, from draw.wgsl), in the registers it
@@ -2418,14 +2463,17 @@ impl Frame<'_> {
         }
         let bound = match (shading, clear) {
             (Shading::Basic | Shading::Opaque, true) => Bound::Opaque,
-            (_, true) => Bound::FullClear,
+            (_, true) => Bound::PlainClear,
             (Shading::Basic, false) => Bound::Basic,
             (Shading::Opaque, false) => Bound::Opaque,
             (Shading::Polyline, false) => Bound::Polyline,
             (Shading::SourceIn, false) => Bound::SourceIn,
             (Shading::Behind, false) => Bound::Behind,
+            // Continuous corners drawn circular (`GpuRenderer::d3d11_leave_out`)
+            // and shaders still compiling come as `Full`.
+            (Shading::Full, false) => Bound::Full,
             // Nothing else is drawn here (`GpuRenderer::d3d11_lacks`).
-            (_, false) => Bound::Full,
+            (_, false) => Bound::Plain,
         };
         self.bind(bound);
         self.draw(instances);
@@ -2835,23 +2883,24 @@ mod tests {
         };
         let blur = format!(
             "enable dual_source_blending;\n{}\n{}",
-            include_str!("blur.wgsl"),
+            wgsl!("blur.wgsl"),
             crate::BLUR_MIX
         );
         for (wgsl, module, name, entries) in [
             (
-                include_str!("draw.wgsl"),
+                wgsl!("draw.wgsl"),
                 Module::Draw,
                 "draw",
                 &[
                     ("vs", "vs_5_0", DRAW_VS),
                     ("fs", "ps_5_0", DRAW_FS),
+                    ("fs_plain", "ps_5_0", DRAW_FS_PLAIN),
                     ("vs_basic", "vs_5_0", BASIC_VS),
                     ("fs_basic", "ps_5_0", BASIC_FS),
                 ][..],
             ),
             (
-                include_str!("copy_offset.wgsl"),
+                wgsl!("copy_offset.wgsl"),
                 Module::Copy,
                 "copy_offset",
                 &[("vs", "vs_5_0", COPY_VS), ("fs", "ps_5_0", COPY_FS)][..],
@@ -2869,7 +2918,7 @@ mod tests {
                 &[("zgx_image_effect", "ps_5_0", IMAGE_EFFECT_FS)][..],
             ),
             (
-                include_str!("effects.wgsl"),
+                wgsl!("effects.wgsl"),
                 Module::Effects,
                 "effects",
                 &[

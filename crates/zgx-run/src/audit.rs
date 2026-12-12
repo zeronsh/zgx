@@ -76,10 +76,7 @@ fn start(script: &Path) -> Result<(TestApp, zgx::inspect::Inspector), String> {
     let given = (inspector.clone(), desktop.clone());
     let script = script.to_path_buf();
     let mut app = TestApp::wrapped(
-        move |runtime| {
-            app_host
-                .apply(ScriptHost::new(runtime, script).limits(zgx_script::Limits::app_budgets()))
-        },
+        move |runtime| app_host.apply(ScriptHost::new(runtime, script)),
         move |view| {
             let (inspector, desktop) = given;
             provide(
@@ -97,6 +94,79 @@ fn start(script: &Path) -> Result<(TestApp, zgx::inspect::Inspector), String> {
     Ok((app, inspector))
 }
 
+/// Outcome of auditing a single state, collected in step order before
+/// merging/deduplicating findings.
+struct StepOutcome {
+    state: String,
+    error: Option<String>,
+    findings: Vec<((&'static str, String, String), Finding)>,
+}
+
+fn run_step(
+    state: String,
+    step: &Step,
+    mut app: TestApp,
+    inspector: zgx::inspect::Inspector,
+) -> StepOutcome {
+    let reached = match step {
+        Step::Start => true,
+        Step::Command(id) => app.host.run_command(id),
+        Step::Press(bounds) => {
+            zgx_script::driver::click_at(&mut app.ui, *bounds);
+            true
+        }
+        Step::Route(path) => app.host.open_route(path),
+    };
+    app.settle();
+    app.frames(3);
+    if let Some(error) = app.error() {
+        return StepOutcome {
+            state,
+            error: Some(error),
+            findings: Vec::new(),
+        };
+    }
+    if !reached {
+        return StepOutcome {
+            state,
+            error: Some("nothing ran".into()),
+            findings: Vec::new(),
+        };
+    }
+    let report = audit::audit(&mut app.ui);
+    let mut findings = Vec::with_capacity(report.findings.len());
+    for finding in report.findings {
+        let label = finding.node.and_then(|node| inspector.label_of(node));
+        let source = label
+            .as_ref()
+            .and_then(|l| l.source.as_deref())
+            .map(str::to_owned);
+        let target = target_of(label.as_ref().map(|l| &*l.name), &finding);
+        let key = (
+            finding.rule,
+            source.clone().unwrap_or(target.clone()),
+            finding.detail.clone(),
+        );
+        findings.push((
+            key,
+            Finding {
+                rule: finding.rule,
+                target,
+                role: finding.role,
+                name: finding.name,
+                detail: finding.detail,
+                source,
+                state: state.clone(),
+            },
+        ));
+    }
+    StepOutcome {
+        state,
+        error: None,
+        findings,
+    }
+}
+
 /// Audit the app at `path` (a script or its directory).
 pub fn audit_app(path: &Path) -> Result<Audit, String> {
     let script = crate::script_path(path);
@@ -109,11 +179,11 @@ pub fn audit_app(path: &Path) -> Result<Audit, String> {
     let mut out = Audit::default();
     let mut seen = HashSet::new();
     // The first screen, and what it offers to open.
-    let (mut app, inspector) = start(&script)?;
+    let (app, inspector) = start(&script)?;
     if let Some(error) = app.error() {
         return Err(error);
     }
-    let mut steps = vec![(String::from("start"), Step::Start)];
+    let mut rest = Vec::new();
     for command in app
         .host
         .commands()
@@ -121,13 +191,13 @@ pub fn audit_app(path: &Path) -> Result<Audit, String> {
         .into_iter()
         .filter(|c| !c.id.is_empty())
     {
-        steps.push((
+        rest.push((
             format!("command:{}", command.id),
             Step::Command(command.id.clone()),
         ));
     }
     for (target, bounds) in pressable(&app, &inspector).into_iter().take(PRESSES) {
-        steps.push((format!("press:{target}"), Step::Press(bounds)));
+        rest.push((format!("press:{target}"), Step::Press(bounds)));
     }
     for (_, path) in app.host.routes() {
         let path = path
@@ -135,59 +205,65 @@ pub fn audit_app(path: &Path) -> Result<Audit, String> {
             .map(|part| if part.starts_with(':') { "1" } else { part })
             .collect::<Vec<_>>()
             .join("/");
-        steps.push((format!("route:{path}"), Step::Route(path)));
+        rest.push((format!("route:{path}"), Step::Route(path)));
     }
-    for (state, step) in steps {
-        let inspector = if matches!(step, Step::Start) {
-            inspector.clone()
-        } else {
+
+    let first = run_step(String::from("start"), &Step::Start, app, inspector);
+
+    // Every subsequent state starts from a fresh VM, so they run safely in
+    // parallel and are merged back in deterministic step order.
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(rest.len());
+    let rest_outcomes: Vec<Result<StepOutcome, String>> = if workers <= 1 {
+        let mut results = Vec::with_capacity(rest.len());
+        for (state, step) in &rest {
             let (fresh, inspector) = start(&script)?;
-            app = fresh;
-            inspector
-        };
-        let reached = match &step {
-            Step::Start => true,
-            Step::Command(id) => app.host.run_command(id),
-            Step::Press(bounds) => {
-                zgx_script::driver::click_at(&mut app.ui, *bounds);
-                true
-            }
-            Step::Route(path) => app.host.open_route(path),
-        };
-        app.settle();
-        app.frames(3);
-        if let Some(error) = app.error() {
-            out.errors.push((state, error));
-            continue;
+            results.push(Ok(run_step(state.clone(), step, fresh, inspector)));
         }
-        if !reached {
-            out.errors.push((state, "nothing ran".into()));
-            continue;
-        }
-        let report = audit::audit(&mut app.ui);
-        out.states.push(state.clone());
-        for finding in report.findings {
-            let label = finding.node.and_then(|node| inspector.label_of(node));
-            let source = label
-                .as_ref()
-                .and_then(|l| l.source.as_deref())
-                .map(str::to_owned);
-            let target = target_of(label.as_ref().map(|l| &*l.name), &finding);
-            let key = (
-                finding.rule,
-                source.clone().unwrap_or(target.clone()),
-                finding.detail.clone(),
-            );
-            if seen.insert(key) {
-                out.findings.push(Finding {
-                    rule: finding.rule,
-                    target,
-                    role: finding.role,
-                    name: finding.name,
-                    detail: finding.detail,
-                    source,
-                    state: state.clone(),
+        results
+    } else {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<Result<StepOutcome, String>>>> = (0..rest.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((state, step)) = rest.get(idx) else {
+                            break;
+                        };
+                        let outcome = start(&script).map(|(fresh, inspector)| {
+                            run_step(state.clone(), step, fresh, inspector)
+                        });
+                        *slots[idx].lock().unwrap() = Some(outcome);
+                    }
                 });
+            }
+        });
+        slots
+            .into_iter()
+            .map(|slot| slot.into_inner().unwrap().unwrap())
+            .collect()
+    };
+
+    let mut all_outcomes = Vec::with_capacity(1 + rest_outcomes.len());
+    all_outcomes.push(first);
+    for outcome in rest_outcomes {
+        all_outcomes.push(outcome?);
+    }
+    for outcome in all_outcomes {
+        if let Some(error) = outcome.error {
+            out.errors.push((outcome.state, error));
+            continue;
+        }
+        out.states.push(outcome.state);
+        for (key, finding) in outcome.findings {
+            if seen.insert(key) {
+                out.findings.push(finding);
             }
         }
     }

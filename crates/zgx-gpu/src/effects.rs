@@ -41,7 +41,7 @@ impl EffectPipelines {
     fn new(device: &wgpu::Device, texture_layout: &wgpu::BindGroupLayout) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("layer effects"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("effects.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(wgsl!("effects.wgsl").into()),
         });
         let mask_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("effect mask"),
@@ -292,6 +292,11 @@ impl GpuRenderer {
                     (Purpose::Shadow, blur, Some([c.0, c.1, c.2]))
                 }),
             ];
+            // How far the content's blur shows past the layer (its slot's
+            // spread): `render_flat` moves the shadow's quad from the
+            // content's blurred bounds, so the shadow's slot reaches that
+            // much less past them, and starts that much further in.
+            let mut content_spread = 0.;
             for (purpose, blur, tint) in purposes.into_iter().flatten() {
                 let mask = scene.mask(item.id);
                 let Some(layer) = self.layers.get(&item.id) else {
@@ -331,6 +336,20 @@ impl GpuRenderer {
                 );
                 let texel = factor / scale;
                 let origin = (-(pad as f32) / scale, -(pad as f32) / scale);
+                let spread = 3. * sigma / scale;
+                // The shadow's quad from the content's unblurred bounds, as
+                // Chrome's: its slot as `composite` reads it, from the
+                // blurred ones.
+                let (composite_origin, composite_spread) = match purpose {
+                    Purpose::Shadow => (
+                        (origin.0 + content_spread, origin.1 + content_spread),
+                        spread - content_spread,
+                    ),
+                    _ => {
+                        content_spread = spread;
+                        (origin, spread)
+                    }
+                };
                 // The quad's first texel is the gutter's: one before the slot's.
                 let mask = match mask {
                     Some(mask) => {
@@ -393,9 +412,9 @@ impl GpuRenderer {
                     key,
                     interior,
                     content,
-                    origin,
+                    origin: composite_origin,
                     texel,
-                    spread: 3. * sigma / scale,
+                    spread: composite_spread,
                     factor,
                     pad,
                     sigma: slot_sigma,

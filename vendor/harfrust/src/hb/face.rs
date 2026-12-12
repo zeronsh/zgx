@@ -37,6 +37,14 @@ impl ShaperData {
         }
     }
 
+    /// zgx: whether its `morx`, `kern` and `kerx` subtable caches are made
+    /// (`AatCache`: when a shape first applies each). For a test.
+    #[doc(hidden)]
+    pub fn zgx_aat_caches_made(&self) -> [bool; 3] {
+        let cache = &self.aat_cache;
+        [cache.morx.made(), cache.kern.made(), cache.kerx.made()]
+    }
+
     /// Returns a builder for constructing a new shaper with the given
     /// font.
     pub fn shaper<'a>(&'a self, font: &FontRef<'a>) -> ShaperBuilder<'a> {
@@ -220,10 +228,11 @@ impl<'a> ShaperBuilder<'a> {
             feature_variations,
         );
         let aat_tables = AatTables::new(&font, &self.data.aat_cache, &self.data.table_ranges);
+        let tracking = crate::hb::aat::layout_trak_table::tracking(&aat_tables, self.point_size);
         hb_font_t {
             font,
             units_per_em,
-            points_per_em: self.point_size,
+            tracking,
             charmap,
             glyph_metrics,
             ot_tables,
@@ -239,7 +248,11 @@ impl<'a> ShaperBuilder<'a> {
 pub struct hb_font_t<'a> {
     pub(crate) font: FontRef<'a>,
     pub(crate) units_per_em: u16,
-    pub(crate) points_per_em: Option<f32>,
+    /// zgx: the tracking table's (`trak`) horizontal and vertical
+    /// adjustments at the shaper's point size, worked out once: the size is
+    /// fixed for the shaper's life, and the table was parsed and
+    /// interpolated again for every run shaped.
+    pub(crate) tracking: (i32, i32),
     charmap: Charmap<'a>,
     glyph_metrics: GlyphMetrics<'a>,
     pub(crate) ot_tables: OtTables<'a>,

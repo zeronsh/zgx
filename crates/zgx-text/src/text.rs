@@ -6,7 +6,11 @@ use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 /// says, exactly as CoreGraphics thickens macOS's own text (its outline
 /// dilated by `(0.0058 + 0.01 * level) * size` pixels, at most 0.3, read
 /// from CoreGraphics); Core Text's only for a face whose shapes swash can't
-/// draw (macOS 26's PingFang, `hvgl` only). Asked only on a glyph cache
+/// draw (macOS 26's PingFang, `hvgl` only). On Windows DirectWrite's, as
+/// Chrome asks it (`direct_write_glyphs`), swash's for a face it can't draw.
+/// On Windows and Linux a mask's coverage takes Chrome's text contrast
+/// there for `SMOOTHING`'s level (`chrome_contrast`).
+/// Asked only on a glyph cache
 /// miss. None past `MAX_GLYPH_SIZE` pixels: its mask grows with the size
 /// squared, so a script's `size = 1e6` (or a canvas zoomed far in) would
 /// ask for more memory than there is.
@@ -16,29 +20,509 @@ pub fn glyph_image(
     fonts: &mut FontSystem,
     key: cosmic_text::CacheKey,
 ) -> Option<cosmic_text::SwashImage> {
+    let mut kept = std::mem::take(&mut swash.image_cache);
+    let image = glyph_coverage(swash, fonts, key, Some(&mut kept)).map(|(image, contrast)| {
+        let mut image = image.into_owned();
+        if let Some(table) = contrast {
+            for a in &mut image.data {
+                *a = table[usize::from(*a)];
+            }
+        }
+        image
+    });
+    swash.image_cache = kept;
+    image
+}
+/// `glyph_image` before Chrome's contrast: the coverage, and for a mask on
+/// Windows and Linux the table that gives it its class's (`chrome_contrast`),
+/// for a caller that copies the mask anyway to take it there (the GPU
+/// renderer's atlas texels). A coverage kept in `kept` (the swash cache's
+/// image map, taken out of it while the caller reads one) is lent, not
+/// copied; with none (a caller drawing its glyphs in one class), nothing
+/// is kept.
+#[doc(hidden)]
+pub fn glyph_coverage<'a, S: std::hash::BuildHasher>(
+    swash: &mut cosmic_text::SwashCache,
+    fonts: &mut FontSystem,
+    key: cosmic_text::CacheKey,
+    kept: Option<
+        &'a mut std::collections::HashMap<
+            cosmic_text::CacheKey,
+            Option<cosmic_text::SwashImage>,
+            S,
+        >,
+    >,
+) -> Option<(
+    std::borrow::Cow<'a, cosmic_text::SwashImage>,
+    Option<&'static [u8; 256]>,
+)> {
+    use std::borrow::Cow;
     let size = f32::from_bits(key.font_size_bits);
     if size.is_nan() || size > MAX_GLYPH_SIZE {
         return None;
     }
-    // swash's, thickened by `SMOOTHING` as CoreGraphics would (zgx's swash
-    // fork, `Render::dilate_box`); Core Text's only for a face whose shapes
-    // swash can't draw (macOS 26's PingFang, `hvgl` only).
-    let image = swash.get_image_uncached(fonts, key);
+    // On macOS, Core Text's, as macOS and Chrome draw it: swash's outlines
+    // cover the same area, but Core Graphics' coverage differs at small
+    // sizes (a stem's top row whole where swash's is half), so a line of
+    // Geist at 12px had 5% less ink than Chrome's and AppKit's, which match.
+    // Elsewhere, and for a colour face or one Core Text can't read, swash's,
+    // thickened by `SMOOTHING` as CoreGraphics would (zgx's swash fork,
+    // `Render::dilate_box`).
     #[cfg(target_os = "macos")]
-    if image
-        .as_ref()
-        .is_none_or(|image| image.placement.width == 0 || image.placement.height == 0)
-    {
-        return crate::core_text_glyphs::glyph_image(fonts, key).or(image);
+    if let Some(image) = crate::core_text_glyphs::glyph_image(fonts, key) {
+        return Some((Cow::Owned(image), None));
     }
-    image
+    let Some(platform) = ChromeText::HERE else {
+        return drawn(swash, fonts, key).map(|image| (Cow::Owned(image), None));
+    };
+    // Every class's mask is one coverage given its class's table: drawn
+    // once, at level 0's key, and kept in the swash cache's image map
+    // (`KEPT_COVERAGE` at most, till the renderer rests: `GpuRenderer::trim`)
+    // for the other classes' (a colour's own glyphs, beside the same
+    // text's in another colour).
+    let plain = smoothed(key, 0);
+    let coverage = match kept {
+        Some(kept) => {
+            if kept.len() >= KEPT_COVERAGE && !kept.contains_key(&plain) {
+                kept.clear();
+            }
+            Cow::Borrowed(
+                kept.entry(plain)
+                    .or_insert_with(|| drawn(swash, fonts, plain))
+                    .as_ref()?,
+            )
+        }
+        None => Cow::Owned(drawn(swash, fonts, plain)?),
+    };
+    let level = ((key.flags & cosmic_text::CacheKeyFlags::SMOOTHING).bits() >> 6) as u8;
+    let contrast = (coverage.content == cosmic_text::SwashContent::Mask)
+        .then(|| chrome_contrast_table(level, platform));
+    Some((coverage, contrast))
+}
+/// The most glyphs' coverage `glyph_image` keeps for their other classes:
+/// a few hundred kilobytes of small masks.
+const KEPT_COVERAGE: usize = 1024;
+/// `key`'s glyph as its rasterizer draws it: on Windows DirectWrite's, as
+/// Chrome draws it there (`direct_write_glyphs`), else swash's.
+fn drawn(
+    swash: &mut cosmic_text::SwashCache,
+    fonts: &mut FontSystem,
+    key: cosmic_text::CacheKey,
+) -> Option<cosmic_text::SwashImage> {
+    #[cfg(target_os = "windows")]
+    if let Some(image) = crate::direct_write_glyphs::glyph_image(fonts, key) {
+        return Some(image);
+    }
+    swash.get_image_uncached(fonts, key)
+}
+/// The platforms whose text zgx gives Chrome's contrast (`chrome_contrast`),
+/// each with the gamma and contrast Chromium builds Skia with there
+/// (`skia/BUILD.gn`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChromeText {
+    /// sRGB gamma, contrast 1 (`SK_GAMMA_SRGB`, `SK_GAMMA_CONTRAST=1.0`).
+    Windows,
+    /// Gamma 1.2, contrast 0.2 (`SK_GAMMA_EXPONENT=1.2`,
+    /// `SK_GAMMA_CONTRAST=0.2`).
+    Linux,
+}
+impl ChromeText {
+    /// This platform's, where zgx draws text as Chrome does there: none on
+    /// macOS, whose font smoothing thickens the glyph instead.
+    pub const HERE: Option<ChromeText> = if cfg!(target_os = "windows") {
+        Some(ChromeText::Windows)
+    } else if cfg!(target_os = "linux") {
+        Some(ChromeText::Linux)
+    } else {
+        None
+    };
+}
+/// A glyph mask's coverage `a` as Chrome draws text on `platform`, for
+/// `text::smoothing`'s `level`, the text's luminance class (0, black, to 7,
+/// white): Skia's preblend table for the class against its opposite ground
+/// (`SkMaskGamma`'s `SkTMaskGamma_build_correcting_lut`), the class's
+/// luminance its 3 bits repeated through a byte (`sk_t_scale255`), with the
+/// platform's gamma and contrast. On Windows, measured from Chrome's text
+/// over DirectWrite's own coverage: black text's mid coverage drawn lighter
+/// (a half-covered pixel 0.46), its nearly whole coverage firmer, and white
+/// text's coverage sRGB-encoded (a half-covered pixel 188), as the table
+/// says to a level; with contrast 0.5 dark text was 2 to 9 levels off. On
+/// Linux, gamma 1.2 and a fifth of the contrast change it far less (white
+/// text's half-covered pixel 144).
+#[doc(hidden)]
+pub fn chrome_contrast(a: u8, level: u8, platform: ChromeText) -> u8 {
+    chrome_contrast_table(level, platform)[usize::from(a)]
+}
+/// `chrome_contrast` for every coverage at `level` on `platform`: Skia's
+/// tables (`chrome_contrast_tables`, made by its formula there, to the
+/// byte with glibc's and Apple's `powf` alike), kept as data so no text
+/// works them out.
+fn chrome_contrast_table(level: u8, platform: ChromeText) -> &'static [u8; 256] {
+    let tables = match platform {
+        ChromeText::Windows => &WINDOWS_CONTRAST,
+        ChromeText::Linux => &LINUX_CONTRAST,
+    };
+    &tables[usize::from(level.min(7))]
+}
+/// Skia's preblend tables on Windows, by luminance class: sRGB gamma,
+/// contrast 1.
+#[rustfmt::skip]
+static WINDOWS_CONTRAST: [[u8; 256]; 8] = [
+    [
+          0,   1,   2,   3,   4,   4,   5,   6,   7,   8,   9,  10,  11,  11,  12,  13,
+         14,  15,  16,  17,  18,  19,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,
+         28,  29,  30,  31,  32,  33,  34,  35,  36,  37,  37,  38,  39,  40,  41,  42,
+         43,  44,  45,  46,  47,  47,  48,  49,  50,  51,  52,  53,  54,  55,  56,  57,
+         58,  58,  59,  60,  61,  62,  63,  64,  65,  66,  67,  68,  69,  70,  71,  72,
+         72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  82,  83,  84,  85,  86,  87,
+         88,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101, 102,
+        103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118,
+        119, 120, 121, 122, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133,
+        135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150,
+        151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 165, 166, 167,
+        168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 179, 180, 181, 182, 183, 184,
+        185, 186, 187, 188, 190, 191, 192, 193, 194, 195, 196, 198, 199, 200, 201, 202,
+        203, 204, 206, 207, 208, 209, 210, 212, 213, 214, 215, 216, 218, 219, 220, 221,
+        223, 224, 225, 226, 228, 229, 230, 231, 233, 234, 235, 237, 238, 239, 241, 242,
+        244, 245, 246, 248, 249, 250, 251, 252, 253, 253, 254, 254, 255, 255, 255, 255,
+    ],
+    [
+          0,   1,   2,   3,   4,   4,   5,   6,   7,   8,   9,  10,  11,  12,  12,  13,
+         14,  15,  16,  17,  18,  19,  20,  20,  21,  22,  23,  24,  25,  26,  27,  28,
+         29,  29,  30,  31,  32,  33,  34,  35,  36,  37,  38,  38,  39,  40,  41,  42,
+         43,  44,  45,  46,  47,  48,  49,  49,  50,  51,  52,  53,  54,  55,  56,  57,
+         58,  59,  60,  60,  61,  62,  63,  64,  65,  66,  67,  68,  69,  70,  71,  72,
+         72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  82,  83,  84,  85,  86,  87,
+         87,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101, 102,
+        103, 104, 105, 106, 107, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117,
+        118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133,
+        134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149,
+        150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165,
+        166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 179, 180, 181, 182,
+        183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 196, 197, 198, 199,
+        200, 201, 202, 203, 204, 205, 206, 208, 209, 210, 211, 212, 213, 214, 215, 217,
+        218, 219, 220, 221, 222, 223, 225, 226, 227, 228, 229, 230, 232, 233, 234, 235,
+        236, 238, 239, 240, 241, 242, 244, 245, 246, 247, 249, 250, 251, 252, 254, 255,
+    ],
+    [
+          0,   1,   2,   3,   4,   5,   6,   7,   8,   9,   9,  10,  11,  12,  13,  14,
+         15,  16,  17,  18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  28,  29,
+         30,  31,  32,  33,  34,  35,  36,  37,  38,  39,  40,  41,  42,  43,  44,  45,
+         46,  47,  48,  49,  50,  51,  51,  52,  53,  54,  55,  56,  57,  58,  59,  60,
+         61,  62,  63,  64,  65,  66,  67,  68,  69,  70,  71,  72,  73,  74,  75,  76,
+         77,  78,  79,  80,  81,  82,  83,  84,  84,  85,  86,  87,  88,  89,  90,  91,
+         92,  93,  94,  95,  96,  97,  98,  99, 100, 101, 102, 103, 104, 105, 106, 107,
+        108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123,
+        124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139,
+        140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155,
+        156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171,
+        172, 173, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188,
+        189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204,
+        205, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221,
+        222, 223, 224, 225, 226, 227, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238,
+        239, 240, 241, 242, 243, 244, 245, 246, 248, 249, 250, 251, 252, 253, 254, 255,
+    ],
+    [
+          0,   1,   2,   3,   4,   5,   7,   8,   9,  10,  11,  12,  13,  14,  15,  16,
+         17,  18,  19,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31,  32,  33,
+         35,  36,  37,  38,  39,  40,  41,  42,  43,  44,  45,  46,  47,  48,  49,  51,
+         52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,  63,  64,  65,  66,  67,
+         69,  70,  71,  72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  82,  83,  84,
+         85,  86,  87,  88,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101,
+        102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117,
+        118, 119, 120, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134,
+        135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150,
+        151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166,
+        167, 168, 169, 170, 171, 172, 173, 174, 174, 175, 176, 177, 178, 179, 180, 181,
+        182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197,
+        198, 199, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212,
+        213, 214, 215, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 226,
+        227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 236, 237, 238, 239, 240, 241,
+        242, 243, 244, 244, 245, 246, 247, 248, 249, 250, 251, 252, 252, 253, 254, 255,
+    ],
+    [
+          0,   1,   3,   4,   6,   7,   8,  10,  11,  12,  14,  15,  17,  18,  19,  21,
+         22,  23,  25,  26,  27,  29,  30,  31,  32,  34,  35,  36,  38,  39,  40,  41,
+         43,  44,  45,  46,  48,  49,  50,  51,  53,  54,  55,  56,  58,  59,  60,  61,
+         62,  64,  65,  66,  67,  68,  70,  71,  72,  73,  74,  76,  77,  78,  79,  80,
+         81,  83,  84,  85,  86,  87,  88,  89,  91,  92,  93,  94,  95,  96,  97,  98,
+         99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 114, 115, 116,
+        117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132,
+        133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148,
+        149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 162, 163,
+        164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 174, 175, 176, 177, 178,
+        179, 180, 181, 182, 182, 183, 184, 185, 186, 187, 188, 189, 190, 190, 191, 192,
+        193, 194, 195, 196, 196, 197, 198, 199, 200, 201, 201, 202, 203, 204, 205, 206,
+        207, 207, 208, 209, 210, 211, 211, 212, 213, 214, 215, 216, 216, 217, 218, 219,
+        220, 220, 221, 222, 223, 223, 224, 225, 226, 227, 227, 228, 229, 230, 230, 231,
+        232, 233, 234, 234, 235, 236, 237, 237, 238, 239, 240, 240, 241, 242, 243, 243,
+        244, 245, 246, 246, 247, 248, 249, 249, 250, 251, 251, 252, 253, 254, 254, 255,
+    ],
+    [
+          0,   2,   4,   6,   8,  10,  12,  14,  16,  18,  20,  22,  24,  25,  27,  29,
+         31,  32,  34,  36,  38,  39,  41,  42,  44,  46,  47,  49,  50,  52,  53,  55,
+         56,  58,  59,  61,  62,  64,  65,  67,  68,  69,  71,  72,  74,  75,  76,  78,
+         79,  80,  82,  83,  84,  85,  87,  88,  89,  90,  92,  93,  94,  95,  97,  98,
+         99, 100, 101, 102, 104, 105, 106, 107, 108, 109, 110, 112, 113, 114, 115, 116,
+        117, 118, 119, 120, 121, 122, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133,
+        134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 146, 147, 148,
+        149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 158, 159, 160, 161, 162, 163,
+        164, 165, 166, 166, 167, 168, 169, 170, 171, 172, 172, 173, 174, 175, 176, 177,
+        177, 178, 179, 180, 181, 181, 182, 183, 184, 185, 185, 186, 187, 188, 189, 189,
+        190, 191, 192, 193, 193, 194, 195, 196, 196, 197, 198, 199, 199, 200, 201, 202,
+        202, 203, 204, 205, 205, 206, 207, 208, 208, 209, 210, 210, 211, 212, 213, 213,
+        214, 215, 215, 216, 217, 218, 218, 219, 220, 220, 221, 222, 222, 223, 224, 224,
+        225, 226, 226, 227, 228, 228, 229, 230, 230, 231, 232, 232, 233, 234, 234, 235,
+        236, 236, 237, 238, 238, 239, 240, 240, 241, 241, 242, 243, 243, 244, 245, 245,
+        246, 246, 247, 248, 248, 249, 250, 250, 251, 251, 252, 253, 253, 254, 254, 255,
+    ],
+    [
+          0,   4,   8,  12,  16,  19,  22,  25,  28,  31,  33,  36,  39,  41,  43,  46,
+         48,  50,  52,  54,  56,  58,  60,  62,  64,  65,  67,  69,  71,  72,  74,  76,
+         77,  79,  80,  82,  83,  85,  86,  88,  89,  91,  92,  93,  95,  96,  98,  99,
+        100, 101, 103, 104, 105, 106, 108, 109, 110, 111, 112, 114, 115, 116, 117, 118,
+        119, 120, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135,
+        136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 147, 148, 149, 150,
+        151, 152, 153, 154, 155, 155, 156, 157, 158, 159, 160, 161, 161, 162, 163, 164,
+        165, 166, 166, 167, 168, 169, 170, 170, 171, 172, 173, 173, 174, 175, 176, 177,
+        177, 178, 179, 180, 180, 181, 182, 183, 183, 184, 185, 185, 186, 187, 188, 188,
+        189, 190, 190, 191, 192, 193, 193, 194, 195, 195, 196, 197, 197, 198, 199, 199,
+        200, 201, 201, 202, 203, 203, 204, 205, 205, 206, 207, 207, 208, 209, 209, 210,
+        210, 211, 212, 212, 213, 214, 214, 215, 215, 216, 217, 217, 218, 218, 219, 220,
+        220, 221, 221, 222, 223, 223, 224, 224, 225, 226, 226, 227, 227, 228, 229, 229,
+        230, 230, 231, 231, 232, 233, 233, 234, 234, 235, 235, 236, 236, 237, 238, 238,
+        239, 239, 240, 240, 241, 241, 242, 242, 243, 244, 244, 245, 245, 246, 246, 247,
+        247, 248, 248, 249, 249, 250, 250, 251, 251, 252, 252, 253, 253, 254, 254, 255,
+    ],
+    [
+          0,  13,  22,  28,  34,  38,  42,  46,  50,  53,  56,  59,  61,  64,  66,  69,
+         71,  73,  75,  77,  79,  81,  83,  85,  86,  88,  90,  92,  93,  95,  96,  98,
+         99, 101, 102, 104, 105, 106, 108, 109, 110, 112, 113, 114, 115, 117, 118, 119,
+        120, 121, 122, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136,
+        137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 148, 149, 150, 151,
+        152, 153, 154, 155, 155, 156, 157, 158, 159, 159, 160, 161, 162, 163, 163, 164,
+        165, 166, 167, 167, 168, 169, 170, 170, 171, 172, 173, 173, 174, 175, 175, 176,
+        177, 178, 178, 179, 180, 180, 181, 182, 182, 183, 184, 185, 185, 186, 187, 187,
+        188, 189, 189, 190, 190, 191, 192, 192, 193, 194, 194, 195, 196, 196, 197, 197,
+        198, 199, 199, 200, 200, 201, 202, 202, 203, 203, 204, 205, 205, 206, 206, 207,
+        208, 208, 209, 209, 210, 210, 211, 212, 212, 213, 213, 214, 214, 215, 215, 216,
+        216, 217, 218, 218, 219, 219, 220, 220, 221, 221, 222, 222, 223, 223, 224, 224,
+        225, 226, 226, 227, 227, 228, 228, 229, 229, 230, 230, 231, 231, 232, 232, 233,
+        233, 234, 234, 235, 235, 236, 236, 237, 237, 238, 238, 238, 239, 239, 240, 240,
+        241, 241, 242, 242, 243, 243, 244, 244, 245, 245, 246, 246, 246, 247, 247, 248,
+        248, 249, 249, 250, 250, 251, 251, 251, 252, 252, 253, 253, 254, 254, 255, 255,
+    ],
+];
+/// Skia's preblend tables on Linux, by luminance class: gamma 1.2,
+/// contrast 0.2.
+#[rustfmt::skip]
+static LINUX_CONTRAST: [[u8; 256]; 8] = [
+    [
+          0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15,
+         16,  17,  18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31,
+         32,  33,  34,  35,  36,  37,  38,  39,  40,  41,  42,  43,  44,  44,  45,  46,
+         47,  48,  49,  50,  51,  52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,
+         63,  64,  65,  66,  67,  68,  69,  70,  71,  72,  73,  74,  75,  76,  77,  77,
+         78,  79,  80,  81,  82,  83,  84,  85,  86,  87,  88,  89,  90,  91,  92,  93,
+         94,  95,  96,  97,  98,  99, 100, 101, 101, 102, 103, 104, 105, 106, 107, 108,
+        109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 122, 123,
+        124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139,
+        140, 141, 142, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154,
+        155, 156, 157, 158, 159, 160, 161, 162, 162, 163, 164, 165, 166, 167, 168, 169,
+        170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185,
+        186, 187, 188, 189, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200,
+        201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216,
+        218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 233, 234,
+        235, 236, 237, 238, 239, 241, 242, 243, 244, 246, 247, 248, 250, 251, 253, 255,
+    ],
+    [
+          0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15,
+         16,  17,  18,  19,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31,  32,
+         33,  34,  35,  36,  37,  38,  39,  40,  41,  42,  43,  44,  45,  46,  47,  48,
+         49,  50,  51,  52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,  63,  64,
+         65,  66,  67,  68,  69,  70,  71,  72,  73,  74,  75,  76,  77,  78,  79,  80,
+         81,  82,  83,  84,  85,  86,  87,  88,  89,  90,  91,  92,  93,  94,  95,  96,
+         97,  98,  99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112,
+        113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128,
+        129, 130, 131, 132, 133, 134, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143,
+        144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159,
+        160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
+        176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 188, 189, 190,
+        191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206,
+        207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222,
+        223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238,
+        239, 240, 241, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255,
+    ],
+    [
+          0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  12,  13,  14,  15,  16,
+         17,  18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31,  32,
+         33,  34,  35,  36,  38,  39,  40,  41,  42,  43,  44,  45,  46,  47,  48,  49,
+         50,  51,  52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,  63,  64,  65,
+         66,  67,  68,  69,  70,  71,  72,  73,  74,  75,  77,  78,  79,  80,  81,  82,
+         83,  84,  85,  86,  87,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,
+         99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114,
+        115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130,
+        131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146,
+        147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162,
+        163, 164, 165, 166, 167, 168, 169, 169, 170, 171, 172, 173, 174, 175, 176, 177,
+        178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193,
+        194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209,
+        210, 211, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224,
+        225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240,
+        241, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255,
+    ],
+    [
+          0,   1,   2,   3,   4,   5,   6,   7,   9,  10,  11,  12,  13,  14,  15,  16,
+         17,  18,  19,  20,  21,  22,  23,  25,  26,  27,  28,  29,  30,  31,  32,  33,
+         34,  35,  36,  37,  38,  39,  40,  41,  42,  43,  45,  46,  47,  48,  49,  50,
+         51,  52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,  63,  64,  65,  66,
+         67,  69,  70,  71,  72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  82,  83,
+         84,  85,  86,  87,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99,
+        100, 101, 102, 103, 104, 105, 106, 107, 109, 110, 111, 112, 113, 114, 115, 116,
+        117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132,
+        133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148,
+        149, 150, 151, 152, 153, 154, 155, 156, 157, 157, 158, 159, 160, 161, 162, 163,
+        164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179,
+        180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195,
+        196, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210,
+        211, 212, 213, 214, 215, 216, 217, 217, 218, 219, 220, 221, 222, 223, 224, 225,
+        226, 227, 228, 229, 230, 231, 232, 233, 234, 234, 235, 236, 237, 238, 239, 240,
+        241, 242, 243, 244, 245, 246, 247, 248, 249, 249, 250, 251, 252, 253, 254, 255,
+    ],
+    [
+          0,   1,   2,   3,   4,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15,  16,
+         18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  30,  31,  32,  33,  34,
+         35,  36,  37,  38,  39,  40,  41,  42,  44,  45,  46,  47,  48,  49,  50,  51,
+         52,  53,  54,  55,  56,  57,  58,  59,  61,  62,  63,  64,  65,  66,  67,  68,
+         69,  70,  71,  72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  83,  84,  85,
+         86,  87,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101,
+        102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117,
+        118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133,
+        134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149,
+        150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165,
+        166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 180,
+        181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196,
+        197, 198, 199, 200, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211,
+        212, 213, 214, 215, 216, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226,
+        227, 228, 229, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 240,
+        241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 250, 251, 252, 253, 254, 255,
+    ],
+    [
+          0,   1,   2,   3,   5,   6,   7,   8,   9,  10,  12,  13,  14,  15,  16,  17,
+         18,  19,  21,  22,  23,  24,  25,  26,  27,  28,  30,  31,  32,  33,  34,  35,
+         36,  37,  38,  40,  41,  42,  43,  44,  45,  46,  47,  48,  49,  51,  52,  53,
+         54,  55,  56,  57,  58,  59,  60,  61,  62,  63,  65,  66,  67,  68,  69,  70,
+         71,  72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  82,  84,  85,  86,  87,
+         88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101, 102, 103,
+        104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119,
+        120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135,
+        136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151,
+        152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167,
+        168, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182,
+        183, 184, 185, 186, 187, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197,
+        198, 199, 200, 201, 202, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212,
+        213, 214, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 224, 225, 226,
+        227, 228, 229, 230, 231, 232, 233, 234, 234, 235, 236, 237, 238, 239, 240, 241,
+        242, 243, 243, 244, 245, 246, 247, 248, 249, 250, 251, 251, 252, 253, 254, 255,
+    ],
+    [
+          0,   1,   3,   4,   5,   6,   8,   9,  10,  11,  13,  14,  15,  16,  17,  19,
+         20,  21,  22,  24,  25,  26,  27,  28,  29,  31,  32,  33,  34,  35,  36,  38,
+         39,  40,  41,  42,  43,  44,  46,  47,  48,  49,  50,  51,  52,  53,  54,  56,
+         57,  58,  59,  60,  61,  62,  63,  64,  65,  66,  68,  69,  70,  71,  72,  73,
+         74,  75,  76,  77,  78,  79,  80,  81,  82,  84,  85,  86,  87,  88,  89,  90,
+         91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101, 102, 103, 104, 105, 106,
+        107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122,
+        123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138,
+        139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 152, 153,
+        154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169,
+        170, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 183,
+        184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 195, 196, 197, 198,
+        199, 200, 201, 202, 203, 204, 205, 205, 206, 207, 208, 209, 210, 211, 212, 213,
+        214, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 223, 224, 225, 226, 227,
+        228, 229, 230, 230, 231, 232, 233, 234, 235, 236, 237, 238, 238, 239, 240, 241,
+        242, 243, 244, 245, 245, 246, 247, 248, 249, 250, 251, 252, 252, 253, 254, 255,
+    ],
+    [
+          0,   3,   4,   6,   8,  10,  11,  13,  14,  16,  17,  19,  20,  21,  23,  24,
+         25,  27,  28,  29,  31,  32,  33,  34,  36,  37,  38,  39,  40,  42,  43,  44,
+         45,  46,  48,  49,  50,  51,  52,  53,  54,  56,  57,  58,  59,  60,  61,  62,
+         63,  65,  66,  67,  68,  69,  70,  71,  72,  73,  74,  75,  76,  77,  78,  80,
+         81,  82,  83,  84,  85,  86,  87,  88,  89,  90,  91,  92,  93,  94,  95,  96,
+         97,  98,  99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112,
+        113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128,
+        128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143,
+        144, 145, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 157,
+        158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 168, 169, 170, 171, 172,
+        173, 174, 175, 176, 177, 177, 178, 179, 180, 181, 182, 183, 184, 185, 185, 186,
+        187, 188, 189, 190, 191, 192, 193, 193, 194, 195, 196, 197, 198, 199, 200, 200,
+        201, 202, 203, 204, 205, 206, 207, 207, 208, 209, 210, 211, 212, 213, 213, 214,
+        215, 216, 217, 218, 219, 219, 220, 221, 222, 223, 224, 225, 225, 226, 227, 228,
+        229, 230, 231, 231, 232, 233, 234, 235, 236, 237, 237, 238, 239, 240, 241, 242,
+        242, 243, 244, 245, 246, 247, 247, 248, 249, 250, 251, 252, 252, 253, 254, 255,
+    ],
+];
+/// A 3-bit value repeated through a byte, as Skia widens a luminance class
+/// (`sk_t_scale255<3>`): 2 is 0x49.
+#[inline]
+fn scale255(class: u8) -> u8 {
+    let class = class & 7;
+    class << 5 | class << 2 | class >> 1
+}
+/// The luminance class (0 to 7) Skia draws text of `color` (its alpha
+/// aside) with, as an A8 glyph mask's: each channel cut to its top 3 bits
+/// and widened again (`SkMaskGamma::CanonicalColor`), their luminance
+/// (`SkComputeLuminance`), and that cut to 3 bits
+/// (`SkScalerContext::PreprocessRec`). So (50, 200, 30) is 5, where its
+/// own channels' luminance, 155, would be 4.
+#[doc(hidden)]
+#[inline]
+pub fn luminance_class(color: zgx::scene::Color) -> u8 {
+    let channel = |c: u8| u32::from(scale255(c >> 5));
+    let luminance = (channel(color.0) * 54 + channel(color.1) * 183 + channel(color.2) * 19) >> 8;
+    (luminance >> 5) as u8
+}
+/// `glyph_image` of each of `keys`, in `images` by index: Core Text's
+/// drawn on the system's threads at once (a page's first frame draws a
+/// thousand or more); one after another if one is too large for it.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub fn glyph_images(
+    swash: &mut cosmic_text::SwashCache,
+    fonts: &mut FontSystem,
+    keys: &[cosmic_text::CacheKey],
+    images: &mut Vec<Option<cosmic_text::SwashImage>>,
+) {
+    let fits = |key: &cosmic_text::CacheKey| {
+        let size = f32::from_bits(key.font_size_bits);
+        !size.is_nan() && size <= MAX_GLYPH_SIZE
+    };
+    #[cfg(target_os = "macos")]
+    if keys.iter().all(fits) {
+        crate::core_text_glyphs::glyph_images(fonts, keys, images);
+        for (image, &key) in images.iter_mut().zip(keys) {
+            if image.is_none() {
+                *image = swash.get_image_uncached(fonts, key);
+            }
+        }
+        return;
+    }
+    images.clear();
+    images.extend(keys.iter().map(|&key| glyph_image(swash, fonts, key)));
 }
 /// How macOS's font smoothing thickens text of colour `color` (its alpha
-/// aside), for `smoothed`: 0 not at all (off macOS, and where the user
-/// turned smoothing off), else 1 to 5, its luminance in the four steps Core
-/// Graphics takes, plus one. macOS thickens all text, light text most: a
-/// line of Geist at 2x gains 17% coverage in black and 30% in white.
+/// aside), for `smoothed`: 0 not at all (where the user turned smoothing
+/// off), else 1 to 5, its luminance in the four steps Core Graphics takes,
+/// plus one. macOS thickens all text, light text most: a line of Geist at
+/// 2x gains 17% coverage in black and 30% in white.
+///
+/// On Windows and Linux, the contrast Chrome gives text of `color`
+/// (`chrome_contrast`): Skia's luminance class of it (`luminance_class`), 0
+/// (black, as glyphs not keyed by a colour are drawn) to 7 (white). 0
+/// elsewhere.
 #[doc(hidden)]
+#[inline]
 pub fn smoothing(color: zgx::scene::Color) -> u8 {
     #[cfg(target_os = "macos")]
     if font_smoothing() {
@@ -56,8 +540,11 @@ pub fn smoothing(color: zgx::scene::Color) -> u8 {
             0.2126 * linear(color.0) + 0.7152 * linear(color.1) + 0.0722 * linear(color.2);
         return 1 + (4. * luminance + 0.5).floor().clamp(0., 4.) as u8;
     }
-    let _ = color;
-    0
+    // As Skia buckets it, where zgx gives Chrome's contrast.
+    match ChromeText::HERE {
+        Some(_) => luminance_class(color),
+        None => 0,
+    }
 }
 /// What `set_font_smoothing` was last given: 0 the system's, 1 on, 2 off.
 static FONT_SMOOTHING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -103,7 +590,7 @@ pub fn smoothed(key: cosmic_text::CacheKey, smoothing: u8) -> cosmic_text::Cache
     use cosmic_text::CacheKeyFlags;
     let mut key = key;
     key.flags = (key.flags - CacheKeyFlags::SMOOTHING)
-        | CacheKeyFlags::from_bits_retain(u32::from(smoothing.min(5)) << 6);
+        | CacheKeyFlags::from_bits_retain(u32::from(smoothing.min(7)) << 6);
     key
 }
 /// `key` for its glyph drawn at `scale` device pixels a point on macOS:
@@ -129,6 +616,95 @@ pub const MAX_GLYPH_SIZE: f32 = 2048.;
 use std::{ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use zgx::scene::Rect;
+/// How far apart `font`'s lines are at `size`: its line height, or for
+/// `normal` what Chrome gives CSS's, from the first face its family has
+/// (its ascent, descent and line gap, `Font::line_metrics`, each rounded to
+/// a whole pixel, then summed). Normal at a device scale
+/// (`LineHeight::normal_at`) rounds each to a whole device pixel, as Chrome
+/// does at that scale: in points, a multiple of a device pixel.
+pub fn line_pitch(fonts: &mut FontSystem, font: &zgx::text_layout::FontStyle, size: f32) -> f32 {
+    match font.line_height.pixels() {
+        Some(pixels) => pixels,
+        None => normal_pitch(fonts, font, size),
+    }
+}
+
+fn normal_pitch(fonts: &mut FontSystem, font: &zgx::text_layout::FontStyle, size: f32) -> f32 {
+    use zgx::text_layout::FontFamily;
+    // Kept by the style's own fields as they are, a named family by its
+    // name's allocation, which every copy of a style shares.
+    let name = match &font.family {
+        FontFamily::Named(name) => std::sync::Arc::as_ptr(name).cast::<u8>() as usize,
+        FontFamily::SansSerif => 1,
+        FontFamily::Serif => 2,
+        FontFamily::Monospace => 3,
+    };
+    // A device scale's bits above the weight's 10 (`scale_bits`); none at
+    // 1x.
+    let key = cosmic_text::PitchKey {
+        words: u64::from(size.to_bits()) << 32
+            | u64::from(font.line_height.scale_bits())
+            | u64::from(font.weight) << 1
+            | u64::from(font.italic),
+        name,
+    };
+    match fonts.kept_line_pitch(key) {
+        Some(pitch) => pitch,
+        None => new_pitch(fonts, font, size, key),
+    }
+}
+
+/// `normal_pitch` of a style and size not kept: worked out and kept.
+#[inline(never)]
+fn new_pitch(
+    fonts: &mut FontSystem,
+    font: &zgx::text_layout::FontStyle,
+    size: f32,
+    key: cosmic_text::PitchKey,
+) -> f32 {
+    use zgx::text_layout::FontFamily;
+    let clamped = if size.is_finite() { size.max(1.) } else { 1. };
+    // On macOS Chrome, as Safari, gives Times, Helvetica and Courier the
+    // vertical metrics of their Windows counterparts: 15% more ascent.
+    let adjusted = |family: &str| {
+        cfg!(target_os = "macos") && matches!(family, "Times" | "Helvetica" | "Courier")
+    };
+    let scale = font.line_height.normal_scale().unwrap_or(1.);
+    fonts.primary_line_pitch(
+        key,
+        || cosmic_text::PitchAsk {
+            family: family_of(font),
+            attrs: attrs(font, clamped),
+            held: match &font.family {
+                FontFamily::Named(name) => Some(name),
+                _ => None,
+            },
+        },
+        adjusted,
+        |found| match found {
+            Some((metrics, adjusted)) => skia_pitch(metrics, adjusted, clamped, scale),
+            None => font.line_height.resolve(size),
+        },
+    )
+}
+
+/// A face's pitch at `size` from its ascent, descent and line gap in ems,
+/// each rounded to a whole device pixel at `scale` as Skia rounds them
+/// (half up), the ascent grown by `adjusted`'s 15% (`normal_pitch`), in
+/// points. Chrome lays out at the device's scale, so its fonts' metrics
+/// round there: 12 px of Geist is 31 device pixels at 2x, twice 15.5, not
+/// 16. Worked out once a face, size and scale
+/// (`FontSystem::primary_line_pitch`).
+fn skia_pitch([ascent, descent, gap]: [f32; 3], adjusted: bool, size: f32, scale: f32) -> f32 {
+    let device = size * scale;
+    let round = |ems: f32| (ems * device + 0.5).floor();
+    let (mut ascent, descent) = (round(ascent), round(descent));
+    if adjusted {
+        ascent += ((ascent + descent) * 0.15 + 0.5).floor();
+    }
+    (ascent + descent + round(gap)) / scale
+}
+
 /// The width text wraps at: the box's, and a thousandth of a point more.
 /// A box sized to its text gets that width back through layout arithmetic
 /// (a bubble's padding added, then taken off), where a float's last bit
@@ -225,6 +801,28 @@ fn font_features(settings: &[([u8; 4], u32)]) -> cosmic_text::FontFeatures {
     }
     features
 }
+/// The family, weight and style `attrs` gives `font`.
+fn family_of(
+    font: &zgx::text_layout::FontStyle,
+) -> (Family<'_>, cosmic_text::Weight, cosmic_text::Style) {
+    use zgx::text_layout::FontFamily;
+    let family = match &font.family {
+        FontFamily::SansSerif => Family::SansSerif,
+        FontFamily::Serif => Family::Serif,
+        FontFamily::Monospace => Family::Monospace,
+        FontFamily::Named(name) => Family::Name(name),
+    };
+    let style = if font.italic {
+        cosmic_text::Style::Italic
+    } else {
+        cosmic_text::Style::Normal
+    };
+    (
+        family,
+        cosmic_text::Weight(font.weight.clamp(1, 1000)),
+        style,
+    )
+}
 // Inlined where it is called, as it was before `spaced` took the rare part
 // out of it (LTO had stopped inlining it into the text cache).
 #[inline(always)]
@@ -285,6 +883,7 @@ pub(crate) fn alignment(font: &zgx::text_layout::FontStyle) -> Option<cosmic_tex
         zgx::text_layout::TextAlign::Right | zgx::text_layout::TextAlign::End => {
             cosmic_text::Align::Right
         }
+        zgx::text_layout::TextAlign::Justify => cosmic_text::Align::Justified,
     })
 }
 fn family(family: &zgx::text_layout::FontFamily) -> Family<'_> {
@@ -311,7 +910,7 @@ fn fallback_spans<'a>(
     let families: Vec<_> = std::iter::once(&font.family)
         .chain(font.fallbacks.iter())
         .collect();
-    let faces: Vec<_> = families
+    let mut faces: Vec<_> = families
         .iter()
         .map(|f| {
             let id = fonts.query_face(
@@ -326,6 +925,13 @@ fn fallback_spans<'a>(
             id.and_then(|id| fonts.get_font(id, cosmic_text::Weight(font.weight)))
         })
         .collect();
+    // A generic family always has a face, as CSS's do: where the database
+    // names none installed (macOS's sans-serif), the one shaping takes for
+    // it. Without it the next family drew all it could: a Hebrew face the
+    // digits and spaces of the system font's text.
+    if faces[0].is_none() && !matches!(font.family, zgx::text_layout::FontFamily::Named(_)) {
+        faces[0] = fonts.primary_font(&base);
+    }
     let mut ranges: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
     for (start, grapheme) in text.grapheme_indices(true) {
         let selected = faces
@@ -349,9 +955,20 @@ fn fallback_spans<'a>(
             ranges.push((start..start + grapheme.len(), selected));
         }
     }
+    // A fallback family's spans keep the first's face's ascent and descent:
+    // a line box at a set line height takes only its primary font's.
+    let strut = faces[0]
+        .as_ref()
+        .map_or(0, |face| fonts.strut_index(face.id()));
     ranges
         .into_iter()
-        .map(|(range, index)| (&text[range], base.clone().family(family(families[index]))))
+        .map(|(range, index)| {
+            let attrs = base.clone().family(family(families[index]));
+            (
+                &text[range],
+                if index > 0 { attrs.strut(strut) } else { attrs },
+            )
+        })
         .collect()
 }
 /// Whether the buffer's last line ends in a line break, leaving no row for a
@@ -399,8 +1016,16 @@ thread_local! {
 pub struct ShapedText {
     buffer: Buffer,
     text: Arc<str>,
-    line_offsets: Vec<usize>,
+    /// Where each line starts: boxed, not a `Vec`, so its 8 bytes of
+    /// capacity hold `size` instead (a terminal's run is one a frame).
+    line_offsets: Box<[usize]>,
     line_height: f32,
+    /// Whether `buffer` ends with a synthetic `'…'` appended by truncation
+    /// (`glyph.metadata == usize::MAX`), which is not part of `self.text`.
+    has_ellipsis: bool,
+    /// Its width and height (`size`), measured once: it is never laid out
+    /// again.
+    size: (f32, f32),
 }
 impl ShapedText {
     /// `text` shaped in the default font at `font_size`, wrapped at `width`
@@ -423,7 +1048,7 @@ impl ShapedText {
     ) -> Self {
         let text = text.into();
         let size = font_size.max(1.);
-        let line_height = font.line_height.resolve(size);
+        let line_height = line_pitch(fonts, font, size);
         let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
         buffer.set_size(wrap_width(width), None);
         set_buffer_text(fonts, &mut buffer, &text, font, size);
@@ -449,11 +1074,15 @@ impl ShapedText {
                 start
             })
             .collect();
+        let size = runs_size(&buffer);
+        let size = (layout_width(size.0, buffer.size().0), size.1);
         Self {
             buffer,
             text,
             line_offsets,
             line_height,
+            has_ellipsis: false,
+            size,
         }
     }
     /// Shape all styled spans together, preserving paragraph bidi and wrapping.
@@ -462,15 +1091,17 @@ impl ShapedText {
         rich: &zgx::rich_text::RichText,
         width: Option<f32>,
     ) -> Self {
-        let mut buffer = rich_buffer(fonts, rich, width, None);
+        let (mut buffer, has_ellipsis) = rich_buffer_with_ellipsis(fonts, rich, width, None);
         let line_height = rich
             .runs()
             .first()
-            .map_or(1., |run| run.font.line_height.resolve(run.font_size));
+            .map_or(1., |run| line_pitch(fonts, &run.font, run.font_size));
         // An editor's line ending in a break of its own (U+001E) keeps its
-        // last row whatever its options.
-        if ((rich.options() == Default::default() && rich.text().ends_with(['\r', '\n']))
-            || rich.text().ends_with('\u{1e}'))
+        // last row whatever its options, unless truncation already cut it off
+        // and appended a synthetic ellipsis.
+        if !has_ellipsis
+            && ((rich.options() == Default::default() && rich.text().ends_with(['\r', '\n']))
+                || rich.text().ends_with('\u{1e}'))
             && ends_open(&buffer)
         {
             let font = rich.runs().last().unwrap();
@@ -503,30 +1134,47 @@ impl ShapedText {
                 start
             })
             .collect();
+        let size = runs_size(&buffer);
+        let size = match rich.options() == Default::default() {
+            true => (layout_width(size.0, buffer.size().0), size.1),
+            false => (clamped_width(size.0, width), size.1),
+        };
         Self {
             buffer,
             text: rich.text_arc(),
             line_offsets,
             line_height,
+            has_ellipsis,
+            size,
         }
     }
     /// The text.
     pub fn text(&self) -> &str {
         &self.text
     }
-    /// Its width and height.
+    /// Its width and height: its width up to a 64th of a pixel, as Blink
+    /// lays text out (`layout_width`).
     pub fn size(&self) -> (f32, f32) {
-        self.buffer
-            .layout_runs()
-            .fold((0_f32, 0_f32), |(w, h), run| {
-                (w.max(run.line_w), h.max(run.line_top + run.line_height))
-            })
+        self.size
     }
     /// The caret position at `x`, `y`, if the text has one there.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<TextCursor> {
         let cursor = self.buffer.hit(x, y)?;
+        let line_offset = *self.line_offsets.get(cursor.line)?;
+        let index = if self.has_ellipsis && cursor.line + 1 == self.buffer.lines.len() {
+            // The synthetic `'…'` appended by truncation sits at the end of the
+            // last buffer line and is not in `self.text`. Clamp hits on or past
+            // it to the end of the real text prefix on that line in O(1).
+            let limit = self.buffer.lines[cursor.line]
+                .text()
+                .strip_suffix('…')
+                .map_or(cursor.index, str::len);
+            cursor.index.min(limit)
+        } else {
+            cursor.index
+        };
         Some(TextCursor {
-            byte_index: self.line_offsets.get(cursor.line)? + cursor.index,
+            byte_index: line_offset + index,
             affinity: cursor.affinity,
         })
     }
@@ -542,7 +1190,12 @@ impl ShapedText {
             if run.glyphs.is_empty() && cursor.byte_index == offset {
                 return Some(Rect::new(0., run.line_top, 1., run.line_height));
             }
+            let mut has_real = false;
             for glyph in run.glyphs {
+                if glyph.metadata == usize::MAX {
+                    continue;
+                }
+                has_real = true;
                 let start = offset + glyph.start;
                 let end = offset + glyph.end;
                 if cursor.byte_index < start || cursor.byte_index > end {
@@ -569,6 +1222,13 @@ impl ShapedText {
                 }
                 fallback = Some(rect);
             }
+            if !has_real
+                && self.has_ellipsis
+                && let Some(first) = run.glyphs.first()
+                && cursor.byte_index == offset + first.start
+            {
+                return Some(Rect::new(0., run.line_top, 1., run.line_height));
+            }
         }
         fallback
     }
@@ -583,6 +1243,9 @@ impl ShapedText {
         for run in self.buffer.layout_runs() {
             let offset = self.line_offsets[run.line_i];
             for glyph in run.glyphs {
+                if glyph.metadata == usize::MAX {
+                    continue;
+                }
                 let end = offset + glyph.end;
                 if end <= byte_index && before.is_none_or(|(at, _)| end >= at) {
                     let x = if glyph.level.is_rtl() {
@@ -615,6 +1278,22 @@ impl ShapedText {
     /// Its line pitch.
     pub fn line_height(&self) -> f32 {
         self.line_height
+    }
+    /// Each visual line's baseline from its top, as it is drawn.
+    #[doc(hidden)]
+    pub fn baselines(&self) -> Vec<f32> {
+        self.buffer.layout_runs().map(|run| run.line_y).collect()
+    }
+    /// Each visual line's baseline from its top in device pixels at
+    /// `scale`, where the renderer draws it (`drawn_baseline`).
+    #[doc(hidden)]
+    pub fn drawn_baselines(&self, scale: f32) -> Vec<f32> {
+        let (mut runs, mut at) = (self.buffer.layout_runs(), Baselines::default());
+        let mut out = Vec::new();
+        while let Some(run) = runs.next() {
+            out.push(at.of(&run, &runs, scale));
+        }
+        out
     }
 }
 
@@ -701,9 +1380,10 @@ pub(crate) fn inline_box_places<'a>(
     let mut boxes = Vec::new();
     for run in runs {
         for glyph in run.glyphs {
-            if glyph
-                .cache_key_flags
-                .contains(cosmic_text::CacheKeyFlags::INLINE_BOX)
+            if glyph.metadata != usize::MAX
+                && glyph
+                    .cache_key_flags
+                    .contains(cosmic_text::CacheKeyFlags::INLINE_BOX)
             {
                 boxes.push((
                     line_starts.get(run.line_i).copied().unwrap_or(0) + glyph.start,
@@ -732,7 +1412,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
         let mut bytes = std::mem::size_of::<Self>()
             .saturating_add(self.text.len())
             .saturating_add(2 * std::mem::size_of::<usize>())
-            .saturating_add(vector_bytes(&self.line_offsets))
+            .saturating_add(std::mem::size_of_val(&*self.line_offsets))
             .saturating_add(vector_bytes(&self.buffer.lines));
         for line in &self.buffer.lines {
             let family_bytes = match line.attrs_list().defaults().family {
@@ -796,47 +1476,68 @@ impl zgx::text_layout::TextLayout for ShapedText {
         let mut lines = Vec::new();
         for run in self.buffer.layout_runs() {
             let offset = self.line_offsets[run.line_i];
-            // (start, end, x, width, right to left), by start.
+            // (start, end, x, width, right to left), by start; skip synthetic
+            // truncation ellipsis glyphs (`metadata == usize::MAX`), whose
+            // byte range does not belong to `self.text`.
             let mut clusters: Vec<(usize, usize, f32, f32, bool)> = run
                 .glyphs
                 .iter()
+                .filter(|g| g.metadata != usize::MAX)
                 .map(|g| (offset + g.start, offset + g.end, g.x, g.w, g.level.is_rtl()))
                 .collect();
             #[cfg(test)]
             GLYPH_STEPS.with(|steps| steps.set(steps.get() + clusters.len()));
             clusters.sort_by_key(|c| c.0);
             let Some(start) = clusters.first().map(|c| c.0) else {
-                // An empty line: its caret at its start.
+                // An empty or ellipsis-only line: its caret at its start.
+                let at = if self.has_ellipsis {
+                    run.glyphs
+                        .iter()
+                        .map(|g| offset + g.start)
+                        .min()
+                        .unwrap_or(offset)
+                        .min(self.text.len())
+                } else {
+                    offset
+                };
                 lines.push(zgx::text_layout::LineCarets {
-                    range: offset..offset,
+                    range: at..at,
                     top: run.line_top,
                     height: run.line_height,
                     carets: vec![0.],
+                    ends: Vec::new(),
                 });
                 continue;
             };
             let end = clusters.iter().map(|c| c.1).max().unwrap_or(start);
             let mut carets = Vec::new();
+            // Each grapheme's trailing edge too: where the direction changes
+            // after it, the next caret is the other run's.
+            let mut ends = Vec::new();
             for grapheme in zgx::text_layout::grapheme_ranges(&self.text[start..end]) {
                 let at = start + grapheme.start;
                 let k = clusters.partition_point(|c| c.0 <= at);
-                let x = match k.checked_sub(1).map(|k| clusters[k]) {
+                let (x, trailing) = match k.checked_sub(1).map(|k| clusters[k]) {
                     Some((s, e, x, w, rtl)) if at < e => {
                         let cluster = &self.text[s..e];
                         let count = zgx::text_layout::grapheme_ranges(cluster).count().max(1);
                         let before = zgx::text_layout::grapheme_ranges(cluster)
                             .filter(|range| s + range.start < at)
                             .count();
-                        let fraction = before as f32 / count as f32;
-                        if rtl {
-                            x + w * (1. - fraction)
-                        } else {
-                            x + w * fraction
-                        }
+                        let edge = |graphemes: usize| {
+                            let fraction = graphemes as f32 / count as f32;
+                            if rtl {
+                                x + w * (1. - fraction)
+                            } else {
+                                x + w * fraction
+                            }
+                        };
+                        (edge(before), edge(before + 1))
                     }
-                    _ => 0.,
+                    _ => (0., 0.),
                 };
                 carets.push(x);
+                ends.push(trailing);
             }
             // Its end: the trailing edge of the cluster ending there.
             let last = clusters.iter().rev().find(|c| c.1 == end).copied();
@@ -850,6 +1551,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
                 top: run.line_top,
                 height: run.line_height,
                 carets,
+                ends,
             });
         }
         Some(lines)
@@ -863,6 +1565,9 @@ impl zgx::text_layout::TextLayout for ShapedText {
         for run in self.buffer.layout_runs() {
             let offset = self.line_offsets[run.line_i];
             for glyph in run.glyphs {
+                if glyph.metadata == usize::MAX {
+                    continue;
+                }
                 clusters.push((
                     offset + glyph.start,
                     offset + glyph.end,
@@ -963,20 +1668,28 @@ impl zgx::text_layout::TextLayout for ShapedText {
         };
         let offset = self.line_offsets[run.line_i];
         let line_len = self.buffer.lines[run.line_i].text().len();
-        let start = run
-            .glyphs
-            .iter()
-            .map(|glyph| glyph.start)
-            .min()
-            .unwrap_or(0)
-            .min(line_len);
-        let end = run
-            .glyphs
-            .iter()
-            .map(|glyph| glyph.end)
-            .max()
-            .unwrap_or(0)
-            .min(line_len);
+        let mut real = run.glyphs.iter().filter(|g| g.metadata != usize::MAX);
+        let (start, end) = match real.next() {
+            Some(first) => {
+                let (s, e) = real.fold((first.start, first.end), |(s, e), g| {
+                    (s.min(g.start), e.max(g.end))
+                });
+                (s.min(line_len), e.min(line_len))
+            }
+            None => {
+                let at = if self.has_ellipsis {
+                    run.glyphs
+                        .iter()
+                        .map(|g| g.start)
+                        .min()
+                        .unwrap_or(0)
+                        .min(self.text.len().saturating_sub(offset))
+                } else {
+                    0
+                };
+                (at, at)
+            }
+        };
         (
             TextPosition {
                 byte_offset: offset + start,
@@ -1015,12 +1728,193 @@ impl Default for CpuTextRaster {
 /// What a text is laid out from: its text, size, box's width and height
 /// (their bits) and font.
 type LayoutKey = (String, u32, u32, u32, zgx::text_layout::FontStyle);
+/// Runs that say each one's strut (`LayoutRunIter::last_strut`): the
+/// ascent, descent and line height of the text that sets its line's
+/// baseline, from which `Baselines` places it.
+#[doc(hidden)]
+pub trait StrutRuns<'a>: Iterator<Item = cosmic_text::LayoutRun<'a>> {
+    /// The strut of the run `next` last gave (zeros: none).
+    fn strut(&self) -> [f32; 3];
+}
+impl<'a> StrutRuns<'a> for cosmic_text::LayoutRunIter<'a> {
+    #[inline]
+    fn strut(&self) -> [f32; 3] {
+        self.last_strut()
+    }
+}
+/// A canvas's cached lines (`TextRaster::layout`) as runs, each with its
+/// strut.
+#[doc(hidden)]
+pub struct LaidRuns<'a> {
+    lines: std::slice::Iter<'a, LaidLine>,
+    strut: [f32; 3],
+}
+impl<'a> LaidRuns<'a> {
+    pub fn new(lines: &'a [LaidLine]) -> Self {
+        Self {
+            lines: lines.iter(),
+            strut: [0.; 3],
+        }
+    }
+}
+impl<'a> Iterator for LaidRuns<'a> {
+    type Item = cosmic_text::LayoutRun<'a>;
+    fn next(&mut self) -> Option<Self::Item> {
+        let line = self.lines.next()?;
+        self.strut = line.strut;
+        Some(line.run())
+    }
+}
+impl<'a> StrutRuns<'a> for LaidRuns<'a> {
+    fn strut(&self) -> [f32; 3] {
+        self.strut
+    }
+}
+/// Where each line's baseline is drawn, in whole device pixels from its
+/// text's top at a scale, as CSS lays a line out there (Blink's
+/// `FontHeight`, at the zoom a device scale is): its strut's ascent and
+/// descent each rounded to a pixel, the strut's leading split with the half
+/// above floored, the baseline that half and the ascent below the line's
+/// top, and as far again below that as layout put it below the strut's own
+/// place (a box reaching above the strut in a CSS line box: none in a line
+/// of text alone). A line as tall as its strut's ascent and descent (CSS's
+/// `normal`, which Chrome works out in device pixels, so a pixel more or
+/// less than this at 2x) has no leading. A run without a strut keeps its
+/// own baseline.
+///
+/// A line's strut is looked up only when its height or its baseline's place
+/// in it differs from the line before (in any text: a terminal's rows, a
+/// list's, are mostly one) and from the few placed before it (a list whose
+/// rows alternate a title and its detail); two struts of one height putting
+/// a baseline at exactly one place share a pixel.
+#[doc(hidden)]
+pub struct Baselines {
+    kept: Placed,
+}
+/// What `Baselines` last worked out, for lines of `height` with the baseline
+/// `offset` below their top at `scale`: a line's baseline, `less` above its
+/// own, `above` device pixels lower.
+#[derive(Clone, Copy)]
+struct Placed {
+    height: f32,
+    offset: f32,
+    scale: f32,
+    less: f32,
+    above: f32,
+}
+/// How many placements `Baselines` keeps, the last first.
+const KEPT: usize = 4;
+thread_local! {
+    static PLACED: [std::cell::Cell<Placed>; KEPT] = const {
+        [const {
+            std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., less: 0., above: 0. })
+        }; KEPT]
+    };
+}
+impl Default for Baselines {
+    fn default() -> Self {
+        Self {
+            kept: PLACED.with(|placed| placed[0].get()),
+        }
+    }
+}
+impl Baselines {
+    /// `run`'s baseline at `scale`, `runs` the iterator it came from.
+    #[inline]
+    pub fn of<'a>(
+        &mut self,
+        run: &cosmic_text::LayoutRun<'a>,
+        runs: &impl StrutRuns<'a>,
+        scale: f32,
+    ) -> f32 {
+        let offset = run.line_y - run.line_top;
+        let kept = self.kept;
+        if run.line_height != kept.height || offset != kept.offset || scale != kept.scale {
+            self.place(run.line_height, offset, runs.strut(), scale);
+        }
+        round_px((run.line_y - self.kept.less) * scale + self.kept.above)
+    }
+    #[cold]
+    #[inline(never)]
+    fn place(&mut self, height: f32, offset: f32, strut: [f32; 3], scale: f32) {
+        PLACED.with(|placed| {
+            // One placed before (not the last: `of` checked it), swapped
+            // with the last.
+            for kept in &placed[1..] {
+                let p = kept.get();
+                if p.height == height && p.offset == offset && p.scale == scale {
+                    kept.set(placed[0].get());
+                    placed[0].set(p);
+                    self.kept = p;
+                    return;
+                }
+            }
+            self.work_out(height, offset, strut, scale);
+            for i in (1..KEPT).rev() {
+                placed[i].set(placed[i - 1].get());
+            }
+            placed[0].set(self.kept);
+        });
+    }
+    /// The placement for lines of `height`, their baseline `offset` below
+    /// their top, at `scale`, from their strut.
+    #[inline(always)]
+    fn work_out(
+        &mut self,
+        height: f32,
+        offset: f32,
+        [ascent, descent, strut_height]: [f32; 3],
+        scale: f32,
+    ) {
+        let (less, above) = match strut_height > 0. {
+            // As the fork centres it (`LayoutRunIter`), so a line of text
+            // alone is exactly there.
+            true => {
+                let (a, d) = (round_px(ascent * scale), round_px(descent * scale));
+                let above = match strut_height == round_px(ascent) + round_px(descent) {
+                    true => a,
+                    false => floor_px((strut_height * scale - a - d) / 2.) + a,
+                };
+                ((strut_height - (ascent + descent)) / 2. + ascent, above)
+            }
+            false => (0., 0.),
+        };
+        self.kept = Placed {
+            height,
+            offset,
+            scale,
+            less,
+            above,
+        };
+    }
+}
+/// `x.round()` for a pixel coordinate (under 2^23), without the libm call
+/// x86-64's baseline makes of it: exact, halves away from zero.
+#[inline]
+fn round_px(x: f32) -> f32 {
+    let whole = x as i32 as f32;
+    match x - whole {
+        part if part >= 0.5 => whole + 1.,
+        part if part <= -0.5 => whole - 1.,
+        _ => whole,
+    }
+}
+/// `x.floor()` for a pixel coordinate (`round_px`).
+#[inline]
+fn floor_px(x: f32) -> f32 {
+    let whole = x as i32 as f32;
+    if x < whole { whole - 1. } else { whole }
+}
 /// A line of laid-out text: its index, baseline and glyphs, in points.
 #[doc(hidden)]
 pub struct LaidLine {
     pub line_i: usize,
     pub line_y: f32,
     pub glyphs: Vec<cosmic_text::LayoutGlyph>,
+    pub line_top: f32,
+    /// Its strut (`LayoutRunIter::last_strut`), from which the renderer
+    /// places its baseline (`Baselines`).
+    pub strut: [f32; 3],
 }
 impl LaidLine {
     /// It as a buffer's layout run (without its text or decorations).
@@ -1032,8 +1926,8 @@ impl LaidLine {
             glyphs: &self.glyphs,
             decorations: &[],
             line_y: self.line_y,
-            line_top: 0.,
-            line_height: 0.,
+            line_top: self.line_top,
+            line_height: self.strut[2],
             line_w: 0.,
         }
     }
@@ -1118,7 +2012,7 @@ impl CpuTextRaster {
                 }
             }
         }
-        (images, rich_decorations(&buffer, rich, &mut self.fonts))
+        (images, rich_decorations(&buffer, rich, &mut self.fonts, 1.))
     }
     /// Rasterize `text` at `size` in `font`, laid out in `width` by `height`:
     /// each glyph's position and image.
@@ -1131,7 +2025,8 @@ impl CpuTextRaster {
         font: &zgx::text_layout::FontStyle,
     ) -> Vec<(i32, i32, cosmic_text::SwashImage)> {
         let size = size.max(1.);
-        let mut buffer = Buffer::new_empty(Metrics::new(size, font.line_height.resolve(size)));
+        let line_height = line_pitch(&mut self.fonts, font, size);
+        let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
         buffer.set_size(wrap_width(Some(width)), Some(height));
         set_buffer_text(&mut self.fonts, &mut buffer, text, font, size);
         buffer.shape_until_scroll(&mut self.fonts, false);
@@ -1191,19 +2086,23 @@ impl CpuTextRaster {
             key,
             || {
                 let size = size.max(1.);
-                let mut buffer =
-                    Buffer::new_empty(Metrics::new(size, font.line_height.resolve(size)));
+                let line_height = line_pitch(fonts, font, size);
+                let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
                 buffer.set_size(wrap_width(Some(width)), Some(height));
                 set_buffer_text(fonts, &mut buffer, text, font, size);
                 buffer.shape_until_scroll(fonts, false);
-                buffer
-                    .layout_runs()
-                    .map(|run| LaidLine {
+                let mut runs = buffer.layout_runs();
+                let mut lines = Vec::new();
+                while let Some(run) = runs.next() {
+                    lines.push(LaidLine {
                         line_i: run.line_i,
                         line_y: run.line_y,
                         glyphs: run.glyphs.to_vec(),
-                    })
-                    .collect()
+                        line_top: run.line_top,
+                        strut: runs.strut(),
+                    });
+                }
+                lines.into()
             },
             |lines| {
                 text.len()
@@ -1502,6 +2401,48 @@ mod visual_line_tests {
     }
 
     #[test]
+    fn a_grapheme_where_the_direction_changes_ends_at_its_own_edge() {
+        let mut fonts = FontSystem::new();
+        // Right to left, `ABC` a run left to right in it: the space before
+        // it is the Hebrew run's, and the caret after it (before `A`) at the
+        // far side of `ABC`.
+        let content = "אב ABC גד";
+        let layout = ShapedText::new(&mut fonts, content, 18., Some(400.));
+        let lines = layout.line_carets(content).unwrap();
+        let line = &lines[0];
+        let count = content.graphemes(true).count();
+        assert_eq!(line.ends.len(), count);
+        let width = |i: usize| (line.ends[i] - line.carets[i]).abs();
+        let (space, c) = (2, 5);
+        assert!(width(space) > 1. && width(space) < 10., "{line:?}");
+        assert!(
+            (line.carets[space + 1] - line.carets[space]).abs() > 20.,
+            "the next caret is past ABC: {line:?}"
+        );
+        assert!(width(c) > 1. && width(c) < 20., "{line:?}");
+        // Within a run each grapheme ends at the next caret.
+        for i in [0, 1, 3, 4, 6, 7] {
+            assert!(
+                (line.ends[i] - line.carets[i + 1]).abs() < 0.01,
+                "{i}: {line:?}"
+            );
+        }
+        // Each grapheme's edges hold it alone: none overlap.
+        let mut spans: Vec<(f32, f32)> = (0..count)
+            .map(|i| {
+                (
+                    line.carets[i].min(line.ends[i]),
+                    line.carets[i].max(line.ends[i]),
+                )
+            })
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for pair in spans.windows(2) {
+            assert!(pair[0].1 <= pair[1].0 + 0.01, "{spans:?}");
+        }
+    }
+
+    #[test]
     fn every_lines_carets_come_from_one_walk_as_they_did_line_by_line() {
         let mut fonts = FontSystem::new();
         // Unwrapped lines, as they were (one by one, a wrapped text's lines
@@ -1794,11 +2735,12 @@ mod cache_weight_tests {
         assert!(
             weight > std::mem::size_of::<ShapedText>() + layout.text.len() + visible_glyph_bytes
         );
-        let prior_capacity = layout.line_offsets.capacity();
-        layout.line_offsets.reserve(2048);
+        let prior_capacity = layout.buffer.lines.capacity();
+        layout.buffer.lines.reserve(2048);
         assert_eq!(
             layout.cache_weight().unwrap() - weight,
-            (layout.line_offsets.capacity() - prior_capacity) * std::mem::size_of::<usize>()
+            (layout.buffer.lines.capacity() - prior_capacity)
+                * std::mem::size_of::<cosmic_text::BufferLine>()
         );
         let longer = ShapedText::new(&mut fonts, "alpha beta gamma\n".repeat(100), 18., Some(45.));
         assert!(longer.cache_weight().unwrap() > weight * 10);
@@ -1917,12 +2859,26 @@ pub fn rich_buffer(
     width: Option<f32>,
     height: Option<f32>,
 ) -> Buffer {
+    rich_buffer_with_ellipsis(fonts, rich, width, height).0
+}
+fn rich_buffer_with_ellipsis(
+    fonts: &mut FontSystem,
+    rich: &zgx::rich_text::RichText,
+    width: Option<f32>,
+    height: Option<f32>,
+) -> (Buffer, bool) {
     let Some(limit) = clamp(rich) else {
-        return rich_buffer_raw(fonts, rich, width, height, false);
+        return (rich_buffer_raw(fonts, rich, width, height, false), false);
     };
     let original = rich_buffer_raw(fonts, rich, width, None, false);
     let rows = Rows::of(original.layout_runs(), &original.lines, limit);
-    truncated(fonts, rich, width, limit, &rows).unwrap_or(original)
+    match truncated(fonts, rich, width, limit, &rows) {
+        Some(buffer) => (
+            buffer,
+            rich.options().overflow == zgx::text_layout::TextOverflow::Ellipsis,
+        ),
+        None => (original, false),
+    }
 }
 /// The lines a clamped or ellipsized text keeps at most (`rich_buffer`),
 /// or None for one that is neither.
@@ -2055,7 +3011,7 @@ pub(crate) fn truncated(
         {
             let mut buffer = Buffer::new_empty(Metrics::new(
                 run.font_size,
-                run.font.line_height.resolve(run.font_size),
+                line_pitch(fonts, &run.font, run.font_size),
             ));
             buffer.set_size(wrap_width(width), None);
             set_buffer_text(fonts, &mut buffer, "", &run.font, run.font_size);
@@ -2284,7 +3240,8 @@ pub(crate) fn plain_buffer_unshaped(
     recycled: Vec<cosmic_text::BufferLine>,
 ) -> Buffer {
     let size = font_size.max(1.);
-    let mut buffer = Buffer::new_empty(Metrics::new(size, font.line_height.resolve(size)));
+    let line_height = line_pitch(fonts, font, size);
+    let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
     buffer.lines = recycled;
     set_buffer_text(fonts, &mut buffer, text, font, size);
     buffer
@@ -2323,7 +3280,7 @@ fn rich_buffer_built<const BOX_SPANS: bool>(
 ) -> Buffer {
     let base = rich.runs().first();
     let size = base.map_or(1., |run| run.font_size.max(1.));
-    let line_height = base.map_or(1., |run| run.font.line_height.resolve(size));
+    let line_height = base.map_or(1., |run| line_pitch(fonts, &run.font, size));
     let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
     buffer.lines = recycled;
     let default_font = zgx::text_layout::FontStyle::default();
@@ -2381,7 +3338,7 @@ fn rich_buffer_built<const BOX_SPANS: bool>(
                 attributes = attributes.inline_box(box_at(boxes, run.range.start));
             }
         }
-        let mut line_height = run.font.line_height.resolve(run.font_size.max(1.));
+        let mut line_height = line_pitch(fonts, &run.font, run.font_size.max(1.));
         // A span that is a box of its own: its padding is its box's, around
         // its line height (CSS's inline-flex).
         if BOX_SPANS && run.font.features.is_box_span() {
@@ -2521,6 +3478,51 @@ mod rich_tests {
             "the two families differ: {regular} {geist}"
         );
         assert_eq!(medium, regular, "its own Book, not Geist's Medium");
+    }
+    /// A feed whose messages go through more scripts and feature sets than
+    /// six (DejaVu Sans's Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew
+    /// and Arabic, each plain and with tabular figures) makes each shape
+    /// plan once: with six kept, each message's words wanted the plans the
+    /// last ones had pushed out, and every word made one again.
+    #[test]
+    fn a_feed_in_many_scripts_makes_each_shape_plan_once() {
+        let mut fonts = bundled_test_fonts();
+        let words = [
+            "hello",
+            "καλημέρα",
+            "привет",
+            "բարեւ",
+            "გამარჯობა",
+            "שלום",
+            "مرحبا",
+        ];
+        let plain = FontStyle {
+            family: zgx::text_layout::FontFamily::Named("DejaVu Sans".into()),
+            ..Default::default()
+        };
+        let figures = FontStyle {
+            features: zgx::text_layout::FontFeatures::new([(*b"tnum", 1)]),
+            ..plain.clone()
+        };
+        let before = fonts.shape_plans_made();
+        let mut first = 0;
+        for message in 0..50 {
+            for font in [&plain, &figures] {
+                for word in words {
+                    // A word of its own each message (its figures take its
+                    // script), so none is one shaped before.
+                    let text = format!("{word}{message}");
+                    let _ = ShapedText::with_font(&mut fonts, text, 16., None, font);
+                }
+            }
+            if message == 0 {
+                first = fonts.shape_plans_made() - before;
+            }
+        }
+        // A plan for each script and feature set (and the figures' own
+        // left-to-right runs in Hebrew and Arabic), made by the first message.
+        assert!(first >= 2 * words.len(), "{first}");
+        assert_eq!(fonts.shape_plans_made() - before, first, "none made again");
     }
     #[test]
     fn one_line_ellipsis_cuts_inside_the_word_that_overflows() {
@@ -2909,6 +3911,266 @@ mod rich_tests {
         );
         assert_eq!(narrow.text(), content);
     }
+
+    #[test]
+    fn synthetic_ellipsis_never_panics_or_exposes_invalid_offsets() {
+        use zgx::text_layout::{TextAffinity, TextLayout, TextOptions, TextOverflow, TextPosition};
+        let mut fonts = bundled_test_fonts();
+        // Exercise:
+        // - 23-byte ASCII truncated at byte 21 -> synthetic `'…'` ends at 24 > 23 (live crash)
+        // - multi-byte UTF-8 (`'ô'`, `'é'`, CJK, ZWJ emoji) where `cut + 3` lands mid-char
+        // - ellipsis-only lines at ultra-narrow widths (single-line and multi-line)
+        // - RTL & mixed BiDi truncation
+        // - trailing U+001E editor break with ellipsis truncation
+        let cases = [
+            ("mention_target_file.txt", 1), // 23 bytes
+            ("café hôtel résumé naïve", 1),
+            ("aôbôcôdôeôfôgôhô", 1),
+            ("alpha βeta 👩‍💻 gamma δelta", 1),
+            ("中文测试文本截断边界", 1),
+            ("line one\nvery_long_second_line_here", 2),
+            ("line one\n\nline three overflow", 2),
+            ("שלום עולם ועוד מילים ארוכות", 1),
+            ("abc שלום עולם xyz overflow", 1),
+            ("truncated editor line\u{1e}", 1),
+        ];
+        let mut saw_oob_ellipsis = false;
+        let mut saw_midchar_ellipsis = false;
+        let mut saw_ellipsis_only = false;
+        for (content, clamp) in cases {
+            let rich = RichText::new(
+                content,
+                vec![TextRun {
+                    range: 0..content.len(),
+                    font: FontStyle {
+                        family: zgx::text_layout::FontFamily::from("DejaVu Sans"),
+                        ..Default::default()
+                    },
+                    font_size: 16.,
+                    ..Default::default()
+                }],
+            )
+            .unwrap()
+            .with_options(TextOptions {
+                overflow: TextOverflow::Ellipsis,
+                line_clamp: std::num::NonZeroU32::new(clamp),
+            });
+            let full_w = ShapedText::with_runs(&mut fonts, &rich, None).size().0;
+            // Sweep from ultra-narrow (ellipsis-only) up past full width (no truncation).
+            let mut widths: Vec<f32> = vec![1., 4., 12., 24., 40., 64., 96., 128., full_w + 40.];
+            // Dense sweep near full width so `cut = len - 1` or `len - 2` (`cut + 3 > len`) hits.
+            for step in 1..=25 {
+                let w = (full_w - step as f32 * 2.5).max(1.);
+                widths.push(w);
+            }
+            let boundaries: Vec<usize> = content
+                .grapheme_indices(true)
+                .map(|(i, _)| i)
+                .chain([content.len()])
+                .collect();
+            for width in widths {
+                let layout = ShapedText::with_runs(&mut fonts, &rich, Some(width));
+                let has_synth = layout
+                    .buffer
+                    .layout_runs()
+                    .flat_map(|r| r.glyphs)
+                    .any(|g| g.metadata == usize::MAX);
+                assert_eq!(layout.has_ellipsis, has_synth, "{content:?} w={width}");
+                for run in layout.buffer.layout_runs() {
+                    let offset = layout.line_offsets[run.line_i];
+                    if !run.glyphs.is_empty() && run.glyphs.iter().all(|g| g.metadata == usize::MAX)
+                    {
+                        saw_ellipsis_only = true;
+                    }
+                    for g in run.glyphs {
+                        if g.metadata == usize::MAX {
+                            let end = offset + g.end;
+                            if end > content.len() {
+                                saw_oob_ellipsis = true;
+                            } else if !content.is_char_boundary(end) {
+                                saw_midchar_ellipsis = true;
+                            }
+                        }
+                    }
+                }
+                // 1. line_carets (the live accessibility crash path)
+                let lines = layout.line_carets(content).expect("matching text");
+                for pair in lines.windows(2) {
+                    assert!(
+                        pair[0].range.end <= pair[1].range.start,
+                        "{content:?} w={width}: non-monotonic ranges {:?} {:?}",
+                        pair[0].range,
+                        pair[1].range
+                    );
+                }
+                for line in &lines {
+                    let slice = content.get(line.range.clone()).unwrap_or_else(|| {
+                        panic!(
+                            "{content:?} w={width}: invalid range {:?} (len {})",
+                            line.range,
+                            content.len()
+                        )
+                    });
+                    assert_eq!(
+                        line.carets.len(),
+                        slice.graphemes(true).count() + 1,
+                        "{content:?} w={width} {:?}",
+                        line.range
+                    );
+                    assert!(line.carets.iter().all(|x| x.is_finite()));
+                }
+                // 2. carets_x for every grapheme boundary + end
+                let xs = layout.carets_x(&boundaries);
+                assert_eq!(xs.len(), boundaries.len());
+                assert!(xs.iter().all(|x| x.is_finite()));
+                // 3. caret, caret_position, visual_line_range, visual_line_edge
+                for &at in &boundaries {
+                    for affinity in [TextAffinity::Before, TextAffinity::After] {
+                        let pos = TextPosition {
+                            byte_offset: at,
+                            affinity,
+                        };
+                        let rect = layout.caret_position(pos);
+                        assert!(
+                            rect.x.is_finite() && rect.y.is_finite() && rect.height.is_finite()
+                        );
+                        let (start, end) = layout.visual_line_range(pos);
+                        assert!(
+                            start.byte_offset <= end.byte_offset
+                                && end.byte_offset <= content.len()
+                                && content.is_char_boundary(start.byte_offset)
+                                && content.is_char_boundary(end.byte_offset),
+                            "{content:?} w={width} pos={pos:?} range=({start:?}, {end:?})"
+                        );
+                        for to_end in [false, true] {
+                            let edge = layout.visual_line_edge(pos, to_end);
+                            assert!(
+                                edge.byte_offset <= content.len()
+                                    && content.is_char_boundary(edge.byte_offset),
+                                "{content:?} w={width} edge={edge:?}"
+                            );
+                        }
+                    }
+                }
+                // 4. hit_test & hit_position across left, middle, ellipsis, right edge, below
+                let (w_size, h_size) = layout.size();
+                for y in [-5., 1., h_size * 0.5, h_size - 1., h_size + 20.] {
+                    for x in [-10., 0., w_size * 0.5, w_size - 2., w_size, w_size + 50.] {
+                        if let Some(hit) = layout.hit_test(x, y) {
+                            assert!(
+                                hit.byte_index <= content.len()
+                                    && content.is_char_boundary(hit.byte_index),
+                                "{content:?} w={width} hit({x},{y})={hit:?}"
+                            );
+                            if has_synth {
+                                // Must never point past the last visible real character.
+                                let max_real = lines.last().map_or(0, |l| l.range.end);
+                                assert!(
+                                    hit.byte_index <= max_real,
+                                    "{content:?} w={width} hit({x},{y})={} > max_real={max_real}",
+                                    hit.byte_index
+                                );
+                            }
+                        }
+                    }
+                }
+                // 5. selection & inline_boxes
+                for rect in layout.selection(0..content.len()) {
+                    assert!(rect.x.is_finite() && rect.width >= 0.);
+                }
+                assert!(layout.inline_boxes().is_empty());
+            }
+        }
+        assert!(saw_oob_ellipsis, "test must exercise end > text.len()");
+        assert!(
+            saw_midchar_ellipsis,
+            "test must exercise end inside multi-byte UTF-8 char"
+        );
+        assert!(
+            saw_ellipsis_only,
+            "test must exercise ellipsis-only visual line"
+        );
+    }
+
+    #[test]
+    fn literal_ellipsis_in_source_text_stays_intact() {
+        use zgx::text_layout::{TextLayout, TextOptions, TextOverflow, TextPosition};
+        let mut fonts = bundled_test_fonts();
+        let content = "Wait… more";
+        let make_rich = |options| {
+            RichText::new(
+                content,
+                vec![TextRun {
+                    range: 0..content.len(),
+                    font: FontStyle {
+                        family: zgx::text_layout::FontFamily::from("DejaVu Sans"),
+                        ..Default::default()
+                    },
+                    font_size: 16.,
+                    ..Default::default()
+                }],
+            )
+            .unwrap()
+            .with_options(options)
+        };
+        // Non-truncated literal `'…'` even with TextOverflow::Ellipsis enabled.
+        let full = ShapedText::with_runs(
+            &mut fonts,
+            &make_rich(TextOptions {
+                overflow: TextOverflow::Ellipsis,
+                line_clamp: std::num::NonZeroU32::new(1),
+            }),
+            Some(500.),
+        );
+        assert!(!full.has_ellipsis);
+        let lines = full.line_carets(content).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].range, 0..content.len());
+        assert_eq!(full.hit_position(500., 4.).byte_offset, content.len());
+        let after_literal = "Wait…".len();
+        let caret_after = TextLayout::caret(&full, after_literal);
+        let caret_before = TextLayout::caret(&full, "Wait".len());
+        assert!(caret_after.x > caret_before.x);
+        assert_eq!(
+            full.visual_line_range(TextPosition::default())
+                .1
+                .byte_offset,
+            content.len()
+        );
+        // Truncated right after the literal `'…'` -> `"Wait……"` (literal + synthetic).
+        // Clicking past the synthetic `'…'` clamps to after the literal `'…'`, not before it.
+        let w_with_two = ShapedText::with_runs(
+            &mut fonts,
+            &RichText::new(
+                "Wait……",
+                vec![TextRun {
+                    range: 0.."Wait……".len(),
+                    font: FontStyle {
+                        family: zgx::text_layout::FontFamily::from("DejaVu Sans"),
+                        ..Default::default()
+                    },
+                    font_size: 16.,
+                    ..Default::default()
+                }],
+            )
+            .unwrap(),
+            None,
+        )
+        .size()
+        .0;
+        let truncated = ShapedText::with_runs(
+            &mut fonts,
+            &make_rich(TextOptions {
+                overflow: TextOverflow::Ellipsis,
+                line_clamp: std::num::NonZeroU32::new(1),
+            }),
+            Some(w_with_two + 1.),
+        );
+        assert!(truncated.has_ellipsis);
+        let lines = truncated.line_carets(content).unwrap();
+        assert_eq!(lines[0].range, 0..after_literal);
+        assert_eq!(truncated.hit_position(500., 4.).byte_offset, after_literal);
+    }
 }
 
 #[cfg(test)]
@@ -3080,31 +4342,73 @@ pub fn run_at(rich: &zgx::rich_text::RichText, index: usize) -> usize {
     runs.partition_point(|run| run.range.end <= index)
         .min(runs.len().saturating_sub(1))
 }
+/// A decoration line's thickness in device pixels at `scale`, as Blink
+/// resolves it (`TextDecorationThickness::Resolve`, at least a pixel:
+/// `TextDecorationInfo::ComputeThickness`): `None`, CSS's `auto`, a tenth of
+/// the font size; a length, rounded to whole pixels.
+fn line_thickness(thickness: Option<f32>, font_size: f32, scale: f32) -> f32 {
+    match thickness {
+        None => font_size * scale / 10.,
+        Some(points) => round_px(points * scale),
+    }
+    .max(1.)
+}
+/// How far below the baseline, in device pixels, an underline `thick`
+/// device pixels thick starts (Blink's `ComputeUnderlineOffsetAuto`):
+/// unset, a gap of a pixel, or half its thickness where that is more; a
+/// set offset rounded, with no gap.
+fn underline_below(offset: Option<f32>, thick: f32, scale: f32) -> f32 {
+    match offset {
+        None => (thick / 2.).ceil().max(1.),
+        Some(points) => round_px(points * scale),
+    }
+}
+/// A line's box in points from `top` and `thick`, both in device pixels at
+/// `scale`, on whole rows as Blink fills it (`SnapYAxis`): its top on the
+/// nearest pixel, its thickness rounded down, a pixel at least.
+fn line_rows(left: f32, width: f32, top: f32, thick: f32, scale: f32) -> Rect {
+    Rect::new(
+        left,
+        floor_px(top + 0.5) / scale,
+        width,
+        floor_px(thick).max(1.) / scale,
+    )
+}
 /// A plain text node's underline (`FontStyle::underline`): a line under
-/// each laid-out line's glyphs, drawn in the text's colour.
+/// each laid-out line's glyphs, drawn in the text's colour, where CSS's
+/// `text-decoration: underline` draws it at `scale`: as thick as `auto`
+/// and below each line's baseline as glyphs are drawn on it
+/// (`Baselines`).
 pub fn plain_underlines<'a>(
-    runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
+    mut runs: impl StrutRuns<'a>,
     font_size: f32,
     underline: zgx::text_layout::TextUnderline,
+    scale: f32,
 ) -> Vec<RichDecoration> {
-    let below = underline.offset().unwrap_or(font_size * 0.1);
-    runs.filter_map(|line| {
+    let thick = line_thickness(None, font_size, scale);
+    let below = underline_below(underline.offset(), thick, scale);
+    let mut baselines = Baselines::default();
+    let mut out = Vec::new();
+    while let Some(line) = runs.next() {
+        let baseline = baselines.of(&line, &runs, scale);
         let (left, right) = line
             .glyphs
             .iter()
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, r), g| {
                 (l.min(g.x), r.max(g.x + g.w))
             });
-        (right > left).then(|| RichDecoration {
-            bounds: Rect::new(left, line.line_y + below, right - left, 1.),
-            color: zgx::scene::Color(255, 255, 255, 255),
-            background: false,
-            radius: 0.,
-            run: 0,
-            strike: false,
-        })
-    })
-    .collect()
+        if right > left {
+            out.push(RichDecoration {
+                bounds: line_rows(left, right - left, baseline + below, thick, scale),
+                color: zgx::scene::Color(255, 255, 255, 255),
+                background: false,
+                radius: 0.,
+                run: 0,
+                strike: false,
+            });
+        }
+    }
+    out
 }
 /// The background `output` has for the run before `index` that a wash of
 /// `run`'s (`bounds`, `color`, `radius`) joins: on its line, touching it,
@@ -3151,7 +4455,7 @@ fn box_span_above(
     glyph: &cosmic_text::LayoutGlyph,
 ) -> f32 {
     let size = glyph.font_size;
-    let height = run.font.line_height.resolve(run.font_size);
+    let height = line_pitch(fonts, &run.font, run.font_size);
     let (ascent, descent) =
         fonts
             .get_font(glyph.font_id, glyph.font_weight)
@@ -3169,18 +4473,31 @@ pub fn rich_decorations(
     buffer: &Buffer,
     rich: &zgx::rich_text::RichText,
     fonts: &mut FontSystem,
+    scale: f32,
 ) -> Vec<RichDecoration> {
-    rich_decorations_in(buffer.layout_runs(), &line_starts(buffer), rich, fonts)
+    rich_decorations_in(
+        buffer.layout_runs(),
+        &line_starts(buffer),
+        rich,
+        fonts,
+        scale,
+    )
 }
 /// `rich_decorations` over any laid-out runs, given where each line starts.
 pub fn rich_decorations_in<'a>(
-    runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
+    mut runs: impl StrutRuns<'a>,
     starts: &[usize],
     rich: &zgx::rich_text::RichText,
     fonts: &mut FontSystem,
+    scale: f32,
 ) -> Vec<RichDecoration> {
     let mut output = Vec::new();
-    for line in runs {
+    let mut baselines = Baselines::default();
+    while let Some(line) = runs.next() {
+        // Lines go under and through glyphs as they are drawn: from the
+        // line's baseline on its whole device pixel, worked out for a line
+        // that has one.
+        let mut drawn = None;
         let start = starts[line.line_i];
         for (index, run) in rich.runs().iter().enumerate() {
             if run.background.is_none() && run.underline.is_none() && run.strikethrough.is_none() {
@@ -3234,7 +4551,7 @@ pub fn rich_decorations_in<'a>(
                     let bounds = if let Some(above) = box_above {
                         // A box of its own (inline-flex): its line height
                         // and padding, about its baseline as CSS has them.
-                        let height = run.font.line_height.resolve(run.font_size);
+                        let height = line_pitch(fonts, &run.font, run.font_size);
                         let top = line.line_y - above;
                         Rect::new(left, top, right - left, height + 2. * run.padding[1])
                     } else if run.padding != [0.; 2] || run.radius > 0. {
@@ -3274,21 +4591,32 @@ pub fn rich_decorations_in<'a>(
                 } else {
                     (left, right)
                 };
-                for (decoration, y, strike) in [
-                    (
-                        run.underline,
-                        line.line_y
-                            + run
-                                .underline
-                                .and_then(|d| d.offset_px())
-                                .unwrap_or(run.font_size * 0.1),
-                        false,
-                    ),
-                    (run.strikethrough, line.line_y - run.font_size * 0.3, true),
-                ] {
+                for (decoration, strike) in [(run.underline, false), (run.strikethrough, true)] {
                     if let Some(style) = decoration {
+                        let baseline =
+                            *drawn.get_or_insert_with(|| baselines.of(&line, &runs, scale));
+                        let thick = line_thickness(Some(style.thickness()), run.font_size, scale);
+                        // An underline below the baseline (Blink's
+                        // `ComputeUnderlineOffsetAuto`); a line-through
+                        // centred two thirds down the font's ascent, in whole
+                        // pixels (`ComputeLineThroughLineData`).
+                        let top = if strike {
+                            let ascent = glyphs
+                                .clone()
+                                .next()
+                                .and_then(|g| {
+                                    let font = fonts.get_font(g.font_id, g.font_weight)?;
+                                    let m = font.metrics();
+                                    Some(m.ascent / f32::from(m.units_per_em.max(1)))
+                                })
+                                .unwrap_or(0.9);
+                            let ascent = round_px(ascent * run.font_size * scale);
+                            baseline - ascent / 3. - thick / 2.
+                        } else {
+                            baseline + underline_below(style.offset_px(), thick, scale)
+                        };
                         output.push(RichDecoration {
-                            bounds: Rect::new(left, y, right - left, style.thickness()),
+                            bounds: line_rows(left, right - left, top, thick, scale),
                             color: style.color.unwrap_or(run.color),
                             background: false,
                             radius: 0.,
@@ -3377,7 +4705,7 @@ mod wash_tests {
     fn washes(rich: &RichText) -> Vec<Rect> {
         let mut fonts = FontSystem::new();
         let buffer = rich_buffer(&mut fonts, rich, Some(600.), None);
-        rich_decorations(&buffer, rich, &mut fonts)
+        rich_decorations(&buffer, rich, &mut fonts, 1.)
             .into_iter()
             .filter(|d| d.background)
             .map(|d| d.bounds)
@@ -3409,7 +4737,7 @@ mod wash_tests {
             .unwrap();
             let mut fonts = FontSystem::new();
             let buffer = rich_buffer(&mut fonts, &rich, Some(600.), None);
-            rich_decorations(&buffer, &rich, &mut fonts)
+            rich_decorations(&buffer, &rich, &mut fonts, 1.)
                 .into_iter()
                 .filter(|d| !d.background && d.run == 1)
                 .map(|d| d.bounds.x)
@@ -3540,7 +4868,7 @@ mod wash_tests {
             let buffer = rich_buffer(fonts, &rich, None, None);
             let run = buffer.layout_runs().next().unwrap();
             let g = run.glyphs.iter().find(|g| g.start == 2).unwrap();
-            let ul = rich_decorations(&buffer, &rich, fonts)
+            let ul = rich_decorations(&buffer, &rich, fonts, 1.)
                 .into_iter()
                 .find(|d| !d.background && d.run == 1)
                 .unwrap();
@@ -3574,6 +4902,373 @@ mod wash_tests {
         assert!(
             ((cul_x - pul_x) - 21.).abs() < 0.75 && (cul_w - pul_w).abs() < 0.75,
             "underline skips 21pt lead and 7pt trail: plain=({pul_x},{pul_w}) both=({cul_x},{cul_w})"
+        );
+    }
+}
+
+#[cfg(test)]
+mod line_pitch_tests {
+    use super::*;
+    use zgx::text_layout::{FontFamily, FontStyle, LineHeight};
+
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+
+    /// `normal` is the face's own pitch, as Chrome gives CSS's: these are
+    /// the heights Chrome lays a line of each out at.
+    #[test]
+    fn line_pitch_is_the_fonts_own() {
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        let geist = FontStyle {
+            family: FontFamily::Named("Geist".into()),
+            ..Default::default()
+        };
+        // Geist's ascent, descent and gap (1.005, 0.295 and 0 em), each
+        // rounded: 13 is 13 + 4, not 13 × 1.4 rounded up (19).
+        for (size, pitch) in [
+            (12., 16.),
+            (13., 17.),
+            (14., 18.),
+            (16., 21.),
+            (20., 26.),
+            (28., 36.),
+        ] {
+            assert_eq!(
+                line_pitch(&mut fonts, &geist, size),
+                pitch,
+                "Geist at {size}"
+            );
+        }
+        // At 2x each metric rounds to a whole device pixel, as Chrome's do
+        // laying out at the device's scale: 12 px is 12.06 + 3.54 device
+        // pixels doubled, 24 + 7 = 31, half 15.5 points; 1x's 16 doubled
+        // would be 32. Chrome's own at 2x: 31, 34, 47 and 73.
+        let at_2x = FontStyle {
+            line_height: LineHeight::normal_at(2.),
+            ..geist.clone()
+        };
+        for (size, pitch) in [(12., 15.5), (13., 17.), (18., 23.5), (28., 36.5)] {
+            assert_eq!(
+                line_pitch(&mut fonts, &at_2x, size),
+                pitch,
+                "Geist at {size}, 2x"
+            );
+        }
+        // Not kept as 1x's, nor 1x's as it.
+        assert_eq!(line_pitch(&mut fonts, &geist, 12.), 16.);
+        let set = FontStyle {
+            line_height: LineHeight::px(30.),
+            ..geist
+        };
+        assert_eq!(
+            line_pitch(&mut fonts, &set, 13.),
+            30.,
+            "a set height stands"
+        );
+    }
+
+    /// Each line's baseline is drawn where Chrome lays it out, at 1x and
+    /// 2x (the parity harness's text scenes, Chrome's numbers): Geist's
+    /// ascent and descent (1.005 and 0.295 em) rounded in device pixels,
+    /// the half leading above floored. Centred unrounded, as before, 13 px
+    /// in a 20 px line was drawn at 15, Chrome's 14.
+    #[test]
+    fn a_baseline_is_drawn_where_chrome_lays_it_out() {
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        let geist = |line: Option<f32>| FontStyle {
+            family: FontFamily::Named("Geist".into()),
+            line_height: line.map_or(LineHeight::default(), LineHeight::px),
+            ..Default::default()
+        };
+        // Size, line height (`None`: normal), scale, and the first
+        // baseline from the text's top in device pixels.
+        for (size, line, scale, baseline) in [
+            (13., Some(20.), 1., 14.),
+            (11., Some(16.), 1., 12.),
+            (15., Some(22.), 1., 16.),
+            (13., Some(20.), 2., 29.),
+            (32., Some(40.), 2., 62.),
+            (24., Some(30.), 2., 47.),
+            (20., Some(26.), 2., 40.),
+            (13., None, 1., 13.),
+            (18., None, 2., 36.),
+        ] {
+            let laid = ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(line));
+            assert_eq!(
+                laid.drawn_baselines(scale)[0],
+                baseline,
+                "{size} px in {line:?} at {scale}x"
+            );
+        }
+        // A second line one line height below the first.
+        let two = ShapedText::with_font(&mut fonts, "Quartz\nQuartz", 15., None, &geist(Some(22.)));
+        assert_eq!(two.drawn_baselines(1.), [16., 38.]);
+        // Texts of five styles in turn, more than `Baselines` keeps: each
+        // its own baseline whichever was placed before it.
+        let styles = [(13., 20.), (11., 16.), (15., 22.), (13., 17.), (20., 26.)];
+        let alone: Vec<f32> = styles
+            .iter()
+            .map(|&(size, line)| {
+                ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(Some(line)))
+                    .drawn_baselines(1.)[0]
+            })
+            .collect();
+        for round in 0..3 {
+            for (i, &(size, line)) in styles.iter().enumerate().skip(round % 2) {
+                let laid =
+                    ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(Some(line)));
+                assert_eq!(laid.drawn_baselines(1.)[0], alone[i], "{size} in {line}");
+            }
+        }
+    }
+
+    /// A kept pitch answers every copy of a style, its family named by
+    /// any allocation of the name, and is forgotten when a face is added.
+    #[test]
+    fn a_kept_pitch_is_the_familys_by_name() {
+        let mut fonts = FontSystem::new();
+        let named = |name: &str| FontStyle {
+            family: FontFamily::Named(name.into()),
+            ..Default::default()
+        };
+        let before = line_pitch(&mut fonts, &named("Geist"), 13.);
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        assert_eq!(line_pitch(&mut fonts, &named("Geist"), 13.), 17.);
+        assert_ne!(before, 17., "Geist itself only once installed");
+        let style = named("Geist");
+        for copy in [style.clone(), named("Geist"), style] {
+            assert_eq!(line_pitch(&mut fonts, &copy, 13.), 17.);
+            assert_eq!(line_pitch(&mut fonts, &copy, 20.), 26.);
+        }
+    }
+
+    /// SF's run widths are Chrome's at every size: its tracking table
+    /// (`trak`) applies at the text's size, as HarfBuzz applies it where
+    /// Chrome shapes (0 at 12 px, -12/2048 em a glyph at 13, -46 at 20, +6
+    /// at 24). Untracked, only 12 px was Chrome's: 16 px was 6.25 px wider
+    /// over these 20 glyphs, 24 px 1.39 narrower. (Chrome's widths, the
+    /// parity harness's `line_height_system`, glyph 20's left edge less
+    /// glyph 0's.)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sf_advances_are_chromes_at_every_size() {
+        let mut fonts = crate::font_cache::system_fonts();
+        for (size, chrome) in [
+            (12., 121.25),
+            (13., 129.828_13),
+            (14., 138.453_13),
+            (16., 155.421_88),
+            (20., 187.1875),
+            (24., 219.265_63),
+        ] {
+            let run = ShapedText::new(&mut fonts, "System font at norma", size, None);
+            let width = run.size().0;
+            assert!(
+                (width - chrome).abs() < 0.05,
+                "SF at {size}: {width}, Chrome {chrome}"
+            );
+        }
+    }
+
+    /// The system's interface face (SF) and Chrome's adjusted Helvetica, at
+    /// Chrome's heights for `system-ui` and `Helvetica`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn line_pitch_on_macos_is_chromes() {
+        let mut fonts = crate::font_cache::system_fonts();
+        let system = FontStyle::default();
+        for (size, pitch) in [
+            (12., 15.),
+            (13., 16.),
+            (14., 17.),
+            (16., 18.),
+            (20., 23.),
+            (28., 33.),
+        ] {
+            assert_eq!(line_pitch(&mut fonts, &system, size), pitch, "SF at {size}");
+        }
+        // At 2x, Chrome's `system-ui` heights: 28, 30, 33, 38, 47 and 56
+        // device pixels, each metric rounded there.
+        let at_2x = FontStyle {
+            line_height: LineHeight::normal_at(2.),
+            ..FontStyle::default()
+        };
+        for (size, pitch) in [
+            (12., 14.),
+            (13., 15.),
+            (14., 16.5),
+            (16., 19.),
+            (20., 23.5),
+            (24., 28.),
+        ] {
+            assert_eq!(
+                line_pitch(&mut fonts, &at_2x, size),
+                pitch,
+                "SF at {size}, 2x"
+            );
+        }
+        let helvetica = FontStyle {
+            family: FontFamily::Named("Helvetica".into()),
+            ..Default::default()
+        };
+        for (size, pitch) in [(13., 15.), (16., 18.), (32., 37.)] {
+            assert_eq!(
+                line_pitch(&mut fonts, &helvetica, size),
+                pitch,
+                "Helvetica at {size}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod hinted_outline_tests {
+    use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache};
+
+    /// A glyph drawn at each subpixel place from the outline it was scaled
+    /// and hinted to once (`SwashCache`'s hinted outlines) is what scaling,
+    /// hinting and drawing it at that place by itself gives, pixel for pixel:
+    /// in a hinted face (DejaVu Sans) and one without hints (Geist).
+    #[test]
+    fn each_place_is_drawn_from_one_hinted_outline_as_by_itself() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec());
+        db.load_font_data(
+            include_bytes!("../../zgx-gpu/tests/fonts/Geist-500-subset.ttf").to_vec(),
+        );
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let (mut kept, mut each) = (SwashCache::new(), SwashCache::new());
+        each.keep_hinted(false);
+        let mut drawn = 0;
+        for family in ["DejaVu Sans", "Geist"] {
+            for size in [11., 13., 14.5, 17., 24.] {
+                let mut buffer = Buffer::new_empty(Metrics::new(size, size * 1.4));
+                let attrs = Attrs::new().family(Family::Name(family));
+                buffer.set_text("Rag Hamburgefonts, 0.5%!", &attrs, Shaping::Advanced, None);
+                buffer.shape_until_scroll(&mut fonts, false);
+                for run in buffer.layout_runs() {
+                    for glyph in run.glyphs {
+                        for x in [0., 0.25, 0.5, 0.75, 0.1] {
+                            for scale in [1., 2.] {
+                                let key = glyph.physical((x, 0.), scale).cache_key;
+                                let a = kept.get_image_uncached(&mut fonts, key);
+                                let b = each.get_image_uncached(&mut fonts, key);
+                                let same = match (&a, &b) {
+                                    (Some(a), Some(b)) => {
+                                        drawn += 1;
+                                        a.data == b.data
+                                            && a.placement.left == b.placement.left
+                                            && a.placement.top == b.placement.top
+                                            && a.placement.width == b.placement.width
+                                            && a.placement.height == b.placement.height
+                                            && a.content == b.content
+                                    }
+                                    (None, None) => true,
+                                    _ => false,
+                                };
+                                assert!(same, "{family} at {size}, {x} and {scale}x: {key:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(drawn > 1000, "{drawn} glyphs drawn");
+        assert!(kept.hinted().0 > 0, "outlines kept");
+        assert_eq!(each.hinted(), (0, 0), "none kept when off");
+    }
+}
+
+/// A text's width as Blink lays it out (`zgx::text_layout::layout_width`).
+pub(crate) use zgx::text_layout::layout_width;
+
+/// A clamped or ellipsized text's width (`layout_width`): measured at each
+/// width of its own, never held over a range, so within its room it is
+/// Blink's as an unwrapped text's is; only a rounding past its room's edge
+/// is left out.
+pub(crate) fn clamped_width(width: f32, room: Option<f32>) -> f32 {
+    let rounded = layout_width(width, None);
+    match room {
+        Some(room) if rounded > room => width,
+        _ => rounded,
+    }
+}
+
+/// The width and height `buffer`'s lines take.
+fn runs_size(buffer: &Buffer) -> (f32, f32) {
+    buffer.layout_runs().fold((0_f32, 0_f32), |(w, h), run| {
+        (w.max(run.line_w), h.max(run.line_top + run.line_height))
+    })
+}
+
+#[cfg(test)]
+mod chrome_contrast_tables {
+    use super::{ChromeText, chrome_contrast_table, scale255};
+
+    /// Skia's `SkTMaskGamma_build_correcting_lut` for luminance class
+    /// `class`: gamma `None` for sRGB's curve, else a power.
+    fn skia_table(gamma: Option<f32>, contrast: f32, class: u8) -> [u8; 256] {
+        // `SkColorSpaceLuminance`.
+        let to_luma = |c: f32| match gamma {
+            None if c <= 0.04045 => c / 12.92,
+            None => ((c + 0.055) / 1.055).powf(2.4),
+            Some(gamma) => c.powf(gamma),
+        };
+        let from_luma = |l: f32| match gamma {
+            None if l <= 0.0031308 => l * 12.92,
+            None => 1.055 * l.powf(1. / 2.4) - 0.055,
+            Some(gamma) => l.powf(1. / gamma),
+        };
+        // `sk_float_round2int`.
+        let round = |v: f32| (v + 0.5).floor().clamp(0., 255.) as u8;
+        // The class's luminance, and the ground it is drawn against.
+        let src = f32::from(scale255(class)) / 255.;
+        let dst = 1. - src;
+        let (lin_src, lin_dst) = (to_luma(src), to_luma(dst));
+        let adjusted = contrast * lin_dst;
+        let mut table = [0_u8; 256];
+        for (a, out) in (0_u8..=255).zip(table.iter_mut()) {
+            let raw = f32::from(a) / 255.;
+            let srca = raw + (1. - raw) * adjusted * raw;
+            *out = if (src - dst).abs() < 1. / 256. {
+                round(255. * srca)
+            } else {
+                let lin_out = lin_src * srca + (1. - srca) * lin_dst;
+                round(255. * (from_luma(lin_out) - dst) / (src - dst))
+            };
+        }
+        table
+    }
+
+    #[test]
+    fn the_tables_are_skias() {
+        for class in 0..8 {
+            assert_eq!(
+                *chrome_contrast_table(class, ChromeText::Windows),
+                skia_table(None, 1., class),
+                "Windows, class {class}"
+            );
+            assert_eq!(
+                *chrome_contrast_table(class, ChromeText::Linux),
+                skia_table(Some(1.2), 0.2, class),
+                "Linux, class {class}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_class_is_its_bits_through_a_byte() {
+        assert_eq!(
+            (0..8).map(scale255).collect::<Vec<_>>(),
+            [0, 36, 73, 109, 146, 182, 219, 255]
         );
     }
 }

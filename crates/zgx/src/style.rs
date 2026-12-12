@@ -578,6 +578,91 @@ impl Styles {
         self.set
     }
 }
+/// A style's value as a view holds it ([`Styles::read`]).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StyleRead {
+    /// Points, or a plain number (`opacity`, `grow`, a weight).
+    Num(f32),
+    /// A percentage of the containing block, as a fraction (`0.5`).
+    Percent(f32),
+    Color(crate::scene::Color),
+    Bool(bool),
+}
+impl Styles {
+    /// The style a script names `name` (`"w"`, `"bg"`, `"pt"`…) as set
+    /// here, where it is one a view holds as it was given: sizes, padding
+    /// and margins (a side, or all four when they agree), the gap, growing
+    /// and shrinking, colours, text size and weight, corner radius,
+    /// border, opacity, wrapping and the colour filters. `None` where it
+    /// isn't set here, is bound to a theme's token, or is held otherwise
+    /// (what reading back a native element's own style gives a filter).
+    #[doc(hidden)]
+    pub fn read(&self, name: &str) -> Option<StyleRead> {
+        use StyleRead::{Bool, Color, Num, Percent};
+        let f = &self.fields;
+        let num = |v: Opt32| v.get().map(Num);
+        let side = |insets: Option<crate::scene::Insets>, sides: u8, want: u8| {
+            let insets = insets?;
+            let sides = if sides == 0 { 15 } else { sides };
+            if sides & want != want {
+                return None;
+            }
+            let values: Vec<f32> = [
+                (1, insets.top),
+                (2, insets.right),
+                (4, insets.bottom),
+                (8, insets.left),
+            ]
+            .into_iter()
+            .filter(|(bit, _)| want & bit != 0)
+            .map(|(_, v)| v)
+            .collect();
+            values
+                .iter()
+                .all(|v| *v == values[0])
+                .then(|| Num(values[0]))
+        };
+        let pad = |want| side(f.padding, f.padding_sides, want);
+        let margin = |want| side(f.margin, f.margin_sides, want);
+        match name {
+            "w" => num(f.width).or_else(|| f.width_percent.get().map(|p| Percent(p / 100.))),
+            "h" => num(f.height).or_else(|| f.height_percent.get().map(|p| Percent(p / 100.))),
+            "p" => pad(15),
+            "px" => pad(10),
+            "py" => pad(5),
+            "pt" => pad(1),
+            "pr" => pad(2),
+            "pb" => pad(4),
+            "pl" => pad(8),
+            "m" => margin(15),
+            "mx" => margin(10),
+            "my" => margin(5),
+            "mt" => margin(1),
+            "mr" => margin(2),
+            "mb" => margin(4),
+            "ml" => margin(8),
+            "gap" => num(f.gap),
+            "grow" => num(f.flex_grow),
+            "shrink" => num(f.flex_shrink),
+            "bg" => f.background.map(Color),
+            "color" => f.text_color.map(Color),
+            "border_color" => f.border_color.map(Color),
+            "text_size" => num(f.text_size),
+            "weight" => f.font_weight.map(|w| Num(f32::from(w))),
+            "rounded" => num(f.radius),
+            "border" => num(f.border_width),
+            "opacity" => num(f.opacity),
+            "wrap" => f.text_wrap.map(Bool),
+            "clip" => f.clip.map(Bool),
+            "italic" => self.overflow().italic.map(Bool),
+            "brightness" => num(self.overflow().brightness),
+            "contrast" => num(self.overflow().contrast),
+            "saturate" => num(self.overflow().saturate),
+            _ => None,
+        }
+    }
+}
 impl Styles {
     /// Whether `self` and `other` are equal but for their box fields (width,
     /// height, their percentages and margins: what a growing bar changes),
@@ -739,6 +824,16 @@ pub(crate) struct ColdStyles {
     pub(crate) z: Option<i32>,
     /// `Styled::corner_curve`.
     pub(crate) corner_curve: Option<crate::decoration::CornerCurve>,
+    /// `Styled::bg_clip`, `bg_origin`, `bg_size`, `bg_position`,
+    /// `bg_repeat` and `bg_attachment`.
+    pub(crate) background: crate::decoration::CssBackground,
+    /// `Styled::bg_layers`.
+    pub(crate) background_layers: Option<std::sync::Arc<[crate::decoration::LayerStyle]>>,
+    /// `Styled::border_image`.
+    pub(crate) border_image: Option<crate::decoration::LayerPaint>,
+    /// `Styled::border_image_slice`, `border_image_width` and
+    /// `border_image_repeat`.
+    pub(crate) border_image_css: crate::decoration::CssBorderImage,
     /// `Styled::display_contents`.
     pub(crate) display_contents: bool,
     /// `Styled::sticky_top`.
@@ -778,6 +873,10 @@ pub(crate) struct LayerStyles {
     pub(crate) text: Option<crate::decoration::Gradient>,
     /// `Styled::drop_shadow`.
     pub(crate) drop_shadow: Option<crate::scene::DropShadow>,
+    /// `Styled::css_filter`, as given (the DOM writes it).
+    pub(crate) css_filter: Option<crate::decoration::CssFilter>,
+    /// `Styled::css_clip_path`.
+    pub(crate) clip_path: Option<crate::decoration::CssClipPath>,
 }
 impl ColdStyles {
     /// What paints it as a layer, to set one.
@@ -795,6 +894,15 @@ impl ColdStyles {
     /// `Styled::drop_shadow`.
     pub(crate) fn drop_shadow(&self) -> Option<crate::scene::DropShadow> {
         self.layers.as_ref()?.drop_shadow
+    }
+    /// `Styled::css_filter`.
+    #[cfg(feature = "dom")]
+    pub(crate) fn css_filter(&self) -> Option<&crate::decoration::CssFilter> {
+        self.layers.as_ref()?.css_filter.as_ref()
+    }
+    /// `Styled::css_clip_path`.
+    pub(crate) fn clip_path(&self) -> Option<&crate::decoration::CssClipPath> {
+        self.layers.as_ref()?.clip_path.as_ref()
     }
 }
 /// How an image sits in its box: `Styled::object_fit` and `object_position`.
@@ -1029,6 +1137,23 @@ impl RareStyles {
             if theirs.corner_curve.is_some() {
                 mine.corner_curve = theirs.corner_curve;
             }
+            let (bg, theirs_bg) = (&mut mine.background, &theirs.background);
+            bg.clip = theirs_bg.clip.or(bg.clip);
+            bg.origin = theirs_bg.origin.or(bg.origin);
+            bg.size = theirs_bg.size.or(bg.size);
+            bg.position = theirs_bg.position.or(bg.position);
+            bg.repeat = theirs_bg.repeat.or(bg.repeat);
+            bg.attachment = theirs_bg.attachment.or(bg.attachment);
+            if theirs.background_layers.is_some() {
+                mine.background_layers = theirs.background_layers.clone();
+            }
+            if theirs.border_image.is_some() {
+                mine.border_image = theirs.border_image.clone();
+            }
+            let (image, theirs_image) = (&mut mine.border_image_css, &theirs.border_image_css);
+            image.slice = theirs_image.slice.or(image.slice);
+            image.width = theirs_image.width.or(image.width);
+            image.repeat = theirs_image.repeat.or(image.repeat);
             mine.display_contents |= theirs.display_contents;
             if let Some(template) = &theirs.grid_template {
                 match &mut mine.grid_template {
@@ -1301,11 +1426,12 @@ impl Styles {
         if other.overflow().layout.is_some() {
             self.fields_mut(bit::LAYOUT).overflow_mut().layout = other.overflow().layout;
         }
-        if other.width.is_some() || other.width_percent.is_some() {
+        // Set, not only given: `auto` and a calculated width clear a width under them.
+        if other.set & (bit::WIDTH | bit::WIDTH_PERCENT) != 0 {
             self.fields_mut(bit::WIDTH).width = other.width;
             self.fields_mut(bit::WIDTH_PERCENT).width_percent = other.width_percent;
         }
-        if other.height.is_some() || other.height_percent.is_some() {
+        if other.set & (bit::HEIGHT | bit::HEIGHT_PERCENT) != 0 {
             self.fields_mut(bit::HEIGHT).height = other.height;
             self.fields_mut(bit::HEIGHT_PERCENT).height_percent = other.height_percent;
         }
@@ -2090,6 +2216,25 @@ pub trait Styled: Sized {
             .height_percent = Opt32::none();
         self
     }
+    /// The width the layout gives it from what it holds (CSS `auto`), over a
+    /// default or an earlier width.
+    #[doc(hidden)]
+    fn w_auto(mut self) -> Self {
+        self.styles_mut().fields_mut(bit::WIDTH).width = Opt32::none();
+        self.styles_mut()
+            .fields_mut(bit::WIDTH_PERCENT)
+            .width_percent = Opt32::none();
+        self
+    }
+    /// The height the layout gives it from what it holds (CSS `auto`).
+    #[doc(hidden)]
+    fn h_auto(mut self) -> Self {
+        self.styles_mut().fields_mut(bit::HEIGHT).height = Opt32::none();
+        self.styles_mut()
+            .fields_mut(bit::HEIGHT_PERCENT)
+            .height_percent = Opt32::none();
+        self
+    }
     /// Width as a percentage of the parent's definite content width; 100 fills it.
     /// Indefinite parent widths use intrinsic sizing. Flex allocation and min/max
     /// constraints still apply. Negative and non-finite values normalize to zero.
@@ -2218,7 +2363,8 @@ pub trait Styled: Sized {
         self
     }
     /// Fill the background with a linear gradient through `stops`, at `angle`
-    /// clockwise radians, its ends spanning the box (CSS `linear-gradient`).
+    /// clockwise radians, its ends spanning the padding box and repeated under
+    /// the border (CSS `linear-gradient`).
     fn bg_gradient(
         mut self,
         angle: f32,
@@ -2372,6 +2518,18 @@ pub trait Styled: Sized {
             .outline_inner = Some(Some((width.max(0.), color)));
         self
     }
+    /// The inner ring's width (`outline_inner`), keeping its colour (the
+    /// theme's background if none was set, as keyboard focus's band is): a
+    /// script's `outline_inner`, beside `outline_inner_color`.
+    #[doc(hidden)]
+    fn outline_inner_width(mut self, width: f32) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        let Some(Some((_, color))) = cold.outline_inner else {
+            return self.outline_inner(width, crate::theme::tok::BACKGROUND);
+        };
+        cold.outline_inner = Some(Some((width.max(0.), color)));
+        self
+    }
     /// The inner ring's colour (`outline_inner`), keeping its width (1
     /// point if none was set).
     fn outline_inner_color(mut self, value: impl Into<crate::theme::Themed<Color>>) -> Self {
@@ -2439,7 +2597,8 @@ pub trait Styled: Sized {
         self.styles_mut().rare_mut().border_style = Some(style);
         self
     }
-    /// Shadows under the box, in order (CSS `box-shadow`); replaces `shadow`.
+    /// Shadows under the box (CSS `box-shadow`), the first on top as CSS's;
+    /// replaces `shadow`.
     fn shadows(mut self, shadows: impl Into<std::sync::Arc<[BoxShadow]>>) -> Self {
         self.styles_mut().rare_mut().shadows = Some(Some(shadows.into()));
         self
@@ -2453,6 +2612,115 @@ pub trait Styled: Sized {
             Some(if px.is_finite() { px.max(0.) } else { 0. });
         self
     }
+    /// Cut its background colour, gradient and image to `to` (CSS's
+    /// `background-clip`; by default the border box), laid as
+    /// `decoration::css_layers` lays them. A shader keeps the border box.
+    #[doc(hidden)]
+    fn bg_clip(mut self, to: crate::decoration::BackgroundBox) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background.clip = Some(to);
+        self
+    }
+    /// Lay its gradient or image over `over`, repeated out to the clip
+    /// (CSS's `background-origin`; by default the padding box), as
+    /// `decoration::css_layers` lays it.
+    #[doc(hidden)]
+    fn bg_origin(mut self, over: crate::decoration::BackgroundBox) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background.origin = Some(over);
+        self
+    }
+    /// Its gradient's or image's tiles `size` (CSS's `background-size`;
+    /// `BackgroundSize::parse` reads CSS's syntax). A gradient's are its
+    /// origin box by default, an image's as its `bg_image` fit says.
+    #[doc(hidden)]
+    fn bg_size(mut self, size: crate::decoration::BackgroundSize) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background.size = Some(size);
+        self
+    }
+    /// Where its gradient's or image's first tile lies in its origin box
+    /// (CSS's `background-position`; `BackgroundPosition::parse` reads
+    /// CSS's syntax). A gradient's is the top-left corner by default, an
+    /// image's the middle.
+    #[doc(hidden)]
+    fn bg_position(mut self, at: crate::decoration::BackgroundPosition) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background.position = Some(at);
+        self
+    }
+    /// Its background as CSS's list of layers, the first on top, over its
+    /// `bg` colour (cut to the last one's clip): each a gradient or an
+    /// image, with its own clip, origin, size, position and repeat (where
+    /// unset, its `bg_clip`, `bg_size`... or else CSS's defaults: the border
+    /// box, the padding box, its own size, top left, repeated). It replaces
+    /// its `bg_gradient` and `bg_image`.
+    #[doc(hidden)]
+    fn bg_layers(
+        mut self,
+        layers: impl Into<std::sync::Arc<[crate::decoration::LayerStyle]>>,
+    ) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background_layers = Some(layers.into());
+        self
+    }
+    /// Draw its border from `paint`, an image or a gradient the size of the
+    /// box, cut in nine (CSS's `border-image`; see
+    /// `decoration::BorderImage`): in the border's place, as wide as it is
+    /// unless `border_image_width` says otherwise, cut where
+    /// `border_image_slice` says (CSS's: at its edges, `100%`) and filling
+    /// its sides as `border_image_repeat` says (stretched).
+    #[doc(hidden)]
+    fn border_image(mut self, paint: crate::decoration::LayerPaint) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.border_image = Some(paint);
+        self
+    }
+    /// Where its `border_image` is cut (CSS's `border-image-slice`;
+    /// `BorderImageSlice::parse` reads CSS's syntax).
+    #[doc(hidden)]
+    fn border_image_slice(mut self, slice: crate::decoration::BorderImageSlice) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.border_image_css.slice = Some(slice);
+        self
+    }
+    /// How wide its `border_image`'s pieces lie (CSS's
+    /// `border-image-width`; `BorderImageWidth::parse` reads CSS's
+    /// syntax).
+    #[doc(hidden)]
+    fn border_image_width(mut self, width: crate::decoration::BorderImageWidth) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.border_image_css.width = Some(width);
+        self
+    }
+    /// How its `border_image`'s edges and middle fill their sides (CSS's
+    /// `border-image-repeat`; `BorderImageRepeat::parse` reads CSS's
+    /// syntax).
+    #[doc(hidden)]
+    fn border_image_repeat(mut self, repeat: crate::decoration::BorderImageRepeat) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.border_image_css.repeat = Some(repeat);
+        self
+    }
+    /// How its gradient or image repeats out to the clip (CSS's
+    /// `background-repeat`; `BackgroundRepeat::parse` reads CSS's syntax).
+    /// A gradient repeats every way by default; an image lies once.
+    #[doc(hidden)]
+    fn bg_repeat(mut self, repeat: crate::decoration::BackgroundRepeat) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background.repeat = Some(repeat);
+        self
+    }
+    /// What its gradient or image is laid over as things scroll (CSS's
+    /// `background-attachment`): its box by default, moving with it;
+    /// `Fixed`, the window, so it stays put as the box scrolls past;
+    /// `Local`, a scroll view's content, scrolling with it.
+    #[doc(hidden)]
+    fn bg_attachment(mut self, attachment: crate::decoration::BackgroundAttachment) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.background.attachment = Some(attachment);
+        self
+    }
     /// The shape of its rounded corners (see `Scene::set_corner_curve`,
     /// which says why apps shouldn't ask for the continuous one yet).
     #[doc(hidden)]
@@ -2461,7 +2729,8 @@ pub trait Styled: Sized {
         cold.corner_curve = Some(curve);
         self
     }
-    /// Shadows inside the box (CSS's `inset`): see `Decoration::inset_shadows`.
+    /// Shadows inside the box (CSS's `inset`), the first on top as CSS's: see
+    /// `Decoration::inset_shadows`.
     fn inset_shadows(mut self, shadows: impl Into<std::sync::Arc<[BoxShadow]>>) -> Self {
         self.styles_mut().rare_mut().inset_shadows = Some(Some(shadows.into()));
         self
@@ -2586,7 +2855,8 @@ pub trait Styled: Sized {
         self
     }
     /// How far below the baseline an underline sits (CSS's
-    /// `text-underline-offset`; unset, a tenth of the font size). Inherited.
+    /// `text-underline-offset`; unset, as CSS's `auto`: a device pixel, or
+    /// half the line's thickness where that is more). Inherited.
     fn underline_offset(mut self, px: f32) -> Self {
         self.styles_mut().rare_mut().underline_offset = px.is_finite().then_some(px);
         self
@@ -2711,6 +2981,23 @@ pub trait Styled: Sized {
             .text = Some(gradient);
         self
     }
+    /// Clip the view and its subtree to CSS's `clip-path` (`CssClipPath::
+    /// parse`): an `inset()`, `circle()`, `ellipse()`, `polygon()` or
+    /// `path()` in its border, padding or content box, or that box alone
+    /// with its rounded corners. Its edges are antialiased as Chrome's are:
+    /// the subtree paints once into a cached layer, shown through a mask of
+    /// the shape's coverage made at the box's size and the display's scale
+    /// (again as either changes). In place of a `mask` or `mask_gradient`.
+    #[doc(hidden)]
+    fn css_clip_path(mut self, clip: crate::decoration::CssClipPath) -> Self {
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .layers_mut()
+            .clip_path = Some(clip);
+        self
+    }
     /// Mix the view with what lies beneath it by `mode`, as CSS
     /// `mix-blend-mode` (see `crate::scene::BlendMode`): its subtree paints
     /// once into a cached layer that blends with the backdrop as it
@@ -2777,6 +3064,56 @@ pub trait Styled: Sized {
     /// CSS `filter: invert()`, `amount` from 0 to 1 (see `hue_rotate`).
     fn invert(self, amount: f32) -> Self {
         self.color_filter(crate::scene::invert_matrix(amount))
+    }
+    /// CSS's `filter` (`CssFilter::parse`): its functions in order, each
+    /// colour step clamped to 0 to 1 as CSS's are. Brightness, contrast and
+    /// saturate alone, in that order, apply as their own styles do, with no
+    /// layer; other colour steps (up to eight), `opacity()` or a
+    /// `drop-shadow()` composite the subtree through a layer shader, taking
+    /// the place of a `layer_shader`. `blur()` is `filter_blur`, and the
+    /// first `drop-shadow()` is `drop_shadow`, its colour through the steps
+    /// after it.
+    #[doc(hidden)]
+    fn css_filter(mut self, filter: crate::decoration::CssFilter) -> Self {
+        let plan = filter.plan();
+        if plan.blur > 0. {
+            self = self.filter_blur(plan.blur);
+        }
+        if let Some(shadow) = plan.shadow {
+            let (o, blur, color) = (shadow.offset, shadow.blur, shadow.color);
+            self = self.drop_shadow(o.x, o.y, blur, color);
+        }
+        match plan.colors {
+            crate::css_filter::FilterColors::None => {}
+            crate::css_filter::FilterColors::Effects {
+                brightness,
+                contrast,
+                saturate,
+            } => {
+                for (value, set) in [
+                    (brightness, Self::brightness as fn(Self, f32) -> Self),
+                    (contrast, Self::contrast),
+                    (saturate, Self::saturate),
+                ] {
+                    if value != 1. {
+                        self = set(self, value);
+                    }
+                }
+            }
+            crate::css_filter::FilterColors::Chain(params) => {
+                let rare = self.styles_mut().rare_mut();
+                rare.cold.get_or_insert_default().layer_uniforms =
+                    Some(crate::decoration::ShaderUniforms { time: 0., params });
+                rare.layer_shader = Some(Some(crate::css_filter::filter_shader()));
+            }
+        }
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .layers_mut()
+            .css_filter = Some(filter);
+        self
     }
     #[doc(hidden)]
     fn color_filter(mut self, matrix: crate::scene::ColorMatrix) -> Self {
@@ -2858,6 +3195,17 @@ pub trait Styled: Sized {
             .overflow_mut()
             .isolated = Some(value);
         self
+    }
+    /// CSS's `isolation`: `"isolate"` is `isolated(true)`, a group a
+    /// blended node inside mixes within; `"auto"` is `isolated(false)`.
+    /// Other text changes nothing.
+    #[doc(hidden)]
+    fn css_isolation(self, text: &str) -> Self {
+        match text.trim() {
+            "isolate" => self.isolated(true),
+            "auto" => self.isolated(false),
+            _ => self,
+        }
     }
     /// Wrap text at the content width (true), or keep each line whole.
     /// Inherited.
@@ -3562,6 +3910,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn auto_and_a_calculated_width_replace_a_width_they_merge_over() {
+        let mut base = Styles::new().w(240.);
+        base.merge(&Styles::new().w_auto());
+        assert!(base.width.is_none() && base.width_percent.is_none());
+        let mut base = Styles::new().h(40.);
+        base.merge(&Styles::new().h_auto());
+        assert!(base.height.is_none() && base.height_percent.is_none());
+        // A style that sets neither leaves them.
+        let mut base = Styles::new().w(240.);
+        base.merge(&Styles::new().p(4.));
+        assert!(base.width.is_some());
+        let mut base = Styles::new().w(240.);
+        base.merge(&Styles::new().w_percent(50.));
+        assert!(base.width.is_none() && base.width_percent.is_some());
+    }
 
     /// A style setting none of the properties few set (`Overflow`) holds
     /// no allocation for them, nor does one given their paint unset; one

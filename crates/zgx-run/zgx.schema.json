@@ -321,6 +321,32 @@
     "level": {
       "$ref": "#/$defs/level"
     },
+    "limits": {
+      "additionalProperties": false,
+      "description": "Optional limits for the app's root script VM (and any module overrides it evaluates): memory_mb, load_ms, call_ms, voices and count_state; each left out is unbounded.",
+      "properties": {
+        "call_ms": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "count_state": {
+          "type": "boolean"
+        },
+        "load_ms": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "memory_mb": {
+          "minimum": 9.5367431640625e-7,
+          "type": "number"
+        },
+        "voices": {
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
     "linux": {
       "$ref": "#/$defs/platform_block",
       "description": "Window keys on linux: each replaces the window's there, whole."
@@ -396,7 +422,7 @@
                     "type": "number"
                   },
                   "memory_mb": {
-                    "minimum": 0,
+                    "minimum": 9.5367431640625e-7,
                     "type": "number"
                   },
                   "voices": {

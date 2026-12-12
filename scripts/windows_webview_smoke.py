@@ -16,10 +16,18 @@ WebView2's browser keys read back off, `ZGX_WEB_SETTINGS`), and have the
 page's own script start its download, with no handler, one cancelling and
 one saving. Then the real Ctrl+F, a case of its own: BLOCKED, not failed,
 when a system overlay (a notification, Start) holds the foreground for 60 s.
+`--only trust` runs only the page loading and the certificate and
+credentials cases below (as CI's Windows job does).
 `ZGX_WEB_SETTINGS=1` has the app also print each permission WebView2 asks
 for and each download it starts (`WEB_PERMISSION`, `WEB_DOWNLOAD_STARTING`).
 A page's own click that starts no download fails the run; the app opening
 the file itself (`open-download`) then only lets the handler's checks run.
+Then certificates and credentials (`trust_servers`): with no handler, or a
+responder dropped, a server whose certificate isn't trusted loads nothing
+and a credentials challenge gets the refusal; a proceed loads nothing either
+(WebView2 can't hold one to a single load), and every later load from the
+server, in the page or in a second page on the same profile, is asked
+again, even the second page's load started the moment the app proceeded.
 """
 import argparse
 import os
@@ -30,16 +38,23 @@ import tempfile
 import threading
 import time
 
+import trust_servers
 import windows_input as win
 
 BACKGROUND = (0x14, 0x15, 0x19)
+
+
+# What the app has printed so far (`main` fills it): every wait that times
+# out says its last lines, so a failure on a runner can be read.
+APP_LINES = []
 
 
 def wait_for(check, what, timeout=10.0):
     deadline = time.monotonic() + timeout
     while not check():
         if time.monotonic() > deadline:
-            raise AssertionError(f"timed out waiting for {what}")
+            tail = "\n  ".join(line.rstrip() for line in APP_LINES[-30:]) or "(nothing)"
+            raise AssertionError(f"timed out waiting for {what}; the app's last lines:\n  {tail}")
         time.sleep(0.05)
 
 
@@ -158,6 +173,85 @@ def controlled(proc, window, lines, heard, save_dir):
     return unclicked
 
 
+def trust_cases(proc, lines, heard):
+    """Certificate errors and credentials, through the example's stdin."""
+    def send(command):
+        proc.stdin.write(command + "\n")
+        proc.stdin.flush()
+
+    (tls_server, tls), (_, auth) = trust_servers.https(), trust_servers.basic_auth()
+
+    def explain(what):
+        """`what`, with the paths the TLS server served and the app's last lines."""
+        tail = "\n  ".join(lines[-30:])
+        return f"{what}\nthe TLS server served {tls_server.paths}\nthe app's last lines:\n  {tail}"
+    count = lambda prefix: sum(line.startswith(prefix) for line in lines)
+    loaded = lambda prefix, path: any(line.startswith(prefix) and f'"{path}"' in line for line in lines)
+
+    def refused(path, what):
+        time.sleep(3.0)
+        assert not loaded("MESSAGE ", path), f"{what}: the page loaded past the certificate"
+
+    send(f"load {tls}/none")
+    refused("/none", "no handler")
+    assert not heard("CERT "), "a certificate error reached a handler the app never set"
+    print("ok: with no certificate handler the untrusted server loads nothing")
+    send("cert drop")
+    wait_for(lambda: heard("CERTS drop"), "the dropping handler")
+    send(f"load {tls}/drop")
+    wait_for(lambda: heard("CERT 127.0.0.1 can_proceed=false"), "the handler to hear the certificate error", 20)
+    refused("/drop", "a dropped responder")
+    print("ok: a certificate responder dropped unanswered loads nothing")
+    send("cert race")
+    wait_for(lambda: heard("CERTS race"), "the proceeding handler")
+    asked, second_asked = count("CERT "), count("SECOND_CERT ")
+    send(f"load {tls}/proceed")
+    # WebView2 can't hold a proceed to one load (the same view's next load
+    # went through unasked), so it's refused: told can't proceed, cancelled.
+    wait_for(lambda: count("CERT ") > asked, "the handler to hear the certificate error", 20)
+    refused("/proceed", explain("a proceed WebView2 can't hold to one load"))
+    wait_for(lambda: count("SECOND_CERT ") > second_asked,
+             "the second page, loading the same server as the app proceeded, to be asked", 20)
+    time.sleep(2.0)
+    assert not loaded("SECOND_MESSAGE ", "/race"), explain("the second page loaded on the first page's proceed")
+    assert count("CERT ") == asked + 1, [line for line in lines if line.startswith("CERT ")]
+    print("ok: a proceed loads nothing (WebView2 can't hold it to one load); a second page on the profile is still asked")
+    send("cert cancel")
+    wait_for(lambda: heard("CERTS cancel"), "the cancelling handler")
+    asked, second_asked = count("CERT "), count("SECOND_CERT ")
+    send(f"load {tls}/again")
+    try:
+        wait_for(lambda: count("CERT ") > asked or loaded("MESSAGE ", "/again"), "", 20)
+    except AssertionError:
+        raise AssertionError(explain("the next load from the server was neither asked nor loaded")) from None
+    assert count("CERT ") > asked, explain("the next load from the server loaded without the app asked")
+    refused("/again", "the next load, cancelled")
+    send(f"load2 {tls}/later")
+    wait_for(lambda: count("SECOND_CERT ") > second_asked, "the second page's later load to be asked", 20)
+    assert not loaded("SECOND_MESSAGE ", "/later"), "the second page loaded past the certificate"
+    print("ok: after a proceed, the next loads, in either page, are asked again")
+
+    send(f"load {auth}/none")
+    wait_for(lambda: any(line.startswith("MESSAGE ") and "refused" in line for line in lines),
+             "the server's refusal with no credentials handler", 20)
+    assert not heard("AUTH "), "a challenge reached a handler the app never set"
+    # Dropped before answered: once answered, an engine may send the
+    # credentials to that server again for the session unasked.
+    refusals = sum(line.startswith("MESSAGE ") and "refused" in line for line in lines)
+    send("auth drop")
+    wait_for(lambda: heard("AUTHS drop"), "the dropping handler")
+    send(f"load {auth}/dropped")
+    wait_for(lambda: sum(line.startswith("MESSAGE ") and "refused" in line for line in lines) > refusals,
+             "a dropped responder to leave the server's refusal", 20)
+    assert heard("AUTH zgx basic"), [line for line in lines if line.startswith("AUTH ")]
+    send("auth answer")
+    wait_for(lambda: heard("AUTHS answer"), "the answering handler")
+    send(f"load {auth}/answered")
+    wait_for(lambda: any(line.startswith("MESSAGE ") and '"ok"' in line for line in lines),
+             "the app's credentials to load the page", 20)
+    print("ok: credentials: none without a handler or with a dropped responder; the app's answer loads the page")
+
+
 def key_case(proc, window, lines, at):
     """Ctrl+F from the keyboard, the one case that needs the foreground."""
     deadline = time.monotonic() + 60
@@ -181,8 +275,10 @@ def main():
     parser.add_argument("--shots", type=pathlib.Path, help="save captures here")
     parser.add_argument("--no-foreground", action="store_true",
                         help="send no input: drive the page through the example's stdin")
+    parser.add_argument("--only", choices=["trust"],
+                        help="with --no-foreground, only the page loading and these cases (CI's Windows job)")
     args = parser.parse_args()
-    lines = []
+    lines = APP_LINES
     save_dir = pathlib.Path(tempfile.mkdtemp(prefix="zgx-downloads-"))
     command = [str(args.binary.resolve())] + (["--control"] if args.no_foreground else [])
     proc = subprocess.Popen(
@@ -201,14 +297,24 @@ def main():
         return capture
 
     try:
-        window = win.wait_window(proc)
+        # A cold runner's first launch (a new executable, WebView2's
+        # environment and the GPU's shaders made afresh) took past 15 s.
+        try:
+            window = win.wait_window(proc, timeout=60.0)
+        except RuntimeError as error:
+            raise RuntimeError(f"{error}; the app said:\n  " + "\n  ".join(lines[-30:])) from None
         scale = win.dpi(window) / 96
         if args.no_foreground:
             at = lambda x, y: (round(x * scale), round(y * scale))
             wait_for(lambda: heard("FINISHED https://zgx.example/"), "the page to load", 30)
             wait_for(lambda: heard("TITLE zgx web view"), "the page's title")
             print("ok: the page loaded and its title reached the state")
+            if args.only == "trust":
+                trust_cases(proc, lines, heard)
+                print("webview smoke (no foreground, trust) passed")
+                return
             unclicked = controlled(proc, window, lines, heard, save_dir)
+            trust_cases(proc, lines, heard)
             key_case(proc, window, lines, at)
             if unclicked:
                 raise AssertionError(

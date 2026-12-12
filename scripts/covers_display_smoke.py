@@ -10,7 +10,7 @@ Before, it asked for the output's mode in logical pixels (winit takes a
 physical size at the scale a window has as it is first configured, 1 where
 the compositor has said none by then, as Hyprland hasn't): at 1.5, half as
 large again as the output."""
-from sway_host import wait_for_openbox, sway_config
+from sway_host import openbox_command, wait_for_openbox, sway_config
 import argparse
 import json
 import os
@@ -53,7 +53,7 @@ def main():
                     raise RuntimeError("owned Xvfb startup timed out")
                 env["DISPLAY"] = ":" + xvfb.stdout.readline().strip()
             with (args.output / "openbox.log").open("w") as log:
-                wm = subprocess.Popen(["openbox"], env=env, stdout=log, stderr=log)
+                wm = subprocess.Popen(openbox_command(args.output), env=env, stdout=log, stderr=log)
             wait_for_openbox(env, args.output, wm)
             with (args.output / "sway.log").open("w") as log:
                 compositor = subprocess.Popen(["sway", "--unsupported-gpu", "--config", str(config)],
