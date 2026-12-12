@@ -64,6 +64,7 @@ features = [
     "NSAccessibilityConstants",
     "NSAccessibilityElement",
     "NSAccessibilityProtocols",
+    "NSAttributedString",
     "NSColor",
     "NSFont",
     "NSFontDescriptor",

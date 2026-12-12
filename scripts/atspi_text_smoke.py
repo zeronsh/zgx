@@ -16,6 +16,9 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
   editable  The entry is AT-SPI's EditableText, as GTK's is, and inserts,
             deletes, copies, cuts, pastes and sets its text through it, the
             app's own text changing each time (before, no EditableText).
+  activate  The entry's and the password field's one action is
+            "activate", as a GtkEntry's is, and does what Return in it
+            does (before, no action).
   drop-down The drop-down tells its choice (its `valuetext`, as GTK4's
             does), which Orca says on focus ("combo box, Apple", as for
             GTK3's), and opens by its one action, as GTK's press does
@@ -33,7 +36,8 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
             bold span weight 700 over its four characters, the struck one
             strikethrough (before, the text had no attributes at all).
   heading   The heading tells its level (`level` 1), as a browser's does,
-            which Orca says as "heading level 1" (before, no level).
+            which Orca says as "heading level 1" (before, no level), and
+            has its text as Text, as a browser's (before, none).
   states    Controls' states and relations as GTK's: the slider, progress
             bar and stepper horizontal; the stepper a field (Text and
             EditableText) moving by its step (1); a radio button a member
@@ -57,7 +61,7 @@ import sys
 import time
 from platform_smoke import private_runtime, stop, wait_for_wm
 
-CHECKS = ("password", "text", "editable", "drop-down", "combo", "attributes", "rich", "heading", "states", "orca-keys")
+CHECKS = ("password", "text", "editable", "activate", "drop-down", "combo", "attributes", "rich", "heading", "states", "orca-keys")
 
 
 class Session:
@@ -349,6 +353,28 @@ def check_editable(s, report):
     assert not failures, "; ".join(failures)
 
 
+def check_activate(s, report):
+    """GTK4 and GTK3: an entry's and a password entry's one action is
+    "activate", which does what Return in it does."""
+    Atspi, failures, names = s.Atspi, [], {}
+    for name, which in (("Survey entry", "entry"), ("Survey password", "password")):
+        node = s.find(name)
+        actions = ([Atspi.Action.get_action_name(node, i) for i in range(Atspi.Action.get_n_actions(node))]
+                   if "Action" in node.get_interfaces() else [])
+        names[which] = actions
+        if actions != ["activate"]:
+            failures.append(f"the {which}'s actions are {actions}, not ['activate']")
+            continue
+        s.step(lambda node=node: Atspi.Action.do_action(node, 0))
+        try:
+            s.wait_for(lambda: f"FIELD activated {which}" in s.app_log.read_text(errors="replace"),
+                       f"the {which} activated", 5)
+        except AssertionError as error:
+            failures.append(str(error))
+    report.update(field_actions=names)
+    assert not failures, "; ".join(failures)
+
+
 def check_drop_down(s, report):
     """GTK3: Orca says "Survey drop down, combo box, Apple." and its press
     action opens it; GTK4: its valuetext is "Apple"."""
@@ -449,12 +475,20 @@ def check_rich(s, report):
 
 
 def check_heading(s, report):
-    """Chrome and WebKit: a heading's `level` object attribute."""
+    """Chrome and WebKit: a heading's `level` object attribute, and its
+    text as Text, which Orca reads a character or word at a time."""
     heading = next((node for node in s.nodes() if node.get_role_name() == "heading"), None)
     assert heading is not None, "no heading on the AT-SPI desktop"
     attributes = s.Atspi.Accessible.get_attributes(heading) or {}
-    report.update(heading_attributes=dict(attributes))
-    assert attributes.get("level") == "1", f"the heading's level is {attributes.get('level')!r}, not '1': {dict(attributes)}"
+    text = (s.Atspi.Text.get_text(heading, 0, -1)
+            if "Text" in heading.get_interfaces() else None)
+    report.update(heading_attributes=dict(attributes), heading_text=text)
+    failures = []
+    if attributes.get("level") != "1":
+        failures.append(f"the heading's level is {attributes.get('level')!r}, not '1': {dict(attributes)}")
+    if not text or text != heading.get_name():
+        failures.append(f"the heading's Text is {text!r}, not its name {heading.get_name()!r}")
+    assert not failures, "; ".join(failures)
 
 
 def check_states(s, report):
