@@ -1386,7 +1386,15 @@ impl AccessibilityTree {
                             scene.contains(*node)
                                 && match scene.kind(*node) {
                                     zgx::scene::NodeKind::Text { text, .. } => {
+                                        // A secure field's text is told as
+                                        // bullets, one a character.
                                         Some(&**text) == text_value
+                                            || scene.font(*node).masked
+                                                && text_value.is_some_and(|value| {
+                                                    value.chars().all(|c| c == '\u{2022}')
+                                                        && value.chars().count()
+                                                            == text.chars().count()
+                                                })
                                     }
                                     zgx::scene::NodeKind::RichText { .. } => text,
                                     _ => false,
@@ -1520,7 +1528,7 @@ impl AccessibilityTree {
                     SHAPED.with(|shaped| shaped.set(shaped.get() + 1));
                     let lines = match apart {
                         Some(apart) => field_lines(scene, apart, text_value.unwrap_or("")),
-                        None => shown_in.and_then(|node| scene.text_lines(node)),
+                        None => shown_in.and_then(|node| shown_lines(scene, node)),
                     };
                     if let Some(runs) =
                         text_run_data_on(text_value.unwrap_or(""), block, lines.as_deref(), scale)
@@ -2220,6 +2228,15 @@ fn field_lines(
         }
     }
     Some(lines)
+}
+/// The lines `node` shows its text on, over the text a reader is told: a
+/// secure field's bullets (`masked_text_lines`).
+fn shown_lines(scene: &Scene, node: NodeId) -> Option<Vec<zgx::scene::TextLine>> {
+    if scene.font(node).masked {
+        scene.masked_text_lines(node)
+    } else {
+        scene.text_lines(node)
+    }
 }
 fn text_run_data_on(
     value: &str,
@@ -3125,6 +3142,19 @@ mod editor_text_tests {
                 "hunter2"
             };
             assert_eq!(runs, shown, "secure: {secure}");
+            // Each bullet where it shows, as each character is.
+            let run = (update.nodes.iter())
+                .find(|(_, node)| node.role() == accesskit::Role::TextRun)
+                .unwrap();
+            assert_eq!(
+                run.1.character_widths().map(<[f32]>::len),
+                Some(7),
+                "secure: {secure}"
+            );
+            assert!(
+                run.1.bounds().is_some_and(|b| b.width() > 0.),
+                "secure: {secure}"
+            );
         }
     }
 

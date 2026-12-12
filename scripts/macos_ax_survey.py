@@ -29,6 +29,10 @@ control gives (exit 1 on a failure):
   font      Each style run names its face as an NSTextField's does: family
             .AppleSystemUIFont, AXFontName and AXVisibleName ("System Font
             Regular") from AppKit's font (before, family "Sans", no names).
+  secure    The password field tells what an NSSecureTextField does and no
+            more: its value as AppKit's mask, its selection (not settable),
+            AXBoundsForRange inside its frame and AXReplaceRangeWithText
+            (before, every text attribute, its bullets and a zero box).
 
 VoiceOver stays off. Both windows show on screen and take focus, so this
 refuses to run unless the Mac has been idle (HIDIdleTime) for 20 minutes.
@@ -183,7 +187,38 @@ def check_font(zgx):
     return failures
 
 
-CHECKS = {"font": check_font, "menu": check_menu, "stepper": check_stepper}
+def check_secure(zgx):
+    """The password field tells what an NSSecureTextField does: its value
+    as AppKit's mask (a U+F79A a character), its selection (not settable),
+    where a range shows (AXBoundsForRange, inside its frame) and
+    AXReplaceRangeWithText; no characters, lines or runs."""
+    field = named(zgx, "Survey password")
+    if field is None:
+        return ["no password field"]
+    failures = []
+    attributes = field["attributes"]
+    told = {"AXNumberOfCharacters", "AXSelectedText", "AXInsertionPointLineNumber"} & set(attributes)
+    if told:
+        failures.append(f"it tells {sorted(told)}")
+    if set(field["parameterized"]) != {"AXBoundsForRange", "AXReplaceRangeWithText"}:
+        failures.append(f"its parameterized attributes are {field['parameterized']}")
+    if "AXSelectedTextRange" in field["settable"]:
+        failures.append("its selection is settable")
+    value = attributes.get("AXValue") or ""
+    if not value or set(value) != {"\uf79a"}:
+        failures.append(f"its value is {value!r}, not AppKit's mask")
+    step = next(s for s in zgx["steps"] if s["step"] == "focus the password")
+    secure = step.get("secure", {})
+    frame, first = secure.get("AXFrame") or {}, secure.get("AXBoundsForRange 0,1") or {}
+    inside = (first.get("w", 0) > 0 and first.get("h", 0) > 0
+              and frame.get("x", 0) <= first.get("x", -1) <= frame.get("x", 0) + frame.get("w", 0)
+              and frame.get("y", 0) <= first.get("y", -1) <= frame.get("y", 0) + frame.get("h", 0))
+    if not inside:
+        failures.append(f"its first character is at {first}, not in its frame {frame}")
+    return failures
+
+
+CHECKS = {"font": check_font, "menu": check_menu, "secure": check_secure, "stepper": check_stepper}
 
 
 def main():
