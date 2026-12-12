@@ -6,9 +6,8 @@
 # (`ZGX_C_WEB_FEATURES=video,scene3d,video-render`): without them, a page
 # has no `zgx_scene_*`, `zgx_model_*`, `zgx_environment_*`, `zgx_texture_*`
 # or `zgx_camera_matrices`, nor `zgx_video_render`, `zgx_video_render_view`,
-# `zgx_video_render_still`, `zgx_video_still_*` and their `_then`s.
-zgx_video_stage_      frames drawn one by one, on the desktop: a page renders a script's whole composition (zgx_video_render_then, `video-render`)
-zgx_video_film_       frames drawn one by one, on the desktop: a page renders a script's whole composition (zgx_video_render_then, `video-render`)
+# `zgx_video_render_still`, `zgx_video_still_*`, `zgx_video_stage_*`,
+# `zgx_video_film_*`, `zgx_video_gpu_then` and their `_then`s.
 zgx_video_concat      files joined or encoded by ffmpeg or macOS, on the desktop: a page encodes with the browser (zgx_video_render_then)
 zgx_video_entry_of    a script on the disk: a page's are the app's files, fixed as it's built
 zgx_video_watch_      a script on the disk: a page's are the app's files, fixed as it's built

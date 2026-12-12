@@ -27,7 +27,9 @@
 // (`ui.render_video_then`), and a view's composition to PNGs there
 // (`ui.render_view_then`), and a still of a composition drawn, no wider
 // than 32 pixels, and written as a PNG there (`ui.render_still_then`,
-// `ui.write_still_png_then`).
+// `ui.write_still_png_then`), and a stage and a script's film drawn once
+// the page's GPU is there (`ui.video_gpu_then`, `ui.stage_draw_then`,
+// `ui.film_draw_then`).
 //
 //	bindings/odin/web/build.sh bindings/odin/tests/web target/odin-web-hello \
 //	  -collection:lib=bindings/odin -collection:foreign=<folder>
@@ -57,6 +59,10 @@ folder_listed: string
 export_said: ui.Str
 view_said: ui.Str
 still_said: ui.Str
+stage_said: ui.Str
+drawn_stage: ^ui.Video_Stage
+drawn_film: ^ui.Video_Film
+drawn: []u8
 main_returned: bool
 window_said: ui.Str
 notes: ui.Window_Id
@@ -203,6 +209,61 @@ draw_still :: proc() {
 		ui.release_still(s)
 	}, 32)
 }
+// A stage, a red box on black, drawn once the page's GPU is there; then
+// `Tone`'s film at frame 3, red on the left and blue on the right.
+draw_stage :: proc() {
+	ui.video_gpu_then(proc(err: string) {
+		if err != "" {
+			ui.set(stage_said, fmt.tprintf("stage failed: %s", err))
+			return
+		}
+		s, serr := ui.video_stage({width = 8, height = 4, fps = 30, background = 0x000000ff}, proc(_: ^ui.Video_Clock, _: rawptr) -> ui.Node {
+			return ui.div({ui.w(4), ui.h(4), ui.bg(ui.rgb(0xff0000))})
+		})
+		if s == nil {
+			ui.set(stage_said, fmt.tprintf("stage failed: %s", serr))
+			return
+		}
+		drawn_stage = s
+		w, h := ui.stage_pixel_size(s)
+		drawn = make([]u8, w * h * 4)
+		ui.stage_draw_then(s, drawn, proc(err: string) {
+			w, _ := ui.stage_pixel_size(drawn_stage)
+			ui.release_stage(drawn_stage)
+			red := err == "" && drawn[(1 * w + 2) * 4] == 255
+			black := err == "" && drawn[(1 * w + 6) * 4] == 0
+			delete(drawn)
+			if err != "" {
+				ui.set(stage_said, fmt.tprintf("stage failed: %s", err))
+				return
+			}
+			said := fmt.tprintf("stage red %v black %v", red, black)
+			f, ferr := ui.script_film({script = VIDEO, composition = "Tone"})
+			if f == nil {
+				ui.set(stage_said, fmt.tprintf("%s, film failed: %s", said, ferr))
+				return
+			}
+			ui.set(stage_said, said)
+			drawn_film = f
+			fw, fh := ui.stage_pixel_size(&f.stage)
+			drawn = make([]u8, fw * fh * 4)
+			ui.film_draw_then(f, 3, drawn, proc(err: string) {
+				w, h := ui.stage_pixel_size(&drawn_film.stage)
+				ui.release_film(drawn_film)
+				defer delete(drawn)
+				if err != "" {
+					ui.set(stage_said, fmt.tprintf("%s, film failed: %s", ui.peek(stage_said), err))
+					return
+				}
+				at := proc(x, y, w: int) -> []u8 {return drawn[(y * w + x) * 4:][:4]}
+				left, right := at(4, h / 2, w), at(w - 5, h / 2, w)
+				red := left[0] > 160 && left[2] < 90
+				blue := right[2] > 160 && right[0] < 90
+				ui.set(stage_said, fmt.tprintf("%s, film %dx%d red %v blue %v", ui.peek(stage_said), w, h, red, blue))
+			})
+		})
+	})
+}
 // The folder kept on an earlier visit.
 find_folder :: proc() {
 	path, ok := ui.remembered_folder("notes-folder", context.temp_allocator)
@@ -341,6 +402,7 @@ app :: proc() -> ui.Node {
 	export_said = ui.state("export waits")
 	view_said = ui.state("view export waits")
 	still_said = ui.state("still waits")
+	stage_said = ui.state("stage waits")
 	window_said = ui.state("window waits")
 	settings_open = ui.state(false)
 	settings_said = ui.state("settings waits")
@@ -397,6 +459,8 @@ app :: proc() -> ui.Node {
 		ui.text({view_said}),
 		ui.button({ui.on_click(draw_still), "Still"}),
 		ui.text({still_said}),
+		ui.button({ui.on_click(draw_stage), "Stage"}),
+		ui.text({stage_said}),
 		ui.button({ui.on_click(open_notes), "Open window"}),
 		ui.text({window_said}),
 		ui.button({ui.on_click(open_settings), "Settings"}),

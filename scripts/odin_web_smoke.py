@@ -19,7 +19,7 @@ gray background. And a composition exports to a WebM in the page's
 folder, drawn through WebGPU and encoded by WebCodecs, which the page
 plays back: its frames' colours, and its sound; and a view's composition
 to PNGs there, its sequence showing in its time; and a still drawn and
-written as a PNG there.
+written as a PNG there; and a stage and a script's film drawn.
 
     python3 scripts/odin_web_smoke.py <site>
 
@@ -185,6 +185,7 @@ def main() -> int:
         ok = exported(driver, end) and ok
         ok = view_exported(driver, end) and ok
         ok = still_drawn(driver, end) and ok
+        ok = staged(driver, end) and ok
         driver.call("POST", "/url", {"url": page})
         until("the page loads again", lambda: "Hello from Odin" in driver.text(), end)
         driver.click("Find folder")
@@ -444,6 +445,18 @@ def still_drawn(driver, end):
           .then((file) => done(file.size), (e) => done(String(e)));""", "args": []})
     print(f"odin_web_smoke: the still's PNG is {size} bytes")
     return isinstance(size, int) and size > 0
+
+
+def staged(driver, end):
+    """A stage and a script's film drawn in the page once its GPU is there
+    (`ui.video_gpu_then`, `ui.stage_draw_then`, `ui.film_draw_then`): the
+    stage's red box on black, and `Tone`'s frame 3 red on the left and blue
+    on the right."""
+    driver.click("Stage")
+    said = "stage red true black true, film 64x48 red true blue true"
+    ok = until("a stage and a script's film draw in the page",
+               lambda: said in driver.text() or "stage failed" in driver.text() or "film failed" in driver.text(), end)
+    return ok and said in driver.text()
 
 
 def scene(driver: Driver, end: float) -> bool:

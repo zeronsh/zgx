@@ -331,6 +331,47 @@ impl<F: Future> Future for Entered<F> {
     }
 }
 
+/// `work`, `enter` told around each of the page's turns it takes.
+pub(super) fn entered<F: Future>(
+    work: F,
+    enter: Option<EnterFn>,
+    data: usize,
+    user: usize,
+) -> impl Future<Output = F::Output> {
+    Entered {
+        render: Box::pin(work),
+        enter,
+        data,
+        user,
+    }
+}
+
+/// The page's GPU device, asked of the browser, `done` told once it's
+/// there (stages and films are made on it then) or why not `error`.
+///
+/// # Safety
+/// `done` and `error` may be called with `data` and `user` until one of
+/// them has been, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_gpu_then(
+    done: Option<WrittenFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    let (data, user) = (data as usize, user as usize);
+    spawn(async move {
+        let asked = zgx_dom::webgpu::context().await;
+        let (data, user) = (data as *mut c_void, user as *mut c_void);
+        match (asked, done) {
+            // SAFETY: the caller's: once.
+            (Ok(_), Some(done)) => unsafe { done(data, user) },
+            (Ok(_), None) => {}
+            (Err(message), _) => tell(error, data, user, &message),
+        }
+    });
+}
+
 /// What a render plays its frames on.
 enum Played {
     Script(Box<ScriptStage>),
