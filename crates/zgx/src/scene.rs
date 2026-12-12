@@ -14505,6 +14505,12 @@ impl Scene {
         let bits = self.reads_bits(id);
         (bits & READS_WIDTH != 0, bits & READS_HEIGHT != 0)
     }
+    /// Whether `id`, stretched across a column to the width it already has,
+    /// lays out as it is: nothing in it is a percentage of that width.
+    #[inline(never)]
+    fn keeps_its_width(&self, id: NodeId) -> bool {
+        !self.percentages_within(id).0
+    }
     /// Whether anything in `id`'s subtree sizes itself by a percentage of a
     /// width (or a height) above it: what a definite size given to `id`
     /// can change beyond its own. Cached with `reads_available`.
@@ -15359,9 +15365,21 @@ impl Scene {
                     if !stretch_w && !stretch_h {
                         continue;
                     }
+                    // Already as wide as a column stretches it (its widest
+                    // child, a scroll's content measured as large as it
+                    // is): laid out at that width it is as it is, unless a
+                    // width below it is a percentage, which that resolves.
+                    let width = (inner_w - m.left - m.right).max(0.0);
+                    if stretch_w
+                        && sizes[i].0 == width
+                        && layout == Layout::Column
+                        && self.keeps_its_width(*child)
+                    {
+                        continue;
+                    }
                     asked[i] = Constraints {
                         force_width: match stretch_w {
-                            true => Some((inner_w - m.left - m.right).max(0.0)),
+                            true => Some(width),
                             false => asked[i].force_width,
                         },
                         force_height: match stretch_h {
@@ -23208,6 +23226,90 @@ mod tests {
                 );
             }
         }
+    }
+    /// A mail window's reading pane, a stretching column: its widest child,
+    /// a message, is as wide as the column stretches it, so it is not laid
+    /// out again at that width (probed with no width, as a scroll measures
+    /// its content, nor placed), while its subject, narrower, is stretched.
+    /// A message whose box is a percentage of its width is laid out at it.
+    #[test]
+    fn a_column_lays_out_no_child_again_at_the_width_it_has() {
+        let build = |percent: bool| {
+            let mut scene = Scene::new(2000.0, 600.0);
+            scene.set_text_measurer(|text: &str, _: f32, limit: Option<f32>| {
+                let width = text.len() as f32 * 7.0;
+                let room = limit.unwrap_or(width).max(7.0);
+                (width.min(room), (width / room).ceil().max(1.0) * 18.0)
+            });
+            let window = scene.append(
+                scene.root(),
+                NodeKind::Container(Layout::Row),
+                Style::default(),
+            );
+            let pane = scene.append(
+                window,
+                NodeKind::Container(Layout::Column),
+                Style {
+                    align: Align::Stretch,
+                    gap: 8.0,
+                    ..Style::default()
+                },
+            );
+            let subject = scene.append(pane, text("a subject"), Style::default());
+            let message = scene.append(
+                pane,
+                NodeKind::Container(Layout::Column),
+                Style {
+                    padding: 6.0,
+                    ..Style::default()
+                },
+            );
+            let wrap = Style {
+                text_wrap: true,
+                ..Style::default()
+            };
+            for i in 0..3 {
+                let words = format!("paragraph {i} ").repeat(10);
+                scene.append(message, text(&words), wrap.clone());
+            }
+            let quote = scene.append(
+                message,
+                NodeKind::Container(Layout::Column),
+                Style {
+                    width_percent: percent.then_some(0.5),
+                    height: Some(10.0),
+                    ..Style::default()
+                },
+            );
+            (scene, pane, subject, message, quote)
+        };
+        let (mut scene, pane, subject, message, quote) = build(false);
+        let before = scene.measure_calls;
+        scene.flush();
+        // The root, window and pane, the subject and message, the message's
+        // four children, and the subject stretched: the message and what it
+        // holds aren't laid out again at the width they have.
+        assert_eq!(scene.measure_calls - before, 10);
+        // Probed with no width, as a scroll measures its content: the pane,
+        // its subject and message, the message's four children, and the
+        // subject stretched.
+        let before = scene.measure_calls;
+        let size = scene.measure(pane, Constraints::default());
+        assert_eq!(scene.measure_calls - before, 8);
+        // Its paragraphs on a line each, 120 letters, in its padding.
+        let width = 120.0 * 7.0 + 12.0;
+        assert_eq!(size.0, width);
+        // Placed, the subject is stretched and the message as it measured.
+        assert_eq!(scene.bounds(pane).width, width);
+        assert_eq!(scene.bounds(subject).width, width);
+        assert_eq!(scene.bounds(message).width, width);
+        assert_eq!(scene.bounds(quote).width, 0.0);
+        // A box below it a percentage of its width: at the width it has.
+        let (mut scene, _, subject, message, quote) = build(true);
+        scene.flush();
+        assert_eq!(scene.bounds(subject).width, width);
+        assert_eq!(scene.bounds(message).width, width);
+        assert_eq!(scene.bounds(quote).width, (width - 12.0) / 2.0);
     }
     /// A column whose height is its children's, a reply streaming into it:
     /// its last child growing, or a child appended, is laid out alone, its
