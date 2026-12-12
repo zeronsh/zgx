@@ -1524,6 +1524,14 @@ impl View {
         self.children.push(child.into());
         self
     }
+    /// Its children, to add to in place: what a tree built from data (a C
+    /// app's) pushes each child into, where `child` would move this view
+    /// in and out for each.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn children_mut(&mut self) -> &mut Vec<View> {
+        &mut self.children
+    }
     /// Add `child` before the existing children (what an owner adds as an
     /// element's first child).
     #[doc(hidden)]
