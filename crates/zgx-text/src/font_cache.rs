@@ -693,15 +693,24 @@ fn with_fallback<'a>(
 const LIST_NAMES: usize = 48;
 const LIST_BYTES: usize = 1024;
 
-/// The system's common list, as `keep_system_list` kept it.
+/// The system's common list, as `keep_system_list` keeps it: its names'
+/// bytes, the names in them and how many, written in place once
+/// (`KEEP`): no list built and moved into a `OnceLock`, a kilobyte copied
+/// at setup.
 struct KeptList {
-    bytes: [u8; LIST_BYTES],
-    ends: [u16; LIST_NAMES],
-    len: usize,
+    bytes: std::cell::UnsafeCell<[u8; LIST_BYTES]>,
+    names: std::cell::UnsafeCell<[&'static str; LIST_NAMES]>,
+    /// How many names, none where the list didn't fit.
+    len: std::cell::UnsafeCell<Option<usize>>,
 }
-static KEPT_LIST: std::sync::OnceLock<Option<KeptList>> = std::sync::OnceLock::new();
-static SYSTEM_LIST: std::sync::OnceLock<([&'static str; LIST_NAMES], usize)> =
-    std::sync::OnceLock::new();
+// SAFETY: written only inside `KEEP.call_once`, read only after it.
+unsafe impl Sync for KeptList {}
+static KEPT_LIST: KeptList = KeptList {
+    bytes: std::cell::UnsafeCell::new([0; LIST_BYTES]),
+    names: std::cell::UnsafeCell::new([""; LIST_NAMES]),
+    len: std::cell::UnsafeCell::new(None),
+};
+static KEEP: std::sync::Once = std::sync::Once::new();
 
 /// Whether the system's common list (`system_list`) is `families`, kept
 /// for the process the first time one is asked for, where it fits: in
@@ -709,44 +718,46 @@ static SYSTEM_LIST: std::sync::OnceLock<([&'static str; LIST_NAMES], usize)> =
 /// No allocation: setup's moved glibc's heap enough to slow the later
 /// allocations of small scenes.
 fn keep_system_list<'a>(families: impl Iterator<Item = &'a str> + Clone) -> bool {
-    let kept = KEPT_LIST.get_or_init(|| {
-        let mut kept = KeptList {
-            bytes: [0; LIST_BYTES],
-            ends: [0; LIST_NAMES],
-            len: 0,
-        };
-        let mut end = 0;
-        for family in families.clone() {
-            let bytes = family.as_bytes();
-            if kept.len == LIST_NAMES || end + bytes.len() > LIST_BYTES {
-                return None;
+    KEEP.call_once(|| {
+        let mut ends = [0_u16; LIST_NAMES];
+        let mut count = 0;
+        {
+            // SAFETY: inside `KEEP.call_once`, nothing else reads it yet.
+            let bytes = unsafe { &mut *KEPT_LIST.bytes.get() };
+            let mut end = 0;
+            for family in families.clone() {
+                let name = family.as_bytes();
+                if count == LIST_NAMES || end + name.len() > LIST_BYTES {
+                    return;
+                }
+                bytes[end..end + name.len()].copy_from_slice(name);
+                end += name.len();
+                ends[count] = end as u16;
+                count += 1;
             }
-            kept.bytes[end..end + bytes.len()].copy_from_slice(bytes);
-            end += bytes.len();
-            kept.ends[kept.len] = end as u16;
-            kept.len += 1;
         }
-        Some(kept)
-    });
-    let Some(kept) = kept else {
-        return false;
-    };
-    let (names, len) = SYSTEM_LIST.get_or_init(|| {
-        let mut names = [""; LIST_NAMES];
+        // SAFETY: as above; the bytes are written, and never again.
+        let (bytes, names) = unsafe { (&*KEPT_LIST.bytes.get(), &mut *KEPT_LIST.names.get()) };
         let mut start = 0;
-        for (name, &end) in names.iter_mut().zip(&kept.ends[..kept.len]) {
-            // Whole names were copied: each is UTF-8.
-            *name = std::str::from_utf8(&kept.bytes[start..end as usize]).unwrap_or_default();
+        for (name, &end) in names.iter_mut().zip(&ends[..count]) {
+            // SAFETY: whole names were copied, each a `str`'s bytes.
+            *name = unsafe { std::str::from_utf8_unchecked(&bytes[start..end as usize]) };
             start = end as usize;
         }
-        (names, kept.len)
+        // SAFETY: as above.
+        unsafe { *KEPT_LIST.len.get() = Some(count) };
     });
-    names[..*len].iter().copied().eq(families)
+    system_list().is_some_and(|names| names.iter().copied().eq(families))
 }
 
 /// The system's common list, once kept (`keep_system_list`).
 fn system_list() -> Option<&'static [&'static str]> {
-    SYSTEM_LIST.get().map(|(names, len)| &names[..*len])
+    if !KEEP.is_completed() {
+        return None;
+    }
+    // SAFETY: written inside `KEEP.call_once`, which has returned.
+    let (names, len) = unsafe { (&*KEPT_LIST.names.get(), *KEPT_LIST.len.get()) };
+    len.map(|len| &names[..len])
 }
 
 /// `families` kept for the process, as a list other than the system's is
@@ -963,9 +974,10 @@ fn decode(bytes: &[u8], env: &Environment) -> Option<(FontSystem, Stamps)> {
         input: Reader(input.0),
         left,
     };
-    // (Read past by length: `Names` checks each as it is read.)
+    // Each checked once here, as UTF-8: `Names` reads them again
+    // unchecked, as often as it is walked.
     for _ in 0..left {
-        input.skip_str()?;
+        input.str()?;
     }
     if !input.0.is_empty() {
         return None;
@@ -1031,7 +1043,8 @@ impl Writer {
 #[derive(Clone, Copy)]
 struct Reader<'a>(&'a [u8]);
 
-/// The `left` names `input` reads next, as `Reader::str` reads them.
+/// The `left` names `input` reads next, as `Reader::str` reads them, but
+/// unchecked: made only of names `decode` has read with it already.
 #[derive(Clone)]
 struct Names<'a> {
     input: Reader<'a>,
@@ -1041,7 +1054,11 @@ impl<'a> Iterator for Names<'a> {
     type Item = &'a str;
     fn next(&mut self) -> Option<&'a str> {
         self.left = self.left.checked_sub(1)?;
-        self.input.str()
+        let len = self.input.u32()? as usize;
+        let bytes = self.input.take(len)?;
+        // SAFETY: `decode` read each of these names with `Reader::str`,
+        // which checked it is UTF-8, before making this.
+        Some(unsafe { std::str::from_utf8_unchecked(bytes) })
     }
 }
 impl<'a> Reader<'a> {
@@ -1065,11 +1082,6 @@ impl<'a> Reader<'a> {
     fn str(&mut self) -> Option<&'a str> {
         let len = self.u32()? as usize;
         std::str::from_utf8(self.take(len)?).ok()
-    }
-    /// Past a `str`, unread.
-    fn skip_str(&mut self) -> Option<()> {
-        let len = self.u32()? as usize;
-        self.take(len).map(drop)
     }
     fn option_str(&mut self) -> Option<Option<&'a str>> {
         match self.u8()? {
