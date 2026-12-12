@@ -69,6 +69,20 @@ pub(super) fn scenes() -> Vec<Scene> {
                 lined((130., 75., 100., 65.), 6., BLUE, 32.5, "dotted"),
             ],
         ),
+        // Dashes and dots round tight and wide corners: thin dashes, square
+        // dots (3 pixels and under) and round ones, laid along the curve.
+        scene(
+            "borders_dashed_round",
+            "borders",
+            (240., 150.),
+            MIST,
+            vec![
+                lined((10., 10., 100., 50.), 2., INK, 6., "dashed"),
+                lined((130., 10., 100., 50.), 3., INK, 10., "dotted"),
+                lined((10., 75., 100., 65.), 5., BLUE, 20., "dotted"),
+                lined((130., 75., 100., 65.), 1., BLUE, 24., "dashed"),
+            ],
+        ),
         scene(
             "borders_double",
             "borders",

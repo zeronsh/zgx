@@ -471,6 +471,85 @@ fn css_dashes_and_dots_fall_as_chromes() {
     assert_eq!(dashes, 30, "{ring:?}");
 }
 
+/// Round a rounded box CSS's dashes and dots fall where Chrome's do: along
+/// its middle line as Skia measures it (`SkContourMeasure`), each corner in
+/// chords within half a pixel of the arc, so a little shorter than it (592
+/// pixels round, not 593, at 2x here), and the dashes past each corner that
+/// much sooner. These rows are Chrome's own (its GPU raster), 2 points in
+/// from the box's edge, 4 points wide, rounded 12, at 2x: its top, and its
+/// left from the top down. (One pixel of the dashes' top is a dash's end
+/// half covered, either way of the line.)
+#[test]
+fn css_dashes_round_corners_fall_as_chromes() {
+    let rows = |style: BorderStyle| {
+        let mut scene = Scene::new(120., 85.);
+        scene.set_pixel_scale(2.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        let node = scene.append(
+            scene.root(),
+            NodeKind::Quad(QuadStyle {
+                fill: Color(0, 0, 0, 255),
+                border_color: Color(255, 255, 255, 255),
+                border_width: 4.,
+                radius: 12.,
+                decoration: Some(Arc::new(Decoration {
+                    border_style: style,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }),
+            Style {
+                width: Some(100.),
+                height: Some(65.),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(node, Transform { x: 10., y: 10. });
+        let mut gpu = GpuRenderer::new(240, 170).unwrap();
+        gpu.set_scale_factor(2.);
+        let report = scene.flush();
+        gpu.render(&scene, &report.damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let lit = |x: usize, y: usize| match pixels[(y * 240 + x) * 4] > 128 {
+            true => '#',
+            false => '.',
+        };
+        let top: String = (20..220).map(|x| lit(x, 24)).collect();
+        let left: String = (20..150).map(|y| lit(24, y)).collect();
+        (top, left)
+    };
+    let (top, left) = rows(BorderStyle::CssDashed);
+    let chrome = "..........#####........#################........################.......\
+                  ################........################........################.......\
+                  ################........################..................";
+    let off = top
+        .chars()
+        .zip(chrome.chars())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(off <= 1, "dashed top\n{top}\n{chrome}");
+    assert_eq!(
+        left,
+        "..........#######........################........################.......\
+         ################........################..................",
+        "dashed left"
+    );
+    let (top, left) = rows(BorderStyle::DOTTED);
+    assert_eq!(
+        top,
+        "...................#########........########........########........########........\
+         ########........########........########........########........########........\
+         ########........#######.............",
+        "dotted top"
+    );
+    assert_eq!(
+        left,
+        "......................########........########........########........########........\
+         ########........########....................",
+        "dotted left"
+    );
+}
+
 /// CSS's `double`, `groove`, `ridge`, `inset` and `outset` borders paint as
 /// Chrome's (Blink's `BoxBorderPainter`): a double's lines a third of the
 /// width each, a third apart; a groove's and a ridge's halves and an inset's
