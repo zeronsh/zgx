@@ -41,8 +41,9 @@ fn main() {
     parsed();
 }
 
-/// draw.wgsl, and the image effects' module (draw.wgsl then
-/// image_effects.wgsl, `image_effect_source`), parsed by naga as wgpu would
+/// draw.wgsl, the image effects' module (draw.wgsl then
+/// image_effects.wgsl, `image_effect_source`) and sharp box shadows'
+/// (`sharp_source`, a sharp shadow's first frame), parsed by naga as wgpu would
 /// at an app's start and written to `OUT_DIR` (`parsed_module` reads them):
 /// about 7 million instructions every app's renderer spent at its start.
 /// One naga can't parse is written empty, and parsed at start as before
@@ -61,7 +62,16 @@ fn parsed() {
     let draw = text("draw.wgsl");
     let shared = &draw[..wgsl::shared_len(&draw)];
     let effects = format!("{shared}\n{}", text("image_effects.wgsl"));
-    for (name, source) in [("draw", draw), ("image_effects", effects)] {
+    // `wgsl_text!`'s typing of a line, as the renderer edits draw.wgsl.
+    let typed = |line: &str| {
+        let line = line.as_bytes();
+        let mut typed = vec![0; wgsl::typed(line, 0, line.len(), &mut [], 0)];
+        wgsl::typed(line, 0, line.len(), &mut typed, 0);
+        String::from_utf8(typed).expect("WGSL is UTF-8")
+    };
+    let (line, sharp) = wgsl::SHARP_SHADOW_LINE;
+    let sharp = wgsl::sharp_of(&draw, &typed(line), &typed(sharp));
+    for (name, source) in [("draw", draw), ("image_effects", effects), ("sharp", sharp)] {
         let bytes = naga::front::wgsl::parse_str(&source)
             .ok()
             .and_then(|module| bincode::serialize(&module).ok())
