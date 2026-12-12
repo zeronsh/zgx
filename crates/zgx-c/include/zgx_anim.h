@@ -73,6 +73,10 @@ void zgx_anime_table_free(zgx_anime_table *table);
 void zgx_anime_put(zgx_anime_table *table, const uint8_t *key, size_t key_len, const zgx_anime_value *value);
 /* The animation, the caller's until zgx_animation_release (it plays on
  * without it); null, `why` told, where nothing shows or a parameter isn't one. */
+/* Makes the showing interface's animation engine now if it has none: what
+ * is built after names elements animations find at once. Whether one is
+ * there (none before an interface shows). */
+bool zgx_anime_ready(void);
 const zgx_animation *zgx_animate(const uint8_t *targets, size_t len, zgx_anime_table *params, zgx_text_fn why, void *data, void *user);
 /* Sets `props` (taken) now (anime.utils.set). */
 bool zgx_anime_set(const uint8_t *targets, size_t len, zgx_anime_table *props, zgx_text_fn why, void *data, void *user);

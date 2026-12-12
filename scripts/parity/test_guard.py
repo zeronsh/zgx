@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import guard  # noqa: E402
@@ -89,6 +90,29 @@ class GuardTests(unittest.TestCase):
         code, out = self.check(report({"a": 1.0}, boxes=1.0))
         self.assertEqual(code, 1)
         self.assertIn("boxes.max worse", out)
+
+    def test_a_known_difference_is_left_out_where_it_is_known(self):
+        def at(scale, means):
+            return {scale: report(means)["1"]}
+
+        def both(means_1x, means_2x):
+            return {**at("1", means_1x), **at("2", means_2x)}
+
+        with mock.patch("platform.system", return_value="Darwin"):
+            base = self.bless(both({"text_emoji": 6.0, "a": 1.0}, {"text_emoji": 1.6, "a": 1.0}))
+            self.assertNotIn("text_emoji", base["scales"]["1"])
+            self.assertIn("text_emoji", base["scales"]["2"])
+            code, out = self.check(both({"text_emoji": 9.0, "a": 1.0}, {"text_emoji": 1.6, "a": 1.0}))
+            self.assertEqual(code, 0, out)
+            self.assertIn("text_emoji at 1x: not checked here, a known difference", out)
+            code, out = self.check(both({"text_emoji": 6.0, "a": 1.0}, {"text_emoji": 3.0, "a": 1.0}))
+            self.assertEqual(code, 1)
+            self.assertIn("| text_emoji | 2x | mean worse |", out)
+        with mock.patch("platform.system", return_value="Linux"):
+            self.bless(report({"text_emoji": 6.0}))
+            code, out = self.check(report({"text_emoji": 9.0}))
+            self.assertEqual(code, 1)
+            self.assertIn("| text_emoji | 1x | mean worse |", out)
 
     def test_new_and_gone_scenes_fail(self):
         self.bless(report({"a": 1.0, "b": 1.0}))

@@ -369,3 +369,134 @@ presence_waits_for_what_leaves_before_the_next_enters :: proc(t: ^testing.T) {
 	testing.expect(t, ui.has_text(h, "page one"))
 	testing.expect(t, !ui.has_text(h, "page three"))
 }
+
+// The list the test below moves: this test's alone.
+@(private = "file")
+each_ids: ui.Items
+
+@(test)
+each_rows_enter_leave_slide_and_reorder :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	each_ids = ui.items_of(1, 2, 3)
+	defer ui.release_items(each_ids)
+	ui.mount(h, ui.column({ui.each({
+			items = each_ids,
+			row = proc(r: ui.Row) -> ui.Node {return ui.text({fmt.tprintf("item %d", r.key)})},
+			animate = true,
+			enter = {{"opacity", ui.Tween{from = 0, to = 1}}},
+			exit = {{"x", ui.Tween{from = 0, to = 100}}},
+			opts = {duration = 200, ease = "linear"},
+			reorder = proc(from, to: int, _: rawptr) {ui.move_item(each_ids, from, to)},
+			item_label = proc(r: ui.Row) -> string {return fmt.tprintf("item %d", r.key)},
+		})}))
+	testing.expect(t, ui.has_text(h, "item 1") && ui.has_text(h, "item 3"))
+	one, _ := ui.headless_bounds(h, "item 1")
+	// A row whose item went plays its exit out of the flow, where it
+	// stood: the next takes its place at once.
+	ui.remove_at(each_ids, 0)
+	ui.wait(h, 50)
+	testing.expect(t, ui.has_text(h, "item 1"))
+	// Its exit plays: a quarter of the way.
+	still, _ := ui.headless_bounds(h, "item 1")
+	testing.expect_value(t, still[1], one[1])
+	testing.expectf(t, still[0] > one[0] + 15 && still[0] < one[0] + 35, "leaving: %v from %v", still, one)
+	ui.wait(h, 300)
+	testing.expect(t, !ui.has_text(h, "item 1"))
+	ui.push(each_ids, 4)
+	ui.wait(h, 50)
+	testing.expect(t, ui.has_text(h, "item 4"))
+	// Alt+Down moves a row, heard as it moves.
+	testing.expect(t, ui.click(h, "item 2"))
+	testing.expect(t, ui.press_key(h, "ArrowDown", {.Alt}))
+	ui.wait(h, 0)
+	words := ui.read_items(each_ids, context.temp_allocator)
+	testing.expect(t, len(words) == 3 && words[0] == 3 && words[1] == 2 && words[2] == 4)
+	testing.expect(t, ui.has_text(h, "Moved item 2 to position 2 of 3"))
+	// A drag drops a row over another's top half: before it.
+	testing.expect(t, ui.drag_to(h, "item 4", "item 3"))
+	ui.wait(h, 0)
+	words = ui.read_items(each_ids, context.temp_allocator)
+	testing.expect(t, len(words) == 3 && words[0] == 4 && words[1] == 3 && words[2] == 2)
+}
+
+// The list the test below empties: this test's alone.
+@(private = "file")
+named_ids: ui.Items
+
+@(test)
+a_named_tree_built_again_for_its_first_animation_keeps_what_it_holds :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	named_ids = ui.items_of(1, 2)
+	defer ui.release_items(named_ids)
+	page := ui.state(1)
+	// Named, built before the thread's first animation: built again once
+	// the engine comes, its presence and list keeping their state.
+	ui.mount(h, ui.column({
+		ui.id("named"),
+		ui.presence({value = page, content = page_of, exit = {{"x", ui.Tween{from = 0, to = 100}}}, opts = {duration = 200, ease = "linear"}}),
+		ui.each({
+			items = named_ids,
+			row = proc(r: ui.Row) -> ui.Node {return ui.text({fmt.tprintf("named %d", r.key)})},
+			exit = {{"x", ui.Tween{from = 0, to = 100}}},
+			opts = {duration = 200, ease = "linear"},
+		}),
+	}))
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "page one") && ui.has_text(h, "named 2"))
+	at, _ := ui.headless_bounds(h, "page one")
+	ui.set(page, 2)
+	ui.remove_at(named_ids, 1)
+	ui.wait(h, 100)
+	leaving, _ := ui.headless_bounds(h, "page one")
+	testing.expectf(t, leaving[0] > at[0] + 30 && leaving[0] < at[0] + 70, "page one leaving: %v from %v", leaving, at)
+	testing.expect(t, ui.has_text(h, "named 2"))
+	ui.wait(h, 200)
+	testing.expect(t, !ui.has_text(h, "page one") && !ui.has_text(h, "named 2"))
+	testing.expect(t, ui.has_text(h, "page two") && ui.has_text(h, "named 1"))
+}
+
+// CSS scroll containers, Chrome's numbers: a scroll is as large as what it
+// holds where nothing sizes it, shrinks with its siblings by their bases in
+// a column too short, and growing takes what is left; a long growing one
+// shrinks a fixed sibling unless it holds (`shrink(0)`).
+@(test)
+an_unsized_scroll_is_as_large_as_what_it_holds :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	fit, head, list, short, held, long, page := ui.ref(), ui.ref(), ui.ref(), ui.ref(), ui.ref(), ui.ref(), ui.ref()
+	ui.mount(h, ui.column({
+		ui.w(600),
+		ui.items(.Start),
+		ui.scroll({ui.ref(fit), ui.div({ui.w(120), ui.h(30)})}),
+		ui.column({ui.w(200), ui.h(200), ui.div({ui.ref(head), ui.h(40)}), ui.scroll({ui.ref(list), ui.div({ui.h(400)})})}),
+		ui.column({
+			ui.w(200),
+			ui.h(200),
+			ui.div({ui.h(40)}),
+			ui.scroll({ui.ref(short), ui.grow(1), ui.div({ui.h(20)})}),
+			ui.div({ui.h(30)}),
+		}),
+		ui.column({
+			ui.w(200),
+			ui.h(200),
+			ui.div({ui.ref(held), ui.h(40), ui.shrink(0)}),
+			ui.scroll({ui.ref(long), ui.grow(1), ui.div({ui.h(400)})}),
+		}),
+		ui.row({ui.w(300), ui.h(100), ui.div({ui.w(80)}), ui.scroll({ui.ref(page), ui.grow(1), ui.div({ui.h(300)})})}),
+	}))
+	near :: proc(a, b: f32) -> bool {return abs(a - b) < 0.01}
+	r, _ := ui.bounds(fit)
+	testing.expectf(t, r[2] == 120 && r[3] == 30, "fit %v", r)
+	a, _ := ui.bounds(head)
+	b, _ := ui.bounds(list)
+	testing.expectf(t, near(a[3], 18.18) && near(b[3], 181.82), "head %v list %v", a, b)
+	r, _ = ui.bounds(short)
+	testing.expectf(t, r[3] == 130, "short %v", r)
+	a, _ = ui.bounds(held)
+	b, _ = ui.bounds(long)
+	testing.expectf(t, a[3] == 40 && b[3] == 160, "held %v long %v", a, b)
+	r, _ = ui.bounds(page)
+	testing.expectf(t, r[2] == 220 && r[3] == 100, "page %v", r)
+}

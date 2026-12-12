@@ -318,6 +318,18 @@ impl MapPlacement {
         self.wrap = [u, v];
         self
     }
+    /// What it says: its offset, rotation (radians), scale, set of
+    /// coordinates and wrap along `u` and `v`.
+    #[doc(hidden)]
+    pub fn values(&self) -> ([f32; 2], f32, [f32; 2], u8, [Wrap; 2]) {
+        (
+            self.offset,
+            self.rotation,
+            self.scale,
+            self.uv_set,
+            self.wrap,
+        )
+    }
     /// Its two rows mapping coordinates: `u' = a u + b v + c`, the row's
     /// fourth its set.
     pub(crate) fn rows(&self) -> [[f32; 4]; 2] {

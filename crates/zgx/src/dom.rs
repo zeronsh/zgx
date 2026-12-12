@@ -671,6 +671,12 @@ pub enum ElementKind {
     /// A drawing (`canvas`): its commands for a size, drawn again as what
     /// they read changes.
     Canvas(Box<dyn FnMut((f32, f32)) -> crate::canvas::Canvas>),
+    /// An SVG (`svg`): its source drawn by the browser over the box
+    /// (`svg_css`), again as what `source` reads changes.
+    Svg {
+        label: String,
+        source: Box<dyn FnMut() -> std::sync::Arc<crate::svg::SvgData>>,
+    },
     /// What only a GPU or native host draws: a labelled box.
     Unsupported(&'static str),
 }
@@ -1261,7 +1267,7 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
                         ElementKind::Rich(inlines(compute, theme))
                     }
                     Kind::Canvas(draw) => ElementKind::Canvas(draw),
-                    Kind::Svg { .. } => ElementKind::Unsupported("svg"),
+                    Kind::Svg { label, source } => ElementKind::Svg { label, source },
                     #[cfg(target_os = "macos")]
                     Kind::NativeSurface { .. } => ElementKind::Unsupported("native surface"),
                     Kind::Component(_)
@@ -1838,6 +1844,78 @@ pub fn context_menu_view(entries: Vec<View>, open: Signal<bool>) -> View {
         .children(entries)
 }
 
+/// The CSS of the box an `svg` view's artwork fills (its view's box, laid
+/// out with it): the source stretched to the box, its own `viewBox` and
+/// `preserveAspectRatio` placing it there as in an `<img>` that size. A
+/// tinted one paints its tint through the artwork's alpha, and one in the
+/// text colour (`current_color`) the inherited `color`. A source naming
+/// `currentColor` paints it as resolved (`in_text_color`); in the text
+/// colour, unresolved, the CSS keeps the name, which the page writes as the
+/// element's colour (an image can't read it): then `svg_reads_color`.
+pub fn svg_css(data: &crate::svg::SvgData) -> String {
+    let url = match data.color() {
+        Some(color) => svg_url(&replace_current_color(
+            data.bytes(),
+            color_value(color).as_bytes(),
+        )),
+        None => svg_url(data.bytes()),
+    };
+    let tint = match data.tint() {
+        Some(tint) => Some(color_value(tint)),
+        None if data.follows_text_color() && !data.names_current_color() => {
+            Some("currentColor".into())
+        }
+        None => None,
+    };
+    let mut css = match tint {
+        Some(tint) => format!(
+            "display:block;width:100%;height:100%;background-color:{tint};-webkit-mask:{url} 0 0/100% 100% no-repeat;mask:{url} 0 0/100% 100% no-repeat;"
+        ),
+        None => format!(
+            "display:block;width:100%;height:100%;background:{url} 0 0/100% 100% no-repeat;"
+        ),
+    };
+    // `transformed`: about the box's centre, CSS's own origin.
+    let t = data.transform();
+    if t != crate::affine::Affine::IDENTITY {
+        let _ = write!(
+            css,
+            "transform:matrix({},{},{},{},{},{});",
+            num(t.a),
+            num(t.b),
+            num(t.c),
+            num(t.d),
+            num(t.tx),
+            num(t.ty)
+        );
+    }
+    css
+}
+
+/// Whether `svg_css` keeps the source's `currentColor` for the page to
+/// write as the element's colour: in the text colour, the source naming it.
+pub fn svg_reads_color(data: &crate::svg::SvgData) -> bool {
+    data.follows_text_color() && data.names_current_color() && data.color().is_none()
+}
+
+/// `bytes` with each `currentColor` (in any case) as `color`.
+fn replace_current_color(bytes: &[u8], color: &[u8]) -> Vec<u8> {
+    const NAME: &[u8] = b"currentcolor";
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at..].len() >= NAME.len() && bytes[at..at + NAME.len()].eq_ignore_ascii_case(NAME)
+        {
+            out.extend_from_slice(color);
+            at += NAME.len();
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    out
+}
+
 /// An SVG's bytes as a CSS `url()` of a data URL.
 fn svg_url(bytes: &[u8]) -> String {
     let mut url = String::with_capacity(bytes.len() + 32);
@@ -1998,6 +2076,17 @@ fn primitive(
     }
     let text_like = matches!(kind, ElementKind::Text(_) | ElementKind::BoundText(_));
     let base = kind_css(&kind);
+    // The language it says, inherited by what it holds: Chrome picks Han
+    // fonts by it, and assistive technology reads in it.
+    if let Some(lang) = view
+        .styles
+        .rare()
+        .cold
+        .as_ref()
+        .and_then(|c| c.lang.as_ref())
+    {
+        attrs.push(("lang", lang.to_string()));
+    }
     let styles = std::mem::take(&mut view.styles);
     let reactive = view.reactive_style.take();
     let themed = styles.tokens.is_some();
@@ -2143,7 +2232,9 @@ pub fn aria_role(role: Role) -> Option<&'static str> {
 
 /// The CSS every element of a kind starts from, before its styles: zgx's
 /// layout defaults, which are mostly CSS flexbox's. Elements also carry the
-/// stylesheet's base class (`zgx-dom`'s `BASE_CSS`).
+/// stylesheet's base class (`zgx-dom`'s `BASE_CSS`). A scroll view has no
+/// size of its own: a scroll container, as large as what it holds where
+/// nothing sizes it, as on the desktop.
 fn kind_css(kind: &ElementKind) -> &'static str {
     match kind {
         ElementKind::Box(Layout::Row) => "flex-direction:row;",
@@ -2152,10 +2243,10 @@ fn kind_css(kind: &ElementKind) -> &'static str {
         ElementKind::Button => "flex-direction:row;",
         ElementKind::Scroll {
             horizontal: false, ..
-        } => "overflow:hidden auto;width:320px;height:240px;",
+        } => "overflow:hidden auto;",
         ElementKind::Scroll {
             horizontal: true, ..
-        } => "flex-direction:row;overflow:auto hidden;width:320px;height:240px;",
+        } => "flex-direction:row;overflow:auto hidden;",
         ElementKind::Editor { .. } => "width:240px;",
         _ => "",
     }
@@ -2323,7 +2414,11 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     }
     let border_width = s.border_width.get();
     match &s.paint_background {
-        Some(Some(background)) => background_css(css, background),
+        Some(Some(background)) => background_css(
+            css,
+            background,
+            (s.rare.as_ref()).and_then(|r| r.cold.as_ref()?.shader_uniforms.as_ref()),
+        ),
         Some(None) => {}
         None => {
             if let Some(bg) = s.background {
@@ -2331,9 +2426,18 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
             }
         }
     }
+    // An image or a shader paints over the `bg` colour; a brush or a
+    // gradient instead of it.
     if s.paint_background.is_some()
         && let Some(bg) = s.background
-        && !matches!(s.paint_background, Some(Some(_)))
+        && !matches!(
+            s.paint_background,
+            Some(Some(
+                crate::decoration::Background::Brush(_)
+                    | crate::decoration::Background::Linear { .. }
+                    | crate::decoration::Background::Layers(_)
+            ))
+        )
     {
         color_decl(css, "background-color", bg);
     }
@@ -2355,7 +2459,11 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         }
     }
     if let Some(family) = &s.font_family {
-        let _ = write!(css, "font-family:{};", family_css(family));
+        let _ = write!(
+            css,
+            "--zgx-family:{};font-family:{FONT_FAMILY};",
+            family_head(family)
+        );
     }
     if let Some(align) = s.text_align {
         use crate::text_layout::TextAlign;
@@ -2498,6 +2606,13 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     }
     if let Some(blur) = o.blur.get() {
         let _ = write!(css, "backdrop-filter:blur({}px);", num(blur));
+    }
+    // An isolated subtree is CSS's isolated group: a blend inside mixes
+    // within it, as it does natively.
+    match o.isolated {
+        Some(true) => css.push_str("isolation:isolate;"),
+        Some(false) => css.push_str("isolation:auto;"),
+        None => {}
     }
     if let Some(options) = &s.layout_options {
         layout_css(options, css);
@@ -2668,6 +2783,16 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
             let _ = write!(css, "{property}:{}px;", num(value));
         }
     }
+    if let Some(fallbacks) = &r.font_fallbacks {
+        // Inherited apart from the family, as in zgx: a custom property
+        // each, and `font-family` from both wherever either is set.
+        if fallbacks.is_empty() {
+            css.push_str("--zgx-fallbacks:initial;");
+        } else {
+            let _ = write!(css, "--zgx-fallbacks:{};", fallbacks_css(fallbacks));
+        }
+        let _ = write!(css, "font-family:{FONT_FAMILY};");
+    }
     if let Some(direction) = r.direction {
         css.push_str(match direction {
             crate::scene::Direction::Ltr => "direction:ltr;",
@@ -2770,13 +2895,182 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
                 let _ = write!(css, "grid-template-rows:{};", tracks_css(rows));
             }
         }
-        if let Some(lang) = &cold.lang {
-            let _ = lang;
-        }
         if cold.text_balance == Some(true) {
             css.push_str("text-wrap:balance;");
         }
+        let background = &cold.background;
+        if let Some(clip) = background.clip {
+            let _ = write!(css, "background-clip:{};", clip.css());
+        }
+        if let Some(origin) = background.origin {
+            let _ = write!(css, "background-origin:{};", origin.css());
+        }
+        if let Some(size) = background.size {
+            let _ = write!(css, "background-size:{};", size.css());
+        }
+        if let Some(position) = background.position {
+            let _ = write!(css, "background-position:{};", position.css());
+        }
+        if let Some(repeat) = background.repeat {
+            let _ = write!(css, "background-repeat:{};", repeat.css());
+        }
+        if let Some(attachment) = background.attachment {
+            let _ = write!(css, "background-attachment:{};", attachment.css());
+        }
+        if let Some(layers) = &cold.background_layers {
+            layers_css(css, layers, background);
+        }
+        if let Some(paint) = &cold.border_image {
+            border_image_css(css, cold.border_image_css.with(paint.clone()));
+        }
+        if let Some(gradient) = cold.mask_gradient() {
+            let image = gradient_css(gradient);
+            let _ = write!(css, "-webkit-mask-image:{image};mask-image:{image};");
+        }
+        // The glyphs show the gradient over the box (after the background
+        // above, which it replaces).
+        if let Some(gradient) = cold.text_gradient() {
+            let _ = write!(
+                css,
+                "background-image:{};-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;",
+                gradient_css(gradient)
+            );
+        }
     }
+}
+
+/// `border_image` as CSS's `border-image-*` (after the `border` shorthand,
+/// which resets them).
+#[cold]
+fn border_image_css(css: &mut String, image: crate::decoration::BorderImage) {
+    let _ = write!(
+        css,
+        "border-image-source:{};border-image-slice:{};border-image-width:{};border-image-repeat:{};",
+        paint_css(&image.paint),
+        image.slice.css(),
+        image.width.css(),
+        image.repeat.css()
+    );
+}
+
+thread_local! {
+    /// The images the page holds (`image_css`, until `forget_css_images`),
+    /// and those it is yet to be given (`take_css_images`).
+    static CSS_IMAGES: RefCell<(std::collections::HashSet<u64>, Vec<std::sync::Arc<crate::image::ImageData>>)> =
+        RefCell::default();
+}
+
+/// An image as CSS's `<image>`: the custom property `--zgx-image-<id>`,
+/// which the host sets to the image's pixels once (`take_css_images`), so
+/// a class shared by many boxes names it and holds no pixels. A GPU view's
+/// frame has none to give: `none`.
+fn image_css(image: &std::sync::Arc<crate::image::ImageData>) -> String {
+    if image.gpu_frame().is_some() {
+        return "none".into();
+    }
+    CSS_IMAGES.with(|images| {
+        let (named, pending) = &mut *images.borrow_mut();
+        if named.insert(image.id()) {
+            pending.push(image.clone());
+        }
+    });
+    format!("var({})", css_image_property(image.id()))
+}
+
+/// The custom property an image's CSS names (`image_css`).
+pub fn css_image_property(id: u64) -> String {
+    format!("--zgx-image-{id}")
+}
+
+/// The images CSS has named since this was last asked, each once while
+/// the page holds it: what the host sets `css_image_property` to.
+pub fn take_css_images() -> Vec<std::sync::Arc<crate::image::ImageData>> {
+    CSS_IMAGES.with(|images| std::mem::take(&mut images.borrow_mut().1))
+}
+
+/// Whether the page holds image `id` (named by CSS and not let go since).
+pub fn css_image_named(id: u64) -> bool {
+    CSS_IMAGES.with(|images| images.borrow().0.contains(&id))
+}
+
+/// How many images the page holds.
+pub fn css_images_named() -> usize {
+    CSS_IMAGES.with(|images| images.borrow().0.len())
+}
+
+/// The page let go of these images (nothing shown names them): CSS naming
+/// one again gives it again.
+pub fn forget_css_images(ids: impl IntoIterator<Item = u64>) {
+    CSS_IMAGES.with(|images| {
+        let named = &mut images.borrow_mut().0;
+        for id in ids {
+            named.remove(&id);
+        }
+    });
+}
+
+/// The images `css` names (`image_css`), by id.
+pub fn css_image_ids(css: &str) -> impl Iterator<Item = u64> + '_ {
+    css.match_indices("--zgx-image-").filter_map(|(at, name)| {
+        let digits = &css[at + name.len()..];
+        let end = digits
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(digits.len());
+        digits[..end].parse().ok()
+    })
+}
+
+/// A layer's paint as CSS's `<image>`: a gradient, or an image
+/// (`image_css`).
+fn paint_css(paint: &crate::decoration::LayerPaint) -> String {
+    match paint {
+        crate::decoration::LayerPaint::Linear { angle, stops } => {
+            gradient_css(&crate::decoration::Gradient::Linear {
+                angle: *angle,
+                stops: stops.clone(),
+            })
+        }
+        crate::decoration::LayerPaint::Image(image) => image_css(image),
+    }
+}
+
+/// `bg_layers` as CSS's lists, a value a layer (after what the box's own
+/// properties wrote, which they replace).
+fn layers_css(
+    css: &mut String,
+    layers: &[crate::decoration::LayerStyle],
+    box_wide: &crate::decoration::CssBackground,
+) {
+    use crate::decoration::BackgroundBox;
+    let list = |css: &mut String,
+                name: &str,
+                value: &dyn Fn(&crate::decoration::CssBackground) -> String| {
+        let values: Vec<String> = layers
+            .iter()
+            .map(|layer| value(&layer.css.or(*box_wide)))
+            .collect();
+        let _ = write!(css, "{name}:{};", values.join(","));
+    };
+    let images: Vec<String> = layers.iter().map(|layer| paint_css(&layer.paint)).collect();
+    let _ = write!(css, "background-image:{};", images.join(","));
+    list(css, "background-clip", &|own| {
+        own.clip.unwrap_or(BackgroundBox::Border).css().into()
+    });
+    list(css, "background-origin", &|own| {
+        own.origin.unwrap_or(BackgroundBox::Padding).css().into()
+    });
+    list(css, "background-size", &|own| {
+        own.size.unwrap_or_default().css()
+    });
+    list(css, "background-position", &|own| {
+        own.position.unwrap_or_default().css()
+    });
+    list(css, "background-repeat", &|own| {
+        own.repeat.unwrap_or_default().css()
+    });
+    list(css, "background-attachment", &|own| {
+        own.attachment.unwrap_or_default().css().into()
+    });
 }
 
 fn blend_css(blend: crate::scene::BlendMode) -> String {
@@ -2829,50 +3123,278 @@ pub fn set_text_measure(
     crate::canvas::DOM_TEXT_MEASURE.with(|slot| *slot.borrow_mut() = Some(Box::new(measure)));
 }
 
-/// A canvas text's font, as the CSS `font` shorthand Canvas 2D takes.
+/// A canvas text's font, as the CSS `font` shorthand Canvas 2D takes: its
+/// family, then its fallbacks, then sans-serif (`FONT_FAMILY`).
 pub fn font_css(font: &crate::text_layout::FontStyle, size: f32) -> String {
     format!(
-        "{}{} {}px {}",
+        "{}{} {}px {}{},sans-serif",
         if font.italic { "italic " } else { "" },
         font.weight,
         num(size),
-        family_css(&font.family)
+        family_head(&font.family),
+        fallbacks_css(&font.fallbacks)
     )
 }
 
-fn family_css(family: &crate::text_layout::FontFamily) -> String {
+/// `font-family` from a node's family and fallbacks (`--zgx-family`,
+/// `--zgx-fallbacks`), each inherited on its own: the family, the families
+/// tried for what it lacks, then the browser's sans-serif. zgx falls back
+/// from a family to the platform's sans substitutes, never to a serif
+/// (Core Text's from the face on macOS, fontconfig's sans-serif order on
+/// Linux): the browser's sans-serif is those (Helvetica in Chrome on macOS),
+/// where `system-ui` (SF) is not, and a list without a generic one ends in
+/// the browser's standard font, a serif.
+const FONT_FAMILY: &str =
+    "var(--zgx-family,system-ui,-apple-system,'Segoe UI')var(--zgx-fallbacks,),sans-serif";
+
+/// A family as the head of a CSS `font-family` list.
+fn family_head(family: &crate::text_layout::FontFamily) -> String {
     use crate::text_layout::FontFamily;
     match family {
-        FontFamily::SansSerif => "system-ui,-apple-system,'Segoe UI',sans-serif".into(),
+        FontFamily::SansSerif => "system-ui,-apple-system,'Segoe UI'".into(),
         FontFamily::Serif => "serif".into(),
         FontFamily::Monospace => "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace".into(),
         #[allow(unreachable_patterns)]
-        other => format!(
-            "'{}',system-ui,sans-serif",
-            crate::theme::family_name(other).replace('\'', "")
+        other => format!("'{}'", crate::theme::family_name(other).replace('\'', "")),
+    }
+}
+
+/// Fallback families as they follow a family in a CSS list: each after a
+/// comma.
+fn fallbacks_css(fallbacks: &[crate::text_layout::FontFamily]) -> String {
+    fallbacks
+        .iter()
+        .map(|f| format!(",{}", family_head(f)))
+        .collect()
+}
+
+/// `stops` as CSS's color stop list, each offset `scale` times as far.
+fn stops_css(stops: impl IntoIterator<Item = crate::canvas::GradientStop>, scale: f32) -> String {
+    let stops: Vec<String> = stops
+        .into_iter()
+        .map(|stop| {
+            format!(
+                "{} {}%",
+                color_value(stop.color),
+                num(stop.offset * scale * 100.)
+            )
+        })
+        .collect();
+    stops.join(",")
+}
+
+/// A box's gradient (`Gradient`) as CSS's `<image>`: zgx's linear angle is
+/// clockwise from +x, CSS's from up; a radial one's radius 1 is the
+/// farthest corner, so its stops lie `radius` times as far along it.
+fn gradient_css(gradient: &crate::decoration::Gradient) -> String {
+    use crate::decoration::Gradient;
+    match gradient {
+        Gradient::Linear { angle, stops } => format!(
+            "linear-gradient({}deg,{})",
+            num(angle.to_degrees() + 90.),
+            stops_css(stops.iter().copied(), 1.)
+        ),
+        Gradient::Radial {
+            center,
+            radius,
+            stops,
+        } => format!(
+            "radial-gradient(ellipse farthest-corner at {}% {}%,{})",
+            num(center.0 * 100.),
+            num(center.1 * 100.),
+            stops_css(stops.stops(), *radius)
         ),
     }
 }
 
-fn background_css(css: &mut String, background: &crate::decoration::Background) {
+/// A brush as CSS's background over the box it fills (its declarations),
+/// or `None` where CSS has no like of it (a sheared ellipse). A radial
+/// brush's unit circle is placed by its transform, so its stops are along
+/// the radii that transform gives it; a conic brush's start is its
+/// transformed +x. A linear one and stripes lie along a line CSS places by
+/// its image's size, which is the box's: each is drawn in a tile of its own,
+/// `TILE` square and placed in points, whose line is known without the box
+/// (no script, no containment, nothing measured), its stops at points along
+/// it.
+fn brush_css(brush: &crate::canvas::Brush) -> Option<String> {
+    use crate::canvas::Brush;
+    // Wide enough for any box about the brush's start, and small enough
+    // for a stop's place along the line to keep a thousandth of a point.
+    const TILE: f64 = 32768.;
+    // `image` in a `TILE` tile centred on (`x`, `y`), the box's.
+    let tile = |image: String, (x, y): (f64, f64)| {
+        format!(
+            "background-image:{image};background-size:{t}px {t}px;background-position:{}px {}px;background-repeat:no-repeat;",
+            num((x - TILE / 2.) as f32),
+            num((y - TILE / 2.) as f32),
+            t = TILE,
+        )
+    };
+    match brush {
+        Brush::Radial { transform, stops } => {
+            let t = **transform;
+            // An ellipse along the axes: x scaled by `a`, y by `d`.
+            if t.b.abs() > 1e-4 || t.c.abs() > 1e-4 {
+                return None;
+            }
+            Some(format!(
+                "background-image:radial-gradient({}px {}px at {}px {}px,{});",
+                num(t.a.abs()),
+                num(t.d.abs()),
+                num(t.tx),
+                num(t.ty),
+                stops_css(stops.iter().copied(), 1.)
+            ))
+        }
+        Brush::Conic { transform, stops } => {
+            let t = **transform;
+            Some(format!(
+                "background-image:conic-gradient(from {}deg at {}px {}px,{});",
+                num(t.b.atan2(t.a).to_degrees() + 90.),
+                num(t.tx),
+                num(t.ty),
+                stops_css(stops.iter().copied(), 1.)
+            ))
+        }
+        // CSS's line runs through its tile's centre at its angle (0deg up,
+        // clockwise), as long as the tile's extent along it: centred on
+        // `start`, offset 0 lies half that along, and 1 the gradient's
+        // length further.
+        Brush::Linear { start, end, stops } => {
+            let (sx, sy) = (f64::from(start.x), f64::from(start.y));
+            let (dx, dy) = (f64::from(end.x) - sx, f64::from(end.y) - sy);
+            let length = dx.hypot(dy);
+            let (ux, uy) = (dx / length, dy / length);
+            let half = TILE * (ux.abs() + uy.abs()) / 2.;
+            let stops: Vec<String> = stops
+                .iter()
+                .map(|stop| {
+                    format!(
+                        "{} {}px",
+                        color_value(stop.color),
+                        num((half + f64::from(stop.offset) * length) as f32)
+                    )
+                })
+                .collect();
+            Some(tile(
+                format!(
+                    "linear-gradient({}deg,{})",
+                    num(ux.atan2(-uy).to_degrees() as f32),
+                    stops.join(",")
+                ),
+                (sx, sy),
+            ))
+        }
+        // Stripes where x + y, modulo `spacing`, is under `width`: along
+        // the 135deg line of a tile centred on the origin, x + y is √2
+        // times the distance from its middle, half the tile's diagonal.
+        // Each edge ramps over a device pixel, as a drawn edge is
+        // antialiased (a hard stop steps a whole pixel).
+        Brush::Slash {
+            background,
+            foreground,
+            spacing,
+            width,
+        } => {
+            let root2 = std::f64::consts::SQRT_2;
+            let at = TILE / root2;
+            let (period, stripe) = (f64::from(*spacing) / root2, f64::from(*width) / root2);
+            let (fg, bg) = (color_value(*foreground), color_value(*background));
+            let edge = |at: f64, sign: char| {
+                format!(
+                    "calc({}px {sign} var(--zgx-device-px,1px)/2)",
+                    num(at as f32)
+                )
+            };
+            let (start, end) = (at, at + stripe);
+            Some(tile(
+                format!(
+                    "repeating-linear-gradient(135deg,{bg} {},{fg} {},{fg} {},{bg} {},{bg} {})",
+                    edge(start, '-'),
+                    edge(start, '+'),
+                    edge(end, '-'),
+                    edge(end, '+'),
+                    edge(at + period, '-'),
+                ),
+                (0., 0.),
+            ))
+        }
+        Brush::Solid(_) => None,
+    }
+}
+
+/// `bg_radial`'s gradient, read back from its shader's uniforms
+/// (`radial_uniforms`), or `None` for any other shader.
+fn radial_shader_gradient(
+    shader: &std::sync::Arc<crate::decoration::FillShader>,
+    uniforms: Option<&crate::decoration::ShaderUniforms>,
+) -> Option<crate::decoration::Gradient> {
+    if !std::sync::Arc::ptr_eq(shader, &crate::decoration::radial_shader()) {
+        return None;
+    }
+    let [g, first, middle, last] = uniforms?.params;
+    let color = |c: [f32; 4]| {
+        let channel = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+        crate::scene::Color(channel(c[0]), channel(c[1]), channel(c[2]), channel(c[3]))
+    };
+    let stop = |offset, c| crate::canvas::GradientStop {
+        offset,
+        color: color(c),
+    };
+    Some(crate::decoration::Gradient::Radial {
+        center: (g[0], g[1]),
+        radius: g[2],
+        stops: [stop(0., first), stop(g[3], middle), stop(1., last)].into(),
+    })
+}
+
+fn background_css(
+    css: &mut String,
+    background: &crate::decoration::Background,
+    uniforms: Option<&crate::decoration::ShaderUniforms>,
+) {
     use crate::decoration::Background;
     match background {
         Background::Brush(crate::canvas::Brush::Solid(color)) => {
             color_decl(css, "background-color", *color);
         }
+        Background::Brush(brush) => {
+            if let Some(background) = brush_css(brush) {
+                css.push_str(&background);
+            }
+        }
         Background::Linear { angle, stops } => {
-            let stops: Vec<String> = stops
-                .iter()
-                .map(|stop| format!("{} {}%", color_value(stop.color), num(stop.offset * 100.)))
-                .collect();
             let _ = write!(
                 css,
-                "background-image:linear-gradient({}deg,{});",
-                num(*angle),
-                stops.join(",")
+                "background-image:{};",
+                gradient_css(&crate::decoration::Gradient::Linear {
+                    angle: *angle,
+                    stops: stops.clone(),
+                })
             );
         }
-        _ => {}
+        Background::Shader(shader) => {
+            if let Some(gradient) = radial_shader_gradient(shader, uniforms) {
+                let _ = write!(css, "background-image:{};", gradient_css(&gradient));
+            }
+        }
+        // Centred, placed by `fit` as `object-fit` places a replaced box's
+        // content (`scale-down` as `contain`: CSS can't weigh the box).
+        Background::Image { image, fit } => {
+            use crate::style::ObjectFit;
+            let size = match fit {
+                ObjectFit::Fill => "100% 100%",
+                ObjectFit::Contain | ObjectFit::ScaleDown => "contain",
+                ObjectFit::Cover => "cover",
+                ObjectFit::None => "auto",
+            };
+            let _ = write!(
+                css,
+                "background-image:{};background-size:{size};background-position:center;background-repeat:no-repeat;",
+                image_css(image)
+            );
+        }
+        Background::Layers(_) => {}
     }
 }
 
