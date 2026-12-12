@@ -14,7 +14,7 @@
 #     # with the licences of everything the library holds
 #
 #   WASI_SDK=<wasi-sdk> bindings/odin/build.sh --web [out]
-#     # `<out>/zgx/js-wasm32/`, for apps built for a page
+#     # `<out>/zgx/js-wasm32/`, for apps built for a page (profile `web`)
 #     # (`bindings/odin/web/build.sh`, docs/odin.md's "In a browser")
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -44,8 +44,11 @@ if [ -n "$web" ]; then
 	: "${WASI_SDK:?set WASI_SDK to a wasi-sdk (34 or later) to build for a page}"
 	. "$root/crates/zgx-dom/luau-env.sh"
 	# A debug script engine is too slow for a page: `dev` is the browser
-	# tests' profile (optimized, no LTO), sharing their crates.
+	# tests' profile (optimized, no LTO), sharing their crates. A page is
+	# otherwise built as `web` (Cargo.toml: what it runs hot for speed, the
+	# rest for size); `ZGX_C_PROFILE=web-small` is all for size.
 	[ "$profile" = dev ] && profile=wasm-test
+	[ -n "${ZGX_C_PROFILE:-}" ] || profile=web
 	# A page's features: video (its sounds, compositions and a live preview;
 	# no GPU draws or writes its frames). `ZGX_C_WEB_FEATURES=` builds it
 	# without; `video,scene3d` adds 3D scenes and `video,video-render`

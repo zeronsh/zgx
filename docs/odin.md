@@ -114,10 +114,17 @@ path, and not a link leading out of them. A changed Odin
 source isn't sent, since the page can't rebuild it: build again and reload
 the page. Any static server serves the folder too, without following.
 
+The library for a page is built as Cargo.toml's `web` profile: the whole
+program optimized as one unit, what a page runs hot (the script engine,
+reactivity, layout, the DOM, drawing, text) for speed and the rest (shader
+compiling, SVG, image codecs, 3D, video) for size. `ZGX_C_PROFILE=web-small`
+builds it all for size: a third smaller and quicker to start, and a script
+builds its interface about 10% slower (Cargo.toml has the measurements).
 With binaryen's `wasm-opt` on the `PATH` (or `WASM_OPT` naming it),
 `web/build.sh` optimizes the module for size and drops its function names,
-which only a stack trace reads: about 0.4 MB less gzipped (the hello app's
-page, 3D scenes in, is 5.29 MB), and it starts a little sooner. A page has
+which only a stack trace reads: about 0.4 MB less gzipped, and it starts a
+little sooner. The hello app's page, with 3D scenes and video rendering in,
+is 7.30 MB gzipped (4.96 MB as `web-small`). A page has
 no word dictionaries for Chinese, Japanese and Thai (1.6 MB): only native
 word selection reads them. Without `wasm-opt` the page is left as
 linked and says so; `WASM_OPT=` keeps the names for debugging.
