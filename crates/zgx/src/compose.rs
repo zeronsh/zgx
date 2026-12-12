@@ -10986,7 +10986,7 @@ fn mount_image(
     source: Signal<Option<std::sync::Arc<crate::image::ImageData>>>,
     fit: Signal<crate::style::ImagePlacement>,
 ) {
-    use crate::scene::{Style, Transform};
+    use crate::scene::Style;
     let viewport = ui.container(
         root,
         Layout::Overlay,
@@ -11044,51 +11044,26 @@ fn mount_image(
                 ..Default::default()
             },
         );
-        // Its edges on whole device pixels in the box, as Chrome snaps an
-        // image's content rect (`ToPixelSnappedRect`): a picture fitted half
-        // a pixel in starts at the next one, its texels spread over the
-        // pixels it covers. (Filling the box on an axis, it is the box's
-        // span there, which the renderer lands on Chrome's pixels.)
-        let scale = scene.pixel_scale();
-        let (x, image_width) = snapped_span(
-            (width - image_width) * placement.position.0,
-            image_width,
-            width,
-            scale,
-        );
-        let (y, image_height) = snapped_span(
-            (height - image_height) * placement.position.1,
-            image_height,
-            height,
-            scale,
-        );
+        // Placed by layout, not moved after it: the scene lands its edges
+        // on whole device pixels from where they lie in the window, as
+        // Chrome snaps an image's content rect (`ToPixelSnappedRect`), not
+        // from the box's own pixels (a picture a third of a pixel down in a
+        // box half a pixel down starts on the pixel above, as Chrome's).
         scene.set_style(
             bitmap,
             Style {
                 width: Some(image_width),
                 height: Some(image_height),
                 absolute: true,
+                margin: crate::scene::Insets {
+                    left: (width - image_width) * placement.position.0,
+                    top: (height - image_height) * placement.position.1,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         );
-        scene.set_transform(bitmap, Transform { x, y });
     });
-}
-/// A span from `at`, `length` long in a box `room` long, its ends on whole
-/// device pixels at `scale` (none known: as it is): each end rounded, as
-/// Chrome snaps a rect. The box's own span is left as it is.
-fn snapped_span(at: f32, length: f32, room: f32, scale: f32) -> (f32, f32) {
-    if scale.is_nan()
-        || scale <= 0.
-        || !at.is_finite()
-        || !length.is_finite()
-        || (at == 0. && length == room)
-    {
-        return (at, length);
-    }
-    let start = (at * scale).round();
-    let end = ((at + length) * scale).round();
-    (start / scale, (end - start) / scale)
 }
 pub(crate) fn fitted_image_size(
     width: f32,

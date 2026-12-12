@@ -24254,7 +24254,9 @@ const NEAREST: f32 = -1.;
 /// `ToPixelSnappedRect` takes it (an icon on a line whose top is a quarter
 /// point off at 2x is drawn whole, not straddling two rows).
 fn snap_origin(rect: [f32; 4], scale: f32) -> [f32; 4] {
-    let snap = |value: f32| (value * scale).round() / scale;
+    // Half a pixel up, as Blink's `LayoutUnit::Round` (-19.5 to -19: a
+    // picture half a pixel left of its layer's origin, inside it).
+    let snap = |value: f32| (value * scale + 0.5).floor() / scale;
     [snap(rect[0]), snap(rect[1]), rect[2], rect[3]]
 }
 fn snap_out(r: Rect, scale: f32) -> Rect {
@@ -25737,6 +25739,25 @@ mod shadow_blur_tests {
 }
 #[cfg(test)]
 mod image_level_tests {
+    /// An image's origin goes to its nearest device pixel, a half one up
+    /// as Blink's `LayoutUnit::Round` takes it, on either side of 0: a
+    /// cover picture's half pixel left of its box inside a turned layer
+    /// lands where Chrome's does.
+    #[test]
+    fn snap_origin_rounds_half_a_pixel_up() {
+        assert_eq!(
+            super::snap_origin([-19.5, 3.5, 135., 90.], 1.),
+            [-19., 4., 135., 90.]
+        );
+        assert_eq!(
+            super::snap_origin([-19.75, 0.25, 9., 9.], 2.),
+            [-19.5, 0.5, 9., 9.]
+        );
+        assert_eq!(
+            super::snap_origin([-0.5, -1.4, 9., 9.], 1.),
+            [0., -1., 9., 9.]
+        );
+    }
     /// The level an image needs is its coarsest halving still at least as
     /// large as it is drawn, and a halving averages texels four to one.
     #[test]
