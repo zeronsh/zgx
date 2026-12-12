@@ -145,6 +145,12 @@ pub use self::swash::*;
 #[cfg(feature = "swash")]
 mod swash;
 
+#[cfg(feature = "swash")]
+mod aaa;
+#[cfg(feature = "swash")]
+#[doc(hidden)]
+pub use self::aaa::skia_glyph_mask;
+
 mod math;
 
 type BuildHasher = core::hash::BuildHasherDefault<rustc_hash::FxHasher>;

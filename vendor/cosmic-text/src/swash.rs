@@ -56,7 +56,20 @@ impl Hinted {
         })
     }
 
+    /// `(points, verbs)` rasterized at `offset`: as Chrome's Skia fills a
+    /// glyph's mask on Linux and the other unixes but Apple's and Android
+    /// (`aaa`), as `Render` draws an outline elsewhere.
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    fn image(
+        _scratch: &mut swash::zeno::Scratch,
+        outline: (&[Vector], &[swash::zeno::Verb]),
+        offset: Vector,
+    ) -> SwashImage {
+        skia_image(outline, offset)
+    }
+
     /// `(points, verbs)` rasterized at `offset`, as `Render` draws an outline.
+    #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
     fn image(
         scratch: &mut swash::zeno::Scratch,
         (points, verbs): (&[Vector], &[swash::zeno::Verb]),
@@ -178,6 +191,25 @@ fn swash_image(
         Vector::new(cache_key.x_bin.as_float(), cache_key.y_bin.as_float())
     };
 
+    // zgx: an outline glyph not kept (slanted, of a pixel font, or with
+    // outlines not kept) is filled as Skia fills it too, as `Render` would
+    // draw it: slanted after scaling.
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    if !scaler.has_color_outlines()
+        && !scaler.has_color_bitmaps()
+        && scaler.has_outlines()
+        && smoothing_dilation(cache_key) == 0.
+    {
+        let mut outline = scaler.scale_outline(cache_key.glyph_id)?;
+        if cache_key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+            outline.transform(&Transform::skew(
+                Angle::from_degrees(14.0),
+                Angle::from_degrees(0.0),
+            ));
+        }
+        return Some(skia_image((outline.points(), outline.verbs()), offset));
+    }
+
     // Select our source order
     Render::new(&[
         // Color outline with the first palette
@@ -206,6 +238,17 @@ fn swash_image(
     .dilate_box(smoothing_dilation(cache_key))
     // Render the image
     .render(&mut scaler, cache_key.glyph_id)
+}
+
+/// zgx: `(points, verbs)` at `offset` filled as Chrome's Skia fills a glyph's
+/// mask (`aaa`).
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+fn skia_image((points, verbs): (&[Vector], &[swash::zeno::Verb]), offset: Vector) -> SwashImage {
+    let mut image = SwashImage::new();
+    (image.placement, image.data) = crate::aaa::skia_glyph_mask(points, verbs, offset);
+    image.content = Content::Mask;
+    image.source = Source::Outline;
+    image
 }
 
 /// zgx: the dilation `cache_key`'s `SMOOTHING` level asks for, in pixels:
