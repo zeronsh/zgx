@@ -627,7 +627,7 @@ impl<'a> Scaler<'a> {
         strike: StrikeWith,
         image: &mut Image,
     ) -> bool {
-        self.scale_bitmap_impl(glyph_id, false, strike, image) == Some(true)
+        self.scale_bitmap_impl(glyph_id, false, strike, Vector::ZERO, image) == Some(true)
     }
 
     /// Scales a bitmap for the specified glyph and mode.
@@ -652,7 +652,19 @@ impl<'a> Scaler<'a> {
         strike: StrikeWith,
         image: &mut Image,
     ) -> bool {
-        self.scale_bitmap_impl(glyph_id, true, strike, image) == Some(true)
+        self.scale_bitmap_impl(glyph_id, true, strike, Vector::ZERO, image) == Some(true)
+    }
+
+    /// zgx: as `scale_color_bitmap_into`, the bitmap placed for a pen at
+    /// `offset` (its subpixel place), as `Render` asks.
+    fn scale_color_bitmap_at(
+        &mut self,
+        glyph_id: u16,
+        strike: StrikeWith,
+        offset: Vector,
+        image: &mut Image,
+    ) -> bool {
+        self.scale_bitmap_impl(glyph_id, true, strike, offset, image) == Some(true)
     }
 
     /// Scales a color bitmap for the specified glyph and mode.
@@ -670,6 +682,7 @@ impl<'a> Scaler<'a> {
         glyph_id: GlyphId,
         color: bool,
         strike: StrikeWith,
+        offset: Vector,
         image: &mut Image,
     ) -> Option<bool> {
         image.clear();
@@ -706,6 +719,37 @@ impl<'a> Scaler<'a> {
         if bitmap.ppem == 0 {
             return None;
         }
+        // zgx: on Linux a colour strike's bitmap is scaled as Chrome's Skia
+        // scales it there (`skia_scaled`), not to whole pixels.
+        #[cfg(not(any(target_vendor = "apple", windows)))]
+        if color
+            && size != 0.
+            && (size != bitmap.ppem as f32 || offset != Vector::ZERO)
+            && bitmap.format.channels() == 4
+        {
+            self.state.scratch0.clear();
+            self.state.scratch1.clear();
+            self.state
+                .scratch0
+                .resize(bitmap.format.buffer_size(bitmap.width, bitmap.height), 0);
+            if !bitmap.decode(Some(&mut self.state.scratch1), &mut self.state.scratch0) {
+                return None;
+            }
+            let scale = size / bitmap.ppem as f32;
+            image.placement = bitmap::skia_scaled(
+                &self.state.scratch0,
+                (bitmap.width, bitmap.height),
+                (bitmap.left, bitmap.top),
+                scale,
+                offset,
+                &mut image.data,
+            );
+            image.source = Source::ColorBitmap(strike);
+            image.content = Content::Color;
+            return Some(true);
+        }
+        #[cfg(any(target_vendor = "apple", windows))]
+        let _ = offset;
         let (_, _, bufsize) = bitmap.scaled_size(size);
         image.data.resize(bufsize, 0);
         self.state.scratch0.clear();
@@ -990,7 +1034,7 @@ impl<'a> Render<'a> {
                     if !scaler.has_color_bitmaps() {
                         continue;
                     }
-                    if scaler.scale_color_bitmap_into(glyph_id, *mode, image) {
+                    if scaler.scale_color_bitmap_at(glyph_id, *mode, self.offset, image) {
                         return true;
                     }
                 }
