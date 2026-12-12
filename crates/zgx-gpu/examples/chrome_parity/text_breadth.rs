@@ -148,6 +148,31 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
 fn plain(x: f32, y: f32, w: f32, value: &str, face: Face) -> (View, String) {
     set(x, y, w, value, face, Block::default())
 }
+/// Text at (`x`, `y`) in a generic `family`, written for Chrome as zgx's DOM
+/// writes it (`zgx::dom`'s `family_css`).
+fn generic(x: f32, y: f32, value: &str, family: FontFamily, size: f32) -> (View, String) {
+    let list = match family {
+        FontFamily::Serif => "serif",
+        FontFamily::Monospace => "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace",
+        _ => "system-ui,-apple-system,'Segoe UI',sans-serif",
+    };
+    let line = (size * 1.4).round();
+    let v = text(value)
+        .absolute()
+        .left(x)
+        .top(y)
+        .w(400.)
+        .font_family(family)
+        .text_size(size)
+        .line_height(line)
+        .text_color(INK);
+    let html = format!(
+        "<div style=\"position:absolute;left:{x}px;top:{y}px;width:400px;font:400 {size}px/{line}px {list};color:{}\">{}</div>",
+        css(INK),
+        escape(value)
+    );
+    (v, html)
+}
 
 const WEIGHTS: [u16; 9] = [100, 200, 300, 400, 500, 600, 700, 800, 900];
 const SIZES: [f32; 10] = [9., 10., 11., 12., 13., 14., 16., 18., 20., 24.];
@@ -378,6 +403,36 @@ pub(super) fn scenes() -> Vec<Scene> {
                 })
                 .collect();
             scene("text_emoji_sizes", "text", (x + 10., 84.), PAPER, items)
+        },
+        // The generic families, as zgx's DOM writes them: on Linux Chrome's
+        // serif and monospace are its own preferences (Times New Roman,
+        // Courier New), its sans-serif and system-ui fontconfig's.
+        {
+            let mut y = 6.;
+            let mut items = Vec::new();
+            for family in [
+                FontFamily::SansSerif,
+                FontFamily::Serif,
+                FontFamily::Monospace,
+            ] {
+                for size in [13., 20.] {
+                    items.push(generic(
+                        10.,
+                        y,
+                        "Sphinx of black quartz, judge my vow 0123",
+                        family.clone(),
+                        size,
+                    ));
+                    y += (size * 1.4_f32).round() + 4.;
+                }
+            }
+            scene(
+                "text_generic_families",
+                "text",
+                (420., y + 4.),
+                PAPER,
+                items,
+            )
         },
         // Scripts Geist lacks, taken from the system's fallback in order.
         scene(

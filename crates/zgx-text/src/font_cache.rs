@@ -26,12 +26,12 @@ use std::{
 /// 4: the environment fontdb reads and the generic families it chose.
 /// 5: on Linux, the generic families fontconfig's aliases choose.
 /// 6: and the families a character falls back through, in its order.
-const FORMAT: &[u8] = b"zgx system fonts 6\n";
+const FORMAT: &[u8] = b"zgx system fonts 7\n";
 
 /// The cache file's name, one per format: apps built on zgx versions that
 /// read different formats keep a cache each, where with one file each
 /// rewrote what the other wrote and both loaded every font at every launch.
-const FILE: &str = "system-fonts-v6";
+const FILE: &str = "system-fonts-v7";
 
 /// How long another format's cache file (or one left half-written) stays
 /// unchanged before it is removed. An app on this format keeps its own file
@@ -511,19 +511,28 @@ fn fallback_families(aliases: &[fontconfig_parser::Alias], db: &fontdb::Database
     families
 }
 
-/// Each generic family `aliases` name an installed family for, set to it:
-/// sans-serif always, as Chrome's `sans-serif` and `system-ui` are; serif and
-/// monospace only where cosmic-text's own is missing (DejaVu Serif and Noto
-/// Sans Mono stay where installed, as apps have drawn in them).
+/// Each generic family set to the installed family Chrome on Linux draws it
+/// in. Sans-serif is fontconfig's, as `system-ui` is (and zgx's DOM writes
+/// sans-serif as `system-ui`). Serif and monospace are Chrome's own
+/// preferences, Times New Roman and Courier New, as fontconfig resolves
+/// those names (its metric aliases: Liberation Serif or Tinos, Liberation
+/// Mono or Cousine), not fontconfig's serif and monospace (DejaVu Serif,
+/// DejaVu Sans Mono). With none of a preference's installed, fontconfig's
+/// order for the generic.
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 fn alias_families(aliases: &[fontconfig_parser::Alias], db: &mut fontdb::Database) {
-    for (generic, names) in [
+    for (generic, chrome, names) in [
         (
             fontdb::Family::SansSerif,
+            None,
             &["sans-serif", "sans serif", "sans"][..],
         ),
-        (fontdb::Family::Serif, &["serif"]),
-        (fontdb::Family::Monospace, &["monospace", "mono"]),
+        (fontdb::Family::Serif, Some("Times New Roman"), &["serif"]),
+        (
+            fontdb::Family::Monospace,
+            Some("Courier New"),
+            &["monospace", "mono"],
+        ),
     ] {
         let upright = matches!(generic, fontdb::Family::Monospace);
         let installed = |name: &str| {
@@ -535,11 +544,11 @@ fn alias_families(aliases: &[fontconfig_parser::Alias], db: &mut fontdb::Databas
                         .any(|(family, _)| family.eq_ignore_ascii_case(name))
             })
         };
-        if generic != fontdb::Family::SansSerif && installed(db.family_name(&generic)) {
-            continue;
-        }
-        let chosen = fontconfig_order(aliases, names)
+        let preferred = chrome
             .into_iter()
+            .flat_map(|name| std::iter::once(name).chain(fontconfig_order(aliases, &[name])));
+        let chosen = preferred
+            .chain(fontconfig_order(aliases, names))
             .find(|name| installed(name))
             .map(str::to_owned);
         if let Some(family) = chosen {
@@ -1228,11 +1237,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The generic families are fontconfig's, as Chrome's are on Linux: the
-    /// first installed family its aliases name, every `<prefer>` in the order
-    /// read, then each `<accept>` (the last read's first), then `<default>`.
-    /// A monospaced family needs an upright face. Families none names stay,
-    /// as do serif and monospace ones installed.
+    /// The generic families are Chrome's on Linux: sans-serif fontconfig's,
+    /// the first installed family its aliases name, every `<prefer>` in the
+    /// order read, then each `<accept>` (the last read's first), then
+    /// `<default>`; serif and monospace Times New Roman's and Courier New's
+    /// aliases, else fontconfig's. A monospaced family needs an upright
+    /// face. Families none names stay.
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     #[test]
     fn generic_families_are_fontconfigs() {
@@ -1250,13 +1260,16 @@ mod tests {
         std::fs::write(
             &file,
             format!(
-                "<?xml version=\"1.0\"?><fontconfig>{}{}{}{}{}{}</fontconfig>",
+                "<?xml version=\"1.0\"?><fontconfig>{}{}{}{}{}{}{}{}</fontconfig>",
                 alias("sans-serif", "prefer", &["Noto Sans", "DejaVu Sans"]),
                 alias("sans-serif", "prefer", &["Liberation Sans"]),
                 alias("serif", "default", &["DejaVu Serif"]),
                 alias("serif", "accept", &["Old Serif"]),
                 alias("serif", "accept", &["New Serif"]),
                 alias("monospace", "prefer", &["Slanted Mono", "dejavu sans mono"]),
+                // fontconfig's metric aliases (30-metric-aliases.conf).
+                alias("Times New Roman", "accept", &["Tinos", "Liberation Serif"]),
+                alias("Courier New", "accept", &["Cousine", "Liberation Mono"]),
             ),
         )
         .unwrap();
@@ -1304,12 +1317,30 @@ mod tests {
             "DejaVu Sans Mono"
         );
         assert_eq!(db.family_name(&fontdb::Family::Cursive), "Kept Cursive");
-        // Serif and monospace stay where their family is installed (upright,
-        // for monospace); sans-serif is always fontconfig's.
+        // With Chrome's own preferences installed, as fontconfig's metric
+        // aliases name them, serif and monospace are those, over fontconfig's
+        // serif and monospace and over a family already set.
+        for family in ["Liberation Serif", "Liberation Mono"] {
+            db.push_face_info(fontdb::FaceInfo {
+                id: fontdb::ID::dummy(),
+                source: Source::File(format!("/fonts/{family}.ttf").into()),
+                index: 0,
+                families: vec![(family.into(), Language::English_UnitedStates)],
+                post_script_name: family.replace(' ', ""),
+                style: Style::Normal,
+                weight: Weight::NORMAL,
+                stretch: Stretch::Normal,
+                monospaced: family.ends_with("Mono"),
+            });
+        }
         db.set_serif_family("DejaVu Serif");
         db.set_sans_serif_family("Liberation Sans");
         alias_families(&config.aliases, &mut db);
-        assert_eq!(db.family_name(&fontdb::Family::Serif), "DejaVu Serif");
+        assert_eq!(db.family_name(&fontdb::Family::Serif), "Liberation Serif");
+        assert_eq!(
+            db.family_name(&fontdb::Family::Monospace),
+            "Liberation Mono"
+        );
         assert_eq!(db.family_name(&fontdb::Family::SansSerif), "DejaVu Sans");
     }
 
