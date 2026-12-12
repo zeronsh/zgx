@@ -282,6 +282,12 @@ pub struct FontSystem {
     #[cfg(feature = "std")]
     pub(crate) platform: Option<Box<Platform>>,
 
+    /// zgx patch: the size (pixels) Core Text sets Apple Color Emoji's
+    /// glyphs at for a size on the device, where it differs
+    /// (`set_emoji_size`).
+    #[cfg(target_os = "macos")]
+    pub(crate) emoji_size: Option<fn(u16) -> f32>,
+
     /// Scratch buffer for shaping and laying out.
     pub(crate) shape_buffer: ShapeBuffer,
 
@@ -535,6 +541,8 @@ impl FontSystem {
             full_scans: 0,
             #[cfg(feature = "std")]
             platform: None,
+            #[cfg(target_os = "macos")]
+            emoji_size: None,
             hyphenator: None,
             weight_axes: HashMap::default(),
             font_codepoint_support_info_cache: HashMap::default(),
@@ -738,6 +746,29 @@ impl FontSystem {
                 faces: HashMap::default(),
             })
         });
+    }
+
+    /// zgx patch: Apple Color Emoji's glyphs set at `size(device px)`
+    /// pixels where that size on the device is less than 25, as Core Text
+    /// sets them (and Chrome, laying out in device pixels): a 16 px emoji
+    /// is 20 px at 1x, its advance and its picture. None: at their size.
+    #[cfg(target_os = "macos")]
+    pub fn set_emoji_size(&mut self, size: Option<fn(u16) -> f32>) {
+        self.emoji_size = size;
+        #[cfg(feature = "shape-run-cache")]
+        self.shape_run_cache.clear();
+    }
+
+    /// zgx patch: the size Apple Color Emoji is set at for `device` pixels
+    /// on the device (`set_emoji_size`): `device` itself from 25 up, or
+    /// where none is set.
+    #[cfg(target_os = "macos")]
+    #[inline]
+    pub fn emoji_size(&self, device: u16) -> f32 {
+        match self.emoji_size {
+            Some(size) if device < 25 => size(device),
+            _ => f32::from(device),
+        }
     }
 
     /// zgx patch: the face the platform's fallback gives `c` at `weight` and

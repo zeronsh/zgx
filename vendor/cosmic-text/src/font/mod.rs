@@ -69,6 +69,9 @@ pub struct Font {
     color: core::sync::atomic::AtomicU8,
     /// zgx: its ascent, descent and line gap in ems, as `line_metrics` gives.
     line_metrics: [f32; 3],
+    /// zgx: whether it is Apple Color Emoji (`apple_emoji`).
+    #[cfg(target_os = "macos")]
+    apple_emoji: bool,
 }
 
 impl fmt::Debug for Font {
@@ -125,6 +128,13 @@ impl Font {
     /// Text. Only on macOS; elsewhere such a face gives no font.
     pub fn needs_platform_outlines(&self) -> bool {
         self.platform_outlines
+    }
+
+    /// zgx: whether it is Apple Color Emoji, whose glyphs Core Text sets
+    /// larger below 25 device pixels (`FontSystem::set_emoji_size`).
+    #[cfg(target_os = "macos")]
+    pub fn is_apple_emoji(&self) -> bool {
+        self.apple_emoji
     }
 
     /// zgx: whether it has color glyphs (`COLR`, `CBDT` or `sbix`), as an
@@ -347,6 +357,9 @@ impl Font {
         Some(Self {
             id: info.id,
             optical: has_optical,
+            #[cfg(target_os = "macos")]
+            apple_emoji: info.post_script_name == "AppleColorEmoji"
+                && font_ref.table_data(Tag::new(b"sbix")).is_some(),
             tracked,
             platform_outlines,
             color: core::sync::atomic::AtomicU8::new(0),

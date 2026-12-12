@@ -113,7 +113,30 @@ fn drawn(
     if let Some(image) = crate::direct_write_glyphs::glyph_image(fonts, key) {
         return Some(image);
     }
+    #[cfg(target_os = "macos")]
+    let key = emoji_sized(fonts, key);
     swash.get_image_uncached(fonts, key)
+}
+/// macOS: an Apple Color Emoji glyph's key at the size Core Text sets it at
+/// for its size on the device (`FontSystem::emoji_size`), where that
+/// differs: a 16 px emoji is drawn 20 px at 1x, as it is advanced. Other
+/// keys as they are.
+#[cfg(target_os = "macos")]
+fn emoji_sized(fonts: &mut FontSystem, key: cosmic_text::CacheKey) -> cosmic_text::CacheKey {
+    let size = f32::from_bits(key.font_size_bits);
+    if !(1. ..24.5).contains(&size) {
+        return key;
+    }
+    match fonts.get_font(key.font_id, key.font_weight) {
+        Some(font) if font.is_apple_emoji() => {
+            let device = size.round() as u16;
+            let mut key = key;
+            let set = fonts.emoji_size(device) / f32::from(device);
+            key.font_size_bits = (size * set).to_bits();
+            key
+        }
+        _ => key,
+    }
 }
 /// The platforms whose text zgx gives Chrome's contrast (`chrome_contrast`),
 /// each with the gamma and contrast Chromium builds Skia with there
@@ -503,7 +526,7 @@ pub fn glyph_images(
         crate::core_text_glyphs::glyph_images(fonts, keys, images);
         for (image, &key) in images.iter_mut().zip(keys) {
             if image.is_none() {
-                *image = swash.get_image_uncached(fonts, key);
+                *image = drawn(swash, fonts, key);
             }
         }
         return;

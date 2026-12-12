@@ -586,6 +586,15 @@ gives a size its own cut (PingFang's Display cut from 20 px). Optical size
 and tracking stay at the optical size. `first_fallback`'s memo keys on it
 too. Elsewhere there is no such field and nothing changes.
 
+Core Text sets Apple Color Emoji larger below 25 pixels on the device (a
+16 px emoji is 20 px at 1x: its advance with no optical size, which is how
+Blink makes its fonts), and Chrome lays it out and draws it so.
+`FontSystem::set_emoji_size` (macOS) takes the size Core Text gives a size
+on the device. Its glyphs are advanced by it as they are shaped
+(`emoji_sized`, cold: Apple Color Emoji's alone, by `Font::is_apple_emoji`),
+and zgx-text draws them at it. The shaped-run cache keys on the optical and
+device sizes already.
+
 A face with a `trak` table (and `STAT`, no `sbix`) is tracked: the table
 applies at the optical size (pixels) as harfrust's point size
 (`Font::new_at`), as Chrome's advances include it, HarfBuzz applying it
