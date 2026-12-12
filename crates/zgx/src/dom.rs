@@ -3109,10 +3109,10 @@ pub fn set_text_measure(
 }
 
 /// A canvas text's font, as the CSS `font` shorthand Canvas 2D takes: its
-/// family, then its fallbacks.
+/// family, then its fallbacks, then sans-serif (`FONT_FAMILY`).
 pub fn font_css(font: &crate::text_layout::FontStyle, size: f32) -> String {
     format!(
-        "{}{} {}px {}{},system-ui,sans-serif",
+        "{}{} {}px {}{},sans-serif",
         if font.italic { "italic " } else { "" },
         font.weight,
         num(size),
@@ -3123,8 +3123,14 @@ pub fn font_css(font: &crate::text_layout::FontStyle, size: f32) -> String {
 
 /// `font-family` from a node's family and fallbacks (`--zgx-family`,
 /// `--zgx-fallbacks`), each inherited on its own: the family, the families
-/// tried for what it lacks, then the platform's.
-const FONT_FAMILY: &str = "var(--zgx-family,system-ui,-apple-system,'Segoe UI')var(--zgx-fallbacks,),system-ui,sans-serif";
+/// tried for what it lacks, then the browser's sans-serif. zgx falls back
+/// from a family to the platform's sans substitutes, never to a serif
+/// (Core Text's from the face on macOS, fontconfig's sans-serif order on
+/// Linux): the browser's sans-serif is those (Helvetica in Chrome on macOS),
+/// where `system-ui` (SF) is not, and a list without a generic one ends in
+/// the browser's standard font, a serif.
+const FONT_FAMILY: &str =
+    "var(--zgx-family,system-ui,-apple-system,'Segoe UI')var(--zgx-fallbacks,),sans-serif";
 
 /// A family as the head of a CSS `font-family` list.
 fn family_head(family: &crate::text_layout::FontFamily) -> String {

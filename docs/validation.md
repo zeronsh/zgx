@@ -280,14 +280,11 @@ cargo build -p zgx-dom --target wasm32-unknown-unknown --release --example dom_p
 WASM_BINDGEN=<wasm-bindgen 0.2.127> python3 scripts/parity/dom.py --chrome <chrome-headless-shell> [--out DIR] [--scales 1,1.25,2] [--only NAME]
 ```
 
-On macOS 26 (M5), the mean over the 89 scenes is 0.25 at 1x, 0.28 at 1.25x and 0.26 at 2x, beside the GPU renderer's 0.77, 0.93 and 0.71. 80 scenes are under 0.05 at every scale, the right-to-left and bidirectional ones among them. Most of what is left is text, in three kinds of difference:
+On macOS 26 (M5), with Chrome 158 drawing both pages in desktop Chrome's generic families (as `run.py` does, through `cdp.py`), the mean over the 89 scenes is 0.19 at 1x, 0.22 at 1.25x and 0.20 at 2x, beside the GPU renderer's 0.86, 0.96 and 0.74. 82 scenes are under 0.05 at every scale. What is left is mostly text, in two kinds of difference:
 - zgx breaks a word longer than its line, which Chrome lets overflow (`text_long_words`);
-- zgx has no `text-align: justify` (`text_justify`);
-- for Greek, the reference falls back to Chrome's default serif (`text_scripts_mixed`).
+- zgx has no `text-align: justify` (`text_justify`).
 
-`svg_view_box` differs for another reason. Chrome draws a root `style="background"` when the SVG is an image, as zgx-dom shows it, but the reference page drops that style, and so does the GPU renderer.
-
-The brush scenes' reference pages draw what each brush means without either renderer's mapping: `paint_linear_points` as SVG gradients in user space, `paint_slash` as an SVG polygon for each stripe. Both renderers antialias each stripe's edge over one device pixel, and at 1x and 2x they are within 0.06 of the reference. At 1.25x both are 1.7 from it: there Chrome's GPU raster samples the polygons four times a pixel, so its edge pixels come in quarter steps, where an exact coverage falls between them.
+zgx-dom ends a text's families in `sans-serif`, as zgx falls back from a family to sans faces, never to the browser's standard serif. Chrome's sans-serif on macOS is Helvetica, the face Core Text gives the GPU renderer for Greek a Geist line lacks (`text_scripts_mixed`).
 
 ### The parity guard in CI
 
