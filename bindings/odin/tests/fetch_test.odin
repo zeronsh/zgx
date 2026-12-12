@@ -3,6 +3,7 @@ package zgx_test
 
 import "base:runtime"
 import "core:net"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:thread"
@@ -28,11 +29,29 @@ serve :: proc(s: ^Served) -> ^thread.Thread {
 		client, _, err := net.accept_tcp(s.socket)
 		if err != nil {return}
 		defer net.close(client)
-		buf: [8192]u8
+		buf: [65536]u8
 		got := 0
 		for !strings.contains(string(buf[:got]), "\r\n\r\n") {
 			n, e := net.recv_tcp(client, buf[got:])
 			if e != nil || n == 0 {return}
+			got += n
+		}
+		// And its body, as long as it says.
+		head_end := strings.index(string(buf[:got]), "\r\n\r\n") + 4
+		want := head_end
+		lower := strings.to_lower(string(buf[:head_end]), context.temp_allocator)
+		if at := strings.index(lower, "content-length: "); at >= 0 {
+			rest := lower[at + len("content-length: "):]
+			n := 0
+			for c in rest {
+				if c < '0' || c > '9' {break}
+				n = n * 10 + int(c - '0')
+			}
+			want = head_end + n
+		}
+		for got < want && got < len(buf) {
+			n, e := net.recv_tcp(client, buf[got:])
+			if e != nil || n == 0 {break}
 			got += n
 		}
 		s.asked = keep(string(buf[:got]))
@@ -184,4 +203,71 @@ a_cancelled_fetch_closes_its_connection_and_says_so :: proc(t: ^testing.T) {
 	// The server's read ends as the connection closes.
 	thread.join(server)
 	thread.destroy(server)
+}
+
+// A form's fields and a file sent as multipart/form-data, and a file as
+// the body, each read off the interface's thread: a POST.
+@(test)
+a_fetch_sends_a_form_and_a_file :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"x"}))
+	path := "/tmp/zgx-odin-fetch-upload.txt"
+	testing.expect(t, os.write_entire_file(path, transmute([]u8)string("file text")) == nil)
+	defer os.remove(path)
+	ok_reply := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+
+	s := Served{replies = {ok_reply}}
+	server := serve(&s)
+	heard := Fetch_Heard{}
+	ui.fetch(url_of(&s, "/form"), proc(r: ui.Response, data: rawptr) {
+		heard := cast(^Fetch_Heard)data
+		heard.done, heard.status, heard.error = true, r.status, keep(r.error)
+	}, {multipart = {{name = "name", value = "Ada"}, {name = "doc", value = path, file = true}}, data = &heard})
+	until_done(h, &heard)
+	thread.join(server)
+	thread.destroy(server)
+	net.close(s.socket)
+	testing.expect_value(t, heard.error, "")
+	testing.expect_value(t, heard.status, 200)
+	asked := s.asked
+	lower := strings.to_lower(asked, context.temp_allocator)
+	testing.expect(t, strings.has_prefix(asked, "POST /form HTTP/1.1\r\n"))
+	testing.expect(t, strings.contains(lower, "content-type: multipart/form-data; boundary="))
+	testing.expect(t, strings.contains(asked, "Content-Disposition: form-data; name=\"name\"\r\n\r\nAda\r\n"))
+	testing.expectf(t, strings.contains(asked, "Content-Disposition: form-data; name=\"doc\"; filename=\"zgx-odin-fetch-upload.txt\"\r\nContent-Type: text/plain\r\n\r\nfile text\r\n"), "asked %q", asked)
+	// The name before the file, as given.
+	testing.expect(t, strings.index(asked, "name=\"name\"") < strings.index(asked, "name=\"doc\""))
+	drop(s.asked)
+	drop(heard.error)
+
+	// A file as the body, its type the file's.
+	f := Served{replies = {ok_reply}}
+	server = serve(&f)
+	heard = {}
+	ui.fetch(url_of(&f, "/file"), proc(r: ui.Response, data: rawptr) {
+		heard := cast(^Fetch_Heard)data
+		heard.done, heard.status, heard.error = true, r.status, keep(r.error)
+	}, {file = path, data = &heard})
+	until_done(h, &heard)
+	thread.join(server)
+	thread.destroy(server)
+	net.close(f.socket)
+	testing.expect_value(t, heard.status, 200)
+	lower = strings.to_lower(f.asked, context.temp_allocator)
+	testing.expect(t, strings.has_prefix(f.asked, "POST /file HTTP/1.1\r\n"))
+	testing.expect(t, strings.contains(lower, "content-type: text/plain"))
+	testing.expect(t, strings.has_suffix(f.asked, "\r\n\r\nfile text"))
+	drop(f.asked)
+	drop(heard.error)
+
+	// One body only: no request goes.
+	heard = {}
+	ui.fetch("http://127.0.0.1:9/never", proc(r: ui.Response, data: rawptr) {
+		heard := cast(^Fetch_Heard)data
+		heard.done, heard.status, heard.error = true, r.status, keep(r.error)
+	}, {body = "x", file = path, data = &heard})
+	until_done(h, &heard)
+	testing.expect_value(t, heard.error, "a body is one of `body`, `file` and `multipart`")
+	drop(heard.error)
 }

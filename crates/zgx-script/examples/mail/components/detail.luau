@@ -137,6 +137,7 @@ return function(): Node
 				ui.div { h = 1, bg = "$border.subtle" },
 				ui.scroll {
 					grow = 1,
+					basis = 0,
 					w_full = true,
 					scrollbar = true,
 					offset = scrolled,

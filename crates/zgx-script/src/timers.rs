@@ -81,6 +81,11 @@ impl Timers {
     pub fn forget_tasks(&self) {
         *self.tasks.borrow_mut() = None;
     }
+    /// Whether a view's tasks run what is spawned (none: it waits).
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    pub(crate) fn has_tasks(&self) -> bool {
+        self.tasks.borrow().is_some()
+    }
     pub fn set_frames(&self, frames: zgx::frame::FrameClock) {
         *self.frames.borrow_mut() = Some(frames);
     }

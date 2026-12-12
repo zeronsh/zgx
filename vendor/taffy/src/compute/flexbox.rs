@@ -1371,11 +1371,28 @@ fn determine_hypothetical_cross_size(
 
         let child_known_main = constants.container_size.main(constants.dir).into();
 
+        // zgx: a stretched item in a single line of definite cross size is
+        // that size less its margins whatever it holds (its line is the
+        // container's size, step 15, and it stretches to it, step 11), so
+        // it is laid out once, at it, as Blink lays it out, not at its
+        // content's size first (upstream measured it with none).
+        let stretched = || {
+            let stretches = child.align_self == AlignSelf::Stretch
+                && !constants.is_wrap
+                && !child.margin_is_auto.cross_start(constants.dir)
+                && !child.margin_is_auto.cross_end(constants.dir);
+            constants.node_inner_size.cross(constants.dir).filter(|_| stretches).map(|inner| {
+                (inner - child.margin.cross_axis_sum(constants.dir))
+                    .maybe_clamp(child.min_size.cross(constants.dir), child.max_size.cross(constants.dir))
+                    .max(padding_border_sum)
+            })
+        };
         let child_cross = child
             .size
             .cross(constants.dir)
             .maybe_clamp(child.min_size.cross(constants.dir), child.max_size.cross(constants.dir))
-            .maybe_max(padding_border_sum);
+            .maybe_max(padding_border_sum)
+            .or_else(stretched);
 
         let child_available_cross = available_space
             .cross(constants.dir)

@@ -56,3 +56,26 @@ pub unsafe extern "C" fn zgx_copy_answer(
         zgx_script::native::areas::events::copy_answer(out, &text, has_html.then_some(&*html));
     }
 }
+
+/// A type of the app's own beside a copy's answer: `mime` and its `text`,
+/// written into `out` after its `zgx_copy_answer`, as Luau's `on_copy`
+/// answers with `types`.
+///
+/// # Safety
+/// As [`zgx_copy_answer`]'s, called after it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_copy_answer_type(
+    out: *mut std::ffi::c_void,
+    mime: crate::platform::RawStr,
+    text: crate::platform::RawStr,
+) {
+    // SAFETY: the caller's.
+    let (mime, text) = unsafe {
+        (
+            String::from_utf8_lossy(crate::bytes(mime.at, mime.len)),
+            String::from_utf8_lossy(crate::bytes(text.at, text.len)),
+        )
+    };
+    // SAFETY: the caller's.
+    unsafe { zgx_script::native::areas::events::copy_answer_type(out, &mime, &text) }
+}
