@@ -157,6 +157,31 @@ fn auto_fit_collapses_the_tracks_it_leaves_empty() {
     }
 }
 
+/// The gutters beside the tracks auto-fit collapses collapse too (CSS Grid
+/// §7.2.3.2): three 60-or-more cells in 280 with gaps of 4 take its four
+/// tracks' room as three, (280 - 2 × 4) / 3 each, not (280 - 3 × 4) / 3,
+/// and fixed ones centred are centred without the dropped track's gutter.
+#[test]
+fn auto_fit_collapses_the_gutters_of_the_tracks_it_leaves_empty() {
+    let mut ui = Ui::new(800., 400.);
+    let view = ui.mount(cells("repeat(auto-fit, minmax(60, 1fr))", 280., 3).gap(4.));
+    ui.prepare_frame();
+    near(bounds(&ui, &view, "c0").width, 272. / 3.);
+    near(bounds(&ui, &view, "c2").x, 2. * (272. / 3. + 4.));
+
+    // Five 50s fit in 280 with gaps of 6; three hold cells: 3 × 50 + 2 × 6
+    // = 162 wide, (280 - 162) / 2 = 59 in.
+    let mut ui = Ui::new(800., 400.);
+    let view = ui.mount(
+        cells("repeat(auto-fit, 50)", 280., 3)
+            .gap(6.)
+            .justify_center(),
+    );
+    ui.prepare_frame();
+    near(bounds(&ui, &view, "c0").x, 59.);
+    near(bounds(&ui, &view, "c2").x, 59. + 2. * 56.);
+}
+
 #[test]
 fn rows_take_track_lists_too() {
     let mut ui = Ui::new(800., 400.);

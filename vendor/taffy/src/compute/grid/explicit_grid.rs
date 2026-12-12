@@ -1,6 +1,6 @@
 //! Helper functions for initialising GridTrack's from styles
 //! This mainly consists of evaluating GridAutoTracks
-use super::types::{GridTrack, TrackCounts};
+use super::types::{GridTrack, GridTrackKind, TrackCounts};
 use crate::geometry::AbsoluteAxis;
 use crate::style::{LengthPercentage, RepetitionCount, TrackSizingFunction};
 use crate::style_helpers::TaffyAuto;
@@ -275,6 +275,29 @@ pub(super) fn initialize_grid_tracks(
                                 tracks.push(gutter);
 
                                 current_track_index += 1;
+                            }
+
+                            // Is this auto-repeat at the very end of the track list?
+                            let is_last = current_track_index == counts.len();
+
+                            // When collapsing auto-fit tracks (in the loop just above), we collapse the gutter after collapsed
+                            // tracks but not the gutter before. This is correct so long as there is another non-collapsed track
+                            // somewhere in the track list after the collapsed track.
+                            //
+                            // However, if the auto-fit repeat is at the very end of the track list, then there will be no such track.
+                            // In this case we need to iterate backwards through the track list until we find a non-collapsed track and
+                            // collapse the gutter just after that track.
+                            //
+                            // As all of the other tracks and gutters we find along the way will already be collapsed, we simplify the
+                            // implementation to collapsing all tracks and gutters until we find the first non-collapsed track.
+                            // (zgx: from taffy 0.15.)
+                            if repeat.count() == RepetitionCount::AutoFit && is_last {
+                                for previous_track in tracks.iter_mut().rev() {
+                                    if previous_track.kind == GridTrackKind::Track && !previous_track.is_collapsed {
+                                        break;
+                                    }
+                                    previous_track.collapse();
+                                }
                             }
                         }
                     },

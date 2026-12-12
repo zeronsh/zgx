@@ -62,6 +62,12 @@ caches as they were.
    holds, so measuring it at its content's size first was a second layout
    of everything in it on every change, which Blink doesn't do: a split's
    fixed pane, a scroll in it.
+8. In `src/compute/grid/explicit_grid.rs`, an auto-fit repeat at the end
+   of its track list collapses the gutter before the empty tracks it
+   collapses, as taffy 0.15 does (its code): each collapsed track took only
+   the gutter after it, so `repeat(auto-fit, minmax(60px, 1fr))` with 3
+   items in 280 with gaps of 4 kept a fourth gap, 89.33 a cell where Chrome
+   gives 90.67, and fixed tracks centred sat half a gap off.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
@@ -76,3 +82,5 @@ item's line size as its hypothetical cross size (the zgx tests are
 and `scene.rs`'s
 `a_flex_item_naming_its_minimum_is_not_laid_out_at_min_content` and
 `a_stretched_item_in_a_taffy_line_of_fixed_height_is_laid_out_once`).
+Item 8 is upstream's from 0.15 on (`grid_tracks.rs`'s
+`auto_fit_collapses_the_gutters_of_the_tracks_it_leaves_empty`).
