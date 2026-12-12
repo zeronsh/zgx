@@ -1024,14 +1024,15 @@ impl CanvasCache {
         height: f32,
         scale: f32,
     ) -> Result<Raster, GpuError> {
-        self.get_decoration_on(node, style, None, width, height, scale, None, None)
+        self.get_decoration_on(node, style, None, width, height, scale, None)
     }
     /// `get_decoration`, its corners on `curve` if given (for frames of
     /// scenes with continuous corners; `forget_curved` drops what it drew on
     /// another curve, for `get_decoration` once none are left), and a layer
     /// laid over the window or its scroll content laid over `scene`'s
-    /// (`attached_area`), its backgrounds' boxes laid from `laid_out`
-    /// (`Scene::background_laid_out`).
+    /// (`attached_area`), its backgrounds' boxes laid from its box as laid
+    /// out (`Scene::background_laid_out`, asked here rather than by the
+    /// frame's walk, whose every box would carry it).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_decoration_on(
         &mut self,
@@ -1042,9 +1043,9 @@ impl CanvasCache {
         height: f32,
         scale: f32,
         scene: Option<&Scene>,
-        laid_out: Option<zgx::scene::Rect>,
     ) -> Result<Raster, GpuError> {
         self.clock = self.clock.wrapping_add(1);
+        let laid_out = scene.and_then(|scene| scene.background_laid_out(node));
         if let Some(entry) = self.entries.get_mut(&node)
             && entry.decoration.as_ref() == Some(style)
             && curve.is_none_or(|curve| entry.curve == curve)
