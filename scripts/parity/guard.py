@@ -26,6 +26,7 @@ runs, or from a failed CI run's artifact (`parity-diff`, its report.json).
 import argparse
 import json
 import os
+import platform
 import shutil
 import statistics
 import struct
@@ -38,6 +39,21 @@ import zlib
 # of text or an edge moves a scene's mean by tenths).
 FLOOR = {"mean": 0.02, "far": 0.05, "edges": 0.05, "geometry": 0.05}
 KINDS = ("boxes", "baselines", "glyphs")
+
+# Differences zgx keeps on purpose, by the OS the guard runs on
+# (`platform.system()`): a scene at a scale there is neither checked nor
+# blessed, and the check says so. On macOS, Apple Color Emoji's advance and
+# picture grow past its size at small sizes (Core Text's, as Skia asks it:
+# 20 px for 16 px text), at the device pixel size Chrome lays text out in.
+# zgx lays text out at its logical size, whatever the scale: at 2x the
+# emoji's own size is past where they grow, and zgx matches Chrome.
+KNOWN = {
+    "Darwin": {
+        (scene, scale): "Apple Color Emoji grows at small device sizes; zgx's layout is scale-free"
+        for scene in ("text_emoji", "text_emoji_sizes")
+        for scale in ("1", "1.25")
+    },
+}
 
 
 def load(path):
@@ -64,6 +80,11 @@ def floor(name):
     return FLOOR.get(name, FLOOR["geometry"])
 
 
+def known(scene, scale):
+    """Why `scene` at `scale` isn't guarded on this OS (`KNOWN`), if it isn't."""
+    return KNOWN.get(platform.system(), {}).get((scene, scale))
+
+
 def bless(baseline, reports):
     runs = [values(load(path)) for path in reports]
     noise = {}
@@ -74,6 +95,8 @@ def bless(baseline, reports):
     out = {"runs": len(runs), "scales": {}}
     for scale in runs[0]:
         for scene in runs[0][scale]:
+            if known(scene, scale):
+                continue
             for name in runs[0][scale][scene]:
                 seen = [run[scale][scene][name] for run in runs if name in run.get(scale, {}).get(scene, {})]
                 if len(seen) != len(runs):
@@ -95,6 +118,10 @@ def check(baseline, run_dir, diffs, report_only=False):
     failures = []
     for scale in sorted(set(base) | set(run)):
         for scene in sorted(set(base.get(scale, {})) | set(run.get(scale, {}))):
+            reason = known(scene, scale)
+            if reason:
+                print(f"{scene} at {scale}x: not checked here, a known difference ({reason})")
+                continue
             want, got = base.get(scale, {}).get(scene), run.get(scale, {}).get(scene)
             if want is None:
                 failures.append((scene, scale, "not in the baseline", "", "", ""))

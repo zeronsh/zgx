@@ -1295,3 +1295,49 @@ fn a_conic_seam_takes_the_end_colour() {
         );
     }
 }
+/// Slash stripes are worked out at each device pixel: every pixel is the
+/// part of it (across the stripes, one device pixel wide) the stripes cover,
+/// at any scale, so each edge ramps over one device pixel, as a drawn edge
+/// does, neither hard (a tile at 1x) nor blurred over several (a tile of
+/// logical pixels scaled up).
+#[test]
+fn slash_stripes_ramp_over_one_device_pixel_at_every_scale() {
+    for (spacing, width) in [(10., 4.), (16., 8.), (7., 2.), (6., 5.)] {
+        let mut canvas = Canvas::new();
+        canvas.fill(
+            Path::rectangle(Rect::new(0., 0., 40., 8.)),
+            Brush::Slash {
+                background: Color(0, 0, 0, 255),
+                foreground: Color(255, 255, 255, 255),
+                spacing,
+                width,
+            },
+        );
+        for scale in [1., 1.25, 1.5, 2., 3.] {
+            let image = zgx_gpu::canvas::rasterize(&canvas, 40., 8., scale).unwrap();
+            // What a pixel's middle row covers: x + y over one device pixel
+            // across the stripes is √2 / scale long.
+            let covered = |sum: f32| {
+                let half = std::f32::consts::SQRT_2 / scale / 2.;
+                let (from, to) = (sum - half, sum + half);
+                let mut inside = 0.;
+                let mut start = (from / spacing).floor() * spacing;
+                while start < to {
+                    inside += (to.min(start + width) - from.max(start)).max(0.);
+                    start += spacing;
+                }
+                inside / (to - from)
+            };
+            let row = (4. * scale) as usize;
+            for x in 0..image.width() as usize {
+                let sum = (x as f32 + 0.5) / scale + (row as f32 + 0.5) / scale;
+                let want = covered(sum) * 255.;
+                let got = f32::from(image.pixels()[4 * (row * image.width() as usize + x)]);
+                assert!(
+                    (got - want).abs() <= 4.,
+                    "spacing {spacing}, width {width} at {scale}x: pixel {x} is {got}, covers {want}"
+                );
+            }
+        }
+    }
+}
