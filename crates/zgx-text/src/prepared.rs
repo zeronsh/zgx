@@ -3707,14 +3707,33 @@ mod tests {
                     // rounding's worth, its lines break again.
                     // (A line's trailing blanks may run past its width, and a
                     // line ending in them holds under its width too: pinned
-                    // where lines end in words.)
-                    assert_eq!(
-                        fresh(&text, size.0),
-                        size,
-                        "{text:?} at its widest {}",
-                        size.0
-                    );
-                    if size.0 <= width && !text.contains("  ") {
+                    // where lines end in words. Widest by its blanks, past the
+                    // width, a line ending in a word may take the next at
+                    // that width: Segoe UI's "s   and" at 40.89, its
+                    // "ones   ".)
+                    if size.0 <= width {
+                        assert_eq!(
+                            fresh(&text, size.0),
+                            size,
+                            "{text:?} at its widest {}",
+                            size.0
+                        );
+                    }
+                    // (Pinned where its widest line ends in a word: one
+                    // ending in a blank, counted in its width, holds a hair
+                    // under it, as Segoe UI's "short words then " does.)
+                    let ends_in_word = {
+                        let mut cache = TextCache::default();
+                        let laid = cache.layout_plain(&mut fonts, &text, 14., &font, Some(size.0));
+                        laid.runs(None)
+                            .filter(|run| run.line_w == size.0)
+                            .all(|run| {
+                                run.glyphs.last().is_some_and(|glyph| {
+                                    !run.text[glyph.start..glyph.end].trim().is_empty()
+                                })
+                            })
+                    };
+                    if size.0 <= width && !text.contains("  ") && ends_in_word {
                         let broken = (0..=40)
                             .map(|step| size.0 - step as f32 * 5e-5)
                             .find(|at| fresh(&text, *at) != size);
