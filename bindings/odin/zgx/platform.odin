@@ -44,6 +44,75 @@ clipboard_read :: proc(allocator := context.allocator) -> (text: string, ok: boo
 }
 // Puts `text` on the clipboard; whether it took it.
 clipboard_write :: proc(text: string) -> bool {return zgx_clipboard_write(raw_data(text), uint(len(text)))}
+// The clipboard's HTML, its rich form (a browser's or a word processor's
+// copy), made with `allocator`; not ok when it holds none.
+clipboard_read_html :: proc(allocator := context.allocator) -> (html: string, ok: bool) {
+	into := Read_Into{allocator = allocator}
+	ok = zgx_clipboard_read_html(read_into, &into, nil)
+	return into.text, ok
+}
+// The clipboard's text of `mime`, a type of an app's own (a
+// `clipboard_write_content`'s, or a web page's copy), made with
+// `allocator`; not ok when it holds none.
+clipboard_read_type :: proc(mime: string, allocator := context.allocator) -> (text: string, ok: bool) {
+	into := Read_Into{allocator = allocator}
+	ok = zgx_clipboard_read_type(raw_data(mime), uint(len(mime)), read_into, &into, nil)
+	return into.text, ok
+}
+// Puts `text` on the clipboard with `html`, its rich form, where the
+// platform takes both; whether it took them.
+clipboard_write_html :: proc(text, html: string) -> bool {return zgx_clipboard_write_html(raw_str(text), raw_str(html))}
+// What goes on the clipboard in one change (Luau's `ui.clipboard.write
+// { text, html, types, image }`, and a copy handler's answer): its text,
+// its HTML where given, types of the app's own (a MIME type and its text,
+// which a web page's paste reads as another page's copy put them), and an
+// image, a PNG's bytes, pasted where an image goes.
+Clipboard_Content :: struct {
+	text, html: string,
+	types:      []Clipboard_Type,
+	image:      []u8,
+}
+Clipboard_Type :: struct {
+	mime, text: string,
+}
+@(private)
+Raw_Clipboard :: struct {
+	text, html: Raw_Str,
+	has_html:   bool,
+	types:      [^]Raw_Str,
+	type_count: uint,
+	image:      [^]u8,
+	image_len:  uint,
+}
+// Puts `c` on the clipboard in one change: whether it took it. With an
+// image, it goes off the thread (as a platform pasting images decoded
+// decodes it): `done` hears whether it went, the return saying whether it
+// was asked (not for bytes that aren't a PNG's).
+clipboard_write_content :: proc(c: Clipboard_Content, done: proc(ok: bool) = nil) -> bool {
+	types := make([]Raw_Str, 2 * len(c.types), context.temp_allocator)
+	for t, i in c.types {types[2 * i], types[2 * i + 1] = raw_str(t.mime), raw_str(t.text)}
+	raw := Raw_Clipboard{raw_str(c.text), raw_str(c.html), len(c.html) > 0, raw_data(types), uint(len(c.types)), raw_data(c.image), uint(len(c.image))}
+	return zgx_clipboard_write_content(&raw, clipboard_done if done != nil else nil, rawptr(done), nil)
+}
+// The clipboard's image (a screenshot, an image editor's copy), decoded
+// off the thread: `done` hears it (the app's, until `release_bitmap`), or
+// nil where it holds none.
+clipboard_read_image :: proc(done: proc(b: Bitmap)) {
+	zgx_clipboard_read_image(proc "c" (data, _: rawptr, bitmap: rawptr) {
+		context = handler_context
+		(cast(proc(_: Bitmap))data)(Bitmap(bitmap))
+	}, rawptr(done), nil)
+}
+// Puts `b` (still the app's) on the clipboard as the platform's apps paste
+// images, encoded off the thread: `done` hears whether it went.
+clipboard_write_image :: proc(b: Bitmap, done: proc(ok: bool) = nil) {
+	zgx_clipboard_write_image(rawptr(b), clipboard_done if done != nil else proc "c" (_, _: rawptr, _: bool) {}, rawptr(done), nil)
+}
+@(private)
+clipboard_done :: proc "c" (data, _: rawptr, ok: bool) {
+	context = handler_context
+	(cast(proc(_: bool))data)(ok)
+}
 
 // Opens `url` in the system's browser, or what opens it; whether the
 // system took it.
@@ -244,8 +313,8 @@ call_prompt :: proc "c" (data, _: rawptr, answer: u32, at: [^]u8, len: uint) {
 //
 // A body can be read as it arrives (a model's reply, a log): `on_chunk`
 // hears its text in whole characters, `on_event` each server-sent event
-// (`text/event-stream`); `done`'s body is then empty. A file is sent by
-// reading it (core:os) as the body.
+// (`text/event-stream`); `done`'s body is then empty. A file (`file`) or a
+// form (`multipart`) is sent as the body, read off the interface's thread.
 Fetch :: distinct u64
 Header :: struct {
 	name, value: string,
@@ -274,12 +343,25 @@ Fetch_Options :: struct {
 	headers:     []Header,
 	// Sent when not empty.
 	body:        string,
+	// A file sent as the body (its path), its type the file's: a POST
+	// unless `method` says.
+	file:        string,
+	// A form's fields sent as `multipart/form-data`, in order: a POST
+	// unless `method` says.
+	multipart:   []Form_Part,
 	on_chunk:    proc(text: string, data: rawptr),
 	on_event:    proc(e: Server_Event, data: rawptr),
 	// How much of the body has gone out (an upload's bar).
 	on_progress: proc(sent, total: u64, data: rawptr),
 	// What each handler and `done` is given.
 	data:        rawptr,
+}
+
+// A field of a `multipart` form: its text, or with `file` the path of a
+// file sent (its name and type the file's).
+Form_Part :: struct {
+	name, value: string,
+	file:        bool,
 }
 
 @(private)
@@ -289,6 +371,14 @@ Raw_Request :: struct {
 	header_count: uint,
 	body:         Raw_Str,
 	has_body:     bool,
+	file:         Raw_Str,
+	parts:        [^]Raw_Form_Part,
+	part_count:   uint,
+}
+@(private)
+Raw_Form_Part :: struct {
+	name, value: Raw_Str,
+	is_file:     bool,
 }
 @(private)
 Raw_Response :: struct {
@@ -364,7 +454,9 @@ fetch :: proc(url: string, done: proc(r: Response, data: rawptr), opts := Fetch_
 	for h, i in opts.headers {
 		headers[2 * i], headers[2 * i + 1] = raw_str(h.name), raw_str(h.value)
 	}
-	request := Raw_Request{raw_str(url), raw_str(opts.method), raw_data(headers), uint(len(opts.headers)), raw_str(opts.body), len(opts.body) > 0}
+	parts := make([]Raw_Form_Part, len(opts.multipart), context.temp_allocator)
+	for p, i in opts.multipart {parts[i] = {raw_str(p.name), raw_str(p.value), p.file}}
+	request := Raw_Request{raw_str(url), raw_str(opts.method), raw_data(headers), uint(len(opts.headers)), raw_str(opts.body), len(opts.body) > 0, raw_str(opts.file), raw_data(parts), uint(len(parts))}
 	calls := Raw_Fetch_Calls {
 		done     = fetch_done,
 		chunk    = fetch_chunk if opts.on_chunk != nil else nil,

@@ -245,6 +245,11 @@ pub struct FontSystem {
     /// zgx patch: the faces `query_face` found, by family, weight and style.
     face_queries: Vec<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<fontdb::ID>)>,
 
+    /// zgx patch: the faces spans in fallback families take their ascent
+    /// and descent from (`strut_index`), never forgotten: spans keep their
+    /// indices.
+    struts: Vec<fontdb::ID>,
+
     /// zgx patch: `primary_line_metrics`, by family, weight and style.
     line_faces: Vec<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<([f32; 3], bool)>)>,
     /// zgx patch: `primary_line_pitch`'s, their keys apart (`line_pitch_keys`)
@@ -292,6 +297,10 @@ pub struct FontSystem {
 
     /// List of fallbacks
     pub(crate) fallbacks: Fallbacks,
+
+    /// zgx: the family of the system's face (`is_system_family`), once found;
+    /// forgotten when the database can change (`db_mut`).
+    system_family: Option<Option<Box<str>>>,
 }
 
 /// zgx patch: a platform's fallback, what it gave each character at a
@@ -307,7 +316,7 @@ pub(crate) struct Platform {
     /// How many of its faces for a word's characters the search under way
     /// has given (`FontFallbackIter::next_platform`).
     pub(crate) next: usize,
-    faces: HashMap<(char, u16, u16), Option<(fontdb::ID, u16)>>,
+    faces: HashMap<(char, u16, u16, Option<fontdb::ID>), Option<(fontdb::ID, u16)>>,
 }
 
 /// zgx patch: a face the platform's fallback picked (`set_platform_fallback`).
@@ -323,9 +332,13 @@ pub struct PlatformFace {
 }
 
 /// zgx patch: a platform's fallback: the face for a character at a weight
-/// and size (pixels), if it has one.
+/// and size (pixels), if it has one, starting from the face the run lacks
+/// it in (in its database), if the run has one: Blink asks Core Text from
+/// the run's own font (`font_data_to_substitute`), whose cascade differs
+/// from the system font's (a web font's `▾` is Lucida Grande's, not SF's).
 #[cfg(feature = "std")]
-pub type PlatformFallbackFn = dyn Fn(char, u16, u16) -> Option<PlatformFace> + Send + Sync;
+pub type PlatformFallbackFn =
+    dyn Fn(char, u16, u16, Option<(&fontdb::Database, fontdb::ID)>) -> Option<PlatformFace> + Send + Sync;
 
 impl fmt::Debug for FontSystem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -370,6 +383,13 @@ struct FirstFallback {
 }
 
 impl FontSystem {
+    /// zgx patch: how many shape plans shaping has made, for a test that
+    /// they're kept (`NUM_SHAPE_PLANS`).
+    #[doc(hidden)]
+    pub fn shape_plans_made(&self) -> usize {
+        self.shape_buffer.plans_made
+    }
+
     /// zgx patch: gives back the scratch of shaping, for an app at rest.
     pub fn rest(&mut self) {
         self.shape_buffer.rest();
@@ -488,6 +508,7 @@ impl FontSystem {
             first_font: Vec::new(),
             first_fallback: Vec::new(),
             face_queries: Vec::new(),
+            struts: Vec::new(),
             line_faces: Vec::new(),
             line_pitches: Vec::new(),
             line_pitch_keys: Vec::new(),
@@ -505,6 +526,7 @@ impl FontSystem {
             shape_buffer: ShapeBuffer::default(),
             dyn_fallback: Box::new(impl_fallback),
             fallbacks,
+            system_family: None,
         }
     }
 
@@ -608,6 +630,7 @@ impl FontSystem {
                 .sum::<usize>()
             + self.face_queries.capacity()
                 * size_of::<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<fontdb::ID>)>()
+            + self.struts.capacity() * size_of::<fontdb::ID>()
             + self.line_faces.capacity()
                 * size_of::<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<([f32; 3], bool)>)>()
             + self.line_pitches.capacity() * size_of::<LinePitch>()
@@ -628,6 +651,34 @@ impl FontSystem {
     }
 
     /// Get the database.
+    /// zgx: whether face `id` is of the system's sans-serif family, which a family
+    /// falls back to first, as Chrome's family list ends in `system-ui,
+    /// sans-serif` (`shape::is_system_face`). With sans-serif's family not
+    /// installed (cosmic-text's Open Sans, on most Linux systems), the
+    /// family text in it falls back to: the first common fallback installed
+    /// (DejaVu Sans, which fontconfig's sans-serif, and so Chrome's, is there
+    /// too). Found once, with every face looked at.
+    pub(crate) fn is_system_family(&mut self, id: fontdb::ID) -> bool {
+        if self.system_family.is_none() {
+            let db = &self.db;
+            let installed = |name: &str| {
+                db.faces()
+                    .any(|face| face.families.iter().any(|(family, _)| family == name))
+            };
+            let sans = db.family_name(&fontdb::Family::SansSerif);
+            let family = if installed(sans) {
+                Some(sans)
+            } else {
+                self.fallbacks.common_fallback().iter().copied().find(|name| installed(name))
+            };
+            self.system_family = Some(family.map(Into::into));
+        }
+        let (Some(Some(name)), Some(face)) = (&self.system_family, self.db.face(id)) else {
+            return false;
+        };
+        face.families.iter().any(|(family, _)| family == &**name)
+    }
+
     pub const fn db(&self) -> &fontdb::Database {
         &self.db
     }
@@ -635,6 +686,7 @@ impl FontSystem {
     /// Get a mutable reference to the database.
     pub fn db_mut(&mut self) -> &mut fontdb::Database {
         self.font_matches_cache.clear();
+        self.system_family = None;
         self.first_font.clear();
         self.first_fallback.clear();
         self.face_queries.clear();
@@ -671,11 +723,17 @@ impl FontSystem {
     }
 
     /// zgx patch: the face the platform's fallback gives `c` at `weight` and
-    /// `size` (pixels), loaded into the database if it isn't, and the weight
-    /// to instance it at; asked once each.
+    /// `size` (pixels), from the run's face `base`, loaded into the database
+    /// if it isn't, and the weight to instance it at; asked once each.
     #[cfg(feature = "std")]
-    pub(crate) fn platform_face(&mut self, c: char, weight: u16, size: u16) -> Option<(fontdb::ID, u16)> {
-        if let Some(known) = self.platform.as_ref()?.faces.get(&(c, weight, size)) {
+    pub(crate) fn platform_face(
+        &mut self,
+        c: char,
+        weight: u16,
+        size: u16,
+        base: Option<fontdb::ID>,
+    ) -> Option<(fontdb::ID, u16)> {
+        if let Some(known) = self.platform.as_ref()?.faces.get(&(c, weight, size, base)) {
             return *known;
         }
         // (Out while the database may load a file, then back.)
@@ -692,11 +750,11 @@ impl FontSystem {
             (holds == Some(1)).then_some((id, weight))
         });
         if standard.is_some() {
-            platform.faces.insert((c, weight, size), standard);
+            platform.faces.insert((c, weight, size, base), standard);
             self.platform = Some(platform);
             return standard;
         }
-        let found = (platform.fallback)(c, weight, size).and_then(|face| {
+        let found = (platform.fallback)(c, weight, size, base.map(|id| (&self.db, id))).and_then(|face| {
             // By its name; a variable face's named instance (Core Text's
             // `.CJKSymbolsFallbackSC-Medium`) by the face it instances, in
             // the same file, named alike up to the style
@@ -725,7 +783,7 @@ impl FontSystem {
             })?;
             Some((id, face.weight))
         });
-        platform.faces.insert((c, weight, size), found);
+        platform.faces.insert((c, weight, size, base), found);
         self.platform = Some(platform);
         found
     }
@@ -768,6 +826,25 @@ impl FontSystem {
         self.face_queries
             .push((FamilyOwned::new(family), weight, style, id));
         id
+    }
+
+    /// zgx patch: the index `Attrs::strut` takes for `face`, the primary
+    /// font of a text with fallback families (1 on; 0, none, past the
+    /// 65,535th face).
+    pub fn strut_index(&mut self, face: fontdb::ID) -> u16 {
+        let at = match self.struts.iter().position(|&kept| kept == face) {
+            Some(at) => at,
+            None => {
+                self.struts.push(face);
+                self.struts.len() - 1
+            }
+        };
+        u16::try_from(at + 1).unwrap_or(0)
+    }
+
+    /// zgx patch: the face `strut_index` gave `index`.
+    pub(crate) fn strut_face(&self, index: u16) -> Option<fontdb::ID> {
+        self.struts.get(usize::from(index).checked_sub(1)?).copied()
     }
 
     /// Consume this [`FontSystem`] and return the locale and database.

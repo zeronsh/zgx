@@ -62,6 +62,8 @@ void zgx_area_events(void);
  * selection's own text. */
 typedef bool (*zgx_copy_fn)(void *data, void *user, const uint8_t *text, size_t text_len, const uint8_t *html, size_t html_len, void *out);
 void zgx_copy_answer(void *out, zgx_str text, zgx_str html, bool has_html);
+/* A type of the app's own beside it (after zgx_copy_answer): `mime`, its text. */
+void zgx_copy_answer_type(void *out, zgx_str mime, zgx_str text);
 
 /* A key binding (ZGX_EXTRA_KEYMAP: `a` points at `b` of them, live for
  * the build): its strokes ("cmd+k cmd+s": one to four, apart by spaces;

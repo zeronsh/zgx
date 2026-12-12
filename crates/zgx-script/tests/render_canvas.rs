@@ -758,3 +758,77 @@ return ui.div {}
     assert_eq!(&*done, format!("false 4320x2700 {}", jpeg.len()));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// What `code` gave each of `names` (`ui.invoke`), waiting on its tasks.
+fn heard_from(code: &str, names: &'static [&'static str]) -> Vec<Value> {
+    let heard: Heard = Rc::default();
+    let code = code.to_owned();
+    let h = {
+        let heard = heard.clone();
+        Harness::new(move |runtime| {
+            let host = ScriptHost::inline(runtime, "app", code);
+            for &name in names {
+                let heard = heard.clone();
+                host.action(name, move |value| {
+                    heard.borrow_mut().push((name.into(), value))
+                });
+            }
+            host
+        })
+    };
+    names.iter().map(|name| wait(&h, &heard, name)).collect()
+}
+
+#[test]
+fn a_path_takes_another_and_a_transform_and_a_gradient_its_offsets() {
+    let heard = heard_from(
+        r##"
+local options = { width = 40, height = 10, background = "#ffffff" }
+ui.task(function()
+    ui.invoke("moved", ui.render_canvas(function(c)
+        local square = ui.path():rect(0, 0, 10, 10)
+        c:fill(ui.path():rect(20, 0, 10, 10):append(square):transform({ 1, 0, 0, 1, 10, 0 }), "#000000")
+    end, options):await())
+    local colors = { "#ff0000", "#ff0000", "#0000ff" }
+    ui.invoke("offsets", ui.render_canvas(function(c, w, h)
+        c:rect(0, 0, w, h, ui.linear(0, 0, w, 0, colors, { offsets = { 0, 0.9, 1 } }))
+    end, options):await())
+    ui.invoke("even", ui.render_canvas(function(c, w, h)
+        c:rect(0, 0, w, h, ui.linear(0, 0, w, 0, colors))
+    end, options):await())
+    ui.invoke("wrong", (pcall(ui.linear, 0, 0, 1, 0, colors, { offsets = { 0, 1 } })))
+end)
+return ui.div {}
+"##,
+        &["moved", "offsets", "even", "wrong"],
+    );
+    let (w, _, moved) = decode(&heard[0]);
+    let red = |pixels: &[u8], x: u32| pixels[(x * 4) as usize];
+    // Both squares moved 10 across: (10, 0) and (30, 0).
+    for (x, inked) in [(5, false), (15, true), (25, false), (35, true)] {
+        assert_eq!(red(&moved, x) < 128, inked, "x = {x} of {w}");
+    }
+    // Three quarters along: still red where it turns blue at 0.9; half
+    // way to blue where the colours are spread evenly.
+    let (_, _, offsets) = decode(&heard[1]);
+    let (_, _, even) = decode(&heard[2]);
+    assert!(red(&offsets, 30) > 240, "{}", red(&offsets, 30));
+    assert!(red(&even, 30) < 200, "{}", red(&even, 30));
+    assert_eq!(heard[3], Value::Bool(false), "one offset a colour");
+}
+
+#[test]
+fn a_bitmap_gives_its_pixels() {
+    let heard = heard_from(
+        r##"
+ui.task(function()
+    local px = ui.bitmap(3, 2, function() return 0.5 end):pixels()
+    ui.invoke("pixels", buffer.len(px) * 1e6 + buffer.readu8(px, 0) * 1e3 + buffer.readu8(px, 3))
+end)
+return ui.div {}
+"##,
+        &["pixels"],
+    );
+    // Three by two (24 bytes), white (255), half opaque (128): straight.
+    assert_eq!(heard[0], Value::Num(24_255_128.));
+}

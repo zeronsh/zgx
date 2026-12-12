@@ -367,6 +367,150 @@ fn pixelated_images_take_the_nearest_pixel() {
     }
 }
 
+/// Pixelated and drawn smaller than it is, an image takes the nearest of
+/// its own pixels, as Chrome's does: one-pixel black and white columns drawn
+/// at 0.6 of their size show black and white alone, never the grey of
+/// columns averaged down to the size drawn (which smooth takes), as an
+/// image and as a background image alike.
+#[test]
+fn pixelated_images_drawn_smaller_take_the_nearest_pixel() {
+    let _decoded = decoded_kept();
+    use zgx::decoration::{Background, Decoration};
+    use zgx::image::ImageRendering;
+    let columns = Arc::new(
+        ImageData::new(
+            40,
+            40,
+            (0..40 * 40)
+                .flat_map(|at| match at % 2 {
+                    0 => [0, 0, 0, 255],
+                    _ => [255, 255, 255, 255],
+                })
+                .collect::<Vec<u8>>(),
+        )
+        .unwrap(),
+    );
+    let greys = |background: bool, rendering: ImageRendering| {
+        let mut scene = Scene::new(24., 24.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        let kind = match background {
+            false => NodeKind::Image(columns.clone()),
+            true => NodeKind::Quad(QuadStyle {
+                decoration: Some(Arc::new(Decoration {
+                    background: Some(Background::Image {
+                        image: columns.clone(),
+                        fit: Default::default(),
+                    }),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }),
+        };
+        let node = scene.append(
+            scene.root(),
+            kind,
+            Style {
+                width: Some(24.),
+                height: Some(24.),
+                ..Default::default()
+            },
+        );
+        scene.set_image_rendering(node, rendering);
+        let mut gpu = GpuRenderer::new(24, 24).unwrap();
+        let damage = scene.flush().damage;
+        gpu.render(&scene, &damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        (0..24)
+            .map(|x| pixels[(12 * 24 + x) * 4])
+            .filter(|v| (8..248).contains(v))
+            .count()
+    };
+    for background in [false, true] {
+        let smooth = greys(background, ImageRendering::Auto);
+        assert!(
+            smooth > 12,
+            "background {background}: smooth averages ({smooth} greys)"
+        );
+        let pixelated = greys(background, ImageRendering::Pixelated);
+        assert_eq!(
+            pixelated, 0,
+            "background {background}: pixelated is black or white"
+        );
+    }
+}
+
+/// An image drawn at its size and at under a third of it in one frame (a
+/// photo and its thumbnail) is held once, at the larger size, and the smaller
+/// draw samples a mip level averaged down to near its size, as Chrome's
+/// draws take the level at least their size: one-pixel columns at 20 of 64
+/// are an even grey, not columns skipped and blended unevenly. Either way
+/// round, the smaller drawn first too. A pixelated draw of it beside them
+/// still takes the nearest of its own pixels.
+#[test]
+fn an_image_drawn_smaller_too_samples_a_mip_level() {
+    let _decoded = decoded_kept();
+    use zgx::image::ImageRendering;
+    let columns = Arc::new(
+        ImageData::new(
+            64,
+            64,
+            (0..64 * 64)
+                .flat_map(|at| match at % 2 {
+                    0 => [0, 0, 0, 255],
+                    _ => [255, 255, 255, 255],
+                })
+                .collect::<Vec<u8>>(),
+        )
+        .unwrap(),
+    );
+    for smaller_first in [false, true] {
+        let mut scene = Scene::new(104., 64.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Row));
+        let sides = match smaller_first {
+            false => [64., 20., 20.],
+            true => [20., 20., 64.],
+        };
+        let nodes = sides.map(|side| {
+            scene.append(
+                scene.root(),
+                NodeKind::Image(columns.clone()),
+                Style {
+                    width: Some(side),
+                    height: Some(side),
+                    ..Default::default()
+                },
+            )
+        });
+        let (smooth, pixelated) = match smaller_first {
+            false => (64, 84),
+            true => (0, 20),
+        };
+        scene.set_image_rendering(
+            nodes[if smaller_first { 1 } else { 2 }],
+            ImageRendering::Pixelated,
+        );
+        let mut gpu = GpuRenderer::new(104, 64).unwrap();
+        let damage = scene.flush().damage;
+        gpu.render(&scene, &damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let row = |from: usize| {
+            (from + 2..from + 18)
+                .map(|x| pixels[(10 * 104 + x) * 4])
+                .collect::<Vec<u8>>()
+        };
+        let small = row(smooth);
+        assert!(
+            small.iter().all(|v| (112..=144).contains(v)),
+            "smaller first {smaller_first}: an even grey ({small:?})"
+        );
+        let hard = row(pixelated);
+        assert!(
+            hard.iter().all(|v| *v <= 8 || *v >= 247),
+            "smaller first {smaller_first}: pixelated is black or white ({hard:?})"
+        );
+    }
+}
+
 /// A script's picture (a kept file, decoded as drawn) drawn pixelated takes
 /// the nearest pixel too, once its pixels are decoded: a 4 by 4 checker at
 /// 64 by 64 is 16 hard squares (Zeron's lightbox at 300%). Said of the box

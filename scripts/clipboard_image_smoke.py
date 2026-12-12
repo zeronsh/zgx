@@ -178,7 +178,11 @@ def main():
                                              stdin=subprocess.PIPE,
                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     offer.communicate(text.encode())
-                    time.sleep(.3)
+                    # xclip returns before the daemon it forks has taken the
+                    # selection: read its text back first.
+                    until("xclip's offer", lambda: subprocess.run(
+                        ["xclip", "-selection", "clipboard", "-t", kind, "-o"], env=x11, capture_output=True,
+                        text=True, timeout=10).stdout == text)
                 subprocess.run(["xdotool", "key", "ctrl+v"], env=x11, check=True)
 
             session("x11", x11, x11_offer, x11_read, x11_click, x11_paste)

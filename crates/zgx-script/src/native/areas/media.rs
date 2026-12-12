@@ -211,11 +211,15 @@ pub type FxFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void) -> *c
 /// What wraps a view in its `extra::FX` effect.
 #[doc(hidden)]
 pub type FxHook = unsafe fn(View, &RawProp) -> View;
-static FX_HOOK: std::sync::OnceLock<FxHook> = std::sync::OnceLock::new();
-/// Sets what reads `extra::FX` (zgx-c's, as an app makes its first effect).
+/// Lets go of an effect's handle (one an [`FxFn`] gave, its count given).
 #[doc(hidden)]
-pub fn set_fx(hook: FxHook) {
-    let _ = FX_HOOK.set(hook);
+pub type FxRelease = unsafe fn(*const c_void);
+static FX_HOOK: std::sync::OnceLock<(FxHook, FxRelease)> = std::sync::OnceLock::new();
+/// Sets what reads `extra::FX`, and lets go of an effect's handle (zgx-c's,
+/// as an app makes its first effect).
+#[doc(hidden)]
+pub fn set_fx(hook: FxHook, release: FxRelease) {
+    let _ = FX_HOOK.set((hook, release));
 }
 
 /// A picture's size in pixels.
@@ -423,6 +427,26 @@ pub fn layer_shader(source: &str, fps: Option<f32>) -> Result<Arc<FillShader>, S
     zgx::decoration::declare_layer_shader(&made);
     SHADERS.with_borrow_mut(|s| s.insert(key, made.clone()));
     Ok(made)
+}
+
+/// A layer shader of its own reading `inputs` besides its layer (passes,
+/// pictures, GPU views, a geometry tag: `ui.layer_shader`'s options), or
+/// why it doesn't compile. Not shared: each has its textures.
+pub fn layer_shader_with(
+    source: &str,
+    fps: Option<f32>,
+    inputs: zgx::decoration::ShaderInputs,
+) -> Result<Arc<FillShader>, String> {
+    crate::gpu::check_layer_inputs(source, &inputs).map_err(|e| format!("ui.layer_shader: {e}"))?;
+    let made = FillShader::with_inputs(source.to_owned(), fps, inputs);
+    zgx::decoration::declare_layer_shader(&made);
+    Ok(made)
+}
+
+/// A picture's straight RGBA, four bytes a pixel, row by row
+/// (`Bitmap:pixels()`).
+pub fn bitmap_pixels(image: &ImageData) -> Vec<u8> {
+    crate::node::bitmap_pixels(image)
 }
 
 /// How long a path is, in points (what a stroke's `draw` measures).
@@ -954,13 +978,38 @@ pub(super) unsafe fn apply(view: View, own: &[RawProp]) -> View {
     // SAFETY: the caller's.
     let view = unsafe { shaded(view, own) };
     // An effect wraps the view, already styled, as `FxExt::fx` does.
-    match own.iter().find(|p| p.prop == extra::FX) {
-        Some(p) => match FX_HOOK.get() {
-            // SAFETY: the caller's.
-            Some(hook) => unsafe { hook(view, p) },
-            None => view,
-        },
+    let Some(p) = own.iter().find(|p| p.prop == extra::FX) else {
+        return view;
+    };
+    if FX_HOOK.get().is_none() && p.tag == tag::FN && p.a != 0 {
+        // SAFETY: the caller's.
+        unsafe { first_effect(p) };
+    }
+    match FX_HOOK.get() {
+        // SAFETY: the caller's.
+        Some((hook, _)) => unsafe { hook(view, p) },
         None => view,
+    }
+}
+
+/// An app's first effect a function's (`p`, an [`FxFn`]): the function
+/// run once, which makes it (zgx-c's `zgx_fx_new`, which sets the hook
+/// that reads `FX`), and what it made let go of. The hook then runs it
+/// again where what it reads is followed. Without this, nothing read the
+/// function until another effect had been made: the element drew none.
+///
+/// # Safety
+/// As [`apply`]'s: `p.a` an [`FxFn`], `p.b` and `p.c` its data.
+#[cold]
+#[inline(never)]
+unsafe fn first_effect(p: &RawProp) {
+    // SAFETY: the caller's.
+    let f: FxFn = unsafe { std::mem::transmute::<usize, FxFn>(p.a as usize) };
+    // SAFETY: the caller's; a handle it gives is ours to let go of.
+    let made = unsafe { f(p.b as usize as *mut c_void, p.c as usize as *mut c_void) };
+    if let (false, Some((_, release))) = (made.is_null(), FX_HOOK.get()) {
+        // SAFETY: from the function, its count given.
+        unsafe { release(made) };
     }
 }
 
