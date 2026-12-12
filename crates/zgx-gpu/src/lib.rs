@@ -8647,9 +8647,13 @@ impl GpuRenderer {
         }
         // Levels' views go with their images' textures; with the last, all.
         if let Some(levels) = &mut self.image_levels {
+            let had = levels.views.len();
             levels
                 .views
                 .retain(|id, _| self.images.contains_key(&level_image(*id)));
+            if levels.views.len() != had {
+                levels.epoch += 1;
+            }
             if levels.views.is_empty() {
                 self.image_levels = None;
             }
@@ -16089,9 +16093,10 @@ impl GpuRenderer {
     fn source_bind(&self, source: TextureSource) -> &wgpu::BindGroup {
         match source {
             TextureSource::Atlas => &self.bind,
-            TextureSource::Image(id) => (self.images.get(&id).map(|entry| &entry.0))
-                .or_else(|| self.level_bind(id))
-                .unwrap_or(&self.bind),
+            TextureSource::Image(id) => match is_level(id) {
+                false => self.images.get(&id).map_or(&self.bind, |entry| &entry.0),
+                true => self.level_bind(id).unwrap_or(&self.bind),
+            },
             TextureSource::Pixelated(id) => self
                 .nearest
                 .as_ref()
@@ -16925,10 +16930,10 @@ impl GpuRenderer {
         // At Chrome's mip level for the size drawn, leaning towards the next
         // as its GPU samples it; pixelated, that level's texels picked
         // nearest, as Chrome scales it.
-        let size = level_size(image.width(), image.height(), drawn);
+        let level = level_size(image.width(), image.height(), drawn);
         let towards = match pixelated {
             true => NEAREST,
-            false => drawn.map_or(0., |drawn| towards_next(size, drawn)),
+            false => drawn.map_or(0., |drawn| towards_next(level, drawn)),
         };
         // Held below its own size for the other kind of draw this frame or
         // before (averaged down, or of its nearest texels: a thumbnail
@@ -16940,7 +16945,7 @@ impl GpuRenderer {
                 entry.3 != (0, 0) && self.images_nearest.contains(&image.id()) != pixelated
             }) {
             true => ((image.width().max(1), image.height().max(1)), 0.),
-            false => (size, towards),
+            false => (level, towards),
         };
         if let Some(levels) = &mut self.image_levels {
             levels.drawn = (0, 0);
@@ -16953,45 +16958,54 @@ impl GpuRenderer {
             if self.image_wants_mips(image, drawn) {
                 shown = self.mip_image(scene, image, stats)?;
             }
-            if shown {
-                self.level_drawn(image, drawn);
+            // Drawn at half its size or less: from its level (`level_drawn`).
+            if shown && level != (image.width().max(1), image.height().max(1)) {
+                self.level_drawn(image, level);
             }
         }
         Ok(shown)
     }
-    /// `image`, drawn at `drawn` device pixels, sampled from its mip level
-    /// at least that size, as Chrome uploads that level of an image and
-    /// samples it (`level_size`), half a level down, leaning towards the
-    /// next as Chrome's does (`resample::towards_next`). Drawn at most half
-    /// its size: `image_source` draws it from that level (`level_id`), of
-    /// whatever texture the image is held in, though a later draw this
-    /// frame holds it larger (a thumbnail and the photo): a view of the
-    /// texture's mip levels from that level (`mip_image`), or the texture,
-    /// held at that level or with no levels (`make_level`).
+    /// `image`, drawn from its mip level `size` in size (smaller than it:
+    /// `level_size`), as Chrome uploads the level of an image at least the
+    /// size it is drawn and samples that, half a level down, leaning towards
+    /// the next as Chrome's does (`resample::towards_next`). `image_source`
+    /// draws it from that level (`level_id`) of whatever texture holds the
+    /// image, though a later draw this frame holds it larger (a thumbnail and
+    /// the photo): a view of the texture's mip levels from that level
+    /// (`mip_image`), or the texture, held at that level or with no levels
+    /// (`make_level`). Remembered for the image and size (`ImageLevels::memo`)
+    /// until a texture is replaced: a frame drawing it again as before looks
+    /// nothing up.
     #[cold]
     #[inline(never)]
-    fn level_drawn(&mut self, image: &zgx::image::ImageData, drawn: (f32, f32)) {
-        let full = (image.width().max(1), image.height().max(1));
-        let level = halvings(full, level_size(full.0, full.1, Some(drawn)));
-        if level == 0 {
-            return;
-        }
-        let id = level_id(image.id(), level);
+    fn level_drawn(&mut self, image: &zgx::image::ImageData, size: (u32, u32)) {
         let device = self.device.clone();
         let levels = self.image_levels.get_or_insert_with(|| {
             Box::new(ImageLevels {
                 sampler: device.create_sampler(&image_sampler()),
                 views: FxHashMap::default(),
                 drawn: (0, 0),
+                memo: [(0, (0, 0), 0, 0); LEVEL_MEMO],
+                epoch: 0,
             })
         });
+        let slot = image.id() as usize % LEVEL_MEMO;
+        let (memo_image, memo_size, memo_epoch, memo_id) = levels.memo[slot];
+        if memo_image == image.id() && memo_size == size && memo_epoch == levels.epoch {
+            levels.drawn = (image.id(), memo_id);
+            return;
+        }
+        let full = (image.width().max(1), image.height().max(1));
+        let id = level_id(image.id(), halvings(full, size));
         levels.drawn = (image.id(), id);
-        let held = self
-            .images
-            .get(&image.id())
-            .and_then(|entry| entry.2.as_ref());
-        if held.is_some() && levels.views.get(&id).map(|made| &made.texture) != held {
+        let Some((_, _, Some(held), _)) = self.images.get(&image.id()) else {
+            return;
+        };
+        if levels.views.get(&id).map(|made| &made.texture) != Some(held) {
             self.make_level(id, full);
+        }
+        if let Some(levels) = &mut self.image_levels {
+            levels.memo[slot] = (image.id(), size, levels.epoch, id);
         }
     }
     /// The draws of `image` from a level (`level_drawn`) made again for its
@@ -16999,9 +17013,11 @@ impl GpuRenderer {
     #[cold]
     #[inline(never)]
     fn relevel(&mut self, image: &zgx::image::ImageData) {
-        let Some(levels) = &self.image_levels else {
+        let Some(levels) = &mut self.image_levels else {
             return;
         };
+        // What `level_drawn` remembers was made for the textures before.
+        levels.epoch += 1;
         let ids: Vec<u64> = (levels.views.keys())
             .filter(|id| level_image(**id) == image.id())
             .copied()
@@ -17076,7 +17092,10 @@ impl GpuRenderer {
     /// draw directly, which bind its texture.
     #[cfg(any(target_os = "macos", d3d11))]
     fn image_entry(&self, id: u64) -> Option<&ImageTexture> {
-        (self.images.get(&id)).or_else(|| self.images.get(&level_image(id)))
+        self.images.get(&match is_level(id) {
+            true => level_image(id),
+            false => id,
+        })
     }
     /// The bind group of a level's draw (`level_drawn`).
     #[cold]
@@ -17097,6 +17116,9 @@ impl GpuRenderer {
         let TextureSource::Image(id) = source else {
             return None;
         };
+        if !is_level(id) {
+            return None;
+        }
         let levels = self.image_levels.as_ref()?;
         levels.views.get(&id)?.metal.as_deref()
     }
@@ -22531,7 +22553,15 @@ struct ImageLevels {
     /// The image `ensure_shown_image` readied last and the id of the level
     /// it is drawn from (none: `(0, 0)`).
     drawn: (u64, u64),
+    /// The level id `level_drawn` chose for an image and level size, at
+    /// `epoch`: a slot an image, by its id.
+    memo: [(u64, (u32, u32), u64, u64); LEVEL_MEMO],
+    /// Moved on as a texture is replaced or a view goes: what `memo` holds
+    /// from before is chosen again.
+    epoch: u64,
 }
+/// `ImageLevels::memo`'s slots.
+const LEVEL_MEMO: usize = 64;
 /// A draw from a level of an image (`ImageLevels`): a view of its
 /// texture's mip levels from that one, or its texture's own bind group.
 struct ImageLevel {
@@ -22559,6 +22589,11 @@ fn halvings(full: (u32, u32), to: (u32, u32)) -> u32 {
         (w, h, n) = (w.div_ceil(2), h.div_ceil(2), n + 1);
     }
     n
+}
+/// Whether `id` is a level's draw (`level_id`), not an image's (counted
+/// from 1) nor one of the ids past them (`EFFECT_ATLAS`, `TILE_ATLAS`).
+fn is_level(id: u64) -> bool {
+    (id >> LEVEL_SHIFT).wrapping_sub(1) < 15
 }
 /// The image a level's draw is of (`level_id`).
 fn level_image(id: u64) -> u64 {
