@@ -5804,6 +5804,9 @@ pub struct GpuRenderer {
     /// Caller's requested logical-to-native scale factor (`set_scale_factor`),
     /// before any stretched-swapchain downscale ratio.
     content_scale: f32,
+    /// Its scale changed the faces text falls back to
+    /// (`take_text_rescaled`).
+    text_rescaled: bool,
     width: u32,
     height: u32,
     scale: f32,
@@ -7289,6 +7292,7 @@ impl GpuRenderer {
             native_width,
             native_height,
             content_scale: 1.,
+            text_rescaled: false,
             width,
             height,
             scale: initial_scale,
@@ -8159,8 +8163,29 @@ impl GpuRenderer {
             1.
         };
         self.content_scale = content_scale;
+        if self.fonts.borrow_mut().set_device_scale(content_scale) {
+            self.text_rescaled();
+        }
         let effective = self.effective_render_scale();
         self.apply_render_scale(effective);
+    }
+    /// Text falls back to other faces at its new scale (macOS's Core Text
+    /// picks Han's by the size in device pixels, as Chrome asks it:
+    /// `FontSystem::set_device_scale`): what was shaped is given up.
+    #[cold]
+    #[inline(never)]
+    fn text_rescaled(&mut self) {
+        self.text_cache.borrow_mut().clear();
+        self.fonts_replaced();
+        self.text_rescaled = true;
+    }
+    /// Whether its scale changed the faces text falls back to since it was
+    /// last asked: lay the scene's text out again (`Scene::fonts_replaced`).
+    /// Only on macOS (Core Text's fallback), the first scale set or a
+    /// window moved to a display of another scale.
+    #[doc(hidden)]
+    pub fn take_text_rescaled(&mut self) -> bool {
+        std::mem::take(&mut self.text_rescaled)
     }
     fn effective_render_scale(&self) -> f32 {
         (self.native_target_plan().gpu_scale as f32).max(MIN_GPU_SCALE as f32)

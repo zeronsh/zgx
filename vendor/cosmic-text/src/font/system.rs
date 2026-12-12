@@ -316,6 +316,11 @@ pub(crate) struct Platform {
     /// How many of its faces for a word's characters the search under way
     /// has given (`FontFallbackIter::next_platform`).
     pub(crate) next: usize,
+    /// Device pixels a pixel of the text is drawn at (`set_device_scale`),
+    /// at which `fallback` is asked.
+    scale: f32,
+    /// Keyed by the size `fallback` was asked at, in device pixels, and the
+    /// language the text said (`platform_face`).
     faces: HashMap<(char, u16, u16, Option<fontdb::ID>, u32), Option<(fontdb::ID, u16)>>,
 }
 
@@ -712,14 +717,44 @@ impl FontSystem {
         fallback: Option<Box<PlatformFallbackFn>>,
         standard: fn(&str) -> &'static [&'static str],
     ) {
+        let scale = self.platform.as_ref().map_or(1., |platform| platform.scale);
         self.platform = fallback.map(|fallback| {
             Box::new(Platform {
                 fallback,
                 standard,
                 next: 0,
+                scale,
                 faces: HashMap::default(),
             })
         });
+    }
+
+    /// zgx patch: the device pixels a pixel of the text it shapes is drawn
+    /// at (a window's scale), at which the platform's fallback is asked for
+    /// a face: Chrome lays text out at the zoom a device scale is, and Core
+    /// Text's substitute for Han at 16 px is `.PingFang UI SC`'s Text face
+    /// at 1x but its Display face (narrower) from 20 device pixels, 1.25x
+    /// and 2x. Shaping, optical size and tracking stay at the text's own
+    /// size, as Chrome's do. Whether that can change the faces text shapes
+    /// in (a platform fallback is installed and the scale moved): runs shaped
+    /// before are forgotten, and text laid out before is to be laid out
+    /// again. Nothing without a platform fallback (all but macOS).
+    #[cfg(feature = "std")]
+    pub fn set_device_scale(&mut self, scale: f32) -> bool {
+        let Some(platform) = &mut self.platform else {
+            return false;
+        };
+        if platform.scale == scale || !(scale.is_finite() && scale > 0.) {
+            return false;
+        }
+        platform.scale = scale;
+        // What a search found may have been the platform's face at the old
+        // scale.
+        self.first_font.clear();
+        self.first_fallback.clear();
+        #[cfg(feature = "shape-run-cache")]
+        self.shape_run_cache.clear();
+        true
     }
 
     /// zgx patch: the face the platform's fallback gives `c` at `weight` and
@@ -736,8 +771,15 @@ impl FontSystem {
         base: Option<fontdb::ID>,
         said: u32,
     ) -> Option<(fontdb::ID, u16)> {
+        let platform = self.platform.as_ref()?;
+        // Asked at the size it is drawn at (`set_device_scale`); 0 is no
+        // size, the fallback's default.
+        let size = match platform.scale == 1. {
+            true => size,
+            false => (f32::from(size) * platform.scale).round().min(f32::from(u16::MAX)) as u16,
+        };
         let key = (c, weight, size, base, said);
-        if let Some(known) = self.platform.as_ref()?.faces.get(&key) {
+        if let Some(known) = platform.faces.get(&key) {
             return *known;
         }
         // (Out while the database may load a file, then back.)
