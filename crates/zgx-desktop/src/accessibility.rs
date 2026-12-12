@@ -1323,10 +1323,14 @@ impl AccessibilityTree {
                     }
                 }
             }
+            // A spin button steps as a slider does: macOS's AXIncrement and
+            // AXDecrement (VoiceOver's VO-Up and VO-Down), as an NSStepper
+            // has them; UIA steps it by its RangeValue's SmallChange.
             if matches!(
                 semantic.role,
                 Role::Slider | Role::ScrollBar | Role::Splitter
-            ) {
+            ) || (semantic.role == Role::SpinButton && !semantic.read_only)
+            {
                 n.add_action(Action::Increment);
                 n.add_action(Action::Decrement);
             }
@@ -6136,6 +6140,56 @@ mod pacing_tests {
 mod slider_tests {
     use super::*;
     use zgx::{compose::prelude::*, widgets::Ui};
+
+    /// A stepper steps by assistive technology as a slider does: macOS's
+    /// AXIncrement and AXDecrement (an NSStepper's), UIA's RangeValue with
+    /// its SmallChange; each step moves its value by its step.
+    #[test]
+    fn a_stepper_steps_by_assistive_technology() {
+        use zgx_components::{StepperOptions, stepper};
+        let mut ui = Ui::new(400., 200.);
+        ui.set_assistive_technology(true);
+        let value = ui.signal(3_f64);
+        let options = StepperOptions {
+            min: 0.,
+            max: 10.,
+            step: 1.,
+            decimals: 0,
+        };
+        ui.mount(stepper("Spin", value.clone(), options));
+        ui.prepare_frame();
+        let mut adapter = AccessibilityTree::new();
+        let update = adapter.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "T", 1.);
+        let (native, spin) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == accesskit::Role::SpinButton)
+            .expect("a spin button");
+        for action in [Action::Increment, Action::Decrement, Action::SetValue] {
+            assert!(spin.supports_action(action), "{action:?}");
+        }
+        assert_eq!(spin.numeric_value(), Some(3.));
+        assert_eq!(spin.numeric_value_step(), Some(1.));
+        assert_eq!(
+            (spin.min_numeric_value(), spin.max_numeric_value()),
+            (Some(0.), Some(10.))
+        );
+        // The action reaches the node it names, as the host routes it.
+        let node = *adapter
+            .ids
+            .iter()
+            .find(|(_, id)| *id == native)
+            .expect("its scene node")
+            .0;
+        ui.input
+            .dispatch_to(&ui.scene, node, zgx::input::InputEvent::Increment);
+        assert_eq!(value.get(), 4.);
+        ui.input
+            .dispatch_to(&ui.scene, node, zgx::input::InputEvent::Decrement);
+        ui.input
+            .dispatch_to(&ui.scene, node, zgx::input::InputEvent::Decrement);
+        assert_eq!(value.get(), 2.);
+    }
 
     #[test]
     fn a_custom_slider_reaches_assistive_technology_with_its_step_text_and_actions() {
