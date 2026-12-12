@@ -70,9 +70,21 @@ fn doc(
             .h(h),
         format!(
             "<div style=\"position:absolute;left:{x}px;top:{y}px;width:{w}px;height:{h}px\">{}</div>",
-            source.replacen("<svg ", "<svg style=\"display:block\" ", 1)
+            block(&source)
         ),
     )
+}
+/// `source` with its root a block, in the page: added to a `style` it has
+/// (a second `style` attribute is dropped, and the first's with it).
+fn block(source: &str) -> String {
+    let root = &source[..source.find('>').unwrap_or(source.len())];
+    match root.find(" style=\"") {
+        Some(at) => {
+            let at = at + " style=\"".len();
+            format!("{}display:block;{}", &source[..at], &source[at..])
+        }
+        None => source.replacen("<svg ", "<svg style=\"display:block\" ", 1),
+    }
 }
 /// A pane of the grid: 72 by 72, column `k` of row `row`.
 fn pane(k: usize, row: usize, body: &str) -> (View, String) {
@@ -367,7 +379,7 @@ pub(crate) fn scenes() -> Vec<Scene> {
             format!(
                 "<div style=\"position:absolute;left:{x}px;top:12px;width:{size}px;height:{size}px;color:{}\">{}</div>",
                 super::css(color),
-                source.replacen("<svg ", "<svg style=\"display:block\" ", 1)
+                block(&source)
             ),
         )
     };
