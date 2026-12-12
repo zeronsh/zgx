@@ -4,13 +4,19 @@
 //! (zgx-video's `mux`), or written as PNGs or a GIF; the file written
 //! where the person let the page write (a folder they opened, a file they
 //! saved to). ProRes, and alpha in an encoded video, the browser can't
-//! encode.
+//! encode. A composition is a script's, or a view the caller builds.
 use super::*;
+use std::{
+    future::Future,
+    pin::Pin,
+    task::{Context, Poll},
+};
 use zgx::scene::Color;
 use zgx_dom::codecs::{AudioEncoder, Encoded, VideoEncoder};
 use zgx_script::native::areas::reactive::{platform, spawn};
 use zgx_video::{
-    RenderOptions, Report, ScriptStage,
+    Film, RenderOptions, Report, ScriptStage,
+    compose::{self as video, Clock, RustComposition},
     encode::{Gif, numbered, png, straighten},
     mux::{self, AudioCodec, AudioTrack, VideoCodec, VideoTrack},
     render::{heard_mixed, is_sequence},
@@ -35,6 +41,83 @@ pub unsafe extern "C" fn zgx_video_render_then(
 ) {
     // SAFETY: the caller's.
     let options = unsafe { render_options(&*options) };
+    let script = options
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|o| script_at(&o.script.to_string_lossy()));
+    let source = script.map(Source::Script);
+    exported(options, source, None, progress, done, error, data, user);
+}
+
+/// [`zgx_video_render_view`] in a page: [`zgx_video_render_then`]'s, of a
+/// view the caller builds, `enter` told true as each of the page's turns
+/// the render takes begins and false as it ends (`build` is called only in
+/// between).
+///
+/// # Safety
+/// As `zgx_video_render_then`; `build` may be called with `data` and `user`
+/// while `enter` has said true.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_render_view_then(
+    c: *const RawComposition,
+    options: *const RawRenderOptions,
+    build: ViewFn,
+    enter: Option<EnterFn>,
+    progress: Option<ProgressFn>,
+    done: Option<RenderDoneFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let (c, options) = (composition(unsafe { &*c }), unsafe {
+        render_options(&*options)
+    });
+    let source = Ok(Source::View(c, build));
+    exported(options, source, enter, progress, done, error, data, user);
+}
+
+/// A page can't wait for a render: false, and that
+/// `zgx_video_render_view_then` renders here, to `error`.
+///
+/// # Safety
+/// As the desktop's.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_video_render_view(
+    _c: *const RawComposition,
+    _options: *const RawRenderOptions,
+    _build: ViewFn,
+    _progress: Option<ProgressFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+    _out: *mut RawReport,
+) -> bool {
+    let why = "a page can't wait for a render: zgx_video_render_view_then renders, telling its report once written";
+    tell(error, data, user, why);
+    false
+}
+
+/// What a page renders.
+enum Source {
+    /// A script's composition, `options` saying which.
+    Script(Script),
+    /// A composition whose view the caller builds.
+    View(RustComposition, ViewFn),
+}
+
+/// `source` rendered at the page's later turns, `done` or `error` told.
+#[allow(clippy::too_many_arguments)]
+fn exported(
+    options: Result<RenderOptions, String>,
+    source: Result<Source, String>,
+    enter: Option<EnterFn>,
+    progress: Option<ProgressFn>,
+    done: Option<RenderDoneFn>,
+    error: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
     let (data, user) = (data as usize, user as usize);
     spawn(async move {
         let heard = |done: u64, total: u64| match progress {
@@ -42,9 +125,18 @@ pub unsafe extern "C" fn zgx_video_render_then(
             Some(f) => unsafe { f(data as *mut c_void, user as *mut c_void, done, total) },
             None => true,
         };
-        let made = match options {
-            Ok(options) => export(&options, heard).await,
-            Err(why) => Err(why),
+        let made = match (options, source) {
+            (Ok(options), Ok(source)) => {
+                let render = Box::pin(export(&options, source, data, user, heard));
+                Entered {
+                    render,
+                    enter,
+                    data,
+                    user,
+                }
+                .await
+            }
+            (Err(why), _) | (_, Err(why)) => Err(why),
         };
         let (data, user) = (data as *mut c_void, user as *mut c_void);
         match made {
@@ -57,6 +149,41 @@ pub unsafe extern "C" fn zgx_video_render_then(
             Err(message) => tell(error, data, user, &message),
         }
     });
+}
+
+/// `render`, `enter` told true before each turn of its work and false
+/// after: the caller's builds run in what the render keeps for them only
+/// then, and the app's own handlers, at the page's other turns, in the
+/// app's.
+struct Entered<F> {
+    render: Pin<Box<F>>,
+    enter: Option<EnterFn>,
+    data: usize,
+    user: usize,
+}
+impl<F: Future> Future for Entered<F> {
+    type Output = F::Output;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let (data, user) = (self.data as *mut c_void, self.user as *mut c_void);
+        tell_entering(self.enter, data, user, true);
+        let polled = self.render.as_mut().poll(cx);
+        tell_entering(self.enter, data, user, false);
+        polled
+    }
+}
+
+/// What a render plays its frames on.
+enum Played {
+    Script(Box<ScriptStage>),
+    View(Box<Film>),
+}
+impl Played {
+    fn film(&mut self) -> &mut Film {
+        match self {
+            Played::Script(stage) => &mut stage.film,
+            Played::View(film) => film,
+        }
+    }
 }
 
 /// A page can't wait for a render: false, and that `zgx_video_render_then`
@@ -155,6 +282,9 @@ async fn write(path: &Path, bytes: Vec<u8>) -> Result<(), String> {
 
 async fn export(
     options: &RenderOptions,
+    source: Source,
+    data: usize,
+    user: usize,
     mut progress: impl FnMut(u64, u64) -> bool,
 ) -> Result<Report, String> {
     let started = zgx::clock::Instant::now();
@@ -172,16 +302,15 @@ async fn export(
         return Err("a page can't write ProRes: the browser has no encoder for it".into());
     }
     zgx_dom::webgpu::context().await?;
-    let script = script_at(&options.script.to_string_lossy())?;
     // The browser's encoders keep no alpha: only PNGs and GIFs do here.
     let transparent = options.transparent && matches!(format, Format::Png | Format::Gif);
     let background = match transparent {
         true => Color(0, 0, 0, 0),
         false => Color(0, 0, 0, 255),
     };
-    let stage_of = |scale: f32, timing: Timing| {
+    let stage_of = |script: &Script, scale: f32, timing: Timing| {
         ScriptStage::of(
-            &script,
+            script,
             options.composition.as_deref(),
             &options.props,
             scale,
@@ -189,9 +318,24 @@ async fn export(
             timing,
         )
     };
-    let mut stage = stage_of(options.scale, options.timing())?;
-    let ticks = stage.film.ticks();
-    let last = stage.film.output_frames().saturating_sub(1);
+    // Its stage's runtime, kept past the stage, as on the desktop.
+    let kept = Kept::default();
+    let (mut played, script) = match source {
+        Source::Script(script) => {
+            let stage = stage_of(&script, options.scale, options.timing())?;
+            (Played::Script(Box::new(stage)), Some(script))
+        }
+        Source::View(c, build) => {
+            let held = kept.clone();
+            let (data, user) = (data as *mut c_void, user as *mut c_void);
+            let film = video::film(&c, options, background, move |clock: Clock| {
+                built(build, data, user, held, clock)
+            })?;
+            (Played::View(Box::new(film)), None)
+        }
+    };
+    let ticks = played.film().ticks();
+    let last = played.film().output_frames().saturating_sub(1);
     let (first, end) = options.frames.unwrap_or((0, last));
     let end = end.min(last);
     if first > end {
@@ -200,7 +344,7 @@ async fn export(
             last + 1
         ));
     }
-    let size = stage.film.stage.pixel_size();
+    let size = played.film().stage.pixel_size();
     let every = options.every_nth.max(1);
     let total = (end - first) / every + 1;
     let fps = ticks.output_fps / every as f64;
@@ -228,8 +372,8 @@ async fn export(
     let mut pixels = Vec::new();
     for (done, frame) in (first..=end).step_by(every as usize).enumerate() {
         let done = done as u64;
-        let draw = stage
-            .film
+        let draw = played
+            .film()
             .draw_output_async(frame, &mut pixels, options.hold_timeout);
         draw.await?;
         if transparent {
@@ -268,12 +412,15 @@ async fn export(
         Writer::Video { encoder, codec, .. } => {
             let video = encoder.finish().await?;
             let mut sound = Vec::new();
-            if !options.mute {
+            // A view's composition makes no sound.
+            if let (false, Played::Script(stage), Some(script)) =
+                (options.mute, &mut played, &script)
+            {
                 let decoded: RefCell<std::collections::HashMap<PathBuf, Option<Rc<_>>>> =
                     RefCell::default();
                 sound = heard_mixed(
-                    &mut stage,
-                    || stage_of(0.1, Timing::default()),
+                    stage,
+                    || stage_of(script, 0.1, Timing::default()),
                     ticks.output_fps,
                     first,
                     end,
@@ -305,6 +452,8 @@ async fn export(
             write(&options.output, bytes).await?;
         }
     }
+    drop(played);
+    drop(kept);
     let elapsed = started.elapsed();
     Ok(Report {
         output: options.output.clone(),

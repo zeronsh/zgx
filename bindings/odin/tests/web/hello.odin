@@ -24,7 +24,8 @@
 // and played. And a 3D scene (`ui.scene3d`), drawn through the browser's
 // WebGPU into a canvas: a red cube, lit, on a dark gray background. And a
 // composition exported to a WebM in the page's folder
-// (`ui.render_video_then`).
+// (`ui.render_video_then`), and a view's composition to PNGs there
+// (`ui.render_view_then`).
 //
 //	bindings/odin/web/build.sh bindings/odin/tests/web target/odin-web-hello \
 //	  -collection:lib=bindings/odin -collection:foreign=<folder>
@@ -52,6 +53,7 @@ folder_said: ui.Str
 folder_path: string
 folder_listed: string
 export_said: ui.Str
+view_said: ui.Str
 main_returned: bool
 window_said: ui.Str
 notes: ui.Window_Id
@@ -148,6 +150,30 @@ export_tone :: proc() {
 			return
 		}
 		ui.set(export_said, fmt.tprintf("exported %d frames %dx%d", r.frames, r.width, r.height))
+	})
+}
+// A view's composition, red until its sequence shows blue from frame 4,
+// rendered to PNGs in the page's folder. The sequence's view is built at
+// one of the page's later turns, its state in the composition's stage.
+Shift :: ui.Video_Composition{width = 16, height = 8, fps = 30, duration = 8}
+shift :: proc(clock: ^ui.Video_Clock, _: rawptr) -> ui.Node {
+	return ui.column({ui.w_full(), ui.h_full(), ui.bg(ui.rgb(0xff0000)), ui.video_sequence(clock, 4, nil, proc(local: ^ui.Video_Clock, _: rawptr) -> ui.Node {
+		shown := ui.computed(proc(c: ^ui.Video_Clock) -> bool {return ui.clock_frame(c) >= 0}, local)
+		return ui.show(shown, proc() -> ui.Node {return ui.div({ui.w_full(), ui.h_full(), ui.bg(ui.rgb(0x0000ff))})})
+	})})
+}
+export_view :: proc() {
+	if folder_path == "" {
+		ui.set(view_said, "no folder to export to")
+		return
+	}
+	output := fmt.tprintf("%s/shift-%%04d.png", folder_path)
+	ui.render_view_then(Shift, {output = output}, shift, proc(r: ui.Video_Render_Report, err: string) {
+		if err != "" {
+			ui.set(view_said, fmt.tprintf("view export failed: %s", err))
+			return
+		}
+		ui.set(view_said, fmt.tprintf("view exported %d frames %dx%d", r.frames, r.width, r.height))
 	})
 }
 // The folder kept on an earlier visit.
@@ -286,6 +312,7 @@ app :: proc() -> ui.Node {
 	asked = ui.state("prompt waits")
 	folder_said = ui.state("folder waits")
 	export_said = ui.state("export waits")
+	view_said = ui.state("view export waits")
 	window_said = ui.state("window waits")
 	settings_open = ui.state(false)
 	settings_said = ui.state("settings waits")
@@ -338,6 +365,8 @@ app :: proc() -> ui.Node {
 		ui.text({folder_said}),
 		ui.button({ui.on_click(export_tone), "Export"}),
 		ui.text({export_said}),
+		ui.button({ui.on_click(export_view), "Export view"}),
+		ui.text({view_said}),
 		ui.button({ui.on_click(open_notes), "Open window"}),
 		ui.text({window_said}),
 		ui.button({ui.on_click(open_settings), "Settings"}),

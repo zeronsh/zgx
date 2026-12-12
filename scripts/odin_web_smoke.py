@@ -17,7 +17,8 @@ adapter and ANGLE, which headless Chrome uses when told to): the page,
 captured as it shows, has the red cube in the scene's middle on its dark
 gray background. And a composition exports to a WebM in the page's
 folder, drawn through WebGPU and encoded by WebCodecs, which the page
-plays back: its frames' colours, and its sound.
+plays back: its frames' colours, and its sound; and a view's composition
+to PNGs there, its sequence showing in its time.
 
     python3 scripts/odin_web_smoke.py <site>
 
@@ -181,6 +182,7 @@ def main() -> int:
         ok = until("a folder of the page's own is written, listed and read, and kept",
                    lambda: "folder a.txt 11 | in a folder | kept true" in driver.text(), end) and ok
         ok = exported(driver, end) and ok
+        ok = view_exported(driver, end) and ok
         driver.call("POST", "/url", {"url": page})
         until("the page loads again", lambda: "Hello from Odin" in driver.text(), end)
         driver.click("Find folder")
@@ -371,6 +373,53 @@ def exported(driver, end):
                  and (played["width"], played["height"]) == (64, 48)
                  and left[0] > 160 and left[2] < 90 and right[2] > 160 and right[0] < 90
                  and played["peak"] > 0.3, end)
+
+
+READ_VIEW_FRAMES = """
+const done = arguments[arguments.length - 1];
+(async () => {
+  try {
+    let dir = await navigator.storage.getDirectory();
+    dir = await dir.getDirectoryHandle("notes");
+    const middles = [];
+    for (const n of [0, 3, 4, 7]) {
+      const file = await (await dir.getFileHandle(`shift-000${n}.png`)).getFile();
+      const image = await createImageBitmap(file);
+      const k = document.createElement("canvas");
+      k.width = image.width;
+      k.height = image.height;
+      const g = k.getContext("2d");
+      g.drawImage(image, 0, 0);
+      middles.push([...g.getImageData(image.width >> 1, image.height >> 1, 1, 1).data]);
+    }
+    window.viewFrames = middles;
+  } catch (e) {
+    window.viewFrames = { error: String(e) };
+  }
+  done();
+})();
+"""
+
+
+def view_exported(driver, end):
+    """A view's composition rendered to PNGs in the page's folder
+    (`ui.render_view_then`): its sequence, built at one of the page's later
+    turns in the composition's stage, shows blue from frame 4 over the red
+    before it."""
+    driver.click("Export view")
+    ok = until("a view's composition renders to PNGs in the page's folder",
+               lambda: "view exported 8 frames 16x8" in driver.text() or "view export failed" in driver.text(), end)
+    ok = ok and "view exported 8 frames 16x8" in driver.text()
+    if not ok:
+        return False
+    driver.call("POST", "/execute/async", {"script": READ_VIEW_FRAMES, "args": []})
+    frames = driver.script("return window.viewFrames") or {}
+    print(f"odin_web_smoke: the view's frames 0, 3, 4 and 7 are {frames}")
+    red = lambda p: p[0] > 200 and p[2] < 60
+    blue = lambda p: p[2] > 200 and p[0] < 60
+    return until("its frames are red to frame 3 and blue from frame 4, as its sequence says",
+                 lambda: isinstance(frames, list) and red(frames[0]) and red(frames[1])
+                 and blue(frames[2]) and blue(frames[3]), end)
 
 
 def scene(driver: Driver, end: float) -> bool:
