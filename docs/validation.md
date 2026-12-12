@@ -1523,10 +1523,17 @@ a half and three quarters of the height, and from those it counts:
   out), in ms of that motion. A frame drawn for the wrong time, or shown late,
   sits off the line.
 
-The runner alternates the apps over rounds and prints medians, with each
-run's CPU for the app and for the window server (`ps`, in % of a core). A
-run whose window another app covers (an overlay ordered front) is tried
-again 30 s later. The apps are `appkit`, `zgx` (as it ships), and
+Each run also counts CPU, in % of a core: the CPU time from the tape's start
+to the capture's end, over the time from the first new position to the
+last. The app's (`cpu`) comes from its own counters (`proc_pid_rusage`),
+with the share of it on performance cores (`cpu_p`) and its instructions
+per new position in millions (`minstr`). The window server's (`ws_cpu`)
+comes from `ps`, as its counters aren't a user's to read; it includes the
+capture's share.
+
+The runner alternates the apps over rounds and prints medians. A run whose
+window another app covers (an overlay ordered front) is tried again 30 s
+later. The apps are `appkit`, `zgx` (as it ships), and
 `zgx-drawables` (live scrolls through drawables, `ZGX_SCROLL_DRAWABLES=1`).
 
 The probe takes the front, so it refuses to run unless the input has been idle
@@ -1595,6 +1602,23 @@ The wheel tapes in the same rounds were unchanged: 0 / 0 missed (before 0 /
 stream of 3.5 ms frames would show every other refresh at 5 ms. The 60 Hz
 point stays as it was; this Mac's displays (two Studio Display XDRs) run
 at 120 Hz, so it wasn't rechecked.
+
+CPU over 5 alternated rounds on the same build (medians; steady wheel /
+fling / animated offset / moving column; the app's CPU in % of a core,
+millions of instructions per new position, and the window server's CPU,
+capture included):
+
+| | app CPU | instructions | window server |
+| --- | --- | --- | --- |
+| AppKit | 11.4 / 8.6 / 10.3 / 0.0 | 5.4 / 6.4 / 4.7 / 0 | 54 / 63 / 56 / 72% |
+| zgx | 5.3 / 4.4 / 4.8 / 5.8 | 1.5 / 2.2 / 1.5 / 3.1 | 47 / 61 / 47 / 49% |
+
+AppKit's moving column runs in the render server, not the app, but its
+window server pays more for it. zgx's runs had devtools on, as `zgx
+inspect` drives them: layout warnings, accessibility and the trace, about
+6% of its main thread. Of zgx's main thread while wheel scrolling, the
+Core Animation commit of each frame's tiles took a third, the Metal pass
+setup a tenth, and the list's own scroll a twentieth.
 
 ## A resting pointer over moving content
 
