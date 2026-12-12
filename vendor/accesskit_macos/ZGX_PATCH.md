@@ -122,4 +122,9 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
     told an unknown subrole and orientation, empty bounds and the rest, and
     a button or check box a settable value.
 
+13. Values are AppKit's types (`src/node.rs`, `Value::State`): a toggle's and
+    a tab's state an integer, 0 off, 1 on, 2 mixed, as NSButton's
+    `NSControlStateValue` (they were booleans); a spin button's value its
+    number ahead of its field's text, as an NSStepper's is.
+
 Drop the patch when an upstream release does the same.

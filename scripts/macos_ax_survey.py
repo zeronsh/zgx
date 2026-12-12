@@ -18,6 +18,9 @@ zgx.json, and prints, control by control, where they differ.
 
 With `--check`, zgx's window alone, each check asserting what AppKit's
 control gives (exit 1 on a failure):
+  values    Values are AppKit's types: a check box's and radio button's
+            state an integer (0, 1), a stepper's its number (before,
+            booleans and the stepper's text "3").
   attributes  No element tells what AppKit's controls leave out: an unknown
             subrole or orientation, empty bounds, requirement, selected
             children or linked elements, a placeholder off a text field, a
@@ -334,8 +337,24 @@ def check_attributes(zgx):
     return failures
 
 
+def check_values(zgx):
+    """Values are AppKit's types: a check box's and radio button's state an
+    integer (0 off, 1 on), not a boolean; a stepper's its number, not text."""
+    failures = []
+    for name, want in (("Survey check", (0, 1)), ("One", (1,)), ("Two", (0,))):
+        element = named(zgx, name)
+        value = element and element["attributes"].get("AXValue")
+        if type(value) is not int or value not in want:
+            failures.append(f"{name}'s value is {value!r}, not an integer in {want}")
+    spin = named(zgx, "Survey spin")
+    value = spin and spin["attributes"].get("AXValue")
+    if type(value) not in (int, float) or value != 3:
+        failures.append(f"the stepper's value is {value!r}, not the number 3")
+    return failures
+
+
 CHECKS = {"attributes": check_attributes, "font": check_font, "heading": check_heading, "menu": check_menu, "secure": check_secure, "stepper": check_stepper,
-          "text": check_text}
+          "text": check_text, "values": check_values}
 
 
 def main():

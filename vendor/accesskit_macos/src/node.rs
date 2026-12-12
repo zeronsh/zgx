@@ -295,7 +295,9 @@ pub(crate) fn can_be_focused(node: &Node) -> bool {
 
 #[derive(PartialEq)]
 pub(crate) enum Value {
-    Bool(bool),
+    // zgx patch: a state as AppKit's buttons tell it, an integer: 0 off, 1
+    // on, 2 mixed (NSControlStateValue), not a boolean.
+    State(isize),
     Number(f64),
     String(String),
 }
@@ -338,12 +340,16 @@ impl NodeWrapper<'_> {
 
     pub(crate) fn value(&self) -> Option<Value> {
         if let Some(toggled) = self.0.toggled() {
-            return Some(Value::Bool(toggled != Toggled::False));
+            return Some(Value::State(match toggled {
+                Toggled::False => 0,
+                Toggled::True => 1,
+                Toggled::Mixed => 2,
+            }));
         }
         if self.0.role() == Role::Tab {
             // On Mac, tabs are exposed as radio buttons, and are treated as checkable.
             // Also, `Node::is_selected` is mapped to checked via `accessibilityValue`.
-            return Some(Value::Bool(self.0.is_selected().unwrap_or(false)));
+            return Some(Value::State(self.0.is_selected().unwrap_or(false).into()));
         }
         // zgx patch: a heading's value is its level, as WebKit gives it,
         // which VoiceOver reads ("heading level 2").
@@ -358,6 +364,13 @@ impl NodeWrapper<'_> {
             && let Some(value) = self.0.value()
         {
             return Some(Value::String(value.chars().map(|_| '\u{F79A}').collect()));
+        }
+        // zgx patch: a stepper's value is its number, as an NSStepper's is,
+        // ahead of the text its field shows.
+        if self.0.role() == Role::SpinButton
+            && let Some(value) = self.0.numeric_value()
+        {
+            return Some(Value::Number(value));
         }
         if let Some(value) = self.0.value() {
             return Some(Value::String(value));
@@ -568,8 +581,8 @@ declare_class!(
             self.resolve(|node| {
                 let wrapper = NodeWrapper(node);
                 wrapper.value().map(|value| match value {
-                    Value::Bool(value) => {
-                        Id::into_super(Id::into_super(NSNumber::new_bool(value)))
+                    Value::State(value) => {
+                        Id::into_super(Id::into_super(NSNumber::new_isize(value)))
                     }
                     Value::Number(value) => {
                         Id::into_super(Id::into_super(NSNumber::new_f64(value)))
