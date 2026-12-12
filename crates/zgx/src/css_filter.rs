@@ -217,6 +217,18 @@ pub(crate) enum FilterColors {
     Chain([[f32; 4]; 4]),
 }
 
+/// `Effects`' brightness, contrast and saturate as the layer shader's
+/// uniforms (`filter_shader`): those that change colours, in CSS's order.
+pub(crate) fn effects_chain(brightness: f32, contrast: f32, saturate: f32) -> [[f32; 4]; 4] {
+    let mut params = [[0f32; 4]; 4];
+    let steps = [(1u8, brightness), (2, contrast), (4, saturate)];
+    for (i, (kind, amount)) in steps.into_iter().filter(|s| s.1 != 1.).enumerate() {
+        params[i / 2][(i % 2) * 2] = f32::from(kind);
+        params[i / 2][(i % 2) * 2 + 1] = amount;
+    }
+    params
+}
+
 /// A colour function as the layer shader's (kind, amount).
 fn step(f: FilterFunction) -> Option<(u8, f32)> {
     Some(match f {
