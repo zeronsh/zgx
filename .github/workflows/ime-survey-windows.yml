@@ -89,6 +89,9 @@ jobs:
           token: ${{ secrets.ZGX_CACHE_RO_TOKEN }}
           prefix: windows
       - run: cargo build -p zgx-desktop --example atspi_text --locked
+      # Temporary: CI's windows job's winit tests, one event loop a process.
+      - run: cargo test -p winit --lib --locked -- occlusion_area hwnd_dpi_keeps_no_gdi_handles a_deadline_already_armed_isnt_armed_again a_wheel_and_a_press_are_read_from_their_messages
+        continue-on-error: true
       # UI Automation's COM client, for its TextEdit events.
       - run: python -m pip install --disable-pip-version-check comtypes==1.4.8
       - name: Surveys
