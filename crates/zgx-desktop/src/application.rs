@@ -4559,7 +4559,17 @@ impl Host {
     /// Copy (`c`), cut (`x`) or paste (`v`) in the focused editor, or copy
     /// the selected display text; whether anything took it.
     fn clipboard_command(&mut self, k: &str) -> bool {
-        let Some(editor) = self.context.ui.focused_editor() else {
+        let editor = self.context.ui.focused_editor();
+        self.clipboard_command_in(k, editor)
+    }
+    /// `clipboard_command` in `editor`: the focused one, or the one a
+    /// screen reader asked (AT-SPI's `EditableText`).
+    fn clipboard_command_in(
+        &mut self,
+        k: &str,
+        editor: Option<zgx::widgets::EditorHandle>,
+    ) -> bool {
+        let Some(editor) = editor else {
             // Selected display text (`View::selectable`) copies.
             if !k.eq_ignore_ascii_case("c") || !self.context.ui.has_text_selection() {
                 return false;
@@ -4669,6 +4679,32 @@ impl Host {
                         }
                     }
                 }
+            }
+            // AT-SPI's `EditableText`: an insertion or deletion, on the range
+            // the adapter selected first, as typed over it.
+            accesskit::Action::ReplaceSelectedText => {
+                if let Some(accesskit::ActionData::Value(text)) = request.data {
+                    self.context.ui.input.dispatch_to(
+                        &self.context.ui.scene,
+                        node,
+                        InputEvent::Text(text.into()),
+                    );
+                }
+            }
+            accesskit::Action::CustomAction => {
+                if let Some(accesskit::ActionData::CustomAction(action)) = request.data
+                    && let Some(k) = crate::accessibility::clipboard_action(action)
+                    && let Some(editor) = self.context.ui.editor(node)
+                {
+                    self.clipboard_command_in(k, Some(editor));
+                }
+            }
+            accesskit::Action::Expand | accesskit::Action::Collapse => {
+                crate::accessibility::expand_action(
+                    &self.context.ui,
+                    node,
+                    request.action == accesskit::Action::Expand,
+                );
             }
             accesskit::Action::Increment => {
                 self.context.ui.input.dispatch_to(

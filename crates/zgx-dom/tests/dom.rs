@@ -314,6 +314,73 @@ fn a_scroll_views_rows_keep_their_size() {
     host.remove();
 }
 
+/// A scroll view is the browser's scroll container, sized as on the
+/// desktop: as large as what it holds where nothing sizes it, shrinking
+/// with its siblings in a column too short, and growing from its content's
+/// length (a long one shrinks a fixed sibling unless it holds).
+#[wasm_bindgen_test]
+fn an_unsized_scroll_is_as_large_as_what_it_holds() {
+    let runtime = Runtime::new();
+    let at = || runtime.signal(0_f32);
+    let host = host();
+    let mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .w(600.)
+            .items_start()
+            .child(scroll(at()).id("fit").child(column().w(120.).h(30.)))
+            .child(
+                column()
+                    .w(200.)
+                    .h(200.)
+                    .child(column().id("head").h(40.))
+                    .child(scroll(at()).id("list").child(column().h(400.))),
+            )
+            .child(
+                column()
+                    .w(200.)
+                    .h(200.)
+                    .child(column().h(40.))
+                    .child(scroll(at()).id("short").grow().child(column().h(20.)))
+                    .child(column().h(30.)),
+            )
+            .child(
+                column()
+                    .w(200.)
+                    .h(200.)
+                    .child(column().id("held").h(40.).shrink_0())
+                    .child(scroll(at()).id("long").grow().child(column().h(400.))),
+            )
+            .child(
+                row()
+                    .w(300.)
+                    .h(100.)
+                    .child(column().w(80.))
+                    .child(scroll(at()).id("page").grow().child(column().h(300.))),
+            ),
+    );
+    zgx_dom::flush();
+    let document = web_sys::window().unwrap().document().unwrap();
+    let size = |id: &str| {
+        let r = document
+            .get_element_by_id(id)
+            .unwrap_or_else(|| panic!("no #{id}"))
+            .get_bounding_client_rect();
+        (r.width(), r.height())
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 0.02;
+    assert_eq!(size("fit"), (120., 30.));
+    let (head, list) = (size("head").1, size("list").1);
+    assert!(near(head, 18.18) && near(list, 181.82), "{head} {list}");
+    assert_eq!(size("short").1, 130.);
+    assert_eq!(size("held").1, 40.);
+    assert_eq!(size("long").1, 160.);
+    assert_eq!(size("page"), (220., 100.));
+    mounted.unmount();
+    host.remove();
+}
+
 /// `NodeHandle::scroll_into_view` by the browser's own `scrollIntoView`,
 /// at once: whether its scroll container moved, as on the desktop.
 #[wasm_bindgen_test]
