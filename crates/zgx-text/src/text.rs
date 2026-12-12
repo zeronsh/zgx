@@ -4296,8 +4296,26 @@ pub struct RichDecoration {
     pub run: usize,
     /// A line decoration: strikethrough rather than underline.
     pub strike: bool,
+    /// A line decoration: an overline (its run's `underline`, which
+    /// `Decoration::lines` says draws one), rather than an underline.
+    #[doc(hidden)]
+    pub over: bool,
+    /// A dotted, dashed or wavy line cut where glyphs' ink crosses it
+    /// (`skip_ink`): the left and width, in points, of the whole line its
+    /// pattern is laid along, of which this piece draws its own stretch.
+    #[doc(hidden)]
+    pub uncut: Option<[f32; 2]>,
 }
 impl RichDecoration {
+    /// Where this line leaves out glyphs' ink under `rich` (CSS's
+    /// `text-decoration-skip-ink`; a plain text's underline, `auto`).
+    #[doc(hidden)]
+    pub fn skip_ink_in(&self, rich: Option<&zgx::rich_text::RichText>) -> zgx::rich_text::SkipInk {
+        rich.and_then(|rich| rich.runs().get(self.run))
+            .and_then(|run| run.underline)
+            .map(|line| line.skip_ink_mode())
+            .unwrap_or_default()
+    }
     /// How this line is drawn under `rich`; solid for a background.
     pub fn line_style(&self, rich: &zgx::rich_text::RichText) -> zgx::rich_text::LineStyle {
         let run = rich.runs().get(self.run);
@@ -4363,6 +4381,127 @@ fn underline_below(offset: Option<f32>, thick: f32, scale: f32) -> f32 {
         Some(points) => round_px(points * scale),
     }
 }
+/// Where an overline `thick` device pixels thick starts, in device pixels,
+/// over text whose font reaches `ascent` device pixels above `baseline`, as
+/// Blink puts it (`ComputeUnderlineOffsetForUnder` at `TextTop`): its
+/// thickness in whole pixels above the text's top, its ascent rounded above
+/// the baseline (Blink rounds a font's ascent, `AscentDescentWithHacks`, so
+/// the top and the ascent it measures from agree).
+fn overline_top(baseline: f32, ascent: f32, thick: f32) -> f32 {
+    baseline - round_px(ascent) - thick.floor()
+}
+/// What of `glyph`'s font places a decoration, in ems: its ascent, its
+/// `post` table's underline (its top below the baseline, its thickness),
+/// and how far its em box reaches below the baseline (Blink's
+/// `NormalizedTypoDescent`: OS/2's typographic ascender and descender in
+/// their ratio over the em, or its ascent and descent where those are unset).
+struct FontLines {
+    ascent: f32,
+    underline: Option<(f32, f32)>,
+    em_descent: f32,
+}
+#[cold]
+#[inline(never)]
+fn font_lines(fonts: &mut FontSystem, glyph: Option<&cosmic_text::LayoutGlyph>) -> FontLines {
+    let font = glyph.and_then(|g| fonts.get_font(g.font_id, g.font_weight));
+    let Some(font) = font else {
+        return FontLines {
+            ascent: 0.9,
+            underline: None,
+            em_descent: 0.2,
+        };
+    };
+    let m = font.metrics();
+    let upem = f32::from(m.units_per_em.max(1));
+    let swash = font.as_swash();
+    let (above, below) = typo_extents(swash.data, swash.offset)
+        .filter(|&(a, d)| a > 0. && a + d > 0.)
+        .unwrap_or((m.ascent, -m.descent));
+    FontLines {
+        ascent: m.ascent / upem,
+        underline: m.underline.map(|u| (-u.offset / upem, u.thickness / upem)),
+        em_descent: if above + below > 0. && above >= 0. {
+            below / (above + below)
+        } else {
+            0.2
+        },
+    }
+}
+/// OS/2's typographic ascender and descender (positive below the baseline),
+/// in font units, of the face whose table directory is at `offset` in
+/// `data`, as the table has them (Blink reads them raw, past any variation).
+fn typo_extents(data: &[u8], offset: u32) -> Option<(f32, f32)> {
+    let word = |at: usize| Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?));
+    let dir = offset as usize;
+    (0..usize::from(word(dir + 4)?)).find_map(|k| {
+        let record = dir + 12 + 16 * k;
+        if data.get(record..record + 4)? != b"OS/2" {
+            return None;
+        }
+        let table =
+            u32::from_be_bytes(data.get(record + 8..record + 12)?.try_into().ok()?) as usize;
+        let (above, below) = (word(table + 68)? as i16, word(table + 70)? as i16);
+        Some((f32::from(above), -f32::from(below)))
+    })
+}
+/// A decoration's thickness in device pixels as CSS's
+/// `text-decoration-thickness: auto` or `from-font` resolves it at `scale`
+/// (Blink's `TextDecorationThickness::Resolve`): a tenth of the font size,
+/// or the font's underline thickness where it has one; a pixel at least.
+#[cold]
+#[inline(never)]
+fn font_line_thickness(
+    kind: zgx::rich_text::LineThickness,
+    fonts: &mut FontSystem,
+    glyph: Option<&cosmic_text::LayoutGlyph>,
+    font_size: f32,
+    scale: f32,
+) -> f32 {
+    let from_font = match kind {
+        zgx::rich_text::LineThickness::FromFont => font_lines(fonts, glyph).underline,
+        _ => None,
+    };
+    match from_font {
+        Some((_, thickness)) if thickness > 0. => (thickness * font_size * scale).max(1.),
+        _ => line_thickness(None, font_size, scale),
+    }
+}
+/// Where an underline `thick` device pixels thick starts, in device pixels,
+/// for CSS's `text-underline-position: under` or `from-font`, `offset`
+/// points further down (`text-underline-offset`), below `baseline` (Blink's
+/// `ComputeUnderlineOffsetForUnder` at `BottomOfEmHeight`, and
+/// `ComputeUnderlineOffsetFromFont`), from its text's top, its ascent
+/// rounded above the baseline: under, the em box's bottom in whole pixels
+/// and a pixel's gap; from the font, its `post` underline's top, rounded, or
+/// as `auto` where the font has none.
+#[cold]
+#[inline(never)]
+fn font_underline_top(
+    position: zgx::rich_text::UnderlinePosition,
+    offset: Option<f32>,
+    fonts: &mut FontSystem,
+    glyph: Option<&cosmic_text::LayoutGlyph>,
+    baseline: f32,
+    (font_size, thick, scale): (f32, f32, f32),
+) -> f32 {
+    let lines = font_lines(fonts, glyph);
+    let em = font_size * scale;
+    // (Blink rounds a font's ascent: `AscentDescentWithHacks`.)
+    let ascent = round_px(lines.ascent * em);
+    let top = baseline - ascent;
+    let moved = offset.map_or(0., |points| points * scale);
+    // (`LayoutUnit`: a 64th of a pixel.)
+    let unit = |v: f32| (v * 64.).round() / 64.;
+    match (position, lines.underline) {
+        (zgx::rich_text::UnderlinePosition::Under, _) => {
+            let em_ascent = unit(em * (1. - lines.em_descent));
+            let em_descent = unit(em) - em_ascent;
+            top + (unit(ascent + em_descent) + unit(moved)).floor() + 1.
+        }
+        (_, Some((below, _))) => top + (ascent + below * em + moved).round(),
+        _ => baseline + underline_below(offset, thick, scale),
+    }
+}
 /// A line's box in points from `top` and `thick`, both in device pixels at
 /// `scale`, on whole rows as Blink fills it (`SnapYAxis`): its top on the
 /// nearest pixel, its thickness rounded down, a pixel at least.
@@ -4405,6 +4544,8 @@ pub fn plain_underlines<'a>(
                 radius: 0.,
                 run: 0,
                 strike: false,
+                over: false,
+                uncut: None,
             });
         }
     }
@@ -4579,6 +4720,8 @@ pub fn rich_decorations_in<'a>(
                         radius: run.radius,
                         run: index,
                         strike: false,
+                        over: false,
+                        uncut: None,
                     });
                 }
                 // Edge padding (`TextRun::padding` negative down: an atom's
@@ -4591,16 +4734,35 @@ pub fn rich_decorations_in<'a>(
                 } else {
                     (left, right)
                 };
-                for (decoration, strike) in [(run.underline, false), (run.strikethrough, true)] {
+                // A run's `underline` draws under its text, over it, or
+                // both (`Decoration::lines`).
+                let lines = [
+                    (run.underline.filter(|d| d.has_underline()), false, false),
+                    (run.underline.filter(|d| d.has_overline()), false, true),
+                    (run.strikethrough, true, false),
+                ];
+                for (decoration, strike, over) in lines {
                     if let Some(style) = decoration {
                         let baseline =
                             *drawn.get_or_insert_with(|| baselines.of(&line, &runs, scale));
-                        let thick = line_thickness(Some(style.thickness()), run.font_size, scale);
+                        let thick = match style.thickness_kind() {
+                            zgx::rich_text::LineThickness::Length => {
+                                line_thickness(Some(style.thickness()), run.font_size, scale)
+                            }
+                            kind => font_line_thickness(
+                                kind,
+                                fonts,
+                                glyphs.clone().next(),
+                                run.font_size,
+                                scale,
+                            ),
+                        };
                         // An underline below the baseline (Blink's
                         // `ComputeUnderlineOffsetAuto`); a line-through
                         // centred two thirds down the font's ascent, in whole
-                        // pixels (`ComputeLineThroughLineData`).
-                        let top = if strike {
+                        // pixels (`ComputeLineThroughLineData`); an overline
+                        // above the text's top (`ComputeOverlineLineData`).
+                        let top = if strike || over {
                             let ascent = glyphs
                                 .clone()
                                 .next()
@@ -4609,11 +4771,28 @@ pub fn rich_decorations_in<'a>(
                                     let m = font.metrics();
                                     Some(m.ascent / f32::from(m.units_per_em.max(1)))
                                 })
-                                .unwrap_or(0.9);
-                            let ascent = round_px(ascent * run.font_size * scale);
-                            baseline - ascent / 3. - thick / 2.
+                                .unwrap_or(0.9)
+                                * run.font_size
+                                * scale;
+                            if over {
+                                overline_top(baseline, ascent, thick)
+                            } else {
+                                baseline - round_px(ascent) / 3. - thick / 2.
+                            }
                         } else {
-                            baseline + underline_below(style.offset_px(), thick, scale)
+                            match style.underline_position() {
+                                zgx::rich_text::UnderlinePosition::Auto => {
+                                    baseline + underline_below(style.offset_px(), thick, scale)
+                                }
+                                position => font_underline_top(
+                                    position,
+                                    style.offset_px(),
+                                    fonts,
+                                    glyphs.clone().next(),
+                                    baseline,
+                                    (run.font_size, thick, scale),
+                                ),
+                            }
                         };
                         output.push(RichDecoration {
                             bounds: line_rows(left, right - left, top, thick, scale),
@@ -4622,6 +4801,8 @@ pub fn rich_decorations_in<'a>(
                             radius: 0.,
                             run: index,
                             strike,
+                            over,
+                            uncut: None,
                         });
                     }
                 }
@@ -4629,6 +4810,221 @@ pub fn rich_decorations_in<'a>(
         }
     }
     output
+}
+
+/// CSS's `text-decoration-skip-ink`, `auto` by default as Chrome's: each
+/// underline and overline in `decorations` (made from `runs` at `scale`)
+/// cut where a glyph's ink crosses it, as Blink's `ClipDecorationLine` cuts
+/// it. Each glyph's outline is measured where it crosses the line's band
+/// (`DecorationLinePainter::Bounds`: a double line's two, a wave's swing)
+/// less half a pixel at the top and the bottom (`Font::GetTextIntercepts`),
+/// and the line left out from there out by its thickness (at most 13 pixels)
+/// either side, its ends on whole device pixels. CJK glyphs are left alone
+/// but under `all`; `none` cuts nothing. A dotted, dashed or wavy line's
+/// pieces keep its whole length (`RichDecoration::uncut`), as its pattern
+/// is laid along it before the cuts. Out of line: only a decorated text's
+/// layout comes here.
+#[cold]
+#[inline(never)]
+pub fn skip_ink<'a>(
+    decorations: &mut Vec<RichDecoration>,
+    mut runs: impl StrutRuns<'a>,
+    rich: Option<&zgx::rich_text::RichText>,
+    (fonts, swash): (&mut FontSystem, &mut cosmic_text::SwashCache),
+    scale: f32,
+) {
+    use zgx::rich_text::{LineStyle, SkipInk};
+    let cut =
+        |d: &RichDecoration| !d.background && !d.strike && d.skip_ink_in(rich) != SkipInk::None;
+    if !decorations.iter().any(cut) {
+        return;
+    }
+    let style = |d: &RichDecoration| rich.map_or(LineStyle::Solid, |rich| d.line_style(rich));
+    // Each line's ink, as (left, right) in device pixels, for the
+    // underlines on it: their rows (top, bottom) less half a pixel each.
+    let mut gaps: Vec<Vec<(f32, f32)>> = vec![Vec::new(); decorations.len()];
+    let mut baselines = Baselines::default();
+    while let Some(run) = runs.next() {
+        let baseline = baselines.of(&run, &runs, scale);
+        let pitch = run.line_height * scale;
+        for (d, gaps) in decorations.iter().zip(&mut gaps) {
+            let (top, thick) = (d.bounds.y * scale, d.bounds.height * scale);
+            // Its line's: an underline about its baseline (an offset may
+            // raise it into the glyphs), an overline above it.
+            let theirs = match d.over {
+                true => top >= baseline - pitch && top < baseline - 0.5,
+                false => (top - baseline).abs() <= pitch / 2.,
+            };
+            if !cut(d) || !theirs {
+                continue;
+            }
+            // Its thickness before its rows were whole, as Blink measures
+            // and pads by it: a plain text's `auto`, a tenth of its size (a
+            // rich run's is whole already).
+            let thickness = match (rich, run.glyphs.first()) {
+                (None, Some(glyph)) => line_thickness(None, glyph.font_size, scale),
+                _ => thick,
+            };
+            let (upper, lower) = line_band(style(d), d.over, top, thickness);
+            let (upper, lower) = (upper + 0.5 - baseline, lower - 0.5 - baseline);
+            let dilation = thickness.min(13.);
+            let all = d.skip_ink_in(rich) == SkipInk::All;
+            for glyph in run.glyphs {
+                let cjk = !all
+                    && run.text.get(glyph.start..glyph.end).is_some_and(|text| {
+                        text.chars().any(|c| {
+                            matches!(c as u32,
+                                0x1100..=0x11FF | 0x2E80..=0xA4CF | 0xAC00..=0xD7AF
+                                | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF
+                                | 0x20000..=0x3FFFF)
+                        })
+                    });
+                if cjk {
+                    continue;
+                }
+                let key = glyph.physical((0., 0.), scale).cache_key;
+                // Not kept: nothing trims the cache's outlines, and a text is
+                // laid out again rarely.
+                let Some(outline) = swash.get_outline_commands_uncached(fonts, key) else {
+                    continue;
+                };
+                if let Some((left, right)) = ink_across(&outline, upper, lower) {
+                    let x = (glyph.x + glyph.font_size * glyph.x_offset) * scale;
+                    gaps.push((x + left - dilation, x + right + dilation));
+                }
+            }
+        }
+    }
+    let mut cut_lines = Vec::with_capacity(decorations.len());
+    for (d, mut gaps) in decorations.drain(..).zip(gaps) {
+        if gaps.is_empty() {
+            cut_lines.push(d);
+            continue;
+        }
+        gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut from, end) = (d.bounds.x * scale, (d.bounds.x + d.bounds.width) * scale);
+        // A pattern's pieces lay it along the whole line.
+        let uncut = (style(&d) != LineStyle::Solid).then_some([d.bounds.x, d.bounds.width]);
+        let mut piece = |from: f32, to: f32| {
+            if to > from {
+                cut_lines.push(RichDecoration {
+                    bounds: Rect {
+                        x: from / scale,
+                        width: (to - from) / scale,
+                        ..d.bounds
+                    },
+                    uncut,
+                    ..d
+                });
+            }
+        };
+        // Each cut on the nearest whole device pixel: a plain text's quads
+        // take its one colour, so a pixel left partly covered can't be.
+        for (left, right) in gaps {
+            piece(from, left.round().min(end));
+            from = from.max(right.round());
+        }
+        piece(from, end);
+    }
+    *decorations = cut_lines;
+}
+/// The rows, top and bottom in device pixels, a line `thick` device pixels
+/// thick from `top` paints in `style`, an overline's or not, as Blink's
+/// `DecorationLinePainter::Bounds` has them: a double line's two rows a
+/// pixel apart; a dotted or dashed one's whole thickness; a wave's tile,
+/// its swing either side of its middle (`MakeWave`'s control points, a
+/// cubic's reach 1/2√3 of theirs) and half its stroke, out to whole rows,
+/// about a middle its thickness and a pixel past the line's.
+fn line_band(style: zgx::rich_text::LineStyle, over: bool, top: f32, thick: f32) -> (f32, f32) {
+    use zgx::rich_text::LineStyle;
+    let step = thick + 1.;
+    match style {
+        LineStyle::Double if over => (top - step, top + thick),
+        LineStyle::Double => (top, top + thick + step),
+        LineStyle::Dotted | LineStyle::Dashed => (top, top + thick.round()),
+        LineStyle::Wavy => {
+            let t = thick.max(1.);
+            let swing = (0.5 + (3. * t + 0.5).round()) / (2. * 3f32.sqrt());
+            let offset = if over { -step } else { step };
+            (
+                top + offset + (0.5 - swing - t / 2.).floor(),
+                top + offset + (0.5 + swing + t / 2.).ceil(),
+            )
+        }
+        _ => (top, top + thick),
+    }
+}
+/// How far left and right `outline` (y up, from its glyph's origin) reaches
+/// between `upper` and `lower` below its baseline (y down): where its edges
+/// cross the two and its points between them; `None` where it misses them.
+fn ink_across(outline: &[cosmic_text::Command], upper: f32, lower: f32) -> Option<(f32, f32)> {
+    use cosmic_text::Command;
+    let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
+    let mut reach = |(x0, y0): (f32, f32), (x1, y1): (f32, f32)| {
+        // Down, below the baseline, as the line's rows are.
+        let (y0, y1) = (-y0, -y1);
+        let (low, high) = (y0.min(y1), y0.max(y1));
+        if high < upper || low > lower {
+            return;
+        }
+        let at = |y: f32| match y1 == y0 {
+            true => (x0, x1),
+            false => {
+                let x = x0 + (x1 - x0) * ((y - y0) / (y1 - y0)).clamp(0., 1.);
+                (x, x)
+            }
+        };
+        let (a, b) = at(upper.max(low));
+        let (c, e) = at(lower.min(high));
+        left = left.min(a).min(b).min(c).min(e);
+        right = right.max(a).max(b).max(c).max(e);
+    };
+    let (mut start, mut at) = ((0., 0.), (0., 0.));
+    for command in outline {
+        match *command {
+            Command::MoveTo(p) => {
+                (start, at) = ((p.x, p.y), (p.x, p.y));
+            }
+            Command::LineTo(p) => {
+                reach(at, (p.x, p.y));
+                at = (p.x, p.y);
+            }
+            Command::QuadTo(c, p) => {
+                let mut last = at;
+                for k in 1..=8 {
+                    let t = k as f32 / 8.;
+                    let u = 1. - t;
+                    let next = (
+                        u * u * at.0 + 2. * u * t * c.x + t * t * p.x,
+                        u * u * at.1 + 2. * u * t * c.y + t * t * p.y,
+                    );
+                    reach(last, next);
+                    last = next;
+                }
+                at = (p.x, p.y);
+            }
+            Command::CurveTo(c1, c2, p) => {
+                let mut last = at;
+                for k in 1..=12 {
+                    let t = k as f32 / 12.;
+                    let u = 1. - t;
+                    let (a, b, c, e) = (u * u * u, 3. * u * u * t, 3. * u * t * t, t * t * t);
+                    let next = (
+                        a * at.0 + b * c1.x + c * c2.x + e * p.x,
+                        a * at.1 + b * c1.y + c * c2.y + e * p.y,
+                    );
+                    reach(last, next);
+                    last = next;
+                }
+                at = (p.x, p.y);
+            }
+            Command::Close => {
+                reach(at, start);
+                at = start;
+            }
+        }
+    }
+    (left <= right).then_some((left, right))
 }
 
 #[cfg(test)]

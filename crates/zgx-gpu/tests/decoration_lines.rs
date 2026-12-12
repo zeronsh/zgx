@@ -7,7 +7,9 @@
 //! line-through three tenths above, at fractions of a pixel, each drawn as
 //! two rows at part strength.
 use std::sync::Arc;
-use zgx::rich_text::{Decoration, LineStyle, RichText, TextRun};
+use zgx::rich_text::{
+    Decoration, LineStyle, LineThickness, RichText, SkipInk, TextRun, UnderlinePosition,
+};
 use zgx::scene::{Color, NodeKind, Scene, Style};
 use zgx::text_layout::{FontFamily, FontStyle, LineHeight, TextUnderline};
 use zgx_gpu::{GpuRenderer, text::FontData};
@@ -300,5 +302,407 @@ fn a_wavy_underline_repeats_as_chromes() {
         };
         let best = (4..14).min_by(|&a, &b| off(a).total_cmp(&off(b))).unwrap();
         assert_eq!(best, period, "the wave's period at {scale}x");
+    }
+}
+
+/// An underline set below its text's box draws there, as CSS's does (a
+/// decoration overflows its box): it was cut at the box's bottom.
+#[test]
+fn an_underline_below_its_box_still_draws() {
+    let mut gpu = GpuRenderer::new(120, 60).unwrap();
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
+    let mut scene = Scene::new(120., 60.);
+    gpu.install_text(&mut scene);
+    let node = scene.append(
+        scene.root(),
+        NodeKind::Text {
+            text: "HHHHHHHH".into(),
+            font_size: 16.,
+            color: Color(255, 255, 255, 255),
+        },
+        Style {
+            width: Some(120.),
+            ..Default::default()
+        },
+    );
+    scene.set_font(
+        node,
+        FontStyle {
+            underline: Some(TextUnderline::new(Some(10.))),
+            ..geist(None)
+        },
+    );
+    scene.flush();
+    let bottom = {
+        let b = scene.bounds(node);
+        b.y + b.height
+    };
+    gpu.render(&scene, &[zgx::scene::Rect::new(0., 0., 120., 60.)])
+        .unwrap();
+    let pixels = gpu.readback().unwrap();
+    let lit: Vec<usize> = (0..60)
+        .filter(|y| (4..60).all(|x| pixels[(y * 120 + x) * 4 + 3] == 255))
+        .collect();
+    // Geist's 16 px baseline is row 16: the line ten rows below it, past
+    // the box's 21 rows.
+    assert_eq!(bottom, 21., "the box ends above the line");
+    assert_eq!(lit, vec![26], "the underline's row");
+}
+
+/// An overline (`Decoration::lines`) is drawn where Chrome draws
+/// `text-decoration: overline`: its thickness in whole rows above the text's
+/// top, its ascent rounded above the baseline, past the text's box; a double
+/// one's second line above the first, and one drawn with an underline both.
+/// Chrome's rows, from the parity harness's `overline` scene.
+#[test]
+fn overlines_sit_where_chrome_draws_them() {
+    // Scale, thickness, style, an underline too, and the rows lit wholly
+    // across, the text's box 10 points down.
+    for (scale, thickness, style, under, want) in [
+        (1., 1., LineStyle::Solid, false, vec![9]),
+        (2., 1., LineStyle::Solid, false, vec![18, 19]),
+        (1., 2., LineStyle::Solid, true, vec![8, 9, 27, 28]),
+        (
+            2.,
+            2.,
+            LineStyle::Solid,
+            true,
+            vec![16, 17, 18, 19, 54, 55, 56, 57],
+        ),
+        (1., 1., LineStyle::Double, false, vec![7, 9]),
+        (2., 1., LineStyle::Double, false, vec![15, 16, 18, 19]),
+    ] {
+        let (w, h) = ((120. * scale) as u32, (40. * scale) as u32);
+        let mut gpu = GpuRenderer::new(w, h).unwrap();
+        gpu.set_scale_factor(scale);
+        FontData::new(GEIST.to_vec())
+            .unwrap()
+            .replace_in(&mut gpu.text_system().borrow_mut());
+        let mut scene = Scene::new(120., 40.);
+        scene.set_pixel_scale(scale);
+        gpu.install_text(&mut scene);
+        let rich = RichText::new(
+            "HHHHHHHH",
+            vec![TextRun {
+                range: 0..8,
+                font: geist(None),
+                font_size: 16.,
+                color: Color(255, 255, 255, 255),
+                underline: Some(Decoration::new(thickness).line(style).lines(under, true)),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let node = scene.append(
+            scene.root(),
+            NodeKind::RichText {
+                text: Arc::new(rich),
+            },
+            Style {
+                width: Some(120.),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(node, zgx::scene::Transform { x: 0., y: 10. });
+        let d = scene.flush().damage;
+        gpu.render(&scene, &d).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let (w, h) = (w as usize, h as usize);
+        let lit: Vec<usize> = (0..h)
+            .filter(|y| {
+                (4 * scale as usize..60 * scale as usize)
+                    .all(|x| pixels[(y * w + x) * 4 + 3] == 255)
+            })
+            .collect();
+        assert_eq!(
+            lit, want,
+            "{style:?} {thickness} thick at {scale}x, an underline too: {under}"
+        );
+    }
+}
+
+/// An overline's top is its thickness above the text's top, the font's
+/// ascent rounded as Blink rounds it, whichever way that rounds: Geist's
+/// ascent is 1.005 em, 16.08 pixels at 16 px and 100.5 at 100.
+#[test]
+fn an_overline_stands_on_the_rounded_ascent() {
+    let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .replace_in(&mut gpu.text_system().borrow_mut());
+    let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
+    let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
+    // Size, thickness, and the line's top and rows from the baseline.
+    for (size, thickness, top, rows) in [
+        (16., 1., -17., 1.),
+        (100., 1., -102., 1.),
+        (100., 3., -104., 3.),
+    ] {
+        let rich = RichText::new(
+            "Retained",
+            vec![TextRun {
+                range: 0..8,
+                font: geist(None),
+                font_size: size,
+                underline: Some(Decoration::new(thickness).lines(false, true)),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let (glyphs, decorations, _) =
+            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 10_000., 1_000., 1.);
+        let baseline = glyphs[0].2;
+        let got: Vec<_> = decorations
+            .iter()
+            .map(|d| (d.bounds.y - baseline, d.bounds.height))
+            .collect();
+        assert_eq!(got, vec![(top, rows)], "{size} px, {thickness} thick");
+    }
+}
+
+/// `text-decoration-thickness: auto | from-font` and
+/// `text-underline-position: under | from-font` (`Decoration::thickness_from`,
+/// `Decoration::position`) put an underline on Chrome's rows: Geist's `post`
+/// underline is 0.1 em down and 0.05 em thick, its em box 0.227 em below
+/// the baseline. Chrome's rows, from the parity harness's `underline_modes`
+/// scene; before, each was drawn as `auto` at the length it was made with.
+#[test]
+fn underline_thickness_and_position_modes_sit_where_chrome_draws_them() {
+    use LineThickness::{Auto, FromFont, Length};
+    use UnderlinePosition::{Auto as Near, FromFont as Post, Under};
+    let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .replace_in(&mut gpu.text_system().borrow_mut());
+    let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
+    let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
+    // Size, scale, thickness (2 px as a length), position, and the line's
+    // top and rows from the baseline.
+    for (size, scale, thick, position, top, rows) in [
+        (16., 1., Auto, Near, 1., 1.),
+        (16., 1., FromFont, Near, 1., 1.),
+        (16., 1., Auto, Under, 4., 1.),
+        (16., 1., Length, Post, 2., 2.),
+        (22., 1., Auto, Under, 6., 2.),
+        (28., 1., FromFont, Post, 3., 1.),
+        (16., 2., Auto, Near, 2., 3.),
+        (16., 2., FromFont, Near, 1., 1.),
+        (16., 2., Auto, Under, 8., 3.),
+        (16., 2., Length, Post, 3., 4.),
+        (22., 2., Auto, Under, 10., 4.),
+        (28., 2., FromFont, Post, 6., 2.),
+    ] {
+        let rich = RichText::new(
+            "Retained",
+            vec![TextRun {
+                range: 0..8,
+                font: geist(None),
+                font_size: size,
+                underline: Some(Decoration::new(2.).thickness_from(thick).position(position)),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let (glyphs, decorations, _) =
+            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., scale);
+        let baseline = glyphs[0].2;
+        let at = |v: f32| (v * scale * 1000.).round() / 1000.;
+        let got: Vec<_> = decorations
+            .iter()
+            .map(|d| (at(d.bounds.y) - baseline, at(d.bounds.height)))
+            .collect();
+        assert_eq!(
+            got,
+            vec![(top, rows)],
+            "{size} px at {scale}x, {thick:?} thick, {position:?}"
+        );
+    }
+}
+
+/// An underline leaves out where descenders cross it, as Chrome's does
+/// (`text-decoration-skip-ink: auto`, its default), each glyph's ink there
+/// and its thickness either side: Chrome's own row under `Typography,
+/// jumping quickly` in Geist 16 at 1x. It ran through them.
+#[test]
+fn an_underline_skips_the_ink_of_descenders() {
+    let mut gpu = GpuRenderer::new(340, 40).unwrap();
+    // In place of an installed Geist, whose outlines may differ.
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .replace_in(&mut gpu.text_system().borrow_mut());
+    let mut scene = Scene::new(340., 40.);
+    gpu.install_text(&mut scene);
+    let node = scene.append(
+        scene.root(),
+        NodeKind::Text {
+            text: "Typography, jumping quickly".into(),
+            font_size: 16.,
+            color: Color(255, 255, 255, 255),
+        },
+        Style {
+            width: Some(320.),
+            ..Default::default()
+        },
+    );
+    scene.set_transform(node, zgx::scene::Transform { x: 10., y: 10. });
+    scene.set_font(
+        node,
+        FontStyle {
+            underline: Some(TextUnderline::new(None)),
+            ..geist(None)
+        },
+    );
+    scene.flush();
+    gpu.render(&scene, &[zgx::scene::Rect::new(0., 0., 340., 40.)])
+        .unwrap();
+    let pixels = gpu.readback().unwrap();
+    // Chrome's row: `#` the line, `.` nothing (a cut, past a glyph), `?`
+    // a glyph's own edge, left out.
+    let chrome = "########.??#?.##.??.###############.?#??#?..##############.??..\
+                  #############..???....?..##.?#?..######################.??.####\
+                  ###############.?#??#?..#########.?#?.##########################";
+    let row: String = (10..200)
+        .zip(chrome.chars())
+        .map(|(x, want)| match (want, pixels[(27 * 340 + x) * 4 + 3]) {
+            ('#', a) if a < 192 => 'o',
+            // (A line's pixel is whole; a glyph's edge, here white on
+            // nothing, can read heavier than Chrome's ink on paper.)
+            ('.', a) if a > 224 => 'x',
+            _ => want,
+        })
+        .collect();
+    assert_eq!(
+        row, chrome,
+        "o: no line where Chrome draws it; x: one where it cuts"
+    );
+}
+
+/// `text-decoration-skip-ink: none` cuts nothing and `all` cuts CJK glyphs
+/// too, which `auto` leaves alone (`Decoration::skip_ink`): the line under
+/// Geist's descenders, and one set into ZgxKana's boxes (every glyph a box
+/// on the baseline 0.8 em tall).
+#[test]
+fn skip_ink_none_and_all_say_what_is_cut() {
+    let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .replace_in(&mut gpu.text_system().borrow_mut());
+    FontData::new(include_bytes!("fonts/ZgxKana.ttf").to_vec())
+        .unwrap()
+        .replace_in(&mut gpu.text_system().borrow_mut());
+    let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
+    let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
+    // Text, family, an offset into the glyphs, the mode, and how many
+    // pieces the line is left in.
+    for (text, family, offset, skip, cut) in [
+        ("Typography", "Geist", None, SkipInk::Auto, true),
+        ("Typography", "Geist", None, SkipInk::None, false),
+        ("今日は駅で", "ZgxKana", Some(-4.), SkipInk::Auto, false),
+        ("今日は駅で", "ZgxKana", Some(-4.), SkipInk::All, true),
+        ("今日は駅で", "ZgxKana", Some(-4.), SkipInk::None, false),
+    ] {
+        let mut line = Decoration::new(1.).skip_ink(skip);
+        if let Some(offset) = offset {
+            line = line.offset(offset);
+        }
+        let rich = RichText::new(
+            text,
+            vec![TextRun {
+                range: 0..text.len(),
+                font: FontStyle {
+                    family: FontFamily::Named(family.into()),
+                    ..Default::default()
+                },
+                font_size: 16.,
+                underline: Some(line),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let (_, decorations, _) =
+            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., 1.);
+        assert!(!decorations.is_empty(), "{text} {skip:?}: a line");
+        assert_eq!(
+            decorations.len() > 1,
+            cut,
+            "{text} {skip:?}: cut, in {} pieces",
+            decorations.len()
+        );
+    }
+}
+
+/// A dotted, dashed, wavy or double underline is cut where descenders
+/// cross it, as Chrome cuts each (`ClipDecorationLine` clips them all), and
+/// what is left of it is where it was: its pattern laid along the whole
+/// line, not again from each cut. Each column it keeps lit is as lit as with
+/// `skip-ink: none`.
+#[test]
+fn a_cut_dotted_or_wavy_line_keeps_its_pattern() {
+    for (style, thickness) in [
+        (LineStyle::Wavy, 1.),
+        (LineStyle::Dotted, 2.),
+        (LineStyle::Dashed, 1.),
+        (LineStyle::Double, 1.),
+    ] {
+        let draw = |skip: SkipInk| {
+            let mut gpu = GpuRenderer::new(240, 40).unwrap();
+            FontData::new(GEIST.to_vec())
+                .unwrap()
+                .replace_in(&mut gpu.text_system().borrow_mut());
+            let mut scene = Scene::new(240., 40.);
+            gpu.install_text(&mut scene);
+            let text = "Typography, jumping";
+            let rich = RichText::new(
+                text,
+                vec![TextRun {
+                    range: 0..text.len(),
+                    font: geist(None),
+                    font_size: 16.,
+                    // The glyphs drawn clear: the line's pixels alone.
+                    color: Color(255, 255, 255, 0),
+                    underline: Some(
+                        Decoration::new(thickness)
+                            .line(style)
+                            .skip_ink(skip)
+                            .color(Color(255, 255, 255, 255)),
+                    ),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+            scene.append(
+                scene.root(),
+                NodeKind::RichText {
+                    text: Arc::new(rich),
+                },
+                Style {
+                    width: Some(240.),
+                    ..Default::default()
+                },
+            );
+            let d = scene.flush().damage;
+            gpu.render(&scene, &d).unwrap();
+            gpu.readback().unwrap()
+        };
+        let (whole, cut) = (draw(SkipInk::None), draw(SkipInk::Auto));
+        // The line's rows, below the glyphs' baseline (row 16) and above
+        // the descenders' ends, which the line leaves out.
+        let (mut kept, mut left_out) = (0, 0);
+        for y in 17..24 {
+            for x in 0..240 {
+                let (w, c) = (whole[(y * 240 + x) * 4 + 3], cut[(y * 240 + x) * 4 + 3]);
+                match c {
+                    0 if w > 0 => left_out += 1,
+                    _ => {
+                        assert_eq!(c, w, "{style:?} at ({x}, {y}): as uncut");
+                        kept += usize::from(c > 0);
+                    }
+                }
+            }
+        }
+        assert!(left_out > 20, "{style:?}: cut, {left_out} pixels left out");
+        assert!(kept > left_out, "{style:?}: {kept} pixels kept");
     }
 }
