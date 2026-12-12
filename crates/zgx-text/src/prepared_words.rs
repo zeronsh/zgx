@@ -68,6 +68,10 @@ pub(super) fn worked(f: impl FnOnce(&mut Work)) {
 pub(super) struct Shape {
     pub glyphs: Box<[ShapeGlyph]>,
     pub blank: bool,
+    /// Whether it ends in a glyph its face kerns into a space after it
+    /// (`FontSystem::space_kerned`): before a space, it is shaped with that
+    /// space (`WordCache::respace`). Read as it is shaped, once a word.
+    pub kerns_space: bool,
     pub width: f32,
 }
 
@@ -180,12 +184,16 @@ pub(super) struct Run<'a> {
 /// What a word is shaped in: a style, its size, and a span's line height
 /// and metadata (`Run`).
 type Font = (FontStyle, u32, Option<(u32, usize)>);
+/// The face a style's last word shaped ended in, with the glyphs that face
+/// kerns into a space (`FontSystem::space_kerned`).
+type Kerned = (cosmic_text::fontdb::ID, Option<Arc<[u16]>>);
 
 /// Every word shaped, by font, size and text.
 #[derive(Default)]
 pub(super) struct WordCache {
-    /// Each style and size words are shaped in, with its attributes.
-    fonts: Vec<(Font, AttrsList)>,
+    /// Each style and size words are shaped in, with its attributes and
+    /// what its faces kern into a space (`Kerned`).
+    fonts: Vec<(Font, AttrsList, Kerned)>,
     shapes: FxHashMap<u64, (u32, Box<str>, Arc<Shape>)>,
     bytes: usize,
     /// The bytes of the words prepared texts held when it last dropped the
@@ -270,7 +278,7 @@ impl WordCache {
         let span = run
             .span
             .map(|(height, metadata)| (height.to_bits(), metadata));
-        if let Some(at) = self.fonts.iter().position(|((style, size, kept), _)| {
+        if let Some(at) = self.fonts.iter().position(|((style, size, kept), _, _)| {
             *size == bits && *kept == span && style == run.font
         }) {
             return at as u32;
@@ -282,8 +290,104 @@ impl WordCache {
                 .metadata(metadata);
         }
         let attrs = AttrsList::new(&attrs);
-        self.fonts.push(((run.font.clone(), bits, span), attrs));
+        let kerned = (cosmic_text::fontdb::ID::dummy(), None);
+        self.fonts
+            .push(((run.font.clone(), bits, span), attrs, kerned));
         self.fonts.len() as u32 - 1
+    }
+    /// `kept`'s words of `text` from `taken` on, each before a space and
+    /// ending in a glyph its face kerns into one (`Shape::kerns_space`),
+    /// shaped with that space (`spaced`). None where such a word's glyphs set different line
+    /// heights.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn respace(
+        &mut self,
+        fonts: &mut FontSystem,
+        text: &str,
+        runs: &[Run<'_>],
+        ids: &[u32],
+        kept: &mut Words,
+        taken: usize,
+        size: f32,
+    ) -> Option<()> {
+        let mut run = 0;
+        for at in taken..kept.words.len().saturating_sub(1) {
+            let ((start, shape), (end, after)) = (&kept.words[at], &kept.words[at + 1]);
+            let (start, end) = (*start, *end);
+            if !shape.kerns_space || !after.blank {
+                continue;
+            }
+            while runs[run].end <= start {
+                run += 1;
+            }
+            let id = ids[run];
+            let glyphs = shape.glyphs.len();
+            let space = kept.words.get(at + 2).map_or(text.len(), |(next, _)| *next);
+            let spaced = self.spaced(fonts, id, &text[start..space], end - start, size)?;
+            kept.glyphs = kept.glyphs + spaced.glyphs.len() - glyphs;
+            kept.words[at].1 = spaced;
+        }
+        Some(())
+    }
+    /// Whether a word in font `id` shaped as `glyphs` ends in a glyph its
+    /// face kerns into a space after it (`Shape::kerns_space`).
+    #[inline(never)]
+    fn kerns_space(&mut self, fonts: &mut FontSystem, id: u32, glyphs: &[ShapeGlyph]) -> bool {
+        let Some(glyph) = glyphs.last() else {
+            return false;
+        };
+        let kerned = &mut self.fonts[id as usize].2;
+        if glyph.font_id != kerned.0 {
+            *kerned = (glyph.font_id, space_kerned(fonts, glyph.font_id));
+        }
+        (kerned.1.as_ref()).is_some_and(|kerned| kerned.binary_search(&glyph.glyph_id).is_ok())
+    }
+    /// The shape of `word`, a word and the space after it, in font `id`:
+    /// its glyphs of its first `keep` bytes (the word's), kept apart from
+    /// the word alone. None for one whose glyphs set different line heights.
+    #[cold]
+    #[inline(never)]
+    fn spaced(
+        &mut self,
+        fonts: &mut FontSystem,
+        id: u32,
+        word: &str,
+        keep: usize,
+        size: f32,
+    ) -> Option<Arc<Shape>> {
+        let mut hasher = FxHasher::default();
+        id.hash(&mut hasher);
+        false.hash(&mut hasher);
+        word.hash(&mut hasher);
+        let hash = hasher.finish();
+        if let Some((font, text, shape)) = self.shapes.get(&hash)
+            && *font == id
+            && **text == *word
+        {
+            return Some(shape.clone());
+        }
+        let mut shaped = ShapeWord::plain(fonts, word, &self.fonts[id as usize].1, false);
+        shaped.glyphs.retain(|glyph| glyph.start < keep);
+        let height = |glyph: &ShapeGlyph| glyph.metrics_opt.map(|m| m.line_height);
+        let first = shaped.glyphs.first().and_then(height);
+        if shaped.glyphs.iter().any(|glyph| height(glyph) != first) {
+            return None;
+        }
+        let shape = Arc::new(Shape {
+            width: shaped.width(size),
+            blank: shaped.blank,
+            kerns_space: false,
+            glyphs: shaped.glyphs.into_boxed_slice(),
+        });
+        let bytes = shape.glyphs.len() * size_of::<ShapeGlyph>() + word.len() + 64;
+        if self.bytes + bytes > BUDGET {
+            self.shapes.clear();
+            self.bytes = 0;
+        }
+        self.bytes += bytes;
+        self.shapes.insert(hash, (id, word.into(), shape.clone()));
+        Some(shape)
     }
     /// `text`'s words in its `runs` (in order, the last ending at its end),
     /// shaped, where it is a paragraph laid out from them (`qualifies`,
@@ -380,6 +484,7 @@ impl WordCache {
         words.truncate(taken);
         words.reserve(ranges.len());
         let mut run = 0;
+        let mut kerning = false;
         for (start, end, blank) in ranges.drain(..) {
             while runs[run].end <= start {
                 run += 1;
@@ -408,9 +513,11 @@ impl WordCache {
                         give_back(spare, kept);
                         return None;
                     }
+                    let kerns_space = !blank && self.kerns_space(fonts, id, &shaped.glyphs);
                     let shape = Arc::new(Shape {
                         width: shaped.width(size),
                         blank: shaped.blank,
+                        kerns_space,
                         glyphs: shaped.glyphs.into_boxed_slice(),
                     });
                     let bytes = bytes(&shape, word);
@@ -423,7 +530,19 @@ impl WordCache {
                 }
             };
             kept.glyphs += shape.glyphs.len();
+            kerning |= shape.kerns_space;
             kept.words.push((start, shape));
+        }
+        // A word before a space, ending in a glyph its face kerns into one,
+        // is shaped with it, as cosmic-text's lines shape it (`build_spaced`):
+        // after the words, which shape as they did without it.
+        if kerning
+            && self
+                .respace(fonts, text, runs, &ids, &mut kept, taken, size)
+                .is_none()
+        {
+            give_back(spare, kept);
+            return None;
         }
         let align = crate::text::alignment(base);
         if let Some(stream) = &mut kept.stream {
@@ -1003,6 +1122,14 @@ impl Words {
     pub fn bytes(&self) -> usize {
         256 + self.words.len() * 16 + self.glyphs * size_of::<cosmic_text::LayoutGlyph>()
     }
+}
+
+/// The glyphs face `id` kerns into a space, if any (`FontSystem::space_kerned`):
+/// asked when a word before a space is in another face than the last.
+#[cold]
+#[inline(never)]
+fn space_kerned(fonts: &mut FontSystem, id: cosmic_text::fontdb::ID) -> Option<Arc<[u16]>> {
+    fonts.space_kerned(id)
 }
 
 #[cfg(test)]

@@ -4910,4 +4910,53 @@ mod tests {
         assert!(cache.taken > 0, "grown from its words");
         assert!(grown > 0);
     }
+
+    /// A face kerning a comma into the space after it (SF's ", ") has the
+    /// pair kerned in a paragraph laid out from its words and in one laid
+    /// out by cosmic-text's lines, as Blink shapes its runs whole: each word
+    /// after ", " 200 units nearer, the words before none.
+    #[test]
+    fn a_face_kerning_into_a_space_kerns_its_words_into_theirs() {
+        let mut fonts = FontSystem::new();
+        fonts
+            .db_mut()
+            .load_font_data(include_bytes!("../tests/fonts/ZgxKernSpace.ttf").to_vec());
+        let font = FontStyle {
+            family: "ZgxKernSpace".into(),
+            ..FontStyle::default()
+        };
+        let size = 10.;
+        let text = "a, a a, a";
+        // Each "a"'s x: a 10, a comma 3 kerned 2 closer to a space 5.
+        let expected = [0., 16., 31., 47.];
+        let xs = |glyphs: &mut dyn Iterator<Item = (f32, usize)>| -> Vec<f32> {
+            glyphs
+                .filter(|&(_, start)| &text[start..start + 1] == "a")
+                .map(|(x, _)| x)
+                .collect()
+        };
+        let runs = [words::Run {
+            end: text.len(),
+            font: &font,
+            size,
+            span: None,
+        }];
+        let (mut laid, _) = words::WordCache::default()
+            .words(&mut fonts, text, &runs, &font, size, &mut Vec::new(), None)
+            .expect("a paragraph laid out from its words");
+        laid.lay_out(None);
+        let from_words = xs(&mut laid.lines[0].glyphs.iter().map(|g| (g.x, g.start)));
+        assert_eq!(from_words, expected, "laid out from its words");
+        let mut buffer = cosmic_text::Buffer::new(&mut fonts, cosmic_text::Metrics::new(size, 14.));
+        buffer.set_text(
+            text,
+            &crate::text::attrs(&font, size),
+            cosmic_text::Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(&mut fonts, false);
+        let run = buffer.layout_runs().next().expect("a line");
+        let from_lines = xs(&mut run.glyphs.iter().map(|g| (g.x, g.start)));
+        assert_eq!(from_lines, expected, "laid out by cosmic-text's lines");
+    }
 }
