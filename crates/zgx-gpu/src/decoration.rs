@@ -4,9 +4,9 @@ use std::sync::Arc;
 use zgx::{
     canvas::*,
     decoration::{
-        Background, BackgroundBox, BackgroundLayer, BackgroundLayers, BackgroundSize, BorderImage,
-        BorderStyle, CornerCurve, Corners, EdgeRepeat, ImageWidth, LayerLength, LayerOffset,
-        LayerPaint, Repeat, SliceLength,
+        Background, BackgroundAttachment, BackgroundBox, BackgroundLayer, BackgroundLayers,
+        BackgroundSize, BorderImage, BorderStyle, CornerCurve, Corners, EdgeRepeat, ImageWidth,
+        LayerLength, LayerOffset, LayerPaint, Repeat, SliceLength,
     },
     scene::{Color, Insets, QuadStyle, Rect},
 };
@@ -374,6 +374,36 @@ fn resampled(
     let raster = crate::canvas::rasterize(&drawn, width, height, scale)?;
     Ok(Some(Arc::new(raster)))
 }
+/// `piece` drawn `width` by `height` points at the top left of a tile
+/// `period` (its copy and the space after it) at `scale`: the tile on whole
+/// device pixels, the piece stretched with it, as Skia rasterizes the tile of
+/// Chrome's spaced pattern (a picture shader's) before repeating it. `None`
+/// if too large.
+fn spaced(
+    piece: &Arc<zgx::image::ImageData>,
+    (width, height): (f32, f32),
+    period: (f32, f32),
+    scale: f32,
+) -> Result<Option<Arc<zgx::image::ImageData>>, GpuError> {
+    let whole = |side: f32| (side * scale - 1e-3).ceil().max(1.);
+    let pixels = (whole(period.0), whole(period.1));
+    if !scale.is_finite()
+        || scale <= 0.
+        || !(pixels.0 * pixels.1).is_finite()
+        || pixels.0 * pixels.1 > BORDER_IMAGE_PIXELS
+        || !(width > 0. && height > 0.)
+    {
+        return Ok(None);
+    }
+    // How far the whole pixels stretch the tile, and the piece with it.
+    let (kx, ky) = (pixels.0 / (period.0 * scale), pixels.1 / (period.1 * scale));
+    let (w, h) = (pixels.0 / scale, pixels.1 / scale);
+    let mut drawn = Canvas::new();
+    let copy = Rect::new(0., 0., width * kx, height * ky);
+    drawn.image(piece.clone(), copy, zgx::style::ObjectFit::Fill, 0., 1.);
+    let raster = crate::canvas::rasterize(&drawn, w, h, scale)?;
+    Ok(Some(Arc::new(raster)))
+}
 /// Where tiles `size` long lie along `(start, room)` as `repeat` fills it,
 /// and their length: one stretched over it, tiles out from one in its
 /// middle, a whole number stretched to fit, or as many as fit whole with
@@ -558,8 +588,8 @@ fn border_imaged(
             }
             // Repeated or rounded, a copy is drawn at its size first and
             // that copied, as Chrome's is: copies meet edge to edge, not
-            // blended into the next one's first pixels. (Spaced ones stand
-            // apart: each is drawn itself.)
+            // blended into the next one's first pixels. (Spaced ones are
+            // drawn with their space, below.)
             let tiled = (repeat_x != EdgeRepeat::Stretch || repeat_y != EdgeRepeat::Stretch)
                 && repeat_x != EdgeRepeat::Space
                 && repeat_y != EdgeRepeat::Space;
@@ -582,6 +612,23 @@ fn border_imaged(
                     1.,
                 );
                 continue;
+            }
+            // Spaced, a copy and the space after it are one tile, drawn on
+            // whole device pixels and that copied, as Chrome's spaced
+            // pattern is: its copies filtered twice, as Chrome's are.
+            let period = |repeat: EdgeRepeat, at: &[f32], size: f32| match (repeat, at) {
+                (EdgeRepeat::Space, [first, next, ..]) => (*first, next - first, true),
+                (EdgeRepeat::Space, _) => (at[0], size, false),
+                _ => (at[0], size, repeats(repeat)),
+            };
+            if let Some(scale) = scale {
+                let (x, w, across) = period(repeat_x, &columns, tile_w);
+                let (y, h, down) = period(repeat_y, &rows, tile_h);
+                if let Some(tile) = spaced(&piece, (tile_w, tile_h), (w, h), scale)? {
+                    let at = Rect::new(x, y, w, h);
+                    canvas.image_pattern(tile, at, (across, down), dest, 1.);
+                    continue;
+                }
             }
             if columns.len() * rows.len() > MOST_TILES {
                 continue;
@@ -606,13 +653,16 @@ fn border_imaged(
 /// tile laid once on a whole device pixel at `scale`, if known. Where the
 /// scale is known its boxes are Blink's: from the box as laid out (`from`,
 /// where it was snapped onto device pixels), each edge then on the nearest
-/// pixel, as is the far end of a tile laid once.
+/// pixel, as is the far end of a tile laid once. A layer laid over the
+/// window or the box's scroll content (`BackgroundAttachment`'s `Fixed`,
+/// `Local`) is laid over `attached`'s, if known (CSS's: its origin box is
+/// the viewport, or what scrolls), and cut to its clip box as any.
 fn laid(
     canvas: &mut Canvas,
     layers: &BackgroundLayers,
     style: &QuadStyle,
     (width, height): (f32, f32),
-    (scale, from): (Option<f32>, Option<Rect>),
+    (scale, from, attached): (Option<f32>, Option<Rect>, Option<Attached>),
     radius: [(f32, f32); 4],
     shape: &dyn Fn(Rect, [(f32, f32); 4]) -> Path,
 ) -> Result<(), GpuError> {
@@ -645,9 +695,53 @@ fn laid(
             ],
         )
     };
-    canvas.fill(cut(boxed(layers.clip)), Brush::Solid(style.fill));
+    // A layer laid over what a box scrolls is painted with it, inside the
+    // box's padding (Chrome paints it in the scrolled contents): none under
+    // its border. So is the colour under it, if the last is.
+    let scrolls = attached.is_some_and(|attached| attached.content.is_some());
+    let cut_to = |which: BackgroundBox, attachment| match (which, attachment) {
+        (BackgroundBox::Border, BackgroundAttachment::Local) if scrolls => painted_padding,
+        (which, _) => boxed(which),
+    };
+    let last = layers.layers.last().map(|layer| layer.attachment);
+    canvas.fill(
+        cut(cut_to(layers.clip, last.unwrap_or_default())),
+        Brush::Solid(style.fill),
+    );
     for layer in layers.layers.iter().rev() {
-        let (clip_box, area) = (boxed(layer.clip), origin(layer.origin));
+        let area = match (layer.attachment, attached, &layer.paint) {
+            // An image's tiles on the window's device pixels, as Chrome
+            // lays them (a gradient's run on from where the window is).
+            (BackgroundAttachment::Fixed, Some(Attached { window, .. }), LayerPaint::Image(_)) => {
+                Rect::new(
+                    on_pixel(window.x, scale),
+                    on_pixel(window.y, scale),
+                    window.width,
+                    window.height,
+                )
+            }
+            (BackgroundAttachment::Fixed, Some(Attached { window, .. }), _) => window,
+            // Its origin box round what scrolls, as far out from it as from
+            // the box's content.
+            (
+                BackgroundAttachment::Local,
+                Some(Attached {
+                    content: Some(content),
+                    ..
+                }),
+                _,
+            ) => {
+                let (origin, inner) = (origin(layer.origin), origin(BackgroundBox::Content));
+                Rect::new(
+                    content.x - (inner.x - origin.x),
+                    content.y - (inner.y - origin.y),
+                    content.width + origin.width - inner.width,
+                    content.height + origin.height - inner.height,
+                )
+            }
+            _ => origin(layer.origin),
+        };
+        let clip_box = cut_to(layer.clip, layer.attachment);
         let (across, down) = ((area.x, area.width), (area.y, area.height));
         let clip = cut(clip_box);
         let own = match &layer.paint {
@@ -802,7 +896,7 @@ fn laid(
 /// `width` by `height`: what rasterizes when it can't draw analytically.
 /// CSS's dashes and dots fall as on a 1x screen (`canvas_at`).
 pub fn canvas(style: &QuadStyle, width: f32, height: f32) -> Result<Canvas, GpuError> {
-    canvas_on(style, CornerCurve::Circular, width, height, 1., None)
+    canvas_on(style, CornerCurve::Circular, width, height, 1., None, None)
 }
 /// `canvas` for drawing at `scale` device pixels a point: a border's CSS
 /// dashes or dots (`BorderStyle::CSS_DASHED`, `BorderStyle::DOTTED`) laid
@@ -814,11 +908,30 @@ pub fn canvas_at(
     height: f32,
     scale: f32,
 ) -> Result<Canvas, GpuError> {
-    canvas_on(style, CornerCurve::Circular, width, height, scale, None)
+    canvas_on(
+        style,
+        CornerCurve::Circular,
+        width,
+        height,
+        scale,
+        None,
+        None,
+    )
 }
-/// `canvas_at`, its corners on `curve`, and its backgrounds' boxes from the
-/// box as laid out (`laid`, in its own points, where it was snapped onto
-/// device pixels: `Scene::background_laid_out`).
+/// Where a box's layers laid over something other than the box are laid,
+/// from the box (in its points: its top left corner the origin): the
+/// window's box (`BackgroundAttachment::Fixed`) and its scroll content's,
+/// if it scrolls (`Local`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Attached {
+    pub window: Rect,
+    pub content: Option<Rect>,
+}
+/// `canvas_at`, its corners on `curve`, its backgrounds' boxes from the box
+/// as laid out (`laid`, in its own points, where it was snapped onto device
+/// pixels: `Scene::background_laid_out`), and a layer laid over the window
+/// or the box's scroll content over `attached`'s (without it, over its
+/// origin box, as if it scrolled with the box).
 pub(crate) fn canvas_on(
     style: &QuadStyle,
     curve: CornerCurve,
@@ -826,6 +939,7 @@ pub(crate) fn canvas_on(
     height: f32,
     scale: f32,
     laid_out: Option<Rect>,
+    attached: Option<Attached>,
 ) -> Result<Canvas, GpuError> {
     let Some(detail) = &style.decoration else {
         return Err(GpuError("missing detailed decoration".into()));
@@ -875,7 +989,7 @@ pub(crate) fn canvas_on(
                 layers,
                 style,
                 (width, height),
-                (Some(scale), laid_out),
+                (Some(scale), laid_out, attached),
                 radius,
                 &shape,
             )?;
@@ -2350,5 +2464,30 @@ mod shadow_tests {
         assert_eq!(shadow_tile_side([12.; 4], 8., 0., 400.), None);
         assert_eq!(shadow_tile_side([12.; 4], f32::NAN, 400., 400.), None);
         assert_eq!(shadow_tile_side([12.; 4], 8., f32::NAN, 400.), None);
+    }
+}
+#[cfg(test)]
+mod spaced_tests {
+    use super::spaced;
+    use std::sync::Arc;
+    /// A spaced border image's tile, its copy 6 points and its period 6.25
+    /// at 1x: 7 whole pixels (Skia's picture shader rounds the tile up),
+    /// the copy stretched with it to 6.72, so its last column is partly
+    /// covered and the one after it clear.
+    #[test]
+    fn a_spaced_tile_lies_on_whole_pixels_its_copy_stretched() {
+        let green = [0, 255, 0, 255].repeat(4);
+        let piece = Arc::new(zgx::image::ImageData::new(2, 2, green).unwrap());
+        let tile = spaced(&piece, (6., 6.), (6.25, 6.), 1.).unwrap().unwrap();
+        assert_eq!((tile.width(), tile.height()), (7, 6));
+        let alpha = |x: usize| tile.pixels()[x * 4 + 3];
+        assert_eq!(alpha(5), 255, "the copy, stretched past 6");
+        assert!(
+            (100..255).contains(&alpha(6)),
+            "its edge, partly: {}",
+            alpha(6)
+        );
+        let tall = spaced(&piece, (6., 6.), (6.25, 6.), 2.).unwrap().unwrap();
+        assert_eq!((tall.width(), tall.height()), (13, 12), "13 pixels at 2x");
     }
 }

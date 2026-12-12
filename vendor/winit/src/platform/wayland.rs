@@ -113,6 +113,11 @@ pub trait WindowExtWayland {
     /// surface, in logical pixels: negative by the decorations winit draws when
     /// it draws them; [`None`] if the window is X11 window.
     fn xdg_window_geometry_origin(&self) -> Option<(i32, i32)>;
+
+    /// zgx patch: whether the input method may check and correct the
+    /// spelling of what it composes into (text-input-v3's spellcheck content
+    /// hint, sent with the content purpose). Off until set; nothing on X11.
+    fn set_ime_spellcheck(&self, spellcheck: bool);
 }
 
 impl WindowExtWayland for Window {
@@ -146,6 +151,17 @@ impl WindowExtWayland for Window {
             crate::platform_impl::Window::X(_) => None,
             #[cfg(wayland_platform)]
             crate::platform_impl::Window::Wayland(window) => Some(window.window_geometry_origin()),
+        }
+    }
+
+    #[inline]
+    fn set_ime_spellcheck(&self, spellcheck: bool) {
+        #[allow(clippy::single_match)]
+        match &self.window {
+            #[cfg(x11_platform)]
+            crate::platform_impl::Window::X(_) => {},
+            #[cfg(wayland_platform)]
+            crate::platform_impl::Window::Wayland(window) => window.set_ime_spellcheck(spellcheck),
         }
     }
 }
