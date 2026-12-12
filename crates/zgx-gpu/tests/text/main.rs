@@ -57,6 +57,8 @@ mod line_mark_selection;
 mod low_density_text;
 #[path = "../no_area_text.rs"]
 mod no_area_text;
+#[path = "../physical_at.rs"]
+mod physical_at;
 #[path = "../rtl_editors.rs"]
 mod rtl_editors;
 #[path = "../span_box.rs"]
