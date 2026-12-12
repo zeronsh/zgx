@@ -58,9 +58,6 @@ impl Face {
 #[derive(Clone, Copy, Default)]
 struct Block {
     align: Option<TextAlign>,
-    /// CSS's `text-align: justify`, which zgx has no word for: zgx's side
-    /// starts its lines at the left.
-    justify: bool,
     rtl: bool,
     lang: Option<&'static str>,
     /// Tabs and spaces kept (`white-space: pre-wrap`).
@@ -120,9 +117,6 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
         // CSS's word is the variant's (`Start`: `start`).
         let name = format!("{align:?}").to_lowercase();
         let _ = write!(style, ";text-align:{name}");
-    }
-    if block.justify {
-        style.push_str(";text-align:justify");
     }
     if block.rtl {
         v = v.direction(Direction::Rtl);
@@ -554,7 +548,7 @@ pub(super) fn scenes() -> Vec<Scene> {
                     PARAGRAPH,
                     geist(13., 400),
                     Block {
-                        justify: true,
+                        align: Some(TextAlign::Justify),
                         ..Block::default()
                     },
                 ),
@@ -565,7 +559,7 @@ pub(super) fn scenes() -> Vec<Scene> {
                     PARAGRAPH,
                     system(13., 400),
                     Block {
-                        justify: true,
+                        align: Some(TextAlign::Justify),
                         ..Block::default()
                     },
                 ),
