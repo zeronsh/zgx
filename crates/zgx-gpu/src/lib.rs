@@ -925,8 +925,9 @@ enum Shading {
     Continuous,
     /// `Plain` with a sharp box shadow's edge antialiased over a device
     /// pixel (`sharp_source`): its own pipeline, compiled when a sharp
-    /// shadow first asks for it, drawing its box whole (`sharp_box`), as
-    /// `Continuous` does. Draws whatever `Plain` draws, to the same bytes.
+    /// shadow first asks for it, drawing that shadow's quads and the plain
+    /// ones after them (`push_sharp`), the rest of its box drawn as it is.
+    /// Draws whatever `Plain` draws, to the same bytes.
     Sharp,
     /// A shader fill (`FillShader`, by id): its pipeline, `shade` for
     /// whatever else the draw holds.
@@ -1188,7 +1189,6 @@ fn push_draw(
                 | Shading::FilterBlend(_)
                 | Shading::ImageEffect
                 | Shading::Continuous
-                | Shading::Sharp
         );
     if !(split || polylines) || draw.end <= draw.start {
         draws.push(draw);
@@ -1231,6 +1231,60 @@ fn push_draw(
             bounds,
             shading: kind,
             // A backdrop filter goes under the first run alone.
+            blur: draw.blur.clone().filter(|_| start == draw.start),
+            ..draw.clone()
+        });
+        start = end;
+    }
+}
+/// `push_draw` for a box with a sharp shadow (`GpuRenderer::sharp_box`):
+/// the shadow's quads (`sigma` the least, 0.001) and the plain ones after
+/// them drawn with `Shading::Sharp`, the rest as `push_draw` splits them,
+/// so its fill keeps the shader it has. Drawn whole (under a backdrop
+/// blur), the box is `Sharp` unless a tiled shadow of its own needs `Full`
+/// (its sharp one stepped then). Out of line: only such boxes reach it.
+#[cold]
+#[inline(never)]
+fn push_sharp(draws: &mut Vec<Draw>, quads: &[Quad], draw: Draw, polylines: bool, scale: f32) {
+    let items = &quads[draw.start as usize..draw.end as usize];
+    let split = draw.blur.is_none() && !matches!(draw.source, TextureSource::Layer(_));
+    let whole = match items.iter().any(|quad| full_shading(quad) == Shading::Full) {
+        true => Shading::Full,
+        false => Shading::Sharp,
+    };
+    let kind_of = |quad: &Quad| {
+        if polylines && quad.mask[2] > 0. {
+            Shading::Polyline
+        } else if !split {
+            whole
+        } else if quad.options[2] < 0.5 && quad.shape[2] > 0. && quad.shape[2] < 0.0015 {
+            Shading::Sharp
+        } else {
+            shading(quad, scale)
+        }
+    };
+    let mut start = draw.start;
+    while start < draw.end {
+        let kind = kind_of(&quads[start as usize]);
+        let leads = matches!(kind, Shading::Full | Shading::Sharp);
+        let mut end = start + 1;
+        // (A shadow's run takes its box's plain quads after it, as
+        // `push_draw`'s does.)
+        while end < draw.end && {
+            let next = kind_of(&quads[end as usize]);
+            next == kind || leads && matches!(next, Shading::Plain)
+        } {
+            end += 1;
+        }
+        let bounds = match (start, end) == (draw.start, draw.end) {
+            true => draw.bounds,
+            false => quad_bounds(&quads[start as usize..end as usize]),
+        };
+        draws.push(Draw {
+            start,
+            end,
+            bounds,
+            shading: kind,
             blur: draw.blur.clone().filter(|_| start == draw.start),
             ..draw.clone()
         });
@@ -10256,35 +10310,23 @@ impl GpuRenderer {
         }
         Some(Shading::Continuous)
     }
-    /// A box with a sharp shadow, `quads` its own: its draw takes
-    /// `Shading::Sharp`, whole, as `push_draw` keeps a continuous box's
-    /// (`Sharp` draws whatever `Plain` does, to the same bytes), unless the
-    /// box has a shader fill (drawn stepped) or continuous corners (whose
-    /// module antialiases it too). With a tiled shadow too, which `Sharp`
-    /// doesn't draw, it takes the continuous corners' module, which draws
-    /// both (its corners circular where `shape.w` doesn't ask). Stepped
+    /// A box with a sharp shadow: its draw takes `Shading::Sharp`
+    /// (`push_sharp`), unless the box has a shader fill (drawn stepped) or
+    /// continuous corners (whose module antialiases it too). Stepped too
     /// while the pipeline compiles, and drawn again once compiled
-    /// (`images_awaited`). Out of line, the choice made here for the box:
-    /// frames of boxes without sharp shadows never reach it, and drawing
-    /// asks nothing more of each draw.
+    /// (`images_awaited`). Out of line: frames of boxes without sharp
+    /// shadows never reach it.
     #[cold]
     #[inline(never)]
-    fn sharp_box(&mut self, quads: &[Quad], fill_shading: Option<Shading>) -> Option<Shading> {
+    fn sharp_box(&mut self, fill_shading: Option<Shading>) -> Option<Shading> {
         if fill_shading.is_some() {
             return fill_shading;
         }
-        let tiled = quads
-            .iter()
-            .any(|quad| quad.mask[2] <= 0. && full_shading(quad) == Shading::Full);
-        let (ready, shading) = match tiled {
-            true => (self.prepare_continuous(), Shading::Continuous),
-            false => (self.prepare_sharp(), Shading::Sharp),
-        };
-        if !ready {
+        if !self.prepare_sharp() {
             self.images_awaited = true;
             return None;
         }
-        Some(shading)
+        Some(Shading::Sharp)
     }
     /// The scene's boxes came to have continuous corners, or have none left:
     /// then rasters drawn on them go (a frame without any reads the cache as
@@ -12636,7 +12678,9 @@ impl GpuRenderer {
                 // its glyphs start and its selected glyphs (`gradient_text_quads`).
                 let mut gradient_text: Option<(u64, usize, Vec<Quad>)> = None;
                 // A canvas drawn in tiles: each tile's image and where its
-                // quads end (`canvas_tiles`, in `tile_runs`).
+                // quads end (`canvas_tiles`, in `tile_runs`). Or a box with a
+                // sharp shadow (`sharp_box`): either's draws made apart
+                // (`push_tile_draws`), out of every other item's way.
                 let mut canvas_tiled = false;
                 match item.kind {
                     NodeKind::Canvas(canvas) => {
@@ -13129,8 +13173,9 @@ impl GpuRenderer {
                                 }
                             }
                             if sharp {
-                                fill_shading =
-                                    self.sharp_box(&quads[start as usize..], fill_shading);
+                                fill_shading = self.sharp_box(fill_shading);
+                                // Its runs made apart (`push_tile_draws`).
+                                canvas_tiled = fill_shading == Some(Shading::Sharp);
                             }
                         }
                     }
@@ -13545,8 +13590,8 @@ impl GpuRenderer {
                         push_gradient_text(&mut draws, &quads, &draw, runs, image);
                         continue;
                     }
-                    if canvas_tiled && !self.tile_runs.is_empty() {
-                        self.push_tile_draws(&mut draws, &quads, &draw, scene, item.id);
+                    if canvas_tiled {
+                        self.push_tile_draws(&mut draws, &quads, &draw, scene, item.id, polylines);
                         continue;
                     }
                     let split = self.split_shading;
@@ -16914,7 +16959,9 @@ impl GpuRenderer {
         Ok(self.ensure_image(image, None, stats)?.then(|| image.id()))
     }
     /// A canvas drawn in tiles (`canvas_tiles`): a draw a tile, each of its
-    /// own image, as `draw` would be. Out of line, as `canvas_tiles`.
+    /// own image, as `draw` would be. Out of line, as `canvas_tiles`. A box
+    /// with a sharp shadow comes here too (`sharp_box`), for `push_sharp`:
+    /// so drawing asks nothing more of any other item's draw.
     #[cold]
     #[inline(never)]
     fn push_tile_draws(
@@ -16924,7 +16971,18 @@ impl GpuRenderer {
         draw: &Draw,
         scene: &Scene,
         node: NodeId,
+        polylines: bool,
     ) {
+        let (split, scale) = (self.split_shading, self.scale);
+        if draw.shading == Shading::Sharp {
+            push_sharp(draws, quads, draw.clone(), polylines, scale);
+            return;
+        }
+        // No tiles made: drawn as any canvas is.
+        if self.tile_runs.is_empty() {
+            push_draw(draws, quads, draw.clone(), split, polylines, scale, None);
+            return;
+        }
         let runs = std::mem::take(&mut self.tile_runs);
         let mut at = draw.start;
         for (i, &(image, end)) in runs.iter().enumerate() {
@@ -16940,7 +16998,6 @@ impl GpuRenderer {
                 source,
                 ..draw.clone()
             };
-            let (split, scale) = (self.split_shading, self.scale);
             push_draw(draws, quads, tile, split, false, scale, None);
             at = end;
         }
@@ -30135,52 +30192,56 @@ mod geometry_budget_and_surface_tests {
 }
 #[cfg(test)]
 mod sharp_tests {
-    use super::{Draw, NO_MASK, Quad, Rect, Shading, TextureSource, push_draw};
-    /// A box with a sharp shadow (`sharp_box`) is one draw, `Sharp` whole as
-    /// a continuous box is: its shadow, rounded edge and fill alike. A
-    /// polyline stroke in it is drawn apart, as in any box.
+    use super::{Draw, NO_MASK, Quad, Rect, Shading, TextureSource, push_sharp};
+    /// A box with a sharp shadow draws that shadow with `Shading::Sharp`, its
+    /// plain quads after it in the same run, and the rest as `push_draw`
+    /// would: its opaque fill, and a tiled shadow beside it, keep theirs.
     #[test]
-    fn a_sharp_box_draws_whole() {
-        let quad = |options: [f32; 4], shape: [f32; 4], mask: [f32; 4]| Quad {
+    fn a_sharp_shadow_alone_takes_its_pipeline() {
+        let quad = |options: [f32; 4], shape: [f32; 4], alpha: f32| Quad {
             rect: [10., 10., 40., 40.],
             uv: [0.; 4],
-            color: [1.; 4],
+            color: [1., 1., 1., alpha],
             fade: [10., 10., 40., 40.],
             options,
             shape,
             border: [0.; 4],
-            mask,
+            mask: NO_MASK,
         };
         let quads = [
-            // A sharp shadow, its box's rounded edge and its opaque fill.
-            quad([0., 0., 0., 1.], [6., 0., 0.001, 0.], NO_MASK),
-            quad([0.; 4], [6., 0., 0., 1.], NO_MASK),
-            quad([0.; 4], [0.; 4], NO_MASK),
-            // A stroke (its point count in `mask.z`).
-            quad([0.; 4], [0.; 4], [0., 0., 4., 0.]),
+            // A blurred shadow read from its corner tiles.
+            quad([-4., -4., 0., 1.], [6., 30., 5., 0.], 0.2),
+            // A sharp one, and its box's rounded edge.
+            quad([0., 0., 0., 1.], [6., 0., 0.001, 0.], 1.),
+            quad([0.; 4], [6., 0., 0., 1.], 1.),
+            // Its opaque interior, and a translucent one.
+            quad([0.; 4], [0.; 4], 1.),
+            quad([0.; 4], [0.; 4], 0.5),
         ];
         let rect = Rect::new(0., 0., 100., 100.);
         let draw = Draw {
             shading: Shading::Sharp,
             blur: None,
             start: 0,
-            end: 3,
+            end: quads.len() as u32,
             clip: rect,
             bounds: rect,
             source: TextureSource::Atlas,
         };
-        let runs = |draw: Draw, polylines: bool| {
-            let mut draws = Vec::new();
-            push_draw(&mut draws, &quads, draw, true, polylines, 1., None);
-            draws
-                .iter()
-                .map(|draw| (draw.shading, draw.start, draw.end))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(runs(draw.clone(), false), [(Shading::Sharp, 0, 3)]);
+        let mut draws = Vec::new();
+        push_sharp(&mut draws, &quads, draw, false, 1.);
+        let runs: Vec<_> = draws
+            .iter()
+            .map(|draw| (draw.shading, draw.start, draw.end))
+            .collect();
         assert_eq!(
-            runs(Draw { end: 4, ..draw }, true),
-            [(Shading::Sharp, 0, 3), (Shading::Polyline, 3, 4)]
+            runs,
+            [
+                (Shading::Full, 0, 1),
+                (Shading::Sharp, 1, 3),
+                (Shading::Opaque, 3, 4),
+                (Shading::Basic, 4, 5),
+            ]
         );
     }
 }
