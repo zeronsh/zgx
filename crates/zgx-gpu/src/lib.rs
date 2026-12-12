@@ -13014,15 +13014,27 @@ impl GpuRenderer {
                                 let before = self.canvases.rasterizations();
                                 let (width, height, scale) =
                                     (bounds.width, bounds.height, self.scale);
+                                let laid_out = scene.background_laid_out(item.id);
                                 let id = match continuous {
                                     false => self.canvas_texture(item.id, &mut stats, |cache| {
-                                        cache.get_decoration(item.id, &drawn, width, height, scale)
+                                        cache.get_decoration_laid(
+                                            item.id,
+                                            &drawn,
+                                            (width, height),
+                                            scale,
+                                            laid_out,
+                                        )
                                     })?,
                                     true => {
                                         let curve = scene.corner_curve(item.id);
                                         self.canvas_texture(item.id, &mut stats, |cache| {
                                             cache.get_decoration_on(
-                                                item.id, &drawn, curve, width, height, scale,
+                                                item.id,
+                                                &drawn,
+                                                curve,
+                                                (width, height),
+                                                scale,
+                                                laid_out,
                                             )
                                         })?
                                     }

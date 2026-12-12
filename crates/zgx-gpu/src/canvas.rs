@@ -20,6 +20,9 @@ struct Entry {
     decoration: Option<zgx::scene::QuadStyle>,
     /// What `decoration`'s corners were drawn on.
     curve: zgx::decoration::CornerCurve,
+    /// The box as laid out its backgrounds' boxes were laid from
+    /// (`Scene::background_laid_out`).
+    laid_out: Option<zgx::scene::Rect>,
     width: f32,
     height: f32,
     scale: f32,
@@ -1012,9 +1015,22 @@ impl CanvasCache {
         height: f32,
         scale: f32,
     ) -> Result<Raster, GpuError> {
+        self.get_decoration_laid(node, style, (width, height), scale, None)
+    }
+    /// `get_decoration`, its backgrounds' boxes laid from `laid_out`
+    /// (`Scene::background_laid_out`).
+    pub(crate) fn get_decoration_laid(
+        &mut self,
+        node: NodeId,
+        style: &zgx::scene::QuadStyle,
+        (width, height): (f32, f32),
+        scale: f32,
+        laid_out: Option<zgx::scene::Rect>,
+    ) -> Result<Raster, GpuError> {
         self.clock = self.clock.wrapping_add(1);
         if let Some(entry) = self.entries.get_mut(&node)
             && entry.decoration.as_ref() == Some(style)
+            && entry.laid_out == laid_out
             && entry.width == width
             && entry.height == height
             && entry.scale == scale
@@ -1022,10 +1038,18 @@ impl CanvasCache {
             entry.used = self.clock;
             return Ok(entry.raster());
         }
-        let canvas = Arc::new(crate::decoration::canvas_at(style, width, height, scale)?);
+        let canvas = Arc::new(crate::decoration::canvas_on(
+            style,
+            zgx::decoration::CornerCurve::Circular,
+            width,
+            height,
+            scale,
+            laid_out,
+        )?);
         let image = self.get(node, &canvas, width, height, scale)?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
+            entry.laid_out = laid_out;
         }
         Ok(image)
     }
@@ -1037,14 +1061,15 @@ impl CanvasCache {
         node: NodeId,
         style: &zgx::scene::QuadStyle,
         curve: zgx::decoration::CornerCurve,
-        width: f32,
-        height: f32,
+        (width, height): (f32, f32),
         scale: f32,
+        laid_out: Option<zgx::scene::Rect>,
     ) -> Result<Raster, GpuError> {
         self.clock = self.clock.wrapping_add(1);
         if let Some(entry) = self.entries.get_mut(&node)
             && entry.decoration.as_ref() == Some(style)
             && entry.curve == curve
+            && entry.laid_out == laid_out
             && entry.width == width
             && entry.height == height
             && entry.scale == scale
@@ -1053,12 +1078,13 @@ impl CanvasCache {
             return Ok(entry.raster());
         }
         let canvas = Arc::new(crate::decoration::canvas_on(
-            style, curve, width, height, scale,
+            style, curve, width, height, scale, laid_out,
         )?);
         let image = self.get(node, &canvas, width, height, scale)?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
             entry.curve = curve;
+            entry.laid_out = laid_out;
         }
         Ok(image)
     }
@@ -1592,6 +1618,7 @@ impl CanvasCache {
                 canvas: Arc::downgrade(canvas),
                 decoration: None,
                 curve: Default::default(),
+                laid_out: None,
                 width,
                 height,
                 scale,
