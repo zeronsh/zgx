@@ -1,25 +1,37 @@
 name: Chrome parity (Windows)
 # Scratch (cc96-linux-parity, never merged): CI's Linux Chrome parity
-# (linux-gpu's step) on main + batches #3203 and #3255, its whole report
-# kept as an artifact.
+# (linux-gpu's step) in CI's image, on scratch trees cc96-p2x-a/b/c
+# (#2727; + #2851; + #3053), its whole report kept as an artifact.
 on:
   workflow_dispatch:
 permissions:
   contents: read
+  packages: read
 env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   ZGX_CACHE_KIND: ""
+  XDG_RUNTIME_DIR: /tmp
 jobs:
   parity:
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [cc96-p2x-a, cc96-p2x-b, cc96-p2x-c]
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    container:
+      image: ghcr.io/zeronsh/zgx-ci-linux:d4919c88b452ef59
+      options: --shm-size 2g
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.tree }}
+      - run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: false
       - name: Chrome parity
         run: |
           VERSION=$(cat scripts/parity/chrome-version)
@@ -28,14 +40,16 @@ jobs:
           curl -fsSLo "$RUNNER_TEMP/shell.zip" --retry 3 \
             "https://storage.googleapis.com/chrome-for-testing-public/$VERSION/linux64/chrome-headless-shell-linux64.zip"
           unzip -q "$RUNNER_TEMP/shell.zip" -d "$chrome"
+          fc-match sans-serif; fc-match serif; fc-match monospace
           cargo build -p zgx-gpu --example chrome_parity --locked
-          python3 scripts/parity/run.py --out "$RUNNER_TEMP/parity" --scales 1,1.25,2 \
-            --chrome "$chrome/chrome-headless-shell-linux64/chrome-headless-shell"
+          python3 scripts/parity/run.py --skip-noise --out "$RUNNER_TEMP/parity" --scales 1,1.25,1.5,2 \
+            --chrome "$chrome/chrome-headless-shell-linux64/chrome-headless-shell" > /dev/null
+          cp "$RUNNER_TEMP/parity/report.json" "$RUNNER_TEMP/parity/report.txt" . 2>/dev/null || true
           python3 scripts/parity/guard.py check scripts/parity/baseline-linux.json "$RUNNER_TEMP/parity" \
             --diffs "$RUNNER_TEMP/parity-diff" --report-only || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: chrome-parity-linux
+          name: parity-${{ matrix.tree }}
           path: ${{ runner.temp }}/parity
           retention-days: 7
