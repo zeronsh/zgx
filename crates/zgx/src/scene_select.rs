@@ -638,7 +638,8 @@ impl Scene {
             // Made at the next flush, at the box's size then.
             Some(gradient) => {
                 let made = MadeMask::Gradient(gradient);
-                maps.mask_gradients.insert(id, (made, (-1., -1., -1.)));
+                maps.mask_gradients
+                    .insert(id, (made, (-1., -1., -1., (0., 0.))));
             }
             None => {
                 if had {
@@ -674,7 +675,8 @@ impl Scene {
         match clip {
             Some(clip) => {
                 let made = MadeMask::Clip(clip.clone());
-                maps.mask_gradients.insert(id, (made, (-1., -1., -1.)));
+                maps.mask_gradients
+                    .insert(id, (made, (-1., -1., -1., (0., 0.))));
             }
             None => {
                 maps.mask_gradients.remove(&id);

@@ -2424,9 +2424,9 @@ struct ColdMaps {
     /// Text filled with a gradient (`set_text_gradient`).
     text_gradients: NodeMap<TextGradient>,
     /// Masks made at the flush for their boxes (`set_mask_gradient`,
-    /// `set_clip_path`), each with the size (and a clip's scale) its image
-    /// was last made at.
-    mask_gradients: NodeMap<(MadeMask, (f32, f32, f32))>,
+    /// `set_clip_path`), each with the size (and a clip's scale and the
+    /// fraction of a pixel its box snaps by) its image was last made at.
+    mask_gradients: NodeMap<(MadeMask, MaskMade)>,
     /// The languages nodes say their text is in (`set_language`), for what
     /// they hold.
     languages: NodeMap<Arc<str>>,
@@ -2444,6 +2444,9 @@ struct ColdMaps {
     /// Nodes whose boxes layer shaders read by tag (`set_geometry_tag`).
     geometry_nodes: Vec<(u64, NodeId)>,
 }
+/// What a mask was last made for (`place_mask_gradients`): its box's size,
+/// a clip's scale, and how far its box snaps onto device pixels.
+pub(crate) type MaskMade = (f32, f32, f32, (f32, f32));
 /// A node painted outside its parent's fade (`Scene::set_outside_fade`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OutsideFade;
@@ -10306,6 +10309,7 @@ impl Scene {
         clip: &crate::decoration::CssClipPath,
         size: (f32, f32),
         scale: f32,
+        snapped_by: (f32, f32),
     ) -> Option<ImageMask> {
         let (borders, corners) = match &self.node(id).kind {
             NodeKind::Quad(q) | NodeKind::Panel { quad: q, .. } => (
@@ -10318,7 +10322,7 @@ impl Scene {
             _ => (Insets::default(), crate::decoration::Corners::all(0.)),
         };
         let padding = self.padding(id);
-        let mask = clip.mask(size, borders, padding, corners, scale);
+        let mask = clip.mask(size, borders, padding, corners, scale, snapped_by);
         mask.or_else(|| {
             let image = crate::image::ImageData::new(1, 1, vec![0; 4]).ok()?;
             Some(ImageMask {
@@ -10331,7 +10335,8 @@ impl Scene {
     /// Gradient masks' images (`set_mask_gradient`) and clip paths'
     /// (`set_clip_path`), and gradient text's (`set_text_gradient`), made
     /// again for nodes laid out at another size since (a clip's, at another
-    /// scale too): the gradient is the box's.
+    /// scale too, or snapped by another fraction of a pixel): the gradient
+    /// is the box's.
     #[cold]
     #[inline(never)]
     fn place_mask_gradients(&mut self) {
@@ -10349,8 +10354,8 @@ impl Scene {
             let bounds = self.world_bounds(*id);
             let size = (bounds.width, bounds.height);
             let key = match of {
-                MadeMask::Gradient(_) => (size.0, size.1, 0.),
-                MadeMask::Clip(_) => (size.0, size.1, scale),
+                MadeMask::Gradient(_) => (size.0, size.1, 0., (0., 0.)),
+                MadeMask::Clip(_) => (size.0, size.1, scale, self.snapped_by(*id)),
             };
             if *made == key {
                 continue;
@@ -10364,7 +10369,7 @@ impl Scene {
                         size,
                     })
                 }
-                MadeMask::Clip(clip) => self.clip_mask(*id, clip, size, scale),
+                MadeMask::Clip(clip) => self.clip_mask(*id, clip, size, scale, key.3),
             };
             self.set_mask(*id, mask);
         }
@@ -19058,6 +19063,17 @@ impl Scene {
             snapped.width,
             snapped.height,
         )
+    }
+    /// How far a walk that snaps moves node `id`'s box onto device pixels
+    /// (`snapped_bounds`): its box as laid out lies that far back from its
+    /// item's.
+    fn snapped_by(&self, id: NodeId) -> (f32, f32) {
+        let node = self.node(id);
+        if node.boxed & OFF_GRID == 0 || !self.kept_snaps(id) {
+            return (0., 0.);
+        }
+        let snapped = self.snapped_bounds(node, node.bounds);
+        (snapped.x - node.bounds.x, snapped.y - node.bounds.y)
     }
     /// A kept frame's item (`item_in`) on whole device pixels, as the walk
     /// that recorded it put its boxes (`snap_items`). A renderer calls it
