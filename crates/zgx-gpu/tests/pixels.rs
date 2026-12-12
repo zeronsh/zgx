@@ -5257,6 +5257,47 @@ fn fade_edges_mask_descendants_with_an_eased_ramp() {
     assert!(at(20) - at(19) <= 2, "{} then {}", at(19), at(20));
 }
 
+/// A fade lies on its box as drawn, on whole pixels, as Chrome lays a mask
+/// on it: at 1.25x a box laid out 10 points down (12.5 pixels) is drawn
+/// from 13, and its 12-point bands run from 13 to 28 and 73 to 88, not
+/// half a pixel early.
+#[test]
+fn fade_edges_lie_on_their_box_as_drawn_at_fractional_scales() {
+    use zgx::compose::prelude::*;
+    use zgx::widgets::Ui;
+    let _gpu_fixture = gpu_fixture();
+    let mut gpu = GpuRenderer::new(120, 120).unwrap();
+    gpu.set_scale_factor(1.25);
+    let mut ui = Ui::new(96., 96.);
+    ui.scene.borrow_mut().set_pixel_scale(1.25);
+    ui.mount(
+        div().pl(10.).pt(10.).child(
+            div()
+                .size(60., 60.)
+                .overflow_hidden()
+                .fade_edges(12., 12.)
+                .child(div().bg(Color(255, 255, 255, 255)).size(60., 60.)),
+        ),
+    );
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let pixels = gpu.readback().unwrap();
+    let at = |y: usize| f32::from(pixels[(y * 120 + 50) * 4 + 3]);
+    let ease = |t: f32| {
+        let t = t.clamp(0., 1.);
+        255. * t * t * (3. - 2. * t)
+    };
+    for y in 12..30 {
+        let want = ease((y as f32 + 0.5 - 13.) / 15.);
+        assert!((at(y) - want).abs() <= 4., "row {y}: {} for {want}", at(y));
+    }
+    for y in 71..90 {
+        let want = ease((88. - (y as f32 + 0.5)) / 15.);
+        assert!((at(y) - want).abs() <= 4., "row {y}: {} for {want}", at(y));
+    }
+}
+
 #[test]
 fn fade_insets_end_the_bands_inside_the_clip() {
     // A scroll view running on under a bar: its bottom band ends 30 px above
