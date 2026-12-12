@@ -120,7 +120,7 @@ fn swash_image(
     let mut scaler = context
         .builder(font.as_swash())
         .size(f32::from_bits(cache_key.font_size_bits))
-        .hint(!cache_key.flags.contains(CacheKeyFlags::DISABLE_HINTING));
+        .hint(hinted_glyph(cache_key));
     if let Some(variation) = variable_width {
         let wght = (
             swash::Tag::from_be_bytes(*b"wght"),
@@ -208,6 +208,14 @@ fn swash_image(
     .render(&mut scaler, cache_key.glyph_id)
 }
 
+/// zgx: whether `cache_key`'s glyph is hinted: not where hinting is off,
+/// nor slanted (`FAKE_ITALIC`), as Skia hints no glyph that isn't axis
+/// aligned (its FreeType typeface's `onFilterRec`, fake italic's skew
+/// included): Chrome draws a slanted glyph from its unhinted outline.
+fn hinted_glyph(cache_key: CacheKey) -> bool {
+    !(cache_key.flags).intersects(CacheKeyFlags::DISABLE_HINTING | CacheKeyFlags::FAKE_ITALIC)
+}
+
 /// zgx: the dilation `cache_key`'s `SMOOTHING` level asks for, in pixels:
 /// 0 at level 0, and off macOS (Windows' levels are a contrast zgx-text
 /// gives the mask, not a thicker outline).
@@ -241,7 +249,7 @@ fn swash_outline_commands(
     let mut scaler = context
         .builder(font.as_swash())
         .size(f32::from_bits(cache_key.font_size_bits))
-        .hint(!cache_key.flags.contains(CacheKeyFlags::DISABLE_HINTING));
+        .hint(hinted_glyph(cache_key));
     if let Some(variation) = variable_width {
         let wght = (
             swash::Tag::from_be_bytes(*b"wght"),
