@@ -83,6 +83,57 @@ pub unsafe extern "C" fn zgx_view_build(tree: *const RawTree) -> *mut View {
     Box::into_raw(Box::new(unsafe { zgx_script::native::build(&*tree) }))
 }
 
+/// A style made once: the styles `props` give a node of `kind` (a row,
+/// column, div, button or text), for nodes of that kind given it
+/// (`extra::STYLE`, the node `flag::MADE`) to start from, made with them
+/// rather than given each property again. Counted: each tree kept to
+/// build again holds it, so `zgx_style_free` may come any time after the
+/// last tree given it is built.
+///
+/// # Safety
+/// `props` holds `len` properties, live for the call.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_style_new(
+    kind: u16,
+    props: *const RawProp,
+    len: usize,
+) -> *const c_void {
+    let node = RawNode {
+        kind,
+        flags: 0,
+        props: 0,
+        props_len: len as u32,
+        kids: 0,
+        kids_len: 0,
+    };
+    let tree = RawTree {
+        nodes: &node,
+        nodes_len: 1,
+        props,
+        props_len: len,
+        kids: std::ptr::null(),
+        kids_len: 0,
+    };
+    // SAFETY: the caller's.
+    let mut view = unsafe { zgx_script::native::build(&tree) };
+    let styles = std::mem::take(zgx::style::Styled::styles_mut(&mut view));
+    std::sync::Arc::into_raw(std::sync::Arc::new(styles)).cast()
+}
+/// Lets go of a style `zgx_style_new` made: freed once no tree kept to
+/// build again holds it.
+///
+/// # Safety
+/// `style` came from `zgx_style_new` and is let go of once.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_style_free(style: *const c_void) {
+    if !style.is_null() {
+        // SAFETY: the caller's.
+        unsafe { std::sync::Arc::decrement_strong_count(style.cast::<zgx::style::Styles>()) };
+    }
+}
+
 /// Takes back a view `zgx_view_build` made (an empty one for null).
 ///
 /// # Safety

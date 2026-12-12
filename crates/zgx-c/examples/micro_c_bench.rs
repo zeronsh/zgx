@@ -55,6 +55,22 @@ fn color(p: u16, rgb: u32) -> RawProp {
 fn yes(p: u16) -> RawProp {
     prop(p, tag::BOOL, 1, 0)
 }
+/// A style made once (`zgx_style_new`) for nodes of `kind` to start from.
+fn made_style(kind: u16, props: &[RawProp]) -> u64 {
+    // SAFETY: `props` is live for the call.
+    unsafe { zgx_c::zgx_style_new(kind, props.as_ptr(), props.len()) as u64 }
+}
+/// A node's style made once (`extra::STYLE`).
+fn made(style: u64) -> RawProp {
+    prop(extra::STYLE, tag::NUM, 0, style)
+}
+/// `STYLES=made`, read once as the bench starts: rows start from styles
+/// made once (`zgx_style_new`) for what every row shares, as an Odin app
+/// gives `ui.style_of`'s.
+static STYLES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn styles_made() -> bool {
+    STYLES.load(std::sync::atomic::Ordering::Relaxed)
+}
 impl Tree {
     fn new() -> Self {
         Self {
@@ -100,12 +116,14 @@ impl Tree {
             self.id();
         }
         let len = self.props.len() as u32 - at;
+        let given = props.iter().any(|p| p.prop == extra::STYLE);
         self.pending.clear();
         let k = self.kids.len() as u32;
         self.kids.extend_from_slice(kids);
         self.nodes.push(RawNode {
             kind,
-            flags: if self.ids { zgx_c::flag::NAMED } else { 0 },
+            flags: if self.ids { zgx_c::flag::NAMED } else { 0 }
+                | if given { zgx_c::flag::MADE } else { 0 },
             props: at,
             props_len: len,
             kids: k,
@@ -201,6 +219,8 @@ struct Rows {
     items: u16,
     bg: u16,
     center: u32,
+    /// The row's style made once, with `STYLES=made`.
+    row: Option<u64>,
 }
 /// Row `index` of the fixed list, as an Odin row proc writes it.
 unsafe extern "C" fn fixed_row(data: *mut c_void, _: *mut c_void, index: u64, out: *mut RawTree) {
@@ -211,6 +231,16 @@ unsafe extern "C" fn fixed_row(data: *mut c_void, _: *mut c_void, index: u64, ou
     t.clear();
     t.str(extra::TEXT, fixed_label(index));
     let label = t.element(kind::TEXT, &[], &[]);
+    if let Some(row) = rows.row {
+        t.element(
+            kind::ROW,
+            &[made(row), color(rows.bg, vlist::ROW_COLORS[index % 2])],
+            &[label],
+        );
+        // SAFETY: zgx's to write.
+        unsafe { *out = t.raw() };
+        return;
+    }
     t.element(
         kind::ROW,
         &[
@@ -233,14 +263,27 @@ fn fixed_list(ui: &mut zgx::widgets::Ui) -> Scene {
         .iter()
         .position(|w| *w == "center")
         .expect("a word") as u32;
+    let (w_full, h, px, items) = (style("w_full"), style("h"), style("px"), style("items"));
+    let row = styles_made().then(|| {
+        made_style(
+            kind::ROW,
+            &[
+                yes(w_full),
+                num(h, FIXED_ROW),
+                num(px, 12.),
+                prop(items, tag::WORD, center, 0),
+            ],
+        )
+    });
     let mut rows = Box::new(Rows {
         tree: Tree::new(),
-        w_full: style("w_full"),
-        h: style("h"),
-        px: style("px"),
-        items: style("items"),
+        w_full,
+        h,
+        px,
+        items,
         bg: style("bg"),
         center,
+        row,
     });
     let data: *mut Rows = &mut *rows;
     let mut t = Tree::new();
@@ -289,6 +332,9 @@ fn fixed_list(ui: &mut zgx::widgets::Ui) -> Scene {
 struct Chat {
     tree: Tree,
     s: [u16; 8],
+    /// The styles made once of the author, time, head, body, image and
+    /// row, with `STYLES=made`.
+    made: Option<[u64; 6]>,
 }
 /// Row `index` of the measured list (`vlist_view::chat_row`), as an Odin
 /// row proc writes it.
@@ -299,6 +345,25 @@ unsafe extern "C" fn chat_row(data: *mut c_void, _: *mut c_void, index: u64, out
     let [w_full, px, py, gap, bg, h, color_, w] = chat.s;
     let t = &mut chat.tree;
     t.clear();
+    if let Some([author, time, head, body, image, row]) = chat.made {
+        t.str(extra::TEXT, vlist::author(index));
+        let author = t.element(kind::TEXT, &[made(author)], &[]);
+        t.str(extra::TEXT, vlist::time(index));
+        let time = t.element(kind::TEXT, &[made(time)], &[]);
+        let head = t.element(kind::ROW, &[made(head)], &[author, time]);
+        t.str(extra::TEXT, vlist::text(index));
+        let body = t.element(kind::TEXT, &[made(body)], &[]);
+        let image = vlist::has_image(index).then(|| t.element(kind::DIV, &[made(image)], &[]));
+        let kids = [head, body, image.unwrap_or(0)];
+        t.element(
+            kind::COLUMN,
+            &[made(row), color(bg, vlist::ROW_COLORS[index % 2])],
+            &kids[..if image.is_some() { 3 } else { 2 }],
+        );
+        // SAFETY: zgx's to write.
+        unsafe { *out = t.raw() };
+        return;
+    }
     t.str(extra::TEXT, vlist::author(index));
     let author = t.element(kind::TEXT, &[color(color_, vlist::AUTHOR)], &[]);
     t.str(extra::TEXT, vlist::time(index));
@@ -340,9 +405,37 @@ unsafe extern "C" fn chat_row(data: *mut c_void, _: *mut c_void, index: u64, out
 fn measured_list(ui: &mut zgx::widgets::Ui) -> Scene {
     // SAFETY: the window's runtime, live while it runs.
     let offset = unsafe { zgx_c::zgx_state_f32_new(&ui.runtime, 0.) };
+    let s = ["w_full", "px", "py", "gap", "bg", "h", "color", "w"].map(style);
+    let [w_full, px, py, gap, bg, h, color_, w] = s;
+    let made = styles_made().then(|| {
+        [
+            made_style(kind::TEXT, &[color(color_, vlist::AUTHOR)]),
+            made_style(kind::TEXT, &[color(color_, vlist::MUTED)]),
+            made_style(kind::ROW, &[num(gap, 8.), num(h, vlist::LINE_HEIGHT)]),
+            made_style(kind::TEXT, &[num(w, vlist::TEXT_WIDTH)]),
+            made_style(
+                kind::DIV,
+                &[
+                    num(w, vlist::IMAGE.0),
+                    num(h, vlist::IMAGE.1),
+                    color(bg, vlist::IMAGE_COLOR),
+                ],
+            ),
+            made_style(
+                kind::COLUMN,
+                &[
+                    yes(w_full),
+                    num(px, vlist::PAD.0),
+                    num(py, vlist::PAD.1),
+                    num(gap, vlist::GAP),
+                ],
+            ),
+        ]
+    });
     let mut chat = Box::new(Chat {
         tree: Tree::new(),
-        s: ["w_full", "px", "py", "gap", "bg", "h", "color", "w"].map(style),
+        s,
+        made,
     });
     let data: *mut Chat = &mut *chat;
     let mut t = Tree::new();
@@ -396,6 +489,10 @@ fn measured_list(ui: &mut zgx::widgets::Ui) -> Scene {
 static IDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn main() {
+    STYLES.store(
+        std::env::var_os("STYLES").is_some_and(|v| v == "made"),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     IDS.store(
         std::env::var_os("IDS").is_some_and(|v| v == "named"),
         std::sync::atomic::Ordering::Relaxed,

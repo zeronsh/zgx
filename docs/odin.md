@@ -165,6 +165,13 @@ What's the same:
   Luau's virtual list: rows are made as they come into view, keyed rows
   keep their elements as their items move. `ui.each` builds every row, for
   short lists.
+- **Styles made once.** `ui.style_of(.Row, ui.w_full(), ui.h(28), ui.px(12))`
+  makes the styles a list's rows share, once; given to an element
+  (`ui.row({row_look, ui.bg(c), ...})`) it is where the element's styles
+  start, its own applied over it wherever they're listed, so each row
+  doesn't write and read the shared ones again. `ui.style_free` lets go of
+  it once nothing will be built with it (a tree kept to build again holds
+  it). Odin's alone: a Luau row's literals are lowered once already.
 - **Handlers** are Odin procs, with a value or a pointer to pass them
   (`ui.on_click(add_one, count)`, `ui.on_click(open, &item)`).
 - **Overlays, text, media, sound, 3D, video, windows**: the same elements

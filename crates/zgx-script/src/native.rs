@@ -30,7 +30,7 @@ use zgx::{
     layout::Length,
     reactive::Signal,
     scene::Color,
-    style::Styled,
+    style::{Styled, Styles},
     theme::TokenId,
     widgets::EditorValue,
 };
@@ -109,7 +109,58 @@ pub mod flag {
     /// It has an area's property (`extra::AREA..`): read by its area
     /// (`areas::apply`). A node without one reads none of them.
     pub const AREA: u16 = 4;
+    /// It is given a style made once (`extra::STYLE`). A node without it
+    /// looks for none.
+    pub const MADE: u16 = 8;
 }
+/// The style made once a node is given (`extra::STYLE`), if it is
+/// [`flag::MADE`].
+///
+/// # Safety
+/// The style is one `zgx_style_new` made, live while the tree builds.
+#[inline]
+unsafe fn made_style(raw: &RawNode, own: &[RawProp]) -> Option<&'static Styles> {
+    if raw.flags & flag::MADE == 0 {
+        return None;
+    }
+    let p = own.iter().find(|p| p.prop == extra::STYLE && p.a != 0)?;
+    // SAFETY: the caller's.
+    Some(unsafe { &*(p.a as usize as *const Styles) })
+}
+/// A node of `kind` made with `styles` from the start, as `zgx::compose::
+/// styled_view` makes it; a text of anything but one literal made, then
+/// given them.
+///
+/// # Safety
+/// As [`build`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn made_styled(kind: u16, own: &[RawProp], styles: &Styles) -> Option<View> {
+    use zgx::compose::{Element, styled_view};
+    let element = match kind {
+        kind::ROW => Element::Row,
+        kind::COLUMN | kind::DIV => Element::Column,
+        kind::BUTTON => Element::Button,
+        kind::TEXT => {
+            let mut texts = own.iter().filter(|p| p.prop == extra::TEXT);
+            match (texts.next(), texts.next()) {
+                // SAFETY: the caller's.
+                (Some(only), None) if only.tag == tag::STR => {
+                    Element::Text(String::from(unsafe { str_of(only) }))
+                }
+                _ => {
+                    // SAFETY: the caller's.
+                    let mut view = unsafe { text_of(own) };
+                    *view.styles_mut() = styles.clone();
+                    return Some(view);
+                }
+            }
+        }
+        _ => return None,
+    };
+    Some(styled_view(element, styles.clone()))
+}
+
 /// When a style applies (`RawProp::slot`): zgx's interaction styles.
 pub mod slot {
     pub const OWN: u8 = 0;
@@ -294,6 +345,11 @@ pub mod extra {
     /// ([`super::flag::STYLED`]), as one given a style's state (`tag::STATE_*`
     /// on a style) is.
     pub const FOLLOW: u16 = 0xF016;
+    /// A style made once (`zgx_style_new`: the [`zgx::style::Styles`] its
+    /// properties gave a node of the same kind), the node's own styles from
+    /// the start; its other properties apply over it, wherever it is
+    /// listed. Its node is [`super::flag::MADE`].
+    pub const STYLE: u16 = 0xF017;
     /// The first area's first property: area `n`'s are `0xF000 + n * 0x100..`
     /// (`areas`).
     pub const AREA: u16 = 0xF100;
@@ -782,6 +838,18 @@ struct Copied {
     kids: Box<[u32]>,
     _text: Box<[u8]>,
 }
+impl Drop for Copied {
+    fn drop(&mut self) {
+        for p in self
+            .props
+            .iter()
+            .filter(|p| p.prop == extra::STYLE && p.a != 0)
+        {
+            // SAFETY: counted once more as it was copied (`of`).
+            unsafe { std::sync::Arc::decrement_strong_count(p.a as usize as *const Styles) };
+        }
+    }
+}
 impl Copied {
     /// # Safety
     /// As [`build`]'s.
@@ -812,6 +880,12 @@ impl Copied {
         for p in props.iter_mut().filter(|p| p.tag == tag::STR) {
             let start = at.next().unwrap_or(0);
             p.a = text[start..].as_ptr() as u64;
+        }
+        // Its styles made once, held while it is kept (`zgx_style_free`
+        // may come before it builds again).
+        for p in props.iter().filter(|p| p.prop == extra::STYLE && p.a != 0) {
+            // SAFETY: the caller's: a style `zgx_style_new` made, live.
+            unsafe { std::sync::Arc::increment_strong_count(p.a as usize as *const Styles) };
         }
         Copied {
             nodes: nodes.into(),
@@ -918,15 +992,20 @@ impl Plain<'_> {
         let own = props
             .get(raw.props as usize..(raw.props as usize).saturating_add(raw.props_len as usize))
             .unwrap_or(&[]);
-        let mut view = match raw.kind {
-            kind::ROW => row(),
-            kind::DIV => div(),
+        // SAFETY: the caller's.
+        let made = unsafe { made_style(raw, own) }
             // SAFETY: the caller's.
-            kind::TEXT => unsafe { text_of(own) },
-            kind::BUTTON => button(),
+            .and_then(|styles| unsafe { made_styled(raw.kind, own, styles) });
+        let mut view = match (made, raw.kind) {
+            (Some(made), _) => made,
+            (None, kind::ROW) => row(),
+            (None, kind::DIV) => div(),
             // SAFETY: the caller's.
-            kind::LIST => unsafe { list_of(own) },
-            kind::COLUMN => column(),
+            (None, kind::TEXT) => unsafe { text_of(own) },
+            (None, kind::BUTTON) => button(),
+            // SAFETY: the caller's.
+            (None, kind::LIST) => unsafe { list_of(own) },
+            (None, kind::COLUMN) => column(),
             // SAFETY: the caller's.
             _ => return unsafe { self.rare(at) },
         };
@@ -1123,6 +1202,11 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         },
         _ => column(),
     };
+    // A style made once: its own styles, before the rest apply over it.
+    // SAFETY: the caller's.
+    if let Some(styles) = unsafe { made_style(raw, own) } {
+        *view.styles_mut() = styles.clone();
+    }
     if raw.flags & flag::STYLED != 0 {
         // SAFETY: the caller's.
         view = unsafe { styled(view, own) };

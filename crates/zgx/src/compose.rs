@@ -3914,6 +3914,40 @@ fn scroll_default_size(horizontal: bool) -> crate::scene::Style {
 pub fn text(value: impl Into<String>) -> View {
     View::new(Kind::Text(value.into()))
 }
+/// What [`styled_view`] makes: a row, a column, a button, or a text.
+#[doc(hidden)]
+pub enum Element {
+    Row,
+    Column,
+    Button,
+    Text(String),
+}
+/// A view of `element` made with `styles` as its own from the start,
+/// where `row().style(…)` would make its default styles only to replace
+/// them: what a C tree's style made once ([`Styles`] its properties gave
+/// a node of the same element, its row's `items_stretch` included) makes
+/// each node it is given.
+#[doc(hidden)]
+pub fn styled_view(element: Element, styles: Styles) -> View {
+    let kind = match element {
+        Element::Row => Kind::Container(Layout::Row),
+        Element::Column => Kind::Container(Layout::Column),
+        Element::Button => Kind::Button,
+        Element::Text(text) => Kind::Text(text),
+    };
+    View {
+        kind,
+        styles,
+        children: Vec::new(),
+        variants: Default::default(),
+        reactive_style: None,
+        click: None,
+        id: None,
+        bits: Bits(Contents::Own as u8),
+        mounted: None,
+        rare: None,
+    }
+}
 /// Text that follows what `compute` reads.
 pub fn text_signal(compute: impl FnMut() -> String + 'static) -> View {
     View::new(Kind::BoundText(Box::new(compute)))

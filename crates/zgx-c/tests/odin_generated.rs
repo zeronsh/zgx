@@ -189,6 +189,7 @@ fn generated() -> String {
         ("AREA", extra::AREA),
         ("ON_SUBMIT", extra::ON_SUBMIT),
         ("FOLLOW", extra::FOLLOW),
+        ("STYLE", extra::STYLE),
     ] {
         writeln!(w, "EXTRA_{name} :: u16({value:#06x})").unwrap();
     }
@@ -205,6 +206,7 @@ fn generated() -> String {
     writeln!(w, "NODE_STYLED :: u16({})", flag::STYLED).unwrap();
     writeln!(w, "NODE_NAMED :: u16({})", flag::NAMED).unwrap();
     writeln!(w, "NODE_AREA :: u16({})", flag::AREA).unwrap();
+    writeln!(w, "NODE_MADE :: u16({})", flag::MADE).unwrap();
     writeln!(w, "LAYER_BASE :: u16({:#06x})", zgx_c::BASE).unwrap();
     writeln!(w, "LAYER_COMPOUND :: u16({:#06x})", zgx_c::COMPOUND).unwrap();
     out

@@ -62,6 +62,10 @@ impl Tree {
                 flag::AREA
             } else {
                 0
+            } | if props.iter().any(|p| p.prop == extra::STYLE) {
+                flag::MADE
+            } else {
+                0
             },
             props: at,
             props_len: props.len() as u32,
@@ -725,3 +729,67 @@ fn messages_loaded_on_an_interface_end_with_it() {
 // Composition.
 #[path = "abi/compose.rs"]
 mod compose;
+
+/// How many hold a style made once (`zgx_style_new`'s count).
+fn holders(style: *const c_void) -> usize {
+    let style = style.cast::<zgx::style::Styles>();
+    // SAFETY: a live style, counted once more and let go of again here.
+    unsafe {
+        std::sync::Arc::increment_strong_count(style);
+        let held = std::sync::Arc::from_raw(style);
+        std::sync::Arc::strong_count(&held) - 1
+    }
+}
+
+/// A style made once is where the elements given it start, their own
+/// properties applied over it wherever they are listed: in a plain tree,
+/// in one whose ids an app reads, and in a text. A tree kept to build
+/// again holds it until it goes.
+#[test]
+fn a_style_made_once_is_where_its_elements_start() {
+    for hooked in [false, true] {
+        if hooked {
+            zgx_ids_on();
+        }
+        let h = Headless::new();
+        let looks = [num("w", 120.), num("h", 30.), num("px", 4.)];
+        // SAFETY: live for the call.
+        let row_look = unsafe { zgx_style_new(kind::ROW, looks.as_ptr(), looks.len()) };
+        let wide = [num("w", 200.)];
+        // SAFETY: as above.
+        let text_look = unsafe { zgx_style_new(kind::TEXT, wide.as_ptr(), wide.len()) };
+        let made = |style: *const c_void| p(extra::STYLE, tag::NUM, 0, style as u64, 0, 0);
+        let id = |s: &'static str| p(extra::ID, tag::STR, 0, s.as_ptr() as u64, s.len() as u64, 0);
+        let mut t = Tree::default();
+        let a = t.node(kind::TEXT, &[str_prop("plain row")], &[]);
+        let plain = t.node(kind::ROW, &[made(row_look)], &[a]);
+        let b = t.node(kind::TEXT, &[str_prop("taller row")], &[]);
+        // Its own height listed before the style, and after: its own win.
+        let taller = t.node(
+            kind::ROW,
+            &[num("h", 50.), made(row_look), id("taller")],
+            &[b],
+        );
+        let c = t.node(kind::TEXT, &[str_prop("wide text"), made(text_look)], &[]);
+        t.node(kind::COLUMN, &[], &[plain, taller, c]);
+        h.mount(&t);
+        let [.., w, ht] = bounds(&h, "plain row", 1);
+        assert_eq!((w, ht), (120., 30.), "hooked {hooked}");
+        let [.., w, ht] = bounds(&h, "taller row", 1);
+        assert_eq!((w, ht), (120., 50.), "hooked {hooked}");
+        assert_eq!(bounds(&h, "wide text", 0)[2], 200., "hooked {hooked}");
+        // The named tree is kept to build again (until an owner comes): it
+        // holds the row's style, which outlives its maker's letting go.
+        assert_eq!(holders(row_look), 2, "hooked {hooked}");
+        // SAFETY: made above, let go of once.
+        unsafe {
+            zgx_style_free(row_look);
+            zgx_style_free(text_look);
+        }
+        assert_eq!(holders(row_look), 1, "hooked {hooked}");
+        drop(h);
+        if hooked {
+            break;
+        }
+    }
+}

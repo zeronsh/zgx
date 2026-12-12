@@ -36,6 +36,7 @@ Prop :: distinct Raw_Prop
 // What an element takes: properties, children and words.
 Arg :: union {
 	Prop,
+	Made_Style,
 	Group,
 	Node,
 	string,
@@ -137,6 +138,10 @@ node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 			if v.prop >= EXTRA_ID && v.prop <= EXTRA_LABEL {flags |= NODE_NAMED}
 			// An area's (`events.odin`'s handlers, say): read by its area.
 			if v.prop >= EXTRA_AREA {flags |= NODE_AREA}
+		case Made_Style:
+			// Its styles from the start, the rest applied over them.
+			append(&b.props, Raw_Prop{prop = EXTRA_STYLE, a = u64(uintptr(v))})
+			flags |= NODE_MADE
 		case Group:
 			// Interaction styles or a variant: styled apart.
 			append(&b.props, ..b.staged[v.start:v.start + v.len])
@@ -609,6 +614,28 @@ variant :: proc {
 }
 
 // Elements.
+
+// What a style made once is for (`style_of`).
+Element_Kind :: enum u16 {
+	Column = KIND_COLUMN,
+	Row    = KIND_ROW,
+	Div    = KIND_DIV,
+	Text   = KIND_TEXT,
+	Button = KIND_BUTTON,
+}
+
+// A style made once from `props`, for elements of `kind` that look alike
+// (a list's rows) to start from: given to one (`ui.row({row_look, ui.bg(c),
+// ...})`), it is the element's styles from the start, its other properties
+// applied over it, instead of each property written and read again for
+// every row. Freed with `style_free` once nothing will be built with it
+// (trees kept to build again hold it).
+style_of :: proc(kind: Element_Kind, props: ..Prop) -> Made_Style {
+	return Made_Style(zgx_style_new(u16(kind), cast([^]Raw_Prop)raw_data(props), uint(len(props))))
+}
+style_free :: proc(style: Made_Style) {zgx_style_free(rawptr(style))}
+// A style made once (`style_of`).
+Made_Style :: distinct rawptr
 
 column :: proc(args: []Arg) -> Node {return node(KIND_COLUMN, args)}
 row :: proc(args: []Arg) -> Node {return node(KIND_ROW, args)}
