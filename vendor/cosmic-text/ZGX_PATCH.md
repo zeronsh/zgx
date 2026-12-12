@@ -617,3 +617,11 @@ and zgx's startup bench made 600 (7% of its start). At 32 it makes 121 (64
 make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
 plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
 held 9 KB. `FontSystem::shape_plans_made` counts them for a test.
+
+## A slanted glyph, unhinted (zgx-cosmic-text 0.20.1)
+
+A glyph slanted for italic asked of a face without one (`FAKE_ITALIC`) is
+drawn from its unhinted outline (`hinted_glyph`), as Skia hints no glyph
+that isn't axis aligned (its FreeType typeface's `onFilterRec`: fake
+italic's skew counts). Hinted then slanted, DejaVu Sans's x-height at 15 px
+snapped to 9 whole rows; Chrome's is 8.2, its top row part covered.
