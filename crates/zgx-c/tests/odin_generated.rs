@@ -404,6 +404,8 @@ const TAKES: &[(&str, &[&str])] = &[
             "items",
             "justify",
             "self",
+            "justify_items",
+            "justify_self",
             "content",
             "overflow",
             "overflow_x",
