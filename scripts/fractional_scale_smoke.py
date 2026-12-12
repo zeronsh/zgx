@@ -14,8 +14,13 @@ scaled down would blur each line over a pixel's grey. Chrome
 same way and reported beside it.
 
 X11 (Xvfb and Openbox, no compositor): the scale each of the three takes
-from `Xft.dpi` set with xrdb, from XSETTINGS' `Xft/DPI` (xsettingsd), from
-`GDK_SCALE` and from XSETTINGS' `Gdk/WindowScalingFactor`.
+from `Xft.dpi` set with xrdb, from XSETTINGS (xsettingsd: `Xft/DPI`,
+`Gdk/WindowScalingFactor`, `Gdk/UnscaledDPI`, as GNOME sets them) and from
+`GDK_SCALE`, and as XSETTINGS change under an open window. zgx's must be
+the scale Chrome 158 took in each (`X11_CASES`: Chrome multiplies GTK's
+window scale by the font DPI over 96, in 64ths); Chrome's and GTK 4's are
+reported beside it, a Chrome that differs noted. `--explore` adds cases
+and asserts nothing.
 
     python3 scripts/fractional_scale_smoke.py target/debug/examples/fractional_scale --output out
 """
@@ -276,6 +281,7 @@ def client_on_outputs(args, env, ipc, name, command, title, extra):
 # after a live change or None, the scale Chrome 158 takes or None where
 # only reported). XSETTINGS integers: Xft/DPI and Gdk/UnscaledDPI are
 # 1024ths of a DPI (120 is 122880).
+GNOME_2 = "Gdk/WindowScalingFactor 2\nXft/DPI 196608\nGdk/UnscaledDPI 98304\n"
 X11_CASES = [
     ("default", {}, None, None, None, 1.0),
     ("xrdb Xft.dpi 120", {}, "Xft.dpi: 120\n", None, None, 1.25),
@@ -284,25 +290,25 @@ X11_CASES = [
     ("GDK_SCALE=2", {"GDK_SCALE": "2"}, None, None, None, 2.0),
     ("GDK_SCALE=2 + xrdb Xft.dpi 120", {"GDK_SCALE": "2"}, "Xft.dpi: 120\n", None, None, 2.5),
     ("xsettings Gdk/WindowScalingFactor 2", {}, None, "Gdk/WindowScalingFactor 2\n", None, 2.0),
+    # GNOME at 2: its Xft/DPI holds the 2, Gdk/UnscaledDPI does not.
+    ("GNOME 2: scaling 2, Xft/DPI 192, UnscaledDPI 96", {}, None, GNOME_2, None, 2.0),
+    ("GNOME 2, Large Text: scaling 2, Xft/DPI 240, UnscaledDPI 120", {}, None,
+     "Gdk/WindowScalingFactor 2\nXft/DPI 245760\nGdk/UnscaledDPI 122880\n", None, 2.5),
+    # GDK_SCALE scales Xft/DPI as it is, the 2 GNOME put in it included.
+    ("GDK_SCALE=2 + GNOME 2", {"GDK_SCALE": "2"}, None, GNOME_2, None, 4.0),
+    # Changed while the window is open (a scale changed in GNOME's Settings).
+    ("live: Gdk/WindowScalingFactor 1 -> 2", {}, None, "Gdk/WindowScalingFactor 1\n",
+     "Gdk/WindowScalingFactor 2\n", [1.0, 2.0]),
+    ("live: Xft/DPI 96 -> 144", {}, None, "Xft/DPI 98304\n", "Xft/DPI 147456\n", [1.0, 1.5]),
 ]
 X11_EXPLORE = [
-    ("GDK_SCALE=2 + xsettings Xft/DPI 120", {"GDK_SCALE": "2"}, None, "Xft/DPI 122880\n", None, None),
     ("xsettings scaling 2 + Xft/DPI 192", {}, None, "Gdk/WindowScalingFactor 2\nXft/DPI 196608\n", None, None),
-    ("GNOME 2: scaling 2 + Xft/DPI 192 + UnscaledDPI 96", {}, None,
-     "Gdk/WindowScalingFactor 2\nXft/DPI 196608\nGdk/UnscaledDPI 98304\n", None, None),
-    ("GNOME 2 text 1.25: scaling 2 + Xft/DPI 240 + UnscaledDPI 120", {}, None,
-     "Gdk/WindowScalingFactor 2\nXft/DPI 245760\nGdk/UnscaledDPI 122880\n", None, None),
     ("UnscaledDPI 120 alone", {}, None, "Gdk/UnscaledDPI 122880\n", None, None),
     ("UnscaledDPI 120 + Xft/DPI 96", {}, None, "Xft/DPI 98304\nGdk/UnscaledDPI 122880\n", None, None),
-    ("GDK_SCALE=2 + GNOME 2 xsettings", {"GDK_SCALE": "2"}, None,
-     "Gdk/WindowScalingFactor 2\nXft/DPI 196608\nGdk/UnscaledDPI 98304\n", None, None),
     ("xsettings scaling 2 + xrdb Xft.dpi 192", {}, "Xft.dpi: 192\n", "Gdk/WindowScalingFactor 2\n", None, None),
     ("GDK_DPI_SCALE=1.25", {"GDK_DPI_SCALE": "1.25"}, None, None, None, None),
     ("xrdb Xft.dpi 72", {}, "Xft.dpi: 72\n", None, None, None),
     ("xrdb Xft.dpi 100", {}, "Xft.dpi: 100\n", None, None, None),
-    ("live: Gdk/WindowScalingFactor 1 -> 2", {}, None, "Gdk/WindowScalingFactor 1\n",
-     "Gdk/WindowScalingFactor 2\n", None),
-    ("live: Xft/DPI 96 -> 144", {}, None, "Xft/DPI 98304\n", "Xft/DPI 147456\n", None),
 ]
 
 
@@ -473,7 +479,10 @@ def main():
         info = r["protocol_since_move"]
         assert r["on_output"] == output_name, (output_name, r["on_output"])
         assert round(scale * 120) in info["preferred_scale"], (output_name, info["preferred_scale"])
-        assert LOGICAL in info["destination"], (output_name, info["destination"])
+        # Its viewport's destination: set again after a move only if it
+        # changed (the window is 800 by 600 on both).
+        destination = info["destination"] or zgx["protocol"]["destination"]
+        assert destination and destination[-1] == LOGICAL, (output_name, info["destination"])
         assert (w, h) in info["shm_buffers"] + info["dmabuf_buffers"], (output_name, info)
         assert all(s == 1 for s in zgx["protocol"]["buffer_scale"]), zgx["protocol"]["buffer_scale"]
         assert r["lines_crisp"], (output_name, r["lines"])
