@@ -41,10 +41,14 @@ fn main() {
     parsed();
 }
 
-/// draw.wgsl, and the image effects' module (draw.wgsl then
-/// image_effects.wgsl, `image_effect_source`), parsed by naga as wgpu would
-/// at an app's start and written to `OUT_DIR` (`parsed_module` reads them):
-/// about 7 million instructions every app's renderer spent at its start.
+/// draw.wgsl, the image effects' module (draw.wgsl then
+/// image_effects.wgsl, `image_effect_source`), the polyline strokes' two
+/// (`polyline_source`) and sharp box shadows' (`sharp_source`), parsed by
+/// naga as wgpu would at an app's start and written to `OUT_DIR`
+/// (`parsed_module` reads them): about 7 million instructions every app's
+/// renderer spent at its start, the polylines' half a millisecond (M5) at
+/// its first canvas stroke, 25 µs read back, and a sharp shadow's parse of
+/// draw.wgsl at its first.
 /// One naga can't parse is written empty, and parsed at start as before
 /// (where its error shows).
 fn parsed() {
@@ -61,7 +65,27 @@ fn parsed() {
     let draw = text("draw.wgsl");
     let shared = &draw[..wgsl::shared_len(&draw)];
     let effects = format!("{shared}\n{}", text("image_effects.wgsl"));
-    for (name, source) in [("draw", draw), ("image_effects", effects)] {
+    // `wgsl_text!`'s typing of a line, as the renderer edits a module.
+    let typed = |line: &str| {
+        let line = line.as_bytes();
+        let mut typed = vec![0; wgsl::typed(line, 0, line.len(), &mut [], 0)];
+        wgsl::typed(line, 0, line.len(), &mut typed, 0);
+        String::from_utf8(typed).expect("WGSL is UTF-8")
+    };
+    let (strokes, area) = (text("polyline.wgsl"), text("area.wgsl"));
+    let branch = typed(wgsl::AREA_BRANCH);
+    let polyline = wgsl::polyline_of(shared, &strokes, None, &branch);
+    let polyline_areas = wgsl::polyline_of(shared, &strokes, Some(&area), &branch);
+    let (line, sharp) = wgsl::SHARP_SHADOW_LINE;
+    let sharp = wgsl::sharp_of(&draw, &typed(line), &typed(sharp));
+    let modules = [
+        ("draw", draw),
+        ("image_effects", effects),
+        ("polyline", polyline),
+        ("polyline_areas", polyline_areas),
+        ("sharp", sharp),
+    ];
+    for (name, source) in modules {
         let bytes = naga::front::wgsl::parse_str(&source)
             .ok()
             .and_then(|module| bincode::serialize(&module).ok())

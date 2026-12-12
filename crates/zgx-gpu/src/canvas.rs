@@ -1021,13 +1021,16 @@ impl CanvasCache {
         height: f32,
         scale: f32,
     ) -> Result<Raster, GpuError> {
-        self.get_decoration_on(node, style, None, width, height, scale, None)
+        self.get_decoration_on(node, style, None, width, height, scale, None, (0., 0.))
     }
     /// `get_decoration`, its corners on `curve` if given (for frames of
     /// scenes with continuous corners; `forget_curved` drops what it drew on
     /// another curve, for `get_decoration` once none are left), and a layer
     /// laid over the window or its scroll content laid over `scene`'s
-    /// (`attached_area`).
+    /// (`attached_area`). Its gradients dither in phase with the page's
+    /// pixels, its box at `at` (logical points), or from their own tile
+    /// (`decoration_origin`): worked out only as it rasterizes, so a frame
+    /// drawing it from the cache does nothing more for it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_decoration_on(
         &mut self,
@@ -1038,6 +1041,7 @@ impl CanvasCache {
         height: f32,
         scale: f32,
         scene: Option<&Scene>,
+        at: (f32, f32),
     ) -> Result<Raster, GpuError> {
         self.clock = self.clock.wrapping_add(1);
         if let Some(entry) = self.entries.get_mut(&node)
@@ -1053,10 +1057,13 @@ impl CanvasCache {
         }
         let attached = attached_area(scene, node, style);
         let curve = curve.unwrap_or_default();
-        let canvas = Arc::new(crate::decoration::canvas_on(
-            style, curve, width, height, scale, attached,
-        )?);
-        let image = self.get(node, &canvas, width, height, scale)?;
+        let origin = decoration_origin(style, width, height, scale, at);
+        let image = placed_at(origin, || {
+            let canvas = Arc::new(crate::decoration::canvas_on(
+                style, curve, width, height, scale, attached,
+            )?);
+            self.get(node, &canvas, width, height, scale)
+        })?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
             entry.curve = curve;
@@ -1722,7 +1729,8 @@ fn color(color: zgx::scene::Color) -> sk::Color {
 /// what interpolating premultiplied ones gives (as CSS and the GPU ramps
 /// do): a span between stops of differing alpha is cut into steps whose
 /// colours are the premultiplied mix, so a fade to transparent stays its
-/// colour instead of greying.
+/// colour instead of greying. (The slash stripes' ramp; gradients dither
+/// instead, `crate::decoration`.)
 fn premultiplied_stops(stops: &[zgx::canvas::GradientStop]) -> Vec<sk::GradientStop> {
     const STEPS: usize = 16;
     let mut out = Vec::with_capacity(stops.len());
@@ -1863,10 +1871,11 @@ fn check_stops(stops: &[zgx::canvas::GradientStop]) -> Result<(), GpuError> {
 fn affine(m: zgx::affine::Affine) -> sk::Transform {
     sk::Transform::from_row(m.a, m.b, m.c, m.d, m.tx, m.ty)
 }
-/// The colour at each of `N` offsets evenly from 0 to 1 along `stops`,
-/// premultiplied and mixed premultiplied, as `premultiplied_stops` draws a
-/// linear or radial one.
-fn ramp<const N: usize>(stops: &[zgx::canvas::GradientStop]) -> [sk::PremultipliedColorU8; N] {
+/// A gradient's ramp: `RAMP_STEPS` colours evenly from offset 0 to 1 along
+/// `stops`, premultiplied and mixed premultiplied, in levels (0 to 255,
+/// unrounded), each pixel mixing the two either side of its offset.
+const RAMP_STEPS: usize = 1024;
+fn ramp(stops: &[zgx::canvas::GradientStop]) -> Vec<[f32; 4]> {
     let premultiplied = |c: zgx::scene::Color| {
         let alpha = f32::from(c.3) / 255.;
         [
@@ -1876,35 +1885,86 @@ fn ramp<const N: usize>(stops: &[zgx::canvas::GradientStop]) -> [sk::Premultipli
             alpha * 255.,
         ]
     };
-    std::array::from_fn(|i| {
-        let t = i as f32 / (N - 1) as f32;
-        let after = stops.iter().position(|s| s.offset > t);
-        let mix = match after {
-            None => premultiplied(stops[stops.len() - 1].color),
-            Some(0) => premultiplied(stops[0].color),
-            Some(next) => {
-                let (a, b) = (&stops[next - 1], &stops[next]);
-                let f = (t - a.offset) / (b.offset - a.offset);
-                let (pa, pb) = (premultiplied(a.color), premultiplied(b.color));
-                std::array::from_fn(|k| pa[k] + (pb[k] - pa[k]) * f)
+    (0..=RAMP_STEPS)
+        .map(|i| {
+            let t = i as f32 / RAMP_STEPS as f32;
+            match stops.iter().position(|s| s.offset > t) {
+                None => premultiplied(stops[stops.len() - 1].color),
+                Some(0) => premultiplied(stops[0].color),
+                Some(next) => {
+                    let (a, b) = (&stops[next - 1], &stops[next]);
+                    let f = (t - a.offset) / (b.offset - a.offset);
+                    let (pa, pb) = (premultiplied(a.color), premultiplied(b.color));
+                    std::array::from_fn(|k| pa[k] + (pb[k] - pa[k]) * f)
+                }
             }
-        };
-        let [r, g, b, a] = mix.map(|v| v.round().clamp(0., 255.) as u8);
-        sk::PremultipliedColorU8::from_rgba(r.min(a), g.min(a), b.min(a), a)
-            .unwrap_or(sk::PremultipliedColorU8::TRANSPARENT)
-    })
+        })
+        .collect()
+}
+/// Skia's gradient dither (`SkRasterPipeline`'s and its GPU shaders'
+/// `dither`): an 8×8 ordered pattern over the device's pixels, each pixel's
+/// offset in levels added to a gradient's premultiplied colour before it
+/// rounds. Chrome draws CSS gradients so: without it, a gradient's every
+/// other pixel is a level off Chrome's.
+fn dither(x: i32, y: i32) -> f32 {
+    let (x, y) = (x as u32 & 7, y as u32 & 7);
+    let m = (y & 1) << 5 | (x & 1) << 4 | (y & 2) << 2 | (x & 2) << 1 | (y & 4) >> 1 | (x & 4) >> 2;
+    // Skia's table holds bytes, (m/64 - 63/128 + 1/2) of 255, rounded.
+    let byte = ((m as f32 / 64. + 1. / 128.) * 255. + 0.5).floor();
+    byte / 255. - 0.5
+}
+thread_local! {
+    /// The device pixel the raster this thread is making starts at, where a
+    /// gradient's dither (`dither`) takes its phase from.
+    static DITHER_ORIGIN: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
+}
+/// The device pixel a box's decoration dithers from (`placed_at`), its
+/// box at `at` and `width` by `height` logical points: its gradients' own
+/// tile's (`decoration::dither_origin`), else the page's.
+fn decoration_origin(
+    style: &zgx::scene::QuadStyle,
+    width: f32,
+    height: f32,
+    scale: f32,
+    at: (f32, f32),
+) -> (i32, i32) {
+    match crate::decoration::dither_origin(style, width, height) {
+        Some((x, y)) => (-(x * scale).round() as i32, -(y * scale).round() as i32),
+        None => ((at.0 * scale).round() as i32, (at.1 * scale).round() as i32),
+    }
+}
+/// `make` with the rasters it makes placed at device pixel `origin`, so
+/// their gradients dither in phase with the frame's pixels (as Chrome's,
+/// whose pattern is the device's) wherever they lie.
+pub(crate) fn placed_at<T>(origin: (i32, i32), make: impl FnOnce() -> T) -> T {
+    let before = DITHER_ORIGIN.with(|at| at.replace(origin));
+    let made = make();
+    DITHER_ORIGIN.with(|at| at.set(before));
+    made
+}
+/// What sets a gradient's offset at a point, in its own coordinates.
+#[derive(Clone, Copy)]
+enum Gradient {
+    /// Along the line from `start` to `end`, padded past them.
+    Linear { start: Point, end: Point },
+    /// Out from the unit circle's centre to its edge, under `placed`.
+    Radial(zgx::affine::Affine),
+    /// Round the unit circle's centre from its x axis, under `placed`.
+    Conic(zgx::affine::Affine),
 }
 /// Pixels to draw from a device pixel: where their top left falls, and them.
 type Tile = ((i32, i32), sk::Pixmap);
-/// A conic gradient's pixels over the device pixels `path`, drawn under
+/// A gradient's pixels over the device pixels `path`, drawn under
 /// `transform` and reaching `reach` past its outline, can cover within a
 /// `size` raster: where they start and the pixels, or `None` where it
-/// covers none.
-fn conic_tile(
+/// covers none. Worked out as Skia's GPU shaders do: each pixel's offset
+/// at its centre, its colour unrounded and dithered (`dither`), then
+/// rounded.
+fn gradient_tile(
     path: &sk::Path,
     reach: f32,
     transform: sk::Transform,
-    placed: zgx::affine::Affine,
+    gradient: Gradient,
     stops: &[zgx::canvas::GradientStop],
     (width, height): (u32, u32),
 ) -> Result<Option<Tile>, GpuError> {
@@ -1926,33 +1986,58 @@ fn conic_tile(
         return Ok(None);
     }
     // Device pixels back to the gradient's own coordinates.
+    let placed = match gradient {
+        Gradient::Linear { .. } => zgx::affine::Affine::IDENTITY,
+        Gradient::Radial(placed) | Gradient::Conic(placed) => placed,
+    };
     let to_gradient = transform
         .pre_concat(affine(placed))
         .invert()
         .ok_or_else(|| GpuError("invalid gradient geometry".into()))?;
-    const STEPS: usize = 1024;
-    let colors = ramp::<STEPS>(stops);
+    let (along, from, span) = match gradient {
+        Gradient::Linear { start, end } => {
+            let along = (end.x - start.x, end.y - start.y);
+            let span = along.0 * along.0 + along.1 * along.1;
+            if span.is_nan() || span <= 0. || !span.is_finite() {
+                return Err(GpuError("invalid gradient geometry".into()));
+            }
+            (along, start, span)
+        }
+        _ => ((0., 0.), Point::new(0., 0.), 1.),
+    };
+    let colors = ramp(stops);
+    let (ox, oy) = DITHER_ORIGIN.with(|at| at.get());
     let (tw, th) = ((x1 - x0) as u32, (y1 - y0) as u32);
     let mut tile =
         sk::Pixmap::new(tw, th).ok_or_else(|| GpuError("canvas allocation failed".into()))?;
     let pixels = tile.pixels_mut();
     for y in 0..th {
         for x in 0..tw {
-            let mut at = [sk::Point::from_xy(
-                x0 as f32 + x as f32 + 0.5,
-                y0 as f32 + y as f32 + 0.5,
-            )];
+            let (dx, dy) = (x0 + x as i32, y0 + y as i32);
+            let mut at = [sk::Point::from_xy(dx as f32 + 0.5, dy as f32 + 0.5)];
             to_gradient.map_points(&mut at);
-            let turn = at[0].y.atan2(at[0].x) / std::f32::consts::TAU;
-            let offset = turn.rem_euclid(1.);
+            let [p] = at;
+            let offset = match gradient {
+                Gradient::Linear { .. } => {
+                    ((p.x - from.x) * along.0 + (p.y - from.y) * along.1) / span
+                }
+                Gradient::Radial(_) => (p.x * p.x + p.y * p.y).sqrt(),
+                Gradient::Conic(_) => (p.y.atan2(p.x) / std::f32::consts::TAU).rem_euclid(1.),
+            };
+            let at = offset.clamp(0., 1.) * RAMP_STEPS as f32;
+            let i = (at as usize).min(RAMP_STEPS - 1);
+            let f = at - i as f32;
+            let (a, b) = (colors[i], colors[i + 1]);
+            let mix: [f32; 4] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * f);
+            let alpha = (mix[3] + 0.5).floor().clamp(0., 255.);
+            let d = dither(ox + dx, oy + dy);
+            let [r, g, b] = [0, 1, 2].map(|k| (mix[k] + d + 0.5).floor().clamp(0., alpha) as u8);
             pixels[(y * tw + x) as usize] =
-                colors[((offset * (STEPS - 1) as f32).round() as usize).min(STEPS - 1)];
+                sk::PremultipliedColorU8::from_rgba(r, g, b, alpha as u8)
+                    .unwrap_or(sk::PremultipliedColorU8::TRANSPARENT);
         }
     }
     Ok(Some(((x0, y0), tile)))
-}
-fn point(point: Point) -> sk::Point {
-    sk::Point::from_xy(point.x, point.y)
 }
 fn path(path: &Path) -> Option<sk::Path> {
     let mut builder = sk::PathBuilder::new();
@@ -3277,47 +3362,28 @@ fn paint_commands<'a>(
         let tile;
         paint.shader = match brush {
             Brush::Solid(c) => sk::Shader::SolidColor(color(*c)),
-            Brush::Linear { start, end, stops } => {
+            Brush::Linear { stops, .. }
+            | Brush::Radial { stops, .. }
+            | Brush::Conic { stops, .. } => {
                 check_stops(stops)?;
-                sk::LinearGradient::new(
-                    point(*start),
-                    point(*end),
-                    premultiplied_stops(stops),
-                    sk::SpreadMode::Pad,
-                    sk::Transform::identity(),
-                )
-                .ok_or_else(|| GpuError("invalid gradient geometry".into()))?
-            }
-            Brush::Radial {
-                transform: placed,
-                stops,
-            } => {
-                check_stops(stops)?;
-                sk::RadialGradient::new(
-                    sk::Point::zero(),
-                    0.,
-                    sk::Point::zero(),
-                    1.,
-                    premultiplied_stops(stops),
-                    sk::SpreadMode::Pad,
-                    affine(**placed),
-                )
-                .ok_or_else(|| GpuError("invalid gradient geometry".into()))?
-            }
-            Brush::Conic {
-                transform: placed,
-                stops,
-            } => {
-                check_stops(stops)?;
-                // tiny-skia has no sweep gradient: its pixels are worked out
-                // over the device pixels the path can reach, and drawn as a
-                // pattern there.
+                let gradient = match brush {
+                    Brush::Linear { start, end, .. } => Gradient::Linear {
+                        start: *start,
+                        end: *end,
+                    },
+                    Brush::Radial { transform, .. } => Gradient::Radial(**transform),
+                    Brush::Conic { transform, .. } => Gradient::Conic(**transform),
+                    _ => unreachable!(),
+                };
+                // Worked out over the device pixels the path can reach
+                // (`gradient_tile`: dithered, as Skia's) and drawn as a
+                // pattern there; tiny-skia has no sweep gradient, nor dither.
                 let reach = match command {
                     Draw::Stroke { style, .. } => style.width.max(0.) * style.miter_limit.max(1.),
                     _ => 0.,
                 };
                 let Some((tile_at, pixels)) =
-                    conic_tile(&path, reach, transform, **placed, stops, (w, h))?
+                    gradient_tile(&path, reach, transform, gradient, stops, (w, h))?
                 else {
                     continue;
                 };
@@ -3728,6 +3794,49 @@ mod gradient_tests {
     }
 
     #[test]
+    fn a_gradient_dithers_as_skia_does_in_phase_with_where_it_lands() {
+        // Black to a grey of 16 over 64 pixels: a quarter of a level a pixel.
+        let ramp = Brush::linear(
+            Point::new(0., 0.),
+            Point::new(64., 0.),
+            stops(&[Color(0, 0, 0, 255), Color(16, 16, 16, 255)]),
+        )
+        .unwrap();
+        let mut canvas = Canvas::new();
+        canvas.fill(
+            Path::rectangle(zgx::scene::Rect::new(0., 0., 64., 16.)),
+            ramp,
+        );
+        let image = rasterize(&canvas, 64., 16., 1.).unwrap();
+        // Each pixel its value plus Skia's offset there, rounded.
+        for y in 0..16 {
+            for x in 0..64 {
+                let value = (x as f32 + 0.5) / 64. * 16.;
+                let expected = (value + dither(x as i32, y as i32) + 0.5).floor() as u8;
+                assert_eq!(at(&image, x, y)[0], expected, "at {x}, {y}");
+            }
+        }
+        // Skia's table, as bytes: its first row.
+        let first: Vec<u8> = (0..8)
+            .map(|x| ((dither(x, 0) + 0.5) * 255.).round() as u8)
+            .collect();
+        assert_eq!(first, [2, 66, 18, 82, 6, 70, 22, 86]);
+        // Over 8 by 8 pixels the pattern adds nothing.
+        let mean: f32 = (0..64).map(|i| dither(i % 8, i / 8)).sum::<f32>() / 64.;
+        assert!(mean.abs() < 0.01, "{mean}");
+        // Placed 3 pixels across and 5 down, its pattern is the page's there.
+        let placed = placed_at((3, 5), || rasterize(&canvas, 64., 16., 1.).unwrap());
+        for y in 0..16 {
+            for x in 0..64 {
+                let value = (x as f32 + 0.5) / 64. * 16.;
+                let expected = (value + dither(x as i32 + 3, y as i32 + 5) + 0.5).floor() as u8;
+                assert_eq!(at(&placed, x, y)[0], expected, "at {x}, {y}");
+            }
+        }
+        assert_ne!(placed.pixels(), image.pixels());
+    }
+
+    #[test]
     fn a_radial_gradient_runs_out_from_its_centre_and_holds_its_last_colour() {
         let circle = Affine::scale(40., 40.).then(Affine::translation(50., 50.));
         let image = filled(Brush::radial(circle, stops(&[RED, BLUE])).unwrap());
@@ -3739,14 +3848,18 @@ mod gradient_tests {
         );
         let half = at(&image, 70, 50);
         assert!(close(half, [125, 0, 130, 255]), "halfway out: {half:?}");
-        assert_eq!(at(&image, 50, 70), half, "the same distance down");
-        assert_eq!(at(&image, 29, 50), half, "or back");
+        // (Dithered: a level either way.)
+        let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
+        assert!(near(at(&image, 50, 70), half), "the same distance down");
+        assert!(near(at(&image, 29, 50), half), "or back");
         assert_eq!(at(&image, 95, 50), [0, 0, 255, 255], "past its edge");
         assert_eq!(at(&image, 0, 0), [0, 0, 255, 255]);
-        // An ellipse half as tall: half its height down is halfway out.
+        // An ellipse half as tall: half its height down is halfway out
+        // (the pixel's centre 10.5 down, 0.525 of the way).
         let ellipse = Affine::scale(40., 20.).then(Affine::translation(50., 50.));
         let image = filled(Brush::radial(ellipse, stops(&[RED, BLUE])).unwrap());
-        assert!(close(at(&image, 50, 60), half), "{:?}", at(&image, 50, 60));
+        let down = at(&image, 50, 60);
+        assert!(close(down, [121, 0, 134, 255]), "{down:?}");
         assert!(close(at(&image, 70, 50), half), "{:?}", at(&image, 70, 50));
         assert_eq!(at(&image, 50, 75), [0, 0, 255, 255]);
     }
@@ -3797,7 +3910,7 @@ mod gradient_tests {
         // Up and left (offset about 0.625): its colour stays red as it fades.
         let faded = at(&image, 30, 30);
         assert!(
-            faded[0] == 255 && faded[1] == 0 && (90..=100).contains(&faded[3]),
+            faded[0] >= 250 && faded[1] == 0 && (90..=100).contains(&faded[3]),
             "{faded:?}"
         );
         assert_eq!(at(&image, 50, 70)[3], 0, "below the clip");

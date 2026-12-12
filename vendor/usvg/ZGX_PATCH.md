@@ -41,3 +41,16 @@ off Chrome on average across such a pane.
 root's `viewBox` (or, without one, its own size, `preserveAspectRatio="none"`;
 a root with no size of its own is drawn unscaled from the corner) maps into
 it (`parser/converter.rs`, `convert_doc`). `None`, the default, is upstream's.
+
+## A root's CSS background
+
+Chrome paints a root `<svg>`'s CSS background (`style="background:#f4f4f5"`)
+over its whole box, behind its content, bands its fitted `viewBox` leaves
+included. usvg read only `background-color`, and filled the view box with it.
+
+`parser/svgtree/parse.rs`: the `background` shorthand sets `background-color`
+too, to the colour among its words (`shorthand_color`) or to transparent.
+`parser/converter.rs`, `convert_doc`: the background fills the viewport (the
+tree's size, mapped back into the view box's space), not only the view box.
+Chrome parity's `svg_view_box`: 0.65, 0.58 and 0.54 mean to 0.21, 0.14 and
+0.10 at 1x, 1.25x and 2x.
