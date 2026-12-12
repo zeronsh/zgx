@@ -2765,44 +2765,43 @@ impl ShapeLine {
     /// finds nothing right to left in). Inlined into each caller: `build`'s
     /// copy for ASCII, whose `bidi` is none, keeps none of the analysis.
     /// Moves each tab's end to the next tab stop, a stop nearer than half
-    /// the width of the font's "0" skipped as Blink skips it
-    /// (`Font::TabWidth`, `TabStopThresholdCh`), so a tab always shows.
+    /// the font's space skipped as Chrome 158's Blink skips it
+    /// (`Font::TabWidth`; a later Chrome's `TabStopThresholdCh` takes half
+    /// a "0"), so a tab always shows.
     #[cold]
     #[inline(never)]
     fn place_tabs(font_system: &mut FontSystem, line: &str, spans: &mut [ShapeSpan], tab_width: u16) {
         let mut x = 0.0;
-        let mut metrics = None;
+        let mut space = None;
         for span in spans.iter_mut() {
             for word in &mut span.words {
                 for glyph in &mut word.glyphs {
                     if line.get(glyph.start..glyph.end) == Some("\t") {
                         // Tabs are shaped as spaces, so they have the x_advance of a space.
-                        let (space, threshold) = *metrics.get_or_insert_with(|| {
+                        // Blink's tab is eight of the font's space width,
+                        // which Skia reads untracked: a tracked font's
+                        // (`trak`) shaped space is narrower.
+                        let space = *space.get_or_insert_with(|| {
                             font_system
                                 .get_font_at(glyph.font_id, glyph.font_weight, glyph.font_optical)
-                                .map_or((glyph.x_advance, 0.0), |font| {
+                                .filter(|font| font.sized())
+                                .map_or(glyph.x_advance, |font| {
                                     let swash = font.as_swash();
-                                    let charmap = swash.charmap();
                                     let coords: Vec<i16> = font
                                         .shaper_instance()
                                         .coords()
                                         .iter()
                                         .map(|coord| coord.to_bits())
                                         .collect();
-                                    let advances = swash.glyph_metrics(&coords).scale(1.0);
-                                    // Blink's tab is eight of the font's space width,
-                                    // which Skia reads untracked: a tracked font's
-                                    // (`trak`) shaped space is narrower.
-                                    let space = match font.sized() {
-                                        true => advances.advance_width(charmap.map(' ')),
-                                        false => glyph.x_advance,
-                                    };
-                                    (space, advances.advance_width(charmap.map('0')) / 2.0)
+                                    swash
+                                        .glyph_metrics(&coords)
+                                        .scale(1.0)
+                                        .advance_width(swash.charmap().map(' '))
                                 })
                         });
                         let tab_x_advance = f32::from(tab_width) * space;
                         let mut tab_stop = (math::floorf(x / tab_x_advance) + 1.0) * tab_x_advance;
-                        if tab_stop - x < threshold {
+                        if tab_stop - x < space / 2.0 {
                             tab_stop += tab_x_advance;
                         }
                         glyph.x_advance = tab_stop - x;

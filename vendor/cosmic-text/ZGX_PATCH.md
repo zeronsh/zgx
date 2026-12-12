@@ -639,6 +639,7 @@ the weight it is instanced at.
 
 ## Tab stops as Chrome's (zgx-cosmic-text 0.20.1)
 
-A tab goes to the next stop at least half a zero's advance past where it
-starts, as Blink's does (a nearer stop is skipped), and a tracked face's
+A tab goes to the next stop at least half a space past where it starts, as
+Chrome 158's Blink does (a nearer stop is skipped; a later Chrome's
+`TabStopThresholdCh` takes half a "0"), and a tracked face's
 stops are measured in its untracked space, as Chrome's tab size is.

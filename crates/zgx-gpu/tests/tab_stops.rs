@@ -1,6 +1,6 @@
-//! A tab ends at the next tab stop as Chrome places it: a stop nearer than
-//! half the font's "0" is skipped for the one after (Blink's
-//! `Font::TabWidth`, `TabStopThresholdCh`), so a tab always shows. zgx
+//! A tab ends at the next tab stop as Chrome 158 places it: a stop nearer
+//! than half the font's space is skipped for the one after (Blink's
+//! `Font::TabWidth`), so a tab always shows. zgx
 //! ended "Size" 0.6 px before a stop at that stop, and drew "Kind" against
 //! it, a whole stop left of Chrome's.
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use zgx_gpu::{GpuRenderer, text::FontData};
 const GEIST: &[u8] = include_bytes!("fonts/GeistVariable-subset.ttf");
 
 #[test]
-fn a_tab_skips_a_stop_nearer_than_half_a_zero() {
+fn a_tab_skips_a_stop_nearer_than_half_a_space() {
     let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
     FontData::new(GEIST.to_vec())
         .unwrap()
@@ -22,8 +22,11 @@ fn a_tab_skips_a_stop_nearer_than_half_a_zero() {
         ..Default::default()
     };
     // The text, and the pen's x at its last word, as Chrome draws 13 px
-    // Geist with `white-space: pre` (stops 26 px apart: 8 spaces).
+    // Geist with `white-space: pre` (stops 26 px apart: 8 spaces). "Readme"
+    // ends 2.4 px before a stop: more than half a space (1.6), less than
+    // half a "0" (4.3), so the stop is kept.
     for (text, x) in [
+        ("Readme\tx", 52.),
         ("Name\tSize\tKind", 104.),
         ("a\tbb\tccc", 52.),
         ("Longer name\t12 KB\tFile", 156.),
