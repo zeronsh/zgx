@@ -6142,6 +6142,9 @@ pub struct GpuRenderer {
     /// Pixelated images' nearest samplers (`image_source`): none until one
     /// draws.
     nearest: Option<Box<NearestBinds>>,
+    /// Images drawn at most half their size (`level_drawn`): none until one
+    /// is.
+    image_levels: Option<Box<ImageLevels>>,
     /// Dashed and dotted outlines (`Scene::outline_style`), rasterized: none
     /// until one draws.
     outlines: Option<Box<OutlineRasters>>,
@@ -6944,6 +6947,7 @@ impl GpuRenderer {
             wide_until: None,
             canvases: Default::default(),
             nearest: None,
+            image_levels: None,
             outlines: None,
             svgs: Default::default(),
             blur_pipelines: None,
@@ -8639,6 +8643,19 @@ impl GpuRenderer {
             nearest.binds.retain(|id, _| self.images.contains_key(id));
             if nearest.binds.is_empty() {
                 self.nearest = None;
+            }
+        }
+        // Levels' views go with their images' textures; with the last, all.
+        if let Some(levels) = &mut self.image_levels {
+            let had = levels.views.len();
+            levels
+                .views
+                .retain(|id, _| self.images.contains_key(&level_image(*id)));
+            if levels.views.len() != had {
+                levels.epoch += 1;
+            }
+            if levels.views.is_empty() {
+                self.image_levels = None;
             }
         }
         // Outlines still dashed or dotted keep their rasters; with the last, all.
@@ -13584,7 +13601,7 @@ impl GpuRenderer {
                 TextureSource::Atlas => true,
                 TextureSource::Layer(id) => self.layers.contains_key(&id),
                 TextureSource::Image(id) | TextureSource::Pixelated(id) => {
-                    self.images.get(&id).is_some_and(|image| image.2.is_some())
+                    self.image_entry(id).is_some_and(|image| image.2.is_some())
                 }
             })
             && (batches.is_empty()
@@ -14217,16 +14234,17 @@ impl GpuRenderer {
                             pass.nearest(matches!(batch.source, TextureSource::Pixelated(_)));
                             let texture = match batch.source {
                                 TextureSource::Image(image) | TextureSource::Pixelated(image) => {
-                                    self.images.get(&image).and_then(|image| image.2.as_ref())
+                                    self.image_entry(image).and_then(|image| image.2.as_ref())
                                 }
                                 TextureSource::Layer(layer) => {
                                     self.layers.get(&layer).map(|layer| &layer.texture)
                                 }
                                 TextureSource::Atlas => None,
                             };
-                            match texture {
-                                Some(texture) => pass.texture(&raw(texture)),
-                                None => pass.texture(&atlas),
+                            match (self.metal_level(batch.source), texture) {
+                                (Some(level), _) => pass.texture(level),
+                                (None, Some(texture)) => pass.texture(&raw(texture)),
+                                (None, None) => pass.texture(&atlas),
                             }
                             sampled = batch.source;
                         }
@@ -14286,16 +14304,17 @@ impl GpuRenderer {
                             pass.nearest(matches!(batch.source, TextureSource::Pixelated(_)));
                             let texture = match batch.source {
                                 TextureSource::Image(image) | TextureSource::Pixelated(image) => {
-                                    self.images.get(&image).and_then(|image| image.2.as_ref())
+                                    self.image_entry(image).and_then(|image| image.2.as_ref())
                                 }
                                 TextureSource::Layer(layer) => {
                                     self.layers.get(&layer).map(|layer| &layer.texture)
                                 }
                                 TextureSource::Atlas => None,
                             };
-                            match texture {
-                                Some(texture) => pass.texture(&raw(texture)),
-                                None => pass.texture(&atlas),
+                            match (self.metal_level(batch.source), texture) {
+                                (Some(level), _) => pass.texture(level),
+                                (None, Some(texture)) => pass.texture(&raw(texture)),
+                                (None, None) => pass.texture(&atlas),
                             }
                             sampled = batch.source;
                         }
@@ -14508,7 +14527,17 @@ impl GpuRenderer {
             TextureSource::Atlas => state.atlas.as_ref(),
             TextureSource::Layer(id) => state.layers.get(&self.layers.get(&id)?.texture),
             TextureSource::Image(id) | TextureSource::Pixelated(id) => {
-                state.textures.get(self.images.get(&id)?.2.as_ref()?)
+                let surface = state.textures.get(self.image_entry(id)?.2.as_ref()?)?;
+                // A level's draw (`level_drawn`): its view from that level.
+                let level = (self.image_levels.as_ref())
+                    .and_then(|levels| levels.views.get(&id))
+                    .map_or(0, |made| made.view_level);
+                if level > 0
+                    && let Some(view) = surface.levels.get(level as usize - 1)
+                {
+                    return Some(view);
+                }
+                Some(surface)
             }
         };
         surface?.srv.as_ref()
@@ -16064,7 +16093,10 @@ impl GpuRenderer {
     fn source_bind(&self, source: TextureSource) -> &wgpu::BindGroup {
         match source {
             TextureSource::Atlas => &self.bind,
-            TextureSource::Image(id) => self.images.get(&id).map_or(&self.bind, |entry| &entry.0),
+            TextureSource::Image(id) => match is_level(id) {
+                false => self.images.get(&id).map_or(&self.bind, |entry| &entry.0),
+                true => self.level_bind(id).unwrap_or(&self.bind),
+            },
             TextureSource::Pixelated(id) => self
                 .nearest
                 .as_ref()
@@ -16533,6 +16565,12 @@ impl GpuRenderer {
         {
             return TextureSource::Pixelated(image);
         }
+        // Drawn from a smaller level than its texture's first (`level_drawn`).
+        if let Some(levels) = &self.image_levels
+            && levels.drawn.0 == image
+        {
+            return TextureSource::Image(levels.drawn.1);
+        }
         TextureSource::Image(image)
     }
     /// A bind group sampling `image`'s texture at its nearest texel, made
@@ -16892,10 +16930,10 @@ impl GpuRenderer {
         // At Chrome's mip level for the size drawn, leaning towards the next
         // as its GPU samples it; pixelated, that level's texels picked
         // nearest, as Chrome scales it.
-        let size = level_size(image.width(), image.height(), drawn);
+        let level = level_size(image.width(), image.height(), drawn);
         let towards = match pixelated {
             true => NEAREST,
-            false => drawn.map_or(0., |drawn| towards_next(size, drawn)),
+            false => drawn.map_or(0., |drawn| towards_next(level, drawn)),
         };
         // Held below its own size for the other kind of draw this frame or
         // before (averaged down, or of its nearest texels: a thumbnail
@@ -16907,17 +16945,182 @@ impl GpuRenderer {
                 entry.3 != (0, 0) && self.images_nearest.contains(&image.id()) != pixelated
             }) {
             true => ((image.width().max(1), image.height().max(1)), 0.),
-            false => (size, towards),
+            false => (level, towards),
         };
-        let shown = self.ensure_image_at(image, size, towards, stats)?;
+        if let Some(levels) = &mut self.image_levels {
+            levels.drawn = (0, 0);
+        }
+        let mut shown = self.ensure_image_at(image, size, towards, stats)?;
         if shown
             && !pixelated
             && let Some(drawn) = drawn
-            && self.image_wants_mips(image, drawn)
         {
-            return self.mip_image(scene, image, stats);
+            if self.image_wants_mips(image, drawn) {
+                shown = self.mip_image(scene, image, stats)?;
+            }
+            // Drawn at half its size or less: from its level (`level_drawn`).
+            if shown && level != (image.width().max(1), image.height().max(1)) {
+                self.level_drawn(image, level);
+            }
         }
         Ok(shown)
+    }
+    /// `image`, drawn from its mip level `size` in size (smaller than it:
+    /// `level_size`), as Chrome uploads the level of an image at least the
+    /// size it is drawn and samples that, half a level down, leaning towards
+    /// the next as Chrome's does (`resample::towards_next`). `image_source`
+    /// draws it from that level (`level_id`) of whatever texture holds the
+    /// image, though a later draw this frame holds it larger (a thumbnail and
+    /// the photo): a view of the texture's mip levels from that level
+    /// (`mip_image`), or the texture, held at that level or with no levels
+    /// (`make_level`). Remembered for the image and size (`ImageLevels::memo`)
+    /// until a texture is replaced: a frame drawing it again as before looks
+    /// nothing up.
+    #[cold]
+    #[inline(never)]
+    fn level_drawn(&mut self, image: &zgx::image::ImageData, size: (u32, u32)) {
+        let device = self.device.clone();
+        let levels = self.image_levels.get_or_insert_with(|| {
+            Box::new(ImageLevels {
+                sampler: device.create_sampler(&image_sampler()),
+                views: FxHashMap::default(),
+                drawn: (0, 0),
+                memo: [(0, (0, 0), 0, 0); LEVEL_MEMO],
+                epoch: 0,
+            })
+        });
+        let slot = image.id() as usize % LEVEL_MEMO;
+        let (memo_image, memo_size, memo_epoch, memo_id) = levels.memo[slot];
+        if memo_image == image.id() && memo_size == size && memo_epoch == levels.epoch {
+            levels.drawn = (image.id(), memo_id);
+            return;
+        }
+        let full = (image.width().max(1), image.height().max(1));
+        let id = level_id(image.id(), halvings(full, size));
+        levels.drawn = (image.id(), id);
+        let Some((_, _, Some(held), _)) = self.images.get(&image.id()) else {
+            return;
+        };
+        if levels.views.get(&id).map(|made| &made.texture) != Some(held) {
+            self.make_level(id, full);
+        }
+        if let Some(levels) = &mut self.image_levels {
+            levels.memo[slot] = (image.id(), size, levels.epoch, id);
+        }
+    }
+    /// The draws of `image` from a level (`level_drawn`) made again for its
+    /// texture, replaced.
+    #[cold]
+    #[inline(never)]
+    fn relevel(&mut self, image: &zgx::image::ImageData) {
+        let Some(levels) = &mut self.image_levels else {
+            return;
+        };
+        // What `level_drawn` remembers was made for the textures before.
+        levels.epoch += 1;
+        let ids: Vec<u64> = (levels.views.keys())
+            .filter(|id| level_image(**id) == image.id())
+            .copied()
+            .collect();
+        let full = (image.width().max(1), image.height().max(1));
+        for id in ids {
+            self.make_level(id, full);
+        }
+    }
+    /// The draw from a level `id` (`level_id`) of an image `full` in size
+    /// made for its texture: a view of its mip levels from that one, or,
+    /// held at that level or smaller, or with no levels, the texture.
+    fn make_level(&mut self, id: u64, full: (u32, u32)) {
+        let Some((base, _, Some(texture), _)) = self.images.get(&level_image(id)) else {
+            return;
+        };
+        let (texture, base) = (texture.clone(), base.clone());
+        let held = halvings(full, (texture.width(), texture.height()));
+        let level = (id >> LEVEL_SHIFT) as u32;
+        let Some(levels) = self.image_levels.as_mut() else {
+            return;
+        };
+        let view_level = level.saturating_sub(held);
+        if view_level == 0 || view_level >= texture.mip_level_count() {
+            levels.views.insert(
+                id,
+                ImageLevel {
+                    bind: base,
+                    texture,
+                    #[cfg(target_os = "macos")]
+                    metal: None,
+                    #[cfg(d3d11)]
+                    view_level: 0,
+                },
+            );
+            return;
+        }
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            base_mip_level: view_level,
+            ..Default::default()
+        });
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("image level"),
+            layout: &self.context.inner.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&levels.sampler),
+                },
+            ],
+        });
+        #[cfg(target_os = "macos")]
+        let metal = metal_frame::level_view(&texture, view_level);
+        levels.views.insert(
+            id,
+            ImageLevel {
+                bind,
+                texture,
+                #[cfg(target_os = "macos")]
+                metal,
+                #[cfg(d3d11)]
+                view_level,
+            },
+        );
+    }
+    /// The texture entry of `id`: an image's, or, for a level's draw
+    /// (`level_drawn`), its image's: for the frames Metal and Direct3D 11
+    /// draw directly, which bind its texture.
+    #[cfg(any(target_os = "macos", d3d11))]
+    fn image_entry(&self, id: u64) -> Option<&ImageTexture> {
+        self.images.get(&match is_level(id) {
+            true => level_image(id),
+            false => id,
+        })
+    }
+    /// The bind group of a level's draw (`level_drawn`).
+    #[cold]
+    fn level_bind(&self, id: u64) -> Option<&wgpu::BindGroup> {
+        let made = self
+            .image_levels
+            .as_ref()
+            .and_then(|levels| levels.views.get(&id));
+        (made.map(|made| &made.bind))
+            .or_else(|| self.images.get(&level_image(id)).map(|entry| &entry.0))
+    }
+    /// Metal's view of a level's draw (`level_drawn`), if `source` is one.
+    #[cfg(target_os = "macos")]
+    fn metal_level(
+        &self,
+        source: TextureSource,
+    ) -> Option<&objc2::runtime::ProtocolObject<dyn objc2_metal::MTLTexture>> {
+        let TextureSource::Image(id) = source else {
+            return None;
+        };
+        if !is_level(id) {
+            return None;
+        }
+        let levels = self.image_levels.as_ref()?;
+        levels.views.get(&id)?.metal.as_deref()
     }
     /// Whether `image`, drawn at `drawn` device pixels, is held in a texture
     /// of one level over √2 times that on both sides: one GPU sampling would
@@ -17468,13 +17671,9 @@ impl GpuRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.device.create_sampler(
-                        &wgpu::SamplerDescriptor {
-                            mag_filter: wgpu::FilterMode::Linear,
-                            min_filter: wgpu::FilterMode::Linear,
-                            ..Default::default()
-                        },
-                    )),
+                    resource: wgpu::BindingResource::Sampler(
+                        &self.device.create_sampler(&image_sampler()),
+                    ),
                 },
             ],
         });
@@ -17492,6 +17691,9 @@ impl GpuRenderer {
             .insert(image.id(), (bind, bytes, Some(texture), held_size));
         self.image_holders.insert(image.id(), image.holders());
         self.image_drawn.insert(image.id(), self.image_frame);
+        if self.image_levels.is_some() {
+            self.relevel(image);
+        }
         Ok(())
     }
     /// Premultiplied RGBA texels, `texture`'s size, to its first level, and
@@ -22341,6 +22543,71 @@ fn background_quad(
 struct NearestBinds {
     sampler: wgpu::Sampler,
     binds: FxHashMap<u64, (wgpu::BindGroup, wgpu::Texture)>,
+}
+/// Images drawn at most half their size (`GpuRenderer::level_drawn`): the
+/// draw from each level, by `level_id`, and the last readied, for
+/// `image_source`.
+struct ImageLevels {
+    sampler: wgpu::Sampler,
+    views: FxHashMap<u64, ImageLevel>,
+    /// The image `ensure_shown_image` readied last and the id of the level
+    /// it is drawn from (none: `(0, 0)`).
+    drawn: (u64, u64),
+    /// The level id `level_drawn` chose for an image and level size, at
+    /// `epoch`: a slot an image, by its id.
+    memo: [(u64, (u32, u32), u64, u64); LEVEL_MEMO],
+    /// Moved on as a texture is replaced or a view goes: what `memo` holds
+    /// from before is chosen again.
+    epoch: u64,
+}
+/// `ImageLevels::memo`'s slots.
+const LEVEL_MEMO: usize = 64;
+/// A draw from a level of an image (`ImageLevels`): a view of its
+/// texture's mip levels from that one, or its texture's own bind group.
+struct ImageLevel {
+    bind: wgpu::BindGroup,
+    /// The texture viewed, to tell when the image's is replaced.
+    texture: wgpu::Texture,
+    #[cfg(target_os = "macos")]
+    metal: Option<objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLTexture>>>,
+    /// Its first level in its texture (Direct3D 11 binds the view from it,
+    /// `d3d11_frame::Surface::levels`); 0: the texture.
+    #[cfg(d3d11)]
+    view_level: u32,
+}
+/// Where a level's draw keeps its level in its image's id (`level_id`):
+/// image ids count up from 1, far below.
+const LEVEL_SHIFT: u32 = 56;
+/// The id a draw of `image` from mip `level` samples (`ImageLevels`).
+fn level_id(image: u64, level: u32) -> u64 {
+    image | (level as u64) << LEVEL_SHIFT
+}
+/// How many times `full` halves (rounding up) and stays at least `to`.
+fn halvings(full: (u32, u32), to: (u32, u32)) -> u32 {
+    let (mut w, mut h, mut n) = (full.0, full.1, 0);
+    while (w, h) != (1, 1) && w.div_ceil(2) >= to.0 && h.div_ceil(2) >= to.1 {
+        (w, h, n) = (w.div_ceil(2), h.div_ceil(2), n + 1);
+    }
+    n
+}
+/// Whether `id` is a level's draw (`level_id`), not an image's (counted
+/// from 1) nor one of the ids past them (`EFFECT_ATLAS`, `TILE_ATLAS`).
+fn is_level(id: u64) -> bool {
+    (id >> LEVEL_SHIFT).wrapping_sub(1) < 15
+}
+/// The image a level's draw is of (`level_id`).
+fn level_image(id: u64) -> u64 {
+    id & ((1 << LEVEL_SHIFT) - 1)
+}
+/// Images' sampler: bilinear, and between mip levels too, as Chrome's
+/// (`resample::towards_next`).
+fn image_sampler() -> wgpu::SamplerDescriptor<'static> {
+    wgpu::SamplerDescriptor {
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        ..Default::default()
+    }
 }
 /// Dashed and dotted outlines' rasters (`GpuRenderer::styled_outline`):
 /// a cache and textures of their own, by node, apart from its decoration's.

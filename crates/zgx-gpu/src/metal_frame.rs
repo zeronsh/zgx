@@ -592,7 +592,7 @@ impl MetalFrame {
     fn nearest_pipeline(&self, shading: Shading) -> Option<Pipeline> {
         let pipelines = self.nearest.get_or_init(|| {
             let source = DRAW_MSL
-                .replace("mip_filter::nearest", "mip_filter::none")
+                .replace("mip_filter::linear", "mip_filter::none")
                 .replace("filter::linear", "filter::nearest");
             let draw = Library::translated(&self.device, &source, Kind::Quads).ok()?;
             let pipeline = |vertex: &str, fragment: &str, blend: Blend| {
@@ -1256,6 +1256,29 @@ fn entry_points(translated: &str) -> std::collections::HashMap<String, String> {
 const DRAW_MSL: &str = include_str!("draw.metal");
 const COPY_MSL: &str = include_str!("copy_offset.metal");
 
+/// A view of `texture`'s mip `level` and those below it, for an image
+/// drawn from that level (`GpuRenderer::level_drawn`); none off Metal.
+pub(crate) fn level_view(
+    texture: &wgpu::Texture,
+    level: u32,
+) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
+    // SAFETY: The guard is dropped before this returns; the view retains
+    // the texture it views.
+    let hal = unsafe { texture.as_hal::<wgpu::hal::api::Metal>() }?;
+    let raw = hal.raw_handle();
+    let levels =
+        objc2_foundation::NSRange::new(level as usize, raw.mipmapLevelCount() - level as usize);
+    // SAFETY: A 2D texture of one slice, `level` one of its levels.
+    unsafe {
+        raw.newTextureViewWithPixelFormat_textureType_levels_slices(
+            raw.pixelFormat(),
+            raw.textureType(),
+            levels,
+            objc2_foundation::NSRange::new(0, 1),
+        )
+    }
+}
+
 /// `DRAW_MSL` and `COPY_MSL` compiled when zgx was built (build.rs, with
 /// Xcode's Metal toolchain), and the hashes of the sources they were built
 /// from: a launch whose shader cache misses loads them instead of compiling
@@ -1411,9 +1434,10 @@ fn translate(
             border_color: naga::back::msl::sampler::BorderColor::TransparentBlack,
             mag_filter: naga::back::msl::sampler::Filter::Linear,
             min_filter: naga::back::msl::sampler::Filter::Linear,
-            // An image drawn smaller than it is held samples the level
-            // nearest its size (`GpuRenderer::mip_image`); others have one.
-            mip_filter: Some(naga::back::msl::sampler::Filter::Nearest),
+            // An image drawn smaller than it is held samples between the
+            // levels about its size (`GpuRenderer::mip_image`, half a level
+            // down, from its own level's view: `level_view`); others have one.
+            mip_filter: Some(naga::back::msl::sampler::Filter::Linear),
             lod_clamp: None,
             max_anisotropy: None,
             compare_func: naga::back::msl::sampler::CompareFunc::Never,

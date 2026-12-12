@@ -34,6 +34,12 @@
 //! whose full-size background, reaching into its corners, changes colour
 //! every tick, over rows of content: the whole card repaints each frame, as
 //! a settings page's does.
+//!
+//! `ZGX_MODE=images`: four 1024×768 photos, each drawn at 320×240 and as
+//! twelve 80×60 thumbnails over them (held with mip levels; at 2x each draw
+//! samples between two, 1.6 times a level smaller than its level), all moved
+//! a pixel every tick: every frame samples every image again. `LAYERS`
+//! draws them all that many times over, a few points apart.
 use std::hash::{Hash, Hasher};
 use zgx::widgets::Ui;
 use zgx_gpu::GpuRenderer;
@@ -64,7 +70,8 @@ fn main() {
     let animate = zgx::env::var("ZGX_MODE").as_deref() == Ok("animate");
     let fade = zgx::env::var("ZGX_MODE").as_deref() == Ok("fade");
     let card = zgx::env::var("ZGX_MODE").as_deref() == Ok("card");
-    let (width, height) = if animate || fade || card {
+    let images = zgx::env::var("ZGX_MODE").as_deref() == Ok("images");
+    let (width, height) = if animate || fade || card || images {
         (960., 720.)
     } else {
         (heavy::WIDTH, heavy::HEIGHT)
@@ -96,6 +103,8 @@ fn main() {
         faded_cards(&ui, env("CARDS", 20), env("ROWS", 0) != 0, scale)
     } else if card {
         rounded_card(&ui)
+    } else if images {
+        photos(&ui)
     } else if animate {
         let clock = ui.signal(0_f32);
         ui.mount(animation_view::animation(clock.clone()));
@@ -413,4 +422,58 @@ fn rounded_card(ui: &Ui) -> (String, Advance) {
             .set_kind(background, NodeKind::Rect(Color(grey, grey, grey + 2, 255)));
     };
     ("Card".into(), Box::new(advance))
+}
+
+fn photos(ui: &Ui) -> (String, Advance) {
+    use std::sync::Arc;
+    use zgx::image::ImageData;
+    use zgx::scene::{Layout, NodeKind, Style, Transform};
+    let mut scene = ui.scene.borrow_mut();
+    let root = scene.root();
+    scene.set_kind(root, NodeKind::Container(Layout::Overlay));
+    let all = scene.append(root, NodeKind::Container(Layout::Overlay), Style::default());
+    let photos: Vec<Arc<ImageData>> = (0..4_u32)
+        .map(|i| {
+            let pixels: Vec<u8> = (0..1024 * 768_u32)
+                .flat_map(|p| {
+                    let (x, y) = (p % 1024, p / 1024);
+                    let wave = ((x * 7 + y * 3 + i * 50) % 256) as u8;
+                    [wave, (x ^ y) as u8, ((x + i * 64) / 4) as u8, 255]
+                })
+                .collect();
+            Arc::new(ImageData::new(1024, 768, pixels).unwrap())
+        })
+        .collect();
+    let mut place = |photo: &Arc<ImageData>, (x, y, w, h): (f32, f32, f32, f32)| {
+        let node = scene.append(
+            all,
+            NodeKind::Image(photo.clone()),
+            Style {
+                width: Some(w),
+                height: Some(h),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(node, Transform { x, y });
+    };
+    // `LAYERS` times over (1 by default), each a few points on.
+    for layer in 0..env("LAYERS", 1_usize) {
+        let on = layer as f32 * 3.;
+        for (i, photo) in photos.iter().enumerate() {
+            let (x, y) = ((i % 2) as f32 * 440. + 40., (i / 2) as f32 * 340. + 20.);
+            place(photo, (x + on, y + on, 320., 240.));
+        }
+        for at in 0..48 {
+            let (x, y) = ((at % 8) as f32 * 118. + 8., (at / 8) as f32 * 118. + 8.);
+            place(&photos[at % 4], (x + on, y + on, 80., 60.));
+        }
+    }
+    drop(scene);
+    let advance = move |ui: &Ui, tick: usize| {
+        let x = (tick % 2) as f32;
+        ui.scene
+            .borrow_mut()
+            .set_transform(all, Transform { x, y: 0. });
+    };
+    ("Images".into(), Box::new(advance))
 }
