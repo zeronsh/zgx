@@ -26,7 +26,7 @@ macro_rules! wgsl {
 /// module, or what it becomes) with its words as `wgsl!` writes them
 /// (`typed`), so it matches and joins what `wgsl!` gives.
 macro_rules! wgsl_text {
-    ($text:literal) => {{
+    ($text:expr) => {{
         const SOURCE: &[u8] = $text.as_bytes();
         const LEN: usize = $crate::wgsl::typed(SOURCE, 0, SOURCE.len(), &mut [], 0);
         const TEXT: [u8; LEN] = {
@@ -40,6 +40,26 @@ macro_rules! wgsl_text {
         };
         STR
     }};
+}
+
+/// draw.wgsl's line drawing a box shadow's edge, and what `Shading::Sharp`'s
+/// module makes it (`sharp_of`), as written: each `wgsl_text!` gives as
+/// `wgsl!` writes it. Its edge antialiased over a device pixel, as
+/// Chrome's is, where sigma is the least (a sharp shadow).
+pub(crate) const SHARP_SHADOW_LINE: (&str, &str) = (
+    "     color.a*=0.5-0.5*e;\n",
+    "     color.a*=select(0.5-0.5*e,saturate(0.5-distance*viewport.z),v.shape.z<.0015);\n",
+);
+
+/// `Shading::Sharp`'s module: `draw` (draw.wgsl as `wgsl!` gives it), its
+/// shadow `line` made `sharp` (`SHARP_SHADOW_LINE`, as `wgsl_text!` gives
+/// them), and nothing else. Made at build time too (build.rs parses it).
+pub(crate) fn sharp_of(draw: &str, line: &str, sharp: &str) -> String {
+    assert!(
+        draw.matches(line).count() == 1,
+        "draw.wgsl's shadow line: {line}"
+    );
+    draw.replace(line, sharp)
 }
 
 /// `source` (WGSL) line by line, each without its `//` comment and the
