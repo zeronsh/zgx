@@ -13383,13 +13383,36 @@ impl Scene {
         };
         let painted = self.painted_of(id, node, bounds, node.effects.blur_radius);
         self.damage_within(painted, own);
-        // Its children damage within `clip`, and what a child paints lies in
-        // its ink (`Node::ink`): one whose ink misses `clip` damages nothing,
-        // nor anything it holds, as the paint walks skip it. A column
-        // moving behind a clip walks the rows in view, not all of them.
-        let Some(reach) = clip else {
-            return;
-        };
+        // A long list of children behind a clip (a column moving behind
+        // one): those in view, apart, so every other node walks its
+        // children as it did.
+        if let Some(reach) = clip
+            && self.children_raw(self.tree_node(id)).len() >= SEARCHED_CHILDREN
+        {
+            return self.damage_children_in_view(id, transform, clip, reach, level);
+        }
+        // `id`, looked up above in this walk: `tree_node`.
+        for index in 0..self.children_raw(self.tree_node(id)).len() {
+            let child = self.children_raw(self.tree_node(id))[index];
+            crate::deep(level + 1, || {
+                self.damage_subtree_in::<true>(child, transform, clip, level + 1)
+            });
+        }
+    }
+    /// `damage_subtree_in`'s walk of `id`'s children, at least
+    /// `SEARCHED_CHILDREN` of them, within `clip` (`reach`): what a child
+    /// paints lies in its ink (`Node::ink`), so one whose ink misses `reach`
+    /// damages nothing, nor anything it holds, as the paint walks skip it.
+    /// A column moving behind a clip walks the rows in view, not all of them.
+    #[inline(never)]
+    fn damage_children_in_view(
+        &mut self,
+        id: NodeId,
+        transform: Transform,
+        clip: Option<Rect>,
+        reach: Rect,
+        level: u32,
+    ) {
         for index in self.damaged_children(id, transform, reach) {
             // `id`, looked up above in this walk: `tree_node`.
             let child = self.children_raw(self.tree_node(id))[index];
@@ -13412,11 +13435,11 @@ impl Scene {
         held.bounds_valid.get() & INK_VALID != 0
             && !(held.ink.get()).is_some_and(|ink| ink.translated(transform).intersects(reach))
     }
-    /// Of `id`'s children, as positions in its list, those a damage walk at
-    /// `transform` (its ancestors' translation and its own) looks at within
-    /// `reach`: where many run down in order, those `searched` finds; all
-    /// of them otherwise.
-    #[inline(never)]
+    /// Of `id`'s children (`SEARCHED_CHILDREN` or more), as positions in
+    /// its list, those a damage walk at `transform` (its ancestors'
+    /// translation and its own) looks at within `reach`: where they run
+    /// down in order, those `searched` finds; all of them otherwise.
+    #[inline(always)]
     fn damaged_children(
         &self,
         id: NodeId,
@@ -13425,9 +13448,6 @@ impl Scene {
     ) -> std::ops::Range<usize> {
         let node = self.tree_node(id);
         let all = self.children_raw(node);
-        if all.len() < SEARCHED_CHILDREN {
-            return 0..all.len();
-        }
         let found = self.searched(id, node, all, transform, reach);
         // A run of `all`: where it starts in it.
         let first = (found.as_ptr() as usize - all.as_ptr() as usize) / size_of::<NodeId>();
