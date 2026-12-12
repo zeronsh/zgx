@@ -2187,6 +2187,17 @@ fn shadow_hole_radius(own: [f32; 4], corners: [f32; 4]) -> f32 {
         .filter(|(_, shadow)| *shadow <= 0.)
         .fold(0., |most, (own, _)| most.max(*own))
 }
+/// A text keeping its words whole's own clip (`FontFeatures::keep_words`): a
+/// word wider than its line runs out of its box's sides, as CSS's
+/// `overflow-wrap: normal` lets it, within `clip` (its ancestors'); its box
+/// still cuts above and below. (The scene's ink of it holds its lines as
+/// laid out, so their damage repaints them.)
+#[cold]
+#[inline(never)]
+fn overflowing_words(clip: Rect, bounds: Rect) -> Rect {
+    let rows = Rect::new(clip.x, bounds.y, clip.width, bounds.height);
+    clip.intersection(rows).unwrap_or_default()
+}
 /// A shadowed text's clip: `clip` (its ancestors') over its box and where
 /// its shadows paint, each its box moved by the shadow's offset and grown by
 /// three sigmas (as the scene counts their damage). Its own clip, `own`,
@@ -12265,6 +12276,9 @@ impl GpuRenderer {
         ranges.clear();
         // The open range's text, if one: its spare room, if it changes.
         let mut text = None;
+        // Whether any text could keep its words whole, asked once, not per
+        // text (`FontFeatures::keep_words`).
+        let words_kept = zgx::text_layout::FontFeatures::words_kept_anywhere();
         // Each band phase's items (bands.rs) in its texture's points, then
         // the frame's: one loop, the draws told apart where each phase ends.
         let (frame_items, frame_viewport, origin) = (items, viewport, self.layer_origin);
@@ -12318,7 +12332,10 @@ impl GpuRenderer {
                     && matches!(item.kind, NodeKind::Text { .. } | NodeKind::RichText { .. })
                 {
                     let clip = item.clip.unwrap_or(viewport);
-                    let own = clip.intersection(item.bounds).unwrap_or_default();
+                    let mut own = clip.intersection(item.bounds).unwrap_or_default();
+                    if words_kept && item.font.features.keep_words() {
+                        own = overflowing_words(clip, item.bounds);
+                    }
                     match scene.has_text_shadows() {
                         true => shadowed(scene, item.id, item.bounds, clip, own, &mut own_clip),
                         false => own,
