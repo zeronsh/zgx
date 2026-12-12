@@ -51,3 +51,7 @@ pub use script::{Script, compositions_of};
 #[cfg(feature = "render")]
 pub use stage::{Stage, StageOptions};
 pub use timing::{Ticks, Timing};
+/// A font file a stage's text may name ([`StageOptions::fonts`]).
+#[cfg(feature = "render")]
+#[doc(hidden)]
+pub use zgx_gpu::text::FontData;

@@ -687,6 +687,35 @@ stage_settle :: proc(s: ^Video_Stage) {
 	defer video_leave(&s.run)
 	zgx_video_stage_settle(s.raw)
 }
+// The GPU stages and films draw with, `done` told once it's there (or why
+// not: `err`, temporary): on the desktop at once; in a page (the library's
+// `video-render`), the device the page asks the browser for, once given.
+// A page's stages and films are made after.
+video_gpu_then :: proc(done: proc(err: string)) {
+	video_calls()
+	then := new_clone(Written_Then{done = done, allocator = context.allocator})
+	zgx_video_gpu_then(written_then_done, written_then_error, then, nil)
+}
+// `stage_draw`, `done` told once drawn into `out` (or why not: `err`,
+// temporary) rather than returned: in a page (`video-render`), at its
+// later turns, the stage's view built only while it draws; on the desktop,
+// before it returns. `s` and `out` stay live, and `s` unused, until then.
+stage_draw_then :: proc(s: ^Video_Stage, out: []u8, done: proc(err: string)) {
+	video_calls()
+	then := new_clone(Written_Then{done = done, allocator = context.allocator})
+	zgx_video_stage_draw_then(s.raw, raw_data(out), uint(len(out)), video_view_enter, drawn_then_done, drawn_then_error, &s.run, then)
+}
+// `film_draw`, told as `stage_draw_then` tells.
+film_draw_then :: proc(f: ^Video_Film, frame: int, out: []u8, done: proc(err: string), hold_timeout: f64 = 60) {
+	video_calls()
+	then := new_clone(Written_Then{done = done, allocator = context.allocator})
+	zgx_video_film_draw_then(f.raw, u64(max(frame, 0)), hold_timeout, raw_data(out), uint(len(out)), video_view_enter, drawn_then_done, drawn_then_error, &f.stage.run, then)
+}
+// A draw's `done`, given as `user` (`data` is the run it enters).
+@(private)
+drawn_then_done :: proc "c" (_, user: rawptr) {written_then_done(user, nil)}
+@(private)
+drawn_then_error :: proc "c" (_, user: rawptr, at: [^]u8, len: uint) {written_then_error(user, nil, at, len)}
 // Draws the frame it stands at into `out` (RGBA, premultiplied, `width *
 // height * 4` bytes as `stage_pixel_size` measures).
 stage_draw :: proc(s: ^Video_Stage, out: []u8) -> string {

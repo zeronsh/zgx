@@ -11,9 +11,12 @@
 //! decoded, mixed and analysed for drawing, captions, and a player of a
 //! script's compositions for any app (`zgx_video_player_*`).
 //!
-//! In a page (`page`) there's no GPU to draw frames with and no disk:
-//! what draws or writes them (`desktop`) isn't there. Its scripts and
-//! sounds are the app's files, and its player is a live preview.
+//! In a page (`page`) its scripts and sounds are the app's files, and its
+//! player is a live preview. With `video-render` it draws frames through
+//! the browser's WebGPU at its turns: renders, stills (`export`), stages
+//! and films (`stage`), each told rather than waited for (`_then`). The
+//! encoder of files on the disk and a script followed as it's saved stay
+//! the desktop's (`desktop`).
 use crate::{
     bytes,
     platform::{RawStr, TextFn},
@@ -42,6 +45,10 @@ pub use page::*;
 mod render;
 #[cfg(any(not(target_arch = "wasm32"), feature = "video-render"))]
 pub use render::*;
+#[cfg(any(not(target_arch = "wasm32"), feature = "video-render"))]
+mod stage;
+#[cfg(any(not(target_arch = "wasm32"), feature = "video-render"))]
+pub use stage::*;
 #[cfg(all(target_arch = "wasm32", feature = "video-render"))]
 mod export;
 #[cfg(all(target_arch = "wasm32", feature = "video-render"))]
