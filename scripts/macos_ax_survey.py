@@ -18,6 +18,12 @@ zgx.json, and prints, control by control, where they differ.
 
 With `--check`, zgx's window alone, each check asserting what AppKit's
 control gives (exit 1 on a failure):
+  attributes  No element tells what AppKit's controls leave out: an unknown
+            subrole or orientation, empty bounds, requirement, selected
+            children or linked elements, a placeholder off a text field, a
+            value it hasn't, text attributes off text, a settable value or
+            selection on a button, check box or radio button (before, every
+            element had all of them).
   stepper   The stepper steps as an NSStepper does: AXIncrement and
             AXDecrement, the increment moving it from 3 to 4 with an
             AXValueChanged (before, no actions: VoiceOver's VO-Up did nothing).
@@ -284,7 +290,51 @@ def check_heading(zgx):
     return failures
 
 
-CHECKS = {"font": check_font, "heading": check_heading, "menu": check_menu, "secure": check_secure, "stepper": check_stepper,
+TEXT_PARAMETERIZED = {"AXAttributedStringForRange", "AXLineForIndex", "AXRTFForRange", "AXRangeForIndex",
+                      "AXRangeForLine", "AXRangeForPosition", "AXStringForRange", "AXStyleRangeForIndex"}
+
+
+def check_attributes(zgx):
+    """No element tells what AppKit's controls leave out: an unknown
+    subrole or orientation, empty bounds, a requirement it lacks, empty
+    selected children or linked elements, a placeholder off a text field, a
+    value it hasn't, text attributes off text; a button's, check box's or
+    radio button's value and selection aren't settable."""
+    failures = []
+    for element in zgx["elements"]:
+        a, name = element["attributes"], element["label"]
+        spurious = []
+        if a.get("AXSubrole") == "AXUnknown":
+            spurious.append("AXSubrole AXUnknown")
+        if a.get("AXOrientation") == "AXUnknownOrientation":
+            spurious.append("AXUnknownOrientation")
+        for key in ("AXMinValue", "AXMaxValue", "AXValue"):
+            if key in a and a[key] is None and a.get("AXRole") not in ("AXTextField", "AXTextArea", "AXComboBox"):
+                spurious.append(f"{key} None")
+        if "AXRequired" in a and not a["AXRequired"]:
+            spurious.append("AXRequired false")
+        for key in ("AXSelectedChildren", "AXLinkedUIElements"):
+            if key in a and not a[key]:
+                spurious.append(f"{key} empty")
+        # AppKit's own labels (an NSTextField, the title bar's) tell an empty one.
+        if "AXPlaceholderValue" in a and a.get("AXRole") not in ("AXTextField", "AXComboBox", "AXStaticText") and not a["AXPlaceholderValue"]:
+            spurious.append("AXPlaceholderValue")
+        # A secure field tells no text, yet has AXBoundsForRange and
+        # AXReplaceRangeWithText as an NSSecureTextField does (`secure`).
+        if TEXT_PARAMETERIZED & set(element["parameterized"]) and not element.get("text") and a.get("AXRole") != "AXTextField":
+            spurious.append("text parameterized attributes")
+        if a.get("AXRole") in ("AXButton", "AXCheckBox", "AXRadioButton"):
+            settable = {"AXValue", "AXSelected"} & set(element["settable"])
+            if settable:
+                spurious.append(f"settable {sorted(settable)}")
+            if a.get("AXRole") == "AXRadioButton" and "AXSelected" in a:
+                spurious.append("AXSelected")
+        if spurious:
+            failures.append(f"{name}: {', '.join(spurious)}")
+    return failures
+
+
+CHECKS = {"attributes": check_attributes, "font": check_font, "heading": check_heading, "menu": check_menu, "secure": check_secure, "stepper": check_stepper,
           "text": check_text}
 
 
