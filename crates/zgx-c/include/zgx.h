@@ -139,6 +139,12 @@ const void *zgx_computed_int_new(const zgx_runtime *runtime, zgx_compute_int f, 
 const void *zgx_computed_num_new(const zgx_runtime *runtime, zgx_compute_num f, void *data, void *user);
 const void *zgx_computed_bool_new(const zgx_runtime *runtime, zgx_compute_bool f, void *data, void *user);
 void zgx_computed_release(const void *state);
+/* A state following source once it has stayed unchanged for ms (every: told
+ * at each rest, even at the value it held); released by zgx_computed_release. */
+const void *zgx_debounced_int(const zgx_runtime *runtime, const void *source, double ms, bool every);
+const void *zgx_debounced_num(const zgx_runtime *runtime, const void *source, double ms, bool every);
+const void *zgx_debounced_bool(const zgx_runtime *runtime, const void *source, double ms, bool every);
+const void *zgx_debounced_str(const zgx_runtime *runtime, const void *source, double ms, bool every);
 
 const void *zgx_recipe_new(const zgx_recipe *recipe);
 void zgx_recipe_release(const void *recipe);
@@ -176,6 +182,7 @@ void zgx_app_render(zgx_app *app, zgx_view *view);
 #define ZGX_REMOVE 5
 #define ZGX_WRAP 6
 typedef struct zgx_text_out zgx_text_out;
+typedef struct zgx_items_out zgx_items_out;
 typedef zgx_view *(*zgx_build)(void *data, void *user);
 /* Called once, as what holds data and user is taken back or the runtime ends. */
 typedef void (*zgx_free)(void *data, void *user);
@@ -186,6 +193,10 @@ typedef bool (*zgx_filter_bool_fn)(void *data, void *user, bool value);
 typedef double (*zgx_filter_number_fn)(void *data, void *user, double value);
 /* Whether the element's handler runs, with what it was called with. */
 typedef bool (*zgx_filter_handler_fn)(void *data, void *user);
+/* A list's words as they are (a native tree's list's items, keys or places
+ * from 0; a script's list's numbers, or its items' places from 0);
+ * zgx_items_out_set gives those that show, in order. */
+typedef void (*zgx_filter_items_fn)(void *data, void *user, const uint64_t *words, size_t n, zgx_items_out *out);
 
 uint64_t zgx_owner_new(const zgx_runtime *runtime, const uint8_t *name, size_t len);
 int32_t zgx_contribute(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len, uint32_t place,
@@ -206,6 +217,9 @@ int32_t zgx_filter_number(const zgx_runtime *runtime, uint64_t owner, const uint
 int32_t zgx_filter_handler(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len,
 	const uint8_t *prop, size_t prop_len, int32_t priority, zgx_filter_handler_fn f, void *data, void *user, zgx_free free);
 void zgx_text_out_set(zgx_text_out *out, const uint8_t *text, size_t len);
+int32_t zgx_filter_items(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len, int32_t priority,
+	zgx_filter_items_fn f, void *data, void *user, zgx_free free);
+void zgx_items_out_set(zgx_items_out *out, const uint64_t *words, size_t n);
 int32_t zgx_retract(const zgx_runtime *runtime, uint64_t owner);
 
 /* Runs f(data, user) on the app's UI thread at its next turn, from any

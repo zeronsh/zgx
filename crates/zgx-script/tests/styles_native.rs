@@ -8,7 +8,10 @@ use zgx::canvas::GradientStop;
 use zgx::decoration::Background;
 use zgx::scene::{BoxShadow, Color, NodeId, NodeKind, QuadStyle, Transform};
 use zgx::widgets::Ui;
-use zgx_script::native::{RawNode, RawProp, RawShadow, RawStop, RawTree, kind, prop_names, tag};
+use zgx_script::native::{
+    RawBackgroundLayer, RawNode, RawProp, RawShadow, RawStop, RawStr, RawTree, kind, prop_names,
+    tag,
+};
 
 fn style(name: &str) -> u16 {
     prop_names().position(|n| n == name).expect(name) as u16
@@ -188,5 +191,178 @@ fn gradients_and_shadows_from_arrays_reach_the_scene() {
             cast[0].color
         ),
         (2., 4., 3., shadow.color)
+    );
+}
+
+/// `bg_layers` as Odin gives them: a gradient layer with its own size and
+/// repeat reaches the scene; an image by path is left out, as a native
+/// tree's `bg_image` is.
+#[test]
+fn background_layers_from_arrays_reach_the_scene() {
+    use zgx::decoration::{
+        BackgroundAttachment, BackgroundRepeat, BackgroundSize, LayerLength, LayerPaint, Repeat,
+    };
+    let stops = [
+        RawStop {
+            offset: 0.,
+            rgba: 0xff0000ff,
+        },
+        RawStop {
+            offset: 1.,
+            rgba: 0x0000ffff,
+        },
+    ];
+    let none = RawStr::of("");
+    let layers = [
+        RawBackgroundLayer {
+            angle: 90.,
+            stops: stops.as_ptr(),
+            stop_count: stops.len(),
+            bg_image: none,
+            bg_size: RawStr::of("10px 10px"),
+            bg_position: none,
+            bg_repeat: RawStr::of("repeat-x"),
+            bg_clip: none,
+            bg_origin: none,
+            bg_attachment: RawStr::of("fixed"),
+        },
+        RawBackgroundLayer {
+            angle: 0.,
+            stops: std::ptr::null(),
+            stop_count: 0,
+            bg_image: RawStr::of("missing.png"),
+            bg_size: none,
+            bg_position: none,
+            bg_repeat: none,
+            bg_clip: none,
+            bg_origin: none,
+            bg_attachment: none,
+        },
+    ];
+    let props = [
+        array("bg_layers", tag::LAYERS, &layers),
+        num("w", 40.),
+        num("h", 20.),
+    ];
+    let nodes = [RawNode {
+        kind: kind::DIV,
+        flags: 0,
+        props: 0,
+        props_len: props.len() as u32,
+        kids: 0,
+        kids_len: 0,
+    }];
+    let raw = RawTree {
+        nodes: nodes.as_ptr(),
+        nodes_len: nodes.len(),
+        props: props.as_ptr(),
+        props_len: props.len(),
+        kids: std::ptr::null(),
+        kids_len: 0,
+    };
+    let mut ui = Ui::new(400., 300.);
+    // SAFETY: a whole tree, its arrays live through the call.
+    ui.mount(unsafe { zgx_script::native::build(&raw) });
+    ui.prepare_frame();
+    let quads = quads(&ui);
+    let laid = quads
+        .iter()
+        .find_map(|(_, q)| match &q.decoration.as_deref()?.background {
+            Some(Background::Layers(laid)) => Some(laid.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{quads:#?}"));
+    assert_eq!(laid.layers.len(), 1, "{laid:#?}");
+    let layer = &laid.layers[0];
+    assert!(
+        matches!(layer.paint, LayerPaint::Linear { .. }),
+        "{layer:#?}"
+    );
+    assert_eq!(
+        layer.size,
+        BackgroundSize::Sized(LayerLength::Points(10.), LayerLength::Points(10.))
+    );
+    assert_eq!(
+        layer.repeat,
+        BackgroundRepeat {
+            x: Repeat::Repeat,
+            y: Repeat::NoRepeat
+        }
+    );
+    assert_eq!(layer.attachment, BackgroundAttachment::Fixed);
+}
+
+/// `border_image` as Odin gives a gradient: it reaches the scene, cut as
+/// `border_image_slice` says; a path draws nothing (a native tree loads
+/// none).
+#[test]
+fn a_border_image_gradient_from_arrays_reaches_the_scene() {
+    use zgx::decoration::{BorderImageSlice, LayerPaint, SliceLength};
+    let stops = [
+        RawStop {
+            offset: 0.,
+            rgba: 0xff0000ff,
+        },
+        RawStop {
+            offset: 1.,
+            rgba: 0x0000ffff,
+        },
+    ];
+    let mut gradient = array("border_image", tag::GRADIENT, &stops);
+    gradient.word = 90f32.to_bits();
+    let slice = "6";
+    let props = [
+        gradient,
+        RawProp {
+            prop: style("border_image_slice"),
+            tag: tag::STR,
+            slot: 0,
+            word: 0,
+            a: slice.as_ptr() as u64,
+            b: slice.len() as u64,
+            c: 0,
+        },
+        num("border", 6.),
+        num("w", 40.),
+        num("h", 20.),
+    ];
+    let nodes = [RawNode {
+        kind: kind::DIV,
+        flags: 0,
+        props: 0,
+        props_len: props.len() as u32,
+        kids: 0,
+        kids_len: 0,
+    }];
+    let raw = RawTree {
+        nodes: nodes.as_ptr(),
+        nodes_len: nodes.len(),
+        props: props.as_ptr(),
+        props_len: props.len(),
+        kids: std::ptr::null(),
+        kids_len: 0,
+    };
+    let mut ui = Ui::new(400., 300.);
+    // SAFETY: a whole tree, its arrays live through the call.
+    ui.mount(unsafe { zgx_script::native::build(&raw) });
+    ui.prepare_frame();
+    let quads = quads(&ui);
+    let image = quads
+        .iter()
+        .find_map(|(_, q)| match &q.decoration.as_deref()?.background {
+            Some(Background::Layers(laid)) => laid.border_image.clone(),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{quads:#?}"));
+    assert!(
+        matches!(image.paint, LayerPaint::Linear { .. }),
+        "{image:#?}"
+    );
+    assert_eq!(
+        image.slice,
+        BorderImageSlice {
+            sides: [SliceLength::Pixels(6.); 4],
+            fill: false,
+        }
     );
 }
