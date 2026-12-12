@@ -67,12 +67,12 @@ mod span_corners;
 mod strike_scaled;
 #[path = "../text_scripts.rs"]
 mod text_scripts;
-#[path = "../text_shadow_place.rs"]
-mod text_shadow_place;
 #[path = "../text_selection.rs"]
 mod text_selection;
 #[path = "../text_services.rs"]
 mod text_services;
+#[path = "../text_shadow_place.rs"]
+mod text_shadow_place;
 #[path = "../undrawable_fonts.rs"]
 mod undrawable_fonts;
 #[path = "../variable_advances.rs"]
