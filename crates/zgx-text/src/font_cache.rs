@@ -9,7 +9,8 @@
 //! after launch, off the main thread: one changed in place drops the cache
 //! for the next launch. On Linux fontdb takes its directories from
 //! fontconfig's configuration: the cache watches the files it read, and keeps
-//! the generic families its aliases chose.
+//! the generic families its aliases choose (`fontconfig_families`) and the
+//! order a character falls back through them (`SystemFallback`).
 use cosmic_text::{
     FontSystem,
     fontdb::{self, Language, Source, Stretch, Style, Weight},
@@ -23,12 +24,14 @@ use std::{
 /// with `FILE`.
 /// 3: macOS's PingFang, outside the font directories, is loaded too.
 /// 4: the environment fontdb reads and the generic families it chose.
-const FORMAT: &[u8] = b"zgx system fonts 4\n";
+/// 5: on Linux, the generic families fontconfig's aliases choose.
+/// 6: and the families a character falls back through, in its order.
+const FORMAT: &[u8] = b"zgx system fonts 7\n";
 
 /// The cache file's name, one per format: apps built on zgx versions that
 /// read different formats keep a cache each, where with one file each
 /// rewrote what the other wrote and both loaded every font at every launch.
-const FILE: &str = "system-fonts-v4";
+const FILE: &str = "system-fonts-v7";
 
 /// How long another format's cache file (or one left half-written) stays
 /// unchanged before it is removed. An app on this format keeps its own file
@@ -229,7 +232,13 @@ fn cached_system_fonts() -> FontSystem {
         return fonts;
     }
     let mut fonts = FontSystem::new();
-    if let Some(bytes) = encode(&mut fonts, &environment()) {
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    let fallback = common_list(fontconfig_families(&mut fonts));
+    #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "android")))))]
+    let fallback = Vec::new();
+    let bytes = encode(&mut fonts, &environment(), &fallback);
+    let fonts = falling_back(fonts, fallback.iter().map(String::as_str));
+    if let Some(bytes) = bytes {
         // Written whole and renamed, so another process never reads half.
         let partial = cache.with_extension(format!("{}.partial", std::process::id()));
         let written = cache
@@ -420,30 +429,7 @@ fn fontconfig_roots(
     roots: &mut Vec<PathBuf>,
     parents: &mut Vec<PathBuf>,
 ) {
-    let mut config = fontconfig_parser::FontConfig::default();
-    if let Some(file) = fontconfig_file {
-        parents.push(PathBuf::from(&file));
-        let _ = config.merge_config(Path::new(&file));
-    } else {
-        let user = match xdg_config_home {
-            Some(dir) => Some(PathBuf::from(dir)),
-            None => home.as_ref().map(|home| Path::new(home).join(".config")),
-        };
-        let read_global = match user {
-            Some(dir) => {
-                let file = dir.join("fontconfig/fonts.conf");
-                parents.push(file.clone());
-                config.merge_config(&file).is_err()
-            }
-            None => true,
-        };
-        if read_global {
-            parents.push("/etc/fonts/local.conf".into());
-            let _ = config.merge_config(Path::new("/etc/fonts/local.conf"));
-        }
-        parents.push("/etc/fonts/fonts.conf".into());
-        let _ = config.merge_config(Path::new("/etc/fonts/fonts.conf"));
-    }
+    let config = fontconfig_config(fontconfig_file, xdg_config_home, home.as_deref(), parents);
     for file in &config.config_files {
         parents.push(file.clone());
         if let Some(dir) = file.parent() {
@@ -467,6 +453,373 @@ fn fontconfig_roots(
             roots.push(Path::new(home).join(".local/share/fonts"));
         }
     }
+}
+
+/// fontconfig's configuration, read as fontdb 0.23's `load_fontconfig` reads
+/// it, with as `parents` the files it would read had they existed.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+fn fontconfig_config(
+    fontconfig_file: Option<String>,
+    xdg_config_home: Option<String>,
+    home: Option<&str>,
+    parents: &mut Vec<PathBuf>,
+) -> fontconfig_parser::FontConfig {
+    let mut config = fontconfig_parser::FontConfig::default();
+    if let Some(file) = fontconfig_file {
+        parents.push(PathBuf::from(&file));
+        let _ = config.merge_config(Path::new(&file));
+    } else {
+        let user = match xdg_config_home {
+            Some(dir) => Some(PathBuf::from(dir)),
+            None => home.map(|home| Path::new(home).join(".config")),
+        };
+        let read_global = match user {
+            Some(dir) => {
+                let file = dir.join("fontconfig/fonts.conf");
+                parents.push(file.clone());
+                config.merge_config(&file).is_err()
+            }
+            None => true,
+        };
+        if read_global {
+            parents.push("/etc/fonts/local.conf".into());
+            let _ = config.merge_config(Path::new("/etc/fonts/local.conf"));
+        }
+        parents.push("/etc/fonts/fonts.conf".into());
+        let _ = config.merge_config(Path::new("/etc/fonts/fonts.conf"));
+    }
+    config
+}
+
+/// The generic families as fontconfig resolves them, as Chrome takes them on
+/// Linux (CSS's `sans-serif` and `system-ui`, `serif`, `monospace`): the
+/// first installed of those its aliases name. cosmic-text's own (Open Sans,
+/// Noto Sans Mono) are seldom installed, and fontdb takes an alias's first
+/// family installed or not: text in a family missing took, weight by weight,
+/// whatever face matched (DejaVu Sans's 400, Nimbus Sans's 700, Nimbus Mono
+/// PS's 100, where Chrome draws DejaVu Sans throughout).
+/// Returns the installed families a character falls back through, in
+/// fontconfig's order for sans-serif (`fallback_families`).
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+fn fontconfig_families(fonts: &mut FontSystem) -> Vec<String> {
+    let var = |name| std::env::var(name).ok();
+    let home = var("HOME");
+    let config = fontconfig_config(
+        var("FONTCONFIG_FILE"),
+        var("XDG_CONFIG_HOME"),
+        home.as_deref(),
+        &mut Vec::new(),
+    );
+    alias_families(&config.aliases, fonts.db_mut());
+    fallback_families(&config.aliases, fonts.db())
+}
+
+/// The installed families fontconfig's aliases name for sans-serif, in its
+/// order, named as their faces name them. Chrome on Linux falls back from a
+/// run's fonts to the first face fontconfig sorts for the character
+/// (`gfx::GetFallbackFontForChar`: a pattern of the character alone, which
+/// fontconfig makes sans-serif), so Thai took Loma, kana WenQuanYi Zen Hei
+/// and Devanagari FreeSans where zgx's lists named Noto faces it lacked.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+fn fallback_families(aliases: &[fontconfig_parser::Alias], db: &fontdb::Database) -> Vec<String> {
+    let mut families = Vec::new();
+    for name in fontconfig_order(aliases, &["sans-serif", "sans serif", "sans"]) {
+        let named = db
+            .faces()
+            .flat_map(|face| face.families.iter().map(|(family, _)| family))
+            .find(|family| family.eq_ignore_ascii_case(name));
+        if let Some(named) = named
+            && !families.contains(named)
+        {
+            families.push(named.clone());
+        }
+    }
+    families
+}
+
+/// Each generic family set to the installed family Chrome on Linux draws it
+/// in. Sans-serif is fontconfig's, as `system-ui` is (and zgx's DOM writes
+/// sans-serif as `system-ui`). Serif and monospace are Chrome's own
+/// preferences, Times New Roman and Courier New, as fontconfig resolves
+/// those names (its metric aliases: Liberation Serif or Tinos, Liberation
+/// Mono or Cousine), not fontconfig's serif and monospace (DejaVu Serif,
+/// DejaVu Sans Mono). With none of a preference's installed, fontconfig's
+/// order for the generic.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+fn alias_families(aliases: &[fontconfig_parser::Alias], db: &mut fontdb::Database) {
+    for (generic, chrome, names) in [
+        (
+            fontdb::Family::SansSerif,
+            None,
+            &["sans-serif", "sans serif", "sans"][..],
+        ),
+        (fontdb::Family::Serif, Some("Times New Roman"), &["serif"]),
+        (
+            fontdb::Family::Monospace,
+            Some("Courier New"),
+            &["monospace", "mono"],
+        ),
+    ] {
+        let upright = matches!(generic, fontdb::Family::Monospace);
+        let installed = |name: &str| {
+            db.faces().any(|face| {
+                (!upright || face.style == Style::Normal)
+                    && face
+                        .families
+                        .iter()
+                        .any(|(family, _)| family.eq_ignore_ascii_case(name))
+            })
+        };
+        let preferred = chrome
+            .into_iter()
+            .flat_map(|name| std::iter::once(name).chain(fontconfig_order(aliases, &[name])));
+        let chosen = preferred
+            .chain(fontconfig_order(aliases, names))
+            .find(|name| installed(name))
+            .map(str::to_owned);
+        if let Some(family) = chosen {
+            // As the face names it: fontdb compares family names exactly.
+            let named = db
+                .faces()
+                .flat_map(|face| face.families.iter().map(|(name, _)| name))
+                .find(|name| name.eq_ignore_ascii_case(&family))
+                .cloned()
+                .unwrap_or(family);
+            match generic {
+                fontdb::Family::SansSerif => db.set_sans_serif_family(named),
+                fontdb::Family::Serif => db.set_serif_family(named),
+                _ => db.set_monospace_family(named),
+            }
+        }
+    }
+}
+
+/// The families fontconfig tries for a generic one (any of `names`), in its
+/// order. It applies its aliases in the order read, each to the list as the
+/// ones before left it: an alias's `<prefer>` goes just before the family it
+/// names, its `<accept>` just after, its `<default>` at the end. So a family
+/// an alias added is expanded by a later alias of it (Helvetica's Nimbus
+/// Sans, after sans-serif's Helvetica).
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+fn fontconfig_order<'a>(
+    aliases: &'a [fontconfig_parser::Alias],
+    names: &[&'a str],
+) -> Vec<&'a str> {
+    let generic = |family: &str| names.iter().any(|name| family.eq_ignore_ascii_case(name));
+    let mut list: Vec<&str> = vec![names[0]];
+    for alias in aliases {
+        let named = |family: &&str| match generic(&alias.alias) {
+            true => generic(family),
+            false => family.eq_ignore_ascii_case(&alias.alias),
+        };
+        let Some(at) = list.iter().position(named) else {
+            continue;
+        };
+        let after = at + 1 + alias.prefer.len();
+        list.splice(at..at, alias.prefer.iter().map(String::as_str));
+        list.splice(after..after, alias.accept.iter().map(String::as_str));
+        list.extend(alias.default.iter().map(String::as_str));
+    }
+    let mut order: Vec<&str> = Vec::new();
+    for family in list {
+        if !generic(family) && !order.iter().any(|seen| seen.eq_ignore_ascii_case(family)) {
+            order.push(family);
+        }
+    }
+    order
+}
+
+/// The common fallback list of a system falling back through `families`
+/// (fontconfig's order, `fallback_families`): them, then cosmic-text's
+/// common families not among them; none without families. Made as the
+/// cache is written, which keeps it whole for a launch to read.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+fn common_list(families: Vec<String>) -> Vec<String> {
+    use cosmic_text::Fallback;
+    let mut list = families;
+    if list.is_empty() {
+        return list;
+    }
+    for family in cosmic_text::PlatformFallback.common_fallback() {
+        if !list.iter().any(|kept| kept == family) {
+            list.push((*family).to_owned());
+        }
+    }
+    list
+}
+
+/// A character's fallback through the system's common list (`common_list`,
+/// kept by `system_list`); per script, cosmic-text's lists as they are (Han's
+/// by language). Of no size: a system made with it allocates nothing more.
+struct SystemFallback;
+
+/// As `SystemFallback`, through another list (kept by `interned_list`), as
+/// a test's system falls back.
+struct ListFallback(&'static [&'static str]);
+
+macro_rules! common_fallback {
+    ($fallback:ty, $common:expr) => {
+        impl cosmic_text::Fallback for $fallback {
+            fn common_fallback(&self) -> &[&'static str] {
+                let common: fn(&Self) -> &'static [&'static str] = $common;
+                common(self)
+            }
+            fn forbidden_fallback(&self) -> &[&'static str] {
+                cosmic_text::PlatformFallback.forbidden_fallback()
+            }
+            fn script_fallback(
+                &self,
+                script: unicode_script::Script,
+                locale: &str,
+            ) -> &[&'static str] {
+                cosmic_text::PlatformFallback.script_fallback(script, locale)
+            }
+            /// Family before weight, as fontconfig sorts: WenQuanYi Zen Hei
+            /// (its one face medium) draws a regular CJK character ahead of
+            /// Droid Sans Fallback's regular face, as in Chrome.
+            fn common_at_any_weight(&self) -> bool {
+                true
+            }
+        }
+    };
+}
+common_fallback!(SystemFallback, |_| system_list().unwrap_or_default());
+common_fallback!(ListFallback, |fallback| fallback.0);
+
+/// `fonts` falling back through common list `families` (`common_list`)
+/// where there is one: a system made again with it. A cache read makes its
+/// system with it once (`with_fallback`).
+fn falling_back<'a>(
+    mut fonts: FontSystem,
+    families: impl Iterator<Item = &'a str> + Clone,
+) -> FontSystem {
+    if families.clone().next().is_none() {
+        return fonts;
+    }
+    let locale = fonts.locale().to_owned();
+    let db = std::mem::take(fonts.db_mut());
+    match keep_system_list(families.clone()) {
+        true => FontSystem::new_with_locale_and_db_and_fallback(locale, db, SystemFallback),
+        false => {
+            let fallback = ListFallback(interned_list(families));
+            FontSystem::new_with_locale_and_db_and_fallback(locale, db, fallback)
+        }
+    }
+}
+
+/// A font system of `db`, falling back through common list `families`
+/// (`common_list`) where there is one, made once.
+fn with_fallback<'a>(
+    db: fontdb::Database,
+    families: impl Iterator<Item = &'a str> + Clone,
+) -> FontSystem {
+    if families.clone().next().is_none() {
+        return FontSystem::new_with_db(db);
+    }
+    match keep_system_list(families.clone()) {
+        true => FontSystem::new_with_db_and_fallback(db, SystemFallback),
+        false => FontSystem::new_with_db_and_fallback(db, ListFallback(interned_list(families))),
+    }
+}
+
+/// The most names, and bytes of them, the system's list keeps in static
+/// storage (`keep_system_list`): fontconfig's sans-serif order and
+/// cosmic-text's names come to about 20 and 300.
+const LIST_NAMES: usize = 48;
+const LIST_BYTES: usize = 1024;
+
+/// The system's common list, as `keep_system_list` keeps it: its names'
+/// bytes, the names in them and how many, written in place once
+/// (`KEEP`): no list built and moved into a `OnceLock`, a kilobyte copied
+/// at setup.
+struct KeptList {
+    bytes: std::cell::UnsafeCell<[u8; LIST_BYTES]>,
+    names: std::cell::UnsafeCell<[&'static str; LIST_NAMES]>,
+    /// How many names, none where the list didn't fit.
+    len: std::cell::UnsafeCell<Option<usize>>,
+}
+// SAFETY: written only inside `KEEP.call_once`, read only after it.
+unsafe impl Sync for KeptList {}
+static KEPT_LIST: KeptList = KeptList {
+    bytes: std::cell::UnsafeCell::new([0; LIST_BYTES]),
+    names: std::cell::UnsafeCell::new([""; LIST_NAMES]),
+    len: std::cell::UnsafeCell::new(None),
+};
+static KEEP: std::sync::Once = std::sync::Once::new();
+
+/// Whether the system's common list (`system_list`) is `families`, kept
+/// for the process the first time one is asked for, where it fits: in
+/// static storage, as the fallback lists name families as `&'static str`.
+/// No allocation: setup's moved glibc's heap enough to slow the later
+/// allocations of small scenes.
+fn keep_system_list<'a>(families: impl Iterator<Item = &'a str> + Clone) -> bool {
+    KEEP.call_once(|| {
+        let mut ends = [0_u16; LIST_NAMES];
+        let mut count = 0;
+        {
+            // SAFETY: inside `KEEP.call_once`, nothing else reads it yet.
+            let bytes = unsafe { &mut *KEPT_LIST.bytes.get() };
+            let mut end = 0;
+            for family in families.clone() {
+                let name = family.as_bytes();
+                if count == LIST_NAMES || end + name.len() > LIST_BYTES {
+                    return;
+                }
+                bytes[end..end + name.len()].copy_from_slice(name);
+                end += name.len();
+                ends[count] = end as u16;
+                count += 1;
+            }
+        }
+        // SAFETY: as above; the bytes are written, and never again.
+        let (bytes, names) = unsafe { (&*KEPT_LIST.bytes.get(), &mut *KEPT_LIST.names.get()) };
+        let mut start = 0;
+        for (name, &end) in names.iter_mut().zip(&ends[..count]) {
+            // SAFETY: whole names were copied, each a `str`'s bytes.
+            *name = unsafe { std::str::from_utf8_unchecked(&bytes[start..end as usize]) };
+            start = end as usize;
+        }
+        // SAFETY: as above.
+        unsafe { *KEPT_LIST.len.get() = Some(count) };
+    });
+    system_list().is_some_and(|names| names.iter().copied().eq(families))
+}
+
+/// The system's common list, once kept (`keep_system_list`).
+fn system_list() -> Option<&'static [&'static str]> {
+    if !KEEP.is_completed() {
+        return None;
+    }
+    // SAFETY: written inside `KEEP.call_once`, which has returned.
+    let (names, len) = unsafe { (&*KEPT_LIST.names.get(), *KEPT_LIST.len.get()) };
+    len.map(|len| &names[..len])
+}
+
+/// `families` kept for the process, as a list other than the system's is
+/// (`ListFallback`): each list once, however many font systems are made,
+/// its names in one block.
+fn interned_list<'a>(families: impl Iterator<Item = &'a str> + Clone) -> &'static [&'static str] {
+    static LISTS: std::sync::Mutex<Vec<&'static [&'static str]>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut lists = LISTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(kept) = lists
+        .iter()
+        .find(|kept| kept.iter().copied().eq(families.clone()))
+    {
+        return kept;
+    }
+    let block: &'static str = Box::leak(families.clone().collect::<String>().into_boxed_str());
+    let mut list = Vec::new();
+    let mut at = 0;
+    for family in families {
+        list.push(&block[at..at + family.len()]);
+        at += family.len();
+    }
+    let list: &'static [&'static str] = Box::leak(list.into_boxed_slice());
+    lists.push(list);
+    list
 }
 
 /// Every path whose change could change the loaded faces: the font
@@ -512,7 +865,7 @@ fn stamp(path: &Path) -> (u64, u64) {
     })
 }
 
-fn encode(fonts: &mut FontSystem, env: &Environment) -> Option<Vec<u8>> {
+fn encode(fonts: &mut FontSystem, env: &Environment, fallback: &[String]) -> Option<Vec<u8>> {
     let (dirs, files) = watched(fonts)?;
     let mut out = Writer(FORMAT.to_vec());
     for value in env {
@@ -560,6 +913,10 @@ fn encode(fonts: &mut FontSystem, env: &Environment) -> Option<Vec<u8>> {
     let db = fonts.db();
     for family in GENERIC {
         out.str(db.family_name(&family));
+    }
+    out.u32(fallback.len() as u32);
+    for family in fallback {
+        out.str(family);
     }
     Some(out.0)
 }
@@ -646,15 +1003,45 @@ fn decode(bytes: &[u8], env: &Environment) -> Option<(FontSystem, Stamps)> {
     }
     // As the load that wrote it chose them (on Linux, fontconfig's aliases).
     let generic: Vec<&str> = GENERIC.iter().map(|_| input.str()).collect::<Option<_>>()?;
+    // Read where they are, by `Names`: no list made of them.
+    let left = input.u32()?;
+    let fallback = Names {
+        input: Reader(input.0),
+        left,
+    };
+    // Checked once here, as UTF-8: `Names` reads them again unchecked, as
+    // often as it is walked. All in one check where each is shorter than 128
+    // bytes: their lengths' bytes are then ASCII, so the names between are
+    // whole characters if the whole is.
+    let names = input.0;
+    let mut long = false;
+    for _ in 0..left {
+        let len = input.u32()?;
+        long |= len >= 128;
+        input.take(len as usize)?;
+    }
+    let names = Reader(&names[..names.len() - input.0.len()]);
+    match long {
+        false => std::str::from_utf8(names.0).map(drop).ok()?,
+        true => {
+            let mut names = names;
+            for _ in 0..left {
+                names.str()?;
+            }
+        }
+    }
     if !input.0.is_empty() {
         return None;
     }
+    // Set once cosmic-text has set its own (`new_with_db`), which replaced
+    // them: every launch from the cache had Open Sans for sans-serif.
+    let mut fonts = with_fallback(db, fallback);
+    let db = fonts.db_mut();
     db.set_serif_family(generic[0]);
     db.set_sans_serif_family(generic[1]);
     db.set_cursive_family(generic[2]);
     db.set_fantasy_family(generic[3]);
     db.set_monospace_family(generic[4]);
-    let mut fonts = FontSystem::new_with_db(db);
     for (id, axis) in axes {
         fonts.set_weight_axis(id, axis);
     }
@@ -704,7 +1091,27 @@ impl Writer {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Reader<'a>(&'a [u8]);
+
+/// The `left` names `input` reads next, as `Reader::str` reads them, but
+/// unchecked: made only of names `decode` has read with it already.
+#[derive(Clone)]
+struct Names<'a> {
+    input: Reader<'a>,
+    left: u32,
+}
+impl<'a> Iterator for Names<'a> {
+    type Item = &'a str;
+    fn next(&mut self) -> Option<&'a str> {
+        self.left = self.left.checked_sub(1)?;
+        let len = self.input.u32()? as usize;
+        let bytes = self.input.take(len)?;
+        // SAFETY: `decode` checked these names are UTF-8 before making
+        // this, together or each alone.
+        Some(unsafe { std::str::from_utf8_unchecked(bytes) })
+    }
+}
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let (head, rest) = self.0.split_at_checked(n)?;
@@ -856,6 +1263,190 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The generic families are Chrome's on Linux: sans-serif fontconfig's,
+    /// the first installed family its aliases name, every `<prefer>` in the
+    /// order read, then each `<accept>` (the last read's first), then
+    /// `<default>`; serif and monospace Times New Roman's and Courier New's
+    /// aliases, else fontconfig's. A monospaced family needs an upright
+    /// face. Families none names stay.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    #[test]
+    fn generic_families_are_fontconfigs() {
+        let dir = std::env::temp_dir().join(format!("zgx-fontconfig-alias-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let alias = |family: &str, kind: &str, names: &[&str]| {
+            let names: String = names
+                .iter()
+                .map(|n| format!("<family>{n}</family>"))
+                .collect();
+            format!("<alias><family>{family}</family><{kind}>{names}</{kind}></alias>")
+        };
+        let file = dir.join("fonts.conf");
+        std::fs::write(
+            &file,
+            format!(
+                "<?xml version=\"1.0\"?><fontconfig>{}{}{}{}{}{}{}{}</fontconfig>",
+                alias("sans-serif", "prefer", &["Noto Sans", "DejaVu Sans"]),
+                alias("sans-serif", "prefer", &["Liberation Sans"]),
+                alias("serif", "default", &["DejaVu Serif"]),
+                alias("serif", "accept", &["Old Serif"]),
+                alias("serif", "accept", &["New Serif"]),
+                alias("monospace", "prefer", &["Slanted Mono", "dejavu sans mono"]),
+                // fontconfig's metric aliases (30-metric-aliases.conf).
+                alias("Times New Roman", "accept", &["Tinos", "Liberation Serif"]),
+                alias("Courier New", "accept", &["Cousine", "Liberation Mono"]),
+            ),
+        )
+        .unwrap();
+        let config = fontconfig_config(
+            Some(file.to_string_lossy().into()),
+            None,
+            None,
+            &mut Vec::new(),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            fontconfig_order(&config.aliases, &["serif"]),
+            ["New Serif", "Old Serif", "DejaVu Serif"]
+        );
+        let mut db = fontdb::Database::new();
+        for (family, style) in [
+            ("Liberation Sans", Style::Normal),
+            ("DejaVu Sans", Style::Normal),
+            ("Old Serif", Style::Normal),
+            ("DejaVu Serif", Style::Normal),
+            ("Slanted Mono", Style::Oblique),
+            ("DejaVu Sans Mono", Style::Normal),
+        ] {
+            db.push_face_info(fontdb::FaceInfo {
+                id: fontdb::ID::dummy(),
+                source: Source::File(format!("/fonts/{family}.ttf").into()),
+                index: 0,
+                families: vec![(family.into(), Language::English_UnitedStates)],
+                post_script_name: family.replace(' ', ""),
+                style,
+                weight: Weight::NORMAL,
+                stretch: Stretch::Normal,
+                monospaced: family.ends_with("Mono"),
+            });
+        }
+        db.set_cursive_family("Kept Cursive");
+        db.set_serif_family("Absent Serif");
+        db.set_monospace_family("Slanted Mono");
+        db.set_sans_serif_family("DejaVu Serif");
+        alias_families(&config.aliases, &mut db);
+        assert_eq!(db.family_name(&fontdb::Family::SansSerif), "DejaVu Sans");
+        assert_eq!(db.family_name(&fontdb::Family::Serif), "Old Serif");
+        assert_eq!(
+            db.family_name(&fontdb::Family::Monospace),
+            "DejaVu Sans Mono"
+        );
+        assert_eq!(db.family_name(&fontdb::Family::Cursive), "Kept Cursive");
+        // With Chrome's own preferences installed, as fontconfig's metric
+        // aliases name them, serif and monospace are those, over fontconfig's
+        // serif and monospace and over a family already set.
+        for family in ["Liberation Serif", "Liberation Mono"] {
+            db.push_face_info(fontdb::FaceInfo {
+                id: fontdb::ID::dummy(),
+                source: Source::File(format!("/fonts/{family}.ttf").into()),
+                index: 0,
+                families: vec![(family.into(), Language::English_UnitedStates)],
+                post_script_name: family.replace(' ', ""),
+                style: Style::Normal,
+                weight: Weight::NORMAL,
+                stretch: Stretch::Normal,
+                monospaced: family.ends_with("Mono"),
+            });
+        }
+        db.set_serif_family("DejaVu Serif");
+        db.set_sans_serif_family("Liberation Sans");
+        alias_families(&config.aliases, &mut db);
+        assert_eq!(db.family_name(&fontdb::Family::Serif), "Liberation Serif");
+        assert_eq!(
+            db.family_name(&fontdb::Family::Monospace),
+            "Liberation Mono"
+        );
+        assert_eq!(db.family_name(&fontdb::Family::SansSerif), "DejaVu Sans");
+    }
+
+    /// fontconfig applies its aliases in turn, each to the list the ones
+    /// before left: a family one alias adds, a later alias of it expands.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    #[test]
+    fn fontconfig_expands_an_alias_another_added() {
+        let alias = |alias: &str, prefer: &[&str], accept: &[&str], default: &[&str]| {
+            let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect();
+            fontconfig_parser::Alias {
+                alias: alias.into(),
+                prefer: names(prefer),
+                accept: names(accept),
+                default: names(default),
+            }
+        };
+        let aliases = [
+            alias("sans-serif", &["DejaVu Sans", "Helvetica"], &[], &[]),
+            alias("Helvetica", &[], &["Nimbus Sans"], &[]),
+            alias("sans-serif", &[], &["WenQuanYi Zen Hei"], &["Loma"]),
+            alias("sans", &["Early Sans"], &[], &[]),
+            alias("Nimbus Sans", &[], &[], &["FreeSans"]),
+            alias("dejavu sans", &[], &["DejaVu Sans"], &[]),
+        ];
+        assert_eq!(
+            fontconfig_order(&aliases, &["sans-serif", "sans serif", "sans"]),
+            [
+                "DejaVu Sans",
+                "Helvetica",
+                "Nimbus Sans",
+                "Early Sans",
+                "WenQuanYi Zen Hei",
+                "Loma",
+                "FreeSans"
+            ]
+        );
+    }
+
+    /// A character the text's font lacks falls back to the first family in
+    /// fontconfig's order that has it, as Chrome's does on Linux: here Greek
+    /// from Geist to the second of two copies of DejaVu Sans, fontconfig's
+    /// first, where cosmic-text's lists name DejaVu Sans itself, though its
+    /// only face is medium and the text regular.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    #[test]
+    fn a_character_falls_back_in_fontconfigs_order() {
+        use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping};
+        let fonts_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../zgx-desktop");
+        let mut db = fontdb::Database::new();
+        db.load_font_file(format!("{fonts_dir}/examples/support/fonts/Geist.ttf"))
+            .expect("Geist");
+        db.load_font_file(format!("{fonts_dir}/assets/DejaVuSans.ttf"))
+            .expect("DejaVu Sans");
+        let dejavu = db.faces().last().expect("DejaVu Sans").clone();
+        // The second has only a medium face: fontconfig's order takes it
+        // before the first's regular, family before weight.
+        for (family, weight) in [("zgx First Sans", 400), ("zgx Second Sans", 500)] {
+            let mut face = dejavu.clone();
+            face.families = vec![(family.into(), Language::English_UnitedStates)];
+            face.weight = fontdb::Weight(weight);
+            db.push_face_info(face);
+        }
+        let face_of = |fonts: &mut FontSystem| {
+            let mut buffer = Buffer::new_empty(Metrics::new(16., 20.));
+            let attrs = Attrs::new().family(Family::Name("Geist"));
+            buffer.set_text("aα", &attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(fonts, false);
+            let run = buffer.layout_runs().next().expect("a line");
+            let glyph = run.glyphs.last().expect("α");
+            let face = fonts.db().face(glyph.font_id).expect("its face");
+            face.families[0].0.clone()
+        };
+        let mut lists = FontSystem::new_with_locale_and_db("en-US".into(), db.clone());
+        assert_eq!(face_of(&mut lists), "DejaVu Sans");
+        let fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut fonts = falling_back(fonts, ["zgx Second Sans", "zgx First Sans"].into_iter());
+        assert_eq!(face_of(&mut fonts), "zgx Second Sans");
+    }
+
     /// The file is named for the format it holds.
     #[test]
     fn the_cache_file_is_named_for_its_format() {
@@ -939,17 +1530,51 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// A cached fallback name that isn't UTF-8 is a cache not used: short
+    /// names checked together, or each alone with a long one among them.
+    #[test]
+    fn a_cached_fallback_name_not_utf8_is_not_used() {
+        let mut loaded = FontSystem::new();
+        let env = environment();
+        let lists = [
+            vec!["zgx Sans".to_owned()],
+            vec!["zgx Sans".to_owned(), "zgx ".repeat(40)],
+        ];
+        for list in lists {
+            let Some(mut bytes) = encode(&mut loaded, &env, &list) else {
+                return; // No system fonts cache on this platform.
+            };
+            assert!(decode(&bytes, &env).is_some(), "{list:?} decodes");
+            // The last name's last byte, never in UTF-8.
+            *bytes.last_mut().unwrap() = 0xFF;
+            assert!(decode(&bytes, &env).is_none(), "{list:?} not UTF-8 doesn't");
+        }
+    }
+
     /// The cached database is the loaded one: the same faces, in the same
     /// order (matching breaks ties by it), with the same weight axes.
     #[test]
     fn a_decoded_cache_holds_the_loaded_faces() {
         let mut loaded = FontSystem::new();
+        // Families the load chose, none cosmic-text's own (which it sets
+        // again as a cache is read, as it did over these).
+        let db = loaded.db_mut();
+        db.set_serif_family("zgx Serif");
+        db.set_sans_serif_family("zgx Sans");
+        db.set_cursive_family("zgx Cursive");
+        db.set_fantasy_family("zgx Fantasy");
+        db.set_monospace_family("zgx Mono");
         let env = environment();
-        let Some(bytes) = encode(&mut loaded, &env) else {
+        // With a fallback order, which a decode reads past.
+        let Some(bytes) = encode(&mut loaded, &env, &["zgx Sans".to_owned()]) else {
             return; // No system fonts cache on this platform.
         };
         let (mut cached, files) = decode(&bytes, &env).expect("an unchanged system decodes");
         // Its generic families, as the load chose them (fontconfig's aliases).
+        assert_eq!(
+            cached.db().family_name(&fontdb::Family::SansSerif),
+            "zgx Sans"
+        );
         for family in GENERIC {
             assert_eq!(
                 loaded.db().family_name(&family),
