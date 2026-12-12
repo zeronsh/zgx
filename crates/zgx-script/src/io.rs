@@ -3,7 +3,8 @@
 //! file dialogs (`ui.open_files`, `ui.save_file`) and the files the user
 //! picked in them (`ui.read_file`, `ui.write_file`). A script reaches only
 //! files the user chose, as a web page does; reads and writes run off the
-//! main thread.
+//! main thread, or through the platform where it keeps the files itself
+//! (a page's: `Platform::read_file`).
 use crate::Str;
 use crate::{
     calls::{PromiseUd, pending, settle_failing, settle_with},
@@ -143,14 +144,24 @@ fn listen(
 /// to read, a folder), `type` its media type by its extension
 /// (`"image/png"`), `""` when none is known.
 pub(crate) fn file_value(path: &Path) -> Value {
+    sized_file_value(path, None)
+}
+/// As `file_value`, its size from the platform where it keeps files
+/// itself (a page's picked files).
+fn kept_file_value(platform: &PlatformService, path: &Path) -> Value {
+    sized_file_value(path, platform.0.file_size(path))
+}
+fn sized_file_value(path: &Path, size: Option<u64>) -> Value {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let size = std::fs::metadata(path)
-        .ok()
-        .filter(|m| m.is_file())
-        .map_or(0, |m| m.len());
+    let size = size.unwrap_or_else(|| {
+        std::fs::metadata(path)
+            .ok()
+            .filter(|m| m.is_file())
+            .map_or(0, |m| m.len())
+    });
     Value::Map(
         vec![
             (Str::from("name"), Value::Str(name.into())),
@@ -512,12 +523,11 @@ pub(crate) fn install(
                 let promise = pending(lua, "open_files".into())?;
                 let (shared, picked) = (shared.clone(), picked.clone());
                 settle_with(lua, &promise, crate::errors::Kind::Io, async move {
-                    let paths = later(&shared, "ui.open_files")?
-                        .0
-                        .open_files(picker)
-                        .await?;
+                    let platform = later(&shared, "ui.open_files")?;
+                    let paths = platform.0.open_files(picker).await?;
                     picked.borrow_mut().extend(paths.iter().cloned());
-                    Ok(Value::List(paths.iter().map(|p| file_value(p)).collect()))
+                    let files = paths.iter().map(|p| kept_file_value(&platform, p));
+                    Ok(Value::List(files.collect()))
                 })?;
                 Ok(PromiseUd(promise))
             })?,
@@ -615,11 +625,12 @@ pub(crate) fn install(
                 let promise = pending(lua, "save_file".into())?;
                 let (shared, picked) = (shared.clone(), picked.clone());
                 settle_with(lua, &promise, crate::errors::Kind::Io, async move {
-                    let saved = later(&shared, "ui.save_file")?.0.save_file(picker).await?;
+                    let platform = later(&shared, "ui.save_file")?;
+                    let saved = platform.0.save_file(picker).await?;
                     Ok(match saved {
                         Some(path) => {
                             picked.borrow_mut().insert(path.clone());
-                            file_value(&path)
+                            kept_file_value(&platform, &path)
                         }
                         None => Value::Nil,
                     })
@@ -629,7 +640,7 @@ pub(crate) fn install(
         )?;
     }
     {
-        let picked = picked.clone();
+        let (shared, picked) = (shared.clone(), picked.clone());
         ui.set(
             "read_file",
             lua.create_function(move |lua, (file, opts): (mlua::Value, Option<Table>)| {
@@ -640,13 +651,25 @@ pub(crate) fn install(
                     Some(opts) => opts.get::<Option<bool>>("base64")?.unwrap_or(false),
                     None => false,
                 };
-                off_thread(lua, format!("read {}", path.display()), move || {
+                let text = move |bytes: Vec<u8>| {
                     use base64::Engine as _;
+                    match encoded {
+                        true => base64::engine::general_purpose::STANDARD.encode(bytes),
+                        false => String::from_utf8_lossy(&bytes).into_owned(),
+                    }
+                };
+                // A file the platform keeps itself (a page's), from it.
+                let kept = (shared.borrow().as_ref()).and_then(|p| p.0.read_file(&path));
+                if let Some(read) = kept {
+                    let promise = pending(lua, format!("read {}", path.display()))?;
+                    settle_with(lua, &promise, crate::errors::Kind::Io, async move {
+                        Ok(Value::Str(text(read.await?).into()))
+                    })?;
+                    return Ok(PromiseUd(promise));
+                }
+                off_thread(lua, format!("read {}", path.display()), move || {
                     std::fs::read(&path)
-                        .map(|bytes| match encoded {
-                            true => Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
-                            false => Some(String::from_utf8_lossy(&bytes).into_owned()),
-                        })
+                        .map(|bytes| Some(text(bytes)))
                         .map_err(|e| format!("{}: {e}", path.display()))
                 })
             })?,
@@ -696,13 +719,25 @@ pub(crate) fn install(
                         )));
                     }
                 };
-                off_thread(lua, format!("write {}", path.display()), move || {
-                    let bytes = match encoded {
-                        true => {
-                            crate::b64::decode(&bytes, WRITE_LIMIT, &path.display().to_string())?
+                let decoded = move |path: &Path, bytes: Vec<u8>| match encoded {
+                    true => crate::b64::decode(&bytes, WRITE_LIMIT, &path.display().to_string()),
+                    false => Ok(bytes),
+                };
+                // A file the platform keeps itself (a page's), to it.
+                let kept = (shared.borrow().clone()).filter(|p| p.0.file_size(&path).is_some());
+                if let Some(platform) = kept {
+                    let promise = pending(lua, format!("write {}", path.display()))?;
+                    settle_with(lua, &promise, crate::errors::Kind::Io, async move {
+                        let bytes = decoded(&path, bytes)?;
+                        match platform.0.write_file(&path, bytes, append) {
+                            Some(write) => write.await.map(|()| Value::Nil),
+                            None => Err(format!("{}: no longer kept here", path.display())),
                         }
-                        false => bytes,
-                    };
+                    })?;
+                    return Ok(PromiseUd(promise));
+                }
+                off_thread(lua, format!("write {}", path.display()), move || {
+                    let bytes = decoded(&path, bytes)?;
                     if append {
                         use std::io::Write as _;
                         return std::fs::OpenOptions::new()

@@ -2,6 +2,7 @@
 // headless interface's stand-in.
 package zgx_test
 
+import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -62,6 +63,56 @@ a_file_dialog_tells_why_it_could_not_ask :: proc(t: ^testing.T) {
 	testing.expect_value(t, dialog_paths, 0)
 	testing.expect(t, dialog_refused)
 	testing.expect(t, save_refused)
+}
+
+// What each write and read heard, compared as they hear it (what they
+// hear is lent for the call).
+written_ok: [2]bool
+read_back: enum {
+	Waits,
+	Appended,
+	Whole,
+	Missing,
+	Other,
+}
+
+@(test)
+a_file_is_written_appended_to_and_read_back :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"x"}))
+	temp, _ := os.temp_directory(context.temp_allocator)
+	path := fmt.tprintf("%s/zgx-odin-file-%d.txt", temp, os.get_pid())
+	defer os.remove(path)
+	ui.write_file(path, transmute([]u8)string("head|"), proc(err: string) {written_ok[0] = err == ""})
+	ui.wait(h, 0)
+	ui.write_file(path, transmute([]u8)string("tail"), proc(err: string) {written_ok[1] = err == ""}, append = true)
+	ui.wait(h, 0)
+	testing.expect_value(t, written_ok, [2]bool{true, true})
+	heard :: proc(bytes: []u8, err: string) {
+		switch {
+		case err == "" && string(bytes) == "head|tail":
+			read_back = .Appended
+		case err == "" && string(bytes) == "whole":
+			read_back = .Whole
+		case len(bytes) == 0 && strings.has_prefix(err, "no/such/file.txt: "):
+			read_back = .Missing
+		case:
+			read_back = .Other
+		}
+	}
+	ui.read_file(path, heard)
+	ui.wait(h, 0)
+	testing.expect_value(t, read_back, .Appended)
+	// Over it whole, without append; and a file that isn't there says why.
+	ui.write_file(path, transmute([]u8)string("whole"))
+	ui.wait(h, 0)
+	ui.read_file(path, heard)
+	ui.wait(h, 0)
+	testing.expect_value(t, read_back, .Whole)
+	ui.read_file("no/such/file.txt", heard)
+	ui.wait(h, 0)
+	testing.expect_value(t, read_back, .Missing)
 }
 
 Opened :: struct {

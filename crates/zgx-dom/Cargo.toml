@@ -18,7 +18,16 @@ crate-type = ["cdylib", "rlib"]
 [features]
 # Luau apps (zgx-script) in the browser. Luau's C++ is built with wasi-sdk:
 # source `luau-env.sh` first.
-luau = ["dep:zgx-script", "dep:wasm-bindgen-futures"]
+luau = [
+    "dep:zgx-script",
+    "dep:wasm-bindgen-futures",
+    # Pictures read and made (`ui.decode_image`, an image's `src`,
+    # `ui.render_canvas`'s files), as zgx-c's page has them.
+    "zgx-script/png",
+    "zgx-script/jpeg",
+    "zgx-script/gif",
+    "zgx-script/webp",
+]
 # Sound for Luau apps (zgx-script's `audio`): zgx-audio's mixer pulled by an
 # audio worklet (js/zgx-audio.js), the AudioContext made at the first sound.
 # The parts as zgx-run has them.

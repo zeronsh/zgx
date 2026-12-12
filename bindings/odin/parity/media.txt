@@ -173,7 +173,7 @@ ui.shader                                     shader
 ui.svg                                        svg
 
 rust:zgx::affine                              odin-core: Odin's transforms are [6]f32 matrices (x' = a x + c y + e, as transformation, Text_Style and path_transform take them), composed and inverted with core:math/linalg as any matrix is
-rust:zgx::background                          odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::background                          odin-core: Odin runs work off the interface's thread with background (or core:thread, on the desktop) and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::canvas                              canvas
 rust:zgx::canvas::Brush                              Brush
 rust:zgx::canvas::Brush::conic                       conic

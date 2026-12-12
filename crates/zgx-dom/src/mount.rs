@@ -510,6 +510,7 @@ impl Mounted {
             // Context menus mounted in it go with it.
             if MENU_HOST.with(|host| host.get()) == Some(block.root) {
                 MENU_HOST.with(|host| host.set(None));
+                MENU_SCOPE.with(|scope| scope.borrow_mut().take());
                 drop(
                     CONTEXT_MENU
                         .with(|menu| menu.borrow_mut().take())
@@ -572,6 +573,7 @@ pub fn mount(runtime: &Runtime, parent: &web_sys::Element, view: View) -> Mounte
             MENU_HOST.with(|host| {
                 if host.get().is_none() {
                     host.set(Some(root));
+                    MENU_SCOPE.with(|menu| *menu.borrow_mut() = Some(scope.clone()));
                 }
             });
             block
@@ -1463,6 +1465,9 @@ thread_local! {
     static CONTEXT_MENU: RefCell<Option<OpenMenu>> = const { RefCell::new(None) };
     /// Where context menus mount: the first mounted view's root.
     static MENU_HOST: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// That view's scope, which a menu opened by the app (`show_menu`)
+    /// mounts in.
+    static MENU_SCOPE: RefCell<Option<Scope>> = const { RefCell::new(None) };
 }
 
 /// A context menu's handler: on a secondary click its entries are built;
@@ -1499,37 +1504,163 @@ fn menu_opener(
         };
         let runtime = scope.runtime().clone();
         let entries = runtime.untracked(|| build(&at, span.as_ref()));
-        if entries.is_empty() {
-            return;
+        if open_menu(&scope, entries, (at.x, at.y), shows.clone()) {
+            // The browser's own menu kept from showing over it.
+            ops::with(|ops| ops.op(&[ops::PREVENT]));
         }
-        let Some(host) = MENU_HOST.with(|host| host.get()) else {
-            return;
-        };
-        let last = CONTEXT_MENU
-            .with(|menu| menu.borrow_mut().take())
-            .map(closed);
-        if let Some((block, wrapper)) = last {
-            ops::with(|ops| ops.op(&[ops::REMOVE, wrapper]));
-            drop(block);
-        }
-        let open = match &shows {
-            Some(shows) => {
-                shows.set(true);
-                shows.clone()
-            }
-            None => runtime.signal(true),
-        };
-        let view = __dom::context_menu_view(entries, open);
-        let mut block = Block::default();
-        let wrapper = runtime.batch(|| runtime.untracked(|| mount_view(view, &scope, &mut block)));
-        block.root = wrapper;
-        ops::with(|ops| {
-            ops.op(&[ops::PREVENT]);
-            ops.op(&[ops::APPEND, host, wrapper]);
-            ops.op(&[ops::MENU_AT, wrapper, at.x.to_bits(), at.y.to_bits()]);
-        });
-        CONTEXT_MENU.with(|menu| *menu.borrow_mut() = Some((block, wrapper, shows.clone())));
     }
+}
+
+/// A menu of `entries` opened at `at` (the page's CSS pixels from its top
+/// left), mounted in `scope`, replacing the last; whether one opened (none
+/// for no entries, or with no view mounted to hold it).
+fn open_menu(
+    scope: &Scope,
+    entries: Vec<View>,
+    at: (f32, f32),
+    shows: Option<zgx::reactive::Signal<bool>>,
+) -> bool {
+    if entries.is_empty() {
+        return false;
+    }
+    let Some(host) = MENU_HOST.with(|host| host.get()) else {
+        return false;
+    };
+    let runtime = scope.runtime().clone();
+    let last = CONTEXT_MENU
+        .with(|menu| menu.borrow_mut().take())
+        .map(closed);
+    if let Some((block, wrapper)) = last {
+        ops::with(|ops| ops.op(&[ops::REMOVE, wrapper]));
+        drop(block);
+    }
+    let open = match &shows {
+        Some(shows) => {
+            shows.set(true);
+            shows.clone()
+        }
+        None => runtime.signal(true),
+    };
+    let view = __dom::context_menu_view(entries, open);
+    let mut block = Block::default();
+    let wrapper = runtime.batch(|| runtime.untracked(|| mount_view(view, scope, &mut block)));
+    block.root = wrapper;
+    ops::with(|ops| {
+        ops.op(&[ops::APPEND, host, wrapper]);
+        ops.op(&[ops::MENU_AT, wrapper, at.0.to_bits(), at.1.to_bits()]);
+    });
+    CONTEXT_MENU.with(|menu| *menu.borrow_mut() = Some((block, wrapper, shows)));
+    true
+}
+
+/// A menu of `entries` (menu items, submenus, separators) the app opens
+/// itself at `x`, `y` (the page's CSS pixels from its top left), as a
+/// secondary click opens a view's context menu, replacing the one showing:
+/// a desktop's pop-up menu, in a page. Whether it opened: not with no
+/// entries, or before a view is mounted.
+#[doc(hidden)]
+pub fn show_menu(entries: Vec<View>, x: f32, y: f32) -> bool {
+    let Some(scope) = MENU_SCOPE.with(|scope| scope.borrow().clone()) else {
+        return false;
+    };
+    // Applied as the frame's other writes are, after the handler that
+    // opened it.
+    open_menu(&scope, entries, (x, y), None)
+}
+
+/// A prompt the app showed (`show_prompt`): its block, its wrapper, its
+/// open state and the effect answering its closing.
+type Prompt = (
+    Block,
+    u32,
+    zgx::reactive::Signal<bool>,
+    zgx::reactive::Effect,
+);
+thread_local! {
+    /// The prompts shown; closed ones go as the next opens.
+    static PROMPTS: RefCell<Vec<Prompt>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A prompt the app shows in the page, as a desktop shows an alert: a modal
+/// `<dialog>` of `title`, `message` and a button for each of `buttons` in
+/// order (the last the default, focused). `done` hears the index of the
+/// button pressed, or `dismissed` as the person closes it otherwise
+/// (Escape). Whether it showed: not before a view is mounted.
+#[doc(hidden)]
+pub fn show_prompt(
+    title: String,
+    message: String,
+    buttons: Vec<String>,
+    dismissed: usize,
+    done: impl FnOnce(usize) + 'static,
+) -> bool {
+    use zgx::{
+        compose::{button, modal, row, text},
+        style::Styled,
+        theme::tok,
+    };
+    let (Some(scope), Some(host)) = (
+        MENU_SCOPE.with(|scope| scope.borrow().clone()),
+        MENU_HOST.with(|host| host.get()),
+    ) else {
+        return false;
+    };
+    PROMPTS.with(|prompts| {
+        prompts.borrow_mut().retain(|(_, wrapper, open, _)| {
+            let showing = open.with_untracked(|open| *open);
+            if !showing {
+                ops::with(|ops| ops.op(&[ops::REMOVE, *wrapper]));
+            }
+            showing
+        })
+    });
+    let runtime = scope.runtime().clone();
+    let open = runtime.signal(true);
+    let done = std::cell::Cell::new(Some(done));
+    // Answered once: the first button pressed, or its closing.
+    let answer: Rc<dyn Fn(usize)> = Rc::new({
+        let open = open.clone();
+        move |answer| {
+            if let Some(done) = done.take() {
+                open.set(false);
+                done(answer);
+            }
+        }
+    });
+    // The default first, which the dialog focuses as it opens, laid out
+    // last (right to left).
+    let buttons = buttons.into_iter().enumerate().rev().map(|(i, label)| {
+        let answer = answer.clone();
+        button().on_click(move || answer(i)).child(text(label))
+    });
+    let view = modal(title.clone(), open.clone())
+        .w(360.)
+        .p(16.)
+        .gap(8.)
+        .child(text(title).heading(2).font_weight(600))
+        .child(text(message).text_color(tok::TEXT_SECONDARY))
+        .child(
+            row()
+                .flex_row_reverse()
+                .justify_start()
+                .gap(8.)
+                .mt(8.)
+                .children(buttons),
+        );
+    let closed = runtime.effect({
+        let (open, answer) = (open.clone(), answer.clone());
+        move || {
+            if !open.get() {
+                answer(dismissed);
+            }
+        }
+    });
+    let mut block = Block::default();
+    let wrapper = runtime.batch(|| runtime.untracked(|| mount_view(view, &scope, &mut block)));
+    block.root = wrapper;
+    ops::with(|ops| ops.op(&[ops::APPEND, host, wrapper]));
+    PROMPTS.with(|prompts| prompts.borrow_mut().push((block, wrapper, open, closed)));
+    true
 }
 
 /// A link's click: its action run (batched), and its `href` kept from

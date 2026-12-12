@@ -795,8 +795,8 @@ fn measuring(fonts: &Fonts) -> Rc<RefCell<zgx::scene::Scene>> {
         scene
     })
 }
-/// No renderer in the browser (wasm32), so no picture is made there: an
-/// empty scene.
+/// No renderer of zgx's in the browser (wasm32): the page measures a
+/// picture's text as it draws it (`Platform::picture`), so an empty scene.
 #[cfg(target_arch = "wasm32")]
 fn measuring(_: &Fonts) -> Rc<RefCell<zgx::scene::Scene>> {
     Rc::new(RefCell::new(zgx::scene::Scene::new(1., 1.)))
@@ -812,7 +812,9 @@ static TEXT: std::sync::Mutex<Option<(Fonts, zgx_gpu::text::CpuTextRaster)>> =
 
 /// A drawing recorded on the script's thread, made into a picture file off
 /// it (`ui.render_canvas`, `zip:add_canvas`): no pixels pass through the
-/// script. (In the browser, no picture: its parts go unread.)
+/// script. (In a page, which has one thread, its pixels are painted as it
+/// is recorded, by the page's own Canvas 2D: `Platform::picture`. Only the
+/// file is made after.)
 #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
 pub(crate) struct Render {
     canvas: Canvas,
@@ -823,6 +825,9 @@ pub(crate) struct Render {
     background: Option<Color>,
     fonts: Fonts,
     format: Format,
+    /// The page's pixels, or why there are none.
+    #[cfg(target_arch = "wasm32")]
+    picture: Result<zgx::image::ImageData, String>,
 }
 
 /// A picture file `Render::make` made: its bytes, and its size in pixels.
@@ -893,6 +898,22 @@ impl Render {
             x: -x,
             y: -y,
         };
+        // A page paints it now, on its one thread, up to the cap of a
+        // picture given back (a page writes no files).
+        #[cfg(target_arch = "wasm32")]
+        let picture = {
+            let picture = zgx::platform::Picture {
+                width,
+                height,
+                scale,
+                view,
+                background,
+                budget: zgx_decode::PICTURE_BUDGET,
+            };
+            let platform = env.platform.borrow();
+            let made = (platform.as_ref()).and_then(|p| p.0.picture(&canvas, picture));
+            made.unwrap_or_else(|| Err("no page to draw it in: no view is mounted yet".into()))
+        };
         Ok(Self {
             canvas,
             view,
@@ -902,6 +923,8 @@ impl Render {
             background,
             fonts,
             format,
+            #[cfg(target_arch = "wasm32")]
+            picture,
         })
     }
 
@@ -942,17 +965,24 @@ impl Render {
         // another picture gave back meanwhile.
         *TEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some((fonts, text));
         let image = image.map_err(|e| e.0)?;
-        let bytes = encode(&image, self.format).map_err(|e| e.0)?;
+        let bytes = encode(&image, self.format)?;
         Ok(Made {
             bytes,
             width: image.width(),
             height: image.height(),
         })
     }
-    /// No renderer in the browser (wasm32): no picture.
+    /// In a page (wasm32), its pixels painted as it was recorded: its
+    /// file made from them.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn make(self, _: bool) -> Result<Made, String> {
-        Err("pictures aren't made in the browser yet".into())
+        let image = self.picture?;
+        let bytes = encode(&image, self.format)?;
+        Ok(Made {
+            bytes,
+            width: image.width(),
+            height: image.height(),
+        })
     }
 }
 
@@ -1027,8 +1057,7 @@ fn render_canvas(
             None => Ok(Rendered::Given(base64(&made.bytes))),
         }));
     };
-    // No threads in the browser (wasm32): it runs here, and fails there as
-    // no picture is made.
+    // No threads in the browser (wasm32): it runs here, the page drawing it.
     #[cfg(target_arch = "wasm32")]
     work();
     #[cfg(not(target_arch = "wasm32"))]
@@ -1058,38 +1087,38 @@ enum Format {
     Png,
     /// Its quality, 1 to 100: the encoder's, which a build without
     /// `jpeg` leaves out.
-    Jpeg(#[cfg_attr(any(not(feature = "jpeg"), target_arch = "wasm32"), expect(dead_code))] u8),
+    Jpeg(#[cfg_attr(not(feature = "jpeg"), expect(dead_code))] u8),
     Webp,
 }
-#[cfg(not(target_arch = "wasm32"))]
-fn encode(image: &zgx::image::ImageData, format: Format) -> Result<Vec<u8>, zgx_gpu::GpuError> {
+/// `image` as `format`'s file, by zgx-decode's encoders: the same bytes
+/// on the desktop and in a page.
+fn encode(
+    // Unread by a build with none of them.
+    #[cfg_attr(
+        not(any(feature = "png", feature = "jpeg", feature = "webp")),
+        expect(unused_variables)
+    )]
+    image: &zgx::image::ImageData,
+    format: Format,
+) -> Result<Vec<u8>, String> {
     #[allow(unused_variables)]
-    let without = |what: &str| -> Result<Vec<u8>, zgx_gpu::GpuError> {
-        Err(zgx_gpu::GpuError(format!(
-            "zgx-script is built without `{what}`"
-        )))
+    let without = |what: &str| -> Result<Vec<u8>, String> {
+        Err(format!("zgx-script is built without `{what}`"))
     };
     match format {
-        Format::Png => png(image),
+        #[cfg(feature = "png")]
+        Format::Png => zgx_decode::encode_png(image).map_err(|e| e.0),
+        #[cfg(not(feature = "png"))]
+        Format::Png => without("png"),
         #[cfg(feature = "jpeg")]
-        Format::Jpeg(quality) => zgx_gpu::canvas::jpeg(image, quality),
+        Format::Jpeg(quality) => zgx_decode::encode_jpeg(image, quality).map_err(|e| e.0),
         #[cfg(not(feature = "jpeg"))]
         Format::Jpeg(_) => without("jpeg"),
         #[cfg(feature = "webp")]
-        Format::Webp => zgx_gpu::canvas::webp(image),
+        Format::Webp => zgx_decode::encode_webp(image).map_err(|e| e.0),
         #[cfg(not(feature = "webp"))]
         Format::Webp => without("webp"),
     }
-}
-#[cfg(all(feature = "png", not(target_arch = "wasm32")))]
-fn png(image: &zgx::image::ImageData) -> Result<Vec<u8>, zgx_gpu::GpuError> {
-    zgx_gpu::canvas::png(image)
-}
-#[cfg(all(not(feature = "png"), not(target_arch = "wasm32")))]
-fn png(_: &zgx::image::ImageData) -> Result<Vec<u8>, zgx_gpu::GpuError> {
-    Err(zgx_gpu::GpuError(
-        "zgx-script is built without `png`".into(),
-    ))
 }
 /// `bytes` in base64 (RFC 4648, padded): what an MCP image's data is.
 fn base64(bytes: &[u8]) -> String {
