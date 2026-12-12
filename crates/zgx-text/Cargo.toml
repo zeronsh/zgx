@@ -19,8 +19,8 @@ hyphens = ["zgx/hyphens", "dep:hypher"]
 [dependencies]
 hypher = { version = "0.1.8", optional = true }
 smallvec = "1.16"
-zgx = { path = "../zgx", version = "0.2.1", default-features = false }
-cosmic-text = { package = "zgx-cosmic-text", version = "0.19.17", path = "../../vendor/cosmic-text", features = ["shape-run-cache"] }
+zgx = { path = "../zgx", version = "0.3.0", default-features = false }
+cosmic-text = { package = "zgx-cosmic-text", version = "0.20.1", path = "../../vendor/cosmic-text", features = ["shape-run-cache"] }
 unicode-segmentation = "1.12"
 rustc-hash = "2.1"
 
@@ -31,5 +31,8 @@ swash = { package = "zgx-swash", version = "0.2.12", path = "../../vendor/swash"
 
 # fontconfig's configuration, read as fontdb reads it, for what the system
 # font cache watches (font_cache.rs); fontdb's own, already in the tree.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", default-features = false, features = ["std", "Win32_Foundation", "Win32_Graphics_DirectWrite"] }
+
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))'.dependencies]
 fontconfig-parser = { version = "0.5.8", default-features = false }

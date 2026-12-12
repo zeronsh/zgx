@@ -326,6 +326,30 @@ radial_prop :: proc(s: Style, r: Radial_Gradient) -> Prop {
 		c = u64(uintptr(shape)),
 	}
 }
+// A background layer (`bg_layers`), the first on top: a linear gradient
+// at a CSS angle through `stops`, or else the image at the path
+// `bg_image`; and the box's other background styles for it in CSS's
+// syntax ("40px auto", "right 10px bottom", "no-repeat", "padding-box"),
+// each left empty for the box's own (`bg_size`...) or CSS's default.
+Background_Layer :: struct {
+	angle:                                                f32,
+	stops:                                                []Gradient_Stop,
+	bg_image:                                             string,
+	bg_size, bg_position, bg_repeat, bg_clip, bg_origin: string,
+}
+// Layers and their stops copied to the temp allocator, live until the
+// tree is mounted (their texts must live as long).
+@(private)
+layers_prop :: proc(s: Style, layers: []Background_Layer) -> Prop {
+	copied := make([]Background_Layer, len(layers), context.temp_allocator)
+	for layer, i in layers {
+		copied[i] = layer
+		stops := make([]Gradient_Stop, len(layer.stops), context.temp_allocator)
+		copy(stops, layer.stops)
+		copied[i].stops = stops
+	}
+	return {prop = u16(s), tag = TAG_LAYERS, a = u64(uintptr(raw_data(copied))), b = u64(len(copied))}
+}
 @(private)
 shadows_prop :: proc(s: Style, shadows: []Shadow) -> Prop {
 	copied := make([]Shadow, len(shadows), context.temp_allocator)
@@ -902,7 +926,24 @@ computed :: proc {
 	computed_bool_with,
 }
 // Stops a computed value: what shows it keeps its last value.
-release_computed :: proc(s: $S) where S == Int || S == Num || S == Bool {zgx_computed_release(rawptr(s))}
+release_computed :: proc(s: $S) where S == Int || S == Num || S == Bool || S == Str {zgx_computed_release(rawptr(s))}
+
+// A state following `s` once it has stayed unchanged for `ms` milliseconds
+// (Luau's `ui.debounced(state, ms, { every })`): a search box's query, so
+// what loads by it waits for the typing to stop. Each change begins one
+// timer again (no frames meanwhile); with `every`, what reads it is told at
+// each rest, even at the value it already held (a view scrolled away and
+// back to where it last rested). `release_computed` stops it.
+debounced_int :: proc(s: Int, ms: f64, every := false) -> Int {return Int(zgx_debounced_int(current_runtime, rawptr(s), ms, every))}
+debounced_num :: proc(s: Num, ms: f64, every := false) -> Num {return Num(zgx_debounced_num(current_runtime, rawptr(s), ms, every))}
+debounced_bool :: proc(s: Bool, ms: f64, every := false) -> Bool {return Bool(zgx_debounced_bool(current_runtime, rawptr(s), ms, every))}
+debounced_str :: proc(s: Str, ms: f64, every := false) -> Str {return Str(zgx_debounced_str(current_runtime, rawptr(s), ms, every))}
+debounced :: proc {
+	debounced_int,
+	debounced_num,
+	debounced_bool,
+	debounced_str,
+}
 
 // States: one pointer each, read and set by one call.
 
@@ -1270,11 +1311,27 @@ filter_handler :: proc(o: Owner, target, prop: string, f: proc() -> bool, priori
 		),
 	)
 }
+// What a list (`each`, named by `id` or a class) shows of its items, as
+// `f` gives it: its words (`items`' words, `key`'s keys, or places from 0;
+// a script's list's numbers, or else its items' places from 0), returned
+// in the order they show, after the filters before it by `priority`.
+filter_items :: proc(o: Owner, target: string, f: proc(words: []u64) -> []u64, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_filter_items(current_runtime, u64(o), raw_data(target), uint(len(target)), i32(priority), call_filter_items, rawptr(f), nil, nil),
+	)
+}
+@(private)
+call_filter_items :: proc "c" (data, _: rawptr, words: [^]u64, n: uint, out: Raw_Items_Out) {
+	context = handler_context
+	got := (cast(proc(_: []u64) -> []u64)data)(words[:n])
+	zgx_items_out_set(out, raw_data(got), uint(len(got)))
+}
 filter :: proc {
 	filter_text,
 	filter_bool,
 	filter_number,
 	filter_handler,
+	filter_items,
 }
 
 // Takes back all `o` added, at once wherever it shows; `o` is stale after.
@@ -1365,6 +1422,7 @@ run :: proc(window: Window, build: proc() -> Node, app: App_Options = {}) -> int
 	assert(zgx_abi() == ABI, "zgx: the library and these bindings are of different versions")
 	handler_context = context
 	running := Running{build}
+	if app.application_id != "" {persist_storage(app_id = app.application_id)}
 	raw := raw_app(window, app)
 	ran := int(zgx_app_run_with(&raw, setup, &running))
 	release_builder()

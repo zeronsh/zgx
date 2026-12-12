@@ -760,7 +760,7 @@ fn screens(parts: bool) -> Arc<Canvas> {
                             blur,
                             spread,
                         } => board.shadow(path.clone(), *color, *offset, *blur, *spread),
-                        Draw::Image { .. } => unreachable!(),
+                        _ => unreachable!(),
                     };
                 }
             }

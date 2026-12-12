@@ -1,6 +1,20 @@
 # The `windows` area (bindings/odin/zgx/windows.odin).
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
+ItemWindow.frame_autosave                 Window.frame_autosave
+ItemWindow.height                         Window.height
+ItemWindow.max_height                     Window.max_height
+ItemWindow.max_width                      Window.max_width
+ItemWindow.min_height                     Window.min_height
+ItemWindow.min_width                      Window.min_width
+ItemWindow.tabbing                        Window.tabbing
+ItemWindow.title                          Window.title
+ItemWindow.under_pointer                  Window.under_pointer
+ItemWindow.visible                        Window.visible
+ItemWindow.width                          Window.width
+OwnWindow.active                          window_active
+OwnWindow.shown                           window_shown
+OwnWindow.size                            window_size
 WindowApi.__call                          window
 WindowApi.active                          window_active
 WindowApi.controls                        window_controls
@@ -16,13 +30,53 @@ WindowApi.titlebar_area                   window_titlebar_area
 WindowApi.visible                         window_visible
 WindowApi.zoom                            window_zoom
 WindowApi.zoomable                        window_zoomable
+WindowKeys.covers_display                 Window.covers_display
+WindowKeys.decorations                    Window.decorations
+WindowKeys.frame_autosave                 Window.frame_autosave
+WindowKeys.glass                          Window.glass
+WindowKeys.height                         Window.height
+WindowKeys.level                          Window.level
+WindowKeys.max_height                     Window.max_height
+WindowKeys.max_width                      Window.max_width
+WindowKeys.min_height                     Window.min_height
+WindowKeys.min_width                      Window.min_width
+WindowKeys.resizable                      Window.resizable
+WindowKeys.shadow                         Window.shadow
+WindowKeys.tabbing                        Window.tabbing
+WindowKeys.title                          Window.title
+WindowKeys.transparent                    Window.transparent
+WindowKeys.under_pointer                  Window.under_pointer
+WindowKeys.visible                        Window.visible
+WindowKeys.width                          Window.width
+WindowOptions.id                          Declared_Window
+WindowOptions.linux                       odin-core: Odin picks a platform's options with `when ODIN_OS == ...` as it builds
+WindowOptions.macos                       odin-core: Odin picks a platform's options with `when ODIN_OS == ...` as it builds
+WindowOptions.open                        window_plain.open
+WindowOptions.windows                     odin-core: Odin picks a platform's options with `when ODIN_OS == ...` as it builds
 rust:zgx::compose::native_surface         native_surface_frame
 rust:zgx::compose::native_surface_signal  native_surface_state
 rust:zgx_desktop::APPLICATION_MENU        APPLICATION_MENU
 rust:zgx_desktop::AppMenu                 App_Menu
+rust:zgx_desktop::AppMenu::new                            App_Menu
 rust:zgx_desktop::AppMenuEntry            Menu_Entry
+rust:zgx_desktop::AppMenuEntry::accelerator               Menu_Item.keys
+rust:zgx_desktop::AppMenuEntry::checked                   Menu_Item.checked
+rust:zgx_desktop::AppMenuEntry::enabled                   Menu_Item.disabled
+rust:zgx_desktop::AppMenuEntry::item                      Menu_Item
 rust:zgx_desktop::AppMenuError            set_menus
 rust:zgx_desktop::Application             run
+rust:zgx_desktop::Application::application_id             App_Options.application_id
+rust:zgx_desktop::Application::audio_config               not-for-apps: the app's sound engine is made with zgx-audio's defaults in Odin (audio_offline and audio_pulled take an Audio_Config for engines of the app's own)
+rust:zgx_desktop::Application::desktop_id                 App_Options.desktop_id
+rust:zgx_desktop::Application::font                       load_font
+rust:zgx_desktop::Application::menus                      set_menus
+rust:zgx_desktop::Application::new                        run
+rust:zgx_desktop::Application::on_application_event       App_Options.on_event
+rust:zgx_desktop::Application::quit_on_last_window_close  App_Options.keep_running
+rust:zgx_desktop::Application::reserved_shortcuts         Command.reserved
+rust:zgx_desktop::Application::run                        run
+rust:zgx_desktop::Application::text_services              not-for-apps: Windows' text services framework, on unless ZGX_TSF=0 says otherwise (for the user); an app never turns it off
+rust:zgx_desktop::Application::window                     run.window
 rust:zgx_desktop::ApplicationEvent        App_Event
 rust:zgx_desktop::ApplicationEventError   RUN_BAD_APPLICATION_ID
 rust:zgx_desktop::BackdropReport          not-for-apps: the native host's diagnostics, for zgx's own probes; an app never calls it.
@@ -31,23 +85,83 @@ rust:zgx_desktop::DisplayInfo             Display_Info
 rust:zgx_desktop::DisplaySelector         Display
 rust:zgx_desktop::FullScreenTransition    Full_Screen_Transition
 rust:zgx_desktop::Glass                   Glass
+rust:zgx_desktop::Glass::new                              Glass
+rust:zgx_desktop::Glass::plain                            Glass.plain
 rust:zgx_desktop::GlassMaterial           Glass_Material
+rust:zgx_desktop::GlassMaterial::appkit_value             not-for-apps: AppKit's raw material number, for the macOS host; an app names a material (Glass_Material)
 rust:zgx_desktop::MenuAccelerator         Menu_Item
+rust:zgx_desktop::MenuAccelerator::label                  shortcut_text
+rust:zgx_desktop::MenuAccelerator::new                    Menu_Item.keys
+rust:zgx_desktop::MenuAccelerator::primary                Menu_Item.keys
 rust:zgx_desktop::MenuAction              on_menu_action
 rust:zgx_desktop::NativeDiagnostics       not-for-apps: the native host's diagnostics, for zgx's own probes; an app never calls it.
 rust:zgx_desktop::NativeViewReport        not-for-apps: the native host's diagnostics, for zgx's own probes; an app never calls it.
 rust:zgx_desktop::StandardItem            Standard_Item
+rust:zgx_desktop::StandardItem::action                    Standard_Item
+rust:zgx_desktop::StandardItem::label                     Standard_Item
 rust:zgx_desktop::Tabbing                 Tabbing
 rust:zgx_desktop::Titlebar                Titlebar
 rust:zgx_desktop::WindowBounds            Window_Bounds
+rust:zgx_desktop::WindowBounds::at                        Window_Bounds.position
+rust:zgx_desktop::WindowBounds::new                       Window_Bounds.size
 rust:zgx_desktop::WindowCapabilities      Window_Capabilities
 rust:zgx_desktop::WindowComposition       not-for-apps: what WindowHandle::debug_composition reads of the window server, for fixtures; an app never calls it.
 rust:zgx_desktop::WindowContext           main_window
+rust:zgx_desktop::WindowContext::native_diagnostics       not-for-apps: the live AppKit state of the window's native views, for zgx's own fixtures and diagnostics
+rust:zgx_desktop::WindowContext::app_menu_bar             app_menu_bar
+rust:zgx_desktop::WindowContext::native_views             not-for-apps: the window's native views, which a web view mounts itself on (ui.web)
+rust:zgx_desktop::WindowContext::on_close_requested       on_close_request
+rust:zgx_desktop::WindowContext::on_closed                on_window_closed
+rust:zgx_desktop::WindowContext::on_menu_action           on_menu_action
+rust:zgx_desktop::WindowContext::prompt_open_file         open_files
+rust:zgx_desktop::WindowContext::prompt_open_folder       open_folder
+rust:zgx_desktop::WindowContext::prompt_save_file         save_file
+rust:zgx_desktop::WindowContext::render                   run.build
 rust:zgx_desktop::WindowFactory           open_window
+rust:zgx_desktop::WindowFactory::add_font                 load_font
+rust:zgx_desktop::WindowFactory::audio                    not-for-apps: the app's sound engine itself; Odin's audio procs (play, Bus, Voice) play on it
+rust:zgx_desktop::WindowFactory::menus                    set_menus
+rust:zgx_desktop::WindowFactory::on_audio                 voice_playing
+rust:zgx_desktop::WindowFactory::open                     open_window
+rust:zgx_desktop::WindowFactory::quit                     quit
+rust:zgx_desktop::WindowFactory::replace_font             replace_font
+rust:zgx_desktop::WindowFactory::set_menu_state           set_menu_state
+rust:zgx_desktop::WindowFactory::set_menus                set_menus
+rust:zgx_desktop::WindowFactory::set_reserved_shortcuts   Command.reserved
+rust:zgx_desktop::WindowFactory::set_text_language        set_locale
 rust:zgx_desktop::WindowHandle            Window_Id
+rust:zgx_desktop::WindowHandle::close                     close_window
+rust:zgx_desktop::WindowHandle::debug_composition         not-for-apps: the window server's layers read back, for zgx's own fixtures
+rust:zgx_desktop::WindowHandle::debug_lose_gpu            not-for-apps: a lost GPU device simulated, for zgx's own recovery tests
+rust:zgx_desktop::WindowHandle::dispatch_menu_action      run_command
+rust:zgx_desktop::WindowHandle::drag_window               drag_window
+rust:zgx_desktop::WindowHandle::is_closed                 window_open
+rust:zgx_desktop::WindowHandle::refresh_window_info       refresh_window_info
+rust:zgx_desktop::WindowHandle::request_close             close_window.ask
+rust:zgx_desktop::WindowHandle::request_focus             focus_window
+rust:zgx_desktop::WindowHandle::request_redraw            redraw_window
+rust:zgx_desktop::WindowHandle::set_bounds                set_window_bounds
+rust:zgx_desktop::WindowHandle::set_decorations           set_window_decorations
+rust:zgx_desktop::WindowHandle::set_fullscreen            set_window_full_screen
+rust:zgx_desktop::WindowHandle::set_glass                 set_window_glass
+rust:zgx_desktop::WindowHandle::set_inner_size            set_window_size
+rust:zgx_desktop::WindowHandle::set_level                 set_window_level
+rust:zgx_desktop::WindowHandle::set_max_frame_rate        set_window_frame_rate
+rust:zgx_desktop::WindowHandle::set_max_inner_size        set_window_max_size
+rust:zgx_desktop::WindowHandle::set_maximized             set_window_maximized
+rust:zgx_desktop::WindowHandle::set_min_inner_size        set_window_min_size
+rust:zgx_desktop::WindowHandle::set_minimized             set_window_minimized
+rust:zgx_desktop::WindowHandle::set_pointer_passthrough   set_window_pointer_passthrough
+rust:zgx_desktop::WindowHandle::set_shadow                set_window_shadow
+rust:zgx_desktop::WindowHandle::set_theme                 set_window_appearance
+rust:zgx_desktop::WindowHandle::set_title                 set_window_title
+rust:zgx_desktop::WindowHandle::set_visible               set_window_visible
+rust:zgx_desktop::WindowHandle::show_context_menu         show_context_menu
+rust:zgx_desktop::WindowHandle::wake                      post
 rust:zgx_desktop::WindowInfo              window_info
 rust:zgx_desktop::WindowLevel             Window_Level
 rust:zgx_desktop::WindowOptions           Window
+rust:zgx_desktop::WindowOptions::is_transparent           Window.transparent
 rust:zgx_desktop::accessibility           not-for-apps: the host's own accessibility tree (zgx-desktop translates every window's semantics for the platform); an app never calls it.
 rust:zgx_desktop::app_menu                set_menus
 rust:zgx_desktop::app_menu_bar            app_menu_bar
@@ -87,3 +201,131 @@ ui.host_view                              host_view
 ui.window                                 window
 ui.window_rect                            ref_bounds
 ui.windows                                windows
+
+rust:zgx::widgets                                         ref
+rust:zgx::widgets::LayoutFeedbackError                    not-for-apps: the error a host's frame gets when layout never settles, which the host reports
+rust:zgx::widgets::RECLAIM_BUDGET                         not-for-apps: how much the host frees per idle turn when it reclaims a window's memory
+rust:zgx::widgets::Ui                                     Window_Id
+rust:zgx::widgets::Ui::advance_interactions               not-for-apps: the host steps presses, drags and timers each frame
+rust:zgx::widgets::Ui::assistive_technology               assistive_technology
+rust:zgx::widgets::Ui::bind                               effect
+rust:zgx::widgets::Ui::button                             button
+rust:zgx::widgets::Ui::cancel_interactions                not-for-apps: the host steps presses, drags and timers each frame
+rust:zgx::widgets::Ui::caret_blink_settings               not-for-apps: the system's caret blink, which the host reads and gives the window
+rust:zgx::widgets::Ui::caret_blinked_off                  not-for-apps: the system's caret blink, which the host reads and gives the window
+rust:zgx::widgets::Ui::caret_width                        caret_width
+rust:zgx::widgets::Ui::checkbox                           checkbox
+rust:zgx::widgets::Ui::clear_text_selection               clear_text_selection
+rust:zgx::widgets::Ui::close_find                         find_close
+rust:zgx::widgets::Ui::contain_layout_feedback            not-for-apps: the error a host's frame gets when layout never settles, which the host reports
+rust:zgx::widgets::Ui::container                          container
+rust:zgx::widgets::Ui::dismiss_popups                     not-for-apps: the host closes popups shown past the window as the platform's own do (on deactivation)
+rust:zgx::widgets::Ui::dispatch                           not-for-apps: the host feeds the platform's events in; Odin's headless procs (click, type_text) drive tests
+rust:zgx::widgets::Ui::dispatch_with_modifiers            not-for-apps: the host feeds the platform's events in; Odin's headless procs (click, type_text) drive tests
+rust:zgx::widgets::Ui::downgrade                          Window_Id
+rust:zgx::widgets::Ui::editor                             Ref
+rust:zgx::widgets::Ui::editor_within                      Ref
+rust:zgx::widgets::Ui::find_context                       not-for-apps: the host's own find bar draws matches by these; an app reads find_status
+rust:zgx::widgets::Ui::find_next                          find_next
+rust:zgx::widgets::Ui::find_previous                      find_previous
+rust:zgx::widgets::Ui::find_rect                          not-for-apps: the host's own find bar draws matches by these; an app reads find_status
+rust:zgx::widgets::Ui::find_results                       not-for-apps: the host's own find bar draws matches by these; an app reads find_status
+rust:zgx::widgets::Ui::find_selection                     find_use_selection
+rust:zgx::widgets::Ui::find_status                        find_status
+rust:zgx::widgets::Ui::find_text                          find_query
+rust:zgx::widgets::Ui::finish_find_count                  not-for-apps: the host counts a long page's matches across idle turns
+rust:zgx::widgets::Ui::focused_editor                     on_focus
+rust:zgx::widgets::Ui::has_text_selection                 selected_text
+rust:zgx::widgets::Ui::has_scroll_animation              not-for-apps: the host asks it to keep stepping frames while a bounce, page spring or scroll into view runs
+rust:zgx::widgets::Ui::image                              image
+rust:zgx::widgets::Ui::is_editor                          Ref
+rust:zgx::widgets::Ui::is_presented                       not-for-apps: whether the host has presented the window's first frame
+rust:zgx::widgets::Ui::is_selecting_text                  not-for-apps: the host scrolls while a drag selects text past the window's edge
+rust:zgx::widgets::Ui::label                              label
+rust:zgx::widgets::Ui::label_signal                       label
+rust:zgx::widgets::Ui::look_up_selection                  look_up_selection
+rust:zgx::widgets::Ui::memory                             not-for-apps: lines of zgx's own memory report, for zgx inspect and its tests
+rust:zgx::widgets::Ui::modifiers                          modifiers
+rust:zgx::widgets::Ui::mount                              mount
+rust:zgx::widgets::Ui::new                                not-for-apps: the host makes each window's interface; an Odin app opens windows and headless interfaces
+rust:zgx::widgets::Ui::next_interaction_deadline          not-for-apps: the host steps presses, drags and timers each frame
+rust:zgx::widgets::Ui::observe_shown                      window_shown
+rust:zgx::widgets::Ui::observe_window_active              window_active
+rust:zgx::widgets::Ui::observer_counts                    not-for-apps: lines of zgx's own memory report, for zgx inspect and its tests
+rust:zgx::widgets::Ui::on_document_event                  on_document_event
+rust:zgx::widgets::Ui::on_event                           on_event
+rust:zgx::widgets::Ui::on_popup_snapshot                  not-for-apps: how the host shows popups past the window and pictures them, as the platform asks
+rust:zgx::widgets::Ui::on_popup_soon                      not-for-apps: how the host shows popups past the window and pictures them, as the platform asks
+rust:zgx::widgets::Ui::on_snapshot                        not-for-apps: how the host pictures what the window last showed, for the platform's window switcher
+rust:zgx::widgets::Ui::open_find                          find_open
+rust:zgx::widgets::Ui::paste_into                         replace_selection
+rust:zgx::widgets::Ui::popup_soon_heard                   not-for-apps: how the host shows popups past the window and pictures them, as the platform asks
+rust:zgx::widgets::Ui::portals                            not-for-apps: each portal's owner and overlay, for the host's popups and zgx inspect
+rust:zgx::widgets::Ui::prepare_frame                      not-for-apps: the host lays out and paints each frame
+rust:zgx::widgets::Ui::progress                           progress
+rust:zgx::widgets::Ui::quad                               div
+rust:zgx::widgets::Ui::reclaim                            not-for-apps: how much the host frees per idle turn when it reclaims a window's memory
+rust:zgx::widgets::Ui::reclaiming                         not-for-apps: how much the host frees per idle turn when it reclaims a window's memory
+rust:zgx::widgets::Ui::refresh_interval                   refresh_interval
+rust:zgx::widgets::Ui::refresh_text_geometry              not-for-apps: the host lays every field out again after the display's scale or fonts change
+rust:zgx::widgets::Ui::remove                             not-for-apps: removes nodes a Rust host appended by hand; Odin's views mount and unmount by when, each and states
+rust:zgx::widgets::Ui::render                             mount
+rust:zgx::widgets::Ui::reset_zoom                         window_zoom
+rust:zgx::widgets::Ui::root                               not-for-apps: the scene's root node, which a Rust host appends to; Odin mounts a view
+rust:zgx::widgets::Ui::scroll_into_view                   scroll_into_view
+rust:zgx::widgets::Ui::scroll_report                      not-for-apps: a scroll view's numbers for zgx inspect
+rust:zgx::widgets::Ui::select_accessible_text             not-for-apps: what assistive technology asks of the window, which the host passes on
+rust:zgx::widgets::Ui::select_all_text                    select_all_text
+rust:zgx::widgets::Ui::select_text                        not-for-apps: a selection end by node and offset, which the host's text services and devtools set
+rust:zgx::widgets::Ui::select_word_at                     not-for-apps: a long press's word, which the host selects as the platform's touch gestures ask
+rust:zgx::widgets::Ui::selected_html                      selected_html
+rust:zgx::widgets::Ui::selected_text                      selected_text
+rust:zgx::widgets::Ui::set_accessible_numeric_value       not-for-apps: what assistive technology asks of the window, which the host passes on
+rust:zgx::widgets::Ui::set_accessible_text_selection      not-for-apps: what assistive technology asks of the window, which the host passes on
+rust:zgx::widgets::Ui::set_accessible_value               not-for-apps: what assistive technology asks of the window, which the host passes on
+rust:zgx::widgets::Ui::set_app_active                     not-for-apps: the platform's window and app activation, which the host gives the window
+rust:zgx::widgets::Ui::set_assistive_technology           not-for-apps: whether assistive technology runs, which the host reads from the system
+rust:zgx::widgets::Ui::set_caret_blink                    not-for-apps: the system's caret blink, which the host reads and gives the window
+rust:zgx::widgets::Ui::set_caret_width                    caret_width
+rust:zgx::widgets::Ui::set_disabled                       disabled
+rust:zgx::widgets::Ui::set_elastic_scrolling              not-for-apps: the platform's scrolling feel (elastic edges, overlay bars, swipes), which the host reads from the system
+rust:zgx::widgets::Ui::set_find_in_page                   find_enabled
+rust:zgx::widgets::Ui::set_navigation_swipes              not-for-apps: the platform's scrolling feel (elastic edges, overlay bars, swipes), which the host reads from the system
+rust:zgx::widgets::Ui::set_overlay_scrollbars             not-for-apps: the platform's scrolling feel (elastic edges, overlay bars, swipes), which the host reads from the system
+rust:zgx::widgets::Ui::set_popup_flipped                  not-for-apps: how the host shows popups past the window and pictures them, as the platform asks
+rust:zgx::widgets::Ui::set_popup_limit                    not-for-apps: how the host shows popups past the window and pictures them, as the platform asks
+rust:zgx::widgets::Ui::set_popup_previews                 not-for-apps: how the host shows popups past the window and pictures them, as the platform asks
+rust:zgx::widgets::Ui::set_popup_screens                  not-for-apps: how the host shows popups past the window and pictures them, as the platform asks
+rust:zgx::widgets::Ui::set_presented                      not-for-apps: whether the host has presented the window's first frame
+rust:zgx::widgets::Ui::set_primary_paste                  not-for-apps: X11's and Wayland's middle-click paste, which the host passes on
+rust:zgx::widgets::Ui::set_refresh_interval               not-for-apps: the display's refresh period, which the host reads from the system
+rust:zgx::widgets::Ui::set_scroll_padding                 scroll_padding
+rust:zgx::widgets::Ui::set_window_active                  not-for-apps: the platform's window and app activation, which the host gives the window
+rust:zgx::widgets::Ui::set_zoom                           window_zoom
+rust:zgx::widgets::Ui::set_zoom_fixed                     zoom_fixed
+rust:zgx::widgets::Ui::set_zoomable                       window_zoomable
+rust:zgx::widgets::Ui::signal                             state
+rust:zgx::widgets::Ui::slider                             slider
+rust:zgx::widgets::Ui::snapshot                           snapshot
+rust:zgx::widgets::Ui::take_navigation_swipe              not-for-apps: the platform's scrolling feel (elastic edges, overlay bars, swipes), which the host reads from the system
+rust:zgx::widgets::Ui::take_primary_paste                 not-for-apps: X11's and Wayland's middle-click paste, which the host passes on
+rust:zgx::widgets::Ui::take_window_gesture                not-for-apps: a press on a draggable area, which the host turns into the platform's window move
+rust:zgx::widgets::Ui::text_input                         input
+rust:zgx::widgets::Ui::text_selection                     selected_text
+rust:zgx::widgets::Ui::text_selection_revision            not-for-apps: a count the host compares to tell the platform's text services the selection moved
+rust:zgx::widgets::Ui::theme                              set_theme
+rust:zgx::widgets::Ui::theme_scope                        theme
+rust:zgx::widgets::Ui::try_dispatch                       not-for-apps: the host feeds the platform's events in; Odin's headless procs (click, type_text) drive tests
+rust:zgx::widgets::Ui::try_dispatch_with_modifiers        not-for-apps: the host feeds the platform's events in; Odin's headless procs (click, type_text) drive tests
+rust:zgx::widgets::Ui::try_pointer_passed                 not-for-apps: the host feeds the platform's events in; Odin's headless procs (click, type_text) drive tests
+rust:zgx::widgets::Ui::try_prepare_frame                  not-for-apps: the host lays out and paints each frame
+rust:zgx::widgets::Ui::wheel_line_at                      not-for-apps: how far a wheel's line scrolls, which the host asks for the platform's wheel events
+rust:zgx::widgets::Ui::with_runtime                       not-for-apps: the host makes each window's interface; an Odin app opens windows and headless interfaces
+rust:zgx::widgets::Ui::zoom                               window_zoom
+rust:zgx::widgets::Ui::zoom_in                            window_zoom
+rust:zgx::widgets::Ui::zoom_out                           window_zoom
+rust:zgx::widgets::Ui::zoomable                           window_zoomable
+rust:zgx::widgets::WeakUi                                 Window_Id
+rust:zgx::widgets::WeakUi::upgrade                        Window_Id
+rust:zgx::widgets::WindowGesture                          not-for-apps: a press on a draggable area, which the host turns into the platform's window move
+rust:zgx::widgets::fixed                                  size

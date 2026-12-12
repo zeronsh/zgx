@@ -19,6 +19,7 @@ void zgx_area_editing(void);
 const void *zgx_state_text_new(const zgx_runtime *runtime, const uint8_t *text, size_t len);
 size_t zgx_state_text_get(const void *state, uint8_t *out, size_t cap);
 void zgx_state_text_set(const void *state, const uint8_t *text, size_t len);
+void zgx_state_text_append(const void *state, const uint8_t *text, size_t len);
 void zgx_state_text_release(const void *state);
 
 #ifdef __cplusplus

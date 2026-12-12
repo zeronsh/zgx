@@ -1,9 +1,8 @@
-//! Text below 2x goes on whole device pixels on Windows, as Windows' own
-//! text does: a glyph repeated along a line lands on the same pixel phase
-//! each time, so it is one image in the atlas. At 2x it keeps its
-//! quarter-pixel places, one image per place, and on macOS and Linux at 1x
-//! too, as Chrome's text there (on Linux, hinting slightly as fontconfig
-//! says by default).
+//! Text keeps its subpixel places at every scale, as Chrome's does on
+//! macOS (by quarters), Linux (hinting slightly, as fontconfig says by
+//! default) and Windows (DirectWrite's, by sixths): one image per place in
+//! the atlas. Below 2x on Windows a mask takes Chrome's text contrast for
+//! its colour.
 use zgx::scene::*;
 use zgx_gpu::{GpuRenderer, text::FontData};
 
@@ -43,75 +42,14 @@ fn uploads(text: &str, scale: f32) -> usize {
     gpu.render(&scene, &damage).unwrap().glyph_uploads
 }
 
-#[cfg(windows)]
-#[test]
-fn a_glyph_repeated_along_a_line_is_one_image_below_2x() {
-    let line = "l".repeat(24);
-    assert_eq!(uploads(&line, 1.), 1, "one place, one image at 1x");
-    assert_eq!(uploads(&line, 1.5), 1, "one place, one image at 1.5x");
-    assert!(
-        uploads(&line, 2.) > 1,
-        "at 2x a glyph keeps its quarter-pixel places"
-    );
-}
-
-/// A centred line whose box grows, so only its start moves, keeps its spacing
-/// below 2x: each column of its ink the same, frame after frame, not a letter
-/// a pixel nearer its neighbour as the line's start passes each half pixel.
-#[cfg(windows)]
-#[test]
-fn a_line_that_only_moves_keeps_its_spacing_below_2x() {
-    use zgx::text_layout::{FontStyle, TextAlign};
-    let scale = 1.;
-    let mut gpu = GpuRenderer::new(400, 40).expect("a GPU adapter");
-    gpu.set_scale_factor(scale);
-    FontData::new(GEIST.to_vec())
-        .unwrap()
-        .install(&mut gpu.text_system().borrow_mut());
-    let mut lines = Vec::new();
-    for step in 0..16 {
-        let mut scene = Scene::new(400., 40.);
-        gpu.install_text(&mut scene);
-        let node = scene.append(
-            scene.root(),
-            NodeKind::Text {
-                text: "minimum illicit".into(),
-                font_size: 13.,
-                color: Color(255, 255, 255, 255),
-            },
-            Style {
-                width: Some(300. + step as f32 * 0.25),
-                height: Some(40.),
-                ..Default::default()
-            },
-        );
-        scene.set_font(
-            node,
-            FontStyle {
-                family: "Geist".into(),
-                align: TextAlign::Center,
-                ..Default::default()
-            },
-        );
-        let damage = scene.flush().damage;
-        gpu.render(&scene, &damage).unwrap();
-        let pixels = gpu.readback().unwrap();
-        let columns: Vec<u32> = (0..400)
-            .map(|x| (0..40).map(|y| pixels[(y * 400 + x) * 4] as u32).sum())
-            .collect();
-        let first = columns.iter().position(|ink| *ink > 0).unwrap();
-        let last = columns.iter().rposition(|ink| *ink > 0).unwrap();
-        lines.push(columns[first..=last].to_vec());
-    }
-    assert!(lines.iter().all(|line| *line == lines[0]));
-}
-
-/// On macOS and Linux a glyph keeps its quarter-pixel place at 1x, as
-/// Chrome's does there (AppKit's, by thirds; on Linux, under fontconfig's
-/// default slight hinting): a centred `o` whose box grows half a pixel at a
-/// time moves its ink a quarter pixel at a time, drawn from its own image
-/// at each place. On whole pixels, two places in four drew alike.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// A glyph keeps its quarter-pixel place at 1x, as Chrome's does on macOS
+/// (AppKit's, by thirds), Linux (under fontconfig's default slight hinting)
+/// and Windows (Chrome asks DirectWrite for subpixel places): a centred `o`
+/// whose box grows half a pixel at a time moves its ink a quarter pixel at a
+/// time, drawn from its own image at each place. On whole pixels, two places
+/// in four drew alike. DirectWrite's ClearType takes an offset down to a
+/// sixth of a pixel, as it does Chrome's: on Windows the quarters land at 0,
+/// 1/6, 1/2 and 2/3.
 #[test]
 fn a_glyph_keeps_its_quarter_pixel_place_at_1x() {
     use zgx::text_layout::{FontStyle, TextAlign};
@@ -163,11 +101,18 @@ fn a_glyph_keeps_its_quarter_pixel_place_at_1x() {
         }
         centres.push(sum / ink);
     }
+    let place = |step: usize| {
+        let quarter = step as f32 * 0.25;
+        match cfg!(windows) {
+            true => (quarter * 6.).floor() / 6.,
+            false => quarter,
+        }
+    };
     for (step, pair) in centres.windows(2).enumerate() {
-        let moved = pair[1] - pair[0];
+        let (moved, want) = (pair[1] - pair[0], place(step + 1) - place(step));
         assert!(
-            (moved - 0.25).abs() < 0.06,
-            "step {step} to {}: ink moved {moved} ({centres:?})",
+            (moved - want).abs() < 0.06,
+            "step {step} to {}: ink moved {moved}, not {want} ({centres:?})",
             step + 1
         );
     }
@@ -218,23 +163,64 @@ fn ink(scale: f32, ground: Color, text: Color) -> f32 {
         .map(|px| (px[0] as f32 - ground.0 as f32) / span)
         .sum()
 }
-/// Below 2x on Windows a mask's edges firm by how light its text is, as
-/// Windows' own text does: white on black gains weight, near-black on white
-/// keeps its own. At 2x neither changes. On macOS, Core Text thickens light
-/// text at every scale, as macOS's own font smoothing does
-/// (`light_text_is_thickened_on_macos`); on Linux neither is firmed
+/// On Windows text takes Chrome's text contrast at every scale, as Skia
+/// gives it there: white on black gains weight, black on white loses a
+/// little. On macOS, Core Text thickens light text at every
+/// scale, as macOS's own font smoothing does
+/// (`light_text_is_thickened_on_macos`); on Linux neither is changed
 /// (`text_keeps_its_own_coverage_on_linux`).
 #[cfg(windows)]
 #[test]
-fn only_light_text_is_firmed_below_2x() {
+fn light_text_takes_chromes_contrast_on_windows() {
+    use zgx_gpu::text::smoothing;
     let (black, white) = (Color(0, 0, 0, 255), Color(255, 255, 255, 255));
-    let (light, dark) = (ink(1., black, white), ink(1., white, black));
-    assert!(light > dark * 1.1, "{light} on black, {dark} on white");
-    let (light, dark) = (ink(2., black, white), ink(2., white, black));
-    assert!(
-        (light - dark).abs() < dark * 0.002,
-        "{light} and {dark} at 2x"
-    );
+    for scale in [1., 1.5, 2.] {
+        let (light, dark) = (ink(scale, black, white), ink(scale, white, black));
+        assert!(
+            light > dark * 1.1,
+            "{light} on black, {dark} on white at {scale}x"
+        );
+    }
+    // Skia's luminance classes.
+    assert_eq!(smoothing(white), 7);
+    assert_eq!(smoothing(Color(156, 163, 175, 255)), 5);
+    assert_eq!(smoothing(Color(156, 156, 156, 255)), 4);
+    assert_eq!(smoothing(Color(120, 120, 120, 255)), 3);
+    assert_eq!(smoothing(Color(24, 24, 27, 255)), 0);
+    assert_eq!(smoothing(black), 0);
+}
+
+/// Chrome's text contrast on Windows (`chrome_contrast`), as its text was
+/// measured there over DirectWrite's coverage: white text's is sRGB-encoded
+/// (a half-covered pixel 188, a twentieth 64), grey (156, 163, 175)'s raised
+/// less, and near-black (24, 24, 27)'s lowered in the middle (a stem's edge
+/// at 52 of 230 drawn at 46) and raised near whole (218 at 222). Worked out
+/// on every platform, though only Windows draws with it.
+#[test]
+fn chromes_text_contrast_follows_skias_table() {
+    use zgx_gpu::text::chrome_contrast;
+    assert_eq!(chrome_contrast(128, 7), 188);
+    assert_eq!(chrome_contrast(13, 7), 64);
+    let grey = chrome_contrast(128, 5);
+    assert!((158..=168).contains(&grey), "{grey}");
+    // In coverage of 255: 52 of 230 is 58, 218 of 230 is 242.
+    let (edge, whole) = (chrome_contrast(58, 0), chrome_contrast(242, 0));
+    assert!((50..=53).contains(&edge), "{edge}");
+    assert!((245..=247).contains(&whole), "{whole}");
+    for level in 0..=7 {
+        assert_eq!(chrome_contrast(0, level), 0);
+        assert_eq!(chrome_contrast(255, level), 255);
+        for a in 1..=255 {
+            assert!(
+                chrome_contrast(a, level) >= chrome_contrast(a - 1, level),
+                "{a} at {level}"
+            );
+        }
+    }
+    // Light classes only raise coverage.
+    for a in 0..=255 {
+        assert!(chrome_contrast(a, 7) >= a, "{a}");
+    }
 }
 
 /// On macOS, light text on a dark ground is drawn heavier than dark text on

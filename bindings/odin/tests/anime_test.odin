@@ -388,3 +388,92 @@ split_text_is_a_piece_to_animate_for_each_character_or_word :: proc(t: ^testing.
 	ui.release_animation(a)
 	ui.release_animation(b)
 }
+
+// A tween's own composition and modifier, a whole pass eased, and keyframes
+// in turn or by percentage.
+@(test)
+timing_takes_what_luau_timing_takes :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	box :: proc(name: string) -> ui.Node {
+		return ui.column({ui.id(name), ui.w(40), ui.h(10), ui.text({name})})
+	}
+	ui.mount(h, ui.column({box("added"), box("halved"), box("eased"), box("turns"), box("stops")}))
+	width :: proc(t: ^testing.T, h: ui.Headless, name: string) -> f32 {
+		r, ok := ui.headless_bounds(h, name, 1)
+		testing.expect(t, ok)
+		return r[2]
+	}
+
+	// 40 to 100 replaced, and 50 more added by a tween of its own.
+	a := ui.animate("#added", {{"width", 100}}, {duration = 100, ease = "linear"})
+	b := ui.animate("#added", {{"width", ui.Tween{to = 50, duration = 100, ease = "linear", composition = "add"}}})
+	c := ui.animate("#halved", {{"width", ui.Tween{to = 200, duration = 100, modifier = halve}}})
+	ui.wait(h, 200)
+	testing.expect_value(t, width(t, h, "added"), 150)
+	testing.expect_value(t, width(t, h, "halved"), 100)
+
+	// Half way through a pass eased inQuad is a quarter of the way.
+	d := ui.animate("#eased", {{"width", 240}}, {duration = 100, ease = "linear", playback_ease = "inQuad", paused = true})
+	ui.animation_seek(d, 50)
+	ui.wait(h, 20)
+	eased := width(t, h, "eased")
+	testing.expectf(t, eased > 85 && eased < 95, "a quarter of the way, got %v", eased)
+
+	// In turn, sharing the duration; by percentage, each from the stop before.
+	e := ui.animate("#turns", {}, {duration = 200, ease = "linear", paused = true, keyframes = {
+		{props = {{"width", 100}}},
+		{props = {{"width", 60}}},
+	}})
+	ui.animation_seek(e, 100)
+	ui.wait(h, 20)
+	testing.expect_value(t, width(t, h, "turns"), 100)
+	ui.animation_seek(e, 200)
+	ui.wait(h, 20)
+	testing.expect_value(t, width(t, h, "turns"), 60)
+	f := ui.animate("#stops", {}, {duration = 200, ease = "linear", paused = true, keyframes = {
+		{at = 0, props = {{"width", 20}}},
+		{at = 50, props = {{"width", 120}}},
+		{at = 100, props = {{"width", 60}}},
+	}})
+	ui.animation_seek(f, 50)
+	ui.wait(h, 20)
+	testing.expect_value(t, width(t, h, "stops"), 70)
+	ui.animation_seek(f, 150)
+	ui.wait(h, 20)
+	testing.expect_value(t, width(t, h, "stops"), 90)
+	for x in ([]ui.Animation{a, b, c, d, e, f}) {ui.release_animation(x)}
+}
+
+@(test)
+animes_utils_and_eases_are_odins :: proc(t: ^testing.T) {
+	testing.expect_value(t, ui.utils_round(3.14159, 2), 3.14)
+	testing.expect_value(t, ui.utils_snap(17, 5), 15)
+	testing.expect_value(t, ui.utils_snap(18, 5), 20)
+	testing.expect_value(t, ui.utils_snap(7, 0), 7)
+	testing.expect_value(t, ui.utils_wrap(370, 0, 360), 10)
+	testing.expect_value(t, ui.utils_wrap(-10, 0, 360), 350)
+	testing.expect_value(t, ui.utils_wrap(5, 3, 3), 3)
+	// Damping 1000 ms in one step or ten lands at the same place.
+	once := ui.utils_damp(0, 100, 1000, 2)
+	stepped := 0.0
+	for _ in 0 ..< 10 {stepped = ui.utils_damp(stepped, 100, 100, 2)}
+	testing.expect(t, abs(once - stepped) < 1e-9 && once > 86 && once < 87)
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.column({ui.id("box"), ui.w(40), ui.h(10), ui.text({"box"})})}))
+	// Jumping at each step's start, a quarter of the way at once.
+	a := ui.animate("#box", {{"width", 80}}, {duration = 1000, ease = "steps(4, true)"})
+	ui.wait(h, 20)
+	r, _ := ui.headless_bounds(h, "box", 1)
+	testing.expect_value(t, r[2], 50)
+	ui.release_animation(a)
+	for e in ([]string{ui.ease("irregular", 10, 1), ui.ease("cubicBezier", 0.2, 0, 0.2, 1), ui.ease("outInBounce"), ui.ease("outElastic", 1, 0.5)}) {
+		b := ui.animate("#box", {{"width", 120}}, {duration = 50, ease = e})
+		ui.wait(h, 100)
+		r, _ = ui.headless_bounds(h, "box", 1)
+		testing.expectf(t, r[2] == 120, "eased by %s to %v", e, r[2])
+		ui.release_animation(b)
+		ui.set_now("#box", {{"width", 40}})
+	}
+}

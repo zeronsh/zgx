@@ -355,7 +355,7 @@ fn handler_bit(name: &str) -> u32 {
         .map_or(0, |at| 1 << at)
 }
 /// Whether a filter of `what` is among `entries`.
-fn filters(entries: &[Rc<HookContribution>], what: Filtered) -> bool {
+pub(crate) fn filters(entries: &[Rc<HookContribution>], what: Filtered) -> bool {
     entries.iter().any(|hook| match &hook.adds {
         crate::node::Adds::Filters(filters) => filters.iter().any(|(of, _)| *of == what),
         _ => false,

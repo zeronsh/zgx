@@ -6,7 +6,11 @@ use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 /// says, exactly as CoreGraphics thickens macOS's own text (its outline
 /// dilated by `(0.0058 + 0.01 * level) * size` pixels, at most 0.3, read
 /// from CoreGraphics); Core Text's only for a face whose shapes swash can't
-/// draw (macOS 26's PingFang, `hvgl` only). Asked only on a glyph cache
+/// draw (macOS 26's PingFang, `hvgl` only). On Windows DirectWrite's, as
+/// Chrome asks it (`direct_write_glyphs`), swash's for a face it can't draw;
+/// a mask's coverage takes Chrome's text contrast for `SMOOTHING`'s level
+/// (`chrome_contrast`).
+/// Asked only on a glyph cache
 /// miss. None past `MAX_GLYPH_SIZE` pixels: its mask grows with the size
 /// squared, so a script's `size = 1e6` (or a canvas zoomed far in) would
 /// ask for more memory than there is.
@@ -31,7 +35,69 @@ pub fn glyph_image(
     if let Some(image) = crate::core_text_glyphs::glyph_image(fonts, key) {
         return Some(image);
     }
-    swash.get_image_uncached(fonts, key)
+    // On Windows, DirectWrite's, as Chrome draws it there
+    // (`direct_write_glyphs`), else swash's; either given Chrome's contrast.
+    #[cfg(target_os = "windows")]
+    let image = crate::direct_write_glyphs::glyph_image(fonts, key)
+        .or_else(|| swash.get_image_uncached(fonts, key));
+    #[cfg(not(target_os = "windows"))]
+    let image = swash.get_image_uncached(fonts, key);
+    #[cfg(target_os = "windows")]
+    let image = image.map(|mut image| {
+        let level = ((key.flags & cosmic_text::CacheKeyFlags::SMOOTHING).bits() >> 6) as u8;
+        if image.content == cosmic_text::SwashContent::Mask {
+            for a in &mut image.data {
+                *a = chrome_contrast(*a, level);
+            }
+        }
+        image
+    });
+    image
+}
+/// A glyph mask's coverage `a` as Chrome draws text on Windows, for
+/// `text::smoothing`'s `level`, the text's luminance class (0, black, to 7,
+/// white): Skia's preblend table for the class against its opposite ground
+/// (`SkMaskGamma`), sRGB gamma and contrast 1. Measured from Chrome's text
+/// over DirectWrite's own coverage: black text's mid coverage drawn lighter
+/// (a half-covered pixel 0.46), its nearly whole coverage firmer, and white
+/// text's coverage sRGB-encoded (a half-covered pixel 188), as the table
+/// says to a level; with contrast 0.5 dark text was 2 to 9 levels off.
+#[doc(hidden)]
+pub fn chrome_contrast(a: u8, level: u8) -> u8 {
+    static TABLES: std::sync::OnceLock<[[u8; 256]; 8]> = std::sync::OnceLock::new();
+    let tables = TABLES.get_or_init(|| {
+        let to_linear = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let from_linear = |l: f32| {
+            if l <= 0.0031308 {
+                l * 12.92
+            } else {
+                1.055 * l.powf(1. / 2.4) - 0.055
+            }
+        };
+        let mut tables = [[0_u8; 256]; 8];
+        for (i, table) in tables.iter_mut().enumerate() {
+            // The class's luminance, and the ground it is drawn against.
+            let src = i as f32 / 7.;
+            let dst = 1. - src;
+            let (lin_src, lin_dst) = (to_linear(src), to_linear(dst));
+            let contrast = lin_dst;
+            for (a, out) in table.iter_mut().enumerate() {
+                let raw = a as f32 / 255.;
+                let srca = raw + (1. - raw) * contrast * raw;
+                let lin_out = lin_src * srca + (1. - srca) * lin_dst;
+                let t = (from_linear(lin_out) - dst) / (src - dst);
+                *out = (t.clamp(0., 1.) * 255.).round() as u8;
+            }
+        }
+        tables
+    });
+    tables[usize::from(level.min(7))][usize::from(a)]
 }
 /// `glyph_image` of each of `keys`, in `images` by index: Core Text's
 /// drawn on the system's threads at once (a page's first frame draws a
@@ -62,10 +128,14 @@ pub fn glyph_images(
     images.extend(keys.iter().map(|&key| glyph_image(swash, fonts, key)));
 }
 /// How macOS's font smoothing thickens text of colour `color` (its alpha
-/// aside), for `smoothed`: 0 not at all (off macOS, and where the user
+/// aside), for `smoothed`: 0 not at all (on Linux, and where the user
 /// turned smoothing off), else 1 to 5, its luminance in the four steps Core
 /// Graphics takes, plus one. macOS thickens all text, light text most: a
 /// line of Geist at 2x gains 17% coverage in black and 30% in white.
+///
+/// On Windows, the contrast Chrome gives text of `color` (`chrome_contrast`):
+/// Skia's luminance class of it, 0 (black, as glyphs not keyed by a colour
+/// are drawn) to 7 (white, whose half-covered pixel draws at 188).
 #[doc(hidden)]
 pub fn smoothing(color: zgx::scene::Color) -> u8 {
     #[cfg(target_os = "macos")]
@@ -84,8 +154,19 @@ pub fn smoothing(color: zgx::scene::Color) -> u8 {
             0.2126 * linear(color.0) + 0.7152 * linear(color.1) + 0.0722 * linear(color.2);
         return 1 + (4. * luminance + 0.5).floor().clamp(0., 4.) as u8;
     }
-    let _ = color;
-    0
+    // As Skia buckets it (`SkScalerContext`'s `computeLuminance`, 3 bits).
+    #[cfg(target_os = "windows")]
+    let level = {
+        let luminance =
+            (u32::from(color.0) * 54 + u32::from(color.1) * 183 + u32::from(color.2) * 19) >> 8;
+        (luminance >> 5) as u8
+    };
+    #[cfg(not(target_os = "windows"))]
+    let level = {
+        let _ = color;
+        0
+    };
+    level
 }
 /// What `set_font_smoothing` was last given: 0 the system's, 1 on, 2 off.
 static FONT_SMOOTHING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -131,7 +212,7 @@ pub fn smoothed(key: cosmic_text::CacheKey, smoothing: u8) -> cosmic_text::Cache
     use cosmic_text::CacheKeyFlags;
     let mut key = key;
     key.flags = (key.flags - CacheKeyFlags::SMOOTHING)
-        | CacheKeyFlags::from_bits_retain(u32::from(smoothing.min(5)) << 6);
+        | CacheKeyFlags::from_bits_retain(u32::from(smoothing.min(7)) << 6);
     key
 }
 /// `key` for its glyph drawn at `scale` device pixels a point on macOS:
@@ -424,6 +505,7 @@ pub(crate) fn alignment(font: &zgx::text_layout::FontStyle) -> Option<cosmic_tex
         zgx::text_layout::TextAlign::Right | zgx::text_layout::TextAlign::End => {
             cosmic_text::Align::Right
         }
+        zgx::text_layout::TextAlign::Justify => cosmic_text::Align::Justified,
     })
 }
 fn family(family: &zgx::text_layout::FontFamily) -> Family<'_> {
@@ -450,7 +532,7 @@ fn fallback_spans<'a>(
     let families: Vec<_> = std::iter::once(&font.family)
         .chain(font.fallbacks.iter())
         .collect();
-    let faces: Vec<_> = families
+    let mut faces: Vec<_> = families
         .iter()
         .map(|f| {
             let id = fonts.query_face(
@@ -465,6 +547,13 @@ fn fallback_spans<'a>(
             id.and_then(|id| fonts.get_font(id, cosmic_text::Weight(font.weight)))
         })
         .collect();
+    // A generic family always has a face, as CSS's do: where the database
+    // names none installed (macOS's sans-serif), the one shaping takes for
+    // it. Without it the next family drew all it could: a Hebrew face the
+    // digits and spaces of the system font's text.
+    if faces[0].is_none() && !matches!(font.family, zgx::text_layout::FontFamily::Named(_)) {
+        faces[0] = fonts.primary_font(&base);
+    }
     let mut ranges: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
     for (start, grapheme) in text.grapheme_indices(true) {
         let selected = faces
@@ -488,9 +577,20 @@ fn fallback_spans<'a>(
             ranges.push((start..start + grapheme.len(), selected));
         }
     }
+    // A fallback family's spans keep the first's face's ascent and descent:
+    // a line box at a set line height takes only its primary font's.
+    let strut = faces[0]
+        .as_ref()
+        .map_or(0, |face| fonts.strut_index(face.id()));
     ranges
         .into_iter()
-        .map(|(range, index)| (&text[range], base.clone().family(family(families[index]))))
+        .map(|(range, index)| {
+            let attrs = base.clone().family(family(families[index]));
+            (
+                &text[range],
+                if index > 0 { attrs.strut(strut) } else { attrs },
+            )
+        })
         .collect()
 }
 /// Whether the buffer's last line ends in a line break, leaving no row for a
@@ -538,11 +638,16 @@ thread_local! {
 pub struct ShapedText {
     buffer: Buffer,
     text: Arc<str>,
-    line_offsets: Vec<usize>,
+    /// Where each line starts: boxed, not a `Vec`, so its 8 bytes of
+    /// capacity hold `size` instead (a terminal's run is one a frame).
+    line_offsets: Box<[usize]>,
     line_height: f32,
     /// Whether `buffer` ends with a synthetic `'…'` appended by truncation
     /// (`glyph.metadata == usize::MAX`), which is not part of `self.text`.
     has_ellipsis: bool,
+    /// Its width and height (`size`), measured once: it is never laid out
+    /// again.
+    size: (f32, f32),
 }
 impl ShapedText {
     /// `text` shaped in the default font at `font_size`, wrapped at `width`
@@ -591,12 +696,15 @@ impl ShapedText {
                 start
             })
             .collect();
+        let size = runs_size(&buffer);
+        let size = (layout_width(size.0, buffer.size().0), size.1);
         Self {
             buffer,
             text,
             line_offsets,
             line_height,
             has_ellipsis: false,
+            size,
         }
     }
     /// Shape all styled spans together, preserving paragraph bidi and wrapping.
@@ -648,25 +756,28 @@ impl ShapedText {
                 start
             })
             .collect();
+        let size = runs_size(&buffer);
+        let size = match rich.options() == Default::default() {
+            true => (layout_width(size.0, buffer.size().0), size.1),
+            false => (clamped_width(size.0, width), size.1),
+        };
         Self {
             buffer,
             text: rich.text_arc(),
             line_offsets,
             line_height,
             has_ellipsis,
+            size,
         }
     }
     /// The text.
     pub fn text(&self) -> &str {
         &self.text
     }
-    /// Its width and height.
+    /// Its width and height: its width up to a 64th of a pixel, as Blink
+    /// lays text out (`layout_width`).
     pub fn size(&self) -> (f32, f32) {
-        self.buffer
-            .layout_runs()
-            .fold((0_f32, 0_f32), |(w, h), run| {
-                (w.max(run.line_w), h.max(run.line_top + run.line_height))
-            })
+        self.size
     }
     /// The caret position at `x`, `y`, if the text has one there.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<TextCursor> {
@@ -923,7 +1034,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
         let mut bytes = std::mem::size_of::<Self>()
             .saturating_add(self.text.len())
             .saturating_add(2 * std::mem::size_of::<usize>())
-            .saturating_add(vector_bytes(&self.line_offsets))
+            .saturating_add(std::mem::size_of_val(&*self.line_offsets))
             .saturating_add(vector_bytes(&self.buffer.lines));
         for line in &self.buffer.lines {
             let family_bytes = match line.attrs_list().defaults().family {
@@ -2195,11 +2306,12 @@ mod cache_weight_tests {
         assert!(
             weight > std::mem::size_of::<ShapedText>() + layout.text.len() + visible_glyph_bytes
         );
-        let prior_capacity = layout.line_offsets.capacity();
-        layout.line_offsets.reserve(2048);
+        let prior_capacity = layout.buffer.lines.capacity();
+        layout.buffer.lines.reserve(2048);
         assert_eq!(
             layout.cache_weight().unwrap() - weight,
-            (layout.line_offsets.capacity() - prior_capacity) * std::mem::size_of::<usize>()
+            (layout.buffer.lines.capacity() - prior_capacity)
+                * std::mem::size_of::<cosmic_text::BufferLine>()
         );
         let longer = ShapedText::new(&mut fonts, "alpha beta gamma\n".repeat(100), 18., Some(45.));
         assert!(longer.cache_weight().unwrap() > weight * 10);
@@ -4743,4 +4855,26 @@ mod hinted_outline_tests {
         assert!(kept.hinted().0 > 0, "outlines kept");
         assert_eq!(each.hinted(), (0, 0), "none kept when off");
     }
+}
+
+/// A text's width as Blink lays it out (`zgx::text_layout::layout_width`).
+pub(crate) use zgx::text_layout::layout_width;
+
+/// A clamped or ellipsized text's width (`layout_width`): measured at each
+/// width of its own, never held over a range, so within its room it is
+/// Blink's as an unwrapped text's is; only a rounding past its room's edge
+/// is left out.
+pub(crate) fn clamped_width(width: f32, room: Option<f32>) -> f32 {
+    let rounded = layout_width(width, None);
+    match room {
+        Some(room) if rounded > room => width,
+        _ => rounded,
+    }
+}
+
+/// The width and height `buffer`'s lines take.
+fn runs_size(buffer: &Buffer) -> (f32, f32) {
+    buffer.layout_runs().fold((0_f32, 0_f32), |(w, h), run| {
+        (w.max(run.line_w), h.max(run.line_top + run.line_height))
+    })
 }
