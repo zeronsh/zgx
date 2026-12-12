@@ -653,6 +653,7 @@ local sidebar = ui.column {
 	},
 	ui.scroll {
 		grow = 1,
+		basis = 0,
 		ui.column {
 			px = 8,
 			pb = 12,

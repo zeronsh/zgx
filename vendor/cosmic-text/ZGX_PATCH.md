@@ -619,6 +619,17 @@ make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
 plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
 held 9 KB. `FontSystem::shape_plans_made` counts them for a test.
 
+## A common family at its nearest weight (zgx-cosmic-text 0.19.20)
+
+`Fallback::common_at_any_weight`: a fallback whose common families are a
+priority order (zgx-text's `SystemFallback`, fontconfig's `sans-serif`
+sort on Linux) has each family taken at its nearest weight when it lacks
+the weight asked for, before the next family is looked at. fontconfig, and
+Chrome's fallback on Linux through it, rank family before weight: a regular
+CJK character falls back to WenQuanYi Zen Hei, whose one face is medium,
+ahead of Droid Sans Fallback's regular. By default (`false`) a common
+family is taken only at the weight asked for, as before.
+
 ## Linux glyph masks as Skia fills them (zgx-cosmic-text 0.20.1)
 
 On Linux (`unix`, not Apple, not Android) `Hinted::image` fills a glyph's
@@ -647,7 +658,8 @@ one alike, once skia-python's coverage blend is taken as its raster pipeline
 blends (`(d * (255 - a) + 255 * a + 255) >> 8`), where Chrome's A8 blitter
 divides by 255 exactly; the two differ only where a row writes a pixel
 twice. zgx-text's `skia_glyph_masks` pins six shapes to Skia's bytes. Other
-platforms keep zeno.
+platforms keep zeno, and so does a glyph drawn under a transform
+(`swash_image_transformed`), as yet unmeasured against Skia's.
 
 The fill gives Skia's bytes but doesn't always follow the shape of Skia's
 code. A thread keeps a glyph's buffers (its path, edges and row of runs). A

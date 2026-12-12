@@ -431,6 +431,10 @@ export function zgx_apply(memory, opsPtr, opsLen, strPtr, strLen) {
             resizeObserver.unobserve(node);
             node.$$r = undefined;
           }
+          if (node && node.$$color !== undefined) {
+            colorLater.delete(node);
+            colorArt.delete(node);
+          }
           if (node && node.$$o) {
             // Gone with its block: it reports nothing more.
             shown.delete(node);
@@ -451,6 +455,7 @@ export function zgx_apply(memory, opsPtr, opsLen, strPtr, strLen) {
       }
       case 13: { // RULE str
         const rule = str();
+        if (rule.includes("--zgx-image-")) imageRule(rule);
         try {
           sheet.insertRule(rule, sheet.cssRules.length);
         } catch (_) {
@@ -620,6 +625,48 @@ export function zgx_apply(memory, opsPtr, opsLen, strPtr, strLen) {
         setOff(el, ops[i++] === 1);
         break;
       }
+      case 36: { // CSS_IMAGE width height ptr len premultiplied name: an image CSS names
+        const w = ops[i++];
+        const h = ops[i++];
+        const ptr = ops[i++];
+        const len = ops[i++];
+        const premultiplied = ops[i++] === 1;
+        const name = str();
+        let value = "none";
+        if (w > 0 && h > 0 && len === w * h * 4) {
+          const pixels = new Uint8ClampedArray(memory.buffer, ptr, len).slice();
+          if (premultiplied) {
+            for (let k = 0; k < len; k += 4) {
+              const a = pixels[k + 3];
+              if (a > 0 && a < 255) {
+                pixels[k] = (pixels[k] * 255) / a;
+                pixels[k + 1] = (pixels[k + 1] * 255) / a;
+                pixels[k + 2] = (pixels[k + 2] * 255) / a;
+              }
+            }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          canvas.getContext("2d").putImageData(new ImageData(pixels, w, h), 0, 0);
+          value = `url("${canvas.toDataURL()}")`;
+        }
+        // On the root, so every box under it (shadow roots too) reads it.
+        document.documentElement.style.setProperty(name, value);
+        cssImages.add(name);
+        break;
+      }
+      case 37: { // STYLE_COLOR id str: STYLE, its currentColor the element's colour
+        const node = nodes[ops[i++]];
+        node.$$color = str();
+        node.$$shown = undefined;
+        colorArt.add(node);
+        listenForColor();
+        // Once in the document, where it has a colour.
+        if (node.isConnected) styleInColor(node);
+        else colorLater.add(node);
+        break;
+      }
       case 31: // PREVENT: the click being handled doesn't do its default
         prevented = true;
         break;
@@ -642,6 +689,136 @@ export function zgx_apply(memory, opsPtr, opsLen, strPtr, strLen) {
       pending.delete(panel);
       show(panel, true);
     }
+  }
+  for (const node of colorLater) {
+    if (node.isConnected) {
+      colorLater.delete(node);
+      styleInColor(node);
+    }
+  }
+}
+
+// Images CSS names (`CSS_IMAGE`), set as custom properties on the root,
+// and the classes whose rules name each (`RULE`), by class name.
+const cssImages = new Set();
+const imageClasses = new Map();
+function imageRule(rule) {
+  const own = /^\.(c\d+)/.exec(rule);
+  if (!own) return;
+  let names = imageClasses.get(own[1]);
+  if (!names) imageClasses.set(own[1], (names = new Set()));
+  for (const name of rule.match(/--zgx-image-\d+/g)) names.add(name);
+}
+
+// Let go of the images nothing in the document shows: each property whose
+// image no element's class or inline style names is removed, and with it
+// its pixels. Run as the page goes idle, so an image a frame takes off and
+// the next puts back stays; one query over the document, and only while
+// images are held. Returns the names let go, comma-separated, for the wasm
+// side to forget (CSS naming one again gives it again).
+export function zgx_release_css_images() {
+  if (!cssImages.size) return "";
+  const classes = [];
+  for (const [name, images] of imageClasses) {
+    for (const image of images) {
+      if (cssImages.has(image)) {
+        classes.push("." + name);
+        break;
+      }
+    }
+  }
+  classes.push('[style*="--zgx-image-"]');
+  const used = new Set();
+  const root = document.documentElement;
+  for (const element of document.querySelectorAll(classes.join(","))) {
+    // The root holds the properties themselves.
+    if (element === root) continue;
+    for (const name of element.classList) {
+      const images = imageClasses.get(name);
+      if (images) for (const image of images) used.add(image);
+    }
+    const style = element.getAttribute("style");
+    if (style && style.includes("--zgx-image-")) {
+      for (const image of style.match(/--zgx-image-\d+/g)) used.add(image);
+    }
+  }
+  const gone = [];
+  for (const name of cssImages) {
+    if (!used.has(name)) {
+      root.style.removeProperty(name);
+      cssImages.delete(name);
+      gone.push(name);
+    }
+  }
+  return gone.join(",");
+}
+
+// Elements whose style names their colour (`STYLE_COLOR`): every one
+// (`colorArt`), and those yet to be in the document (`colorLater`).
+const colorArt = new Set();
+const colorLater = new Set();
+
+// `node`'s style with each `currentColor` its colour, URL-encoded: it
+// lies in an SVG data URL, which can't read the page's colour. The colour
+// is its parent's (the `svg` view's), as `node`'s own lags behind its
+// transition; written again only when it has changed.
+function styleInColor(node) {
+  const color = getComputedStyle(node.parentElement || node).color;
+  if (node.$$shown === color) return;
+  node.$$shown = color;
+  node.style.cssText =
+    node.$$color.replace(/currentcolor/gi, encodeURIComponent(color)) +
+    "transition:color 1ms;";
+}
+
+// A colour change reaches the art it changes, and nothing else costs. Each
+// art node has a 1 ms transition of `color`, so a change of the colour it
+// inherits (hover, a theme switched, a class) starts one there, which
+// `transitionrun` reports. An ancestor's own transition of `color` animates
+// what the art inherits without starting one: the art under it is written
+// each frame until it ends. Listening starts with the first art.
+let colorListening = false;
+const colorAnimating = new Set();
+let colorFrame = 0;
+function listenForColor() {
+  if (colorListening) return;
+  colorListening = true;
+  document.addEventListener("transitionrun", colorTransition, true);
+  document.addEventListener("transitionend", colorTransitionEnd, true);
+  document.addEventListener("transitioncancel", colorTransitionEnd, true);
+}
+function colorTransition(event) {
+  if (event.propertyName !== "color") return;
+  const target = event.target;
+  if (target.$$color !== undefined) {
+    styleInColor(target);
+    return;
+  }
+  for (const node of colorArt) {
+    if (target.contains(node)) {
+      colorAnimating.add(target);
+      if (!colorFrame) colorFrame = requestAnimationFrame(colorFrames);
+      return;
+    }
+  }
+}
+function colorTransitionEnd(event) {
+  if (event.propertyName !== "color" || !colorAnimating.delete(event.target)) return;
+  restyleIn(event.target);
+}
+function colorFrames() {
+  colorFrame = 0;
+  for (const target of colorAnimating) {
+    if (!target.isConnected) colorAnimating.delete(target);
+    else restyleIn(target);
+  }
+  if (colorAnimating.size) colorFrame = requestAnimationFrame(colorFrames);
+}
+// The art inside `root` written in its colour now: after an ancestor's
+// transition, or as a panel shows (no transition runs while hidden).
+function restyleIn(root) {
+  for (const node of colorArt) {
+    if (node.isConnected && root.contains(node)) styleInColor(node);
   }
 }
 
@@ -758,8 +935,10 @@ function show(panel, on) {
   if (on === isShown(panel)) return;
   if (o.kind === DIALOG) {
     o.open = on;
-    if (on) panel.showModal();
-    else panel.close();
+    if (on) {
+      panel.showModal();
+      if (colorArt.size) restyleIn(panel);
+    } else panel.close();
     return;
   }
   if (!on) {
@@ -769,6 +948,7 @@ function show(panel, on) {
   o.open = true;
   panel.showPopover();
   place(panel);
+  if (colorArt.size) restyleIn(panel);
   if (o.kind === MENU || o.kind === SUBMENU) {
     const first = items(panel)[0];
     (first || panel).focus({ preventScroll: true });
