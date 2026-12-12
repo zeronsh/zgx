@@ -7946,8 +7946,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             let (tell, mut heard) =
                 zgx::task::latest::<Result<Arc<zgx::image::ImageData>, String>>();
             let promise = crate::calls::pending(lua, "decode_image".into())?;
-            // No threads in the browser (wasm32): decoded here (and not
-            // at all there yet).
+            // No threads in the browser (wasm32): decoded here, by the
+            // same decoders (zgx-decode).
             #[cfg(target_arch = "wasm32")]
             tell.send(decode_image(&encoded));
             #[cfg(not(target_arch = "wasm32"))]

@@ -254,6 +254,11 @@ impl fmt::Display for GpuError {
     }
 }
 impl std::error::Error for GpuError {}
+impl From<zgx_decode::DecodeError> for GpuError {
+    fn from(e: zgx_decode::DecodeError) -> Self {
+        GpuError(e.0)
+    }
+}
 /// What one frame's rendering did, for tests and diagnostics.
 #[derive(Default, Debug, Clone, Copy)]
 pub struct GpuStats {
@@ -24641,7 +24646,9 @@ pub fn glyph_coverage(a: f32, color: Color, scale: f32) -> f32 {
     a + k * 0.67 * a * (1. - a)
 }
 
-pub mod assets;
+/// Bounded image decoding and SVG rasterization (zgx-decode, which a page
+/// decodes with too).
+pub use zgx_decode as assets;
 
 fn create_quad_pipelines(
     device: &wgpu::Device,

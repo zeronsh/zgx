@@ -17,14 +17,14 @@ autotests = false
 # feature. Canvases, gradients and shadows need none of them.
 [features]
 default = ["svg", "png", "jpeg", "gif", "webp"]
-svg = ["dep:resvg"]
-png = ["image/png", "dep:png"]
+svg = ["dep:resvg", "zgx-decode/svg"]
+png = ["image/png", "dep:png", "zgx-decode/png"]
 # (Decoding with zune-jpeg; encoding, as `canvas::jpeg`, with image.)
-jpeg = ["dep:zune-jpeg", "image/jpeg"]
+jpeg = ["dep:zune-jpeg", "image/jpeg", "zgx-decode/jpeg"]
 # WebP: decoding (lossy and lossless, an animated one plays) and encoding
 # (`canvas::webp`, lossless), through `image`'s pure-Rust codec.
-webp = ["image/webp"]
-gif = ["dep:gif"]
+webp = ["image/webp", "zgx-decode/webp"]
+gif = ["dep:gif", "zgx-decode/gif"]
 # Words break at their hyphenation points where text asks (zgx-text's).
 hyphens = ["zgx/hyphens", "zgx-text/hyphens"]
 # Windows: presentation into DirectComposition visuals of the caller's
@@ -45,6 +45,9 @@ zgx = { path = "../zgx", version = "0.3.0", default-features = false }
 # Text shaping and measuring (text.rs, prepared.rs, the font cache), apart
 # so a host with no renderer can link them alone.
 zgx-text = { path = "../zgx-text", version = "0.3.0" }
+# Image decoding and SVG rasterization (`assets`), apart so a page decodes
+# with it too; its formats are this crate's features.
+zgx-decode = { path = "../zgx-decode", version = "0.3.0", default-features = false }
 # wgpu's defaults less WebGPU (the browser's), and Vulkan and GL, which only
 # Linux and its kind always build (below).
 wgpu = { version = "29.0.4", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "wgsl", "naga-ir"] }
