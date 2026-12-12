@@ -18,7 +18,7 @@ hyphens = ["zgx/hyphens", "dep:hypher"]
 
 [dependencies]
 hypher = { version = "0.1.8", optional = true }
-smallvec = "1.16"
+smallvec = { version = "1.16", features = ["union"] }
 zgx = { path = "../zgx", version = "0.3.0", default-features = false }
 cosmic-text = { package = "zgx-cosmic-text", version = "0.20.1", path = "../../vendor/cosmic-text", features = ["shape-run-cache"] }
 unicode-segmentation = "1.12"
