@@ -585,6 +585,7 @@ float zgx_round_box(float2 p_6, float4 box_1, float4 corners)
 
 float4 zgx_inset(Out v_6)
 {
+    float shadow = (float)0;
     float4 color_1 = (float4)0;
 
     float _e5 = viewport.z;
@@ -594,23 +595,36 @@ float4 zgx_inset(Out v_6)
     float sigma = asfloat(points.Load(0+(first_1 + 1u)*8));
     float spread_1 = asfloat(points.Load(4+(first_1 + 1u)*8));
     float4 hole = float4(((v_6.fade.xy + offset) + (spread_1).xx), max((v_6.fade.zw - ((spread_1 * 2.0)).xx), (0.0).xx));
-    const float _e49 = zgx_round_box(p_8, hole, max((v_6.border - (spread_1).xxxx), (0.0).xxxx));
-    float x_2 = (_e49 / (sigma * 1.4142135));
-    float x2_1 = (x_2 * x_2);
-    float e_2 = (sign(x_2) * sqrt((1.0 - exp(((-(x2_1) * (1.2732395 + (0.147 * x2_1))) / (1.0 + (0.147 * x2_1)))))));
-    float _e74 = viewport.z;
-    float aa_2 = max((1.0 / _e74), 0.5);
-    const float _e81 = zgx_round_box(p_8, v_6.fade, v_6.border);
-    float cover = clamp((0.5 - (_e81 / aa_2)), 0.0, 1.0);
-    color_1 = ((float4((v_6.color.xyz * v_6.color.w), v_6.color.w) * (0.5 + (0.5 * e_2))) * cover);
-    if ((v_6.mask.x > 0.5)) {
-        float4 _e106 = color_1;
-        const float _e111 = region(v_6.mask.x, v_6.position.xy);
-        color_1 = (_e106 * _e111);
+    float4 corners_1 = max((v_6.border - (spread_1).xxxx), (0.0).xxxx);
+    if ((v_6.shape.y > 0.0)) {
+        float2 c_1 = (p_8 - (hole.xy + (hole.zw * 0.5)));
+        bool right_1 = (c_1.x > 0.0);
+        bool bottom_1 = (c_1.y > 0.0);
+        float radius_2 = clamp((bottom_1 ? (right_1 ? corners_1.z : corners_1.w) : (right_1 ? corners_1.y : corners_1.x)), 0.0, (min(hole.z, hole.w) * 0.5));
+        float2 q_5 = (abs(c_1) - ((hole.zw * 0.5) - (radius_2).xx));
+        float2 at_1 = (((float2(float(right_1), float(bottom_1)) * (v_6.shape.y + 1.0)) + (saturate(((((radius_2 + (4.0 * sigma))).xx - q_5) / ((radius_2 + (8.0 * sigma))).xx)) * v_6.shape.y)) - v_6.uv.xy);
+        float4 _e121 = atlas.SampleLevel(tex_sampler, (at_1 / float2(NagaDimensions2D(atlas))), 0.0);
+        shadow = (1.0 - dot(_e121.wy, float2(0.99610895, 0.0038910506)));
+    } else {
+        const float _e128 = zgx_round_box(p_8, hole, corners_1);
+        float x_2 = (_e128 / (sigma * 1.4142135));
+        float x2_1 = (x_2 * x_2);
+        shadow = (0.5 + ((0.5 * sign(x_2)) * sqrt((1.0 - exp(((-(x2_1) * (1.2732395 + (0.147 * x2_1))) / (1.0 + (0.147 * x2_1))))))));
     }
-    float4 _e115 = color_1;
-    const float4 _e116 = tinted(v_6.mask.x, _e115);
-    return _e116;
+    float _e157 = viewport.z;
+    float aa_2 = max((1.0 / _e157), 0.5);
+    const float _e164 = zgx_round_box(p_8, v_6.fade, v_6.border);
+    float cover = clamp((0.5 - (_e164 / aa_2)), 0.0, 1.0);
+    float _e178 = shadow;
+    color_1 = ((float4((v_6.color.xyz * v_6.color.w), v_6.color.w) * _e178) * cover);
+    if ((v_6.mask.x > 0.5)) {
+        float4 _e186 = color_1;
+        const float _e191 = region(v_6.mask.x, v_6.position.xy);
+        color_1 = (_e186 * _e191);
+    }
+    float4 _e195 = color_1;
+    const float4 _e196 = tinted(v_6.mask.x, _e195);
+    return _e196;
 }
 
 float4 zgx_polyline(Out input_2)
@@ -688,9 +702,9 @@ float4 zgx_polyline(Out input_2)
                 uint _e94 = k_3;
                 float2 b_5 = asfloat(points.Load2((first_2 + _e94)*8));
                 uint _e99 = k_3;
-                float2 c_1 = asfloat(points.Load2(((first_2 + _e99) + 1u)*8));
+                float2 c_2 = asfloat(points.Load2(((first_2 + _e99) + 1u)*8));
                 float _e105 = d_2;
-                const float _e110 = zgx_join(_e105, p_9, b_5, normalize((b_5 - a_4)), normalize((c_1 - b_5)), h_2, join_1, limit_1);
+                const float _e110 = zgx_join(_e105, p_9, b_5, normalize((b_5 - a_4)), normalize((c_2 - b_5)), h_2, join_1, limit_1);
                 d_2 = _e110;
             }
         }
@@ -705,10 +719,10 @@ float4 zgx_polyline(Out input_2)
             d_2 = _e132;
         }
         if ((hi_1 == (count_1 - 1u))) {
-            float2 e_3 = asfloat(points.Load2(((first_2 + count_1) - 1u)*8));
+            float2 e_2 = asfloat(points.Load2(((first_2 + count_1) - 1u)*8));
             float _e142 = d_2;
             float2 _e148 = asfloat(points.Load2(((first_2 + count_1) - 2u)*8));
-            const float _e151 = zgx_cap(_e142, p_9, e_3, normalize((e_3 - _e148)), h_2, cap_1);
+            const float _e151 = zgx_cap(_e142, p_9, e_2, normalize((e_2 - _e148)), h_2, cap_1);
             d_2 = _e151;
         }
     }
