@@ -297,9 +297,10 @@ def video(driver: Driver, end: float) -> bool:
 
     ok = until("a WAV among the app's files decodes, is measured and made a WAV again",
                lambda: SOUNDED in driver.text(), end)
-    ok = until("a script among the app's files lists its compositions; a format's name reads",
-               lambda: "compositions Pulse 80x40 60 frames, Tone 64x48 15 frames, webm alpha true"
-               in driver.text(), end) and ok
+    ok = until("a script among the app's files lists its compositions; a format's name reads; "
+               "its folder's script starts at video.luau",
+               lambda: "compositions Pulse 80x40 60 frames, Tone 64x48 15 frames, webm alpha true, "
+               "starts at video.luau" in driver.text(), end) and ok
     ok = until("a composition opens in the page's preview at its first frame",
                lambda: "pulse 0" in driver.text() and "showing 0" in driver.text(), end) and ok
     driver.click("Seek")

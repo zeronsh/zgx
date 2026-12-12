@@ -245,7 +245,8 @@ the right, and its beep, and a view's composition exported to PNGs
 there, its sequence blue from its fourth frame, and a still drawn and
 written as a PNG there, a stage and a script's film drawn, and 15 frames
 encoded into a WebM there and joined to itself with the beep for its
-sound, played back red then blue in each half. CI's page library has 3D and video export. It checks that each C function Odin's package declares is in a page's library, or is a
+sound, played back red then blue in each half. `video_entry_of` finds
+a script's first file among the app's files as on the disk. CI's page library has 3D and video export. It checks that each C function Odin's package declares is in a page's library, or is a
 gap `bindings/odin/web/not-in-a-page.txt` lists (`scripts/odin_web_exports.py`:
 a script followed as it's saved, now), and `odin_parity` lists zgx-dom's API as it does
 zgx-desktop's (`bindings/odin/parity/web.txt`). Counter, messages,
@@ -265,7 +266,7 @@ same API, as it does for Luau there:
 | A folder of the person's | `ui.open_folder`'s dialog | the page's own folder (OPFS), no dialog |
 | 3D scenes | `scene3d`, drawn by the window's renderer | opt-in (`ZGX_C_WEB_FEATURES=video,scene3d`), drawn through the browser's WebGPU into a canvas; none without WebGPU (no WebGL2 path) |
 | Exporting video (`render_video`, `render_view`) | drawn by the GPU on a thread, encoded by ffmpeg or the system, and written to a file | opt-in (`ZGX_C_WEB_FEATURES=video,scene3d,video-render`): `render_video_then` and `render_view_then`, stills (`render_still_then`, `write_still_png_then`), and stages and films (`video_gpu_then` first, then `stage_draw_then`, `film_draw_then`), and the encoder (`start_encode_then`, `encode_frame_then`, `finish_encode_then`, `concat_encoded_then`, which joins MP4s and WebMs only), drawn through WebGPU and encoded by WebCodecs at the page's turns, into a folder or file the page may write; no ProRes, no alpha in an encoded video |
-| Following a script as it's saved (`video_script_watch`), and `video_entry_of` | the file watched, its compositions read again | not in a page yet: no dev server tells a page a file changed |
+| Following a script as it's saved (`video_script_watch`) | the file watched, its compositions read again | not in a page yet: no dev server tells a page a file changed |
 | Playing a composition (`video_player`) | its frames drawn on a thread of their own, as a render draws them | a live preview: the composition is the view itself, placed at each frame as it plays; what moves on the clock (a tween, a timer) moves on the app's, so a seek leaves that where it is |
 | Sounds for video (`decode_video_sound`, `mix_video_audio`) | WAV, others through ffmpeg or macOS's afconvert | WAV files among the app's files; `write_wav` has no disk to write at once: `wav_bytes`, then `write_file` |
 | Sound (`ui.audio_*`) | the app's engine on the system's output | plays nothing, as a desktop build without `audio` (zgx-dom's engine on the page's AudioContext is given to Luau hosts only) |

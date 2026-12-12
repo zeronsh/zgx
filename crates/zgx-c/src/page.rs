@@ -180,6 +180,15 @@ pub(crate) fn file(path: &std::path::Path) -> Result<Vec<u8>, String> {
         .ok_or_else(|| format!("{}: not among the page's app files", path.display()))
 }
 
+/// Whether the app's files have one at `path` (as `files_in` takes a
+/// folder); why not say, if `path` isn't in the app's folder.
+#[cfg(feature = "video")]
+pub(crate) fn has_file(path: &str) -> Result<bool, String> {
+    let (root, files) = app_files()?;
+    let name = in_app(&root, path).map_err(|why| format!("{path}: {why}"))?;
+    Ok(js_sys::Reflect::has(&files, &name.as_str().into()).unwrap_or(false))
+}
+
 /// A script among the app's files (`path` a file, or a folder it starts in,
 /// as `files_in` takes one): where its folder is (under the app's `root`),
 /// every file below it by its path from there, and the one it starts at
