@@ -7,6 +7,13 @@ import AppKit
 // continuous pixel scroll with its phase, posted to its own process at its
 // time from the start, and prints the start on the host clock ("tape from
 // host time S s").
+//
+// StripesRef anim-scroll | anim-move: on SIGUSR1, a steady animation instead,
+// 9,600 points in 10 s, linear, its start printed the same way. anim-scroll
+// animates the scroll view's offset (its clip view's animator, AppKit's own
+// animated scroll); anim-move moves a column of 260 such rows, not a table,
+// by a Core Animation animation of its layer's position, which the render
+// server plays without the app.
 let tapePath = CommandLine.arguments[1]
 let WORDS = ["the", "frame", "layout", "scroll", "reply", "measured", "row", "builds", "ahead", "of", "view", "and"]
 let bg = NSColor(srgbRed: 0x3a / 255, green: 0x3a / 255, blue: 0x3a / 255, alpha: 1)
@@ -80,7 +87,22 @@ let source = Source()
 table.dataSource = source
 table.delegate = source
 scroll.documentView = table
-window.contentView!.addSubview(scroll)
+final class Column: NSView { override var isFlipped: Bool { true } }
+let moving = Column(frame: NSRect(x: 0, y: 700 - 260 * 40, width: 900, height: 260 * 40))
+if tapePath == "anim-move" {
+    window.contentView!.wantsLayer = true
+    window.contentView!.layer!.backgroundColor = bg.cgColor
+    window.contentView!.layer!.masksToBounds = true
+    moving.wantsLayer = true
+    for i in 1...260 {
+        let cell = Cell(frame: NSRect(x: 0, y: (i - 1) * 40, width: 900, height: 40))
+        cell.row = i
+        moving.addSubview(cell)
+    }
+    window.contentView!.addSubview(moving)
+} else {
+    window.contentView!.addSubview(scroll)
+}
 window.makeKeyAndOrderFront(nil)
 app.activate(ignoringOtherApps: true)
 
@@ -142,7 +164,35 @@ guard CGPreflightPostEventAccess() else {
 }
 signal(SIGUSR1, SIG_IGN)
 let sigusr = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
-sigusr.setEventHandler { play() }
+func hostNow() -> Double {
+    var tb = mach_timebase_info_data_t(); mach_timebase_info(&tb)
+    return Double(mach_absolute_time()) * Double(tb.numer) / Double(tb.denom) / 1e9
+}
+// The steady animations, each 9,600 points in 10 s, linear.
+func animate() {
+    print(String(format: "tape from host time %.6f s, an animation", hostNow())); fflush(stdout)
+    if tapePath == "anim-scroll" {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 10
+            context.timingFunction = CAMediaTimingFunction(name: .linear)
+            scroll.contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: 9600))
+        }
+    } else {
+        let layer = moving.layer!
+        let from = layer.position
+        let to = CGPoint(x: from.x, y: from.y + 9600)
+        let move = CABasicAnimation(keyPath: "position")
+        move.fromValue = from
+        move.toValue = to
+        move.duration = 10
+        move.timingFunction = CAMediaTimingFunction(name: .linear)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer.position = to
+        layer.add(move, forKey: "move")
+        CATransaction.commit()
+    }
+}
+sigusr.setEventHandler { if tapePath.hasPrefix("anim-") { animate() } else { play() } }
 sigusr.resume()
 print("ready pid \(getpid())"); fflush(stdout)
 app.run()

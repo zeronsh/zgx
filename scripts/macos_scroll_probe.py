@@ -13,7 +13,9 @@ scrolling on screen").
 
 Apps: `appkit` (an NSTableView in an NSScrollView, the gesture posted to its
 own process), `zgx` (zgx's live-scroll path as it ships: tiles),
-`zgx-drawables` (live scrolls through drawables, `ZGX_SCROLL_DRAWABLES=1`);
+`zgx-drawables` (live scrolls through drawables, `ZGX_SCROLL_DRAWABLES=1`).
+Tapes: `steady` and `fling` (wheel gestures), `anim-scroll` and `anim-move`
+(steady animations, no input; `--tapes anim-scroll,anim-move`);
 `--env APP=K=V` adds a variable to an app's runs (`--env
 zgx=ZGX_PRESENT_LOG=1`), and `--bins-for APP=DIR` runs a zgx app of
 another build (`--apps appkit,zgx,zgx-main --bins-for zgx-main=...`), to
@@ -38,7 +40,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SCENES = ROOT / "scroll_probe"
 TAPES = {"steady": 12, "fling": 6}
-MEASURES = ["frames", "missed", "torn", "backward", "p2p_p50", "p2p_p99", "lat_p50", "lat_p99", "cpu", "ws_cpu"]
+# Steady animations, no input: an animated list offset (zgx: `anime.animate`
+# on its `offset` state; AppKit: the clip view's animator) and a transform
+# (zgx: `anime.animate` on `y`; AppKit: a Core Animation position animation),
+# each 9,600 points in 10 s, linear.
+ANIMATIONS = {"anim-scroll": ("anim_scroll", 12), "anim-move": ("anim_move", 12)}
+MEASURES = ["frames", "missed", "torn", "backward", "p2p_p50", "p2p_p99", "lat_p50", "lat_p99", "judder_p50", "judder_p99", "cpu", "ws_cpu"]
 
 
 def build(out: Path) -> tuple[Path, Path]:
@@ -91,7 +98,8 @@ def window_server() -> int:
 
 def run_probe(probe: Path, pid: int, tape: str, out: Path, extra: list[str], command: list[str]) -> dict:
     global own_input_until
-    args = [str(probe), str(pid), str(TAPES[tape]), str(SCENES / f"{tape}.tape"), str(out), *extra, "--", *command]
+    seconds, tape_path = (ANIMATIONS[tape][1], "-") if tape in ANIMATIONS else (TAPES[tape], str(SCENES / f"{tape}.tape"))
+    args = [str(probe), str(pid), str(seconds), tape_path, str(out), *extra, "--", *command]
     env = {**os.environ, "ZGX_PROBE_OWN_INPUT_UNTIL": repr(own_input_until)}
     # The app's CPU and the window server's over the probe's run, in % of a core.
     ws = window_server()
@@ -116,7 +124,7 @@ def run_zgx(bins: Path, probe: Path, tape: str, out: Path, env: dict) -> dict:
     zgx = [str(bins / "zgx"), "inspect"]
     log = open(out.with_suffix(".log"), "w")
     app = subprocess.Popen(
-        [str(bins / "zgx-run"), str(SCENES / "stripes")],
+        [str(bins / "zgx-run"), str(SCENES / (ANIMATIONS[tape][0] if tape in ANIMATIONS else "stripes"))],
         env={**os.environ, "ZGX_INSPECT_SOCKET": "1", **env},
         stdout=log,
         stderr=subprocess.STDOUT,
@@ -130,6 +138,8 @@ def run_zgx(bins: Path, probe: Path, tape: str, out: Path, env: dict) -> dict:
         if not ready:
             return {"error": "zgx's stripes never showed"}
         time.sleep(2)
+        if tape in ANIMATIONS:
+            return run_probe(probe, app.pid, tape, out, [], [*inspect, "set", "go", "1"])
         replay = [*inspect, "replay", "#stripes", str(SCENES / f"{tape}.tape")]
         return run_probe(probe, app.pid, tape, out, [], replay)
     finally:
@@ -140,13 +150,15 @@ def run_zgx(bins: Path, probe: Path, tape: str, out: Path, env: dict) -> dict:
 def run_appkit(ref: Path, probe: Path, tape: str, out: Path, env: dict) -> dict:
     log_path = out.with_suffix(".log")
     log = open(log_path, "w")
-    app = subprocess.Popen([str(ref), str(SCENES / f"{tape}.tape")], env={**os.environ, **env}, stdout=log, stderr=subprocess.STDOUT)
+    what = tape if tape in ANIMATIONS else str(SCENES / f"{tape}.tape")
+    app = subprocess.Popen([str(ref), what], env={**os.environ, **env}, stdout=log, stderr=subprocess.STDOUT)
     try:
         if not wait_for(lambda: "ready" in log_path.read_text(), 10):
             return {"error": "AppKit's stripes never showed: " + log_path.read_text().strip()}
         time.sleep(2)
         play = ["/bin/kill", "-USR1", str(app.pid)]
-        return run_probe(probe, app.pid, tape, out, ["--start-log", str(log_path), "--own-input"], play)
+        own = [] if tape in ANIMATIONS else ["--own-input"]
+        return run_probe(probe, app.pid, tape, out, ["--start-log", str(log_path), *own], play)
     finally:
         stop(app)
         log.close()
@@ -200,10 +212,10 @@ def main() -> int:
                 results.setdefault((app, tape), []).append(result)
                 time.sleep(1)
     print(f"\nmedians of {args.rounds} rounds (ms; frames in {out}):")
-    print("app        tape    " + "".join(f"{m:>10}" for m in MEASURES))
+    print("app        tape        " + "".join(f"{m:>11}" for m in MEASURES))
     for (app, tape), runs in results.items():
         row = [statistics.median(run[m] for run in runs) for m in MEASURES]
-        print(f"{app:<10} {tape:<7} " + "".join(f"{v:>10.1f}" for v in row))
+        print(f"{app:<10} {tape:<11} " + "".join(f"{v:>11.1f}" for v in row))
     return 0
 
 

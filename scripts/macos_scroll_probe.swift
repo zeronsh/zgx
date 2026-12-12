@@ -17,8 +17,9 @@ import ScreenCaptureKit
 // TAPE is the tape the command plays (a zgx wheel tape, `ms pixel dx dy
 // phase`), for when each event fell due. The tape's start is read, on the
 // host clock, from the command's output or FILE (`from host time S s`):
-// `zgx inspect replay` says it, as does StripesRef. OUT gets each frame's
-// display time and offsets. On stdout, one JSON line:
+// `zgx inspect replay` says it, as does StripesRef. TAPE `-` is no input: the
+// command starts an animation, and there is no latency to measure. OUT gets
+// each frame's display time and offsets. On stdout, one JSON line:
 //   frames     frames showing a new position
 //   torn       frames whose three heights disagree (a tear: rows from two frames)
 //   backward   frames showing a position before the last (a stale frame)
@@ -29,6 +30,10 @@ import ScreenCaptureKit
 //   lat_p50/p99       input to present: a frame's display time after the
 //              event that asked for its position (ms; display time, not
 //              scan-out, which adds up to a refresh alike for every app)
+//   judder_p50/p99    how far each new position stands from a steady
+//              motion's (a line through them all, the first and last half
+//              second left out), in ms of that motion: a frame drawn for
+//              the wrong time, or shown a refresh late, sits off the line
 //
 // It needs Screen Recording, which it only checks (CGPreflightScreenCaptureAccess):
 // it never asks. On a machine someone uses, it refuses unless the input has
@@ -166,6 +171,7 @@ let pipe = Pipe()
 process.standardOutput = pipe
 process.standardError = pipe
 try! process.run()
+let launched = secs(mach_absolute_time())
 Thread.sleep(forTimeInterval: seconds)
 running?.stopCapture { _ in ready.signal() }
 ready.wait()
@@ -178,12 +184,13 @@ func hostStart(_ text: String) -> Double? {
     return Double(text[r.upperBound...].prefix { "0123456789.".contains($0) })
 }
 let logText = startLog.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? ""
-guard let start = hostStart(said) ?? hostStart(logText) else { fail("the command did not say when its tape started: \(said.prefix(200))") }
+let noTape = tapePath == "-"
+guard let start = hostStart(said) ?? hostStart(logText) ?? (noTape ? launched : nil) else { fail("the command did not say when its tape started: \(said.prefix(200))") }
 // Each event's time and the motion done once it is.
 var due: [(Double, Double)] = []
 var done = 0.0
 var tapeEnd = start
-for line in ((try? String(contentsOfFile: tapePath, encoding: .utf8)) ?? "").split(separator: "\n") where !line.hasPrefix("#") {
+for line in ((noTape ? nil : try? String(contentsOfFile: tapePath, encoding: .utf8)) ?? "").split(separator: "\n") where !line.hasPrefix("#") {
     let p = line.split(separator: " ")
     guard p.count >= 5, p[1] == "pixel", let at = Double(p[0]), let dy = Double(p[3]) else { continue }
     done += abs(dy)
@@ -229,6 +236,17 @@ for (t, o) in changes {
     let moved = abs(o - first.1)
     if let event = due.first(where: { $0.1 >= moved - 0.25 }), t >= event.0 { latency.append((t - event.0) * 1e3) }
 }
+// Off a steady motion: the least-squares line through the positions while
+// they move, the first and last half second out (an ease or a gesture's
+// ends), each residual in ms of that line's motion.
+var judder: [Double] = []
+if let a = changes.first?.0, let b = changes.last?.0, b - a > 2 {
+    let mid = changes.filter { $0.0 > a + 0.5 && $0.0 < b - 0.5 }
+    let n = Double(mid.count)
+    let (mt, mo) = (mid.map(\.0).reduce(0, +) / n, mid.map(\.1).reduce(0, +) / n)
+    let slope = mid.map { ($0.0 - mt) * ($0.1 - mo) }.reduce(0, +) / mid.map { ($0.0 - mt) * ($0.0 - mt) }.reduce(0, +)
+    if slope != 0 { judder = mid.map { abs(($0.1 - mo - slope * ($0.0 - mt)) / slope) * 1e3 } }
+}
 func pct(_ v: [Double], _ q: Double) -> Double {
     let s = v.sorted()
     return s.isEmpty ? -1 : s[min(s.count - 1, Int(q * Double(s.count)))]
@@ -237,6 +255,7 @@ let summary: [String: Any] = [
     "frames": changes.count, "torn": torn, "backward": backward, "missed": missed,
     "p2p_p50": pct(gaps, 0.5), "p2p_p99": pct(gaps, 0.99), "p2p_max": gaps.max() ?? 0,
     "lat_p50": pct(latency, 0.5), "lat_p99": pct(latency, 0.99),
+    "judder_p50": pct(judder, 0.5), "judder_p99": pct(judder, 0.99),
     "own_input_until": ownUntil,
 ]
 let json = try! JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys])
