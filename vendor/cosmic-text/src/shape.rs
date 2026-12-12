@@ -1211,6 +1211,9 @@ fn span_strut(font_system: &mut FontSystem, glyphs: &mut [ShapeGlyph], index: u1
     let Some(font) = face.and_then(|face| font_system.get_font(face, weight)) else {
         return;
     };
+    // Its strut, not its family's: a family's first run, before a face is
+    // kept for it, is marked for that too (`family_strut`, run after).
+    font_system.shape_buffer.family = false;
     let [ascent, descent, _] = font.line_metrics();
     for glyph in glyphs {
         glyph.ascent = ascent;
@@ -1959,17 +1962,21 @@ impl ShapeWord {
                 let start_egc = word_range.start + egc_i;
                 let attrs_egc = attrs_list.get_span(start_egc);
                 if !attrs.compatible(&attrs_egc) {
-                    let before = glyphs.len();
-                    shaping.run(
-                        &mut glyphs,
-                        font_system,
-                        line,
-                        attrs_list,
-                        start_run,
-                        start_egc,
-                        span_rtl,
-                    );
-                    visual_runs(&mut glyphs, before, span_rtl);
+                    // zgx: no empty run before a word whose first grapheme
+                    // is in a span: it shaped nothing, for a run-cache lookup.
+                    if start_run < start_egc {
+                        let before = glyphs.len();
+                        shaping.run(
+                            &mut glyphs,
+                            font_system,
+                            line,
+                            attrs_list,
+                            start_run,
+                            start_egc,
+                            span_rtl,
+                        );
+                        visual_runs(&mut glyphs, before, span_rtl);
+                    }
 
                     start_run = start_egc;
                     attrs = attrs_egc;
