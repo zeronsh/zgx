@@ -104,6 +104,8 @@ pub(crate) struct MetalFrame {
     /// past a box's middle, continuous corners), compiled with the first
     /// frame drawing one (`None`: it did not compile).
     corners: std::cell::OnceCell<Option<Pipeline>>,
+    /// Sharp box shadows' (`Shading::Sharp`), as `corners`.
+    sharp: std::cell::OnceCell<Option<Pipeline>>,
     /// Pixelated images' pipelines, their sampler nearest (`full`, `basic`,
     /// `opaque`), compiled with the first (`None`: they did not compile).
     nearest: std::cell::OnceCell<Option<[Pipeline; 3]>>,
@@ -304,6 +306,7 @@ impl MetalFrame {
             fills: Default::default(),
             image_effects: std::cell::OnceCell::new(),
             corners: std::cell::OnceCell::new(),
+            sharp: std::cell::OnceCell::new(),
             nearest: std::cell::OnceCell::new(),
             polyline: std::cell::OnceCell::new(),
             warm: std::cell::OnceCell::new(),
@@ -446,6 +449,25 @@ impl MetalFrame {
                         &self.device,
                         "vs",
                         "fs",
+                        MTLPixelFormat::BGRA8Unorm,
+                        Blend::Over,
+                    )
+                    .ok()
+            })
+            .is_some()
+    }
+
+    /// Whether sharp box shadows' module can draw here (`Shading::Sharp`),
+    /// as `corners`.
+    pub(crate) fn sharp(&self) -> bool {
+        self.sharp
+            .get_or_init(|| {
+                Library::new(&self.device, &crate::sharp_source(), Kind::Quads)
+                    .ok()?
+                    .pipeline(
+                        &self.device,
+                        "vs",
+                        "fs_plain",
                         MTLPixelFormat::BGRA8Unorm,
                         Blend::Over,
                     )
@@ -659,6 +681,12 @@ impl MetalFrame {
                 .unwrap_or_else(|| self.plain.clone()),
             Shading::Continuous => self
                 .corners
+                .get()
+                .cloned()
+                .flatten()
+                .unwrap_or_else(|| self.plain.clone()),
+            Shading::Sharp => self
+                .sharp
                 .get()
                 .cloned()
                 .flatten()
@@ -1052,7 +1080,8 @@ impl Frame {
                 | Shading::Polyline
                 | Shading::SourceIn
                 | Shading::Behind
-                | Shading::Continuous,
+                | Shading::Continuous
+                | Shading::Sharp,
                 true,
             ) => Bound::PlainClear,
             (Shading::Basic | Shading::Opaque, true) => Bound::Quads(Shading::Opaque),
