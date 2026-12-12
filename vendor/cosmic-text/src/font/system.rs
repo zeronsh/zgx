@@ -342,6 +342,10 @@ pub struct FontSystem {
 
     /// List of fallbacks
     pub(crate) fallbacks: Fallbacks,
+
+    /// zgx: the family of the system's face (`is_system_family`), once found;
+    /// forgotten when the database can change (`db_mut`).
+    system_family: Option<Option<Box<str>>>,
 }
 
 /// zgx patch: a platform's fallback, what it gave each character at a
@@ -567,6 +571,7 @@ impl FontSystem {
             shape_buffer: ShapeBuffer::default(),
             dyn_fallback: Box::new(impl_fallback),
             fallbacks,
+            system_family: None,
         }
     }
 
@@ -696,6 +701,34 @@ impl FontSystem {
     }
 
     /// Get the database.
+    /// zgx: whether face `id` is of the system's sans-serif family, which a family
+    /// falls back to first, as Chrome's family list ends in `system-ui,
+    /// sans-serif` (`shape::is_system_face`). With sans-serif's family not
+    /// installed (cosmic-text's Open Sans, on most Linux systems), the
+    /// family text in it falls back to: the first common fallback installed
+    /// (DejaVu Sans, which fontconfig's sans-serif, and so Chrome's, is there
+    /// too). Found once, with every face looked at.
+    pub(crate) fn is_system_family(&mut self, id: fontdb::ID) -> bool {
+        if self.system_family.is_none() {
+            let db = &self.db;
+            let installed = |name: &str| {
+                db.faces()
+                    .any(|face| face.families.iter().any(|(family, _)| family == name))
+            };
+            let sans = db.family_name(&fontdb::Family::SansSerif);
+            let family = if installed(sans) {
+                Some(sans)
+            } else {
+                self.fallbacks.common_fallback().iter().copied().find(|name| installed(name))
+            };
+            self.system_family = Some(family.map(Into::into));
+        }
+        let (Some(Some(name)), Some(face)) = (&self.system_family, self.db.face(id)) else {
+            return false;
+        };
+        face.families.iter().any(|(family, _)| family == &**name)
+    }
+
     pub const fn db(&self) -> &fontdb::Database {
         &self.db
     }
@@ -703,6 +736,7 @@ impl FontSystem {
     /// Get a mutable reference to the database.
     pub fn db_mut(&mut self) -> &mut fontdb::Database {
         self.font_matches_cache.clear();
+        self.system_family = None;
         self.first_font.clear();
         self.first_fallback.clear();
         self.face_queries.clear();
