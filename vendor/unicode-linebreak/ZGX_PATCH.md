@@ -22,7 +22,8 @@ Checking each break against Blink's table in the loops that read them
 (zgx's, cosmic-text's words) cost every text, punctuation or not: a branch
 in those loops moved their inlining (+0.07% in mount-text, whose texts have
 no punctuation). And breaking a path only where Blink does shaped it as one
-word the word cache had never seen (+0.45% in scroll-glass's transcript).
+word the shape cache had never seen, in harfrust (+0.45% in scroll-glass's
+transcript).
 
 ## What
 
@@ -38,9 +39,10 @@ word the word cache had never seen (+0.45% in scroll-glass's transcript).
   Rows are 64 wide. `linebreaks` is upstream's code: no test of its own a
   character, the same lookups.
 - `pieces`: `linebreaks`, and the breaks it drops for Blink's, each with
-  whether it is glued. cosmic-text shapes a word's pieces apart, as its
-  word cache holds them ("path/", "to/", "file"), and lays them out as one
-  word.
+  whether it is glued. A run cosmic-text's shape cache hasn't seen it
+  shapes in those pieces, each through the cache ("src/", "lib/", as when
+  each was a word of its own), and nowhere else: its word loops read
+  `linebreaks` as before.
 - `split_at_safe` reads the UAX classes.
 
 `breaks_between_printable_ascii_are_blinks` checks every pair of printable

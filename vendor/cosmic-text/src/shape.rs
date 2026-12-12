@@ -54,20 +54,24 @@ impl Shaping {
         start_run: usize,
         end_run: usize,
         span_rtl: bool,
+        pieces: bool,
     ) {
         match self {
             #[cfg(feature = "swash")]
             Self::Basic => shape_skip(font_system, glyphs, line, attrs_list, start_run, end_run),
             #[cfg(not(feature = "shape-run-cache"))]
-            Self::Advanced => shape_run(
-                glyphs,
-                font_system,
-                line,
-                attrs_list,
-                start_run,
-                end_run,
-                span_rtl,
-            ),
+            Self::Advanced => {
+                let _ = pieces;
+                shape_run(
+                    glyphs,
+                    font_system,
+                    line,
+                    attrs_list,
+                    start_run,
+                    end_run,
+                    span_rtl,
+                )
+            }
             #[cfg(feature = "shape-run-cache")]
             Self::Advanced => shape_run_cached(
                 glyphs,
@@ -77,6 +81,7 @@ impl Shaping {
                 start_run,
                 end_run,
                 span_rtl,
+                pieces,
             ),
         }
     }
@@ -985,7 +990,12 @@ fn snap_to_cells(glyphs: &mut [ShapeGlyph], line: &str, spacing: LetterSpacing) 
     }
 }
 
+/// zgx: `pieces`, for a run that may hold a break UAX #14 has and Blink
+/// doesn't (`WORD_PIECES`), which this cache hasn't seen shaped in them
+/// (`shape_pieces`). Inlined: `Shaping::run`'s other callers pass false.
 #[cfg(feature = "shape-run-cache")]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
 fn shape_run_cached(
     glyphs: &mut Vec<ShapeGlyph>,
     font_system: &mut FontSystem,
@@ -994,6 +1004,7 @@ fn shape_run_cached(
     start_run: usize,
     end_run: usize,
     span_rtl: bool,
+    pieces: bool,
 ) {
     use crate::ShapeRunKey;
 
@@ -1075,15 +1086,17 @@ fn shape_run_cached(
 
     // Fill in cache if not already set
     let mut cache_glyphs = Vec::new();
-    if span_rtl
-        || !shape_pieces(
+    // zgx: a run of `pieces`, shaped in them (`shape_pieces`).
+    if !(pieces
+        && !span_rtl
+        && shape_pieces(
             &mut cache_glyphs,
             font_system,
             line,
             attrs_list,
             start_run,
             end_run,
-        )
+        ))
     {
         shape_run(
             &mut cache_glyphs,
@@ -1105,14 +1118,13 @@ fn shape_run_cached(
     font_system.shape_buffer.run_key = Some(key);
 }
 
-/// zgx patch: a left-to-right run this cache hasn't seen that holds a
-/// break UAX #14 has and Blink doesn't (`unicode_linebreak::pieces`, a
-/// path's "/" before a letter: Blink's lines keep it whole, one word), shaped
-/// in UAX #14's pieces, each through this cache, as each was a word of its
-/// own: a path new to it is most often pieces it has ("src/", "lib/").
-/// Between two punctuation marks the run is shaped whole, as a ligature
-/// ("!=") may take both. False, with nothing shaped, for a run without such
-/// a break.
+/// zgx patch: a left-to-right run new to the shape cache that holds a break
+/// UAX #14 has and Blink doesn't (`unicode_linebreak::pieces`, a path's "/"
+/// before a letter: Blink's lines keep it whole, one word), shaped in
+/// UAX #14's pieces, each through the cache, as each was a word of its own:
+/// a path new to it is most often pieces it has ("src/", "lib/"). Between
+/// two punctuation marks the run is shaped whole, as a ligature ("!=") may
+/// take both. False, with nothing shaped, for a run without such a break.
 #[cfg(feature = "shape-run-cache")]
 #[cold]
 #[inline(never)]
@@ -1130,15 +1142,37 @@ fn shape_pieces(
     for (at, glued) in unicode_linebreak::pieces(run) {
         if glued && !(bytes[at - 1].is_ascii_punctuation() && bytes[at].is_ascii_punctuation()) {
             let (from, to) = (start_run + start, start_run + at);
-            shape_run_cached(glyphs, font_system, line, attrs_list, from, to, false);
+            shape_run_cached(glyphs, font_system, line, attrs_list, from, to, false, false);
             start = at;
         }
     }
     if start > 0 {
-        shape_run_cached(glyphs, font_system, line, attrs_list, start_run + start, end_run, false);
+        let from = start_run + start;
+        shape_run_cached(glyphs, font_system, line, attrs_list, from, end_run, false, false);
     }
     start > 0
 }
+
+/// zgx: what a word's bytes hold, read in one pass (`WORD_BYTES`, or'd):
+/// anything past ASCII or a control character but a tab (`WORD_ODD`: not
+/// the simple ASCII path), or a mark after which Blink keeps a line whole
+/// where UAX #14 may break, '!', '/', '|' or '}' (`WORD_PIECES`).
+const WORD_ODD: u8 = 1;
+const WORD_PIECES: u8 = 2;
+static WORD_BYTES: [u8; 256] = {
+    let mut bytes = [0; 256];
+    let mut b = 0;
+    while b < 256 {
+        bytes[b] = match b as u8 {
+            b'\t' => 0,
+            0x80..=0xFF | 0..=0x1F | 0x7F => WORD_ODD,
+            b'!' | b'/' | b'|' | b'}' => WORD_PIECES,
+            _ => 0,
+        };
+        b += 1;
+    }
+    bytes
+};
 
 #[cfg(feature = "swash")]
 /// zgx patch: says once a process why its text does not show.
@@ -1581,8 +1615,9 @@ impl ShapeWord {
         let span_rtl = level.is_rtl();
 
         // Fast path optimization: For simple ASCII words, skip expensive grapheme iteration
-        let is_simple_ascii =
-            word.is_ascii() && !word.chars().any(|c| c.is_ascii_control() && c != '\t');
+        // (zgx: and what pieces it may be shaped in: `WORD_BYTES`)
+        let bytes = word.bytes().fold(0, |held, b| held | WORD_BYTES[b as usize]);
+        let is_simple_ascii = bytes & WORD_ODD == 0;
 
         // zgx patch: no spans, no attributes to compare. (A word in an inline
         // box over text of its own, an editor atom shown as a picture, has
@@ -1604,6 +1639,7 @@ impl ShapeWord {
                 word_range.start,
                 word_range.end,
                 span_rtl,
+                bytes & WORD_PIECES != 0,
             );
         } else if font_system.shape_buffer.boxes
             && (word.contains('\u{FFFC}') || in_text_box(line, attrs_list, &word_range))
@@ -1635,6 +1671,7 @@ impl ShapeWord {
                         start_run,
                         start_egc,
                         span_rtl,
+                        false,
                     );
 
                     start_run = start_egc;
@@ -1650,6 +1687,7 @@ impl ShapeWord {
                     start_run,
                     word_range.end,
                     span_rtl,
+                    false,
                 );
             }
         }
@@ -1694,7 +1732,7 @@ fn build_boxed(
         let inline = attrs_egc.inline_box_of();
         if let Some(inline) = inline {
             if start_run < start_egc {
-                shaping.run(glyphs, font_system, line, attrs_list, start_run, start_egc, span_rtl);
+                shaping.run(glyphs, font_system, line, attrs_list, start_run, start_egc, span_rtl, false);
             }
             let text = !egc.starts_with('\u{FFFC}');
             let after = start_egc + if text { egc.len() } else { '\u{FFFC}'.len_utf8() };
@@ -1715,14 +1753,14 @@ fn build_boxed(
             };
         } else if !attrs.compatible(&attrs_egc) {
             if start_run < start_egc {
-                shaping.run(glyphs, font_system, line, attrs_list, start_run, start_egc, span_rtl);
+                shaping.run(glyphs, font_system, line, attrs_list, start_run, start_egc, span_rtl, false);
             }
             start_run = start_egc;
             attrs = attrs_egc;
         }
     }
     if start_run < word_range.end {
-        shaping.run(glyphs, font_system, line, attrs_list, start_run, word_range.end, span_rtl);
+        shaping.run(glyphs, font_system, line, attrs_list, start_run, word_range.end, span_rtl, false);
     }
 }
 
