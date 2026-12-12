@@ -24959,6 +24959,10 @@ pub fn glyph_coverage(a: f32, color: Color, scale: f32) -> f32 {
 }
 
 pub mod assets;
+#[cfg(feature = "svg")]
+mod svg_raster;
+#[cfg(feature = "svg")]
+pub use svg_raster::{SvgRaster, set_svg_raster};
 
 fn create_quad_pipelines(
     device: &wgpu::Device,

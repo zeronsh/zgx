@@ -1781,6 +1781,12 @@ fn main() {
     // `text::smoothing`), and keeps that weight on purpose: Chrome draws
     // without it. The harness compares the rest, unsmoothed on both sides.
     zgx_gpu::text::set_font_smoothing(Some(false));
+    // Chrome without a GPU (the headless shell on Linux, here and in CI)
+    // rasterizes on SwiftShader, which snaps vertices to sixteenths of a
+    // pixel: an SVG's paths follow it.
+    if cfg!(target_os = "linux") {
+        zgx_gpu::set_svg_raster(zgx_gpu::SvgRaster::SwiftShader);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
         .iter()
