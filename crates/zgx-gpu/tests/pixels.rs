@@ -8232,3 +8232,42 @@ fn a_set_line_as_tall_as_its_font_at_1x_takes_its_leading_at_2x() {
     let (set, normal) = (foot(0, 40), foot(80, 160));
     assert_eq!(set + 1, normal, "the set line's H a device pixel higher");
 }
+/// A text whose place layout's float sums leave a hair short of a half
+/// device pixel (394.49997 for 394.5 at 1.75x, a table's row in a
+/// dashboard) is drawn where it is at the half: Chrome's LayoutUnit holds
+/// the half exactly and rounds it up, so its rows went a pixel higher.
+#[test]
+fn a_text_a_floats_error_short_of_a_half_pixel_rounds_as_the_half() {
+    let _gpu_fixture = gpu_fixture();
+    let scale = 1.75;
+    // 6 is 10.5 device pixels at 1.75x; the float before it 10.499999.
+    let render = |y: f32| {
+        let mut gpu = GpuRenderer::new(175, 70).unwrap();
+        gpu.set_scale_factor(scale);
+        let mut scene = Scene::new(100., 40.);
+        scene.set_pixel_scale(scale);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        scene.append(
+            scene.root(),
+            NodeKind::Rect(Color(255, 255, 255, 255)),
+            fixed(100., 40.),
+        );
+        let text = scene.append(
+            scene.root(),
+            NodeKind::Text {
+                text: "Hxg".into(),
+                color: Color(0, 0, 0, 255),
+                font_size: 14.,
+            },
+            fixed(100., 24.),
+        );
+        scene.set_transform(text, Transform { x: 4., y });
+        scene.flush();
+        gpu.render(&scene, &[Rect::new(0., 0., 100., 40.)]).unwrap();
+        gpu.readback().unwrap()
+    };
+    let half = render(6.);
+    assert!(half.as_chunks::<4>().0.iter().any(|p| p[0] < 100));
+    let short = render(f32::from_bits(6f32.to_bits() - 1));
+    assert!(short == half, "a hair short of the half draws elsewhere");
+}
