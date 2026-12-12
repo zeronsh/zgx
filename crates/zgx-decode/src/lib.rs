@@ -1,19 +1,29 @@
-//! Bounded image decoding and SVG rasterization, independent of a GPU device.
-use crate::GpuError;
-use std::{io::Cursor, sync::Arc};
+//! Bounded image decoding and SVG rasterization, independent of a GPU device:
+//! zgx-gpu's (`zgx_gpu::assets`), and a page's, which has no renderer of
+//! zgx's.
+use std::{fmt, io::Cursor, sync::Arc};
 use zgx::image::ImageData;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Why a picture didn't decode, in words.
+#[derive(Debug)]
+pub struct DecodeError(pub String);
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for DecodeError {}
 /// A PNG or JPEG keeping its file (`ImageData::kept`): only its header is
 /// read here; its pixels decode as `decode_image` does, off the main thread,
 /// when it is drawn, at the size it is drawn, and go once a renderer has
 /// them. The bytes are shared, not copied.
-pub fn decode_image_kept(bytes: Arc<[u8]>) -> Result<Arc<ImageData>, GpuError> {
+pub fn decode_image_kept(bytes: Arc<[u8]>) -> Result<Arc<ImageData>, DecodeError> {
     if bytes.len() > MAX_BYTES {
-        return Err(GpuError("encoded image exceeds 64 MiB".into()));
+        return Err(DecodeError("encoded image exceeds 64 MiB".into()));
     }
     let reader = image::ImageReader::new(Cursor::new(&bytes[..]))
         .with_guessed_format()
-        .map_err(|e| GpuError(e.to_string()))?;
+        .map_err(|e| DecodeError(e.to_string()))?;
     let format = reader.format();
     let decodable = (cfg!(feature = "png") && format == Some(image::ImageFormat::Png))
         || (cfg!(feature = "jpeg") && format == Some(image::ImageFormat::Jpeg))
@@ -27,13 +37,13 @@ pub fn decode_image_kept(bytes: Arc<[u8]>) -> Result<Arc<ImageData>, GpuError> {
         let (width, height) = jpeg_size(&bytes)?;
         return ImageData::kept_scaled(width, height, bytes, redecode, redecode_scaled)
             .map(Arc::new)
-            .map_err(|e| GpuError(e.into()));
+            .map_err(|e| DecodeError(e.into()));
     }
     let (width, height) = reader
         .into_dimensions()
-        .map_err(|e| GpuError(e.to_string()))?;
+        .map_err(|e| DecodeError(e.to_string()))?;
     if width > 8192 || height > 8192 || width as usize * height as usize * 4 > MAX_BYTES {
-        return Err(GpuError("decoded image exceeds 64 MiB".into()));
+        return Err(DecodeError("decoded image exceeds 64 MiB".into()));
     }
     // An animated WebP plays as a GIF does: it keeps no file to decode as drawn.
     #[cfg(feature = "webp")]
@@ -44,11 +54,11 @@ pub fn decode_image_kept(bytes: Arc<[u8]>) -> Result<Arc<ImageData>, GpuError> {
     if format == Some(image::ImageFormat::Png) {
         return ImageData::kept_scaled(width, height, bytes, redecode, png_scaled)
             .map(Arc::new)
-            .map_err(|e| GpuError(e.into()));
+            .map_err(|e| DecodeError(e.into()));
     }
     ImageData::kept(width, height, bytes, redecode)
         .map(Arc::new)
-        .map_err(|e| GpuError(e.into()))
+        .map_err(|e| DecodeError(e.into()))
 }
 /// Whether a WebP file holds an animation.
 #[cfg(feature = "webp")]
@@ -59,20 +69,20 @@ fn webp_is_animated(bytes: &[u8]) -> bool {
 /// for ever (the container's loop count isn't read).
 #[cfg(feature = "webp")]
 #[doc(hidden)]
-pub fn decode_webp_animation(bytes: &[u8]) -> Result<Arc<zgx::animation::Animation>, GpuError> {
+pub fn decode_webp_animation(bytes: &[u8]) -> Result<Arc<zgx::animation::Animation>, DecodeError> {
     use image::AnimationDecoder;
     use zgx::animation::{Animation, Frame, LoopCount};
     if bytes.len() > MAX_BYTES {
-        return Err(GpuError("encoded WebP exceeds 64 MiB".into()));
+        return Err(DecodeError("encoded WebP exceeds 64 MiB".into()));
     }
     let decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
-        .map_err(|e| GpuError(e.to_string()))?;
+        .map_err(|e| DecodeError(e.to_string()))?;
     let mut frames = Vec::new();
     let mut total = 0usize;
     for frame in decoder.into_frames() {
-        let frame = frame.map_err(|e| GpuError(e.to_string()))?;
+        let frame = frame.map_err(|e| DecodeError(e.to_string()))?;
         if frames.len() >= 4096 {
-            return Err(GpuError("WebP exceeds 4096 frames".into()));
+            return Err(DecodeError("WebP exceeds 4096 frames".into()));
         }
         let (numer, denom) = frame.delay().numer_denom_ms();
         let duration =
@@ -81,16 +91,16 @@ pub fn decode_webp_animation(bytes: &[u8]) -> Result<Arc<zgx::animation::Animati
         let (width, height) = buffer.dimensions();
         total += buffer.as_raw().len();
         if total > 4 * MAX_BYTES {
-            return Err(GpuError("decoded WebP frames exceed 256 MiB".into()));
+            return Err(DecodeError("decoded WebP frames exceed 256 MiB".into()));
         }
         let image = ImageData::new(width, height, buffer.into_raw())
             .map(Arc::new)
-            .map_err(|e| GpuError(e.into()))?;
+            .map_err(|e| DecodeError(e.into()))?;
         frames.push(Frame { image, duration });
     }
     Animation::new(frames, LoopCount::Infinite)
         .map(Arc::new)
-        .map_err(|e| GpuError(e.into()))
+        .map_err(|e| DecodeError(e.into()))
 }
 /// A kept PNG's pixels at least `size`, read row by row and averaged in
 /// whole blocks of `k` by `k` (the largest `k` that still covers `size`) as
@@ -306,16 +316,16 @@ fn redecode_scaled(bytes: &[u8], size: (u32, u32)) -> Result<(u32, u32, Arc<[u8]
 }
 /// A JPEG's size, from its header.
 #[cfg(feature = "jpeg")]
-fn jpeg_size(bytes: &[u8]) -> Result<(u32, u32), GpuError> {
+fn jpeg_size(bytes: &[u8]) -> Result<(u32, u32), DecodeError> {
     let mut decoder = jpeg_decoder(bytes);
     decoder
         .decode_headers()
-        .map_err(|e| GpuError(e.to_string()))?;
+        .map_err(|e| DecodeError(e.to_string()))?;
     let (width, height) = decoder
         .dimensions()
-        .ok_or_else(|| GpuError("JPEG without a size".into()))?;
+        .ok_or_else(|| DecodeError("JPEG without a size".into()))?;
     if width * height * 4 > MAX_BYTES {
-        return Err(GpuError("decoded image exceeds 64 MiB".into()));
+        return Err(DecodeError("decoded image exceeds 64 MiB".into()));
     }
     Ok((width as u32, height as u32))
 }
@@ -335,9 +345,9 @@ fn jpeg_decoder(
 /// A JPEG decoded at 1/`scale` of its size (1, 2, 4 or 8), straight into its
 /// final RGBA buffer, and that size.
 #[cfg(feature = "jpeg")]
-fn jpeg(bytes: &[u8], scale: u8) -> Result<(u32, u32, Arc<[u8]>), GpuError> {
+fn jpeg(bytes: &[u8], scale: u8) -> Result<(u32, u32, Arc<[u8]>), DecodeError> {
     use zune_jpeg::zune_core::colorspace::ColorSpace;
-    let failed = |e: zune_jpeg::errors::DecodeErrors| GpuError(e.to_string());
+    let failed = |e: zune_jpeg::errors::DecodeErrors| DecodeError(e.to_string());
     let mut decoder = jpeg_decoder(bytes);
     decoder.set_scale(scale);
     decoder.decode_headers().map_err(failed)?;
@@ -351,10 +361,10 @@ fn jpeg(bytes: &[u8], scale: u8) -> Result<(u32, u32, Arc<[u8]>), GpuError> {
     decoder.set_options(decoder.options().jpeg_set_out_colorspace(colour));
     let (width, height) = decoder
         .dimensions()
-        .ok_or_else(|| GpuError("JPEG without a size".into()))?;
+        .ok_or_else(|| DecodeError("JPEG without a size".into()))?;
     let pixels = width * height;
     if pixels * 4 > MAX_BYTES {
-        return Err(GpuError("decoded image exceeds 64 MiB".into()));
+        return Err(DecodeError("decoded image exceeds 64 MiB".into()));
     }
     // Decoded into the front of its final buffer, widened there.
     // SAFETY: Zeroed bytes are initialized `u8`s.
@@ -380,22 +390,28 @@ fn redecode(bytes: &[u8]) -> Result<Arc<[u8]>, String> {
 /// grey and grey-with-alpha images decode into its front and widen to RGBA
 /// in place, so a decode's peak is about the image itself, not the three
 /// copies (decoder output, its RGBA form, `ImageData`'s) it once was.
-pub fn decode_image(bytes: &[u8]) -> Result<Arc<ImageData>, GpuError> {
+pub fn decode_image(bytes: &[u8]) -> Result<Arc<ImageData>, DecodeError> {
     if bytes.len() > MAX_BYTES {
-        return Err(GpuError("encoded image exceeds 64 MiB".into()));
+        return Err(DecodeError("encoded image exceeds 64 MiB".into()));
     }
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|e| GpuError(e.to_string()))?;
+        .map_err(|e| DecodeError(e.to_string()))?;
     match reader.format() {
         Some(image::ImageFormat::Png) if !cfg!(feature = "png") => {
-            return Err(GpuError("PNG images need zgx-gpu's `png` feature".into()));
+            return Err(DecodeError(
+                "PNG images need zgx-gpu's `png` feature".into(),
+            ));
         }
         Some(image::ImageFormat::Jpeg) if !cfg!(feature = "jpeg") => {
-            return Err(GpuError("JPEG images need zgx-gpu's `jpeg` feature".into()));
+            return Err(DecodeError(
+                "JPEG images need zgx-gpu's `jpeg` feature".into(),
+            ));
         }
         Some(image::ImageFormat::WebP) if !cfg!(feature = "webp") => {
-            return Err(GpuError("WebP images need zgx-gpu's `webp` feature".into()));
+            return Err(DecodeError(
+                "WebP images need zgx-gpu's `webp` feature".into(),
+            ));
         }
         #[cfg(feature = "webp")]
         Some(image::ImageFormat::WebP) if webp_is_animated(bytes) => {
@@ -407,13 +423,15 @@ pub fn decode_image(bytes: &[u8]) -> Result<Arc<ImageData>, GpuError> {
             let (width, height, rgba) = jpeg(bytes, 1)?;
             return ImageData::new(width, height, rgba)
                 .map(Arc::new)
-                .map_err(|e| GpuError(e.into()));
+                .map_err(|e| DecodeError(e.into()));
         }
         // A GIF through the `gif` crate (`image` reads none): its first
         // frame, composited as `decode_gif` composites them all, carrying
         // the rest, which an image view plays (`ImageData::animated`).
         Some(image::ImageFormat::Gif) if !cfg!(feature = "gif") => {
-            return Err(GpuError("GIF images need zgx-gpu's `gif` feature".into()));
+            return Err(DecodeError(
+                "GIF images need zgx-gpu's `gif` feature".into(),
+            ));
         }
         #[cfg(feature = "gif")]
         Some(image::ImageFormat::Gif) => {
@@ -426,13 +444,13 @@ pub fn decode_image(bytes: &[u8]) -> Result<Arc<ImageData>, GpuError> {
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(MAX_BYTES as u64);
     reader.limits(limits);
-    let failed = |e: image::ImageError| GpuError(e.to_string());
+    let failed = |e: image::ImageError| DecodeError(e.to_string());
     let decoder = reader.into_decoder().map_err(failed)?;
     use image::ImageDecoder;
     let (width, height) = decoder.dimensions();
     let pixels = width as usize * height as usize;
     if pixels * 4 > MAX_BYTES {
-        return Err(GpuError("decoded image exceeds 64 MiB".into()));
+        return Err(DecodeError("decoded image exceeds 64 MiB".into()));
     }
     let channels = match decoder.color_type() {
         image::ColorType::Rgba8 => 4,
@@ -446,7 +464,7 @@ pub fn decode_image(bytes: &[u8]) -> Result<Arc<ImageData>, GpuError> {
                 .into_rgba8();
             return ImageData::new(width, height, decoded.into_raw())
                 .map(Arc::new)
-                .map_err(|e| GpuError(e.into()));
+                .map_err(|e| DecodeError(e.into()));
         }
     };
     // SAFETY: Zeroed bytes are initialized `u8`s.
@@ -458,7 +476,7 @@ pub fn decode_image(bytes: &[u8]) -> Result<Arc<ImageData>, GpuError> {
     widen(buffer, channels, pixels);
     ImageData::new(width, height, rgba)
         .map(Arc::new)
-        .map_err(|e| GpuError(e.into()))
+        .map_err(|e| DecodeError(e.into()))
 }
 /// `pixels` pixels of `channels` bytes each (RGB, grey with alpha, grey) at
 /// the front of `buffer`, widened in place to RGBA, last first: a pixel's
@@ -479,20 +497,21 @@ fn widen(buffer: &mut [u8], channels: usize, pixels: usize) {
 }
 /// Rasterize an SVG at the requested physical size. External resources are disabled.
 /// SVG text needs conversion to outlines; the lightweight SVG dependency disables fonts.
-pub fn decode_svg(bytes: &[u8], width: u32, height: u32) -> Result<Arc<ImageData>, GpuError> {
+pub fn decode_svg(bytes: &[u8], width: u32, height: u32) -> Result<Arc<ImageData>, DecodeError> {
     decode_svg_in(bytes, width, height, None, None)
 }
 /// [`decode_svg`] with `currentColor` painting `color` (black when `None`),
 /// drawn into `viewport` (a view's box, in points: its document's viewport,
 /// as an image's box is a page's) scaled to `width` by `height`. Without a
 /// viewport, the document's own size is fitted whole (`contain`).
-pub(crate) fn decode_svg_in(
+#[doc(hidden)]
+pub fn decode_svg_in(
     bytes: &[u8],
     width: u32,
     height: u32,
     color: Option<zgx::scene::Color>,
     viewport: Option<(f32, f32)>,
-) -> Result<Arc<ImageData>, GpuError> {
+) -> Result<Arc<ImageData>, DecodeError> {
     if bytes.len() > 4 * 1024 * 1024
         || width == 0
         || height == 0
@@ -500,16 +519,16 @@ pub(crate) fn decode_svg_in(
             .checked_mul(4)
             .is_none_or(|bytes| bytes > MAX_BYTES as u64)
     {
-        return Err(GpuError("SVG input or output exceeds bounds".into()));
+        return Err(DecodeError("SVG input or output exceeds bounds".into()));
     }
     let mut pixmap = tiny_skia::Pixmap::new(width, height)
-        .ok_or_else(|| GpuError("SVG image allocation failed".into()))?;
+        .ok_or_else(|| DecodeError("SVG image allocation failed".into()))?;
     // A raster where an SVG was asked for (a URL that serves either): drawn
     // as that picture, fitted as an SVG is.
     if image::guess_format(bytes).is_ok() {
         let image = decode_image(bytes)?;
         let mut source = tiny_skia::Pixmap::new(image.width(), image.height())
-            .ok_or_else(|| GpuError("SVG image allocation failed".into()))?;
+            .ok_or_else(|| DecodeError("SVG image allocation failed".into()))?;
         for (to, from) in source
             .pixels_mut()
             .iter_mut()
@@ -545,7 +564,7 @@ pub(crate) fn decode_svg_in(
     }
     ImageData::new(width, height, pixels)
         .map(Arc::new)
-        .map_err(|e| GpuError(e.into()))
+        .map_err(|e| DecodeError(e.into()))
 }
 
 /// A picture `w` by `h` scaled to fit `width` by `height` whole, centred,
@@ -574,7 +593,7 @@ fn render_svg(
     color: Option<zgx::scene::Color>,
     viewport: Option<(f32, f32)>,
     pixmap: &mut tiny_skia::Pixmap,
-) -> Result<(), GpuError> {
+) -> Result<(), DecodeError> {
     let mut options = resvg::usvg::Options::default();
     let mut resolvers = resvg::usvg::Resolvers::default();
     resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
@@ -594,7 +613,7 @@ fn render_svg(
     // size but no `viewBox` stretches to).
     options.viewport = viewport.and_then(|(w, h)| resvg::usvg::Size::from_wh(w, h));
     let tree = resvg::usvg::Tree::from_data(bytes, &options, &resolvers)
-        .map_err(|e| GpuError(e.to_string()))?;
+        .map_err(|e| DecodeError(e.to_string()))?;
     let transform = match options.viewport {
         Some(_) => tiny_skia::Transform::from_scale(
             width as f32 / tree.size().width(),
@@ -613,8 +632,10 @@ fn render_svg(
     _: Option<zgx::scene::Color>,
     _: Option<(f32, f32)>,
     _: &mut tiny_skia::Pixmap,
-) -> Result<(), GpuError> {
-    Err(GpuError("SVG images need zgx-gpu's `svg` feature".into()))
+) -> Result<(), DecodeError> {
+    Err(DecodeError(
+        "SVG images need zgx-gpu's `svg` feature".into(),
+    ))
 }
 
 /// Decode a GIF's frames, compositing offsets and Keep/Background/Previous
@@ -629,7 +650,7 @@ fn render_svg(
 /// decoded as they come (`Animation::streamed`), one frame and the canvas
 /// held, so a GIF of hundreds of megabytes of frames holds a few of them.
 #[cfg(feature = "gif")]
-pub fn decode_gif(bytes: &[u8]) -> Result<Arc<zgx::animation::Animation>, GpuError> {
+pub fn decode_gif(bytes: &[u8]) -> Result<Arc<zgx::animation::Animation>, DecodeError> {
     decode_gif_shared(Arc::from(bytes))
 }
 /// The decoded frames a GIF keeps at most (`decode_gif`): past it, they
@@ -639,7 +660,7 @@ pub fn decode_gif(bytes: &[u8]) -> Result<Arc<zgx::animation::Animation>, GpuErr
 pub const GIF_KEPT: usize = 4 << 20;
 /// `decode_gif`, its file shared with the stream that decodes it as it plays.
 #[cfg(feature = "gif")]
-pub fn decode_gif_shared(bytes: Arc<[u8]>) -> Result<Arc<zgx::animation::Animation>, GpuError> {
+pub fn decode_gif_shared(bytes: Arc<[u8]>) -> Result<Arc<zgx::animation::Animation>, DecodeError> {
     decode_gif_keeping(bytes, GIF_KEPT)
 }
 /// `decode_gif_shared`, keeping decoded frames up to `keep` bytes between
@@ -649,10 +670,10 @@ pub fn decode_gif_shared(bytes: Arc<[u8]>) -> Result<Arc<zgx::animation::Animati
 pub fn decode_gif_keeping(
     bytes: Arc<[u8]>,
     keep: usize,
-) -> Result<Arc<zgx::animation::Animation>, GpuError> {
+) -> Result<Arc<zgx::animation::Animation>, DecodeError> {
     use zgx::animation::{Animation, Frame};
     if bytes.len() > MAX_BYTES {
-        return Err(GpuError("encoded GIF exceeds 64 MiB".into()));
+        return Err(DecodeError("encoded GIF exceeds 64 MiB".into()));
     }
     let mut gif = GifFrames::new(bytes.clone())?;
     let mut kept: Vec<Frame> = Vec::new();
@@ -661,7 +682,7 @@ pub fn decode_gif_keeping(
     let mut keeping = true;
     while let Some((image, duration)) = gif.next_frame()? {
         if durations.len() >= 4096 {
-            return Err(GpuError("GIF exceeds 4096 frames".into()));
+            return Err(DecodeError("GIF exceeds 4096 frames".into()));
         }
         durations.push(duration);
         if first.is_none() {
@@ -673,7 +694,7 @@ pub fn decode_gif_keeping(
             false => kept.clear(),
         }
     }
-    let first = first.ok_or_else(|| GpuError("GIF has no frames".into()))?;
+    let first = first.ok_or_else(|| DecodeError("GIF has no frames".into()))?;
     let loops = gif.loops();
     let animation = match keeping {
         true => Animation::new(kept, loops),
@@ -687,7 +708,7 @@ pub fn decode_gif_keeping(
             }),
         ),
     };
-    animation.map(Arc::new).map_err(|e| GpuError(e.into()))
+    animation.map(Arc::new).map_err(|e| DecodeError(e.into()))
 }
 /// A GIF's frames in order, each composited over the canvas the last left.
 #[cfg(feature = "gif")]
@@ -699,7 +720,7 @@ struct GifFrames {
 }
 #[cfg(feature = "gif")]
 impl GifFrames {
-    fn new(bytes: Arc<[u8]>) -> Result<Self, GpuError> {
+    fn new(bytes: Arc<[u8]>) -> Result<Self, DecodeError> {
         let mut options = gif::DecodeOptions::new();
         options.set_color_output(gif::ColorOutput::RGBA);
         options.check_frame_consistency(true);
@@ -708,11 +729,11 @@ impl GifFrames {
         ));
         let decoder = options
             .read_info(Cursor::new(bytes))
-            .map_err(|e| GpuError(e.to_string()))?;
+            .map_err(|e| DecodeError(e.to_string()))?;
         let (width, height) = (u32::from(decoder.width()), u32::from(decoder.height()));
         let length = u64::from(width) * u64::from(height) * 4;
         if length == 0 || length > MAX_BYTES as u64 {
-            return Err(GpuError("GIF canvas exceeds 64 MiB".into()));
+            return Err(DecodeError("GIF canvas exceeds 64 MiB".into()));
         }
         Ok(Self {
             decoder,
@@ -735,12 +756,12 @@ impl GifFrames {
         }
     }
     /// The next frame, composited, and how long it shows.
-    fn next_frame(&mut self) -> Result<Option<(Arc<ImageData>, std::time::Duration)>, GpuError> {
+    fn next_frame(&mut self) -> Result<Option<(Arc<ImageData>, std::time::Duration)>, DecodeError> {
         let width = self.width as usize;
         let Some(frame) = self
             .decoder
             .read_next_frame()
-            .map_err(|e| GpuError(e.to_string()))?
+            .map_err(|e| DecodeError(e.to_string()))?
         else {
             return Ok(None);
         };
@@ -764,7 +785,7 @@ impl GifFrames {
         }
         let image = Arc::new(
             ImageData::new(self.width, self.height, canvas.clone())
-                .map_err(|e| GpuError(e.into()))?,
+                .map_err(|e| DecodeError(e.into()))?,
         );
         let delay = if frame.delay == 0 {
             100
@@ -812,8 +833,10 @@ impl zgx::animation::FrameStream for GifStream {
 }
 /// A GIF's frames: none without zgx-gpu's `gif` feature, an error saying so.
 #[cfg(not(feature = "gif"))]
-pub fn decode_gif(_: &[u8]) -> Result<Arc<zgx::animation::Animation>, GpuError> {
-    Err(GpuError("GIF images need zgx-gpu's `gif` feature".into()))
+pub fn decode_gif(_: &[u8]) -> Result<Arc<zgx::animation::Animation>, DecodeError> {
+    Err(DecodeError(
+        "GIF images need zgx-gpu's `gif` feature".into(),
+    ))
 }
 
 #[cfg(test)]
