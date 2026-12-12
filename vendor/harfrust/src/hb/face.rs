@@ -228,11 +228,13 @@ impl<'a> ShaperBuilder<'a> {
             feature_variations,
         );
         let aat_tables = AatTables::new(&font, &self.data.aat_cache, &self.data.table_ranges);
-        let tracking = crate::hb::aat::layout_trak_table::tracking(&aat_tables, self.point_size);
+        let (tracking, tracking_fraction) =
+            crate::hb::aat::layout_trak_table::tracking(&aat_tables, self.point_size);
         hb_font_t {
             font,
             units_per_em,
             tracking,
+            tracking_fraction,
             charmap,
             glyph_metrics,
             ot_tables,
@@ -253,6 +255,8 @@ pub struct hb_font_t<'a> {
     /// fixed for the shaper's life, and the table was parsed and
     /// interpolated again for every run shaped.
     pub(crate) tracking: (i32, i32),
+    /// zgx: what the horizontal one was rounded off by, in font units.
+    tracking_fraction: f32,
     charmap: Charmap<'a>,
     glyph_metrics: GlyphMetrics<'a>,
     pub(crate) ot_tables: OtTables<'a>,
@@ -439,6 +443,15 @@ impl<'a> crate::Shaper<'a> {
             }
             Some(packed) => ((packed & ((1 << FRACTION_BITS) - 1)) - 2048) as f32 / 1024.,
         }
+    }
+
+    /// zgx: what the tracking table's (`trak`) adjustment at the shaper's
+    /// point size was rounded off by, in font units (-0.5 to 0.5): add it
+    /// to each glyph it was added to (`GlyphPosition::zgx_tracked`) for the
+    /// tracking HarfBuzz gives at a font's scale, as Chrome shapes a
+    /// tracked face with on macOS. 0 without one.
+    pub fn zgx_tracking_fraction(&self) -> f32 {
+        self.tracking_fraction
     }
 
     pub(crate) fn glyph_h_advance(&self, glyph: GlyphId) -> i32 {

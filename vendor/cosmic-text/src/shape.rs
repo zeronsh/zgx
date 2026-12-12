@@ -317,6 +317,14 @@ fn shape_fallback(
     // (SF), as FreeType's are elsewhere.
     let variable =
         cfg!(target_os = "macos") && !font.tracked() && !shaper.coords().is_empty();
+    // zgx: and a tracked face's tracking as HarfBuzz gives it at Chrome's
+    // font scale there, not rounded to a whole unit
+    // (`zgx_tracking_fraction`, on each glyph it tracked).
+    let tracking = if cfg!(target_os = "macos") {
+        shaper.zgx_tracking_fraction() / font_scale
+    } else {
+        0.0
+    };
     let glyph_infos = glyph_buffer.glyph_infos();
     let glyph_positions = glyph_buffer.glyph_positions();
 
@@ -344,6 +352,9 @@ fn shape_fallback(
             + attrs.letter_spacing_opt.map_or(0.0, |spacing| spacing.0);
         if variable && pos.x_advance != 0 {
             x_advance += shaper.zgx_advance_fraction(info.glyph_id) / font_scale;
+        }
+        if tracking != 0.0 && pos.zgx_tracked() {
+            x_advance += tracking;
         }
         let y_advance = pos.y_advance as f32 / font_scale;
         let x_offset = pos.x_offset as f32 / font_scale;
