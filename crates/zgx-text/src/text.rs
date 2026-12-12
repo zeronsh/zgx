@@ -1065,6 +1065,8 @@ pub struct ShapedText {
     /// Whether `buffer` ends with a synthetic `'…'` appended by truncation
     /// (`glyph.metadata == usize::MAX`), which is not part of `self.text`.
     has_ellipsis: bool,
+    /// Whether its lines are of normal height (`Baselines::new`).
+    normal: bool,
     /// Its width and height (`size`), measured once: it is never laid out
     /// again.
     size: (f32, f32),
@@ -1124,6 +1126,7 @@ impl ShapedText {
             line_offsets,
             line_height,
             has_ellipsis: false,
+            normal: font.line_height.is_normal(),
             size,
         }
     }
@@ -1187,6 +1190,7 @@ impl ShapedText {
             line_offsets,
             line_height,
             has_ellipsis,
+            normal: lines_normal(rich),
             size,
         }
     }
@@ -1330,7 +1334,7 @@ impl ShapedText {
     /// `scale`, where the renderer draws it (`drawn_baseline`).
     #[doc(hidden)]
     pub fn drawn_baselines(&self, scale: f32) -> Vec<f32> {
-        let (mut runs, mut at) = (self.buffer.layout_runs(), Baselines::default());
+        let (mut runs, mut at) = (self.buffer.layout_runs(), Baselines::new(self.normal));
         let mut out = Vec::new();
         while let Some(run) = runs.next() {
             out.push(at.of(&run, &runs, scale));
@@ -1819,10 +1823,12 @@ impl<'a> StrutRuns<'a> for LaidRuns<'a> {
 /// above floored, the baseline that half and the ascent below the line's
 /// top, and as far again below that as layout put it below the strut's own
 /// place (a box reaching above the strut in a CSS line box: none in a line
-/// of text alone). A line as tall as its strut's ascent and descent (CSS's
-/// `normal`, which Chrome works out in device pixels, so a pixel more or
-/// less than this at 2x) has no leading. A run without a strut keeps its
-/// own baseline.
+/// of text alone). A line of normal height as tall as its strut's ascent
+/// and descent (CSS's `normal`, which Chrome works out in device pixels, so
+/// a pixel more or less than this at 2x) has no leading; a line height
+/// given in pixels (`Baselines::new`) keeps its leading at every scale, as
+/// Chrome's does: 14 px of Geist in 18 is 17 device pixels down at 1.25x,
+/// not its ascent's 18. A run without a strut keeps its own baseline.
 ///
 /// A line's strut is looked up only when its height or its baseline's place
 /// in it differs from the line before (in any text: a terminal's rows, a
@@ -1832,6 +1838,8 @@ impl<'a> StrutRuns<'a> for LaidRuns<'a> {
 #[doc(hidden)]
 pub struct Baselines {
     kept: Placed,
+    /// Whether lines are of normal height (`new`).
+    normal: bool,
 }
 /// What `Baselines` last worked out, for lines of `height` with the baseline
 /// `offset` below their top at `scale`: a line's baseline, `less` above its
@@ -1852,15 +1860,39 @@ thread_local! {
             std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., less: 0., above: 0. })
         }; KEPT]
     };
+    /// `PLACED`'s for lines of a height given in pixels (`Baselines::new`).
+    static PITCHED: [std::cell::Cell<Placed>; KEPT] = const {
+        [const {
+            std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., less: 0., above: 0. })
+        }; KEPT]
+    };
 }
 impl Default for Baselines {
     fn default() -> Self {
         Self {
             kept: PLACED.with(|placed| placed[0].get()),
+            normal: true,
         }
     }
 }
 impl Baselines {
+    /// For lines of normal height (`LineHeight::is_normal`), as `default`,
+    /// or of one given in pixels.
+    #[inline]
+    pub fn new(normal: bool) -> Self {
+        match normal {
+            true => Self::default(),
+            false => Self::pitched(),
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn pitched() -> Self {
+        Self {
+            kept: PITCHED.with(|placed| placed[0].get()),
+            normal: false,
+        }
+    }
     /// `run`'s baseline at `scale`, `runs` the iterator it came from.
     #[inline]
     pub fn of<'a>(
@@ -1879,7 +1911,11 @@ impl Baselines {
     #[cold]
     #[inline(never)]
     fn place(&mut self, height: f32, offset: f32, strut: [f32; 3], scale: f32) {
-        PLACED.with(|placed| {
+        let kept = match self.normal {
+            true => &PLACED,
+            false => &PITCHED,
+        };
+        kept.with(|placed| {
             // One placed before (not the last: `of` checked it), swapped
             // with the last.
             for kept in &placed[1..] {
@@ -1913,7 +1949,8 @@ impl Baselines {
             // alone is exactly there.
             true => {
                 let (a, d) = (round_px(ascent * scale), round_px(descent * scale));
-                let above = match strut_height == round_px(ascent) + round_px(descent) {
+                let tight = strut_height == round_px(ascent) + round_px(descent);
+                let above = match self.normal && tight {
                     true => a,
                     false => floor_px((strut_height * scale - a - d) / 2.) + a,
                 };
@@ -4435,13 +4472,14 @@ fn line_rows(left: f32, width: f32, top: f32, thick: f32, scale: f32) -> Rect {
 /// (`Baselines`).
 pub fn plain_underlines<'a>(
     mut runs: impl StrutRuns<'a>,
+    font: &zgx::text_layout::FontStyle,
     font_size: f32,
     underline: zgx::text_layout::TextUnderline,
     scale: f32,
 ) -> Vec<RichDecoration> {
     let thick = line_thickness(None, font_size, scale);
     let below = underline_below(underline.offset(), thick, scale);
-    let mut baselines = Baselines::default();
+    let mut baselines = Baselines::new(font.line_height.is_normal());
     let mut out = Vec::new();
     while let Some(line) = runs.next() {
         let baseline = baselines.of(&line, &runs, scale);
@@ -4537,6 +4575,13 @@ pub fn rich_decorations(
         scale,
     )
 }
+/// Whether rich text's lines are of normal height (`Baselines::new`): its
+/// first run's, which sets its buffer's line height (`rich_buffer`).
+pub fn lines_normal(rich: &zgx::rich_text::RichText) -> bool {
+    rich.runs()
+        .first()
+        .is_none_or(|run| run.font.line_height.is_normal())
+}
 /// `rich_decorations` over any laid-out runs, given where each line starts.
 pub fn rich_decorations_in<'a>(
     mut runs: impl StrutRuns<'a>,
@@ -4546,7 +4591,7 @@ pub fn rich_decorations_in<'a>(
     scale: f32,
 ) -> Vec<RichDecoration> {
     let mut output = Vec::new();
-    let mut baselines = Baselines::default();
+    let mut baselines = Baselines::new(lines_normal(rich));
     while let Some(line) = runs.next() {
         // Lines go under and through glyphs as they are drawn: from the
         // line's baseline on its whole device pixel, worked out for a line
@@ -5050,6 +5095,14 @@ mod line_pitch_tests {
             (32., Some(40.), 2., 62.),
             (24., Some(30.), 2., 47.),
             (20., Some(26.), 2., 40.),
+            // A set height as tall as the font's rounded ascent and descent
+            // keeps its leading at a scale: 14 px at 1.25x is an ascent of
+            // 17.6 and a descent of 5.2 device pixels, 18 + 5 rounded, in a
+            // line of 22.5, half its leading (-0.25) floored to -1, so the
+            // baseline is 17 down. Drawn at the ascent's 18, as a normal
+            // line of that height is, it sat a pixel low.
+            (14., Some(18.), 1.25, 17.),
+            (18., Some(23.), 2., 35.),
             (13., None, 1., 13.),
             (18., None, 2., 36.),
         ] {
