@@ -138,6 +138,7 @@ return ui.overlay {
 - **Background.** `background` is a color, transparent if not given.
 - **Layering.** As on a canvas, the text goes over the shapes and isn't clipped.
 - **Threading.** `draw` runs at once, in the caller's time. The pixels and the PNG are made on a thread of their own.
+- **In a page.** It works there too, with the same options and the same files: the page's Canvas 2D paints the drawing on a canvas no one sees, as it shows a `ui.canvas`, and the pixels are read back at once, on the page's one thread, before the promise settles, once a view is mounted (before then it rejects, as `c:measure_text` raises there). The file is written by the same encoders as on the desktop; the pixels are the page's (its anti-aliasing, and text in its fonts, measured as it lays text out).
 
 ```lua
 local size = ui.state("size", "")

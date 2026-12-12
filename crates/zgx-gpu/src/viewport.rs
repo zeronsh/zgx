@@ -64,7 +64,8 @@ pub struct ViewportFrame<'a> {
     pub target: &'a wgpu::TextureView,
     /// The same texture as sRGB (`format.add_srgb_suffix()`), for shading in
     /// linear light: what is written is encoded. `None` where the device
-    /// can't view a texture in another format (GL).
+    /// can't view a texture in another format (GL), and in a page's canvas
+    /// (zgx-dom's `webgpu`).
     pub target_srgb: Option<&'a wgpu::TextureView>,
     /// `target`'s format.
     pub format: wgpu::TextureFormat,
@@ -75,7 +76,7 @@ pub struct ViewportFrame<'a> {
     /// When it is drawn, on the interface's time (`zgx::clock::now`: a
     /// virtual clock's while one runs, so a video's frames repeat), one
     /// instant for every view and box of a window's frame.
-    pub time: std::time::Instant,
+    pub time: zgx::clock::Instant,
 }
 
 impl<'a> ViewportFrame<'a> {
@@ -196,6 +197,17 @@ impl Drop for Owner {
             }
         }
     }
+}
+
+/// Draws `view`'s painter (one [`view`] made) into `frame`, outside a
+/// renderer: a page's canvas, say. False if it isn't one.
+#[doc(hidden)]
+pub fn draw(view: &zgx::gpu_view::GpuView, frame: &mut ViewportFrame<'_>) -> bool {
+    let Ok(shared) = Rc::downcast::<RefCell<Painter>>(view.painter().clone()) else {
+        return false;
+    };
+    shared.borrow_mut().viewport.render(frame);
+    true
 }
 
 /// A GPU view drawn by `painter`: show it with `zgx::compose::gpu_view`.
@@ -487,7 +499,7 @@ pub(crate) struct Views {
     /// view and every box of one in a frame is drawn at the same instant,
     /// so what steps once a frame time steps once. A window with no view
     /// never reads it.
-    time: std::cell::Cell<Option<(u64, std::time::Instant)>>,
+    time: std::cell::Cell<Option<(u64, zgx::clock::Instant)>>,
 }
 /// A box on a plane: its node, the frame it last drew, its box, and the
 /// drawables' textures as wgpu's, by Metal texture (the pool's few).
@@ -659,7 +671,7 @@ impl GpuRenderer {
     /// gone.
     /// This frame's time for its views: read from the interface's clock by
     /// the first to draw, the same for the rest.
-    fn view_time(&self) -> std::time::Instant {
+    fn view_time(&self) -> zgx::clock::Instant {
         let frame = self.image_frame;
         let Some(views) = self.views.as_ref() else {
             return zgx::clock::now();

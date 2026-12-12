@@ -982,3 +982,93 @@ fn a_download_saves_with_no_dialog_only_where_the_host_allows() {
     assert_eq!(answers.borrow()[0], None);
     assert!(!dir.join("downloads").exists());
 }
+
+/// A platform keeping the files it gives itself, as a page does: nothing
+/// on disk, each read and written through it.
+#[derive(Default)]
+struct Keeps(RefCell<std::collections::HashMap<PathBuf, Vec<u8>>>);
+impl Platform for Keeps {
+    fn clipboard_text(&self) -> Option<String> {
+        None
+    }
+    fn set_clipboard_text(&self, _: String) -> bool {
+        false
+    }
+    fn open_files(&self, _: FilePicker) -> Pending<Result<Vec<PathBuf>, String>> {
+        Box::pin(async { Ok(vec![PathBuf::from("/picked/1/in.txt")]) })
+    }
+    fn save_file(&self, _: FilePicker) -> Pending<Result<Option<PathBuf>, String>> {
+        let path = PathBuf::from("/saved/1/out.txt");
+        self.0.borrow_mut().insert(path.clone(), Vec::new());
+        Box::pin(async move { Ok(Some(path)) })
+    }
+    fn read_file(&self, path: &std::path::Path) -> Option<Pending<Result<Vec<u8>, String>>> {
+        let bytes = self.0.borrow().get(path).cloned()?;
+        Some(Box::pin(async move { Ok(bytes) }))
+    }
+    fn write_file(
+        &self,
+        path: &std::path::Path,
+        bytes: Vec<u8>,
+        append: bool,
+    ) -> Option<Pending<Result<(), String>>> {
+        let mut files = self.0.borrow_mut();
+        let file = files.get_mut(path)?;
+        if !append {
+            file.clear();
+        }
+        file.extend(bytes);
+        Some(Box::pin(async { Ok(()) }))
+    }
+    fn file_size(&self, path: &std::path::Path) -> Option<u64> {
+        self.0.borrow().get(path).map(|file| file.len() as u64)
+    }
+}
+
+/// A page's files: picked and saved ones read, written and sized through
+/// the platform, none of them on disk.
+#[test]
+fn files_the_platform_keeps_are_read_and_written_through_it() {
+    let keeps = Rc::new(Keeps::default());
+    keeps
+        .0
+        .borrow_mut()
+        .insert("/picked/1/in.txt".into(), b"hello from a page".to_vec());
+    let platform = keeps.clone();
+    let mut h = Harness::wrapped(
+        |runtime| {
+            ScriptHost::inline(
+                runtime,
+                "app",
+                r#"local shown = ui.state("shown", "")
+                return ui.column {
+                    ui.text { id = "label", function() return shown:get() end },
+                    ui.button { id = "open", w = 40, h = 20, "o", on_click = function()
+                        ui.task(function()
+                            local file = ui.open_files():await()[1]
+                            shown:set(`{file.name} {file.size}: {ui.read_file(file):await()}`)
+                        end)
+                    end },
+                    ui.button { id = "save", w = 40, h = 20, "s", on_click = function()
+                        ui.task(function()
+                            local file = ui.save_file({ name = "out.txt" }):await()
+                            ui.write_file(file, "head|"):await()
+                            ui.write_file(file, { base64 = "dGFpbA==" }, { append = true }):await()
+                            shown:set(`saved {ui.read_file(file):await()}`)
+                        end)
+                    end },
+                }"#,
+            )
+        },
+        move |view| zgx::compose::provide(PlatformService(platform), view),
+    );
+    h.click("open");
+    wait_for(&mut h, "in.txt 17: hello from a page");
+    h.click("save");
+    wait_for(&mut h, "saved head|tail");
+    assert_eq!(
+        keeps.0.borrow()[&PathBuf::from("/saved/1/out.txt")],
+        b"head|tail"
+    );
+    assert!(!std::path::Path::new("/saved/1/out.txt").exists());
+}

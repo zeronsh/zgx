@@ -239,6 +239,20 @@ impl Stage {
         self.gpu.readback_into(pixels, &mut self.readback)?;
         Ok(())
     }
+    /// [`Stage::draw`] where the read can't be waited for: in a page, the
+    /// browser maps it at a later turn of its loop.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn draw_async(&mut self, pixels: &mut Vec<u8>) -> Result<(), GpuError> {
+        {
+            let mut scene = self.ui.scene.borrow_mut();
+            scene.flush();
+            let whole = [scene.bounds(scene.root())];
+            self.gpu.render(&scene, &whole)?;
+        }
+        (self.gpu)
+            .readback_into_async(pixels, &mut self.readback)
+            .await
+    }
     /// [`Stage::draw`], into a pixel buffer for a window to show as it is,
     /// nothing read back.
     #[cfg(target_os = "macos")]
