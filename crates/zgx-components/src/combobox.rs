@@ -227,6 +227,19 @@ pub fn combobox(
                             focused.set(true);
                             return;
                         }
+                        // Assistive technology opening or closing its list
+                        // (AXExpanded, UIA's ExpandCollapse), as the arrow
+                        // and Escape do.
+                        InputEvent::Action(action)
+                            if action.downcast_ref::<zgx::actions::SetExpanded>().is_some() =>
+                        {
+                            let zgx::actions::SetExpanded(expand) =
+                                *action.downcast_ref::<zgx::actions::SetExpanded>().unwrap();
+                            if expand && !shown {
+                                highlight.set((n > 0).then_some(0));
+                            }
+                            open.set(expand);
+                        }
                         InputEvent::Blur => {
                             focused.set(false);
                             open.set(false);

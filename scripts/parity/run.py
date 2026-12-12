@@ -20,11 +20,21 @@ goes to report.txt and report.json too.
 `--only` runs the scenes named, those of the categories named, and those
 whose names start with a name ending in `*`.
 
+It refuses a `chrome_parity` older than any source cargo built it from (its
+dep-info, `chrome_parity.d` beside it, lists them), or built from another
+checkout: a build that failed leaves the last good binary in place, and its
+pictures would be of other code.
+
 Compare each OS's zgx with Chrome on the same OS. On Linux, Chrome hints
 fonts as fontconfig says (`fc-match -v sans-serif`), as a desktop Chrome
 does: the headless shell's own default, full hinting, puts every glyph on a
 whole pixel, where Chrome on a desktop hinting slightly places them at
 fractions. See docs/validation.md.
+
+On macOS, Chrome draws each page with desktop Chrome's generic families
+(sans-serif Helvetica, serif Times, and its per-script ones), set over the
+DevTools protocol (`cdp.py`): the headless shell's own are Arial and Times
+New Roman, and no flag or preference changes them.
 """
 import argparse
 import html
@@ -36,6 +46,8 @@ import platform
 import subprocess
 import sys
 import tempfile
+
+import cdp
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # GPU raster, as Chrome draws on screen with a usable GPU: ANGLE on Metal on
@@ -96,7 +108,24 @@ def linux_hinting():
 FAR = 0.5
 
 
+# `Page.setFontFamilies`' parameters on macOS (`cdp.mac_font_families`),
+# found once a run; elsewhere none, and Chrome is driven by its command line.
+FAMILIES = None
+
+
 def screenshot(chrome, flags, page, shot, width, height, scale, profile):
+    if FAMILIES:
+        shown = cdp.Page(
+            chrome, [f"--user-data-dir={profile}", *COMMON_FLAGS.get(platform.system(), []), *flags],
+            width, height, scale,
+        )
+        try:
+            shown.show(pathlib.Path(page).as_uri(), FAMILIES)
+            with open(shot, "wb") as f:
+                f.write(shown.screenshot())
+        finally:
+            shown.close()
+        return
     subprocess.run(
         [
             chrome,
@@ -136,6 +165,18 @@ def check_gpu_raster(chrome, out, profile):
 
 def chrome_geometry(chrome, flags, page, width, height, scale):
     """Where Chrome lays out the page's elements with ids (see GEOMETRY in the example)."""
+    if FAMILIES:
+        shown = cdp.Page(chrome, flags, width, height, scale)
+        try:
+            shown.show(pathlib.Path(page).as_uri() + "#geometry", FAMILIES)
+            found = shown.evaluate(
+                "new Promise(done => { const read = () => { const pre ="
+                " document.getElementById('geometry'); pre ? done(pre.textContent)"
+                " : setTimeout(read, 20); }; read(); })"
+            )
+        finally:
+            shown.close()
+        return json.loads(found)
     dom = subprocess.run(
         [
             chrome,
@@ -215,6 +256,45 @@ def geometry_table(rows):
     return "\n".join(lines) + "\n", data
 
 
+def dep_info_sources(text):
+    """The sources a cargo dep-info file's first rule lists, spaces unescaped."""
+    rule = text.split("\n", 1)[0]
+    _, sep, deps = rule.partition(": ")
+    if not sep:
+        return []
+    return [p.replace("\\ ", " ") for p in re.split(r"(?<!\\) ", deps.strip()) if p]
+
+
+def stale_build(binary, root):
+    """Why `binary` isn't a build of `root`'s chrome_parity as it stands, or None.
+
+    Cargo writes the sources an example was built from into `<binary>.d`;
+    a source changed since the binary was linked, or gone, means its last
+    build failed or never ran. The example's own source from another
+    checkout means a shared target directory holds that checkout's build.
+    """
+    dep_info = os.path.splitext(binary)[0] + ".d"
+    try:
+        with open(dep_info) as f:
+            sources = dep_info_sources(f.read())
+        built = os.path.getmtime(binary)
+    except OSError as e:
+        return f"{e.filename} can't be read ({e.strerror})"
+    path = lambda p: os.path.normcase(os.path.realpath(p))  # noqa: E731
+    own = path(os.path.join(root, "crates", "zgx-gpu", "examples", "chrome_parity.rs"))
+    real = {path(s) for s in sources}
+    if own not in real:
+        mains = [s for s in sources if s.endswith(os.path.join("examples", "chrome_parity.rs"))]
+        return f"it was built from {mains[0] if mains else 'other sources'}, not {own}"
+    for source in sources:
+        try:
+            if os.path.getmtime(source) > built:
+                return f"{source} changed after it was built"
+        except OSError:
+            return f"{source}, which it was built from, is gone"
+    return None
+
+
 def pixel_json(table):
     """The diff table, as {scenes, categories}: mean, far (%), edges."""
     data = {"scenes": {}, "categories": {}}
@@ -258,6 +338,14 @@ def main():
         help="no software raster pass (the noise floor): guard.py's check, whose baseline has it",
     )
     args = parser.parse_args()
+    if why := stale_build(args.bin, ROOT):
+        sys.exit(
+            f"{args.bin} isn't this checkout's chrome_parity: {why}. Build it "
+            "(cargo build -p zgx-gpu --example chrome_parity) and read the build's errors."
+        )
+    global FAMILIES
+    if platform.system() == "Darwin":
+        FAMILIES = cdp.mac_font_families()
     out = os.path.abspath(args.out or tempfile.mkdtemp(prefix="chrome-parity-"))
     gpu = GPU_FLAGS.get(platform.system(), []) if args.raster == "gpu" else SOFTWARE_FLAGS
     profile = tempfile.mkdtemp(prefix="chrome-parity-profile-")
@@ -270,6 +358,8 @@ def main():
         report.append(f"Chrome raster: gpu (its probe differs from software raster's by {check_gpu_raster(args.chrome, out, profile)})")
     else:
         report.append("Chrome raster: cpu (software)")
+    if FAMILIES:
+        report.append(f"Chrome's generic families, desktop Chrome's: {FAMILIES['fontFamilies']}")
     results = {}
     for scale in args.scales.split(","):
         results[scale] = {}
