@@ -5,7 +5,9 @@
 //! Run: cargo run -p zgx-desktop --example atspi_text
 use std::time::Duration;
 use zgx::compose::prelude::*;
-use zgx_components::{SelectOption, StepperOptions, prelude::*};
+use zgx_components::{
+    ComboItem, ComboboxOptions, SelectOption, StepperOptions, combobox, prelude::*,
+};
 use zgx_desktop::{Application, WindowOptions};
 
 const ENTRY: &str = "Hello world. Second sentence here.";
@@ -18,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .window(WindowOptions {
             title: "zgx text survey".into(),
             width: 640.,
-            height: 620.,
+            height: 680.,
             ..Default::default()
         })
         .run(move |cx| {
@@ -31,7 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let choice = cx.ui.signal(1_u8);
             let fruit = cx.ui.signal("apple".to_owned());
             let progress_value = cx.ui.signal(0.5_f32);
-            let printed = (entry.clone(), view.clone(), password.clone());
+            let typed = cx.ui.signal("Os".to_owned());
+            let city = cx.ui.signal(None);
+            let cities = cx.ui.signal(vec![ComboItem::new("oslo", "Oslo")]);
+            let printed = (entry.clone(), view.clone(), password.clone(), typed.clone());
             let root = cx.render(
                 column()
                     .w_full()
@@ -81,14 +86,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ],
                         "Fruit",
                     ))
+                    .child(combobox(
+                        "Survey combo",
+                        typed,
+                        city,
+                        cities,
+                        ComboboxOptions::default(),
+                    ))
                     .child(progress("Survey progress", progress_value).w(300.)),
             );
             cx.ui.bind(root.node(), move || {
                 println!(
-                    "FIELD entry={:?} view={:?} password={:?}",
+                    "FIELD entry={:?} view={:?} password={:?} combo={:?}",
                     printed.0.get(),
                     printed.1.get(),
-                    printed.2.get()
+                    printed.2.get(),
+                    printed.3.get()
                 );
             });
             if smoke {

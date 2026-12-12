@@ -949,11 +949,12 @@ impl AccessibilityTree {
             let block = text && scene.is_selectable(id);
             // How its text looks, a field's or a label's: a change (a theme)
             // projects it again.
-            // A field's text: a text input's, and a spin button's that is an
-            // editor (a stepper's), which tells its selection, as GTK's
-            // spin button has its entry's.
+            // A field's text: a text input's, and a spin button's or a combo
+            // box's that is an editor (a stepper's, a combobox's), which
+            // tells its selection, as GTK's have their entry's.
             let field = matches!(semantic.role, Role::TextInput | Role::MultilineTextInput)
-                || (semantic.role == Role::SpinButton && semantic.text_selection.is_some());
+                || (matches!(semantic.role, Role::SpinButton | Role::ComboBox)
+                    && semantic.text_selection.is_some());
             let look = (text || field)
                 .then(|| semantics.text_node(id).or(text.then_some(id)))
                 .flatten()
@@ -2352,6 +2353,12 @@ fn semantic_role(semantic: &zgx::semantics::SemanticNode) -> accesskit::Role {
         // on Windows, AT-SPI's password text on Linux. Screen readers echo
         // a bullet, not the key typed.
         accesskit::Role::PasswordInput
+    } else if semantic.role == Role::ComboBox && semantic.text_selection.is_some() {
+        // A combo box typed into (an editor, which tells its selection: a
+        // combobox's field, the command palette's): its text a reader
+        // reads and edits, as GTK's combo box entry's and macOS's
+        // NSComboBox's are.
+        accesskit::Role::EditableComboBox
     } else {
         role(semantic.role)
     }
@@ -5631,14 +5638,15 @@ mod atspi_tests {
 
     /// A drop-down tells its choice as GTK 4's does (`valuetext`, which
     /// Orca reads as a combo box's value) and opens as a button does (its
-    /// one action); an editable combo box is a field, with no such action.
+    /// one action); an editable combo box is a field, its text read and
+    /// edited, with no such action.
     #[test]
     fn a_drop_down_tells_its_choice_and_opens_as_a_button_does() {
         use accesskit_atspi_common::Interface;
         use zgx_components::{ComboItem, ComboboxOptions, SelectOption, combobox, select};
         let mut ui = Ui::new(400., 300.);
         let fruit = ui.signal("pear".to_owned());
-        let (typed, chosen) = (ui.signal(String::new()), ui.signal(None));
+        let (typed, chosen) = (ui.signal("Os".to_owned()), ui.signal(None));
         let cities = ui.signal(vec![ComboItem::new("oslo", "Oslo")]);
         let options = vec![
             SelectOption::new("apple", "Apple"),
@@ -5693,9 +5701,17 @@ mod atspi_tests {
         );
         assert!(drop_down.interfaces().unwrap().contains(Interface::Action));
         assert_eq!(drop_down.n_actions().unwrap(), 1);
+        // An editable combo box is a field: its text read and edited, as
+        // GTK's combo box entry's is.
         let city = named("City");
+        assert_eq!(city.role().unwrap(), AtspiRole::ComboBox);
         assert!(!city.attributes().unwrap().contains_key("valuetext"));
-        assert!(!city.interfaces().unwrap().contains(Interface::Action));
+        let interfaces = city.interfaces().unwrap();
+        assert!(!interfaces.contains(Interface::Action));
+        assert!(interfaces.contains(Interface::Text));
+        assert!(interfaces.contains(Interface::EditableText));
+        assert_eq!(city.text(0, -1).unwrap(), "Os");
+        assert!(city.state().contains(State::Editable));
     }
 
     /// AT-SPI's `EditableText` on an editable field, not a read-only one:

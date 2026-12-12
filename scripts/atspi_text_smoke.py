@@ -20,6 +20,10 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
             does), which Orca says on focus ("combo box, Apple", as for
             GTK3's), and opens by its one action, as GTK's press does
             (before, Orca said no choice and it had no action).
+  combo     The editable combo box (a combobox's field, as the command
+            palette's) is AT-SPI's combo box with Text and EditableText, as
+            GTK's combo box entry's text is: its typed text read and edited
+            through them (before, it had neither: its text unread).
   attributes The entry's text tells its font, size (in points), weight and
             colour as default attributes and as its run's, as GTK's does,
             and Orca's read-formatting (Orca+F) says them (before, both
@@ -49,7 +53,7 @@ import sys
 import time
 from platform_smoke import private_runtime, stop, wait_for_wm
 
-CHECKS = ("password", "text", "editable", "drop-down", "attributes", "heading", "states", "orca-keys")
+CHECKS = ("password", "text", "editable", "drop-down", "combo", "attributes", "heading", "states", "orca-keys")
 
 
 class Session:
@@ -366,6 +370,30 @@ def check_drop_down(s, report):
             s.wait_for(lambda: not expanded(), "the drop-down closed again", 5)
         except AssertionError as error:
             failures.append(str(error))
+    assert not failures, "; ".join(failures)
+
+
+def check_combo(s, report):
+    """GTK3: a combo box with an entry is a combo box whose text is the
+    entry's, read and edited; Chrome: an editable combobox is a combo box
+    with Text and EditableText."""
+    combo, failures = s.find("Survey combo"), []
+    interfaces = set(combo.get_interfaces())
+    report.update(combo_role=combo.get_role_name(), combo_interfaces=sorted(interfaces))
+    if combo.get_role_name() != "combo box":
+        failures.append(f"the editable combo box is {combo.get_role_name()!r}, not a combo box")
+    missing = {"Text", "EditableText"} - interfaces
+    if missing:
+        failures.append(f"the editable combo box lacks {sorted(missing)}: {sorted(interfaces)}")
+    else:
+        got = s.Atspi.Text.get_text(combo, 0, -1)
+        if got != "Os":
+            failures.append(f"the editable combo box's text is {got!r}, not 'Os'")
+        s.Atspi.EditableText.insert_text(combo, 2, "lo", 2)
+        try:
+            s.wait_for(lambda: 'combo="Oslo"' in s.field_log(), "the combo box to read 'Oslo'", 5)
+        except AssertionError:
+            failures.append(f"inserting 'lo' left the combo box reading {s.field_log()!r}")
     assert not failures, "; ".join(failures)
 
 
