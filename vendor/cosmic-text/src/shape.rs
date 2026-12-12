@@ -1886,9 +1886,10 @@ pub fn ascii_breaks(before: u8, after: u8) -> bool {
 
 /// zgx: whether Blink keeps a line whole between `before` and `after`,
 /// printable ASCII each, where UAX #14 may break: `ascii_breaks` says no.
-/// The two differ only past punctuation (DEL, a control character, aside):
-/// between two marks, read here, out of line (where a break loop already
-/// leaves its fast path), or a letter or digit after '!', '/', '|' or '}'
+/// The two differ only past punctuation (DEL, a control character, aside),
+/// so a break loop asks it, out of line, where it already reads a
+/// punctuation mark before its break. A plain line's words ask only
+/// between two marks, and inline after one before a letter or digit
 /// (`ascii_keeps_word`).
 #[cold]
 #[inline(never)]
@@ -2066,16 +2067,12 @@ impl ShapeSpan {
                 let post_char = span[end_lb..].chars().next();
 
                 if let (Some(c1), Some(c2)) = (pre_char, post_char) {
-                    // zgx: no break where Chrome's has none (`ascii_keeps_word`,
-                    // and between two marks `ascii_keeps_after`).
-                    if c1.is_ascii_punctuation() && ascii_keeps_word(c1, c2) {
+                    // zgx: no break where Chrome's has none (`ascii_keeps_after`).
+                    if c1.is_ascii_punctuation() && ascii_keeps_after(c1 as u8, c2) {
                         continue;
                     }
                     // Only probe if both are punctuation (optimization for coding ligatures)
                     if c1.is_ascii_punctuation() && c2.is_ascii_punctuation() {
-                        if ascii_keeps_after(c1 as u8, c2) {
-                            continue;
-                        }
                         let probe_text = format!("{}{}", c1, c2);
                         let attrs = attrs_list.get_span(start_idx + end_lb);
                         let fonts = font_system.get_font_matches(&attrs);
