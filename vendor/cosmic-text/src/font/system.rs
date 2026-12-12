@@ -38,6 +38,51 @@ pub struct FontMatchKey {
 // the thousand).
 const _: () = assert!(core::mem::size_of::<FontMatchKey>() == 20);
 
+/// zgx patch: `db.query`, an app's faces first: where a face loaded from
+/// bytes (`fontdb::Source::Binary`, a font an app gave) is of a family asked
+/// for, that family's faces are the app's alone, as CSS's `@font-face`
+/// family hides a local font of the same name; the system's (from files)
+/// otherwise. fontdb takes the face loaded first among equals, and system
+/// faces load first, so an app's own DejaVu Sans lost to the system's. The
+/// app's faces are matched as fontdb matches (CSS font matching), in a
+/// database of them alone; a family no app face has asks nothing more. A
+/// generic family (`sans-serif`) is the system's, as in CSS.
+fn query_app_first(db: &fontdb::Database, query: &fontdb::Query<'_>) -> Option<fontdb::ID> {
+    for family in query.families {
+        let name = db.family_name(family);
+        let apps: Vec<&FaceInfo> = match family {
+            Family::Name(_) => db
+                .faces()
+                .filter(|face| {
+                    matches!(face.source, fontdb::Source::Binary(_))
+                        && face.families.iter().any(|(family, _)| family == name)
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        if apps.is_empty() {
+            if let Some(id) = db.query(&fontdb::Query {
+                families: core::slice::from_ref(family),
+                ..*query
+            }) {
+                return Some(id);
+            }
+            continue;
+        }
+        let mut alone = fontdb::Database::new();
+        for face in &apps {
+            alone.push_face_info((*face).clone());
+        }
+        let found = alone.query(&fontdb::Query {
+            families: &[Family::Name(name)],
+            ..*query
+        })?;
+        let index = alone.faces().position(|face| face.id == found)?;
+        return Some(apps[index].id);
+    }
+    None
+}
+
 impl FontMatchKey {
     fn new(
         attrs: &Attrs,
@@ -645,9 +690,14 @@ impl FontSystem {
             + table(&self.font_cache)
     }
 
-    /// zgx: how many fonts are loaded (parsed and kept), for a memory report.
+    /// zgx: how many fonts are loaded (parsed and kept), for a memory report:
+    /// a face's one instance at several weights once.
     pub fn loaded_fonts(&self) -> usize {
-        self.font_cache.values().filter(|font| font.is_some()).count()
+        let mut fonts: Vec<*const Font> =
+            self.font_cache.values().flatten().map(Arc::as_ptr).collect();
+        fonts.sort_unstable();
+        fonts.dedup();
+        fonts.len()
     }
 
     /// Get the database.
@@ -813,12 +863,15 @@ impl FontSystem {
         {
             return *id;
         }
-        let id = self.db.query(&fontdb::Query {
-            families: &[family],
-            weight,
-            style,
-            ..Default::default()
-        });
+        let id = query_app_first(
+            &self.db,
+            &fontdb::Query {
+                families: &[family],
+                weight,
+                style,
+                ..Default::default()
+            },
+        );
         // An app's few text styles; more are asked for again.
         if self.face_queries.len() == 64 {
             self.face_queries.clear();
@@ -888,6 +941,20 @@ impl FontSystem {
         weight: fontdb::Weight,
         optical: u16,
     ) -> Option<Arc<Font>> {
+        // A face not variable in weight is the same font at every weight:
+        // asked for at another (an app's regular face, bold text drawn in
+        // it, thickened), its one instance, not a second parse and shaper.
+        let made = self
+            .font_cache
+            .iter()
+            .find(|((face, _, size), font)| *face == id && *size == optical && font.is_some())
+            .and_then(|(_, font)| font.clone());
+        if let Some(font) = made {
+            if self.weight_axis(id).is_none() {
+                self.font_cache.insert((id, weight, optical), Some(font.clone()));
+                return Some(font);
+            }
+        }
         #[cfg(feature = "std")]
         unsafe {
             self.db.make_shared_face_data(id);
@@ -1207,7 +1274,7 @@ impl FontSystem {
                     style: attrs.style,
                 };
 
-                if let Some(id) = self.db.query(&query) {
+                if let Some(id) = query_app_first(&self.db, &query) {
                     if let Some(i) = font_match_keys
                         .iter()
                         .enumerate()

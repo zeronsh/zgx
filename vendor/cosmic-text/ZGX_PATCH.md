@@ -617,3 +617,23 @@ and zgx's startup bench made 600 (7% of its start). At 32 it makes 121 (64
 make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
 plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
 held 9 KB. `FontSystem::shape_plans_made` counts them for a test.
+
+## An app's font hides a system face of its family (zgx-cosmic-text 0.20.1)
+
+A family asked for by name whose faces include one loaded from bytes
+(`fontdb::Source::Binary`, a font an app gave) is drawn in the app's faces
+alone, as CSS's `@font-face` family hides a local font of the same name.
+fontdb's query takes the face loaded first among equals, and system faces
+(files) load first, so an app's own DejaVu Sans lost to the system's; and
+at a weight the app's faces lack, the system's face of that weight won
+outright. `query_app_first` (`get_font_matches`, `query_face`) matches the
+app's faces as fontdb does, in a database of them alone, and
+`default_font_match_key` looks at no system face of a family whose query
+face is an app's. A generic family (`sans-serif`) stays the system's; a
+character the app's faces lack still falls back as before.
+
+So bold text in an app's one regular face draws in that face, thickened,
+asking `get_font` for it at 700: a face not variable in weight (no `wght`
+axis, `weight_axis`) asked for at another weight is given the instance it
+has (`load_font_at`), not parsed again with a second shaper, and
+`loaded_fonts` counts it once.
