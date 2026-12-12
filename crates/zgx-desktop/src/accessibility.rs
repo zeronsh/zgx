@@ -909,6 +909,12 @@ impl AccessibilityTree {
                     cuts
                 }
             };
+            // What it controls (`View::controls`, a tab its panel) that
+            // shows: a panel shown or hidden projects its tab again.
+            let controls: Vec<AccessibleId> = (semantics.controls(id).into_iter())
+                .filter(|node| visible.contains(node))
+                .map(|node| self.id(node))
+                .collect();
             // Names alone: a node as sent keeps what was sent, before its
             // geometry or text is looked at (moved, it goes with the next
             // full update, as geometry does for any client).
@@ -918,6 +924,7 @@ impl AccessibilityTree {
                 && self.cache.get(&native).is_some_and(|cached| {
                     let runs = self.text_runs.get(&id).map_or(&[][..], Vec::as_slice);
                     cached.is_disabled() == disabled
+                        && cached.controls() == controls.as_slice()
                         && if cuts.is_empty() {
                             cached.children().iter().eq(children
                                 .get(&id)
@@ -1031,6 +1038,7 @@ impl AccessibilityTree {
                     (far || cached.bounds() == Some(bounds))
                         && cached.transform() == transform.as_ref()
                         && cached.is_disabled() == disabled
+                        && cached.controls() == controls.as_slice()
                         && cached.position_in_set()
                             == semantic.position_in_set.or(counted.map(|c| c.0))
                         && cached.size_of_set() == semantic.size_of_set.or(counted.map(|c| c.1))
@@ -1050,6 +1058,9 @@ impl AccessibilityTree {
             }
             let mut native_children = kids.to_vec();
             let mut n = Node::new(semantic_role(semantic));
+            if !controls.is_empty() {
+                n.set_controls(controls);
+            }
             if let Some(look) = &look {
                 look.set_on(&mut n);
             }
@@ -1261,6 +1272,23 @@ impl AccessibilityTree {
             {
                 n.add_action(Action::SetValue);
             }
+            // A field shows its context menu as the Menu key does
+            // (VoiceOver's AXShowMenu, as an NSTextField's). On macOS a
+            // one-line one confirms as Return in it does (AXConfirm, as an
+            // NSTextField sends its action); on AT-SPI a one-line entry
+            // (not a combo box's) does as its one action, "activate", as a
+            // GtkEntry's. UIA's edits have no such action, and a Windows
+            // edit no menu action.
+            if field && !cfg!(windows) {
+                n.add_action(Action::ShowContextMenu);
+            }
+            let confirms = match cfg!(target_os = "macos") {
+                true => one_line_field(semantic),
+                false => !cfg!(windows) && semantic.role == Role::TextInput,
+            };
+            if field && confirms && !semantic.read_only {
+                n.add_action(Action::Click);
+            }
             if matches!(
                 semantic.role,
                 Role::Button
@@ -1386,7 +1414,15 @@ impl AccessibilityTree {
                             scene.contains(*node)
                                 && match scene.kind(*node) {
                                     zgx::scene::NodeKind::Text { text, .. } => {
+                                        // A secure field's text is told as
+                                        // bullets, one a character.
                                         Some(&**text) == text_value
+                                            || scene.font(*node).masked
+                                                && text_value.is_some_and(|value| {
+                                                    value.chars().all(|c| c == '\u{2022}')
+                                                        && value.chars().count()
+                                                            == text.chars().count()
+                                                })
                                     }
                                     zgx::scene::NodeKind::RichText { .. } => text,
                                     _ => false,
@@ -1520,7 +1556,7 @@ impl AccessibilityTree {
                     SHAPED.with(|shaped| shaped.set(shaped.get() + 1));
                     let lines = match apart {
                         Some(apart) => field_lines(scene, apart, text_value.unwrap_or("")),
-                        None => shown_in.and_then(|node| scene.text_lines(node)),
+                        None => shown_in.and_then(|node| shown_lines(scene, node)),
                     };
                     if let Some(runs) =
                         text_run_data_on(text_value.unwrap_or(""), block, lines.as_deref(), scale)
@@ -2221,6 +2257,15 @@ fn field_lines(
     }
     Some(lines)
 }
+/// The lines `node` shows its text on, over the text a reader is told: a
+/// secure field's bullets (`masked_text_lines`).
+fn shown_lines(scene: &Scene, node: NodeId) -> Option<Vec<zgx::scene::TextLine>> {
+    if scene.font(node).masked {
+        scene.masked_text_lines(node)
+    } else {
+        scene.text_lines(node)
+    }
+}
 fn text_run_data_on(
     value: &str,
     block: bool,
@@ -2712,6 +2757,43 @@ fn color(color: zgx::scene::Color) -> accesskit::Color {
 /// `EditableText`'s copy, cut and paste (`accesskit_atspi_common`'s
 /// `COPY_TEXT`, `CUT_TEXT`, `PASTE_TEXT`), on the range it selected first:
 /// the clipboard command for each, as its key (`c`, `x`, `v`).
+/// Whether `semantic` is a one-line field typed into, whose click (macOS's
+/// AXConfirm) is Return in it: a text input or a combobox's field. A spin
+/// button steps (an NSStepper has no AXConfirm, nor AXPress).
+pub(crate) fn one_line_field(semantic: &SemanticNode) -> bool {
+    semantic.role == Role::TextInput
+        || (semantic.role == Role::ComboBox && semantic.text_selection.is_some())
+}
+
+/// What assistive technology clicking `node` is: Return in a one-line
+/// field (`one_line_field`), else its activation.
+pub(crate) fn click_event(ui: &zgx::widgets::Ui, node: NodeId) -> zgx::input::InputEvent {
+    let field = ui.semantics.borrow().get(node).is_some_and(one_line_field);
+    if field {
+        zgx::input::InputEvent::KeyDown {
+            key: zgx::input::Key::Enter,
+            modifiers: Default::default(),
+            repeat: false,
+        }
+    } else {
+        zgx::input::InputEvent::Activate
+    }
+}
+
+/// Assistive technology showing `node`'s context menu: the Menu key on it,
+/// focused, as a reader's own key would.
+pub(crate) fn show_context_menu(ui: &zgx::widgets::Ui, node: NodeId) {
+    if ui.input.focused() != Some(node) {
+        ui.input.focus(&ui.scene, Some(node));
+    }
+    let key = zgx::input::InputEvent::KeyDown {
+        key: zgx::input::Key::ContextMenu,
+        modifiers: Default::default(),
+        repeat: false,
+    };
+    ui.input.dispatch_to(&ui.scene, node, key);
+}
+
 pub(crate) fn clipboard_action(action: i32) -> Option<&'static str> {
     match action {
         -0x7a67_0001 => Some("c"),
@@ -2880,6 +2962,69 @@ mod scroll_tests {
         assert_eq!(offset.get(), 72.);
         view.unmount();
         assert!(!scroll_action(&ui, node, Action::ScrollDown));
+    }
+}
+
+#[cfg(test)]
+mod controls_tests {
+    use super::*;
+    use zgx::{compose::prelude::*, widgets::Ui};
+
+    /// A tab controls its panel (`View::controls`, `aria-controls`): its
+    /// node says so (AT-SPI's CONTROLLER_FOR, macOS's AXLinkedUIElements,
+    /// UIA's ControllerFor), for the panel that shows. A panel mounted after
+    /// its tab is found, and one gone is left out.
+    #[test]
+    fn a_tab_controls_the_panel_that_shows() {
+        let mut ui = Ui::new(400., 200.);
+        let chosen = ui.signal(0_u8);
+        let tabs =
+            [(0_u8, "One", "panel-one"), (1, "Two", "panel-two")].map(|(index, name, panel)| {
+                let chosen = chosen.clone();
+                button()
+                    .h(28.)
+                    .role(Role::Tab)
+                    .selected_when(move || chosen.get() == index)
+                    .controls([panel])
+                    .child(name)
+            });
+        let shown = chosen.clone();
+        let view = ui.mount(
+            column()
+                .size(300., 160.)
+                .child(row().role(Role::TabList).children(tabs))
+                .child_when(
+                    move || Some(shown.get()),
+                    |index, _| {
+                        let (id, text) = match index {
+                            0 => ("panel-one", "First page"),
+                            _ => ("panel-two", "Second page"),
+                        };
+                        column().id(id).role(Role::TabPanel).h(40.).child(text)
+                    },
+                ),
+        );
+        let mut adapter = AccessibilityTree::new();
+        let mut controlled = || {
+            ui.prepare_frame();
+            let (scene, semantics) = (ui.scene.borrow(), ui.semantics.borrow());
+            adapter.update(&scene, &semantics, None, "Test", 1.);
+            let id = |name: &str| view.find(name).map(|node| adapter.ids[&node]);
+            let tab = |n: usize| {
+                let node = scene.children(scene.children(view.node())[0])[n];
+                adapter.cache[&adapter.ids[&node]].controls().to_vec()
+            };
+            (tab(0), tab(1), id("panel-one"), id("panel-two"))
+        };
+        let (one, two, panel_one, panel_two) = controlled();
+        assert_eq!(one, vec![panel_one.unwrap()]);
+        assert!(two.is_empty(), "panel two isn't mounted: {two:?}");
+        assert_eq!(panel_two, None);
+        chosen.set(1);
+        let (one, two, panel_one, panel_two) = controlled();
+        assert_eq!(panel_one, None);
+        assert!(one.is_empty(), "panel one has gone: {one:?}");
+        assert_eq!(two, vec![panel_two.unwrap()]);
     }
 }
 
@@ -3092,6 +3237,66 @@ mod editor_text_tests {
         assert_eq!(recoloured.foreground_color().map(|c| c.blue), Some(200));
     }
 
+    /// A field shows its context menu by assistive technology, as the Menu
+    /// key does (macOS's AXShowMenu); a one-line one confirms as Return in
+    /// it does (AXConfirm, AT-SPI's activate), a text area not.
+    #[test]
+    fn a_field_shows_its_menu_and_confirms_by_assistive_technology() {
+        let mut ui = Ui::new(400., 300.);
+        ui.set_assistive_technology(true);
+        let (name, notes) = (ui.signal("Ada".to_owned()), ui.signal("Hi".to_owned()));
+        let entered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let heard = entered.clone();
+        ui.mount(
+            column()
+                .w(300.)
+                .child(
+                    text_input("Name", name)
+                        .size(200., 30.)
+                        .on_event(move |cx| {
+                            if let zgx::input::InputEvent::KeyDown {
+                                key: zgx::input::Key::Enter,
+                                ..
+                            } = cx.event
+                            {
+                                heard.set(true);
+                            }
+                        }),
+                )
+                .child(text_area("Notes", notes).size(200., 60.)),
+        );
+        let mut adapter = AccessibilityTree::new();
+        ui.prepare_frame();
+        let update = adapter.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "T", 1.);
+        let of = |role| {
+            let (native, node) = update.nodes.iter().find(|(_, n)| n.role() == role).unwrap();
+            let id = *adapter.ids.iter().find(|(_, id)| *id == native).unwrap().0;
+            (id, node.clone())
+        };
+        let (field, entry) = of(accesskit::Role::TextInput);
+        let (area, view) = of(accesskit::Role::MultilineTextInput);
+        let menus = !cfg!(windows);
+        assert_eq!(entry.supports_action(Action::ShowContextMenu), menus);
+        assert_eq!(view.supports_action(Action::ShowContextMenu), menus);
+        let confirms = !cfg!(windows);
+        assert_eq!(entry.supports_action(Action::Click), confirms, "confirms");
+        assert!(!view.supports_action(Action::Click), "Return is a new line");
+        assert!(matches!(
+            click_event(&ui, area),
+            zgx::input::InputEvent::Activate
+        ));
+        ui.input
+            .dispatch_to(&ui.scene, field, click_event(&ui, field));
+        assert!(entered.get(), "Return in the field");
+        show_context_menu(&ui, field);
+        ui.prepare_frame();
+        let update = adapter.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "T", 1.);
+        assert!(
+            (update.nodes.iter()).any(|(_, n)| n.role() == accesskit::Role::Menu),
+            "its context menu shows"
+        );
+    }
+
     #[test]
     fn a_password_field_is_a_secure_text_field_to_every_platform() {
         let mut ui = Ui::new(400., 200.);
@@ -3131,6 +3336,19 @@ mod editor_text_tests {
                 "hunter2"
             };
             assert_eq!(runs, shown, "secure: {secure}");
+            // Each bullet where it shows, as each character is.
+            let run = (update.nodes.iter())
+                .find(|(_, node)| node.role() == accesskit::Role::TextRun)
+                .unwrap();
+            assert_eq!(
+                run.1.character_widths().map(<[f32]>::len),
+                Some(7),
+                "secure: {secure}"
+            );
+            assert!(
+                run.1.bounds().is_some_and(|b| b.width() > 0.),
+                "secure: {secure}"
+            );
         }
     }
 
@@ -5209,6 +5427,29 @@ mod vocabulary_tests {
         assert_eq!(find(&nodes, accesskit::Role::Label).len(), 1);
     }
 
+    /// A heading reads as text, as a browser's does: AccessKit's text
+    /// ranges over its runs, which every adapter reads (AT-SPI's Text,
+    /// macOS's characters and strings, UIA's TextPattern), not its name
+    /// alone.
+    #[test]
+    fn a_heading_reads_as_text_to_every_platform() {
+        let mut ui = Ui::new(400., 300.);
+        ui.mount(column().child(text("Inbox").heading(1)));
+        ui.prepare_frame();
+        let mut adapter = AccessibilityTree::new();
+        let update = adapter.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "T", 1.);
+        let tree = accesskit_consumer::Tree::new(update, true);
+        fn heading<'a>(node: accesskit_consumer::Node<'a>) -> Option<accesskit_consumer::Node<'a>> {
+            if node.role() == accesskit::Role::Heading {
+                return Some(node);
+            }
+            node.children().find_map(heading)
+        }
+        let heading = heading(tree.state().root()).expect("a heading");
+        assert!(heading.supports_text_ranges());
+        assert_eq!(heading.document_range().text(), "Inbox");
+    }
+
     #[test]
     fn a_heading_holding_text_is_named_by_it_and_reads_it_once() {
         // As markdown's headings are built: a box of styled runs.
@@ -6398,6 +6639,8 @@ mod slider_tests {
         for action in [Action::Increment, Action::Decrement, Action::SetValue] {
             assert!(spin.supports_action(action), "{action:?}");
         }
+        // It steps; it is not pressed or confirmed, as an NSStepper isn't.
+        assert!(!spin.supports_action(Action::Click));
         assert_eq!(spin.numeric_value(), Some(3.));
         assert_eq!(spin.numeric_value_step(), Some(1.));
         assert_eq!(

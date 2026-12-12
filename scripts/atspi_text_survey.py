@@ -5,6 +5,7 @@ GTK4's library but not its typelib) or a GTK3 one with the same fields.
 
   atspi_text_survey.py --app zgx --binary target/debug/examples/atspi_text --output out/zgx
   atspi_text_survey.py --app gtk4 --output out/gtk4
+  atspi_text_survey.py --compare out/zgx/survey.json out/gtk4/survey.json
 
 Writes survey.json: the tree (roles, states, interfaces, attributes,
 relations), per field the events and Orca's speech for each key, then the
@@ -19,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 
 ENTRY = "Hello world. Second sentence here."
 TEXT_VIEW = "First line of text.\nSecond line, which is a little longer than the first.\nThird."
@@ -33,7 +35,8 @@ def gtk4_app():
     for name in ("gtk_window_new", "gtk_box_new", "gtk_entry_new", "gtk_password_entry_new", "gtk_text_view_new",
                  "gtk_text_view_get_buffer", "gtk_button_new_with_label", "gtk_check_button_new_with_label",
                  "gtk_scale_new_with_range", "gtk_label_new", "gtk_spin_button_new_with_range",
-                 "gtk_drop_down_new_from_strings", "gtk_progress_bar_new", "gtk_switch_new"):
+                 "gtk_drop_down_new_from_strings", "gtk_progress_bar_new", "gtk_switch_new", "gtk_notebook_new",
+                 "g_object_new"):
         getattr(g, name).restype = P
     g.gtk_scale_new_with_range.argtypes = [ctypes.c_int, D, D, D]
     g.gtk_spin_button_new_with_range.argtypes = [D, D, D]
@@ -62,8 +65,23 @@ def gtk4_app():
         g.gtk_box_append(box, widget)
         return widget
 
-    heading = add(g.gtk_label_new(b"Survey"))
+    # A heading as GTK4 makes one: a label with the heading role, level 1.
+    gobject = ctypes.CDLL("libgobject-2.0.so.0")
+
+    class EnumValue(ctypes.Structure):
+        _fields_ = [("value", ctypes.c_int), ("name", ctypes.c_char_p), ("nick", ctypes.c_char_p)]
+    g.gtk_accessible_role_get_type.restype = ctypes.c_size_t
+    g.gtk_label_get_type.restype = ctypes.c_size_t
+    gobject.g_type_class_ref.restype = P
+    gobject.g_type_class_ref.argtypes = [ctypes.c_size_t]
+    gobject.g_enum_get_value_by_nick.restype = ctypes.POINTER(EnumValue)
+    gobject.g_enum_get_value_by_nick.argtypes = [P, ctypes.c_char_p]
+    roles = gobject.g_type_class_ref(g.gtk_accessible_role_get_type())
+    heading_role = gobject.g_enum_get_value_by_nick(roles, b"heading").contents.value
+    g.g_object_new.argtypes = [ctypes.c_size_t, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, P]
+    heading = add(g.g_object_new(g.gtk_label_get_type(), b"label", b"Survey", b"accessible-role", heading_role, None))
     g.gtk_widget_set_halign(heading, 1)
+    g.gtk_accessible_update_property(heading, 5, 1, -1)  # GTK_ACCESSIBLE_PROPERTY_LEVEL
     entry = add(g.gtk_entry_new(), "Survey entry", 420)
     g.gtk_editable_set_text(entry, ENTRY.encode())
     view = add(g.gtk_text_view_new(), "Survey text view", 420, 96)
@@ -85,6 +103,9 @@ def gtk4_app():
     add(g.gtk_drop_down_new_from_strings(strings), "Survey drop down", 160)
     bar = add(g.gtk_progress_bar_new(), "Survey progress", 300)
     g.gtk_progress_bar_set_fraction(bar, .5)
+    notebook = add(g.gtk_notebook_new(), None, 300, 60)
+    for tab in (b"Tab one", b"Tab two"):
+        g.gtk_notebook_append_page(notebook, P(g.gtk_label_new(tab + b" page")), P(g.gtk_label_new(tab)))
     g.gtk_window_present(win)
     print("READY", flush=True)
     while True:
@@ -331,6 +352,21 @@ def survey(args):
         def key(*keys):
             return lambda: subprocess.run(["xdotool", "key", "--delay", "60", *keys], check=True)
 
+        def extents(node):
+            """Where `node` is on the screen. GTK4 on X11 doesn't know where
+            its window is: its screen extents are 0, 0, and a click there
+            lands on the root window, which takes its focus. Its window
+            extents are right, so those, from where the window is."""
+            if args.app != "gtk4":
+                return Atspi.Component.get_extents(node, Atspi.CoordType.SCREEN)
+            box = Atspi.Component.get_extents(node, Atspi.CoordType.WINDOW)
+            window = subprocess.run(["xdotool", "search", "--sync", "--onlyvisible", "--pid", str(app.pid), "--name", "GTK4 text survey"],
+                                    capture_output=True, text=True, check=True).stdout.split()[0]
+            # The window's own corner: xdotool's is its frame's, above the title bar.
+            info = subprocess.run(["xwininfo", "-id", window], capture_output=True, text=True, check=True).stdout
+            at = dict(re.findall(r"Absolute upper-left ([XY]):\s+(-?\d+)", info))
+            return types.SimpleNamespace(x=box.x + int(at["X"]), y=box.y + int(at["Y"]), width=box.width, height=box.height)
+
         def text_node(name):
             node = find(name)
             if "Text" in node.get_interfaces():
@@ -343,7 +379,7 @@ def survey(args):
             except AssertionError:
                 result["fields"][name] = dict(missing=[(n.get_role_name(), n.get_name(), d) for n, d in tree()])
                 continue
-            box = Atspi.Component.get_extents(node, Atspi.CoordType.SCREEN)
+            box = extents(node)
             x, y = box.x + box.width // 2, box.y + min(box.height // 2, 14)
             steps = [step("click", lambda: subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True))]
             keys = [("ctrl+Home",), ("Right",), ("Right",), ("ctrl+Right",), ("ctrl+Right",), ("shift+Right",), ("shift+Right",),
@@ -390,7 +426,9 @@ def survey(args):
                 settle(.4, 2)
                 battery["set_caret_7_caret"] = attempt(lambda: Atspi.Text.get_caret_offset(target))
                 battery["set_selection"] = attempt(lambda: Atspi.Text.set_selection(target, 0, 2, 5))
-                battery["add_selection"] = attempt(lambda: Atspi.Text.add_selection(target, 2, 5))
+                # GTK4's text view (4.22) crashes on AddSelection (SIGSEGV).
+                battery["add_selection"] = (attempt(lambda: Atspi.Text.add_selection(target, 2, 5))
+                                            if args.app != "gtk4" or name != "Survey text view" else "crashes GTK4")
                 settle(.4, 2)
                 battery["selections_after"] = attempt(lambda: [(r.start_offset, r.end_offset) for r in
                                                                (Atspi.Text.get_selection(target, i) for i in range(Atspi.Text.get_n_selections(target)))])
@@ -429,7 +467,7 @@ def survey(args):
         except AssertionError:
             (out / "survey.json").write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n")
             raise
-        box = Atspi.Component.get_extents(password, Atspi.CoordType.SCREEN)
+        box = extents(password)
         subprocess.run(["xdotool", "mousemove", str(box.x + 20), str(box.y + box.height // 2), "click", "1"], check=True)
         settle()
         for index in range(14):
@@ -437,7 +475,8 @@ def survey(args):
             node = focused()
             entry["node"] = info(node) if node is not None else None
             result["tab"].append(entry)
-            if node is not None and node.get_role_name() in ("check box", "radio button", "toggle button", "switch"):
+            # Not a toggle button: GTK4's drop-down is one, and Space opens it.
+            if node is not None and node.get_role_name() in ("check box", "radio button", "switch"):
                 result["tab"].append(step("space on " + describe(node), key("space")))
             if node is not None and node.get_role_name() in ("slider", "spin button"):
                 result["tab"].append(step("Right on " + describe(node), key("Right")))
@@ -454,7 +493,64 @@ def survey(args):
                     process.kill()
 
 
+# The controls compared, by name: GTK4's own and zgx's alike.
+COMPARED = ("Survey", "Survey entry", "Survey text view", "Survey password", "Survey button", "Survey check",
+            "Survey scale", "Survey spin", "One", "Two", "Tab one", "Tab two", "Survey drop down", "Survey progress")
+# States that follow where focus and the pointer are, not what a control is.
+PASSING = {"focused", "active", "showing", "visible", "selectable-text"}
+
+
+def compare(zgx, gtk):
+    """Where zgx's AT-SPI node for each control differs from GTK4's."""
+    def named(survey, name):
+        return next((n for n in survey["tree"] if n["name"] == name), None)
+    for name in COMPARED:
+        z, g = named(zgx, name), named(gtk, name)
+        print(f"\n== {name}")
+        if z is None or g is None:
+            print(f"   zgx {z and z['role']}   gtk4 {g and g['role']}")
+            continue
+        for key in ("role", "description", "children", "text", "value", "actions"):
+            if z.get(key) != g.get(key):
+                print(f"   {key}: zgx {z.get(key)!r}  gtk4 {g.get(key)!r}")
+        for key in ("states", "interfaces"):
+            sz, sg = set(z[key]) - PASSING, set(g[key]) - PASSING
+            if sz != sg:
+                print(f"   {key}: only zgx {sorted(sz - sg)}  only gtk4 {sorted(sg - sz)}")
+        az, ag = z.get("attributes") or {}, g.get("attributes") or {}
+        for key in sorted((set(az) | set(ag)) - {"toolkit", "id"}):
+            if az.get(key) != ag.get(key):
+                print(f"   attribute {key}: zgx {az.get(key)!r}  gtk4 {ag.get(key)!r}")
+        rz = sorted((r["type"], tuple(r["targets"])) for r in z.get("relations", []))
+        rg = sorted((r["type"], tuple(r["targets"])) for r in g.get("relations", []))
+        if rz != rg:
+            print(f"   relations: zgx {rz}  gtk4 {rg}")
+    # The keys: per field and key, what was told (each event's kind, and
+    # where a caret moved or text changed) and where the caret and selection
+    # ended, where zgx's differ from GTK4's.
+    def told(step):
+        return [e["type"].removeprefix("object:") + (f" {e['detail1']}" if "caret" in e["type"] or "text-changed" in e["type"] else "")
+                for e in step["events"]]
+    for name in FIELDS:
+        zs, gs = (survey["fields"].get(name, {}).get("steps", []) for survey in (zgx, gtk))
+        print(f"\n== keys in {name}")
+        for a, b in zip(zs, gs):
+            if a["step"] != b["step"]:
+                print(f"   steps differ from {a['step']!r} (zgx) and {b['step']!r} (gtk4)")
+                break
+            if told(a) != told(b) or (a.get("caret"), a.get("selections")) != (b.get("caret"), b.get("selections")):
+                print(f"   {a['step']}: zgx {told(a)} caret {a.get('caret')} {a.get('selections')}")
+                print(f"   {' ' * len(a['step'])}  gtk4 {told(b)} caret {b.get('caret')} {b.get('selections')}")
+    # Tab from the password field: the controls in the order focus reached them.
+    print("\n== Tab from the password field")
+    for survey, who in ((zgx, "zgx"), (gtk, "gtk4")):
+        print(f"   {who}: " + ", ".join(t["focused"] or "none" for t in survey["tab"] if t["step"].startswith("Tab ")))
+
+
 def main():
+    if "--compare" in sys.argv:
+        a, b = sys.argv[sys.argv.index("--compare") + 1:][:2]
+        return compare(json.loads(pathlib.Path(a).read_text()), json.loads(pathlib.Path(b).read_text()))
     if "--run-gtk4" in sys.argv:
         return gtk4_app()
     if "--run-gtk3" in sys.argv:

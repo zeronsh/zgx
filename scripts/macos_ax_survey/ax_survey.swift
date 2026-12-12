@@ -186,6 +186,8 @@ var heard: [[String: Any]] = []
 // The element the last AXMenuOpened came from, as VoiceOver takes the open
 // menu.
 var openedMenu: AXUIElement?
+// While typing, what the element tells as each notification arrives.
+var readOnNotice = false
 // With each notification's userInfo: what AppKit tells VoiceOver of an
 // edit or a selection move (AXTextStateChangeType, AXTextChangeValues,
 // AXTextSelectionDirection, AXTextSelectionGranularity).
@@ -194,6 +196,10 @@ let callback: AXObserverCallbackWithInfo = { _, element, notification, info, _ i
     var entry: [String: Any] = ["notification": notification as String, "element": label(element)]
     if let info = info as? [String: AnyObject], !info.isEmpty {
         entry["info"] = info.mapValues { describe($0) }
+    }
+    if readOnNotice {
+        entry["value"] = describe(attribute(element, kAXValueAttribute))
+        entry["selection"] = describe(attribute(element, "AXSelectedTextRange"))
     }
     heard.append(entry)
 }
@@ -230,6 +236,7 @@ func step(_ name: String, _ target: String, _ body: (AXUIElement) -> AXError) {
         return
     }
     heard.removeAll()
+    openedMenu = nil
     let result = body(element)
     pump(0.8)
     var out: [String: Any] = ["step": name, "result": result.rawValue, "heard": heard]
@@ -248,9 +255,29 @@ step("focus the entry", "Survey entry", set(kAXFocusedAttribute, kCFBooleanTrue)
 step("select the entry's first word", "Survey entry", set("AXSelectedTextRange", range(0, 5)))
 step("set the entry's value", "Survey entry",
      set(kAXValueAttribute, "Hello world. Second sentence here!" as NSString))
+step("type over the entry's first word", "Survey entry", { element in
+    _ = AXUIElementSetAttributeValue(element, "AXSelectedTextRange" as CFString, range(0, 5))
+    return AXUIElementSetAttributeValue(element, "AXSelectedText" as CFString, "Howdy" as NSString)
+})
+step("confirm the entry", "Survey entry", perform(kAXConfirmAction))
 step("focus the text view", "Survey text view", set(kAXFocusedAttribute, kCFBooleanTrue))
 step("move the text view's caret", "Survey text view", set("AXSelectedTextRange", range(25, 0)))
+step("show the text view's end", "Survey text view", set("AXVisibleCharacterRange", range(70, 10)))
+step("select in the text view by its ranges", "Survey text view",
+     set("AXSelectedTextRanges", [range(6, 4)] as CFArray))
 step("focus the password", "Survey password", set(kAXFocusedAttribute, kCFBooleanTrue))
+// What a focused secure field tells of its text: its frame, and where its
+// first character and all of it are.
+if let password = byName["Survey password"] {
+    let count = (attribute(password, kAXValueAttribute) as? String)?.utf16.count ?? 0
+    steps[steps.count - 1]["secure"] = [
+        "AXFrame": describe(attribute(password, "AXFrame")),
+        "AXBoundsForRange 0,1": describe(parameterized(password, "AXBoundsForRange", range(0, 1))),
+        "AXBoundsForRange all": describe(parameterized(password, "AXBoundsForRange", range(0, count))),
+        "AXStringForRange 0,1": describe(parameterized(password, "AXStringForRange", range(0, 1))),
+        "AXNumberOfCharacters": describe(attribute(password, kAXNumberOfCharactersAttribute)),
+    ]
+}
 step("press the check box", "Survey check", perform(kAXPressAction))
 step("increment the slider", "Survey scale", perform(kAXIncrementAction))
 step("increment the stepper", "Survey spin", perform(kAXIncrementAction))
@@ -260,14 +287,12 @@ step("expand the combo box", "Survey combo", set("AXExpanded", kCFBooleanTrue))
 if let combo = byName["Survey combo"] { steps[steps.count - 1]["expanded after"] = describe(attribute(combo, "AXExpanded")) }
 step("collapse the combo box", "Survey combo", set("AXExpanded", kCFBooleanFalse))
 if let combo = byName["Survey combo"] { steps[steps.count - 1]["expanded after"] = describe(attribute(combo, "AXExpanded")) }
-step("open the drop-down", "Survey drop down", perform(kAXPressAction))
-// Close what opened: Escape's AXCancel on the open menu, the focused
-// element's (its item's) or its ancestor.
-// The open menu: the one AXMenuOpened told of, the drop-down's child
-// (AppKit's), or the focused item's ancestor, looked for until it shows.
-func openMenu() -> (AXUIElement?, [String]) {
+// Close what opened: Escape's AXCancel on the open menu.
+// The open menu: the one AXMenuOpened told of, `owner`'s child (AppKit's
+// drop-down's), or the focused item's ancestor, looked for until it shows.
+func openMenu(_ owner: String) -> (AXUIElement?, [String]) {
     if let openedMenu { return (openedMenu, []) }
-    let children = byName["Survey drop down"].flatMap { attribute($0, kAXChildrenAttribute) as? [AXUIElement] } ?? []
+    let children = byName[owner].flatMap { attribute($0, kAXChildrenAttribute) as? [AXUIElement] } ?? []
     if let child = children.first(where: { attribute($0, kAXRoleAttribute) as? String == kAXMenuRole }) {
         return (child, [])
     }
@@ -281,24 +306,73 @@ func openMenu() -> (AXUIElement?, [String]) {
     }
     return (nil, walked)
 }
-var (menu, walked) = openMenu()
-for _ in 0..<10 where menu == nil {
-    pump(0.2)
-    (menu, walked) = openMenu()
-}
-if let menu {
+func closeMenu(_ name: String, _ owner: String) {
+    var (menu, walked) = openMenu(owner)
+    for _ in 0..<10 where menu == nil {
+        pump(0.2)
+        (menu, walked) = openMenu(owner)
+    }
+    guard let menu else {
+        steps.append(["step": name, "error": "no open menu: focus \(walked)"])
+        return
+    }
     heard.removeAll()
     let result = AXUIElementPerformAction(menu, kAXCancelAction as CFString)
     pump(0.8)
-    var out: [String: Any] = ["step": "close the drop-down", "heard": heard, "result": result.rawValue,
+    var out: [String: Any] = ["step": name, "heard": heard, "result": result.rawValue,
                               "menu actions": actions(menu)]
-    if let drop = byName["Survey drop down"] { out["expanded after"] = describe(attribute(drop, "AXExpanded")) }
+    if let element = byName[owner] { out["expanded after"] = describe(attribute(element, "AXExpanded")) }
     steps.append(out)
-} else {
-    steps.append(["step": "close the drop-down", "error": "no open menu: focus \(walked)"])
 }
 
+step("show the entry's menu", "Survey entry", perform(kAXShowMenuAction))
+closeMenu("close the entry's menu", "Survey entry")
+step("open the drop-down", "Survey drop down", perform(kAXPressAction))
+closeMenu("close the drop-down", "Survey drop down")
+
+// Typing, as a user's keys reach a field: what each key's echo tells
+// (AXValueChanged's userInfo: AXTextEditType typing, the text it inserted
+// or deleted), which VoiceOver speaks. The keys go to this app's process
+// alone; when the last went is reported, so the next run's idle check can
+// tell them from a user's (they reset HIDIdleTime).
+var ownInputUntil = 0.0
+func key(_ code: CGKeyCode, _ text: String?) {
+    for down in [true, false] {
+        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
+        if let text {
+            let units = Array(text.utf16)
+            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        }
+        event.postToPid(pid)
+    }
+    ownInputUntil = Date().timeIntervalSince1970
+}
+func typed(_ name: String, _ target: String, _ keys: [(CGKeyCode, String?)]) {
+    guard let element = byName[target] else {
+        steps.append(["step": name, "error": "no element named \(target)"])
+        return
+    }
+    _ = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    pump(0.5)
+    let count = (attribute(element, kAXValueAttribute) as? String)?.utf16.count ?? 0
+    _ = AXUIElementSetAttributeValue(element, "AXSelectedTextRange" as CFString, range(count, 0))
+    pump(0.3)
+    heard.removeAll()
+    readOnNotice = true
+    for (code, text) in keys {
+        key(code, text)
+        pump(0.2)
+    }
+    pump(0.8)
+    readOnNotice = false
+    steps.append(["step": name, "heard": heard, "value after": describe(attribute(element, kAXValueAttribute))])
+}
+// Virtual key codes: 0 is A, 11 B, 51 Delete (backspace).
+typed("type into the entry", "Survey entry", [(0, "a"), (11, "b"), (51, nil)])
+typed("type into the password", "Survey password", [(0, "a"), (51, nil)])
+
 let report: [String: Any] = [
+    "own input until": ownInputUntil,
     "elements": elements, "steps": steps, "registered": registered,
     "focused": describe(attribute(app, kAXFocusedUIElementAttribute)),
 ]
