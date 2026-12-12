@@ -162,6 +162,7 @@ fn generic(x: f32, y: f32, value: &str, family: FontFamily, size: f32) -> (View,
         .left(x)
         .top(y)
         .w(400.)
+        .text_wrap(true)
         .font_family(family)
         .text_size(size)
         .line_height(line)
@@ -419,7 +420,7 @@ pub(super) fn scenes() -> Vec<Scene> {
                     items.push(generic(
                         10.,
                         y,
-                        "Sphinx of black quartz, judge my vow 0123",
+                        "Sphinx of black quartz 0123",
                         family.clone(),
                         size,
                     ));
