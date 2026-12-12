@@ -7953,7 +7953,9 @@ fn paragraph_effect<const LOCATING: bool>(
         let mut icons = Vec::new();
         let mut spanned = Vec::new();
         for (index, mut span) in spans.into_iter().enumerate() {
-            if span.text.is_empty() {
+            // An empty span is nothing, but for its icon: an image alone
+            // (CSS's `<img>` at a paragraph's end) keeps its room.
+            if span.text.is_empty() && span.extras.as_ref().is_none_or(|e| e.icon.is_none()) {
                 continue;
             }
             let link = span.action.is_some() || span.href.is_some();
@@ -8148,35 +8150,40 @@ fn paragraph_effect<const LOCATING: bool>(
                 _ => {}
             }
             let text_end = content.len();
-            runs.push(crate::rich_text::TextRun {
-                background: span.background,
-                underline: {
-                    let underline = span.underline.or(inherited);
-                    match span.underline_color {
-                        None => underline,
-                        Some(crate::theme::Themed::Value(tint)) => underline.map(|d| d.color(tint)),
-                        Some(crate::theme::Themed::Token(token)) => underline.map(|d| {
-                            d.color(
-                                theme
-                                    .get(token)
-                                    .color()
-                                    .unwrap_or(crate::scene::Color(0, 0, 0, 0)),
-                            )
-                        }),
-                    }
-                },
-                strikethrough: span.strikethrough,
-                padding: if room_after >= 0. {
-                    [0., span.padding[1]]
-                } else {
-                    span.padding
-                },
-                radius: span.radius,
-                range: start..text_end,
-                font: font.clone(),
-                font_size,
-                color,
-            });
+            // (An icon alone has its room's run and no text's.)
+            if text_end > start {
+                runs.push(crate::rich_text::TextRun {
+                    background: span.background,
+                    underline: {
+                        let underline = span.underline.or(inherited);
+                        match span.underline_color {
+                            None => underline,
+                            Some(crate::theme::Themed::Value(tint)) => {
+                                underline.map(|d| d.color(tint))
+                            }
+                            Some(crate::theme::Themed::Token(token)) => underline.map(|d| {
+                                d.color(
+                                    theme
+                                        .get(token)
+                                        .color()
+                                        .unwrap_or(crate::scene::Color(0, 0, 0, 0)),
+                                )
+                            }),
+                        }
+                    },
+                    strikethrough: span.strikethrough,
+                    padding: if room_after >= 0. {
+                        [0., span.padding[1]]
+                    } else {
+                        span.padding
+                    },
+                    radius: span.radius,
+                    range: start..text_end,
+                    font: font.clone(),
+                    font_size,
+                    color,
+                });
+            }
             // The room after the text: a placeholder of its own.
             if room_after > 0. {
                 content.push_str(crate::compose_rich::ICON_PLACEHOLDER);

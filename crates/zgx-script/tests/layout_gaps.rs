@@ -182,3 +182,18 @@ fn snapped_boxes_keep_whole_point_edges_and_still_meet() {
     assert_eq!(a.x + a.width, b.x, "the shared edge rounds the same way");
     assert!(loose.x.fract() != 0., "without snap: {loose:?}");
 }
+
+/// An absolute element without insets lies where it would as its parent's
+/// only child (CSS's static position): centred by a centring row.
+#[test]
+fn an_absolute_element_without_insets_takes_its_parents_alignment() {
+    let mut h = Harness::inline(
+        r##"return ui.row { w = 200, h = 100, justify = "center", items = "center",
+            ui.div { id = "a", absolute = true, w = 10, h = 10 },
+            ui.div { w = 10, h = 10 },
+        }"##,
+    );
+    h.frames(2);
+    assert_eq!(h.error(), None);
+    assert_eq!(h.rect("a"), Rect::new(95., 45., 10., 10.));
+}
