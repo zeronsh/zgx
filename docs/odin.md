@@ -102,8 +102,10 @@ python3 -m http.server -d site   # then open http://localhost:8000
 
 With binaryen's `wasm-opt` on the `PATH` (or `WASM_OPT` naming it),
 `web/build.sh` optimizes the module for size and drops its function names,
-which only a stack trace reads: the hello app's page goes from 7.43 to
-6.95 MB gzipped, and starts a little sooner. Without it the page is left as
+which only a stack trace reads: about 0.4 MB less gzipped (the hello app's
+page, 3D scenes in, is 5.29 MB), and it starts a little sooner. A page has
+no word dictionaries for Chinese, Japanese and Thai (1.6 MB): only native
+word selection reads them. Without `wasm-opt` the page is left as
 linked and says so; `WASM_OPT=` keeps the names for debugging.
 
 The app is built with Odin's `-target:js_wasm32` and the library linked

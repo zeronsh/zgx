@@ -17,8 +17,10 @@ autotests = false
 default = ["window", "3d", "render"]
 # Frames drawn: stages, films, renders, stills, the studio and the player's
 # drawn frames (zgx-gpu). Without it (a page), what's left needs no GPU:
-# compositions listed, previewed live (`preview`), sounds and captions.
-render = ["dep:zgx-gpu"]
+# compositions listed, previewed live (`preview`), sounds and captions, and
+# zgx-script without its defaults: a page leaves out its word dictionaries
+# (1.6 MB gzipped, read by native word selection alone) and SVG decoding.
+render = ["dep:zgx-gpu", "zgx-script/default"]
 # 3D scenes in a video (zgx-script's `scene3d`: `ui.scene3d`, `ui.mesh`,
 # `ui.light`) and glTF models in them (`gltf`: `ui.model`), drawn with
 # zgx-3d.
@@ -31,7 +33,7 @@ window = ["render", "dep:zgx-run"]
 zgx-run = { path = "../zgx-run", version = "0.3.0", optional = true, default-features = false, features = ["fetch"] }
 zgx = { path = "../zgx", version = "0.3.0", default-features = false }
 zgx-gpu = { path = "../zgx-gpu", version = "0.3.0", optional = true }
-zgx-script = { path = "../zgx-script", version = "0.3.0" }
+zgx-script = { path = "../zgx-script", version = "0.3.0", default-features = false }
 serde_json = "1"
 png = "0.18"
 gif = { version = "=0.14.2", default-features = false, features = ["std", "color_quant"] }

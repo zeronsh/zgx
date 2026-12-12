@@ -647,6 +647,14 @@ jobs:
             rm "$binaryen.tar.gz"
           fi
           export WASM_OPT="$binaryen/bin/wasm-opt"
+          # A page's library has no word dictionaries (zgx's `cjk-thai-words`,
+          # 1.6 MB gzipped: native word selection reads them) and no SVG
+          # decoding: a crate's default features brought both in once.
+          if cargo tree --locked -p zgx-c --features video,scene3d --target wasm32-unknown-unknown -e features |
+            grep -E 'zgx feature "cjk-thai-words"|zgx-script feature "svg"'; then
+            echo "A page's library takes the features above: see which crate turns them on (cargo tree -i)" >&2
+            exit 1
+          fi
           WASI_SDK="$HOME/.local/wasi-sdk-34.0" ZGX_C_PROFILE=dev ZGX_C_WEB_FEATURES=video,scene3d \
             bindings/odin/build.sh --web target/odin-web-foreign
           # Each C function Odin declares is in it, or a listed gap.
