@@ -103,4 +103,23 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
     line still gives [0, 0]: AppKit's own field gives an error there, which
     the protocol method cannot.
 
+12. An element tells what AppKit's own controls do and no more (`src/node.rs`,
+    `allows`, which `isAccessibilitySelectorAllowed:` asks): a subrole,
+    orientation, minimum and maximum, requirement, selected children, linked
+    elements and value only where it has them (no selected children on a
+    radio group, pop-up or combo box, which tell their choice by value); a
+    placeholder on a one-line text field (as an NSTextField has, empty or
+    not; not a stepper); text attributes on text alone; a radio button's
+    state by its value, not `AXSelected`. AppKit lists parameterized
+    attributes and settable ones from the methods an element responds to,
+    never asking `isAccessibilitySelectorAllowed:`, so `respondsToSelector:`
+    asks `allows` for those (`gated`: selectors taking an argument alone),
+    reading the tree with `try_borrow`: an element asked during an update
+    answers as its class does. A plain attribute's getter must not be gated
+    there: AppKit asks `respondsToSelector:` of it once for the class, of
+    the first element it meets (the window), so a text getter gated there
+    left every text field without it. Every element had
+    told an unknown subrole and orientation, empty bounds and the rest, and
+    a button or check box a settable value.
+
 Drop the patch when an upstream release does the same.

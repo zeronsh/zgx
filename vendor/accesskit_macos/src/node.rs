@@ -1435,140 +1435,14 @@ declare_class!(
         // element responds to, not `isAccessibilitySelectorAllowed:`.
         #[method(respondsToSelector:)]
         fn responds_to_selector(&self, selector: Sel) -> bool {
-            let hidden = is_secure_hidden(selector) && self.is_secure();
+            let hidden = gated(selector)
+                && self.try_resolve(|node| !allows(node, selector)).unwrap_or(false);
             !hidden && unsafe { msg_send![super(self), respondsToSelector: selector] }
         }
 
         #[method(isAccessibilitySelectorAllowed:)]
         fn is_selector_allowed(&self, selector: Sel) -> bool {
-            self.resolve(|node| {
-                if selector == sel!(setAccessibilityFocused:) {
-                    return node.is_focusable(&filter);
-                }
-                if selector == sel!(accessibilityPerformPress) {
-                    return node.is_clickable(&filter) && !confirms(node);
-                }
-                if selector == sel!(accessibilityPerformConfirm) {
-                    return confirms(node);
-                }
-                if selector == sel!(setAccessibilitySelectedText:) {
-                    return node.supports_text_ranges() && !node.is_read_only();
-                }
-                if selector == sel!(accessibilitySelectedTextRanges)
-                    || selector == sel!(setAccessibilitySelectedTextRanges:)
-                {
-                    return node.supports_text_ranges() && node.role() == Role::MultilineTextInput;
-                }
-                if selector == sel!(accessibilityVisibleCharacterRange)
-                    || selector == sel!(accessibilityRTFForRange:)
-                {
-                    return node.supports_text_ranges();
-                }
-                if selector == sel!(accessibilityPerformIncrement) {
-                    return node.supports_increment(&filter);
-                }
-                if selector == sel!(accessibilityPerformDecrement) {
-                    return node.supports_decrement(&filter);
-                }
-                // zgx patch: see `respondsToSelector:`.
-                if node.role() == Role::PasswordInput && is_secure_hidden(selector) {
-                    return false;
-                }
-                if selector == sel!(accessibilityNumberOfCharacters)
-                    || selector == sel!(accessibilitySelectedText)
-                    || selector == sel!(accessibilitySelectedTextRange)
-                    || selector == sel!(accessibilityInsertionPointLineNumber)
-                    || selector == sel!(accessibilityRangeForLine:)
-                    || selector == sel!(accessibilityRangeForPosition:)
-                    || selector == sel!(accessibilityStringForRange:)
-                    || selector == sel!(accessibilityAttributedStringForRange:)
-                    || selector == sel!(accessibilityFrameForRange:)
-                    || selector == sel!(accessibilityLineForIndex:)
-                    || selector == sel!(accessibilityRangeForIndex:)
-                    || selector == sel!(accessibilityStyleRangeForIndex:)
-                    || selector == sel!(setAccessibilitySelectedTextRange:)
-                {
-                    return node.supports_text_ranges();
-                }
-                if selector == sel!(setAccessibilityValue:) {
-                    return (node.supports_text_ranges() && !node.is_read_only()) || node.supports_action(Action::SetValue, &filter);
-                }
-                // zgx patch: see `is_expanded`.
-                if selector == sel!(isAccessibilityExpanded) {
-                    return node.data().is_expanded().is_some() && node.role() != Role::Menu;
-                }
-                if selector == sel!(setAccessibilityExpanded:) {
-                    return node.data().is_expanded().is_some()
-                        && (node.supports_action(Action::Expand, &filter)
-                            || node.supports_action(Action::Collapse, &filter));
-                }
-                if selector == sel!(accessibilityPerformShowMenu) {
-                    return node.supports_action(Action::Expand, &filter)
-                        || node.supports_action(Action::ShowContextMenu, &filter);
-                }
-                if selector == sel!(accessibilityPerformCancel) {
-                    return node.role() == Role::Menu && node.supports_action(Action::Collapse, &filter);
-                }
-                if selector == sel!(isAccessibilitySelected) {
-                    let wrapper = NodeWrapper(node);
-                    return wrapper.is_item_like();
-                }
-                if selector == sel!(accessibilityRows)
-                    || selector == sel!(accessibilitySelectedRows)
-                {
-                    let wrapper = NodeWrapper(node);
-                    // zgx patch: grids have rows (see `table_rows`).
-                    return wrapper.is_container_with_selectable_children() || is_table(node)
-                }
-                if selector == sel!(setAccessibilitySelected:)
-                    || selector == sel!(accessibilityPerformPick)
-                {
-                    let wrapper = NodeWrapper(node);
-                    return node.is_clickable(&filter)
-                        && wrapper.is_item_like()
-                        && node.is_selectable();
-                }
-                if selector == sel!(accessibilityTabs) {
-                    return node.role() == Role::TabList;
-                }
-                if selector == sel!(isAccessibilityModal) {
-                    return node.is_dialog();
-                }
-                if selector == sel!(accessibilityAttributeValue:) {
-                    return node.has_braille_label() || node.has_braille_role_description()
-                }
-                if selector == sel!(accessibilityURL) {
-                    return node.supports_url();
-                }
-                selector == sel!(accessibilityParent)
-                    || selector == sel!(accessibilityChildren)
-                    || selector == sel!(accessibilityChildrenInNavigationOrder)
-                    || selector == sel!(accessibilitySelectedChildren)
-                    || selector == sel!(accessibilityFrame)
-                    || selector == sel!(accessibilityRole)
-                    || selector == sel!(accessibilitySubrole)
-                    || selector == sel!(isAccessibilityEnabled)
-                    || selector == sel!(accessibilityWindow)
-                    || selector == sel!(accessibilityTopLevelUIElement)
-                    || selector == sel!(accessibilityLinkedUIElements)
-                    || selector == sel!(accessibilityRoleDescription)
-                    || selector == sel!(accessibilityIdentifier)
-                    || selector == sel!(accessibilityTitle)
-                    || selector == sel!(accessibilityHelp)
-                    || selector == sel!(accessibilityPlaceholderValue)
-                    || selector == sel!(accessibilityValue)
-                    || selector == sel!(accessibilityMinValue)
-                    || selector == sel!(accessibilityMaxValue)
-                    || selector == sel!(isAccessibilityRequired)
-                    || selector == sel!(accessibilityOrientation)
-                    || selector == sel!(isAccessibilityElement)
-                    || selector == sel!(isAccessibilityFocused)
-                    || selector == sel!(accessibilityNotifiesWhenDestroyed)
-                    || selector == sel!(isAccessibilitySelectorAllowed:)
-                    || selector == sel!(accessibilityActionNames)
-                    || selector == sel!(accessibilityPerformAction:)
-            })
-            .unwrap_or(false)
+            self.resolve(|node| allows(node, selector)).unwrap_or(false)
         }
     }
 );
@@ -1598,11 +1472,14 @@ impl PlatformNode {
         self.resolve_with_context(|node, _, _| f(node))
     }
 
-    // zgx patch: a password field, whose text interface is an
-    // NSSecureTextField's.
-    fn is_secure(&self) -> bool {
-        self.resolve(|node| node.role() == Role::PasswordInput)
-            .unwrap_or(false)
+    // zgx patch: `resolve`, or none while the tree is being updated (an
+    // element asked then answers as its class does: `respondsToSelector:`).
+    fn try_resolve<T>(&self, f: impl FnOnce(&Node) -> T) -> Option<T> {
+        let context = self.ivars().context.upgrade()?;
+        let tree = context.tree.try_borrow().ok()?;
+        let state = tree.state();
+        let node = state.node_by_id(self.ivars().node_id)?;
+        Some(f(&node))
     }
 
     fn children_internal(&self) -> Option<Id<NSArray<PlatformNode>>> {
@@ -1614,6 +1491,197 @@ impl PlatformNode {
             NSArray::from_vec(platform_nodes)
         })
     }
+}
+
+// What `isAccessibilitySelectorAllowed:` answers of `node`, and, for the
+// parameterized attributes and setters AppKit lists without asking it,
+// `respondsToSelector:` (zgx patch, `gated`).
+fn allows(node: &Node, selector: Sel) -> bool {
+    // zgx patch: see `respondsToSelector:`. First: no rule below gives a
+    // secure field what an NSSecureTextField doesn't tell.
+    if node.role() == Role::PasswordInput && is_secure_hidden(selector) {
+        return false;
+    }
+    if selector == sel!(setAccessibilityFocused:) {
+        return node.is_focusable(&filter);
+    }
+    if selector == sel!(accessibilityPerformPress) {
+        return node.is_clickable(&filter) && !confirms(node);
+    }
+    if selector == sel!(accessibilityPerformConfirm) {
+        return confirms(node);
+    }
+    if selector == sel!(setAccessibilitySelectedText:) {
+        return node.supports_text_ranges() && !node.is_read_only();
+    }
+    if selector == sel!(accessibilitySelectedTextRanges)
+        || selector == sel!(setAccessibilitySelectedTextRanges:)
+    {
+        return node.supports_text_ranges() && node.role() == Role::MultilineTextInput;
+    }
+    if selector == sel!(accessibilityVisibleCharacterRange)
+        || selector == sel!(accessibilityRTFForRange:)
+    {
+        return node.supports_text_ranges();
+    }
+    if selector == sel!(accessibilityPerformIncrement) {
+        return node.supports_increment(&filter);
+    }
+    if selector == sel!(accessibilityPerformDecrement) {
+        return node.supports_decrement(&filter);
+    }
+    if selector == sel!(accessibilityNumberOfCharacters)
+        || selector == sel!(accessibilitySelectedText)
+        || selector == sel!(accessibilitySelectedTextRange)
+        || selector == sel!(accessibilityInsertionPointLineNumber)
+        || selector == sel!(accessibilityRangeForLine:)
+        || selector == sel!(accessibilityRangeForPosition:)
+        || selector == sel!(accessibilityStringForRange:)
+        || selector == sel!(accessibilityAttributedStringForRange:)
+        || selector == sel!(accessibilityFrameForRange:)
+        || selector == sel!(accessibilityLineForIndex:)
+        || selector == sel!(accessibilityRangeForIndex:)
+        || selector == sel!(accessibilityStyleRangeForIndex:)
+        || selector == sel!(setAccessibilitySelectedTextRange:)
+    {
+        return node.supports_text_ranges();
+    }
+    if selector == sel!(setAccessibilityValue:) {
+        return (node.supports_text_ranges() && !node.is_read_only()) || node.supports_action(Action::SetValue, &filter);
+    }
+    // zgx patch: see `is_expanded`.
+    if selector == sel!(isAccessibilityExpanded) {
+        return node.data().is_expanded().is_some() && node.role() != Role::Menu;
+    }
+    if selector == sel!(setAccessibilityExpanded:) {
+        return node.data().is_expanded().is_some()
+            && (node.supports_action(Action::Expand, &filter)
+                || node.supports_action(Action::Collapse, &filter));
+    }
+    if selector == sel!(accessibilityPerformShowMenu) {
+        return node.supports_action(Action::Expand, &filter)
+            || node.supports_action(Action::ShowContextMenu, &filter);
+    }
+    if selector == sel!(accessibilityPerformCancel) {
+        return node.role() == Role::Menu && node.supports_action(Action::Collapse, &filter);
+    }
+    // zgx patch: a radio button tells its state by its value, as
+    // NSButton's does, not AXSelected.
+    if selector == sel!(isAccessibilitySelected) {
+        let wrapper = NodeWrapper(node);
+        return wrapper.is_item_like() && node.role() != Role::RadioButton;
+    }
+    if selector == sel!(accessibilityRows)
+        || selector == sel!(accessibilitySelectedRows)
+    {
+        let wrapper = NodeWrapper(node);
+        // zgx patch: grids have rows (see `table_rows`).
+        return wrapper.is_container_with_selectable_children() || is_table(node)
+    }
+    if selector == sel!(setAccessibilitySelected:)
+        || selector == sel!(accessibilityPerformPick)
+    {
+        let wrapper = NodeWrapper(node);
+        return node.is_clickable(&filter)
+            && wrapper.is_item_like()
+            && node.role() != Role::RadioButton
+            && node.is_selectable();
+    }
+    if selector == sel!(accessibilityTabs) {
+        return node.role() == Role::TabList;
+    }
+    if selector == sel!(isAccessibilityModal) {
+        return node.is_dialog();
+    }
+    if selector == sel!(accessibilityAttributeValue:) {
+        return node.has_braille_label() || node.has_braille_role_description()
+    }
+    if selector == sel!(accessibilityURL) {
+        return node.supports_url();
+    }
+    // zgx patch: what AppKit's own controls tell and no more: a subrole, an
+    // orientation, bounds, a requirement, selected children, linked
+    // elements, a placeholder and a value where a node has them, not an
+    // empty or unknown one on every element.
+    if selector == sel!(accessibilitySubrole) {
+        return unsafe { !ns_sub_role(node).isEqualToString(NSAccessibilityUnknownSubrole) };
+    }
+    if selector == sel!(accessibilityOrientation) {
+        return node.orientation().is_some();
+    }
+    if selector == sel!(accessibilityMinValue) {
+        return node.min_numeric_value().is_some();
+    }
+    if selector == sel!(accessibilityMaxValue) {
+        return node.max_numeric_value().is_some();
+    }
+    if selector == sel!(isAccessibilityRequired) {
+        return node.is_required();
+    }
+    // A radio group, a pop-up button and a combo box tell their choice by
+    // their value, as NSPopUpButton's and NSComboBox's do, not by selected
+    // children.
+    if selector == sel!(accessibilitySelectedChildren) {
+        return NodeWrapper(node).is_container_with_selectable_children()
+            && !matches!(
+                node.role(),
+                Role::RadioGroup | Role::ComboBox | Role::EditableComboBox
+            );
+    }
+    if selector == sel!(accessibilityLinkedUIElements) {
+        return node.controls().any(|controlled| filter(&controlled) == FilterResult::Include);
+    }
+    if selector == sel!(accessibilityPlaceholderValue) {
+        return node.placeholder().is_some()
+            || (node.is_text_input()
+                && !matches!(node.role(), Role::MultilineTextInput | Role::SpinButton));
+    }
+    if selector == sel!(accessibilityValue) {
+        return NodeWrapper(node).value().is_some() || node.is_text_input();
+    }
+    selector == sel!(accessibilityParent)
+        || selector == sel!(accessibilityChildren)
+        || selector == sel!(accessibilityChildrenInNavigationOrder)
+        || selector == sel!(accessibilitySelectedChildren)
+        || selector == sel!(accessibilityFrame)
+        || selector == sel!(accessibilityRole)
+        || selector == sel!(accessibilitySubrole)
+        || selector == sel!(isAccessibilityEnabled)
+        || selector == sel!(accessibilityWindow)
+        || selector == sel!(accessibilityTopLevelUIElement)
+        || selector == sel!(accessibilityLinkedUIElements)
+        || selector == sel!(accessibilityRoleDescription)
+        || selector == sel!(accessibilityIdentifier)
+        || selector == sel!(accessibilityTitle)
+        || selector == sel!(accessibilityHelp)
+        || selector == sel!(accessibilityPlaceholderValue)
+        || selector == sel!(accessibilityValue)
+        || selector == sel!(accessibilityMinValue)
+        || selector == sel!(accessibilityMaxValue)
+        || selector == sel!(isAccessibilityRequired)
+        || selector == sel!(accessibilityOrientation)
+        || selector == sel!(isAccessibilityElement)
+        || selector == sel!(isAccessibilityFocused)
+        || selector == sel!(accessibilityNotifiesWhenDestroyed)
+        || selector == sel!(isAccessibilitySelectorAllowed:)
+        || selector == sel!(accessibilityActionNames)
+        || selector == sel!(accessibilityPerformAction:)
+}
+
+// zgx patch: the selectors AppKit lists an element's parameterized and
+// settable attributes by, from the methods it responds to, never asking
+// `isAccessibilitySelectorAllowed:`: `respondsToSelector:` asks `allows`.
+// Those taking an argument alone: a plain attribute's getter AppKit asks
+// `respondsToSelector:` of once for the class, of whichever element it
+// meets first (a window, which has no text), and of each element after
+// only `isAccessibilitySelectorAllowed:`; gating a getter here took it
+// from every element.
+fn gated(selector: Sel) -> bool {
+    (is_secure_hidden(selector) && selector.name().ends_with(':'))
+        || selector == sel!(accessibilityFrameForRange:)
+        || selector == sel!(setAccessibilityValue:)
+        || selector == sel!(setAccessibilitySelected:)
+        || selector == sel!(setAccessibilityExpanded:)
 }
 
 // zgx patch: what an NSSecureTextField doesn't tell of its text, which a
