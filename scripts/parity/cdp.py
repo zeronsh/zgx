@@ -18,6 +18,10 @@ import os
 import subprocess
 import time
 
+# How long a page runs before it is captured, in virtual time: run.py's
+# `--virtual-time-budget`.
+BUDGET_MS = 2000
+
 # Desktop Chrome's generic families on macOS (chrome/app/resources/
 # locale_settings_mac.grd, registered by chrome/browser/ui/prefs/
 # prefs_tab_helper.cc). A list starting with a comma is resolved to the
@@ -125,7 +129,6 @@ class Page:
                 "--remote-debugging-pipe",
                 f"--window-size={int(float(width))},{int(float(height))}",
                 f"--force-device-scale-factor={scale}",
-                "--hide-scrollbars",
                 *flags,
                 "about:blank",
             ],
@@ -182,16 +185,25 @@ class Page:
             self.events.append(self.read())
 
     def show(self, url, families=None):
-        """Load `url` with `families` set, and wait until its fonts are loaded
-        and two frames are drawn after."""
+        """Load `url` with `families` set, wait until its fonts are loaded,
+        then run it in virtual time to `BUDGET_MS` past its start, as
+        `--virtual-time-budget` does: a page's own timers (a scene scrolling
+        its views at 1.9 s, so their overlay scrollbars show) run as they do
+        under `--screenshot`, without waiting for them in real time. (Set
+        before the navigation, waiting for it, the policy left the page
+        unloaded.)"""
         if families:
             self.call("Page.setFontFamilies", session=True, **families)
         self.call("Page.navigate", session=True, url=url)
         self.wait_for("Page.loadEventFired")
-        self.evaluate(
-            "document.fonts.ready.then(() => new Promise(done =>"
-            " requestAnimationFrame(() => requestAnimationFrame(done))))"
+        started = self.evaluate("document.fonts.ready.then(() => performance.now())")
+        self.call(
+            "Emulation.setVirtualTimePolicy",
+            session=True,
+            policy="pauseIfNetworkFetchesPending",
+            budget=max(BUDGET_MS - started, 0),
         )
+        self.wait_for("Emulation.virtualTimeBudgetExpired")
 
     def evaluate(self, expression):
         result = self.call(
