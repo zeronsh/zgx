@@ -20,6 +20,12 @@ use windows::{
 
 use crate::{context::Context, util::*};
 
+// zgx patch: a font size in UIA's points, from AccessKit's pixels at 96 to
+// the inch, to the half point, as Chromium's `GetFontSizeInPoints` gives it.
+pub(crate) fn points(pixels: f32) -> f64 {
+    (f64::from(pixels) * 0.75 * 2.).round() / 2.
+}
+
 fn upgrade_range<'a>(weak: &WeakRange, tree_state: &'a TreeState) -> Result<Range<'a>> {
     if let Some(range) = weak.upgrade(tree_state) {
         Ok(range)
@@ -507,7 +513,11 @@ impl ITextRangeProvider_Impl for PlatformRange_Impl {
                 )
             }
             UIA_FontSizeAttributeId => {
-                Ok(Variant::from(range.font_size().map(|value| value as f64)).into())
+                // zgx patch: in points, as UIA's font size is (Word's and
+                // Chromium's 12 for a 16-pixel font): AccessKit's pixels at
+                // 96 to the inch, to the half point, as Chromium rounds them
+                // (ZGX_PATCH.md).
+                Ok(Variant::from(range.font_size().map(points)).into())
             }
             UIA_FontWeightAttributeId => {
                 Ok(Variant::from(range.font_weight().map(|value| value as i32)).into())
