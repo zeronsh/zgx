@@ -434,6 +434,7 @@ fn process(args: Args) -> Result<(), String> {
             .unwrap(),
         max_depth: usvg::DEFAULT_MAX_DEPTH,
         style_sheet,
+        viewport: None,
     };
 
     let input_svg = match in_svg {
