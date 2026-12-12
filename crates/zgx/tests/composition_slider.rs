@@ -315,3 +315,48 @@ fn a_slider_tells_assistive_technology_its_step_and_value_text() {
     // Without a step, what an arrow moves: a hundredth of the range.
     assert_eq!(scene.numeric_step(plain.node()), Some(0.02));
 }
+
+/// At 1.25x a slider laid out between device pixels (its content at 22.5,
+/// 20) paints its rail and fill where Chrome paints a range input's track
+/// sized as it is, and its thumb at Chrome's height: each edge on the pixel
+/// nearest where layout put it (Blink's snapping), not translated from its
+/// box as snapped.
+#[test]
+fn a_sliders_parts_lie_on_the_pixels_chrome_paints_them_on() {
+    let mut ui = Ui::new(200., 56.);
+    ui.scene.borrow_mut().set_pixel_scale(1.25);
+    let value = ui.signal(30.);
+    let view = ui.mount(
+        slider("Volume", value, 0. ..=100.)
+            .absolute()
+            .left(10.)
+            .top(10.)
+            .w(129.),
+    );
+    ui.prepare_frame();
+    let root = view.node();
+    let parts = ui.scene.borrow().children(root).to_vec();
+    let (rail, fill_clip, thumb) = (parts[0], parts[1], parts[2]);
+    let scene = ui.scene.borrow();
+    let items = scene.layer_items(None);
+    let device = |id| {
+        let item = items.iter().find(|item| item.id == id).unwrap();
+        let b = item.bounds;
+        [b.x, b.y, b.x + b.width, b.y + b.height].map(|v| v * 1.25)
+    };
+    // Chrome's, from its page: the track 29..158 by 33..38, the thumb
+    // 23..48 down. (Along, the value moves the thumb by a translation, which
+    // costs no layout: from its box as snapped, 61.625, where Chrome's is
+    // at 61.)
+    assert_eq!(device(rail), [29., 33., 158., 38.]);
+    let thumb = device(thumb);
+    assert_eq!((thumb[1], thumb[3]), (23., 48.));
+    let fill = scene.children(fill_clip)[0];
+    let clip = items.iter().find(|item| item.id == fill).unwrap().clip;
+    let clip = clip.expect("the fill is clipped to the rail");
+    assert_eq!(
+        [clip.x, clip.y, clip.x + clip.width, clip.y + clip.height].map(|v| v * 1.25),
+        [29., 33., 158., 38.],
+        "the fill shows where the rail is"
+    );
+}

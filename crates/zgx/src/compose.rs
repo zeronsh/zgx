@@ -11294,7 +11294,7 @@ fn mount_slider(
 ) {
     use crate::{
         input::PointerButton,
-        scene::{Style, Transform},
+        scene::{Insets, Style, Transform},
     };
     let (min, max) = (*range.start() as f64, *range.end() as f64);
     let span = max - min;
@@ -11368,19 +11368,28 @@ fn mount_slider(
         let rtl = scene.direction(root) == crate::scene::Direction::Rtl;
         let at = |w: f32, p: f32| if rtl { p - (width - w) } else { p };
         let x_shown = if rtl { travel - x } else { x };
-        scene.set_style(rail, fixed(travel, rail_height));
-        scene.set_transform(
-            rail,
-            Transform {
-                x: at(travel, thumb_width / 2.),
-                y: (height - rail_height) / 2.,
-            },
-        );
+        // The rail and its fill's clip are placed by layout, half a thumb in
+        // from each end (the same either way) and centred: the scene puts
+        // each edge on its nearest device pixel from there, as Blink places
+        // a range input's track. Translated from the slider's box as placed,
+        // they were half a pixel off it at 1.25x. Only the size moves them,
+        // which lays out anyway; the value moves translations alone.
+        let centred = |h: f32| Insets {
+            left: thumb_width / 2.,
+            right: thumb_width / 2.,
+            top: (height - h) / 2.,
+            bottom: 0.,
+        };
+        let rail_style = Style {
+            margin: centred(rail_height),
+            ..fixed(travel, rail_height)
+        };
+        scene.set_style(rail, rail_style.clone());
         scene.set_style(
             fill_viewport,
             Style {
                 clip: true,
-                ..fixed(travel, rail_height)
+                ..rail_style
             },
         );
         scene.set_style(fill, fixed(travel, rail_height));
@@ -11394,19 +11403,23 @@ fn mount_slider(
                 y: 0.,
             },
         );
-        scene.set_transform(
-            fill_viewport,
-            Transform {
-                x: at(travel, thumb_width / 2.),
-                y: (height - rail_height) / 2.,
+        // The thumb's height and its place across are layout's too; along,
+        // the value moves it.
+        scene.set_style(
+            thumb,
+            Style {
+                margin: Insets {
+                    top: (height - thumb_height) / 2.,
+                    ..Insets::default()
+                },
+                ..fixed(thumb_width, thumb_height)
             },
         );
-        scene.set_style(thumb, fixed(thumb_width, thumb_height));
         scene.set_transform(
             thumb,
             Transform {
                 x: at(thumb_width, x_shown),
-                y: (height - thumb_height) / 2.,
+                y: 0.,
             },
         );
         scene.set_kind(
