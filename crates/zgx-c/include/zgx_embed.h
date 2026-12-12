@@ -635,6 +635,10 @@ typedef struct {
 } zgx_stage_options;
 typedef struct zgx_video_stage zgx_video_stage;
 typedef zgx_view *(*zgx_stage_fn)(void *data, void *user, const zgx_runtime *runtime);
+/* The GPU stages and films draw with, `done` told once it's there (or why
+ * not to `error`): on the desktop at once, each stage finding its own; in
+ * a page, the device asked of the browser, once given. */
+void zgx_video_gpu_then(zgx_written_fn done, zgx_text_fn error, void *data, void *user);
 zgx_video_stage *zgx_video_stage_new(const zgx_stage_options *options, zgx_stage_fn build, zgx_text_fn error, void *data, void *user);
 uint64_t zgx_video_stage_frame(zgx_video_stage *stage);
 double zgx_video_stage_time_of(zgx_video_stage *stage, uint64_t frame);
@@ -644,6 +648,12 @@ bool zgx_video_stage_step(zgx_video_stage *stage, bool to, uint64_t frame, zgx_t
 void zgx_video_stage_settle(zgx_video_stage *stage);
 /* RGBA, premultiplied, width * height * 4 bytes. */
 bool zgx_video_stage_draw(zgx_video_stage *stage, uint8_t *out, size_t len, zgx_text_fn error, void *data, void *user);
+/* zgx_video_stage_draw, `done` told once drawn into `out` (or why not to
+ * `error`), `enter` told true before the view may be built and false
+ * after: on the desktop around the call, in a page (the library's
+ * `video-render`) around each of its turns the draw takes. `stage` and
+ * `out` stay live, and the stage unused, until told. */
+void zgx_video_stage_draw_then(zgx_video_stage *stage, uint8_t *out, size_t len, zgx_video_enter_fn enter, zgx_written_fn done, zgx_text_fn error, void *data, void *user);
 void zgx_video_stage_release(zgx_video_stage *stage);
 
 /* A film: a composition's frames of a file on a stage, the caller's view
@@ -663,6 +673,8 @@ zgx_video_stage *zgx_video_film_stage(zgx_video_film *film);
 bool zgx_video_film_step_to(zgx_video_film *film, uint64_t frame, bool composition, zgx_text_fn error, void *data, void *user);
 bool zgx_video_film_skips_frames(zgx_video_film *film);
 bool zgx_video_film_draw(zgx_video_film *film, uint64_t frame, double hold_timeout, uint8_t *out, size_t len, zgx_text_fn error, void *data, void *user);
+/* zgx_video_film_draw, told as zgx_video_stage_draw_then tells. */
+void zgx_video_film_draw_then(zgx_video_film *film, uint64_t frame, double hold_timeout, uint8_t *out, size_t len, zgx_video_enter_fn enter, zgx_written_fn done, zgx_text_fn error, void *data, void *user);
 bool zgx_video_film_composition(zgx_video_film *film, zgx_composition_fn f, void *data, void *user);
 /* A sequence a script showed; duration -1 on to the end. */
 typedef void (*zgx_track_fn)(void *data, void *user, const uint8_t *name, size_t len, uint64_t from, int64_t duration);

@@ -7,6 +7,7 @@ package zgx_test
 import "core:fmt"
 import "core:math"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -134,6 +135,23 @@ a_view_on_a_film_shows_its_sequence_in_its_time :: proc(t: ^testing.T) {
 }
 
 @(test)
+a_film_draw_then_tells_once_drawn :: proc(t: ^testing.T) {
+	// On the desktop, before it returns; its sequence built while it draws.
+	again, aerr := ui.video_film(Boxed, {}, boxed)
+	testing.expect_value(t, aerr, "")
+	if again == nil {return}
+	defer ui.release_film(again)
+	w, h := ui.stage_pixel_size(&again.stage)
+	pixels := make([]u8, w * h * 4, context.temp_allocator)
+	draw_said = {}
+	ui.film_draw_then(again, 5, pixels, proc(err: string) {draw_said.err = strings.clone(err); draw_said.heard += 1})
+	testing.expect_value(t, draw_said.heard, 1)
+	testing.expect_value(t, draw_said.err, "")
+	delete(draw_said.err)
+	testing.expect_value(t, pixel(pixels, w, 20, 10), [4]u8{0, 255, 0, 255})
+}
+
+@(test)
 a_view_renders_to_numbered_pngs :: proc(t: ^testing.T) {
 	dir := scratch("frames")
 	defer {
@@ -212,6 +230,27 @@ a_stage_draws_its_view :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.stage_frame(s), 30)
 	testing.expect(t, abs(ui.stage_time_of(s, 30) - 1) < 1e-9)
 	testing.expect(t, ui.stage_draw(s, pixels[:8]) != "")
+	// Told rather than returned: on the desktop, before each call returns.
+	draw_said = {}
+	ui.video_gpu_then(proc(err: string) {draw_said.err = strings.clone(err); draw_said.heard += 1})
+	testing.expect_value(t, draw_said.heard, 1)
+	testing.expect_value(t, draw_said.err, "")
+	delete(draw_said.err)
+	slice.fill(pixels, 0)
+	ui.stage_draw_then(s, pixels, proc(err: string) {draw_said.err = strings.clone(err); draw_said.heard += 1})
+	testing.expect_value(t, draw_said.heard, 2)
+	testing.expect_value(t, draw_said.err, "")
+	delete(draw_said.err)
+	testing.expect_value(t, pixel(pixels, w, 2, 2), [4]u8{255, 0, 0, 255})
+	ui.stage_draw_then(s, pixels[:8], proc(err: string) {draw_said.err = strings.clone(err); draw_said.heard += 1})
+	testing.expect_value(t, draw_said.heard, 3)
+	testing.expect(t, draw_said.err != "")
+	delete(draw_said.err)
+}
+@(private = "file")
+draw_said: struct {
+	err:   string,
+	heard: int,
 }
 
 @(private = "file")

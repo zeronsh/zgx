@@ -832,6 +832,9 @@ foreign lib {
 	zgx_video_stage_settle :: proc(stage: rawptr) ---
 	zgx_video_stage_draw :: proc(stage: rawptr, out: [^]u8, len: uint, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
 	zgx_video_stage_release :: proc(stage: rawptr) ---
+	zgx_video_gpu_then :: proc(done: proc "c" (data, user: rawptr), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
+	zgx_video_stage_draw_then :: proc(stage: rawptr, out: [^]u8, len: uint, enter: proc "c" (data, user: rawptr, entering: bool), done: proc "c" (data, user: rawptr), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
+	zgx_video_film_draw_then :: proc(film: rawptr, frame: u64, hold_timeout: f64, out: [^]u8, len: uint, enter: proc "c" (data, user: rawptr, entering: bool), done: proc "c" (data, user: rawptr), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
 	zgx_video_ticks :: proc(fps, file_fps: f64, samples: u32, shutter: f64) -> Video_Ticks ---
 	zgx_video_film_new :: proc(c: ^Raw_Video_Composition, options: ^Raw_Render_Options, build: proc "c" (data, user: rawptr, runtime: Raw_Runtime, clock: ^Raw_Video_Clock) -> Raw_View, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
 	zgx_video_film_of_script :: proc(options: ^Raw_Render_Options, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
