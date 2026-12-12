@@ -83,13 +83,15 @@ pub(crate) fn rest() {
 
 /// `key`'s glyph through DirectWrite, as Chrome draws Windows text; none for
 /// a colour face's (emoji: swash draws their bitmaps and layers), a pixel
-/// font's, an inline box's (it draws nothing), or where DirectWrite can't
-/// read the face or draws nothing of the glyph.
+/// font's, an inline box's (it draws nothing), a synthetic bold's, or where
+/// DirectWrite can't read the face or draws nothing of the glyph. Skia
+/// emboldens a glyph Chrome asks bold of a face without one by stroking its
+/// outline (`SkScalerContext::internalGetPath`) and fills that path itself,
+/// not through DirectWrite: swash's outline, stroked alike, is that glyph.
 pub(crate) fn glyph_image(fonts: &mut FontSystem, key: CacheKey) -> Option<SwashImage> {
-    if key
-        .flags
-        .intersects(CacheKeyFlags::INLINE_BOX | CacheKeyFlags::PIXEL_FONT)
-    {
+    if key.flags.intersects(
+        CacheKeyFlags::INLINE_BOX | CacheKeyFlags::PIXEL_FONT | CacheKeyFlags::FAKE_BOLD,
+    ) {
         return None;
     }
     let face = fonts.get_font(key.font_id, key.font_weight)?;
