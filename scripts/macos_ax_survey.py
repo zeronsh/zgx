@@ -26,6 +26,9 @@ control gives (exit 1 on a failure):
             closes it with AXMenuClosed. The combo box's AXExpanded is set
             open and closed, as an NSComboBox's is, and reads back so
             (before, no AXMenuOpened, no AXCancel and no AXExpanded).
+  font      Each style run names its face as an NSTextField's does: family
+            .AppleSystemUIFont, AXFontName and AXVisibleName ("System Font
+            Regular") from AppKit's font (before, family "Sans", no names).
 
 VoiceOver stays off. Both windows show on screen and take focus, so this
 refuses to run unless the Mac has been idle (HIDIdleTime) for 20 minutes.
@@ -157,7 +160,30 @@ def check_menu(zgx):
     return failures
 
 
-CHECKS = {"menu": check_menu, "stepper": check_stepper}
+def check_font(zgx):
+    """Every style run names its face as AppKit's text does: the system
+    font's family, PostScript name and visible name (an NSTextField's run is
+    `.AppleSystemUIFont`, `.AppleSystemUIFont`, "System Font Regular"). An
+    empty label's run has none, as AppKit's has none."""
+    failures = []
+    runs = [run["attributes"].get("AXFont", {})
+            for element in zgx["elements"]
+            for run in (element.get("text") or {}).get("style runs", [])
+            if run["attributes"].get("AXFont")]
+    if not runs:
+        return ["no style runs"]
+    for font in runs:
+        if (font.get("AXFontFamily") != ".AppleSystemUIFont"
+                or not str(font.get("AXFontName", "")).startswith(".AppleSystemUIFont")
+                or not str(font.get("AXVisibleName", "")).startswith("System Font")):
+            failures.append(f"a run's AXFont is {font}")
+    regular = {"AXFontName": ".AppleSystemUIFont", "AXVisibleName": "System Font Regular"}
+    if not any(all(font.get(k) == v for k, v in regular.items()) for font in runs):
+        failures.append(f"no run is the regular system font: {runs[:3]}")
+    return failures
+
+
+CHECKS = {"font": check_font, "menu": check_menu, "stepper": check_stepper}
 
 
 def main():
