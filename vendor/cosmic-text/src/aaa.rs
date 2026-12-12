@@ -236,7 +236,6 @@ struct Scratch {
     verbs: Vec<PVerb>,
     edges: Vec<Edge>,
     list: Vec<u32>,
-    keys: Vec<u128>,
     row: Vec<u8>,
 }
 
@@ -249,7 +248,6 @@ impl Scratch {
             + self.verbs.capacity()
             + self.edges.capacity() * core::mem::size_of::<Edge>()
             + self.list.capacity() * 4
-            + self.keys.capacity() * 16
             + self.row.capacity();
         if bytes > Self::KEPT {
             *self = Scratch::default();
@@ -1798,9 +1796,6 @@ const SMALL: usize = 256;
 struct Edges<S> {
     e: S,
     list: Vec<u32>,
-    /// Each edge's sort key and index, sorted in place of the edges
-    /// (`link`).
-    keys: Vec<u128>,
 }
 
 /// A glyph's edges, `SMALL` at most: indexed by a byte, with no bounds check.
@@ -1849,21 +1844,17 @@ impl<S: Store> Edges<S> {
     fn link(&mut self) {
         let mut list = core::mem::take(&mut self.list);
         {
-            // Skia's order (fUpperY, then fX, then fDX), each edge's three
-            // in one key above its index: a comparison is one of keys, not
-            // two edges' fields read through their indices. The same
-            // comparisons, so the same order.
-            let biased = |v: Fixed| u128::from((v as u32) ^ 0x8000_0000);
-            let keys = &mut self.keys;
-            keys.clear();
-            keys.extend(list.iter().map(|&i| {
-                let e = &self.e[i];
-                biased(e.upper_y) << 96 | biased(e.x) << 64 | biased(e.dx) << 32 | u128::from(i)
-            }));
-            tq_sort(keys, &|a: &u128, b: &u128| (a >> 32).cmp(&(b >> 32)));
-            for (to, key) in list.iter_mut().zip(keys.iter()) {
-                *to = *key as u32;
-            }
+            let e = &self.e;
+            tq_sort(&mut list, &|&a: &u32, &b: &u32| {
+                let (a, b) = (&e[a], &e[b]);
+                if a.upper_y != b.upper_y {
+                    return a.upper_y.cmp(&b.upper_y);
+                }
+                if a.x != b.x {
+                    return a.x.cmp(&b.x);
+                }
+                a.dx.cmp(&b.dx)
+            });
         }
         for pair in list.windows(2) {
             self.e[pair[0]].next = pair[1];
@@ -2602,22 +2593,21 @@ fn try_blit_fat_anti_rect(dev: &mut Device, raw: &Raw, clip: &IRect) -> bool {
 fn aaa_fill_path<B: Additive>(raw: &Raw, scratch: &mut Scratch, clip: &IRect, blitter: &mut B, start_y: i32, stop_y: i32) {
     let e = core::mem::take(&mut scratch.edges);
     let list = core::mem::take(&mut scratch.list);
-    let keys = core::mem::take(&mut scratch.keys);
     let mut built = Builder::build(raw, e, list);
     let (n, list) = (built.n, core::mem::take(&mut built.list));
-    let (list, keys) = match built.e.first_chunk_mut::<SMALL>() {
+    let list = match built.e.first_chunk_mut::<SMALL>() {
         Some(small) if n <= SMALL => {
-            let mut edges = Edges { e: Small(small), list, keys };
+            let mut edges = Edges { e: Small(small), list };
             fill_edges(raw, &mut edges, clip, blitter, start_y, stop_y);
-            (edges.list, edges.keys)
+            edges.list
         }
         _ => {
-            let mut edges = Edges { e: Big(&mut built.e[..n]), list, keys };
+            let mut edges = Edges { e: Big(&mut built.e[..n]), list };
             fill_edges(raw, &mut edges, clip, blitter, start_y, stop_y);
-            (edges.list, edges.keys)
+            edges.list
         }
     };
-    (scratch.edges, scratch.list, scratch.keys) = (built.e, list, keys);
+    (scratch.edges, scratch.list) = (built.e, list);
 }
 
 fn fill_edges<S: Store, B: Additive>(
