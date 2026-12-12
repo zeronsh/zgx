@@ -5885,7 +5885,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-taffy"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "arrayvec",
  "grid",
