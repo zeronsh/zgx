@@ -271,6 +271,45 @@ fn tile_starts(
             .collect(),
     )
 }
+/// The tile of an image laid out with `space` (its `columns` and `rows`
+/// starts, each `size` points, at `scale` device pixels a point), as Skia's
+/// picture shader draws it (`SkPictureShader`): the image and its gap drawn
+/// into a bitmap of whole device pixels, `ceil(period × scale)`, its image
+/// stretched with it, the bitmap then repeated over the period and sampled
+/// linearly. So each tile's edges spread over two pixels where the period
+/// isn't whole, as Chrome's do. The bitmap, its period and which axes
+/// repeat; None where it would be too large or no scale is known (each
+/// tile drawn alone).
+type SpacedTile = (zgx::image::ImageData, (f32, f32), (bool, bool));
+fn spaced_tile(
+    image: &Arc<zgx::image::ImageData>,
+    (columns, rows): (&[f32], &[f32]),
+    (width, height): (f32, f32),
+    scale: Option<f32>,
+) -> Option<SpacedTile> {
+    let scale = scale?;
+    let period = |starts: &[f32], size: f32| match starts {
+        [a, b, ..] => (b - a, true),
+        _ => (size, false),
+    };
+    let ((across, repeat_x), (down, repeat_y)) = (period(columns, width), period(rows, height));
+    let (w, h) = ((across * scale).ceil(), (down * scale).ceil());
+    // NaN fails each test too.
+    let fits = w >= 1. && h >= 1. && w * h <= 4096. * 4096.;
+    if !fits || scale <= 0. {
+        return None;
+    }
+    let mut tile = Canvas::new();
+    tile.image(
+        image.clone(),
+        Rect::new(0., 0., width * w / across, height * h / down),
+        zgx::style::ObjectFit::Fill,
+        0.,
+        1.,
+    );
+    let bitmap = crate::canvas::rasterize(&tile, w, h, 1.).ok()?;
+    Some((bitmap, (across, down), (repeat_x, repeat_y)))
+}
 /// A linear gradient along `angle`, its ends spanning `tile`.
 fn spanning(tile: Rect, angle: f32, stops: &Arc<[GradientStop]>) -> Result<Brush, GpuError> {
     let (sin, cos) = angle.sin_cos();
@@ -704,6 +743,23 @@ fn laid(
             scale,
         );
         let tiles = columns.zip(rows);
+        // An image spaced out (`space`): as Skia's picture shader lays a tile
+        // and its gap, which Blink paints it with.
+        if let (Some((columns, rows)), LayerPaint::Image(image)) = (&tiles, &layer.paint)
+            && let Some((bitmap, period, repeat)) =
+                spaced_tile(image, (columns, rows), (width, height), scale)
+        {
+            canvas.clip(clip, FillRule::Winding);
+            canvas.image_pattern(
+                Arc::new(bitmap),
+                Rect::new(columns[0], rows[0], period.0, period.1),
+                repeat,
+                clip_box,
+                1.,
+            );
+            canvas.restore();
+            continue;
+        }
         // One gradient tile over the whole clip: the clip filled with it.
         if let (Some(([x], [y])), LayerPaint::Linear { angle, stops }) =
             (tiles.as_ref().map(|(c, r)| (&c[..], &r[..])), &layer.paint)

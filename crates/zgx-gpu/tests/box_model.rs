@@ -546,6 +546,33 @@ fn layered(layers: &[zgx::decoration::LayerStyle]) -> Vec<u8> {
     let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
     render(&mut gpu, &mut scene)
 }
+/// An image laid out with `space` lies as Chrome's picture shader lays it:
+/// a tile and its gap drawn into whole pixels (31 px and 3.5 into 35, the
+/// image stretched to 31.45), repeated and sampled linearly, so a tile's
+/// end spreads over two pixels (0.76 and 0.24 of the last two), not ends
+/// sharp on its own.
+#[test]
+fn spaced_image_tiles_end_as_chromes_picture_shader_ends_them() {
+    use zgx::decoration::{BackgroundPosition, BackgroundRepeat, BackgroundSize, CssBackground};
+    let white = zgx::image::ImageData::new(8, 8, vec![255; 8 * 8 * 4]).unwrap();
+    let layers = [zgx::decoration::LayerStyle {
+        paint: zgx::decoration::LayerPaint::Image(Arc::new(white)),
+        css: CssBackground {
+            size: BackgroundSize::parse("31px 31px"),
+            position: BackgroundPosition::parse("0 0"),
+            repeat: BackgroundRepeat::parse("space no-repeat"),
+            ..Default::default()
+        },
+    }];
+    let p = layered(&layers);
+    // White over the box's colour: how much of each pixel the tile covers.
+    let cover = |x: u32| f32::from(pixel(&p, x, 60)[0] - DARK[0]) / f32::from(255 - DARK[0]);
+    // The first tile from x = 50, the second from 84.5.
+    assert!(cover(79) > 0.97, "a tile's middle: {}", cover(79));
+    assert!((cover(80) - 0.758).abs() < 0.03, "its last pixel: {}", cover(80));
+    assert!((cover(81) - 0.244).abs() < 0.03, "the next: {}", cover(81));
+    assert!(cover(83) < 0.03, "its gap: {}", cover(83));
+}
 /// One colour, `c`, as a layer's gradient.
 fn solid_layer(c: [u8; 4]) -> zgx::decoration::LayerPaint {
     zgx::decoration::LayerPaint::Linear {
