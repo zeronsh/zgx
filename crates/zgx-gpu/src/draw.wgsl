@@ -171,15 +171,15 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool, tiles:bool)->vec4<f32
      let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*0.5);
      let iq=abs(centred(v.position.xy,box))-(box.zw*0.5-vec2(inner_radius));
      let inside=length(max(iq,vec2f()))+min(max(iq.x,iq.y),0.)-inner_radius;
-     // A device pixel along its gradient (a unit vector), as Chrome's and
-     // `CALayer`'s: not `fwidth`, which Direct3D works out coarse, one per
+     // A device pixel along its gradient (a unit vector, so its slopes'
+     // length), as Chrome's and `CALayer`'s: not `fwidth`, which Direct3D works out coarse, one per
      // 2×2 block, and softened rounded rings (a pixel 1.4 px inside a 4 px
      // border came out 94% covered), nor the slopes' sum, 1.41 round a
      // corner. Half a logical pixel or more up to 2x, so no floor: every
      // expression here costs each module compiled with draw.wgsl naga's
      // time (a floor of min(0.5, 1/scale) cost 0.5% of a frame with layer
      // effects).
-     let aa=1./viewport.z;
+     let aa=length(slope);
      let hollow=select(0.,saturate(0.5-inside/aa),box.z>0.&&box.w>0.);
      color.a*=max(saturate(0.5-distance/aa)-hollow,0.);
    } else if v.shape.z>0. {
@@ -201,7 +201,7 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool, tiles:bool)->vec4<f32
    // the basic shader draws whole, so a box's pixels hung on its batch. A
    // rounded box's edge spans a device pixel along its gradient, as
    // Chrome's does: the slopes' sum spread it over 1.41 round a corner.
-   else {let dx=slope.x;let dy=slope.y;let aa=max(select(1./viewport.z,max(dx,dy),radius<=0.),min(0.5,1./viewport.z));let outer=saturate(0.5-distance/aa);let inner=saturate(0.5-(distance+v.shape.y)/aa);let ba=v.border.a*(outer-inner);let fa=color.a*(outer-ba);let alpha=ba+fa;let rgb=select(vec3f(),(v.border.rgb*ba+color.rgb*fa)/max(alpha,0.00001),alpha>0.);color=vec4(rgb,alpha);}
+   else {let dx=slope.x;let dy=slope.y;let aa=max(select(length(slope),max(dx,dy),radius<=0.),min(0.5,1./viewport.z));let outer=saturate(0.5-distance/aa);let inner=saturate(0.5-(distance+v.shape.y)/aa);let ba=v.border.a*(outer-inner);let fa=color.a*(outer-ba);let alpha=ba+fa;let rgb=select(vec3f(),(v.border.rgb*ba+color.rgb*fa)/max(alpha,0.00001),alpha>0.);color=vec4(rgb,alpha);}
    }
  }
 

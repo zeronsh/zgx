@@ -23736,8 +23736,8 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
     // A continuous corner's ring over its slopes' sum, as `CALayer`'s: its
     // distance (`corner_edge`) is no unit gradient's.
     (
-        wgsl_text!("     let aa=1./viewport.z;\n"),
-        wgsl_text!("     let aa=select(1./viewport.z,slope.x+slope.y,continuous);\n"),
+        wgsl_text!("     let aa=length(slope);\n"),
+        wgsl_text!("     let aa=select(length(slope),slope.x+slope.y,continuous);\n"),
     ),
     (
         wgsl_text!("   let distance=reach+min(max(q.x,q.y),0.)-radius;\n"),
@@ -23777,10 +23777,10 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
     ),
     (
         wgsl_text!(
-            "let aa=max(select(1./viewport.z,max(dx,dy),radius<=0.),min(0.5,1./viewport.z));"
+            "let aa=max(select(length(slope),max(dx,dy),radius<=0.),min(0.5,1./viewport.z));"
         ),
         wgsl_text!(
-            "let aa=select(max(select(1./viewport.z,max(dx,dy),radius<=0.),min(0.5,1./viewport.z)),dx+dy,continuous);"
+            "let aa=select(max(select(length(slope),max(dx,dy),radius<=0.),min(0.5,1./viewport.z)),dx+dy,continuous);"
         ),
     ),
 ];
