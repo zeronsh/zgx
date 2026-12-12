@@ -387,3 +387,37 @@ fn a_box_taller_than_the_view_shows_as_the_webs_nearest() {
     assert!(ui.scroll_node_into_view(tall, down(RowAlign::Nearest)));
     assert_eq!(offset.get(), 450., "from above: its end at the bottom");
 }
+
+/// A range of a text scrolled into view (`Ui::scroll_text_into_view`, what
+/// AppKit's settable `AXVisibleCharacterRange` asks): the scroll view
+/// around it moves until those bytes show, not the text's whole box.
+#[test]
+fn a_range_of_a_text_scrolls_into_view() {
+    let mut ui = Ui::new(400., 300.);
+    let offset = ui.signal(0.);
+    let lines: Vec<String> = (0..20).map(|n| format!("line {n}")).collect();
+    let body = lines.join("\n");
+    let view = ui.mount(
+        scroll(offset.clone())
+            .w(200.)
+            .h(100.)
+            .child(text(body.clone()).id("body")),
+    );
+    ui.prepare_frame();
+    let body_node = view.find("body").unwrap();
+    let last = body.rfind("line 19").unwrap()..body.len();
+    ui.scroll_text_into_view(body_node, last.clone());
+    ui.prepare_frame();
+    assert!(offset.get() > 0., "it scrolled");
+    let shown = ui.scene.borrow().text_range_area(body_node, last).unwrap();
+    assert!(
+        shown.y >= 0. && shown.y + shown.height <= 100.,
+        "the last line shows in the view: {shown:?}"
+    );
+    // A range already showing leaves it.
+    let at = offset.get();
+    let near = body.find("line 18").unwrap()..body.find("line 19").unwrap();
+    ui.scroll_text_into_view(body_node, near);
+    ui.prepare_frame();
+    assert_eq!(offset.get(), at);
+}
