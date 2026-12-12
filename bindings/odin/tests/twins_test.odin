@@ -215,11 +215,15 @@ odin_views_draw_as_their_luau_twins :: proc(t: ^testing.T) {
 		os.remove(dir)
 	}
 	_ = os.write_entire_file(script, transmute([]u8)twin_script())
+	// Every twin compared, as drawn at 2x and with something on its page:
+	// a stage or a still that drew nothing would match its twin's nothing.
+	compared := 0
 	for twin in TWINS {
 		s, err := ui.video_stage({width = TWIN_W, height = TWIN_H, fps = TWIN_FPS, scale = 2, background = 0xffffffff}, twin.odin)
 		testing.expectf(t, err == "", "%s: the Odin view's stage: %s", twin.name, err)
 		if s == nil {continue}
 		w, h := ui.stage_pixel_size(s)
+		testing.expectf(t, w == 2 * TWIN_W && h == 2 * TWIN_H, "%s: the stage is %dx%d", twin.name, w, h)
 		mine := make([]u8, w * h * 4, context.temp_allocator)
 		if twin.frame > 0 {testing.expect_value(t, ui.stage_step_to(s, twin.frame), "")}
 		testing.expect_value(t, ui.stage_draw(s, mine), "")
@@ -233,12 +237,16 @@ odin_views_draw_as_their_luau_twins :: proc(t: ^testing.T) {
 		testing.expectf(t, tw == w && th == h, "%s: %dx%d in Odin, %dx%d in Luau", twin.name, w, h, tw, th)
 		if tw != w || th != h {continue}
 		// Every pixel, each channel within one level.
-		differ, worst := 0, 0
+		differ, worst, inked := 0, 0, 0
 		for i in 0 ..< len(mine) {
 			d := abs(int(mine[i]) - int(theirs[i]))
 			worst = max(worst, d)
 			if d > 1 {differ += 1}
+			if i % 4 != 3 && mine[i] != 0xff {inked += 1}
 		}
+		testing.expectf(t, inked > 0, "%s: the page is blank", twin.name)
 		testing.expectf(t, differ == 0, "%s: %d channels differ by more than 1 (by %d at most)", twin.name, differ, worst)
+		compared += 1
 	}
+	testing.expect_value(t, compared, len(TWINS))
 }
