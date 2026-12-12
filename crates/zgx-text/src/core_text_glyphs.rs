@@ -619,7 +619,8 @@ pub(crate) fn glyph_image_transformed(
         return None;
     }
     let face = fonts.get_font(key.font_id, key.font_weight)?;
-    if face.is_color() {
+    // Synthetic bold is swash's, stroked as Skia strokes it, turned or not.
+    if face.is_color() || swash_bold(&face, key) {
         return None;
     }
     let font = CACHE.with_borrow_mut(|cache| font_for(cache, fonts, &face, key))?;

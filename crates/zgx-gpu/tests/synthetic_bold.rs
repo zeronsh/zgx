@@ -91,3 +91,69 @@ fn bold_of_a_regular_face_is_stroked_as_chrome_strokes_it() {
         );
     }
 }
+
+/// A synthetic bold glyph under a transform (a turned or scaled text's,
+/// drawn in device space) is stroked as it is upright: Skia strokes it in
+/// the glyph's own space before the matrix takes it. Turned a quarter, it
+/// is as heavy as upright and gains what upright bold gains, its width the
+/// upright's height; scaled twice, it is four times as heavy. zgx drew it
+/// at the regular weight. (Windows draws turned text through DirectWrite.)
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn bold_under_a_transform_is_stroked_as_upright() {
+    use cosmic_text::{CacheKey, CacheKeyFlags, FontSystem, SwashCache, SwashImage, fontdb};
+    let mut db = fontdb::Database::new();
+    db.load_font_data(include_bytes!("../../../comparisons/fonts/DejaVuSans.ttf").to_vec());
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+    let id = fonts.db().faces().next().expect("DejaVu Sans").id;
+    let font = fonts.get_font(id, fontdb::Weight::NORMAL).expect("a font");
+    let glyph = font.as_swash().charmap().map('l');
+    let key = |flags: CacheKeyFlags| {
+        let flags = flags | CacheKeyFlags::DISABLE_HINTING;
+        CacheKey::new(id, glyph, SIZE, (0., 0.), fontdb::Weight::NORMAL, 0, flags).0
+    };
+    let regular = key(CacheKeyFlags::empty());
+    let bold = key(CacheKeyFlags::FAKE_BOLD.with_fake_bold_level(SIZE));
+    let ink = |image: &SwashImage| image.data.iter().map(|&a| f32::from(a)).sum::<f32>() / 255.;
+    let mut swash = SwashCache::new();
+    let mut upright = |key| swash.get_image_uncached(&mut fonts, key).expect("drawn");
+    let (upright_regular, upright_bold) = (upright(regular), upright(bold));
+    let mut turned = |key, matrix| {
+        zgx_gpu::text::glyph_image_transformed(&mut swash, &mut fonts, key, matrix, (0., 0.))
+            .expect("drawn")
+    };
+    // A quarter turn clockwise on screen (y down).
+    let quarter = [0., 1., -1., 0.];
+    let (turned_regular, turned_bold) = (turned(regular, quarter), turned(bold, quarter));
+    let gained = ink(&upright_bold) - ink(&upright_regular);
+    assert!(gained > 1., "upright bold gains ink: {gained:.2} pixels");
+    let turned_gained = ink(&turned_bold) - ink(&turned_regular);
+    assert!(
+        (turned_gained - gained).abs() < 0.1 * gained,
+        "turned a quarter, bold gains {turned_gained:.2} pixels of ink, {gained:.2} upright"
+    );
+    assert!(
+        (ink(&turned_bold) / ink(&upright_bold) - 1.).abs() < 0.03,
+        "turned a quarter, bold is as heavy: {:.2} pixels of ink, {:.2} upright",
+        ink(&turned_bold),
+        ink(&upright_bold)
+    );
+    assert!(
+        turned_bold
+            .placement
+            .width
+            .abs_diff(upright_bold.placement.height)
+            <= 1,
+        "turned a quarter, bold is as wide as it is tall upright: {} and {}",
+        turned_bold.placement.width,
+        upright_bold.placement.height
+    );
+    // Scaled twice: its stroke too, as the glyph's own.
+    let doubled = turned(bold, [2., 0., 0., 2.]);
+    assert!(
+        (ink(&doubled) / (4. * ink(&upright_bold)) - 1.).abs() < 0.04,
+        "scaled twice, bold is four times as heavy: {:.2} pixels of ink, {:.2} upright",
+        ink(&doubled),
+        ink(&upright_bold)
+    );
+}

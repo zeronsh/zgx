@@ -668,7 +668,11 @@ useStrokeForFakeBold`): shaping sets `CacheKeyFlags::FAKE_BOLD`, and
 36). swash emboldens by half the stroke on each side, centred; advances stay
 the face's. A glyph both bold and slanted is slanted first, then emboldened
 (`slanted_bold`), as Skia strokes in the glyph's local space, its skew in it
-(`SkScalerContext::internalGetPath`). A face's `bold` says whether it is bold at
+(`SkScalerContext::internalGetPath`). A glyph drawn through a transform
+(`swash_image_transformed`, a turned text's) is stroked the same way, in its
+own space at the key's size, and then taken through the matrix
+(`transformed_bold_image`), as Skia strokes before the matrix so the stroke
+is as wide under any transform. A face's `bold` says whether it is bold at
 the weight it is instanced at.
 
 ## Tab stops as Chrome's (zgx-cosmic-text 0.20.1)
