@@ -56,6 +56,8 @@ mod hinting_scale;
 mod inline_box_glyph;
 #[path = "../justify.rs"]
 mod justify;
+#[path = "../keep_words.rs"]
+mod keep_words;
 #[path = "../letter_spacing_fallback.rs"]
 mod letter_spacing_fallback;
 #[path = "../line_mark_selection.rs"]
@@ -66,14 +68,25 @@ mod low_density_text;
 mod nearest_weight;
 #[path = "../no_area_text.rs"]
 mod no_area_text;
+#[path = "../rich_rtl.rs"]
+mod rich_rtl;
+#[path = "../rtl_base_level.rs"]
+mod rtl_base_level;
 #[path = "../rtl_editors.rs"]
 mod rtl_editors;
+#[path = "../rtl_word_runs.rs"]
+mod rtl_word_runs;
 #[path = "../span_box.rs"]
 mod span_box;
 #[path = "../span_corners.rs"]
 mod span_corners;
 #[path = "../strike_scaled.rs"]
 mod strike_scaled;
+#[cfg(target_os = "macos")]
+#[path = "../synthetic_bold.rs"]
+mod synthetic_bold;
+#[path = "../tab_stops.rs"]
+mod tab_stops;
 #[path = "../text_scripts.rs"]
 mod text_scripts;
 #[path = "../text_selection.rs"]
