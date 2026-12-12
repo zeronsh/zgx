@@ -3,7 +3,9 @@
 //! over zgx-run's transport, built here as this crate's own (feature
 //! `socket`, on by default): `ws://` and `wss://`, each connection on a
 //! thread of its own that sleeps until the network or the app has
-//! something for it, its handlers called on the interface's thread.
+//! something for it, its handlers called on the interface's thread. In a
+//! browser none connects yet: each attempt fails, as Luau's `ui.socket`
+//! does there.
 use super::RawStr;
 use crate::{Runtime, bytes, compose::FreeFn};
 use std::{cell::RefCell, ffi::c_void, future::Future, pin::Pin, rc::Rc};
@@ -13,9 +15,18 @@ use zgx_script::{
     native::areas::reactive::spawn,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "../../../zgx-run/src/socket.rs"]
 #[allow(dead_code)]
 mod transport;
+#[cfg(target_arch = "wasm32")]
+mod transport {
+    use zgx_script::{Socket, SocketRequest};
+    /// Fails: no WebSockets in a browser yet.
+    pub(super) async fn start(_: SocketRequest, _: Socket) -> Result<(), String> {
+        Err("ui.socket: no WebSockets in a browser yet".into())
+    }
+}
 
 /// How a socket connects (`zgx_socket_open`): its URL; the subprotocols it
 /// asks for (`protocol_count` names); whether it opens again after it ends

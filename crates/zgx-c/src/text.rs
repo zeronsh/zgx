@@ -3,22 +3,25 @@
 //!
 //! Text laid out with no window (a drawing made into a picture, a text
 //! measured before it shows) is shaped in the system's fonts and those the
-//! app loaded.
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+//! app loaded. In a browser the page shapes and measures text, as Luau's
+//! there: no fonts of the app's own, and no pictures.
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Arc, Mutex};
+use std::{cell::RefCell, rc::Rc};
 
 /// The fonts the app loaded, each a file's bytes.
+#[cfg(not(target_arch = "wasm32"))]
 static FONTS: Mutex<Vec<Arc<[u8]>>> = Mutex::new(Vec::new());
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fonts() -> Vec<Arc<[u8]>> {
     FONTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn same(a: &[Arc<[u8]>], b: &[Arc<[u8]>]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Arc::ptr_eq(a, b))
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn each_font(fonts: &[Arc<[u8]>], mut install: impl FnMut(&zgx_gpu::text::FontData)) {
     for bytes in fonts {
         if let Ok(font) = zgx_gpu::text::FontData::new(bytes.clone()) {
@@ -28,13 +31,22 @@ fn each_font(fonts: &[Arc<[u8]>], mut install: impl FnMut(&zgx_gpu::text::FontDa
 }
 
 /// A scene in the fonts it was made with.
+#[cfg(not(target_arch = "wasm32"))]
 type Measuring = Option<(Vec<Arc<[u8]>>, Rc<RefCell<zgx::scene::Scene>>)>;
+#[cfg(not(target_arch = "wasm32"))]
 thread_local! {
     /// What text is measured in with no window: a scene with text
     /// services and nothing in it, made again as the app's fonts change.
     static MEASURING: RefCell<Measuring> = const { RefCell::new(None) };
 }
+/// A scene to measure text in with no window: in a browser one with no
+/// text services, as Luau's there (the page measures what it mounts).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn measuring() -> Rc<RefCell<zgx::scene::Scene>> {
+    Rc::new(RefCell::new(zgx::scene::Scene::new(1., 1.)))
+}
 /// A scene to measure text in with no window, in the app's fonts.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn measuring() -> Rc<RefCell<zgx::scene::Scene>> {
     let fonts = fonts();
     MEASURING.with_borrow_mut(|slot| {
@@ -60,9 +72,12 @@ pub(crate) fn measuring() -> Rc<RefCell<zgx::scene::Scene>> {
 /// after, never held while one draws, so pictures made on several threads
 /// draw at once. A picture that finds none in its fonts makes its own; one
 /// is kept.
+#[cfg(not(target_arch = "wasm32"))]
 type Raster = Option<(Vec<Arc<[u8]>>, zgx_gpu::text::CpuTextRaster)>;
+#[cfg(not(target_arch = "wasm32"))]
 static RASTER: Mutex<Raster> = Mutex::new(None);
 /// `f` given a rasterizer, in the system's and the app's fonts.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn with_raster<R>(f: impl FnOnce(&mut zgx_gpu::text::CpuTextRaster) -> R) -> R {
     let fonts = fonts();
     // Taken, not locked while `f` draws: locked, a big picture (seconds)
@@ -84,6 +99,7 @@ pub(crate) fn with_raster<R>(f: impl FnOnce(&mut zgx_gpu::text::CpuTextRaster) -
 }
 
 /// The largest font file `zgx_load_font` takes: what `FontData` reads.
+#[cfg(not(target_arch = "wasm32"))]
 const FONT_LIMIT: usize = 64 << 20;
 
 /// A TrueType or OpenType file's bytes (`len`, copied) shaping text from
@@ -95,6 +111,7 @@ const FONT_LIMIT: usize = 64 << 20;
 /// # Safety
 /// `bytes` is `len` bytes, live for the call; `family` and `why` may be
 /// called with `data` and `user` during it.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_load_font(
     bytes: *const u8,
@@ -115,6 +132,7 @@ pub unsafe extern "C" fn zgx_load_font(
 ///
 /// # Safety
 /// As [`zgx_load_font`]'s.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_replace_font(
     bytes: *const u8,
@@ -132,6 +150,7 @@ pub unsafe extern "C" fn zgx_replace_font(
 ///
 /// # Safety
 /// As [`zgx_load_font`]'s.
+#[cfg(not(target_arch = "wasm32"))]
 unsafe fn load_font(
     bytes: *const u8,
     len: usize,
@@ -183,6 +202,86 @@ unsafe fn load_font(
         }
     }
     true
+}
+
+/// In a browser, as Luau's `ui.load_font` there: the page's platform adds
+/// it, or says why not (it adds none yet).
+///
+/// # Safety
+/// As the desktop's.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_load_font(
+    bytes: *const u8,
+    len: usize,
+    family: Option<crate::platform::TextFn>,
+    why: Option<crate::platform::TextFn>,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    unsafe { web_font("load_font", bytes, len, family, why, data, user) }
+}
+
+/// In a browser, as `zgx_load_font` there: nothing it replaces is shaped
+/// yet.
+///
+/// # Safety
+/// As the desktop's.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_replace_font(
+    bytes: *const u8,
+    len: usize,
+    family: Option<crate::platform::TextFn>,
+    why: Option<crate::platform::TextFn>,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    unsafe { web_font("replace_font", bytes, len, family, why, data, user) }
+}
+
+/// A font the page's platform adds, as `ui.<call>` asks.
+///
+/// # Safety
+/// As [`zgx_load_font`]'s.
+#[cfg(target_arch = "wasm32")]
+unsafe fn web_font(
+    call: &str,
+    bytes: *const u8,
+    len: usize,
+    family: Option<crate::platform::TextFn>,
+    why: Option<crate::platform::TextFn>,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
+    // SAFETY: the caller's (each).
+    let fail = |e: &str| unsafe {
+        crate::media::told(why, data, user, &format!("ui.{call}: {e}"));
+        false
+    };
+    if bytes.is_null() || len == 0 {
+        return fail("no bytes");
+    }
+    // SAFETY: the caller's.
+    let bytes: std::sync::Arc<[u8]> =
+        std::sync::Arc::from(unsafe { std::slice::from_raw_parts(bytes, len) });
+    let Some(platform) = zgx_script::native::areas::reactive::platform() else {
+        return fail("no fonts are added here");
+    };
+    match platform.0.add_font(bytes) {
+        Ok(families) => {
+            for name in families {
+                if let Some(f) = family {
+                    // SAFETY: the caller's.
+                    unsafe { f(data, user, name.as_ptr(), name.len()) };
+                }
+            }
+            true
+        }
+        Err(e) => fail(&e),
+    }
 }
 
 /// Now, as a span's `fade_in` starts are written: milliseconds since the
