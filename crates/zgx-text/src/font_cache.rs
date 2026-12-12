@@ -23,12 +23,14 @@ use std::{
 /// with `FILE`.
 /// 3: macOS's PingFang, outside the font directories, is loaded too.
 /// 4: the environment fontdb reads and the generic families it chose.
-const FORMAT: &[u8] = b"zgx system fonts 4\n";
+/// 5: Linux's sans-serif as fontconfig resolves it (4 kept cosmic-text's
+/// Open Sans, seldom installed).
+const FORMAT: &[u8] = b"zgx system fonts 5\n";
 
 /// The cache file's name, one per format: apps built on zgx versions that
 /// read different formats keep a cache each, where with one file each
 /// rewrote what the other wrote and both loaded every font at every launch.
-const FILE: &str = "system-fonts-v4";
+const FILE: &str = "system-fonts-v5";
 
 /// How long another format's cache file (or one left half-written) stays
 /// unchanged before it is removed. An app on this format keeps its own file
@@ -191,9 +193,30 @@ pub fn set_desktop_sans_serif(family: Option<String>) {
     let _ = family;
 }
 
+/// The system's fonts read from their files, with Linux's sans-serif as
+/// fontconfig resolves it (`fontconfig_sans_serif`).
+fn loaded() -> FontSystem {
+    #[allow(unused_mut)]
+    let mut fonts = FontSystem::new();
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    {
+        let var = |name| std::env::var(name).ok();
+        let config = fontconfig_config(
+            var("FONTCONFIG_FILE"),
+            var("XDG_CONFIG_HOME"),
+            var("HOME"),
+            &mut Vec::new(),
+        );
+        if let Some(family) = fontconfig_sans_serif(&config, fonts.db()) {
+            fonts.db_mut().set_sans_serif_family(family);
+        }
+    }
+    fonts
+}
+
 fn cached_system_fonts() -> FontSystem {
     let Some(cache) = cache_file() else {
-        return FontSystem::new();
+        return loaded();
     };
     if let Some((fonts, files)) = std::fs::read(&cache)
         .ok()
@@ -202,7 +225,7 @@ fn cached_system_fonts() -> FontSystem {
         check_later(cache, files);
         return fonts;
     }
-    let mut fonts = FontSystem::new();
+    let mut fonts = loaded();
     if let Some(bytes) = encode(&mut fonts, &environment()) {
         // Written whole and renamed, so another process never reads half.
         let partial = cache.with_extension(format!("{}.partial", std::process::id()));
@@ -394,6 +417,36 @@ fn fontconfig_roots(
     roots: &mut Vec<PathBuf>,
     parents: &mut Vec<PathBuf>,
 ) {
+    let config = fontconfig_config(fontconfig_file, xdg_config_home, home.clone(), parents);
+    for dir in &config.dirs {
+        match dir.path.strip_prefix("~") {
+            Ok(rest) => {
+                if let Some(home) = &home {
+                    roots.push(Path::new(home).join(rest));
+                }
+            }
+            Err(_) => roots.push(dir.path.clone()),
+        }
+    }
+    if config.dirs.is_empty() {
+        roots.extend(["/usr/share/fonts/", "/usr/local/share/fonts/"].map(PathBuf::from));
+        if let Some(home) = &home {
+            roots.push(Path::new(home).join(".fonts"));
+            roots.push(Path::new(home).join(".local/share/fonts"));
+        }
+    }
+}
+
+/// fontconfig's configuration as fontdb 0.23's `load_fontconfig` reads it,
+/// with as `parents` every configuration file read, the directories holding
+/// them and the files it would have read had they existed.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+fn fontconfig_config(
+    fontconfig_file: Option<String>,
+    xdg_config_home: Option<String>,
+    home: Option<String>,
+    parents: &mut Vec<PathBuf>,
+) -> fontconfig_parser::FontConfig {
     let mut config = fontconfig_parser::FontConfig::default();
     if let Some(file) = fontconfig_file {
         parents.push(PathBuf::from(&file));
@@ -424,23 +477,37 @@ fn fontconfig_roots(
             parents.push(dir.to_owned());
         }
     }
-    for dir in &config.dirs {
-        match dir.path.strip_prefix("~") {
-            Ok(rest) => {
-                if let Some(home) = &home {
-                    roots.push(Path::new(home).join(rest));
-                }
-            }
-            Err(_) => roots.push(dir.path.clone()),
-        }
-    }
-    if config.dirs.is_empty() {
-        roots.extend(["/usr/share/fonts/", "/usr/local/share/fonts/"].map(PathBuf::from));
-        if let Some(home) = &home {
-            roots.push(Path::new(home).join(".fonts"));
-            roots.push(Path::new(home).join(".local/share/fonts"));
-        }
-    }
+    config
+}
+
+/// The installed family fontconfig gives sans-serif, as `fc-match
+/// sans-serif` does and Chrome draws CSS's `system-ui` in: each alias's
+/// preferred families in the order the configuration lists them (every one
+/// is put before the generic name, after those before it), the first with a
+/// face in `db`. fontdb takes the first family of the last alias, installed
+/// or not (FreeSans from Ubuntu's `69-unifont.conf`), and cosmic-text puts
+/// Open Sans over it; with neither installed, a text in sans-serif took any
+/// face of its weight: DejaVu Sans at 400 and 700 by the order of the faces,
+/// a serif or monospaced face at every other weight.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+fn fontconfig_sans_serif(
+    config: &fontconfig_parser::FontConfig,
+    db: &fontdb::Database,
+) -> Option<String> {
+    let installed = |name: &&String| {
+        db.faces()
+            .any(|face| face.families.iter().any(|(family, _)| family == *name))
+    };
+    config
+        .aliases
+        .iter()
+        .filter(|alias| {
+            alias.alias.eq_ignore_ascii_case("sans-serif")
+                || alias.alias.eq_ignore_ascii_case("sans serif")
+        })
+        .flat_map(|alias| &alias.prefer)
+        .find(installed)
+        .cloned()
 }
 
 /// Every path whose change could change the loaded faces: the font
@@ -623,12 +690,14 @@ fn decode(bytes: &[u8], env: &Environment) -> Option<(FontSystem, Stamps)> {
     if !input.0.is_empty() {
         return None;
     }
+    // After the font system's own defaults, which would replace them.
+    let mut fonts = FontSystem::new_with_db(db);
+    let db = fonts.db_mut();
     db.set_serif_family(generic[0]);
     db.set_sans_serif_family(generic[1]);
     db.set_cursive_family(generic[2]);
     db.set_fantasy_family(generic[3]);
     db.set_monospace_family(generic[4]);
-    let mut fonts = FontSystem::new_with_db(db);
     for (id, axis) in axes {
         fonts.set_weight_axis(id, axis);
     }
@@ -758,6 +827,81 @@ mod tests {
             fonts.db().family_name(&fontdb::Family::SansSerif),
             installed
         );
+    }
+
+    /// Sans-serif is the first installed family of those fontconfig's
+    /// aliases prefer for it, in the configuration's order (as `fc-match`'s
+    /// and Chrome's `system-ui`), and a text in it is drawn in that family at
+    /// every weight, not in another's face nearer its weight.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    #[test]
+    fn sans_serif_is_fontconfigs_first_installed_preference() {
+        use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping, Weight};
+        let dir = std::env::temp_dir().join(format!("zgx-fontconfig-sans-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let alias = |generic: &str, families: &[&str]| {
+            let families: String = families
+                .iter()
+                .map(|family| format!("<family>{family}</family>"))
+                .collect();
+            format!("<alias><family>{generic}</family><prefer>{families}</prefer></alias>")
+        };
+        let config = |name: &str, aliases: &[String]| {
+            let file = dir.join(name);
+            std::fs::write(
+                &file,
+                format!(
+                    "<?xml version=\"1.0\"?><fontconfig>{}</fontconfig>",
+                    aliases.concat()
+                ),
+            )
+            .unwrap();
+            fontconfig_config(
+                Some(file.to_string_lossy().into_owned()),
+                None,
+                None,
+                &mut Vec::new(),
+            )
+        };
+        // DejaVu Sans, and a family at 600 of the same file.
+        let mut db = fontdb::Database::new();
+        db.load_font_file(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../zgx-desktop/assets/DejaVuSans.ttf"
+        ))
+        .unwrap();
+        let mut other = db.faces().next().unwrap().clone();
+        other.families = vec![("Semibold Mono zgx".into(), other.families[0].1)];
+        other.weight = Weight::SEMIBOLD;
+        db.push_face_info(other);
+        let ordered = config(
+            "ordered.conf",
+            &[
+                alias("serif", &["Semibold Mono zgx"]),
+                alias("sans-serif", &["No Such Sans zgx"]),
+                alias("sans-serif", &["Absent Too zgx", "DejaVu Sans"]),
+                alias("sans-serif", &["Semibold Mono zgx"]),
+            ],
+        );
+        let family = fontconfig_sans_serif(&ordered, &db);
+        assert_eq!(family.as_deref(), Some("DejaVu Sans"));
+        let none = config("none.conf", &[alias("sans-serif", &["No Such Sans zgx"])]);
+        assert_eq!(fontconfig_sans_serif(&none, &db), None);
+        let mut fonts = FontSystem::new_with_db(db);
+        fonts.db_mut().set_sans_serif_family(family.unwrap());
+        let mut buffer = Buffer::new(&mut fonts, Metrics::new(15., 20.));
+        let attrs = Attrs::new()
+            .family(Family::SansSerif)
+            .weight(Weight::SEMIBOLD);
+        buffer.set_text("Weight 600", &attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut fonts, false);
+        let run = buffer.layout_runs().next().unwrap();
+        for glyph in run.glyphs {
+            let face = fonts.db().face(glyph.font_id).unwrap();
+            assert_eq!(face.families[0].0, "DejaVu Sans");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// As fontdb reads fontconfig's configuration: its directories, and as
@@ -918,6 +1062,16 @@ mod tests {
     #[test]
     fn a_decoded_cache_holds_the_loaded_faces() {
         let mut loaded = FontSystem::new();
+        // A family the load chose over the font system's default (Linux's
+        // from fontconfig) is the cache's too.
+        let first = loaded
+            .db()
+            .faces()
+            .next()
+            .map(|face| face.families[0].0.clone());
+        if let Some(family) = first {
+            loaded.db_mut().set_sans_serif_family(family);
+        }
         let env = environment();
         let Some(bytes) = encode(&mut loaded, &env) else {
             return; // No system fonts cache on this platform.
