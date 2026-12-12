@@ -16,8 +16,8 @@ unsure, everything runs.
   - A workspace package's files run the jobs that compile it (CRATE_JOBS,
     from the manifests: the jobs building the whole workspace, and those
     building a part of it that depends on the package); its tests, the jobs
-    that run them (TEST_JOBS), never perf. The Odin bindings run linux-odin,
-    and each script the jobs that run it.
+    that run them (TEST_JOBS), never perf. The Odin bindings run linux-odin
+    and linux-wasm, and each script the jobs that run it.
   - Anything else (vendor/, Cargo.*, CI itself, a file no rule knows) runs
     every job.
 
@@ -158,6 +158,8 @@ PART_JOBS = {
     "linux-wasm": [
         ("dev", "zgx-dom", ("audio-effects", "audio-vorbis", "audio-mp3", "audio-opus", "audio-streams")),
         ("dev", "zgx-audio", ("vorbis", "mp3", "opus", "hrtf")),
+        # C and Odin apps' library for the browser.
+        ("lib", "zgx-c", ()),
     ],
     "linux-gpu": [("dev", "zgx-gpu", ()), ("dev", "zgx-3d", ("gltf",)), ("dev", "zgx-video", ())],
     "linux-probes": [
@@ -186,22 +188,22 @@ CRATE_JOBS = {
     "crates/zgx": ALL,
     "crates/zgx-3d": WORKSPACE + ("linux-gpu", "linux-probes", "perf"),
     "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-probes", "linux-odin", "perf"),
-    "crates/zgx-c": WORKSPACE + ("linux-odin", "perf"),
-    "crates/zgx-components": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-c": WORKSPACE + ("linux-wasm", "linux-odin", "perf"),
+    "crates/zgx-components": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-desktop": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-dom": WORKSPACE + ("linux-wasm",),
-    "crates/zgx-fx": WORKSPACE + ("linux-gpu", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
+    "crates/zgx-fx": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
     "crates/zgx-ghostty-sys": WORKSPACE,
-    "crates/zgx-gpu": ALL,
+    "crates/zgx-gpu": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
     "crates/zgx-ladybird-sys": WORKSPACE,
-    "crates/zgx-module": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-module": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-module/fixture": WORKSPACE + ("perf",),
     "crates/zgx-module/fixture-typed": WORKSPACE + ("perf",),
     "crates/zgx-module/macros": WORKSPACE + ("perf",),
     "crates/zgx-run": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
     "crates/zgx-script": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-terminal": WORKSPACE + ("linux-probes", "linux-odin", "perf"),
-    "crates/zgx-text": ALL,
+    "crates/zgx-text": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
     "crates/zgx-video": WORKSPACE + ("linux-gpu", "perf"),
     "scripts/perf/fingerprint": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
 }
@@ -266,8 +268,9 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
     (LINUX + ("perf",), [".github/apt-install.sh"]),
     # Luau formatting.
     (("linux-lint",), ["stylua.toml", ".styluaignore"]),
-    # The Odin bindings: tested in linux-odin.
-    (("linux-odin",), ["bindings/**"]),
+    # The Odin bindings: tested in linux-odin, built for a page in
+    # linux-wasm.
+    (("linux-odin", "linux-wasm"), ["bindings/**"]),
 ]
 # What Chrome parity's scenes draw and lay out with, and its guard: a change
 # to one runs the guard, a step of linux-gpu (the `parity` output), when
@@ -295,6 +298,8 @@ SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
     (LINUX + ("windows",), ["scripts/windows_input.py", "scripts/windows_guard.py", "scripts/trust_servers.py"]),
     # The native probes: Linux's (linux-lint tests their list's core counts).
     (("linux-lint", "linux-probes"), ["scripts/linux_smokes.py", "scripts/platform_smoke.py"]),
+    # An Odin app in a page, in headless Chrome: linux-wasm runs it.
+    (("linux-wasm",), ["scripts/odin_web_smoke.py"]),
     (("linux-probes",), ["scripts/*_smoke.py"]),
     # The Odin package's install check and its tools: linux-odin runs them.
     (("linux-odin",), ["scripts/odin_*.sh"]),
@@ -311,7 +316,19 @@ def crate_jobs(metadata: dict, root: str) -> dict[str, tuple[str, ...]]:
     `root`) has it, following only enabled dependencies and features."""
     packages = {p["name"]: p for p in metadata["packages"]}
 
-    def enabled_closure(roots):
+    def on_target(dep: dict, wasm: bool) -> bool:
+        # A dependency for one side of wasm32 only (`[target.'cfg(target_arch
+        # = "wasm32")'.dependencies]` or `cfg(not(…))`'s) is built by the
+        # jobs on that side alone: the browser's job, linux-wasm, the one on
+        # wasm32's.
+        target = dep.get("target")
+        if target == 'cfg(target_arch = "wasm32")':
+            return wasm
+        if target == 'cfg(not(target_arch = "wasm32"))':
+            return not wasm
+        return True
+
+    def enabled_closure(roots, wasm: bool):
         visited: set[str] = set()
         enabled: dict[str, set[str]] = {}
         pending_weak: dict[str, set[str]] = {}
@@ -351,26 +368,26 @@ def crate_jobs(metadata: dict, root: str) -> dict[str, tuple[str, ...]]:
             pkg_name, feat, is_dev = queue.pop()
             pkg = packages[pkg_name]
             if is_dev:
-                for d in pkg["dependencies"]:
+                for d in (d for d in pkg["dependencies"] if on_target(d, wasm)):
                     if d.get("kind") == "dev" and not d.get("optional"):
                         add_pkg(d["name"], d.get("uses_default_features", True), tuple(d.get("features", ())))
                 continue
             if feat is None:
-                for d in pkg["dependencies"]:
+                for d in (d for d in pkg["dependencies"] if on_target(d, wasm)):
                     if d.get("kind") in (None, "build") and not d.get("optional"):
                         add_pkg(d["name"], d.get("uses_default_features", True), tuple(d.get("features", ())))
                 continue
             for item in pkg["features"].get(feat, ()):
                 if item.startswith("dep:"):
                     dep_key = item[4:]
-                    for d in pkg["dependencies"]:
+                    for d in (d for d in pkg["dependencies"] if on_target(d, wasm)):
                         if (d.get("rename") or d["name"]) == dep_key and d.get("kind") in (None, "build"):
                             add_pkg(d["name"], d.get("uses_default_features", True), tuple(d.get("features", ())))
                 elif "/" in item:
                     dep_key, sub_feat = item.split("/", 1)
                     weak = dep_key.endswith("?")
                     dep_key = dep_key.rstrip("?")
-                    for d in pkg["dependencies"]:
+                    for d in (d for d in pkg["dependencies"] if on_target(d, wasm)):
                         if (d.get("rename") or d["name"]) == dep_key and d.get("kind") in (None, "build"):
                             if weak and d.get("optional") and d["name"] not in visited:
                                 pending_weak.setdefault(d["name"], set()).add(sub_feat)
@@ -383,12 +400,12 @@ def crate_jobs(metadata: dict, root: str) -> dict[str, tuple[str, ...]]:
                 else:
                     if item in pkg["features"]:
                         enable_feature(pkg_name, item)
-                    for d in pkg["dependencies"]:
+                    for d in (d for d in pkg["dependencies"] if on_target(d, wasm)):
                         if (d.get("rename") or d["name"]) == item and d.get("kind") in (None, "build") and d.get("optional"):
                             add_pkg(d["name"], d.get("uses_default_features", True), tuple(d.get("features", ())))
         return visited
 
-    reach = {job: enabled_closure(roots) for job, roots in PART_JOBS.items()}
+    reach = {job: enabled_closure(roots, job == "linux-wasm") for job, roots in PART_JOBS.items()}
     out = {}
     for name, package in packages.items():
         directory = os.path.relpath(os.path.dirname(package["manifest_path"]), root).replace(os.sep, "/")
