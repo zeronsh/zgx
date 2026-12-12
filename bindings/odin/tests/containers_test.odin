@@ -456,3 +456,47 @@ a_named_tree_built_again_for_its_first_animation_keeps_what_it_holds :: proc(t: 
 	testing.expect(t, !ui.has_text(h, "page one") && !ui.has_text(h, "named 2"))
 	testing.expect(t, ui.has_text(h, "page two") && ui.has_text(h, "named 1"))
 }
+
+// CSS scroll containers, Chrome's numbers: a scroll is as large as what it
+// holds where nothing sizes it, shrinks with its siblings by their bases in
+// a column too short, and growing takes what is left; a long growing one
+// shrinks a fixed sibling unless it holds (`shrink(0)`).
+@(test)
+an_unsized_scroll_is_as_large_as_what_it_holds :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	fit, head, list, short, held, long, page := ui.ref(), ui.ref(), ui.ref(), ui.ref(), ui.ref(), ui.ref(), ui.ref()
+	ui.mount(h, ui.column({
+		ui.w(600),
+		ui.items(.Start),
+		ui.scroll({ui.ref(fit), ui.div({ui.w(120), ui.h(30)})}),
+		ui.column({ui.w(200), ui.h(200), ui.div({ui.ref(head), ui.h(40)}), ui.scroll({ui.ref(list), ui.div({ui.h(400)})})}),
+		ui.column({
+			ui.w(200),
+			ui.h(200),
+			ui.div({ui.h(40)}),
+			ui.scroll({ui.ref(short), ui.grow(1), ui.div({ui.h(20)})}),
+			ui.div({ui.h(30)}),
+		}),
+		ui.column({
+			ui.w(200),
+			ui.h(200),
+			ui.div({ui.ref(held), ui.h(40), ui.shrink(0)}),
+			ui.scroll({ui.ref(long), ui.grow(1), ui.div({ui.h(400)})}),
+		}),
+		ui.row({ui.w(300), ui.h(100), ui.div({ui.w(80)}), ui.scroll({ui.ref(page), ui.grow(1), ui.div({ui.h(300)})})}),
+	}))
+	near :: proc(a, b: f32) -> bool {return abs(a - b) < 0.01}
+	r, _ := ui.bounds(fit)
+	testing.expectf(t, r[2] == 120 && r[3] == 30, "fit %v", r)
+	a, _ := ui.bounds(head)
+	b, _ := ui.bounds(list)
+	testing.expectf(t, near(a[3], 18.18) && near(b[3], 181.82), "head %v list %v", a, b)
+	r, _ = ui.bounds(short)
+	testing.expectf(t, r[3] == 130, "short %v", r)
+	a, _ = ui.bounds(held)
+	b, _ = ui.bounds(long)
+	testing.expectf(t, a[3] == 40 && b[3] == 160, "held %v long %v", a, b)
+	r, _ = ui.bounds(page)
+	testing.expectf(t, r[2] == 220 && r[3] == 100, "page %v", r)
+}

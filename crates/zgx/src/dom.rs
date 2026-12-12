@@ -2232,7 +2232,9 @@ pub fn aria_role(role: Role) -> Option<&'static str> {
 
 /// The CSS every element of a kind starts from, before its styles: zgx's
 /// layout defaults, which are mostly CSS flexbox's. Elements also carry the
-/// stylesheet's base class (`zgx-dom`'s `BASE_CSS`).
+/// stylesheet's base class (`zgx-dom`'s `BASE_CSS`). A scroll view has no
+/// size of its own: a scroll container, as large as what it holds where
+/// nothing sizes it, as on the desktop.
 fn kind_css(kind: &ElementKind) -> &'static str {
     match kind {
         ElementKind::Box(Layout::Row) => "flex-direction:row;",
@@ -2241,10 +2243,10 @@ fn kind_css(kind: &ElementKind) -> &'static str {
         ElementKind::Button => "flex-direction:row;",
         ElementKind::Scroll {
             horizontal: false, ..
-        } => "overflow:hidden auto;width:320px;height:240px;",
+        } => "overflow:hidden auto;",
         ElementKind::Scroll {
             horizontal: true, ..
-        } => "flex-direction:row;overflow:auto hidden;width:320px;height:240px;",
+        } => "flex-direction:row;overflow:auto hidden;",
         ElementKind::Editor { .. } => "width:240px;",
         _ => "",
     }
