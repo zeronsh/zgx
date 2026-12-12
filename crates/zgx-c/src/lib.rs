@@ -116,6 +116,16 @@ pub unsafe extern "C" fn zgx_style_new(kind: u16, props: *const RawProp, len: us
     let styles = std::mem::take(zgx::style::Styled::styles_mut(&mut view));
     Box::into_raw(Box::new(styles)).cast()
 }
+/// A template made once from `tree` (`kind::TEMPLATE`).
+///
+/// # Safety
+/// As `zgx_view_build`'s, for the call.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_template_new(tree: *const RawTree) -> *mut c_void {
+    // SAFETY: the caller's.
+    Box::into_raw(Box::new(unsafe { zgx_script::native::Template::new(&*tree) })).cast()
+}
 /// Frees a style `zgx_style_new` made.
 ///
 /// # Safety

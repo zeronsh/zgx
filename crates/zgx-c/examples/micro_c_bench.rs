@@ -65,9 +65,21 @@ fn styled(style: u64) -> RawProp {
 }
 /// `STYLES=made`, read once as the bench starts: rows take styles made
 /// once (`zgx_style_new`) for what every row shares.
-static STYLES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STYLES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 fn styles_made() -> bool {
-    STYLES.load(std::sync::atomic::Ordering::Relaxed)
+    STYLES.load(std::sync::atomic::Ordering::Relaxed) == 1
+}
+/// `STYLES=template`: rows made from a template, given their holes.
+fn templated() -> bool {
+    STYLES.load(std::sync::atomic::Ordering::Relaxed) == 2
+}
+/// A template of `nodes` (`Tree::element`'s), made once.
+fn made_template(t: &mut Tree) -> u64 {
+    let raw = t.raw();
+    // SAFETY: the tree is live for the call.
+    let made = unsafe { zgx_c::zgx_template_new(&raw) } as u64;
+    t.clear();
+    made
 }
 impl Tree {
     fn new() -> Self {
@@ -126,6 +138,32 @@ impl Tree {
             kids_len: kids.len() as u32,
         });
         self.nodes.len() as u32 - 1
+    }
+    /// A row made from `template`: its texts (`str`, each `c` its node)
+    /// and `holes`.
+    fn templated(&mut self, template: u64, holes: &[RawProp]) {
+        let at = self.props.len() as u32;
+        self.props.push(prop(extra::TEMPLATE, tag::NUM, 0, template));
+        for s in &mut self.strings {
+            s.0 += 1;
+        }
+        self.props.extend_from_slice(&self.pending);
+        self.props.extend_from_slice(holes);
+        self.pending.clear();
+        self.nodes.push(RawNode {
+            kind: kind::TEMPLATE,
+            flags: 0,
+            props: at,
+            props_len: self.props.len() as u32 - at,
+            kids: 0,
+            kids_len: 0,
+        });
+    }
+    /// The last text's node in a template (`c`).
+    fn for_node(&mut self, node: u64) {
+        if let Some(last) = self.pending.last_mut() {
+            last.c = node;
+        }
     }
     fn raw(&mut self) -> RawTree {
         for &(at, start, len) in &self.strings {
@@ -221,6 +259,8 @@ struct Rows {
     label: String,
     /// The row's shared style, with `STYLES=made`.
     row: Option<u64>,
+    /// The row's template, with `STYLES=template`.
+    template: Option<u64>,
 }
 /// Row `index` of the fixed list, as an Odin row proc writes it.
 unsafe extern "C" fn fixed_row(data: *mut c_void, _: *mut c_void, index: u64, out: *mut RawTree) {
@@ -230,6 +270,17 @@ unsafe extern "C" fn fixed_row(data: *mut c_void, _: *mut c_void, index: u64, ou
     let derived = !rows.mark.is_null();
     let t = &mut rows.tree;
     t.clear();
+    if let Some(template) = rows.template {
+        t.str(extra::TEXT, fixed_label(index));
+        let bg = RawProp {
+            c: 1,
+            ..color(rows.bg, vlist::ROW_COLORS[index % 2])
+        };
+        t.templated(template, &[bg]);
+        // SAFETY: zgx's to write.
+        unsafe { *out = t.raw() };
+        return;
+    }
     let label = if derived {
         // The label as a text proc: the bench's `Rows`, and the row's index.
         let given = RawProp {
@@ -334,7 +385,23 @@ fn list_of_rows(ui: &mut zgx::widgets::Ui, mark: *const c_void) -> Scene {
         mark,
         label: String::new(),
         row,
+        template: None,
     });
+    if templated() {
+        let t = &mut rows.tree;
+        let label = t.element(kind::TEXT, &[], &[]);
+        t.element(
+            kind::ROW,
+            &[
+                yes(w_full),
+                num(h, FIXED_ROW),
+                num(px, 12.),
+                prop(items, tag::WORD, center, 0),
+            ],
+            &[label],
+        );
+        rows.template = Some(made_template(t));
+    }
     let data: *mut Rows = &mut *rows;
     let mut t = Tree::new();
     let list = t.element(
@@ -385,6 +452,8 @@ struct Chat {
     /// The shared styles of the author, time, head, body, image and row,
     /// with `STYLES=made`.
     made: Option<[u64; 6]>,
+    /// The row's template, with `STYLES=template`.
+    template: Option<u64>,
 }
 /// Row `index` of the measured list (`vlist_view::chat_row`), as an Odin
 /// row proc writes it.
@@ -395,6 +464,26 @@ unsafe extern "C" fn chat_row(data: *mut c_void, _: *mut c_void, index: u64, out
     let [w_full, px, py, gap, bg, h, color_, w] = chat.s;
     let t = &mut chat.tree;
     t.clear();
+    if let Some(template) = chat.template {
+        t.str(extra::TEXT, vlist::author(index));
+        t.str(extra::TEXT, vlist::time(index));
+        t.for_node(1);
+        t.str(extra::TEXT, vlist::text(index));
+        t.for_node(3);
+        let bg = RawProp {
+            c: 5,
+            ..color(bg, vlist::ROW_COLORS[index % 2])
+        };
+        let absent = RawProp {
+            c: 4,
+            ..prop(extra::ABSENT, tag::BOOL, 1, 0)
+        };
+        let holes = [bg, absent];
+        t.templated(template, &holes[..if vlist::has_image(index) { 1 } else { 2 }]);
+        // SAFETY: zgx's to write.
+        unsafe { *out = t.raw() };
+        return;
+    }
     if let Some([author, time, head, body, image, row]) = chat.made {
         t.str(extra::TEXT, vlist::author(index));
         let author = t.element(kind::TEXT, &[styled(author)], &[]);
@@ -486,7 +575,39 @@ fn measured_list(ui: &mut zgx::widgets::Ui) -> Scene {
         tree: Tree::new(),
         s,
         made,
+        template: None,
     });
+    if templated() {
+        let t = &mut chat.tree;
+        let author = t.element(kind::TEXT, &[color(color_, vlist::AUTHOR)], &[]);
+        let time = t.element(kind::TEXT, &[color(color_, vlist::MUTED)], &[]);
+        let head = t.element(
+            kind::ROW,
+            &[num(gap, 8.), num(h, vlist::LINE_HEIGHT)],
+            &[author, time],
+        );
+        let body = t.element(kind::TEXT, &[num(w, vlist::TEXT_WIDTH)], &[]);
+        let image = t.element(
+            kind::DIV,
+            &[
+                num(w, vlist::IMAGE.0),
+                num(h, vlist::IMAGE.1),
+                color(bg, vlist::IMAGE_COLOR),
+            ],
+            &[],
+        );
+        t.element(
+            kind::COLUMN,
+            &[
+                yes(w_full),
+                num(px, vlist::PAD.0),
+                num(py, vlist::PAD.1),
+                num(gap, vlist::GAP),
+            ],
+            &[head, body, image],
+        );
+        chat.template = Some(made_template(t));
+    }
     let data: *mut Chat = &mut *chat;
     let mut t = Tree::new();
     let list = t.element(
@@ -540,7 +661,11 @@ static IDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(f
 
 fn main() {
     STYLES.store(
-        std::env::var_os("STYLES").is_some_and(|v| v == "made"),
+        match std::env::var("STYLES").as_deref() {
+            Ok("made") => 1,
+            Ok("template") => 2,
+            _ => 0,
+        },
         std::sync::atomic::Ordering::Relaxed,
     );
     IDS.store(

@@ -88,6 +88,10 @@ pub mod kind {
     /// leave it, moved in, its state kept. Takes no properties or
     /// children; outside a wrap it is empty.
     pub const ORIGINAL: u16 = 7;
+    /// A tree made once ([`super::Template`], `extra::TEMPLATE`, first),
+    /// given what differs in it (its holes: each of its other properties,
+    /// `c` the template node it is for).
+    pub const TEMPLATE: u16 = 8;
     /// How many kinds an area has: area `n`'s are `n * AREA..` (the
     /// core's, these, area 0's; `areas`).
     pub const AREA: u16 = 64;
@@ -300,6 +304,10 @@ pub mod extra {
     /// rows that look alike share instead of each writing and reading its
     /// properties.
     pub const STYLE: u16 = 0xF017;
+    /// A [`kind::TEMPLATE`] node's template (`a`).
+    pub const TEMPLATE: u16 = 0xF018;
+    /// A template's hole: the node it is for (`c`) left out.
+    pub const ABSENT: u16 = 0xF019;
     /// The first area's first property: area `n`'s are `0xF000 + n * 0x100..`
     /// (`areas`).
     pub const AREA: u16 = 0xF100;
@@ -891,6 +899,23 @@ impl Plain<'_> {
     /// # Safety
     /// As [`build`]'s.
     unsafe fn made(&self, at: usize) -> View {
+        // SAFETY: the caller's.
+        unsafe { self.node(at) }
+    }
+    /// Node `at`'s view, with its children's, pushed onto `out`: made in
+    /// place there, where a view returned and then pushed would move twice.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    #[inline(never)]
+    unsafe fn made_into(&self, at: usize, out: &mut Vec<View>) {
+        // SAFETY: the caller's.
+        out.push(unsafe { self.node(at) });
+    }
+    /// # Safety
+    /// As [`build`]'s.
+    #[inline(always)]
+    unsafe fn node(&self, at: usize) -> View {
         let (raw, props, kids) = (&self.nodes[at], self.props, self.kids);
         if raw.flags & (flag::AREA | flag::NAMED) != 0 {
             if raw.flags & flag::AREA != 0 {
@@ -913,6 +938,12 @@ impl Plain<'_> {
             // SAFETY: the caller's.
             kind::LIST => unsafe { list_of(own) },
             kind::COLUMN => column(),
+            kind::TEMPLATE if own.first().is_some_and(|p| p.prop == extra::TEMPLATE) => {
+                // SAFETY: the caller's: a template `template_new` made.
+                let template = unsafe { &*(own[0].a as usize as *const Template) };
+                // SAFETY: the caller's.
+                return unsafe { template.made(template.nodes.len() - 1, &own[1..]) };
+            }
             // SAFETY: the caller's.
             _ => return unsafe { self.rare(at) },
         };
@@ -966,25 +997,17 @@ impl Plain<'_> {
             }
         }
         let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
-        match kids.get(range).unwrap_or(&[]) {
-            [] => {}
-            &[kid] => {
+        let kids = kids.get(range).unwrap_or(&[]);
+        if !kids.is_empty() {
+            // Each child made in place in the view's own children: through
+            // `child`, the view (hundreds of bytes) would move in and out.
+            let into = view.children_mut();
+            into.reserve_exact(kids.len());
+            for &kid in kids {
                 if (kid as usize) < at {
                     // SAFETY: the caller's.
-                    view = view.child(unsafe { self.made(kid as usize) });
+                    unsafe { self.made_into(kid as usize, into) };
                 }
-            }
-            // Made into one vector the view takes whole: through `child`,
-            // the view (hundreds of bytes) would move in and out for each.
-            several => {
-                let mut made = Vec::with_capacity(several.len());
-                for &kid in several {
-                    if (kid as usize) < at {
-                        // SAFETY: the caller's.
-                        made.push(unsafe { self.made(kid as usize) });
-                    }
-                }
-                view = view.children_vec(made);
             }
         }
         view
@@ -1011,6 +1034,107 @@ impl Plain<'_> {
         };
         // SAFETY: the caller's.
         unsafe { made::<false>(&tree, at) }
+    }
+}
+
+/// A tree made once, for trees that differ from it only in a few values
+/// (a list's rows) to be made from: each node's kind, the style its own
+/// properties made, and its children.
+#[doc(hidden)]
+pub struct Template {
+    nodes: Vec<(u16, zgx::style::Styles, Vec<u32>)>,
+}
+impl Template {
+    /// # Safety
+    /// As [`build`]'s.
+    #[doc(hidden)]
+    pub unsafe fn new(raw: &RawTree) -> Self {
+        // SAFETY: the caller's.
+        let tree = unsafe { Plain::of(raw) };
+        let nodes = tree
+            .nodes
+            .iter()
+            .map(|node| {
+                let own = tree
+                    .props
+                    .get(node.props as usize..(node.props + node.props_len) as usize)
+                    .unwrap_or(&[]);
+                let kids = tree
+                    .kids
+                    .get(node.kids as usize..(node.kids + node.kids_len) as usize)
+                    .unwrap_or(&[])
+                    .to_vec();
+                let one = RawNode {
+                    props: 0,
+                    kids: 0,
+                    kids_len: 0,
+                    ..*node
+                };
+                let single = RawTree {
+                    nodes: &one,
+                    nodes_len: 1,
+                    props: own.as_ptr(),
+                    props_len: own.len(),
+                    kids: std::ptr::null(),
+                    kids_len: 0,
+                };
+                // SAFETY: the caller's.
+                let mut view = unsafe { build(&single) };
+                (node.kind, std::mem::take(view.styles_mut()), kids)
+            })
+            .collect();
+        Self { nodes }
+    }
+    /// Node `at`, with `holes` for its own.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    unsafe fn made(&self, at: usize, holes: &[RawProp]) -> View {
+        let (kind, styles, kids) = &self.nodes[at];
+        let mut view = match *kind {
+            kind::ROW => row(),
+            kind::TEXT => match holes
+                .iter()
+                .find(|p| p.c == at as u64 && p.prop == extra::TEXT)
+            {
+                // SAFETY: the caller's.
+                Some(p) => unsafe { text_of(std::slice::from_ref(p)) },
+                None => text(""),
+            },
+            kind::BUTTON => button(),
+            _ => column(),
+        };
+        *view.styles_mut() = styles.clone();
+        for p in holes {
+            if p.c == at as u64
+                && let Some(&prop) = Prop::ALL.get(p.prop as usize)
+                && let Some(lit) = lit(p)
+            {
+                apply(view.styles_mut(), prop, &lit);
+            }
+        }
+        let absent =
+            |kid: u32| holes.iter().any(|p| p.prop == extra::ABSENT && p.c == u64::from(kid));
+        match kids.as_slice() {
+            [] => {}
+            &[kid] => {
+                if !absent(kid) {
+                    // SAFETY: the caller's.
+                    view = view.child(unsafe { self.made(kid as usize, holes) });
+                }
+            }
+            several => {
+                let mut made = Vec::with_capacity(several.len());
+                for &kid in several {
+                    if !absent(kid) {
+                        // SAFETY: the caller's.
+                        made.push(unsafe { self.made(kid as usize, holes) });
+                    }
+                }
+                view = view.children_vec(made);
+            }
+        }
+        view
     }
 }
 
