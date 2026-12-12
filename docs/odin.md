@@ -101,13 +101,16 @@ zgx serve site                   # then open http://127.0.0.1:8000
 ```
 
 `zgx serve` (zgx-script's CLI) serves the folder to this machine alone
-(`--host` to be reached from elsewhere, `--port` for another port) and
+(`--host` to be reached from elsewhere, which it warns of: the app's files
+are then readable from the network; `--port` for another port) and
 follows the app's folder the page was built from (its `files.js` names it;
 `--app` names another) as it's saved, as `zgx run` follows a Luau app's:
 the system says when a file changes, so nothing polls. Each change goes to
 the page as a server-sent event (`/__zgx/changes`), and the changed files
 come from `/__zgx/files/`. A page knows it is served so: each HTML page
-goes out with `globalThis.zgxServe` set first. A changed Odin
+goes out with `globalThis.zgxServe` set first. Nothing outside the site
+and the app's folder is served: not `..` (nor `%2e%2e`), not an absolute
+path, and not a link leading out of them. A changed Odin
 source isn't sent, since the page can't rebuild it: build again and reload
 the page. Any static server serves the folder too, without following.
 

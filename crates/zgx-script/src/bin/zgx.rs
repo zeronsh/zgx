@@ -661,6 +661,9 @@ fn serve(args: Vec<String>) -> ExitCode {
     match zgx_script::serve::start(options) {
         Ok(server) => {
             println!("zgx serve: http://{}/", server.address());
+            if let Some(warning) = zgx_script::serve::exposed(server.address()) {
+                eprintln!("{warning}");
+            }
             match server.app() {
                 Some(app) => println!("zgx serve: following {}", app.display()),
                 None => println!(
