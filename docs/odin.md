@@ -82,8 +82,12 @@ odin run bindings/odin/examples/tasks \
 ```
 
 Odin's own tests drive an app headless, with no window: `ui.headless`,
-`ui.mount`, then `ui.click`, `ui.type_text`, `ui.press_key`, `ui.has_text`
-and `ui.bounds` (`bindings/odin/tests`, run with `odin test`).
+`ui.mount`, then `ui.click`, `ui.type_text`, `ui.press_key`, `ui.drag_to`,
+`ui.drag_out` (let go outside the window: a tab torn off), `ui.has_text`
+and `ui.bounds` (`bindings/odin/tests`, run with `odin test`). What needs a
+running app (windows opened and closed, a page's and a session's events)
+is `bindings/odin/tests/app`, a program of its own that `run.sh` builds
+and runs offscreen.
 
 ## The library
 
@@ -166,7 +170,11 @@ What's the same:
   keep their elements as their items move. `ui.each` builds every row, for
   short lists.
 - **Handlers** are Odin procs, with a value or a pointer to pass them
-  (`ui.on_click(add_one, count)`, `ui.on_click(open, &item)`).
+  (`ui.on_click(add_one, count)`, `ui.on_click(open, &item)`). A
+  component's procs (a tree's, a data grid's, a calendar's, a time field's
+  or a command palette's) and what `show`, `switch_view`, `disclosure` and
+  `accordion` build run with `context.user_ptr` set to the `data` it was
+  given, so two trees or grids can share their procs.
 - **Overlays, text, media, sound, 3D, video, windows**: the same elements
   and props (`ui.modal`, `ui.menu`, `ui.tooltip`, `ui.rich`,
   `ui.markdown_view`, `ui.t`, `ui.canvas`, `ui.scene3d`, `ui.window`, …).

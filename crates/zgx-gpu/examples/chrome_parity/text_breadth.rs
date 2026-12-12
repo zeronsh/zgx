@@ -58,9 +58,6 @@ impl Face {
 #[derive(Clone, Copy, Default)]
 struct Block {
     align: Option<TextAlign>,
-    /// CSS's `text-align: justify`, which zgx has no word for: zgx's side
-    /// starts its lines at the left.
-    justify: bool,
     rtl: bool,
     lang: Option<&'static str>,
     /// Tabs and spaces kept (`white-space: pre-wrap`).
@@ -105,12 +102,22 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
         }
     }
     // A named family ends in a generic one, as a page's does: what it lacks
-    // is the browser's fallback from there.
+    // is the browser's fallback from there. On Linux first the system's
+    // face, as zgx-dom writes it (`dom.rs`) and zgx falls back: DejaVu Sans,
+    // Chrome's `system-ui` there, where its `sans-serif` is Arial (Liberation
+    // Sans) and draws emoji in colour where DejaVu's are black. On macOS
+    // `system-ui` is SF, where zgx's text falls back as Chrome's
+    // `sans-serif` (Helvetica) does (text_scripts_mixed 0.00 to 3.1).
     if face.family.is_some() {
-        family.push_str(",sans-serif");
+        family.push_str(if cfg!(target_os = "linux") {
+            ",system-ui,sans-serif"
+        } else {
+            ",sans-serif"
+        });
     }
     let mut style = format!(
-        "position:absolute;left:{x}px;top:{y}px;width:{w}px;font:{}{} {}px/{}px {family};color:{}",
+        // zgx breaks a word too long for its line, as zgx-dom writes it.
+        "position:absolute;left:{x}px;top:{y}px;width:{w}px;overflow-wrap:anywhere;font:{}{} {}px/{}px {family};color:{}",
         if face.italic { "italic " } else { "" },
         face.weight,
         face.size,
@@ -125,9 +132,6 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
         // CSS's word is the variant's (`Start`: `start`).
         let name = format!("{align:?}").to_lowercase();
         let _ = write!(style, ";text-align:{name}");
-    }
-    if block.justify {
-        style.push_str(";text-align:justify");
     }
     if block.rtl {
         v = v.direction(Direction::Rtl);
@@ -559,7 +563,7 @@ pub(super) fn scenes() -> Vec<Scene> {
                     PARAGRAPH,
                     geist(13., 400),
                     Block {
-                        justify: true,
+                        align: Some(TextAlign::Justify),
                         ..Block::default()
                     },
                 ),
@@ -570,7 +574,7 @@ pub(super) fn scenes() -> Vec<Scene> {
                     PARAGRAPH,
                     system(13., 400),
                     Block {
-                        justify: true,
+                        align: Some(TextAlign::Justify),
                         ..Block::default()
                     },
                 ),
