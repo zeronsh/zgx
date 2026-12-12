@@ -60,6 +60,9 @@ pub struct Font {
     /// its axis reaches. Text asking more than 500 of a face that isn't is
     /// emboldened (`CacheKeyFlags::FAKE_BOLD`).
     pub(crate) bold: bool,
+    /// zgx: `CacheKeyFlags::SYSTEM_FACE` for a face from a file, none for
+    /// one from bytes, each glyph's flags given it as it's shaped.
+    pub(crate) face_flags: crate::CacheKeyFlags,
     /// zgx: whether it has an optical size axis (`opsz`).
     optical: bool,
     /// zgx: whether its advances follow the size by a tracking table
@@ -396,6 +399,11 @@ impl Font {
             data: FontData::new(Blob::new(data), info.index),
             italic_or_oblique: info.style == Style::Italic || info.style == Style::Oblique,
             bold,
+            face_flags: match info.source {
+                fontdb::Source::Binary(_) => crate::CacheKeyFlags::empty(),
+                #[cfg(feature = "std")]
+                _ => crate::CacheKeyFlags::SYSTEM_FACE,
+            },
         })
     }
 }

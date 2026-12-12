@@ -43,6 +43,11 @@ bitflags::bitflags! {
         /// (five bits): the stroke's share of the size goes from 1/24 to
         /// 1/32 across it (`fake_bold_ratio`).
         const FAKE_BOLD_LEVEL = 0b11111 << 10;
+        /// zgx: the glyph's face is the system's (a font file, not bytes an
+        /// app gave), set by shaping: Chrome on Linux rounds a system
+        /// font's ascent and descent as for one placed within the pixel,
+        /// a web font's not (zgx-text's `Baselines`). Rasterizers ignore it.
+        const SYSTEM_FACE = 1 << 15;
     }
 }
 

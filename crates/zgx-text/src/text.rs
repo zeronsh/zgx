@@ -2004,14 +2004,16 @@ pub struct Baselines {
     set: bool,
 }
 /// What `Baselines` last worked out, for lines of `height` with the baseline
-/// `offset` below their top at `scale`, their heights `set` or not: a line's
-/// baseline, `less` above its own, `above` device pixels lower.
+/// `offset` below their top at `scale`, their heights `set` or not, in a
+/// system face or not (`lends`): a line's baseline, `less` above its own,
+/// `above` device pixels lower.
 #[derive(Clone, Copy)]
 struct Placed {
     height: f32,
     offset: f32,
     scale: f32,
     set: bool,
+    lends: bool,
     less: f32,
     above: f32,
 }
@@ -2020,7 +2022,7 @@ const KEPT: usize = 4;
 thread_local! {
     static PLACED: [std::cell::Cell<Placed>; KEPT] = const {
         [const {
-            std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., set: false, less: 0., above: 0. })
+            std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., set: false, lends: false, less: 0., above: 0. })
         }; KEPT]
     };
 }
@@ -2058,20 +2060,37 @@ impl Baselines {
     ) -> f32 {
         let offset = run.line_y - run.line_top;
         let kept = self.kept;
-        if run.line_height != kept.height || offset != kept.offset || scale != kept.scale {
-            self.place(run.line_height, offset, runs.strut(), scale);
+        // A line in a system face (its first glyph's: an empty line as the
+        // one before), whose descent rounded down lends the ascent a pixel
+        // (`device_ascent_descent`): Linux alone.
+        let lends = cfg!(target_os = "linux")
+            && run.glyphs.first().map_or(kept.lends, |glyph| {
+                glyph
+                    .cache_key_flags
+                    .contains(cosmic_text::CacheKeyFlags::SYSTEM_FACE)
+            });
+        if run.line_height != kept.height
+            || offset != kept.offset
+            || scale != kept.scale
+            || lends != kept.lends
+        {
+            self.place(run.line_height, offset, runs.strut(), scale, lends);
         }
         baseline(run.line_y - self.kept.less, self.kept.above, scale)
     }
     #[cold]
     #[inline(never)]
-    fn place(&mut self, height: f32, offset: f32, strut: [f32; 3], scale: f32) {
+    fn place(&mut self, height: f32, offset: f32, strut: [f32; 3], scale: f32, lends: bool) {
         PLACED.with(|placed| {
             // One placed before (not the last: `of` checked it), swapped
             // with the last.
             for kept in &placed[1..] {
                 let p = kept.get();
-                if p.height == height && p.offset == offset && p.scale == scale && p.set == self.set
+                if p.height == height
+                    && p.offset == offset
+                    && p.scale == scale
+                    && p.set == self.set
+                    && p.lends == lends
                 {
                     kept.set(placed[0].get());
                     placed[0].set(p);
@@ -2079,7 +2098,7 @@ impl Baselines {
                     return;
                 }
             }
-            self.work_out(height, offset, strut, scale);
+            self.work_out(height, offset, strut, scale, lends);
             for i in (1..KEPT).rev() {
                 placed[i].set(placed[i - 1].get());
             }
@@ -2087,7 +2106,7 @@ impl Baselines {
         });
     }
     /// The placement for lines of `height`, their baseline `offset` below
-    /// their top, at `scale`, from their strut.
+    /// their top, at `scale`, from their strut (in a system face: `lends`).
     #[inline(always)]
     fn work_out(
         &mut self,
@@ -2095,12 +2114,13 @@ impl Baselines {
         offset: f32,
         [ascent, descent, strut_height]: [f32; 3],
         scale: f32,
+        lends: bool,
     ) {
         let (less, above) = match strut_height > 0. {
             // As the fork centres it (`LayoutRunIter`), so a line of text
             // alone is exactly there.
             true => {
-                let (a, d) = (round_px(ascent * scale), round_px(descent * scale));
+                let (a, d) = device_ascent_descent(ascent, descent, scale, lends);
                 let above = match !self.set && strut_height == round_px(ascent) + round_px(descent)
                 {
                     true => a,
@@ -2115,10 +2135,29 @@ impl Baselines {
             offset,
             scale,
             set: self.set,
+            lends,
             less,
             above,
         };
     }
+}
+/// A strut's `ascent` and `descent` in whole device pixels at `scale`, as
+/// Blink rounds a font's (`FontMetrics::AscentDescentWithHacks`): each to the
+/// nearest, and where its render style places glyphs within the pixel, a
+/// descent rounded down takes a pixel from the ascent, so a line's baseline
+/// sits a pixel higher in it. Chrome on Linux asks fontconfig that style of
+/// a system font, which places them so at a device scale above 1 (not at
+/// 1x), and gives a web font the renderer's own, which doesn't: `lends`, a
+/// system face on Linux. DejaVu Sans at 13 px is 24 and 6 at 2x unadjusted
+/// (its descent 6.13), Chrome's 23 and 7; Geist from bytes at 11 px stays
+/// 20 and 6 (its descent 6.49).
+#[inline(always)]
+fn device_ascent_descent(ascent: f32, descent: f32, scale: f32, lends: bool) -> (f32, f32) {
+    let (a, d) = (round_px(ascent * scale), round_px(descent * scale));
+    if lends && scale > 1. && d < descent * scale && a >= 1. {
+        return (a - 1., d + 1.);
+    }
+    (a, d)
 }
 thread_local! {
     /// The phase lines are placed for (`begin_line_phase`), in 64ths of a
@@ -3057,6 +3096,46 @@ mod visual_line_tests {
 mod line_height_tests {
     use super::*;
     use zgx::text_layout::{FontStyle, LineHeight, TextLayout, TextPosition};
+
+    /// On Linux at a device scale, a line in a system face (a font file)
+    /// whose descent rounds down there lends its ascent's last pixel, as
+    /// Blink does for a font fontconfig places within the pixel: DejaVu Sans
+    /// at 13 px (ascent 12.067, descent 3.066) puts its baseline 23 device
+    /// pixels below a normal line's top at 2x, not 24. The same face from
+    /// bytes (an app's font, as Chrome's web font) doesn't, nor at 12 px
+    /// (its descent 5.66 at 2x, rounding up) or at 1x.
+    #[test]
+    fn a_system_face_descent_rounded_down_lends_the_ascent_a_pixel_on_linux() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../zgx-desktop/assets/DejaVuSans.ttf"
+        );
+        let mut db = cosmic_text::fontdb::Database::new();
+        let named = |db: &mut cosmic_text::fontdb::Database, family: &str| {
+            let mut face = db.faces().last().expect("DejaVu Sans").clone();
+            face.families = vec![(family.into(), face.families[0].1)];
+            db.push_face_info(face);
+        };
+        db.load_font_file(path).expect("DejaVu Sans's file");
+        named(&mut db, "zgx test system");
+        db.load_font_data(std::fs::read(path).expect("DejaVu Sans's file"));
+        named(&mut db, "zgx test app");
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut baseline = |family: &str, size: f32, scale: f32| {
+            let font = FontStyle {
+                family: zgx::text_layout::FontFamily::Named(family.into()),
+                ..Default::default()
+            };
+            ShapedText::with_font(&mut fonts, "Thirteen", size, None, &font).drawn_baselines(scale)
+                [0]
+        };
+        let lent = if cfg!(target_os = "linux") { 23. } else { 24. };
+        assert_eq!(baseline("zgx test system", 13., 2.), lent);
+        assert_eq!(baseline("zgx test app", 13., 2.), 24.);
+        assert_eq!(baseline("zgx test system", 12., 2.), 22.);
+        assert_eq!(baseline("zgx test system", 13., 1.), 12.);
+        assert_eq!(baseline("zgx test app", 13., 1.), 12.);
+    }
 
     #[test]
     fn explicit_pitch_matches_carets_hit_selection_and_trailing_empty_line() {
