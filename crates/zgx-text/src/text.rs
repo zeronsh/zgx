@@ -1208,6 +1208,9 @@ impl ShapedText {
                 return Some(Rect::new(0., run.line_top, 1., run.line_height));
             }
             let mut has_real = false;
+            // Glyph by glyph, as most clusters are one: a cluster's extent
+            // (`cluster_around`) is taken only for the one the cursor is in,
+            // the same for each of its glyphs.
             for glyph in run.glyphs {
                 if glyph.metadata == usize::MAX {
                     continue;
@@ -1218,6 +1221,7 @@ impl ShapedText {
                 if cursor.byte_index < start || cursor.byte_index > end {
                     continue;
                 }
+                let (x, w, rtl) = cluster_around(run.glyphs, glyph);
                 let cluster = &self.text[start..end];
                 let count = cluster.graphemes(true).count().max(1);
                 let before = cluster
@@ -1225,10 +1229,10 @@ impl ShapedText {
                     .filter(|(i, _)| start + i < cursor.byte_index)
                     .count();
                 let fraction = before as f32 / count as f32;
-                let x = if glyph.level.is_rtl() {
-                    glyph.x + glyph.w * (1. - fraction)
+                let x = if rtl {
+                    x + w * (1. - fraction)
                 } else {
-                    glyph.x + glyph.w * fraction
+                    x + w * fraction
                 };
                 let rect = Rect::new(x, run.line_top, 1., run.line_height);
                 if (cursor.byte_index == start && cursor.affinity == Affinity::After)
@@ -1259,17 +1263,9 @@ impl ShapedText {
         let mut before: Option<(usize, Rect)> = None;
         for run in self.buffer.layout_runs() {
             let offset = self.line_offsets[run.line_i];
-            for glyph in run.glyphs {
-                if glyph.metadata == usize::MAX {
-                    continue;
-                }
-                let end = offset + glyph.end;
+            for (_, end, x, w, rtl) in clusters_of(run.glyphs, offset) {
                 if end <= byte_index && before.is_none_or(|(at, _)| end >= at) {
-                    let x = if glyph.level.is_rtl() {
-                        glyph.x
-                    } else {
-                        glyph.x + glyph.w
-                    };
+                    let x = if rtl { x } else { x + w };
                     before = Some((end, Rect::new(x, run.line_top, 1., run.line_height)));
                 }
             }
@@ -1317,6 +1313,80 @@ impl ShapedText {
 /// Where `range` of `text` lies in `runs` (of lines starting at
 /// `line_starts`): visual rectangles, disjoint spans for mixed-direction
 /// text, an empty line in it a little wide at `empty_x` of its offset.
+/// A line's glyphs as the clusters they draw, in visual order: each one's
+/// bytes in the text (its line's start at `offset`), left, width and whether
+/// it runs right to left. One however many glyphs draw it, from the left of
+/// its leftmost to the right of its rightmost: Devanagari's vowel sign ि is
+/// drawn before the consonant it follows, so the caret before "हि" is at
+/// the sign's left, as a browser's is, not the consonant's. Synthetic
+/// ellipsis glyphs (`metadata == usize::MAX`), whose bytes are not the
+/// text's, are left out.
+fn clusters_of(
+    glyphs: &[cosmic_text::LayoutGlyph],
+    offset: usize,
+) -> impl Iterator<Item = (usize, usize, f32, f32, bool)> + '_ {
+    let mut glyphs = glyphs
+        .iter()
+        .filter(|g| g.metadata != usize::MAX)
+        .peekable();
+    std::iter::from_fn(move || {
+        let first = glyphs.next()?;
+        let (mut left, mut right) = (first.x, first.x + first.w);
+        while let Some(next) = glyphs.next_if(|g| g.start == first.start && g.end == first.end) {
+            left = left.min(next.x);
+            right = right.max(next.x + next.w);
+        }
+        Some((
+            offset + first.start,
+            offset + first.end,
+            left,
+            right - left,
+            first.level.is_rtl(),
+        ))
+    })
+}
+
+/// The cluster `glyph` (one of `glyphs`) is in, as `clusters_of` gives
+/// it: its left, width and whether it runs right to left. Out of line:
+/// `caret` asks it only of the cluster the cursor is in, and keeps its loop
+/// over the rest as it was. A glyph alone, as most are, is answered by its
+/// neighbours alone (`merged_cluster` for the rest).
+#[inline(never)]
+fn cluster_around(
+    glyphs: &[cosmic_text::LayoutGlyph],
+    glyph: &cosmic_text::LayoutGlyph,
+) -> (f32, f32, bool) {
+    let at = (std::ptr::from_ref(glyph).addr() - glyphs.as_ptr().addr())
+        / size_of::<cosmic_text::LayoutGlyph>();
+    let same = |g: &cosmic_text::LayoutGlyph| {
+        g.start == glyph.start && g.end == glyph.end && g.metadata != usize::MAX
+    };
+    let before = at.checked_sub(1).and_then(|i| glyphs.get(i));
+    if !before.is_some_and(same) && !glyphs.get(at + 1).is_some_and(same) {
+        return (glyph.x, glyph.w, glyph.level.is_rtl());
+    }
+    merged_cluster(glyphs, at, same)
+}
+
+/// `cluster_around`'s cluster of more glyphs than one, `glyphs[at]`'s
+/// neighbours that are `same`.
+#[cold]
+#[inline(never)]
+fn merged_cluster(
+    glyphs: &[cosmic_text::LayoutGlyph],
+    at: usize,
+    same: impl Fn(&cosmic_text::LayoutGlyph) -> bool,
+) -> (f32, f32, bool) {
+    let glyph = &glyphs[at];
+    let (mut left, mut right) = (glyph.x, glyph.x + glyph.w);
+    let before = glyphs[..at].iter().rev().take_while(|g| same(g));
+    for g in before.chain(glyphs[at + 1..].iter().take_while(|g| same(g))) {
+        left = left.min(g.x);
+        right = right.max(g.x + g.w);
+    }
+    (left, right - left, glyph.level.is_rtl())
+}
+
 pub(crate) fn selection_in<'a>(
     runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
     line_starts: &[usize],
@@ -1496,12 +1566,8 @@ impl zgx::text_layout::TextLayout for ShapedText {
             // (start, end, x, width, right to left), by start; skip synthetic
             // truncation ellipsis glyphs (`metadata == usize::MAX`), whose
             // byte range does not belong to `self.text`.
-            let mut clusters: Vec<(usize, usize, f32, f32, bool)> = run
-                .glyphs
-                .iter()
-                .filter(|g| g.metadata != usize::MAX)
-                .map(|g| (offset + g.start, offset + g.end, g.x, g.w, g.level.is_rtl()))
-                .collect();
+            let mut clusters: Vec<(usize, usize, f32, f32, bool)> =
+                clusters_of(run.glyphs, offset).collect();
             #[cfg(test)]
             GLYPH_STEPS.with(|steps| steps.set(steps.get() + clusters.len()));
             clusters.sort_by_key(|c| c.0);
@@ -1580,19 +1646,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
         // (start, end, x, width, right to left), by start.
         let mut clusters: Vec<(usize, usize, f32, f32, bool)> = Vec::new();
         for run in self.buffer.layout_runs() {
-            let offset = self.line_offsets[run.line_i];
-            for glyph in run.glyphs {
-                if glyph.metadata == usize::MAX {
-                    continue;
-                }
-                clusters.push((
-                    offset + glyph.start,
-                    offset + glyph.end,
-                    glyph.x,
-                    glyph.w,
-                    glyph.level.is_rtl(),
-                ));
-            }
+            clusters.extend(clusters_of(run.glyphs, self.line_offsets[run.line_i]));
         }
         #[cfg(test)]
         GLYPH_STEPS.with(|steps| steps.set(steps.get() + clusters.len()));
@@ -2620,6 +2674,64 @@ mod visual_line_tests {
                 assert!(content.is_char_boundary(end.byte_offset));
             }
         }
+    }
+
+    /// A cluster drawn in more glyphs than one, its first character's not
+    /// the leftmost (Devanagari's "हि": the vowel sign ि drawn before ह):
+    /// its carets at its own edges, its leftmost glyph's left and its
+    /// rightmost's right, as a browser's are, not inside it at the
+    /// consonant's. (ZgxDeva: ि 300 units wide, ह 600.)
+    #[test]
+    fn a_cluster_drawn_reordered_has_its_carets_at_its_edges() {
+        use zgx::text_layout::FontStyle;
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-gpu/tests/fonts/ZgxDeva.ttf").to_vec());
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let font = FontStyle {
+            family: "ZgxDeva".into(),
+            ..Default::default()
+        };
+        let text = "हि हि";
+        let layout = ShapedText::with_font(&mut fonts, text, 20., None, &font);
+        // Drawn reordered: the sign's glyph first, the consonant's after.
+        let run = layout.buffer.layout_runs().next().unwrap();
+        let (sign, consonant) = (&run.glyphs[0], &run.glyphs[1]);
+        assert_eq!((sign.start, consonant.start), (0, 0), "one cluster");
+        assert!(
+            sign.x < consonant.x,
+            "the sign drawn first: {sign:?} {consonant:?}"
+        );
+        // Each cluster 18 wide (0.9 em), the space 6 between.
+        let (second, end) = ("हि ".len(), text.len());
+        let after = |at| {
+            layout
+                .caret_position(TextPosition {
+                    byte_offset: at,
+                    affinity: TextAffinity::After,
+                })
+                .x
+        };
+        let before = |at| {
+            layout
+                .caret_position(TextPosition {
+                    byte_offset: at,
+                    affinity: TextAffinity::Before,
+                })
+                .x
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(near(after(0), 0.), "{}", after(0));
+        assert!(near(before("हि".len()), 18.), "{}", before("हि".len()));
+        assert!(near(after(second), 24.), "{}", after(second));
+        assert!(near(before(end), 42.), "{}", before(end));
+        let all = layout.carets_x(&[0, "हि".len(), second]);
+        assert!(near(all[0], 0.) && near(all[2], 24.), "{all:?}");
+        let lines = layout.line_carets(text).unwrap();
+        let carets = &lines[0].carets;
+        assert!(
+            near(carets[0], 0.) && near(carets[2], 24.) && near(carets[3], 42.),
+            "{carets:?}"
+        );
     }
 }
 
