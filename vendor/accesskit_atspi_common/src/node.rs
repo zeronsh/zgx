@@ -1037,6 +1037,20 @@ impl PlatformNode {
             if !controls.is_empty() {
                 relations.insert(RelationType::ControllerFor, controls);
             }
+            // zgx patch: and the other way, as GTK gives both (a notebook's
+            // page is controlled by its tab).
+            let mut controllers: Vec<_> = node
+                .controlled_by()
+                .filter(|controller| filter(controller) == FilterResult::Include)
+                .map(|controller| controller.id())
+                .collect();
+            if !controllers.is_empty() {
+                controllers.sort();
+                relations.insert(
+                    RelationType::ControlledBy,
+                    controllers.into_iter().map(&f).collect(),
+                );
+            }
             // zgx patch: a radio button is a member of its group, the radio
             // buttons beside it, itself among them, as GTK 3's are
             // (ZGX_PATCH.md).
