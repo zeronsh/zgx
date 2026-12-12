@@ -1,7 +1,8 @@
 name: Chrome parity (Windows)
 # Scratch (cc96-linux-parity, never merged): CI's Linux Chrome parity
-# (linux-gpu's step) in CI's image, on scratch trees cc96-p2x-a/b/c
-# (#2727; + #2851; + #3053), its whole report kept as an artifact.
+# (linux-gpu's step) in CI's image, on scratch trees cc96-p2x-c (main +
+# #2727 + #2851 + #3053), -d1 (+ #2963), -d2 (+ #2963 + #3038), at 1x+2x
+# and 1.25x, timed; the reports kept as artifacts.
 on:
   workflow_dispatch:
 permissions:
@@ -16,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tree: [cc96-p2x-a, cc96-p2x-b, cc96-p2x-c]
+        tree: [cc96-p2x-c, cc96-p2x-d1, cc96-p2x-d2]
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/zeronsh/zgx-ci-linux:d4919c88b452ef59
@@ -42,11 +43,22 @@ jobs:
           unzip -q "$RUNNER_TEMP/shell.zip" -d "$chrome"
           fc-match sans-serif; fc-match serif; fc-match monospace
           cargo build -p zgx-gpu --example chrome_parity --locked
-          python3 scripts/parity/run.py --skip-noise --out "$RUNNER_TEMP/parity" --scales 1,1.25,1.5,2 \
-            --chrome "$chrome/chrome-headless-shell-linux64/chrome-headless-shell" > /dev/null
-          cp "$RUNNER_TEMP/parity/report.json" "$RUNNER_TEMP/parity/report.txt" . 2>/dev/null || true
-          python3 scripts/parity/guard.py check scripts/parity/baseline-linux.json "$RUNNER_TEMP/parity" \
-            --diffs "$RUNNER_TEMP/parity-diff" --report-only || true
+          shell="$chrome/chrome-headless-shell-linux64/chrome-headless-shell"
+          # CI's step (1x and 2x), then 1.25x alone, each timed: what a
+          # third scale would add to linux-gpu.
+          for round in 1 2; do
+            t0=$(date +%s.%N)
+            python3 scripts/parity/run.py --skip-noise --out "$RUNNER_TEMP/ci-$round" --chrome "$shell" > /dev/null
+            t1=$(date +%s.%N)
+            python3 scripts/parity/run.py --skip-noise --out "$RUNNER_TEMP/s125-$round" --scales 1.25 --chrome "$shell" > /dev/null
+            t2=$(date +%s.%N)
+            echo "TIMING round $round: scales 1,2 $(python3 -c "print(round($t1 - $t0))") s; scale 1.25 $(python3 -c "print(round($t2 - $t1))") s" | tee -a "$RUNNER_TEMP/timing.txt"
+          done
+          mkdir -p "$RUNNER_TEMP/parity"
+          cp -r "$RUNNER_TEMP/ci-1" "$RUNNER_TEMP/parity/s1-2"
+          cp -r "$RUNNER_TEMP/s125-1" "$RUNNER_TEMP/parity/s125"
+          cp "$RUNNER_TEMP/timing.txt" "$RUNNER_TEMP/parity/"
+          nproc >> "$RUNNER_TEMP/parity/timing.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
