@@ -4984,6 +4984,36 @@ mod variable_advance_tests {
             );
         }
     }
+
+    /// A tracked face's tracking keeps its fraction of a unit on macOS, as
+    /// HarfBuzz gives it at Chrome's font scale: SF's tracking table holds
+    /// 6 units at 24 points and 28 at 28, so 11.5 at 25, which was rounded
+    /// to 12. Its advances are whole units but for that half.
+    #[test]
+    fn a_tracked_faces_tracking_keeps_its_fraction() {
+        let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") else {
+            return;
+        };
+        let mut fonts = FontSystem::new();
+        let data = crate::text::FontData::new(bytes).unwrap();
+        let family = data.families()[0].clone();
+        data.install(&mut fonts);
+        let style = FontStyle {
+            family: FontFamily::Named(family.into()),
+            ..Default::default()
+        };
+        for (size, half) in [(24., false), (25., true), (26., false), (27., true)] {
+            let shaped = ShapedText::with_font(&mut fonts, "W", size, None, &style);
+            let run = shaped.buffer.layout_runs().next().expect("a line");
+            let units = run.glyphs[0].w * 2048. / size;
+            let fraction = (units - units.floor() - 0.5).abs() < 0.01;
+            assert_eq!(
+                fraction,
+                half && cfg!(target_os = "macos"),
+                "W of SF at {size} px: {units} units"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

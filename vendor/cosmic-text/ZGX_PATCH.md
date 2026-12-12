@@ -570,6 +570,12 @@ px past Chrome over a 15 px line, at 200 0.08 px short. A tracked face's
 HarfBuzz (Blink's `harfbuzz_face.cc`), and so does every face elsewhere,
 where FreeType rounds the delta too.
 
+A tracked face's tracking keeps its fraction of a unit on macOS too
+(`Shaper::zgx_tracking_fraction`, on each glyph harfrust tracked:
+`GlyphPosition::zgx_tracked`): HarfBuzz scales the table's interpolated
+value to Chrome's font scale, 16.16 pixels, unrounded in font units. SF's
+is whole at every size to 24 px, 11.5 units at 25, 22.5 at 27.
+
 ## The platform's fallback, tracked
 
 `FontSystem::set_platform_fallback` installs a platform's own choice of face
