@@ -64,12 +64,14 @@ Tree_Item :: struct {
 // A tree: `children` gives an item's children ("" the roots; nil while they
 // load, until a state it read changes), `open` its open items' ids (one a
 // line) and `value` the chosen id, both ways. `on_open` is told as an item
-// first opens; `on_activate` on Enter or a double click.
+// first opens; `on_activate` on Enter or a double click. Each runs with
+// `context.user_ptr` set to `data`: which tree, of several sharing procs.
 Tree :: struct {
 	children:    proc(parent: string) -> Maybe([]Tree_Item),
 	open, value: Str,
 	on_open:     proc(id: string),
 	on_activate: proc(id: string),
+	data:        rawptr,
 }
 @(private)
 Raw_Tree_Item :: struct {
@@ -77,8 +79,10 @@ Raw_Tree_Item :: struct {
 	parent:    bool,
 }
 @(private)
-call_tree_children :: proc "c" (data, _: rawptr, parent: [^]u8, n: uint, out: [^]Raw_Tree_Item, cap: uint) -> i64 {
+call_tree_children :: proc "c" (data, user: rawptr, parent: [^]u8, n: uint, out: [^]Raw_Tree_Item, cap: uint) -> i64 {
 	context = handler_context
+	// (A block would scope it: `context` set in one lasts to its end.)
+	context.user_ptr = user if user != nil else context.user_ptr
 	items, ok := (cast(proc(parent: string) -> Maybe([]Tree_Item))data)(string(parent[:n])).?
 	if !ok {return -1}
 	for item, i in items[:min(len(items), int(cap))] {
@@ -86,9 +90,19 @@ call_tree_children :: proc "c" (data, _: rawptr, parent: [^]u8, n: uint, out: [^
 	}
 	return i64(len(items))
 }
+// `f` called through `call`, with `user` (a component's `data`, as
+// `context.user_ptr`).
 @(private)
-fn_prop :: #force_inline proc(prop: u16, call, f: rawptr) -> Raw_Prop {
-	return {prop = prop, tag = TAG_FN, a = u64(uintptr(call)), b = u64(uintptr(f))}
+fn_prop :: #force_inline proc(prop: u16, call, f: rawptr, user: rawptr = nil) -> Raw_Prop {
+	return {prop = prop, tag = TAG_FN, a = u64(uintptr(call)), b = u64(uintptr(f)), c = u64(uintptr(user))}
+}
+// A component's text handler (`on_open`, `on_change`, `on_run`), run with
+// `context.user_ptr` its `data`.
+@(private)
+call_component_text :: proc "c" (data, user: rawptr, text: [^]u8, text_len: uint) {
+	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
+	(cast(proc(_: string))data)(string(text[:text_len]))
 }
 @(private)
 state_prop :: #force_inline proc(prop: u16, tag: u8, s: rawptr) -> Raw_Prop {
@@ -99,9 +113,9 @@ tree :: proc(t: Tree, args: []Arg = nil) -> Node {
 	n := 0
 	own[n] = state_prop(EXTRA_COMPONENT_VALUE, TAG_STATE_STR, rawptr(t.value));n += 1
 	own[n] = state_prop(EXTRA_TREE_OPEN, TAG_STATE_STR, rawptr(t.open));n += 1
-	own[n] = fn_prop(EXTRA_TREE_CHILDREN, rawptr(call_tree_children), rawptr(t.children));n += 1
-	if t.on_open != nil {own[n] = fn_prop(EXTRA_ON_OPEN, rawptr(call_submit), rawptr(t.on_open));n += 1}
-	if t.on_activate != nil {own[n] = fn_prop(EXTRA_ON_ACTIVATE, rawptr(call_submit), rawptr(t.on_activate));n += 1}
+	own[n] = fn_prop(EXTRA_TREE_CHILDREN, rawptr(call_tree_children), rawptr(t.children), t.data);n += 1
+	if t.on_open != nil {own[n] = fn_prop(EXTRA_ON_OPEN, rawptr(call_component_text), rawptr(t.on_open), t.data);n += 1}
+	if t.on_activate != nil {own[n] = fn_prop(EXTRA_ON_ACTIVATE, rawptr(call_component_text), rawptr(t.on_activate), t.data);n += 1}
 	return node(KIND_TREE, args, own[:n])
 }
 
@@ -121,7 +135,8 @@ Grid_Column :: struct {
 // that order. The current cell is `row` (-1 none) and `column`, the
 // selected rows `selection` (one a line: `rows_of`), each both ways.
 // `on_edit` keeps an edit (without it nothing edits), `on_activate` runs on
-// a double click or Enter, `on_columns` hears them resized or moved.
+// a double click or Enter, `on_columns` hears them resized or moved. Each
+// proc runs with `context.user_ptr` set to `data`: which grid, of several.
 Data_Grid :: struct {
 	columns:         []Grid_Column,
 	rows:            Int,
@@ -134,6 +149,7 @@ Data_Grid :: struct {
 	on_edit:         proc(row: int, column, text: string),
 	on_activate:     proc(row: int),
 	on_columns:      proc(columns: []Grid_Column),
+	data:            rawptr,
 }
 @(private)
 Raw_Grid_Column :: struct {
@@ -142,23 +158,27 @@ Raw_Grid_Column :: struct {
 	flags:            u32,
 }
 @(private)
-call_grid_cell :: proc "c" (data, _: rawptr, row: u64, column: [^]u8, n: uint) -> Raw_Str {
+call_grid_cell :: proc "c" (data, user: rawptr, row: u64, column: [^]u8, n: uint) -> Raw_Str {
 	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
 	return raw_str((cast(proc(row: int, column: string) -> string)data)(int(row), string(column[:n])))
 }
 @(private)
-call_grid_edit :: proc "c" (data, _: rawptr, row: u64, column: [^]u8, column_len: uint, text: [^]u8, n: uint) {
+call_grid_edit :: proc "c" (data, user: rawptr, row: u64, column: [^]u8, column_len: uint, text: [^]u8, n: uint) {
 	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
 	(cast(proc(row: int, column, text: string))data)(int(row), string(column[:column_len]), string(text[:n]))
 }
 @(private)
-call_grid_row :: proc "c" (data, _: rawptr, row: u64) {
+call_grid_row :: proc "c" (data, user: rawptr, row: u64) {
 	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
 	(cast(proc(row: int))data)(int(row))
 }
 @(private)
-call_grid_columns :: proc "c" (data, _: rawptr, raw: [^]Raw_Grid_Column, n: uint) {
+call_grid_columns :: proc "c" (data, user: rawptr, raw: [^]Raw_Grid_Column, n: uint) {
 	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
 	columns := make([]Grid_Column, n, context.temp_allocator)
 	for &c, i in columns {
 		r := raw[i]
@@ -189,15 +209,15 @@ data_grid :: proc(g: Data_Grid, args: []Arg = nil) -> Node {
 	n := 0
 	own[n] = {prop = EXTRA_GRID_COLUMNS, tag = TAG_INDEX, a = u64(uintptr(raw_data(columns))), b = u64(len(columns))};n += 1
 	own[n] = state_prop(EXTRA_GRID_ROWS, TAG_STATE_INT, rawptr(g.rows));n += 1
-	if g.cell != nil {own[n] = fn_prop(EXTRA_GRID_CELL, rawptr(call_grid_cell), rawptr(g.cell));n += 1}
+	if g.cell != nil {own[n] = fn_prop(EXTRA_GRID_CELL, rawptr(call_grid_cell), rawptr(g.cell), g.data);n += 1}
 	if g.sort != nil {own[n] = state_prop(EXTRA_GRID_SORT, TAG_STATE_STR, rawptr(g.sort));n += 1}
 	if g.sort_descending != nil {own[n] = state_prop(EXTRA_GRID_SORT_DESCENDING, TAG_STATE_BOOL, rawptr(g.sort_descending));n += 1}
 	if g.row != nil {own[n] = state_prop(EXTRA_COMPONENT_VALUE, TAG_STATE_INT, rawptr(g.row));n += 1}
 	if g.column != nil {own[n] = state_prop(EXTRA_GRID_COLUMN, TAG_STATE_STR, rawptr(g.column));n += 1}
 	if g.selection != nil {own[n] = state_prop(EXTRA_GRID_SELECTION, TAG_STATE_STR, rawptr(g.selection));n += 1}
-	if g.on_edit != nil {own[n] = fn_prop(EXTRA_ON_EDIT, rawptr(call_grid_edit), rawptr(g.on_edit));n += 1}
-	if g.on_activate != nil {own[n] = fn_prop(EXTRA_ON_ACTIVATE, rawptr(call_grid_row), rawptr(g.on_activate));n += 1}
-	if g.on_columns != nil {own[n] = fn_prop(EXTRA_ON_COLUMNS, rawptr(call_grid_columns), rawptr(g.on_columns));n += 1}
+	if g.on_edit != nil {own[n] = fn_prop(EXTRA_ON_EDIT, rawptr(call_grid_edit), rawptr(g.on_edit), g.data);n += 1}
+	if g.on_activate != nil {own[n] = fn_prop(EXTRA_ON_ACTIVATE, rawptr(call_grid_row), rawptr(g.on_activate), g.data);n += 1}
+	if g.on_columns != nil {own[n] = fn_prop(EXTRA_ON_COLUMNS, rawptr(call_grid_columns), rawptr(g.on_columns), g.data);n += 1}
 	return node(KIND_DATA_GRID, args, own[:n])
 }
 
@@ -206,7 +226,8 @@ data_grid :: proc(g: Data_Grid, args: []Arg = nil) -> Node {
 // A calendar's or date picker's: its `value` (a `Str`, "2026-10-23"), the
 // first and last day that can be chosen, the week's first day (0 Sunday),
 // the days that can't be (`unavailable`, given the weekday), how the picker
-// shows a date (`format`), and who is told it changed (`on_change`).
+// shows a date (`format`), and who is told it changed (`on_change`). Each
+// proc runs with `context.user_ptr` set to `data`.
 Calendar :: struct {
 	value:         Str,
 	min, max:      string,
@@ -214,15 +235,18 @@ Calendar :: struct {
 	unavailable:   proc(day: string, weekday: int) -> bool,
 	format:        proc(day: string) -> string,
 	on_change:     proc(day: string),
+	data:          rawptr,
 }
 @(private)
-call_day :: proc "c" (data, _: rawptr, day: [^]u8, n: uint, weekday: u32) -> bool {
+call_day :: proc "c" (data, user: rawptr, day: [^]u8, n: uint, weekday: u32) -> bool {
 	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
 	return (cast(proc(day: string, weekday: int) -> bool)data)(string(day[:n]), int(weekday))
 }
 @(private)
-call_day_text :: proc "c" (data, _: rawptr, day: [^]u8, n: uint) -> Raw_Str {
+call_day_text :: proc "c" (data, user: rawptr, day: [^]u8, n: uint) -> Raw_Str {
 	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
 	return raw_str((cast(proc(day: string) -> string)data)(string(day[:n])))
 }
 @(private)
@@ -230,12 +254,12 @@ calendar_node :: proc(kind: u16, c: Calendar, args: []Arg) -> Node {
 	own: [7]Raw_Prop
 	n := 0
 	own[n] = state_prop(EXTRA_COMPONENT_VALUE, TAG_STATE_STR, rawptr(c.value));n += 1
-	if c.on_change != nil {own[n] = fn_prop(EXTRA_COMPONENT_ON_CHANGE, rawptr(call_submit), rawptr(c.on_change));n += 1}
+	if c.on_change != nil {own[n] = fn_prop(EXTRA_COMPONENT_ON_CHANGE, rawptr(call_component_text), rawptr(c.on_change), c.data);n += 1}
 	if c.min != "" {own[n] = string_prop(EXTRA_DATE_MIN, c.min);n += 1}
 	if c.max != "" {own[n] = string_prop(EXTRA_DATE_MAX, c.max);n += 1}
 	if c.first_weekday != 0 {own[n] = {prop = EXTRA_FIRST_WEEKDAY, tag = TAG_NUM, a = transmute(u64)f64(c.first_weekday)};n += 1}
-	if c.unavailable != nil {own[n] = fn_prop(EXTRA_UNAVAILABLE, rawptr(call_day), rawptr(c.unavailable));n += 1}
-	if c.format != nil {own[n] = fn_prop(EXTRA_DATE_FORMAT, rawptr(call_day_text), rawptr(c.format));n += 1}
+	if c.unavailable != nil {own[n] = fn_prop(EXTRA_UNAVAILABLE, rawptr(call_day), rawptr(c.unavailable), c.data);n += 1}
+	if c.format != nil {own[n] = fn_prop(EXTRA_DATE_FORMAT, rawptr(call_day_text), rawptr(c.format), c.data);n += 1}
 	return node(kind, args, own[:n])
 }
 // A month of days to choose `c.value` from, the month changing with its
@@ -245,18 +269,20 @@ calendar :: proc(c: Calendar, args: []Arg = nil) -> Node {return calendar_node(K
 date_picker :: proc(c: Calendar, args: []Arg = nil) -> Node {return calendar_node(KIND_DATE_PICKER, c, args)}
 // A time of day in `value` (a `Str`, "09:30": empty until each segment has
 // one), in hour and minute segments (and AM/PM with `hour12`), minutes by
-// `minute_step` (1 to 30).
+// `minute_step` (1 to 30). `on_change` runs with `context.user_ptr` set to
+// `data`.
 Time_Field :: struct {
 	value:       Str,
 	hour12:      bool,
 	minute_step: int,
 	on_change:   proc(time: string),
+	data:        rawptr,
 }
 time_field :: proc(t: Time_Field, args: []Arg = nil) -> Node {
 	own: [4]Raw_Prop
 	n := 0
 	own[n] = state_prop(EXTRA_COMPONENT_VALUE, TAG_STATE_STR, rawptr(t.value));n += 1
-	if t.on_change != nil {own[n] = fn_prop(EXTRA_COMPONENT_ON_CHANGE, rawptr(call_submit), rawptr(t.on_change));n += 1}
+	if t.on_change != nil {own[n] = fn_prop(EXTRA_COMPONENT_ON_CHANGE, rawptr(call_component_text), rawptr(t.on_change), t.data);n += 1}
 	if t.hour12 {own[n] = {prop = EXTRA_HOUR12, tag = TAG_BOOL, word = 1};n += 1}
 	if t.minute_step > 0 {own[n] = {prop = EXTRA_MINUTE_STEP, tag = TAG_NUM, a = transmute(u64)f64(t.minute_step)};n += 1}
 	return node(KIND_TIME_FIELD, args, own[:n])
@@ -393,11 +419,13 @@ Raw_Palette_Command :: struct {
 }
 // `commands` to search as typed, shown while `open`; Enter runs `on_run`
 // with the highlighted one's id, after it closes. With no `commands` (nil)
-// it lists the app's (`command`), and without `on_run` runs them.
+// it lists the app's (`command`), and without `on_run` runs them. `on_run`
+// runs with `context.user_ptr` set to `data`.
 Command_Palette :: struct {
 	open:     Bool,
 	commands: []Palette_Command,
 	on_run:   proc(id: string),
+	data:     rawptr,
 }
 command_palette :: proc(p: Command_Palette, args: []Arg = nil) -> Node {
 	commands := make([]Raw_Palette_Command, len(p.commands), context.temp_allocator)
@@ -410,7 +438,7 @@ command_palette :: proc(p: Command_Palette, args: []Arg = nil) -> Node {
 	if p.commands != nil {
 		own[n] = {prop = EXTRA_COMMANDS, tag = TAG_INDEX, a = u64(uintptr(raw_data(commands))), b = u64(len(commands))};n += 1
 	}
-	if p.on_run != nil {own[n] = fn_prop(EXTRA_ON_RUN, rawptr(call_submit), rawptr(p.on_run));n += 1}
+	if p.on_run != nil {own[n] = fn_prop(EXTRA_ON_RUN, rawptr(call_component_text), rawptr(p.on_run), p.data);n += 1}
 	return node(KIND_COMMAND_PALETTE, args, own[:n])
 }
 // How well `candidate` matches `query` typed fuzzily (higher better), as the
