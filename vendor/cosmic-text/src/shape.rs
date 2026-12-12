@@ -315,7 +315,13 @@ fn shape_fallback(
     let glyph_positions = glyph_buffer.glyph_positions();
 
     let mut missing = Vec::new();
-    glyphs.reserve(glyph_infos.len());
+    // zgx patch: a word's glyphs (`ShapeWord::plain`, shaped into an empty
+    // list and kept boxed) exactly, where `reserve` rounded a word of one
+    // to three glyphs up to four, and boxing it moved it again.
+    match glyphs.is_empty() {
+        true => glyphs.reserve_exact(glyph_infos.len()),
+        false => glyphs.reserve(glyph_infos.len()),
+    }
     let glyph_start = glyphs.len();
     // zgx patch: without spans every glyph has the run's attributes, looked
     // up once rather than for each glyph.

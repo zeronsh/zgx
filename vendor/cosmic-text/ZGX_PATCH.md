@@ -628,3 +628,12 @@ Chrome's fallback on Linux through it, rank family before weight: a regular
 CJK character falls back to WenQuanYi Zen Hei, whose one face is medium,
 ahead of Droid Sans Fallback's regular. By default (`false`) a common
 family is taken only at the weight asked for, as before.
+
+## A word's glyphs in room of their own size
+
+`shape_fallback` reserves room for a run's glyphs exactly (`reserve_exact`)
+when the list it shapes into is empty: a word shaped alone
+(`ShapeWord::plain`), which zgx's word cache boxes. `reserve` rounded a word
+of one to three glyphs up to four, and boxing it moved it again. A list
+already holding glyphs (a line's later runs) still grows as `reserve` grows
+it.
