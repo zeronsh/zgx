@@ -595,6 +595,7 @@ pub type ResolveFn = unsafe extern "C" fn(
 
 /// # Safety
 /// As [`RawStr`]'s.
+#[cfg(not(target_arch = "wasm32"))]
 unsafe fn some(s: RawStr) -> Option<String> {
     // SAFETY: the caller's.
     let s = unsafe { owned(s) };
@@ -605,7 +606,8 @@ unsafe fn some(s: RawStr) -> Option<String> {
 /// shells in a session server of its own (`zgx_desktop`'s
 /// `resolve_terminal_processes`): `f` asked on the UI thread, about twice a
 /// second per terminal unless pushed, and as one is asked to close. Once,
-/// for the app's life: `free` is never called but by a later resolver.
+/// for the app's life: `free` is never called but by a later resolver. In a
+/// browser, with no terminals to ask about, let go at once.
 ///
 /// # Safety
 /// `f` may be called with `data` and `user` until `free` is.
@@ -616,13 +618,20 @@ pub unsafe extern "C" fn zgx_term_resolve_processes(
     user: *mut c_void,
     free: Option<Callback>,
 ) {
-    use zgx::terminal::{ProgramState, ProgramStatus};
     let told = Told {
         f,
         data,
         user,
         free,
     };
+    #[cfg(target_arch = "wasm32")]
+    drop(told);
+    #[cfg(not(target_arch = "wasm32"))]
+    resolve_processes(told);
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_processes(told: Told<ResolveFn>) {
+    use zgx::terminal::{ProgramState, ProgramStatus};
     zgx_desktop::resolve_terminal_processes(move |pid| {
         // SAFETY: plain data, every field written by the resolver or left.
         let mut out: RawForeground = unsafe { std::mem::zeroed() };
@@ -660,13 +669,17 @@ pub unsafe extern "C" fn zgx_term_resolve_processes(
 /// ([`zgx_term_processes_changed`]): they aren't polled then.
 #[unsafe(no_mangle)]
 pub extern "C" fn zgx_term_processes_pushed(pushed: bool) {
+    #[cfg(not(target_arch = "wasm32"))]
     zgx_desktop::terminal_processes_pushed(pushed);
+    #[cfg(target_arch = "wasm32")]
+    let _ = pushed;
 }
 
 /// What is in front of the terminals may have changed: each asks the
 /// resolver again. From any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn zgx_term_processes_changed() {
+    #[cfg(not(target_arch = "wasm32"))]
     zgx_desktop::terminal_processes_changed();
 }
 
@@ -1687,12 +1700,15 @@ pub struct RawSessionEvent {
 pub type SessionEventFn =
     unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, event: *const RawSessionEvent);
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A wake from the session's thread: its function and words, which the
 /// caller made safe to call from there.
 struct Wake(Told<Callback>);
+#[cfg(not(target_arch = "wasm32"))]
 // SAFETY: `zgx_session_spawn`'s caller: `f` may be called with its words
 // from the session's thread, and let go from any.
 unsafe impl Send for Wake {}
+#[cfg(not(target_arch = "wasm32"))]
 // SAFETY: as above.
 unsafe impl Sync for Wake {}
 
@@ -1705,6 +1721,7 @@ unsafe impl Sync for Wake {}
 /// # Safety
 /// `options`' and `size`'s as [`zgx_term_new`]'s; `wake` may be called
 /// with `data` and `user` from another thread until `free` is (from any).
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_session_spawn(
     options: *const RawSessionOptions,
@@ -1765,6 +1782,7 @@ pub unsafe extern "C" fn zgx_session_spawn(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn grid(size: RawGridSize) -> zgx_terminal::GridSize {
     zgx_terminal::GridSize {
         cell_width: size.cell_width,
@@ -1775,6 +1793,7 @@ fn grid(size: RawGridSize) -> zgx_terminal::GridSize {
 
 /// # Safety
 /// `s` is a live session.
+#[cfg(not(target_arch = "wasm32"))]
 unsafe fn session<'a>(s: *const c_void) -> &'a zgx_terminal::Session {
     // SAFETY: the caller's.
     unsafe { &*s.cast::<zgx_terminal::Session>() }
@@ -1785,6 +1804,7 @@ unsafe fn session<'a>(s: *const c_void) -> &'a zgx_terminal::Session {
 ///
 /// # Safety
 /// `s` came from [`zgx_session_spawn`], released once.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_session_release(s: *const c_void) {
     // SAFETY: the caller's.
@@ -1795,6 +1815,7 @@ pub unsafe extern "C" fn zgx_session_release(s: *const c_void) {
 ///
 /// # Safety
 /// `s` is a live session; `bytes` is `len` bytes, live for the call.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_session_write(s: *const c_void, bytes: *const u8, len: usize) {
     // SAFETY: the caller's.
@@ -1806,6 +1827,7 @@ pub unsafe extern "C" fn zgx_session_write(s: *const c_void, bytes: *const u8, l
 ///
 /// # Safety
 /// `s` is a live session; `size` is live for the call.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_session_resize(s: *const c_void, size: *const RawGridSize) {
     // SAFETY: the caller's.
@@ -1817,6 +1839,7 @@ pub unsafe extern "C" fn zgx_session_resize(s: *const c_void, size: *const RawGr
 ///
 /// # Safety
 /// `s` is a live session; `out` is writable.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_session_size(s: *const c_void, out: *mut RawGridSize) {
     // SAFETY: the caller's.
@@ -1837,6 +1860,7 @@ pub unsafe extern "C" fn zgx_session_size(s: *const c_void, out: *mut RawGridSiz
 ///
 /// # Safety
 /// `s` is a live session; `palette` is live for the call.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_session_set_palette(s: *const c_void, palette: *const RawPalette) {
     use zgx_terminal::alacritty_terminal::vte::ansi::Rgb;
@@ -1860,6 +1884,7 @@ pub unsafe extern "C" fn zgx_session_set_palette(s: *const c_void, palette: *con
 ///
 /// # Safety
 /// `s` is a live session.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_session_events(
     s: *const c_void,
@@ -1926,6 +1951,7 @@ pub unsafe extern "C" fn zgx_session_events(
 /// # Safety
 /// `s` is the live session whose event gave `request`, answered once;
 /// `text` is as long as it says.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_session_answer_clipboard(
     s: *const c_void,
@@ -1948,6 +1974,7 @@ pub unsafe extern "C" fn zgx_session_answer_clipboard(
 ///
 /// # Safety
 /// `s` is a live session.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_session_num(s: *const c_void, which: u32) -> f64 {
     // SAFETY: the caller's.
@@ -1968,6 +1995,7 @@ pub unsafe extern "C" fn zgx_session_num(s: *const c_void, which: u32) -> f64 {
 ///
 /// # Safety
 /// `s` is a live session.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_session_screen(
     s: *const c_void,
@@ -2007,6 +2035,7 @@ pub unsafe extern "C" fn zgx_session_screen(
 ///
 /// # Safety
 /// As `f`'s.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_process_name(
     pid: u32,
@@ -2017,4 +2046,135 @@ pub unsafe extern "C" fn zgx_process_name(
     let name = zgx_terminal::process_name(pid);
     // SAFETY: the caller's; the text lives through the call.
     unsafe { f(data, user, name.as_ptr(), name.len()) }
+}
+
+/// Terminal sessions in a browser: a page runs no programs, so none starts
+/// (as Luau's `ui.terminal` has no session there). The rest take only
+/// what a spawn returned, which is never.
+#[cfg(target_arch = "wasm32")]
+mod sessions_web {
+    use super::{RawGridSize, RawPalette, RawSessionOptions, RawStr, SessionEventFn, TextFn};
+    use std::ffi::c_void;
+    use zgx_script::native::Callback;
+
+    /// Null, `error` (if given) told why; `free` is called at once.
+    ///
+    /// # Safety
+    /// As the desktop's.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn zgx_session_spawn(
+        _options: *const RawSessionOptions,
+        _size: *const RawGridSize,
+        _wake: Option<Callback>,
+        data: *mut c_void,
+        user: *mut c_void,
+        free: Option<Callback>,
+        error: Option<TextFn>,
+        error_data: *mut c_void,
+    ) -> *const c_void {
+        if let Some(error) = error {
+            let e = "no terminal sessions in a browser";
+            // SAFETY: the caller's; the text lives through the call.
+            unsafe { error(error_data, std::ptr::null_mut(), e.as_ptr(), e.len()) }
+        }
+        if let Some(free) = free {
+            // SAFETY: the caller's.
+            unsafe { free(data, user) }
+        }
+        std::ptr::null()
+    }
+
+    /// # Safety
+    /// None: no session is live.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn zgx_session_release(_s: *const c_void) {}
+
+    /// # Safety
+    /// None: no session is live.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn zgx_session_write(_s: *const c_void, _bytes: *const u8, _len: usize) {}
+
+    /// # Safety
+    /// None: no session is live.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn zgx_session_resize(_s: *const c_void, _size: *const RawGridSize) {}
+
+    /// Leaves `out` as it was.
+    ///
+    /// # Safety
+    /// None: no session is live.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn zgx_session_size(_s: *const c_void, _out: *mut RawGridSize) {}
+
+    /// # Safety
+    /// None: no session is live.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn zgx_session_set_palette(
+        _s: *const c_void,
+        _palette: *const RawPalette,
+    ) {
+    }
+
+    /// Nothing happens.
+    ///
+    /// # Safety
+    /// None: no session is live.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn zgx_session_events(
+        _s: *const c_void,
+        _f: SessionEventFn,
+        _data: *mut c_void,
+        _user: *mut c_void,
+    ) {
+    }
+
+    /// # Safety
+    /// None: no session is live.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn zgx_session_answer_clipboard(
+        _s: *const c_void,
+        _request: *mut c_void,
+        _allow: bool,
+        _text: RawStr,
+    ) {
+    }
+
+    /// NaN: there is no such number.
+    ///
+    /// # Safety
+    /// None: no session is live.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn zgx_session_num(_s: *const c_void, _which: u32) -> f64 {
+        f64::NAN
+    }
+
+    /// Empty.
+    ///
+    /// # Safety
+    /// As `f`'s.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn zgx_session_screen(
+        _s: *const c_void,
+        f: TextFn,
+        data: *mut c_void,
+        user: *mut c_void,
+    ) {
+        // SAFETY: the caller's.
+        unsafe { f(data, user, "".as_ptr(), 0) }
+    }
+
+    /// Empty: a page sees no processes.
+    ///
+    /// # Safety
+    /// As `f`'s.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn zgx_process_name(
+        _pid: u32,
+        f: TextFn,
+        data: *mut c_void,
+        user: *mut c_void,
+    ) {
+        // SAFETY: the caller's.
+        unsafe { f(data, user, "".as_ptr(), 0) }
+    }
 }

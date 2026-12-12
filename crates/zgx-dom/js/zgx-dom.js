@@ -110,6 +110,11 @@ export function zgx_adopt(id, element) {
   nodes[id] = element;
 }
 
+// The element an id names (a GPU view's canvas, drawn from Rust).
+export function zgx_element(id) {
+  return nodes[id] ?? null;
+}
+
 // Rust's tasks (zgx's executor) and timers (zgx::timer), which the page's
 // event loop runs: it has no thread for them.
 let runTasks = null;
@@ -1699,16 +1704,30 @@ function picture(r, lo, hi, w, h, ptr, len) {
   return canvas;
 }
 
-function paint(node, width, height, count, r) {
-  const ratio = devicePixelRatio || 1;
-  const w = Math.max(1, Math.round(width * ratio));
-  const h = Math.max(1, Math.round(height * ratio));
+// `at`, for a picture (`zgx_picture`): its size in pixels (`w`, `h`), the
+// drawing placed by its view (`vs`, `vx`, `vy`, as the desktop's
+// `CanvasView`) and laid over `background` (a word, or null). Else the
+// canvas shown, at the screen's pixel ratio.
+function paint(node, width, height, count, r, at = null) {
+  const sx = at ? at.w / width : devicePixelRatio || 1;
+  const sy = at ? at.h / height : sx;
+  const vs = at ? at.vs : 1, vx = at ? at.vx : 0, vy = at ? at.vy : 0;
+  const ratio = sx * vs;
+  const w = at ? at.w : Math.max(1, Math.round(width * sx));
+  const h = at ? at.h : Math.max(1, Math.round(height * sx));
   if (node.width !== w) node.width = w;
   if (node.height !== h) node.height = h;
   const ctx = node.getContext("2d");
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  if (at && at.background !== null) {
+    ctx.fillStyle = rgba(at.background);
+    ctx.fillRect(0, 0, w, h);
+  }
+  const base = [sx * vs, 0, 0, sy * vs, sx * vx, sy * vy];
+  ctx.setTransform(...base);
+  // What of the drawing is on the canvas, in its own units.
+  const x0 = -vx / vs, y0 = -vy / vs, x1 = (width - vx) / vs, y1 = (height - vy) / vs;
   const path = () => {
     const p = new Path2D();
     switch (r.next()) {
@@ -1800,7 +1819,7 @@ function paint(node, width, height, count, r) {
   // brush: the canvas's bounds taken into the brush's unit space and filled.
   const cover = (to, { g, matrix }) => {
     const back = new DOMMatrix(matrix).inverse();
-    const corners = [[0, 0], [width, 0], [0, height], [width, height]].map(([x, y]) => back.transformPoint({ x, y }));
+    const corners = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => back.transformPoint({ x, y }));
     const xs = corners.map((p) => p.x), ys = corners.map((p) => p.y);
     const x = Math.min(...xs), y = Math.min(...ys);
     to.transform(...matrix);
@@ -1820,7 +1839,7 @@ function paint(node, width, height, count, r) {
     s.setTransform(1, 0, 0, 1, 0, 0);
     s.globalCompositeOperation = "source-over";
     s.clearRect(0, 0, w, h);
-    s.setTransform(ratio, 0, 0, ratio, 0, 0);
+    s.setTransform(...base);
     return s;
   };
   const unscaled = (draw) => {
@@ -1946,6 +1965,31 @@ function paint(node, width, height, count, r) {
     ctx.textBaseline = ["top", "middle", "bottom"][baseline];
     ctx.fillText(text, x, y);
   }
+}
+
+// `ui.render_canvas` in a page: a drawing (`src/canvas.rs`'s words, as
+// `PAINT` gives them) painted on a canvas no one sees and read back now,
+// straight RGBA. `words`: where the words and text are, how many commands,
+// the size in pixels, the background and whether there is one; `numbers`:
+// the size in points and the view.
+export function zgx_picture(memory, words, numbers) {
+  const [opsPtr, opsLen, strPtr, strLen, count, w, h, background, hasBackground] = words;
+  const [width, height, vs, vx, vy] = numbers;
+  const ops = new Uint32Array(memory.buffer, opsPtr, opsLen);
+  const floats = new Float32Array(memory.buffer, opsPtr, opsLen);
+  const text = strLen ? decoder.decode(new Uint8Array(memory.buffer, strPtr, strLen)) : "";
+  let i = 0;
+  const str = () => {
+    const at = ops[i++];
+    const n = ops[i++];
+    return text.substring(at, at + n);
+  };
+  const reader = { next: () => ops[i++], num: () => floats[i++], str, memory };
+  const node = document.createElement("canvas");
+  const at = { w, h, vs, vx, vy, background: hasBackground ? background : null };
+  paint(node, width, height, count, reader, at);
+  const pixels = node.getContext("2d").getImageData(0, 0, w, h).data;
+  return new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.length);
 }
 
 // A text's width and height in `font`, as Canvas 2D draws it
@@ -2416,6 +2460,262 @@ export function zgx_scroll_into_view(id, block, inline, animate) {
 
 export function zgx_open_url(url) {
   return window.open(url, "_blank", "noopener,noreferrer") !== null || true;
+}
+
+// Files a person gave the page (`Browser` in platform.rs), by the paths
+// zgx names them with: one picked to open is its `File`, read as asked; one
+// chosen to save is the `FileSystemFileHandle` the save picker gave, or,
+// without one (`showSaveFilePicker` is Chromium's), a name each write
+// downloads the file as.
+const pageFiles = new Map();
+let pageFileCount = 0;
+let fileInput = null;
+let fileInputDone = null;
+
+// The file input a pick opens: one, kept in the page (a person's
+// WebDriver sends its files to it), its answer to the pick waiting.
+function filePicker() {
+  if (fileInput) return fileInput;
+  fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.dataset.zgxFiles = "";
+  fileInput.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none";
+  fileInput.tabIndex = -1;
+  const answer = (files) => {
+    const done = fileInputDone;
+    fileInputDone = null;
+    if (!done) return;
+    done(files.map((file) => {
+      const path = `/picked/${++pageFileCount}/${file.name}`;
+      pageFiles.set(path, { file });
+      return path;
+    }));
+  };
+  fileInput.addEventListener("change", () => answer([...fileInput.files]));
+  fileInput.addEventListener("cancel", () => answer([]));
+  document.body.append(fileInput);
+  return fileInput;
+}
+
+// Folders a page keeps (`Browser::open_folder`): directories of its
+// origin's private file system (OPFS), the browser's to keep across
+// visits, by paths under `/opfs/`. Their files read and write as a picked
+// one's do; sizes are those last read, written or listed.
+const OPFS = "/opfs/";
+const opfsSizes = new Map();
+const opfsWrites = new Map();
+
+function isOpfs(path) {
+  return path.startsWith(OPFS);
+}
+
+// The parts of a path under `/opfs/`: a name, then names within it.
+function opfsParts(path) {
+  const parts = path.slice(OPFS.length).split("/").filter((part) => part !== "");
+  if (parts.some((part) => part === "." || part === "..")) throw new TypeError("not a path within the folder");
+  return parts;
+}
+
+// The directory `parts` name, made on the way if `create`.
+async function opfsDir(parts, create) {
+  let dir = await navigator.storage.getDirectory();
+  for (const part of parts) dir = await dir.getDirectoryHandle(part, { create });
+  return dir;
+}
+
+// The file at `path`, made with its folders if `create`.
+async function opfsFile(path, create) {
+  const parts = opfsParts(path);
+  const name = parts.pop();
+  if (!name) throw new TypeError("a file's path is needed");
+  const dir = await opfsDir(parts, create);
+  return dir.getFileHandle(name, { create });
+}
+
+function opfsError(error) {
+  return error && error.name === "NotFoundError" ? "no such file or folder" : String(error);
+}
+
+// A folder of the page's own named `name`: its path, made as it's first
+// listed or written.
+export function zgx_files_folder(name) {
+  return OPFS + name;
+}
+
+// What a folder at `path` holds, in name order, `limit` entries at most,
+// as a desktop's folder lists (each level, then its folders' contents in
+// turn): `done` hears each one's path within it, whether it's a folder
+// and its size, flat, or why not.
+export function zgx_files_list(path, recursive, limit, done) {
+  const out = [];
+  const walk = async (dir, prefix) => {
+    const entries = [];
+    for await (const [name, handle] of dir.entries()) entries.push([name, handle]);
+    entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const inner = [];
+    for (const [name, handle] of entries) {
+      if (out.length >= limit * 3) return;
+      const relative = prefix ? `${prefix}/${name}` : name;
+      const folder = handle.kind === "directory";
+      const size = folder ? 0 : (await handle.getFile()).size;
+      if (!folder) opfsSizes.set(`${path.replace(/\/$/, "")}/${relative}`, size);
+      out.push(relative, folder, size);
+      if (folder && recursive) inner.push([handle, relative]);
+    }
+    for (const [handle, relative] of inner) await walk(handle, relative);
+  };
+  // The folder itself is made as it's first listed: a new one is empty.
+  const parts = opfsParts(path);
+  opfsDir(parts, parts.length === 1)
+    .then((dir) => walk(dir, ""))
+    .then(() => done(out, null), (error) => done(null, `${path}: ${opfsError(error)}`));
+}
+
+// A small value kept past this visit in the page's storage, or none to
+// forget it: whether it was kept.
+export function zgx_keep(key, value) {
+  try {
+    if (value === undefined || value === null) localStorage.removeItem("zgx:" + key);
+    else localStorage.setItem("zgx:" + key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function zgx_kept(key) {
+  try {
+    return localStorage.getItem("zgx:" + key) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// The browser's file picker (`<input type=file>`): `done` hears the paths
+// of the files picked, none if the person cancels (or a newer pick
+// replaced this one).
+export function zgx_files_open(accept, multiple, done) {
+  const input = filePicker();
+  if (fileInputDone) fileInputDone([]);
+  fileInputDone = done;
+  input.accept = accept;
+  input.multiple = multiple;
+  input.value = "";
+  input.click();
+}
+
+// Where to save: the browser's save picker where it has one (`done` hears
+// the path, or none if the person cancels), else a path writes download as
+// `name`.
+export function zgx_files_save(name, filters, done) {
+  const downloaded = () => {
+    const file = name || "download";
+    const path = `/saved/${++pageFileCount}/${file}`;
+    pageFiles.set(path, { name: file, size: 0 });
+    done(path, null);
+  };
+  if (typeof window.showSaveFilePicker !== "function") return downloaded();
+  // Filters as its types take them: extensions it would refuse left out.
+  const types = [];
+  for (let i = 0; i + 1 < filters.length; i += 2) {
+    const extensions = filters[i + 1].split(",")
+      .filter((e) => /^[A-Za-z0-9+]{1,15}$/.test(e))
+      .map((e) => "." + e);
+    if (extensions.length) {
+      types.push({ description: filters[i], accept: { "application/octet-stream": extensions } });
+    }
+  }
+  const options = { types };
+  if (name) options.suggestedName = name;
+  window.showSaveFilePicker(options).then(
+    (handle) => {
+      const path = `/saved/${++pageFileCount}/${handle.name}`;
+      pageFiles.set(path, { handle, size: 0, writes: Promise.resolve() });
+      done(path, null);
+    },
+    (error) => {
+      if (error.name === "AbortError") return done(null, null);
+      // Not from a person's press (its activation gone): downloaded.
+      if (error.name === "SecurityError" || error.name === "NotAllowedError") return downloaded();
+      done(null, String(error));
+    },
+  );
+}
+
+// A kept file's size in bytes; -1 for a path the page doesn't keep.
+export function zgx_files_size(path) {
+  if (isOpfs(path)) return opfsSizes.get(path) ?? 0;
+  const kept = pageFiles.get(path);
+  if (!kept) return -1;
+  return kept.file ? kept.file.size : kept.size;
+}
+
+// A kept file's bytes: `done` hears them, or why not.
+export function zgx_files_read(path, done) {
+  const failed = (error) => done(null, `${path}: ${error}`);
+  if (isOpfs(path)) {
+    opfsFile(path, false)
+      .then((handle) => handle.getFile())
+      .then((file) => file.arrayBuffer())
+      .then((bytes) => {
+        opfsSizes.set(path, bytes.byteLength);
+        done(new Uint8Array(bytes), null);
+      }, (error) => failed(opfsError(error)));
+    return;
+  }
+  const kept = pageFiles.get(path);
+  if (!kept) return failed("not a file this page was given");
+  const file = kept.file ? Promise.resolve(kept.file)
+    : kept.handle ? kept.handle.getFile()
+    : null;
+  if (!file) return failed("a download, not a file to read back");
+  file.then((file) => file.arrayBuffer())
+    .then((bytes) => done(new Uint8Array(bytes), null), failed);
+}
+
+// `bytes` into a kept file chosen to save, onto its end with `append`:
+// `done` hears none, or why not. Writes go in the order made. A file
+// downloaded is written whole each time: appending needs the save picker.
+export function zgx_files_write(path, bytes, append, done) {
+  const failed = (error) => done(`${path}: ${error}`);
+  if (isOpfs(path)) {
+    const writes = (opfsWrites.get(path) ?? Promise.resolve()).then(async () => {
+      const handle = await opfsFile(path, true);
+      const writer = await handle.createWritable({ keepExistingData: append });
+      const before = append ? (await handle.getFile()).size : 0;
+      if (append) await writer.seek(before);
+      await writer.write(bytes);
+      await writer.close();
+      opfsSizes.set(path, before + bytes.length);
+    });
+    opfsWrites.set(path, writes.catch(() => {}));
+    writes.then(() => done(null), (error) => failed(opfsError(error)));
+    return;
+  }
+  const kept = pageFiles.get(path);
+  if (!kept) return failed("not a file this page was given");
+  if (kept.file) return failed("a file opened in a page is read-only; ui.save_file picks one to write");
+  if (kept.handle) {
+    kept.writes = kept.writes.then(async () => {
+      // A file chosen to save starts over: what it held before goes.
+      const keep = append && kept.size > 0;
+      const writer = await kept.handle.createWritable({ keepExistingData: keep });
+      if (keep) await writer.seek(kept.size);
+      await writer.write(bytes);
+      await writer.close();
+      kept.size = (append ? kept.size : 0) + bytes.length;
+    }).then(() => done(null), (error) => failed(error));
+    return;
+  }
+  if (append) return failed("this browser downloads a whole file at a time: no save picker to append through");
+  const url = URL.createObjectURL(new Blob([bytes]));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = kept.name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  kept.size = bytes.length;
+  done(null);
 }
 
 // A text area's atoms on the clipboard beside its text (`ATOMS_TYPE` in

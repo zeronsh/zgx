@@ -64,6 +64,11 @@ profile-nested = []
 # Views read out for `zgx-dom`, which mounts them as browser DOM: hidden
 # plumbing (`compose::__dom`), off unless zgx-dom builds for wasm32.
 dom = []
+# In the browser, views also keep what builds them into a scene, so a `Ui`
+# mounts them there too (a video's frames drawn offscreen, zgx-video's
+# `render`). Without it, a page's views keep only their DOM form, and what
+# builds a scene is left out of its binary.
+scene-in-page = []
 # Why things ran (`zgx::trace`), for devtools: which writes queued which
 # effects, per frame. Off at run time until asked; built only for them.
 trace = []

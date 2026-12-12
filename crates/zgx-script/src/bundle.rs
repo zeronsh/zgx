@@ -212,6 +212,24 @@ impl MemoryFiles {
     pub(crate) fn root_path(&self) -> &str {
         &self.root
     }
+    /// These files with `changed` over them, each by its path from the
+    /// root: its new bytes, or `None` if it's gone. The same root.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn changed(&self, changed: Vec<(String, Option<Vec<u8>>)>) -> Self {
+        let mut files: std::collections::BTreeMap<String, Vec<u8>> =
+            self.files.iter().cloned().collect();
+        for (path, bytes) in changed {
+            match bytes {
+                Some(bytes) => files.insert(path, bytes),
+                None => files.remove(&path),
+            };
+        }
+        Self {
+            name: self.name.clone(),
+            root: self.root.clone(),
+            files: files.into_iter().collect(),
+        }
+    }
     /// The file at `path`, if it has it.
     pub(crate) fn get(&self, path: &Path) -> Option<&[u8]> {
         Some(&self.files[self.find(path)?].1)

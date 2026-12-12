@@ -11,11 +11,15 @@ mod audio;
 mod clip;
 #[path = "../heard.rs"]
 mod heard;
+#[path = "../mux.rs"]
+mod mux;
 #[cfg(target_os = "macos")]
 #[path = "../native.rs"]
 mod native;
 #[path = "../player.rs"]
 mod player;
+#[path = "../preview.rs"]
+mod preview;
 #[path = "../studio.rs"]
 mod studio;
 #[path = "../time.rs"]

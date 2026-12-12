@@ -52,6 +52,7 @@ pub mod app_types;
 #[cfg(feature = "audio")]
 mod audio;
 mod b64;
+mod background;
 mod bundle;
 mod calls;
 mod canvas;
@@ -138,6 +139,11 @@ pub mod module_build;
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub mod module_types;
+/// `zgx serve`: a page's site served, its app's folder followed as it's
+/// saved (`serve.rs`).
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[doc(hidden)]
+pub mod serve;
 /// In the browser, which loads no library: no module, and none typed.
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
@@ -192,6 +198,9 @@ mod value;
 mod variants;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub use web::{PageFile, follow_page_files, page_files_changed};
 pub mod window_look;
 mod windows;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1714,15 +1723,21 @@ impl Files {
     /// requires) would corrupt the VM: read as source, it just fails to
     /// parse.
     fn chunk<'a>(&self, chunk: mlua::chunk::Chunk<'a>) -> mlua::chunk::Chunk<'a> {
-        match self {
-            Files::Bundle(_, Code::VerifiedBytecode)
-            | Files::Memory(_, Code::VerifiedBytecode)
-            | Files::Folder(_, Code::VerifiedBytecode) => chunk,
-            Files::Bundle(_, Code::Source)
-            | Files::Memory(_, Code::Source)
-            | Files::Folder(_, Code::Source)
-            | Files::Disk => chunk.set_mode(mlua::chunk::ChunkMode::Text),
+        if self.text_only() {
+            chunk.set_mode(mlua::chunk::ChunkMode::Text)
+        } else {
+            chunk
         }
+    }
+    /// Whether its scripts load as source alone (bytecode only from a
+    /// bundle the app's build compiled, as `chunk` says).
+    pub(crate) fn text_only(&self) -> bool {
+        !matches!(
+            self,
+            Files::Bundle(_, Code::VerifiedBytecode)
+                | Files::Memory(_, Code::VerifiedBytecode)
+                | Files::Folder(_, Code::VerifiedBytecode)
+        )
     }
     pub(crate) fn read(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
         match self {
@@ -4622,6 +4637,21 @@ impl ScriptHost {
         }
         let host = self.clone();
         async move {
+            // In a page, files in memory at the page's app files' root, or
+            // in a folder under it, follow them as `zgx serve` says they
+            // change (zgx-dom tells `page_files_changed`): a reload, its
+            // state kept.
+            #[cfg(target_arch = "wasm32")]
+            if web::page_followed()
+                && let Some(root) = host.memory_root()
+            {
+                let mut seen = web::page_changes();
+                loop {
+                    let (changes, changed) = web::page_files_after(&root, seen).await;
+                    seen = changes;
+                    host.take_page_files(changed);
+                }
+            }
             // A bundle never changes; the scripts beside it (on the disk)
             // are watched as any file is.
             // The kernel says when a file changes; nothing runs meanwhile.
@@ -4677,6 +4707,38 @@ impl ScriptHost {
                 host.reload_if_changed();
                 host.poll_check();
             }
+        }
+    }
+    /// Where its scripts are, if they're files in memory.
+    #[cfg(target_arch = "wasm32")]
+    fn memory_root(&self) -> Option<String> {
+        match &*self.0.files.borrow() {
+            Files::Memory(memory, _) => Some(memory.root_path().to_owned()),
+            _ => None,
+        }
+    }
+    /// The page's app files that changed, `changed` (each by its path
+    /// from its root), over its own files in memory, its app script the
+    /// same: a reload, as `reload_if_changed` does one, its state kept and
+    /// a failure shown (`reload_with` shows it).
+    #[cfg(target_arch = "wasm32")]
+    fn take_page_files(&self, changed: Vec<web::PageFile>) {
+        let (root, files) = match &*self.0.files.borrow() {
+            Files::Memory(memory, _) => (memory.root_path().to_owned(), memory.changed(changed)),
+            _ => return,
+        };
+        let Entry::File(app) = &*self.app() else {
+            return;
+        };
+        let Ok(entry) = app.strip_prefix(&root) else {
+            return;
+        };
+        let entry = entry.to_string_lossy().into_owned();
+        let files = ScriptFiles::Memory(std::sync::Arc::new(files));
+        // What a reload mounts can panic: shown as a script error is.
+        let reloaded = std::panic::AssertUnwindSafe(|| self.retarget(files, &entry));
+        if std::panic::catch_unwind(reloaded).is_err() {
+            report(&self.0.error, "The reload panicked".into());
         }
     }
     /// Every file a reload depends on: the scripts, what they required, the
@@ -5589,6 +5651,7 @@ impl ScriptHost {
             command::install_owner(lua, ui, commands)
         });
         i18n::install(&lazy, self.0.locales.clone(), self.files());
+        background::install(&lazy, self.files());
         let (windows, shared) = (self.0.windows.clone(), self.0.shared.clone());
         // The window's focus with it: a module of its own costs every VM
         // made one more entry, and every name a script reads first one more
