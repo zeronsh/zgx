@@ -8271,3 +8271,57 @@ fn a_text_a_floats_error_short_of_a_half_pixel_rounds_as_the_half() {
     let short = render(f32::from_bits(6f32.to_bits() - 1));
     assert!(short == half, "a hair short of the half draws elsewhere");
 }
+
+/// A text's lines are rounded to device pixels once, with its box's place,
+/// as Chrome rounds a line's place on the page: 18 px lines at 1.25x are
+/// 22.5 device pixels apart, so a paragraph moved half a device pixel down
+/// draws its first line a pixel lower and its second where it was (zgx
+/// rounded the box and each line apart, and moved both).
+#[test]
+fn a_texts_lines_round_once_with_its_place() {
+    let _gpu_fixture = gpu_fixture();
+    use zgx::{compose::prelude::*, widgets::Ui};
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+    let scale = 1.25;
+    let (w, h) = (100, 75);
+    let tops = |down: f32| {
+        let mut gpu = GpuRenderer::new(w as u32, h as u32).unwrap();
+        gpu.set_scale_factor(scale);
+        zgx_gpu::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut gpu.text_system().borrow_mut());
+        let mut ui = Ui::new(80., 60.);
+        ui.scene.borrow_mut().set_pixel_scale(scale);
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        ui.mount(
+            column()
+                .size(80., 60.)
+                .bg(rgb(0xffffff))
+                .child(div().w(1.).h(4. + down))
+                .child(
+                    text("H\nH")
+                        .font_family("Geist")
+                        .text_size(14.)
+                        .line_height(18.)
+                        .text_color(rgb(0x000000)),
+                ),
+        );
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let dark = |y: usize| (0..w).any(|x| pixels[(y * w + x) * 4] < 128);
+        // The top row of each line's "H".
+        let rows: Vec<usize> = (0..h)
+            .filter(|&y| dark(y) && (y == 0 || !dark(y - 1)))
+            .collect();
+        assert_eq!(rows.len(), 2, "two lines drawn at {down}: {rows:?}");
+        (rows[0], rows[1])
+    };
+    // 4 is 5 device pixels; 4.4, 5.5.
+    let (first, second) = tops(0.);
+    let (first_down, second_down) = tops(0.4);
+    assert_eq!(first_down, first + 1, "the first line a pixel lower");
+    assert_eq!(second_down, second, "the second line where it was");
+}
