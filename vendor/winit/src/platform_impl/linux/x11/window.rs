@@ -39,6 +39,9 @@ use super::{
 #[derive(Debug)]
 pub struct SharedState {
     pub cursor_pos: Option<(f64, f64)>,
+    /// zgx patch: the pointer's place on the screen as `cursor_pos` was last
+    /// set (`xinput2_mouse_motion`).
+    pub cursor_root_pos: Option<(f64, f64)>,
     pub size: Option<(u32, u32)>,
     pub position: Option<(i32, i32)>,
     pub inner_position: Option<(i32, i32)>,
@@ -85,6 +88,7 @@ impl SharedState {
             is_resizable: window_attributes.resizable,
             is_decorated: window_attributes.decorations,
             cursor_pos: None,
+            cursor_root_pos: None,
             size: None,
             position: None,
             inner_position: None,

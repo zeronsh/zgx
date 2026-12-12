@@ -140,6 +140,34 @@ fn styles_become_shared_classes_and_css() {
     assert_eq!(row_style.get_property_value("padding-top").unwrap(), "4px");
 }
 
+/// An isolated view (`isolated`, CSS's `isolation` string) is CSS's
+/// isolated group, as natively: a blended node inside mixes within it.
+#[wasm_bindgen_test]
+fn an_isolated_view_is_an_isolated_group() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        row()
+            .child(column().w(40.).isolated(true))
+            .child(column().w(40.).css_isolation("isolate"))
+            .child(column().w(40.).css_isolation("auto")),
+    );
+    let view = first(&host);
+    let isolation = |i: u32| {
+        let child = view.children().item(i).unwrap();
+        (web_sys::window().unwrap().get_computed_style(&child))
+            .unwrap()
+            .unwrap()
+            .get_property_value("isolation")
+            .unwrap()
+    };
+    assert_eq!(isolation(0), "isolate");
+    assert_eq!(isolation(1), "isolate");
+    assert_eq!(isolation(2), "auto");
+}
+
 #[wasm_bindgen_test]
 fn clicks_reach_handlers_through_the_root() {
     let runtime = Runtime::new();

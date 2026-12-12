@@ -1,6 +1,33 @@
 # Inputs and text areas (bindings/odin/zgx/editing.odin).
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
+AtomChange.added                     Atom_Change.added
+AtomChange.atoms                     Atom_Change.atoms
+AtomChange.reason                    Atom_Change.reason
+AtomChange.removed                   Atom_Change.removed
+AtomItem.data                        Atom.data
+AtomItem.from                        Atom.from
+AtomItem.id                          Atom.key
+AtomItem.label                       Lost_Atom.label
+AtomItem.name                        Atom.name
+AtomItem.style                       Atom.style
+AtomItem.to                          Atom.to
+AtomLook.bg                          atom_wash
+AtomLook.color                       Atom_Style.color
+AtomLook.icon                        Atom_Style.icon
+AtomLook.padding                     Atom_Style.padding
+AtomLook.radius                      Atom_Style.radius
+AtomLook.svg                         Atom_Style.svg
+AtomLook.underline                   Atom_Style.underline
+AtomLook.weight                      Atom_Style.weight
+HighlightSpan.bg                     Span.bg
+HighlightSpan.font                   Span.mono
+HighlightSpan.italic                 Span.italic
+HighlightSpan.line_height            Span.line_height
+HighlightSpan.size                   Span.size
+HighlightSpan.strike                 Span.strike
+HighlightSpan.underline              Span.underline
+HighlightSpan.weight                 Span.weight
 InputProps.active_descendant         active_descendant
 InputProps.atom_style                atom_style
 InputProps.atoms                     atoms
@@ -40,6 +67,34 @@ InputProps.spellcheck                spellcheck
 InputProps.tab                       tab_indent
 InputProps.underlines                underlines
 InputProps.value                     value
+InsertAtomOptions.data               Atom.data
+InsertAtomOptions.id                 Atom.key
+InsertAtomOptions.name               Atom.name
+InsertAtomOptions.replace            Atom.from
+InsertAtomOptions.style              Atom.bg
+LineInset.above                      Line_Inset.above
+LineInset.below                      Line_Inset.below
+LineInset.group                      Line_Inset.group
+LineInset.hidden                     Line_Inset.hidden
+LineInset.left                       Line_Inset.left
+LineInset.nowrap                     Line_Inset.nowrap
+LineMark.border_color                Line_Mark.border_color
+LineMark.border_width                Line_Mark.border_width
+LineMark.bottom                      Line_Mark.bottom
+LineMark.fill                        Line_Mark.fill
+LineMark.from_right                  Line_Mark.from_right
+LineMark.h                           Line_Mark.h
+LineMark.label                       Line_Mark.label
+LineMark.label_color                 Line_Mark.label_color
+LineMark.label_size                  Line_Mark.label_size
+LineMark.mono                        Line_Mark.mono
+LineMark.over_text                   Line_Mark.over_text
+LineMark.pinned                      Line_Mark.pinned
+LineMark.radius                      Line_Mark.radius
+LineMark.tabular                     Line_Mark.tabular
+LineMark.w                           Line_Mark.w
+LineMark.x                           Line_Mark.x
+LineMark.y                           Line_Mark.y
 rust:View::atom_wash                 atom_wash
 rust:View::atoms_when                atoms
 rust:View::autocorrect               autocorrect
@@ -79,3 +134,196 @@ rust:zgx::compose::text_input        input
 rust:zgx::compose::text_input_value  text_value
 ui.input                             input
 ui.textarea                          textarea
+
+rust:zgx::text                       Text
+rust:zgx::text::LONG                                          not-for-apps: the size past which a long text state holds its text in chunks, which state_text and text_value choose by themselves
+rust:zgx::text::Text                                          Text
+rust:zgx::text::Text::append                                  append_text
+rust:zgx::text::Text::chunks                                  get_text
+rust:zgx::text::Text::common_prefix                           not-for-apps: how much two texts share at their start, for an editor diffing what its binding wrote
+rust:zgx::text::Text::common_suffix                           not-for-apps: how much two texts share at their end, for an editor diffing what its binding wrote
+rust:zgx::text::Text::downgrade                               not-for-apps: a weak handle a renderer keeps to a text it laid out, to know it again
+rust:zgx::text::Text::forget_edits                            not-for-apps: an edit log the views bound to a text keep to follow it by its inserts alone
+rust:zgx::text::Text::has_returns                             not-for-apps: whether a text holds carriage returns, which an editor reads to keep them as they were
+rust:zgx::text::Text::id                                      not-for-apps: the identity the views bound to a text follow its edits by
+rust:zgx::text::Text::inserts_since                           not-for-apps: an edit log the views bound to a text follow it by, a reply streamed in drawn by its new tokens alone
+rust:zgx::text::Text::is_char_boundary                        odin-core: core:unicode/utf8 says where characters start in the string get_text gives
+rust:zgx::text::Text::is_empty                                get_text
+rust:zgx::text::Text::keep_edits                              not-for-apps: an edit log the views bound to a text ask for, to follow it by its inserts alone
+rust:zgx::text::Text::len                                     get_text
+rust:zgx::text::Text::line                                    odin-core: core:strings splits the string get_text gives into its lines
+rust:zgx::text::Text::line_count                              odin-core: core:strings counts the lines of the string get_text gives
+rust:zgx::text::Text::line_of                                 odin-core: core:strings finds a byte's line in the string get_text gives
+rust:zgx::text::Text::line_range                              odin-core: core:strings finds a line's bytes in the string get_text gives
+rust:zgx::text::Text::line_start                              odin-core: core:strings finds where a line starts in the string get_text gives
+rust:zgx::text::Text::longest_line                            not-for-apps: the longest line a text area measures to size its scroll across, which it does itself
+rust:zgx::text::Text::new                                     state_text
+rust:zgx::text::Text::ptr_eq                                  not-for-apps: whether two texts are one shared text, which the views bound to it compare to skip work
+rust:zgx::text::Text::replace_range                           replace_selection
+rust:zgx::text::Text::slice                                   get_text
+rust:zgx::text::Text::to_cow                                  get_text
+rust:zgx::text::TextValue                                     Text
+rust:zgx::text::TextValue::as_text                            Text
+rust:zgx::text::TextValue::chunks                             get_text
+rust:zgx::text::TextValue::is_empty                           get_text
+rust:zgx::text::TextValue::len                                get_text
+rust:zgx::text::TextValue::ptr_eq                             not-for-apps: whether two texts are one shared text, which the views bound to it compare to skip work
+rust:zgx::text::TextValue::to_cow                             get_text
+rust:zgx::text::WeakText                                      not-for-apps: a weak handle a renderer keeps to a text it laid out, to know it again
+rust:zgx::text_edit                  text_value
+rust:zgx::text_edit::Atom                                     Atom
+rust:zgx::text_edit::Atom::new                                editor_insert_atom
+rust:zgx::text_edit::AtomChange                               Atom_Change
+rust:zgx::text_edit::AtomPayload                              Atom
+rust:zgx::text_edit::ClauseStyle                              not-for-apps: how an input method's composition clauses underline, which the host gives the field as the platform reports them
+rust:zgx::text_edit::InputMode                                Input_Mode
+rust:zgx::text_edit::Preedit                                  not-for-apps: an input method's composition, which the host gives the field as the platform reports it
+rust:zgx::text_edit::Selection                                selection
+rust:zgx::text_edit::Selection::is_empty                      selection
+rust:zgx::text_edit::Selection::range                         selection
+rust:zgx::text_edit::TextEditor                               text_value
+rust:zgx::text_edit::TextEditor::answer_next                  not-for-apps: marks the next text its binding writes as an answer to the last step (a handler trimming what was typed), which the binding does itself
+rust:zgx::text_edit::TextEditor::append_external              append_text
+rust:zgx::text_edit::TextEditor::apply_external               set_text
+rust:zgx::text_edit::TextEditor::around                       get_text
+rust:zgx::text_edit::TextEditor::atom_changes_pending         on_atoms
+rust:zgx::text_edit::TextEditor::atom_reason                  Atom_Change
+rust:zgx::text_edit::TextEditor::atoms                        editor_atoms
+rust:zgx::text_edit::TextEditor::atoms_revision               on_atoms
+rust:zgx::text_edit::TextEditor::backspace                    edit
+rust:zgx::text_edit::TextEditor::byte_to_utf16                not-for-apps: UTF-16 offsets the platform's input method and assistive technology count in, which the host converts
+rust:zgx::text_edit::TextEditor::can_redo                     editor_can_redo
+rust:zgx::text_edit::TextEditor::can_undo                     editor_can_undo
+rust:zgx::text_edit::TextEditor::cancel_preedit               not-for-apps: an input method's composition, which the host gives the field as the platform reports it
+rust:zgx::text_edit::TextEditor::commit_preedit               not-for-apps: an input method's composition, which the host gives the field as the platform reports it
+rust:zgx::text_edit::TextEditor::composition_cancel_revision  not-for-apps: a count the host compares to reset the platform's input method after an edit
+rust:zgx::text_edit::TextEditor::cut                          replace_selection
+rust:zgx::text_edit::TextEditor::delete_backward              edit
+rust:zgx::text_edit::TextEditor::delete_forward               edit
+rust:zgx::text_edit::TextEditor::delete_next                  edit
+rust:zgx::text_edit::TextEditor::delete_to_line_end           edit
+rust:zgx::text_edit::TextEditor::delete_to_line_start         edit
+rust:zgx::text_edit::TextEditor::has_atoms                    editor_atoms
+rust:zgx::text_edit::TextEditor::insert                       replace_selection
+rust:zgx::text_edit::TextEditor::insert_atom                  editor_insert_atom
+rust:zgx::text_edit::TextEditor::insert_dropped               drop_caret
+rust:zgx::text_edit::TextEditor::insert_pasted                replace_selection
+rust:zgx::text_edit::TextEditor::insert_pasted_atoms          editor_insert_atom
+rust:zgx::text_edit::TextEditor::is_empty                     get_text
+rust:zgx::text_edit::TextEditor::len                          get_text
+rust:zgx::text_edit::TextEditor::line_around                  get_text
+rust:zgx::text_edit::TextEditor::line_of                      get_text
+rust:zgx::text_edit::TextEditor::line_start                   get_text
+rust:zgx::text_edit::TextEditor::load_next                    not-for-apps: marks the next text its binding writes as a document, nothing to undo, which the binding does itself
+rust:zgx::text_edit::TextEditor::long_text                    get_text
+rust:zgx::text_edit::TextEditor::move_document_end            edit
+rust:zgx::text_edit::TextEditor::move_document_start          edit
+rust:zgx::text_edit::TextEditor::move_end                     edit
+rust:zgx::text_edit::TextEditor::move_home                    edit
+rust:zgx::text_edit::TextEditor::move_left                    edit
+rust:zgx::text_edit::TextEditor::move_paragraph               edit
+rust:zgx::text_edit::TextEditor::move_paragraph_start         edit
+rust:zgx::text_edit::TextEditor::move_right                   edit
+rust:zgx::text_edit::TextEditor::move_text                    replace_selection
+rust:zgx::text_edit::TextEditor::move_visually                not-for-apps: the arrows through right-to-left text by its layout, which a field's keys do (edit moves through the text's order)
+rust:zgx::text_edit::TextEditor::move_visually_at             not-for-apps: the arrows through right-to-left text by its layout, which a field's keys do (edit moves through the text's order)
+rust:zgx::text_edit::TextEditor::new                          text_value
+rust:zgx::text_edit::TextEditor::new_atom_id                  editor_insert_atom
+rust:zgx::text_edit::TextEditor::preedit                      not-for-apps: an input method's composition, which the host gives the field as the platform reports it
+rust:zgx::text_edit::TextEditor::preedit_clauses              not-for-apps: an input method's composition, which the host gives the field as the platform reports it
+rust:zgx::text_edit::TextEditor::redo                         editor_redo
+rust:zgx::text_edit::TextEditor::replace_range                replace_selection
+rust:zgx::text_edit::TextEditor::revision                     not-for-apps: a count the field's binding compares to know its text changed
+rust:zgx::text_edit::TextEditor::select_all                   select_all
+rust:zgx::text_edit::TextEditor::selected_text                selection
+rust:zgx::text_edit::TextEditor::selection                    selection
+rust:zgx::text_edit::TextEditor::set_atoms                    atoms
+rust:zgx::text_edit::TextEditor::set_history_limits           set_history_limits
+rust:zgx::text_edit::TextEditor::set_preedit                  not-for-apps: an input method's composition, which the host gives the field as the platform reports it
+rust:zgx::text_edit::TextEditor::set_preedit_clauses          not-for-apps: an input method's composition, which the host gives the field as the platform reports it
+rust:zgx::text_edit::TextEditor::set_selection                set_selection
+rust:zgx::text_edit::TextEditor::set_text                     set_text
+rust:zgx::text_edit::TextEditor::set_value                    set_text
+rust:zgx::text_edit::TextEditor::slice                        get_text
+rust:zgx::text_edit::TextEditor::substitute                   autocorrect
+rust:zgx::text_edit::TextEditor::take_atom_changes            on_atoms
+rust:zgx::text_edit::TextEditor::text                         get_text
+rust:zgx::text_edit::TextEditor::transpose                    edit
+rust:zgx::text_edit::TextEditor::undo                         editor_undo
+rust:zgx::text_edit::TextEditor::utf16_len                    not-for-apps: UTF-16 offsets the platform's input method and assistive technology count in, which the host converts
+rust:zgx::text_edit::TextEditor::utf16_to_byte                not-for-apps: UTF-16 offsets the platform's input method and assistive technology count in, which the host converts
+rust:zgx::text_edit::TextEditor::value                        get_text
+rust:zgx::text_edit::TextEditor::with_value                   text_value
+rust:zgx::widgets::AtomEvent                                  on_atom_press
+rust:zgx::widgets::AtomEvent::byte                            on_atom_press
+rust:zgx::widgets::AtomEvent::chars                           on_atom_press
+rust:zgx::widgets::AtomHover                                  on_atom_hover
+rust:zgx::widgets::AtomListener                               on_atom_press
+rust:zgx::widgets::AtomPress                                  on_atom_press
+rust:zgx::widgets::Caret                                      Caret
+rust:zgx::widgets::EditorHandle                               Ref
+rust:zgx::widgets::EditorHandle::atom_at                      on_atom_hover
+rust:zgx::widgets::EditorHandle::atoms                        editor_atoms
+rust:zgx::widgets::EditorHandle::cancel_composition           not-for-apps: an input method's composition, which the host gives the field as the platform reports it
+rust:zgx::widgets::EditorHandle::commit_composition           not-for-apps: an input method's composition, which the host gives the field as the platform reports it
+rust:zgx::widgets::EditorHandle::composition_area             not-for-apps: where the host puts the platform's candidate window for an input method's clause
+rust:zgx::widgets::EditorHandle::copy                         copy_text
+rust:zgx::widgets::EditorHandle::cut                          cut_text
+rust:zgx::widgets::EditorHandle::input_method_area            not-for-apps: where the host puts the platform's candidate window for an input method's clause
+rust:zgx::widgets::EditorHandle::input_mode                   input_mode
+rust:zgx::widgets::EditorHandle::insert_atom                  editor_insert_atom
+rust:zgx::widgets::EditorHandle::insert_text                  replace_selection
+rust:zgx::widgets::EditorHandle::is_read_only                 read_only
+rust:zgx::widgets::EditorHandle::is_secure                    secure
+rust:zgx::widgets::EditorHandle::look_up                      look_up_selection
+rust:zgx::widgets::EditorHandle::new_atom_id                  editor_insert_atom
+rust:zgx::widgets::EditorHandle::offset_at                    editor_offset_at
+rust:zgx::widgets::EditorHandle::on_atoms                     on_atoms
+rust:zgx::widgets::EditorHandle::on_caret                     on_caret
+rust:zgx::widgets::EditorHandle::on_drawn                     not-for-apps: the hook zgx's atom pointer tests the pointer again by after a scroll or an edit; an app hears that as on_atom_hover
+rust:zgx::widgets::EditorHandle::on_top_line                  on_top_line
+rust:zgx::widgets::EditorHandle::paste                        replace_selection
+rust:zgx::widgets::EditorHandle::placeholder                  placeholder
+rust:zgx::widgets::EditorHandle::range_boxes                  range_boxes
+rust:zgx::widgets::EditorHandle::recheck_spelling             spellcheck
+rust:zgx::widgets::EditorHandle::redo                         editor_redo
+rust:zgx::widgets::EditorHandle::refresh                      not-for-apps: lays a field out again from a model Rust wrote behind its back; Odin writes through states, which refresh it
+rust:zgx::widgets::EditorHandle::rehighlight                  highlight
+rust:zgx::widgets::EditorHandle::replace_text                 replace_selection
+rust:zgx::widgets::EditorHandle::scroll_to_line               editor_scroll_to_line
+rust:zgx::widgets::EditorHandle::select_all                   select_all
+rust:zgx::widgets::EditorHandle::selection                    selection
+rust:zgx::widgets::EditorHandle::set_atom_wash                atom_wash
+rust:zgx::widgets::EditorHandle::set_atoms                    atoms
+rust:zgx::widgets::EditorHandle::set_caret_style              caret_color
+rust:zgx::widgets::EditorHandle::set_composition              not-for-apps: an input method's composition, which the host gives the field as the platform reports it
+rust:zgx::widgets::EditorHandle::set_current_line             current_line
+rust:zgx::widgets::EditorHandle::set_decorations              decorations
+rust:zgx::widgets::EditorHandle::set_highlighter              highlight
+rust:zgx::widgets::EditorHandle::set_indent                   tab_indent
+rust:zgx::widgets::EditorHandle::set_input_mode               input_mode
+rust:zgx::widgets::EditorHandle::set_line_numbers             line_numbers
+rust:zgx::widgets::EditorHandle::set_overscroll_contain       overscroll_contain
+rust:zgx::widgets::EditorHandle::set_placeholder              placeholder
+rust:zgx::widgets::EditorHandle::set_read_only                read_only
+rust:zgx::widgets::EditorHandle::set_secure                   secure
+rust:zgx::widgets::EditorHandle::set_select_on_focus          select_on_focus
+rust:zgx::widgets::EditorHandle::set_selection                set_selection
+rust:zgx::widgets::EditorHandle::set_span_highlighter         highlight
+rust:zgx::widgets::EditorHandle::set_typography               text_size
+rust:zgx::widgets::EditorHandle::set_underlines               underlines
+rust:zgx::widgets::EditorHandle::set_wrap                     wrap
+rust:zgx::widgets::EditorHandle::text_area                    range_boxes
+rust:zgx::widgets::EditorHandle::text_metrics                 text_metrics
+rust:zgx::widgets::EditorHandle::undo                         editor_undo
+rust:zgx::widgets::EditorHandle::value                        text_value
+rust:zgx::widgets::EditorTextMetrics                          Text_Metrics
+rust:zgx::widgets::EditorUnderline                            Underline
+rust:zgx::widgets::EditorValue                                text_value
+rust:zgx::widgets::EditorValue::get                           get_text
+rust:zgx::widgets::EditorValue::set                           set_text
+rust:zgx::widgets::Highlighter                                Highlighter
+rust:zgx::widgets::LineColors                                 Highlighter
+rust:zgx::widgets::LineSpans                                  Highlighter
+rust:zgx::widgets::SpanHighlighter                            Highlighter
+rust:zgx::widgets::SpanStyle                                  Span

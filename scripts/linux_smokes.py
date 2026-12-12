@@ -154,12 +154,17 @@ SMOKES = [
     ("covers-display-wayland", "python3 scripts/covers_display_smoke.py {bin}/agents_intro --output {out}", False),
     ("native-ime", "python3 scripts/native_ime_smoke.py {bin}/native_ime --output {out}", False),
     ("native-ime-atom", "python3 scripts/native_ime_smoke.py {bin}/native_ime --atom --output {out}", False),
+    ("native-ime-xim", "python3 scripts/native_ime_smoke.py {bin}/native_ime --xim --output {out}", False),
+    ("x11-ibus", "python3 scripts/x11_ibus_smoke.py {bin}/native_ime --output {out}", False),
+    ("x11-xim-fcitx", "python3 scripts/x11_xim_fcitx_smoke.py {bin}/native_ime --output {out}", False),
+    ("x11-xim-preedit-styles", "python3 scripts/x11_xim_fcitx_smoke.py {bin}/native_ime --styles --output {out}", False),
     ("ime-server-gone", "python3 scripts/native_ime_smoke.py {bin}/native_ime --server-gone --output {out}", False),
     ("ime-server-stopped", "python3 scripts/native_ime_smoke.py {bin}/native_ime --server-stopped --output {out}", False),
     ("ime-password", "python3 scripts/native_ime_smoke.py {bin}/native_ime --password --output {out}", False),
     ("wayland-ime", "python3 scripts/wayland_ime_smoke.py {bin}/native_ime --output {out}", False),
     ("wayland-ime-atom", "python3 scripts/wayland_ime_smoke.py {bin}/native_ime --atom --output {out}", False),
     ("wayland-input-modes", "python3 scripts/wayland_ime_smoke.py {bin}/native_ime --input-modes --output {out}", False),
+    ("wayland-ime-content-hints", "python3 scripts/wayland_ime_smoke.py {bin}/native_ime --content-hints --output {out}", False),
     ("wayland-ime-burst", "python3 scripts/wayland_ime_smoke.py {bin}/native_ime --burst --output {out}", False),
     ("wayland-external-ime", "python3 scripts/wayland_external_ime_smoke.py {bin}/external_ime --output {out}", False),
     ("wayland-readonly-ime", "python3 scripts/wayland_external_ime_smoke.py {bin}/external_ime --read-only-test --output {out}", False),
@@ -222,9 +227,10 @@ def fixtures():
 # pool drains evenly. Unlisted probes count as 10.
 COST = {
     "editor-selection": 24,
-    "effects": 21, "native-ime": 19, "large-document": 15, "external-ime": 12, "readonly-ime": 12,
+    "effects": 21, "native-ime": 19, "native-ime-xim": 19, "x11-ibus": 50, "large-document": 15, "external-ime": 12, "readonly-ime": 12,
     "wayland-ime": 8,
     "wayland-input-modes": 8,
+    "wayland-ime-content-hints": 8,
     "wayland-ime-burst": 8,
     "native-menus": 12, "native-menus-wayland": 12,
     "wayland-input": 13,
@@ -402,6 +408,9 @@ def main():
         return
     smokes.sort(key=lambda s: -COST.get(s[0], 10))
     args.output.mkdir(parents=True, exist_ok=True)
+    # Absolute: probes hand it to programs that run elsewhere (their own
+    # working directory, XDG_PICTURES_DIR).
+    args.output = args.output.resolve()
     group = os.environ.get("GITHUB_ACTIONS") == "true"
     cores, why_not = keep_cores(args.output / "zgx-cores")
     if not cores:

@@ -91,6 +91,64 @@ impl Typography {
         }
     }
 }
+/// Whether `cold` sets what `css_layers` lays (`bg_clip`, `bg_size`...):
+/// out of line, as few styles have any.
+#[inline(never)]
+fn lays_as_css(cold: &crate::style::ColdStyles) -> bool {
+    cold.background != Default::default()
+        || cold.background_layers.is_some()
+        || cold.border_image.is_some()
+}
+/// `quad`'s decoration laid as CSS lays its background (`css_layers`) if it
+/// needs to be: a gradient, or what `cold` sets (`bg_clip`, `bg_size`,
+/// `bg_layers`, `border_image`...), the content box inside `style`'s
+/// padding. Out of line, as few boxes have either: others keep their
+/// decoration as it is.
+#[cold]
+#[inline(never)]
+fn relaid(
+    quad: &mut QuadStyle,
+    cold: Option<&crate::style::ColdStyles>,
+    style: &crate::scene::Style,
+) {
+    let linear = quad.decoration.as_deref().is_some_and(|detail| {
+        matches!(
+            detail.background,
+            Some(crate::decoration::Background::Linear { .. })
+        )
+    });
+    if !linear && !cold.is_some_and(lays_as_css) {
+        return;
+    }
+    let css = &cold.map_or_else(Default::default, |cold| cold.background);
+    let list = cold.and_then(|cold| cold.background_layers.as_deref());
+    let border_image = cold.and_then(|cold| {
+        let paint = cold.border_image.clone()?;
+        Some(cold.border_image_css.with(paint))
+    });
+    let content = std::iter::once(css)
+        .chain(list.into_iter().flatten().map(|layer| &layer.css))
+        .any(|css| {
+            [css.clip, css.origin].contains(&Some(crate::decoration::BackgroundBox::Content))
+        });
+    let padding = match content {
+        // The content box is the padding box less the padding.
+        true => style
+            .padding_edges
+            .unwrap_or(crate::scene::Insets::all(style.padding)),
+        false => crate::scene::Insets::default(),
+    };
+    // A plain box laid (its colour cut to its content) is laid from no
+    // decoration, and keeps none if it lays nothing.
+    let plain = quad.decoration.is_none();
+    if plain {
+        quad.decoration = Some(Default::default());
+    }
+    quad.decoration = match crate::decoration::css_layers(quad, css, list, border_image, padding) {
+        Some(laid) => Some(laid),
+        None => quad.decoration.take().filter(|_| !plain),
+    };
+}
 /// A colour, read from `scope` if it is a token (subscribing).
 #[inline(always)]
 fn resolve_color(color: Themed<Color>, scope: Option<&ThemeScope>) -> Color {
@@ -191,6 +249,32 @@ pub(crate) struct Variants {
     /// reactive_interaction`): they replace the four above when it returns
     /// them.
     pub reactive: Option<InteractionStyles>,
+}
+/// A view's own interaction styles, the four its builder calls set. A
+/// widget's defaults are added as it mounts, and styles that change
+/// (`View::reactive_interaction`) are rare and kept in its `Rare`: a view
+/// moves whole through every builder call and level of mounting, and all
+/// of `Variants` inline took it past 512 bytes, a copy's step.
+#[derive(Default)]
+pub(crate) struct ViewVariants {
+    pub(crate) hover: Option<Box<Styles>>,
+    pub(crate) active: Option<Box<Styles>>,
+    pub(crate) focus: Option<Box<Styles>>,
+    pub(crate) disabled: Option<Box<Styles>>,
+}
+impl ViewVariants {
+    /// Its variants, taken out of it, with the changing styles `rare`
+    /// holds; a widget's defaults are added as it mounts.
+    pub(crate) fn take(&mut self, rare: Option<&mut crate::compose::Rare>) -> Variants {
+        Variants {
+            hover: self.hover.take(),
+            active: self.active.take(),
+            focus: self.focus.take(),
+            disabled: self.disabled.take(),
+            defaults: [None; 3],
+            reactive: rare.and_then(|r| r.reactive_interaction.take()),
+        }
+    }
 }
 /// What a box laid out as its child with nothing to style passes on: the
 /// typography around it (`mount_style_with_intrinsic`), its own work kept
@@ -755,7 +839,7 @@ pub(crate) type DynamicStyle = Box<dyn FnMut(&mut Option<Styles>)>;
 pub(crate) fn mount_style_with_intrinsic(
     ui: &mut Ui,
     node: NodeId,
-    base: Styles,
+    mut base: Styles,
     inherited: Signal<Typography>,
     mut dynamic: Option<DynamicStyle>,
     variants: Variants,
@@ -798,7 +882,6 @@ pub(crate) fn mount_style_with_intrinsic(
             ),
         );
     }
-    let mut base = base;
     let mut reactive = variants.reactive;
     // A node setting no typography (nor through a variant or a dynamic
     // style) shows its parent's: it passes that signal on, not a copy.
@@ -1955,6 +2038,7 @@ fn apply_resolved(
                 || resolved.rare().shadows.is_some()
                 || resolved.rare().inset_shadows.is_some()
                 || resolved.rare().clip_feather.is_some()
+                || resolved.rare().cold.as_deref().is_some_and(lays_as_css)
             {
                 let mut detail = quad.decoration.as_deref().cloned().unwrap_or_default();
                 if let Some(value) = &resolved.paint_background {
@@ -1984,8 +2068,18 @@ fn apply_resolved(
                     detail.clip_feather = value;
                 }
                 corners = detail.corners.is_some() | sides;
+                // A gradient, or what a style's rarer fields set: laid as
+                // CSS lays them, out of line.
+                let relay = resolved.rare().cold.is_some()
+                    || matches!(
+                        detail.background,
+                        Some(crate::decoration::Background::Linear { .. })
+                    );
                 quad.decoration = (detail != crate::decoration::Decoration::default())
                     .then(|| std::sync::Arc::new(detail));
+                if relay {
+                    relaid(&mut quad, resolved.rare().cold.as_deref(), &style);
+                }
             }
             if quad == QuadStyle::default() {
                 NodeKind::Container(if layout_target {
@@ -2085,6 +2179,7 @@ fn apply_rare(
             cold.and_then(|cold| cold.backdrop_colors.as_deref())
                 .unwrap_or_default(),
         );
+        scene.set_clip_path(node, cold.and_then(|cold| cold.clip_path()));
         scene.set_image_slice(
             node,
             cold.and_then(|cold| cold.image_slice.as_deref().copied()),

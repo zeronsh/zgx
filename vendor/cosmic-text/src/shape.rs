@@ -82,7 +82,14 @@ impl Shaping {
     }
 }
 
-const NUM_SHAPE_PLANS: usize = 6;
+/// zgx: 32, not 6. A feed in several scripts and faces (startup's
+/// 1,000 chat messages: Latin, CJK, Cyrillic, Devanagari, bold, code) uses
+/// about 94 plans; 6 slots dropped the plans its next words wanted, and
+/// it built 600 (14.5M instructions, 7% of its start). At 32 it builds
+/// 121, at 64 103: 32 keeps 95% of the saving for half the plans held. A
+/// cache fills only as plans are made, so a text in one or two faces holds
+/// what it held.
+const NUM_SHAPE_PLANS: usize = 32;
 
 /// A set of buffers containing allocations for shaped text.
 #[derive(Default)]
@@ -90,6 +97,9 @@ pub struct ShapeBuffer {
     /// Cache for harfrust shape plans. Stores up to [`NUM_SHAPE_PLANS`] plans at once. Inserting a new one past that
     /// will remove the one that was least recently added (not least recently used).
     shape_plan_cache: VecDeque<(fontdb::ID, harfrust::ShapePlan)>,
+
+    /// zgx: the shape plans made, for a test that they're kept.
+    pub(crate) plans_made: usize,
 
     /// Buffer for holding unicode text.
     harfrust_buffer: Option<harfrust::UnicodeBuffer>,
@@ -146,6 +156,10 @@ pub struct ShapeBuffer {
     /// only (`BufferLine::set_leads`), for its words: false outside
     /// `BufferLine::shape`.
     pub(crate) leads: bool,
+
+    /// zgx: whether the run `shape_run` is shaping is text past ASCII, for
+    /// its family's strut (`family_strut`): false outside it.
+    family: bool,
 }
 
 impl ShapeBuffer {
@@ -274,6 +288,7 @@ fn shape_fallback(
     {
         Some((_font_id, plan)) => plan,
         None => {
+            scratch.plans_made += 1;
             let plan = harfrust::ShapePlan::new(
                 font.shaper(),
                 buffer.direction(),
@@ -381,7 +396,8 @@ fn shape_fallback(
 /// zgx: the scripts of `run` (text not all ASCII) besides Common, Latin
 /// and Inherited, added to `scripts`; whether a cluster in it asks for
 /// emoji presentation (U+FE0F after it, or a keycap's U+20E3, both
-/// Inherited).
+/// Inherited, or a character presented as emoji unless told otherwise:
+/// `emoji_presentation`).
 ///
 /// Han goes as the line's attributes say (`FontFeatures::HAN`, from its
 /// kana or hangul, or a text's language): a Japanese line's kanji in a
@@ -399,6 +415,7 @@ fn run_scripts(
     for c in run.chars() {
         match c.script() {
             Script::Inherited if matches!(c, '\u{FE0F}' | '\u{20E3}') => emoji = true,
+            Script::Common if emoji_presentation(c) => emoji = true,
             Script::Common | Script::Inherited | Script::Latin | Script::Unknown => (),
             script => {
                 let script = match script {
@@ -570,15 +587,285 @@ fn han_hint(line: &str) -> u32 {
 }
 
 /// zgx: the clusters of `glyphs` asking for emoji presentation, added to
-/// `missing` (`shape_run`).
+/// `missing` (`shape_run`): those saying so (U+FE0F, a keycap), and with
+/// `by_default` those that are emoji with nothing after them saying so
+/// (`emoji_presentation`), unless U+FE0E asks for text.
 #[cold]
 #[inline(never)]
-fn emoji_presentation_missing(line: &str, glyphs: &[ShapeGlyph], missing: &mut Vec<usize>) {
+fn emoji_presentation_missing(
+    line: &str,
+    glyphs: &[ShapeGlyph],
+    missing: &mut Vec<usize>,
+    by_default: bool,
+) {
     for glyph in glyphs {
         let cluster = line.get(glyph.start..glyph.end).unwrap_or_default();
-        if cluster.contains(['\u{FE0F}', '\u{20E3}']) && !missing.contains(&glyph.start) {
+        let asks = cluster.contains(['\u{FE0F}', '\u{20E3}'])
+            || (by_default
+                && cluster.chars().next().is_some_and(emoji_presentation)
+                && !cluster.contains('\u{FE0E}'));
+        if asks && !missing.contains(&glyph.start) {
             missing.push(glyph.start);
         }
+    }
+}
+
+/// zgx: whether `font` is the system's sans-serif face
+/// (`FontSystem::is_system_family`): like the run's own face, it keeps the
+/// emoji it has (`shape_run`).
+#[cold]
+#[inline(never)]
+fn is_system_face(font_system: &mut FontSystem, font: &Font) -> bool {
+    font_system.is_system_family(font.id())
+}
+
+/// zgx: whether `c` is presented as emoji with nothing after it saying so
+/// (Unicode's Emoji_Presentation: 😀, 🚀, ✅, a flag's regional
+/// indicators), as Chrome takes it. Chrome draws it from the text's own
+/// families and then system-ui and sans-serif if they have it (DejaVu Sans
+/// has 😀, in black), but past them its fallback asks for the color emoji
+/// font first,
+/// where zgx took the first face with a glyph (✅ in black, a flag as two
+/// boxed letters).
+fn emoji_presentation(c: char) -> bool {
+    // Emoji_Presentation in Unicode 16's emoji-data.txt, ranges merged.
+    const RANGES: [(u32, u32); 80] = [
+    (0x231A, 0x231B),
+    (0x23E9, 0x23EC),
+    (0x23F0, 0x23F0),
+    (0x23F3, 0x23F3),
+    (0x25FD, 0x25FE),
+    (0x2614, 0x2615),
+    (0x2648, 0x2653),
+    (0x267F, 0x267F),
+    (0x2693, 0x2693),
+    (0x26A1, 0x26A1),
+    (0x26AA, 0x26AB),
+    (0x26BD, 0x26BE),
+    (0x26C4, 0x26C5),
+    (0x26CE, 0x26CE),
+    (0x26D4, 0x26D4),
+    (0x26EA, 0x26EA),
+    (0x26F2, 0x26F3),
+    (0x26F5, 0x26F5),
+    (0x26FA, 0x26FA),
+    (0x26FD, 0x26FD),
+    (0x2705, 0x2705),
+    (0x270A, 0x270B),
+    (0x2728, 0x2728),
+    (0x274C, 0x274C),
+    (0x274E, 0x274E),
+    (0x2753, 0x2755),
+    (0x2757, 0x2757),
+    (0x2795, 0x2797),
+    (0x27B0, 0x27B0),
+    (0x27BF, 0x27BF),
+    (0x2B1B, 0x2B1C),
+    (0x2B50, 0x2B50),
+    (0x2B55, 0x2B55),
+    (0x1F004, 0x1F004),
+    (0x1F0CF, 0x1F0CF),
+    (0x1F18E, 0x1F18E),
+    (0x1F191, 0x1F19A),
+    (0x1F1E6, 0x1F1FF),
+    (0x1F201, 0x1F201),
+    (0x1F21A, 0x1F21A),
+    (0x1F22F, 0x1F22F),
+    (0x1F232, 0x1F236),
+    (0x1F238, 0x1F23A),
+    (0x1F250, 0x1F251),
+    (0x1F300, 0x1F320),
+    (0x1F32D, 0x1F335),
+    (0x1F337, 0x1F37C),
+    (0x1F37E, 0x1F393),
+    (0x1F3A0, 0x1F3CA),
+    (0x1F3CF, 0x1F3D3),
+    (0x1F3E0, 0x1F3F0),
+    (0x1F3F4, 0x1F3F4),
+    (0x1F3F8, 0x1F43E),
+    (0x1F440, 0x1F440),
+    (0x1F442, 0x1F4FC),
+    (0x1F4FF, 0x1F53D),
+    (0x1F54B, 0x1F54E),
+    (0x1F550, 0x1F567),
+    (0x1F57A, 0x1F57A),
+    (0x1F595, 0x1F596),
+    (0x1F5A4, 0x1F5A4),
+    (0x1F5FB, 0x1F64F),
+    (0x1F680, 0x1F6C5),
+    (0x1F6CC, 0x1F6CC),
+    (0x1F6D0, 0x1F6D2),
+    (0x1F6D5, 0x1F6D7),
+    (0x1F6DC, 0x1F6DF),
+    (0x1F6EB, 0x1F6EC),
+    (0x1F6F4, 0x1F6FC),
+    (0x1F7E0, 0x1F7EB),
+    (0x1F7F0, 0x1F7F0),
+    (0x1F90C, 0x1F93A),
+    (0x1F93C, 0x1F945),
+    (0x1F947, 0x1F9FF),
+    (0x1FA70, 0x1FA7C),
+    (0x1FA80, 0x1FA89),
+    (0x1FA8F, 0x1FAC6),
+    (0x1FACE, 0x1FADC),
+    (0x1FADF, 0x1FAE9),
+    (0x1FAF0, 0x1FAF8),
+    ];
+    let c = c as u32;
+    if c < RANGES[0].0 {
+        return false;
+    }
+    let at = RANGES.partition_point(|&(_, last)| last < c);
+    RANGES.get(at).is_some_and(|&(first, _)| first <= c)
+}
+
+/// zgx: `fb_glyphs`' clusters among `missing` and not among `fb_missing`
+/// put in place of `glyphs`' from `glyph_start` (out of `shape_run`'s
+/// fallback loop, for the emoji kept for last too). Inlined: a call each
+/// face the fallback shapes cost more than its work, which is most often
+/// none.
+#[inline(always)]
+fn insert_found(
+    glyphs: &mut Vec<ShapeGlyph>,
+    glyph_start: usize,
+    missing: &mut Vec<usize>,
+    mut fb_glyphs: Vec<ShapeGlyph>,
+    fb_missing: &[usize],
+) {
+    // Insert all matching glyphs
+    let mut fb_i = 0;
+    while fb_i < fb_glyphs.len() {
+        let start = fb_glyphs[fb_i].start;
+        let end = fb_glyphs[fb_i].end;
+
+        // Skip clusters that are not missing, or where the fallback font is missing
+        if !missing.contains(&start) || fb_missing.contains(&start) {
+            fb_i += 1;
+            continue;
+        }
+
+        let mut missing_i = 0;
+        while missing_i < missing.len() {
+            if missing[missing_i] >= start && missing[missing_i] < end {
+                // println!("No longer missing {}", missing[missing_i]);
+                missing.remove(missing_i);
+            } else {
+                missing_i += 1;
+            }
+        }
+
+        // Find prior glyphs
+        let mut i = glyph_start;
+        while i < glyphs.len() {
+            if glyphs[i].start >= start && glyphs[i].end <= end {
+                break;
+            }
+            i += 1;
+        }
+
+        // Remove prior glyphs
+        while i < glyphs.len() {
+            if glyphs[i].start >= start && glyphs[i].end <= end {
+                let _glyph = glyphs.remove(i);
+                // log::trace!("Removed {},{} from {}", _glyph.start, _glyph.end, i);
+            } else {
+                break;
+            }
+        }
+
+        while fb_i < fb_glyphs.len() {
+            if fb_glyphs[fb_i].start >= start && fb_glyphs[fb_i].end <= end {
+                let fb_glyph = fb_glyphs.remove(fb_i);
+                // log::trace!("Insert {},{} from font {} at {}", fb_glyph.start, fb_glyph.end, font_i, i);
+                glyphs.insert(i, fb_glyph);
+                i += 1;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+/// zgx: the run's glyphs from the faces past its first (`font`) where
+/// they are `missing` from it (out of `shape_run`).
+#[inline(never)]
+fn fall_back(
+    font_iter: &mut FontFallbackIter<'_>,
+    glyphs: &mut Vec<ShapeGlyph>,
+    glyph_start: usize,
+    mut missing: Vec<usize>,
+    mut searched: bool,
+    emoji: bool,
+    font: &Font,
+    line: &str,
+    attrs_list: &AttrsList,
+    start_run: usize,
+    end_run: usize,
+    span_rtl: bool,
+) {
+    let mut plain: Option<(Vec<ShapeGlyph>, Vec<usize>)> = None;
+    // zgx: the clusters faces without color glyphs had and kept missing, as
+    // they ask for emoji presentation.
+    let mut asked: Vec<usize> = Vec::new();
+    //TODO: improve performance!
+    while !missing.is_empty() {
+        if !searched {
+            searched = true;
+            // The kept face again, the search now where it would be.
+            let _ = font_iter.next();
+        }
+        let Some(fb_font) = font_iter.next() else {
+            break;
+        };
+        // zgx: with all that is missing asking for emoji presentation, a
+        // face without color glyphs keeps it all missing, unless it is the
+        // system's (`is_system_face`): it isn't shaped.
+        if !asked.is_empty()
+            && !fb_font.is_color()
+            && missing.iter().all(|cluster| asked.contains(cluster))
+            && !is_system_face(font_iter.font_system(), &fb_font)
+        {
+            continue;
+        }
+
+        log::trace!(
+            "Evaluating fallback with font '{}'",
+            font_iter.face_name(fb_font.id())
+        );
+        let mut fb_glyphs = Vec::new();
+        let scratch = font_iter.shape_caches();
+        let mut fb_missing = shape_fallback(
+            scratch,
+            &mut fb_glyphs,
+            &fb_font,
+            line,
+            attrs_list,
+            start_run,
+            end_run,
+            span_rtl,
+        );
+        // zgx: a fallback face's glyphs keep the run's own face's ascent
+        // and descent, which place the line's baseline (`own_strut`).
+        own_strut(font, &mut fb_glyphs);
+        if emoji && !fb_font.is_color() {
+            let found = fb_missing.len();
+            let by_default = !is_system_face(font_iter.font_system(), &fb_font);
+            emoji_presentation_missing(line, &fb_glyphs, &mut fb_missing, by_default);
+            // The first face without color glyphs that has an emoji's,
+            // kept for it should no face with color glyphs have it (what
+            // was missing before is `fb_missing`'s first `found`: the
+            // emoji are only pushed after).
+            if fb_missing.len() > found && plain.is_none() {
+                plain = Some((fb_glyphs.clone(), fb_missing[..found].to_vec()));
+            }
+            asked.extend_from_slice(&fb_missing[found..]);
+        }
+        insert_found(glyphs, glyph_start, &mut missing, fb_glyphs, &fb_missing);
+    }
+    // zgx: emoji no face with color glyphs has, in the first face with
+    // glyphs for them, as before they asked for one.
+    if let Some((fb_glyphs, fb_missing)) = plain.filter(|_| !missing.is_empty()) {
+        insert_found(glyphs, glyph_start, &mut missing, fb_glyphs, &fb_missing);
     }
 }
 
@@ -601,22 +888,28 @@ fn shape_run(
         scripts
     };
     // zgx patch: ASCII is all Common or Latin; only other text is looked up,
-    // and whether a cluster asks for emoji presentation with it.
+    // and whether a cluster asks for emoji presentation with it. Other text
+    // is marked for its family's strut (`family_strut`), here where ASCII
+    // never comes.
     let run = &line[start_run..end_run];
-    let emoji = !run.is_ascii()
-        && run_scripts(
+    let emoji = !run.is_ascii() && {
+        font_system.shape_buffer.family = true;
+        run_scripts(
             run,
             &mut scripts,
             attrs_list,
             start_run,
             &mut font_system.shape_buffer.han,
-        );
+        )
+    };
 
     log::trace!("      Run {:?}: '{}'", &scripts, &line[start_run..end_run],);
 
     let attrs = attrs_list.get_span(start_run);
 
     let (fonts, kept) = font_matches(font_system, &attrs);
+    // zgx: whether the run's first face is its family's own.
+    let own = kept.is_some();
 
     let default_families = [&attrs.family];
     let mut font_iter = FontFallbackIter::new(
@@ -636,11 +929,14 @@ fn shape_run(
     // character is missing from it.
     let mut searched = true;
     let font = match kept {
+        // zgx: a family with a face of its own keeps its face's strut.
         Some(font) if attrs.family == Family::Monospace => {
+            font_iter.font_system().shape_buffer.family = false;
             searched = false;
             font
         }
         Some(font) => {
+            font_iter.font_system().shape_buffer.family = false;
             font_iter.pass_default();
             font
         }
@@ -657,6 +953,7 @@ fn shape_run(
                 let Some(font) = font_iter.next() else {
                     drop(font_iter);
                     font_system.shape_buffer.scripts = scripts;
+                    font_system.shape_buffer.family = false;
                     no_font();
                     return;
                 };
@@ -680,6 +977,7 @@ fn shape_run(
         drop(font_iter);
         shape_skip_glyphs_as(glyphs, &font, line, attrs_list, start_run, end_run, Some('\u{2022}'));
         font_system.shape_buffer.scripts = scripts;
+        font_system.shape_buffer.family = false;
         return;
     }
 
@@ -693,94 +991,21 @@ fn shape_run(
     // zgx: a cluster asking for emoji presentation is missing from a font
     // without color glyphs, so the fallback finds the emoji font, as browsers
     // do: Segoe UI has `1` and the keycap mark, and drew 1️⃣ in black. With
-    // no emoji font, it keeps what it had.
+    // no emoji font, it keeps what it had. Emoji with nothing after them
+    // saying so keep the run's own face's glyphs and the system face's, as
+    // Chrome's family list does (`emoji_presentation`).
     if emoji && !font.is_color() {
-        emoji_presentation_missing(line, &glyphs[glyph_start..], &mut missing);
+        let by_default = !own && !is_system_face(font_iter.font_system(), &font);
+        emoji_presentation_missing(line, &glyphs[glyph_start..], &mut missing, by_default);
     }
 
-    //TODO: improve performance!
-    while !missing.is_empty() {
-        if !searched {
-            searched = true;
-            // The kept face again, the search now where it would be.
-            let _ = font_iter.next();
-        }
-        let Some(font) = font_iter.next() else {
-            break;
-        };
-
-        log::trace!(
-            "Evaluating fallback with font '{}'",
-            font_iter.face_name(font.id())
+    // zgx: faces past the first for what it is missing, out of line: most
+    // runs miss nothing.
+    if !missing.is_empty() {
+        fall_back(
+            &mut font_iter, glyphs, glyph_start, missing, searched, emoji, &font, line, attrs_list,
+            start_run, end_run, span_rtl,
         );
-        let mut fb_glyphs = Vec::new();
-        let scratch = font_iter.shape_caches();
-        let mut fb_missing = shape_fallback(
-            scratch,
-            &mut fb_glyphs,
-            &font,
-            line,
-            attrs_list,
-            start_run,
-            end_run,
-            span_rtl,
-        );
-        if emoji && !font.is_color() {
-            emoji_presentation_missing(line, &fb_glyphs, &mut fb_missing);
-        }
-
-        // Insert all matching glyphs
-        let mut fb_i = 0;
-        while fb_i < fb_glyphs.len() {
-            let start = fb_glyphs[fb_i].start;
-            let end = fb_glyphs[fb_i].end;
-
-            // Skip clusters that are not missing, or where the fallback font is missing
-            if !missing.contains(&start) || fb_missing.contains(&start) {
-                fb_i += 1;
-                continue;
-            }
-
-            let mut missing_i = 0;
-            while missing_i < missing.len() {
-                if missing[missing_i] >= start && missing[missing_i] < end {
-                    // println!("No longer missing {}", missing[missing_i]);
-                    missing.remove(missing_i);
-                } else {
-                    missing_i += 1;
-                }
-            }
-
-            // Find prior glyphs
-            let mut i = glyph_start;
-            while i < glyphs.len() {
-                if glyphs[i].start >= start && glyphs[i].end <= end {
-                    break;
-                }
-                i += 1;
-            }
-
-            // Remove prior glyphs
-            while i < glyphs.len() {
-                if glyphs[i].start >= start && glyphs[i].end <= end {
-                    let _glyph = glyphs.remove(i);
-                    // log::trace!("Removed {},{} from {}", _glyph.start, _glyph.end, i);
-                } else {
-                    break;
-                }
-            }
-
-            while fb_i < fb_glyphs.len() {
-                if fb_glyphs[fb_i].start >= start && fb_glyphs[fb_i].end <= end {
-                    let fb_glyph = fb_glyphs.remove(fb_i);
-                    // log::trace!("Insert {},{} from font {} at {}", fb_glyph.start, fb_glyph.end, font_i, i);
-                    glyphs.insert(i, fb_glyph);
-                    i += 1;
-                } else {
-                    break;
-                }
-            }
-        }
     }
 
     // Debug missing font fallbacks
@@ -794,6 +1019,13 @@ fn shape_run(
         pad(&mut glyphs[glyph_start..], line, attrs_list, &attrs);
     }
 
+    // zgx: a span in a fallback family keeps its primary face's ascent and
+    // descent (`Attrs::strut`).
+    let strut = attrs.cache_key_flags.bits() >> 16;
+    if strut != 0 {
+        span_strut(font_system, &mut glyphs[glyph_start..], strut as u16, attrs.weight);
+    }
+
     /*
     for glyph in glyphs.iter() {
         log::trace!("'{}': {}, {}, {}, {}", &line[glyph.start..glyph.end], glyph.x_advance, glyph.y_advance, glyph.x_offset, glyph.y_offset);
@@ -802,6 +1034,82 @@ fn shape_run(
 
     // Restore the scripts buffer.
     font_system.shape_buffer.scripts = scripts;
+
+    // zgx: text past ASCII in a family with no face of its own keeps its
+    // family's first face's strut (`family_strut`). Here, with what is at
+    // hand: after the call, the run cache's lookup (inlined into
+    // `Shaping::run`) took 11 instructions more, and a wrapper 19 more for
+    // each run shaped.
+    if font_system.shape_buffer.family {
+        family_strut(&mut glyphs[glyph_start..], font_system, &attrs);
+    }
+}
+
+/// zgx: `glyphs` (a fallback face's) take `font`'s ascent and descent,
+/// which place a line's baseline whatever faces draw it, as Blink's line box
+/// does at a set line height: its primary font's
+/// (`InlineBoxState::ComputeTextMetrics`).
+#[cold]
+#[inline(never)]
+fn own_strut(font: &Font, glyphs: &mut [ShapeGlyph]) {
+    let metrics = font.metrics();
+    let em = metrics.units_per_em as f32;
+    let (ascent, descent) = (metrics.ascent / em, -metrics.descent / em);
+    for glyph in glyphs {
+        glyph.ascent = ascent;
+        glyph.descent = descent;
+    }
+}
+
+/// zgx: a run's `glyphs` (`shape_run`'s, from `start_run`) when it is text
+/// past ASCII in a family with no face of its own here, which started from
+/// its scripts' fallback (CJK in macOS's sans-serif, which names no face
+/// installed): they keep the ascent and descent (em) of the face its family takes
+/// first (`FontSystem::primary_line_metrics`, found once), which place a
+/// line's baseline whatever faces draw it, as Blink's line box does at a set
+/// line height: its primary font's (`InlineBoxState::ComputeTextMetrics`).
+/// A CJK, Hebrew or emoji face's deeper descent put the baseline a pixel or
+/// two higher than Chrome's. Out of line: `shape_run` marks text past ASCII
+/// (`ShapeBuffer::family`), unmarks it where its family has a face of its
+/// own (kept once its search gave it), and calls it last.
+#[cold]
+#[inline(never)]
+fn family_strut(glyphs: &mut [ShapeGlyph], font_system: &mut FontSystem, attrs: &Attrs<'_>) {
+    font_system.shape_buffer.family = false;
+    let metrics = font_system.primary_line_metrics(
+        (attrs.family, attrs.weight, attrs.style),
+        || attrs.clone(),
+        |_| false,
+    );
+    if let Some(([ascent, descent, _], _)) = metrics {
+        for glyph in glyphs {
+            glyph.ascent = ascent;
+            glyph.descent = descent;
+        }
+    }
+}
+
+/// zgx: a fallback family's span's `glyphs` take the ascent and descent
+/// (em) of `face`, its text's primary font, as Blink's line box takes only
+/// that font's at a set line height (`InlineBoxState::ComputeTextMetrics`):
+/// a Hebrew or Arabic face's deeper descent put the baseline a pixel higher
+/// than Chrome's.
+#[cold]
+#[inline(never)]
+fn span_strut(font_system: &mut FontSystem, glyphs: &mut [ShapeGlyph], index: u16, weight: fontdb::Weight) {
+    // The glyphs are keyed (drawn, cached) as any other's.
+    for glyph in glyphs.iter_mut() {
+        glyph.cache_key_flags.remove(CacheKeyFlags::STRUT);
+    }
+    let face = font_system.strut_face(index);
+    let Some(font) = face.and_then(|face| font_system.get_font(face, weight)) else {
+        return;
+    };
+    let [ascent, descent, _] = font.line_metrics();
+    for glyph in glyphs {
+        glyph.ascent = ascent;
+        glyph.descent = descent;
+    }
 }
 
 /// zgx: a padded run's `glyphs` (`line` its text, `attrs` its first
@@ -984,6 +1292,64 @@ fn shape_run_cached(
     font_system.shape_buffer.run_key = Some(key);
 }
 
+/// zgx patch: a word that is one run with no spans (`ShapeWord::plain`),
+/// apart from `Shaping::run`, which every word of a buffer's lines takes:
+/// looked up in the run cache, where a buffer may have shaped it (an
+/// editor's lines, measured as plain text too), but never put there. An
+/// empty cache (no buffer shapes in this font system) is not looked in.
+#[inline(never)]
+fn shape_unkept(
+    glyphs: &mut Vec<ShapeGlyph>,
+    font_system: &mut FontSystem,
+    word: &str,
+    attrs_list: &AttrsList,
+) {
+    #[cfg(feature = "shape-run-cache")]
+    if !font_system.shape_run_cache.is_empty() {
+        // As `shape_run_cached` finds its key, for a run of no spans.
+        let defaults = attrs_list.defaults_owned();
+        let mut key = match font_system.shape_buffer.run_key.take() {
+            Some(mut key) => {
+                key.text.clear();
+                key.text.push_str(word);
+                key.attrs_spans.clear();
+                key
+            }
+            None => crate::ShapeRunKey::new(
+                word.to_string(),
+                defaults.clone(),
+                &mut font_system.shape_run_cache,
+            ),
+        };
+        if key.generation != font_system.shape_run_cache.generation
+            || *key.default_attrs != *defaults
+        {
+            key.set_defaults(defaults.clone(), &mut font_system.shape_run_cache);
+        }
+        key.rtl = false;
+        // A line's next word finds its list's spans again.
+        font_system.shape_buffer.run_key_line = 0;
+        let found = match font_system.shape_run_cache.get(&key) {
+            Some(cached) => {
+                // A glyph at a time, as a buffer's hit takes them: an
+                // `extend_from_slice` here took `shape_run_cached`'s copy
+                // of a miss out of line (lab-stream +0.074%).
+                glyphs.reserve(cached.len());
+                for glyph in cached.iter().cloned() {
+                    glyphs.push(glyph);
+                }
+                true
+            }
+            None => false,
+        };
+        font_system.shape_buffer.run_key = Some(key);
+        if found {
+            return;
+        }
+    }
+    shape_run(glyphs, font_system, word, attrs_list, 0, word.len(), false);
+}
+
 #[cfg(feature = "swash")]
 /// zgx patch: says once a process why its text does not show.
 fn no_font() {
@@ -1071,9 +1437,7 @@ fn shape_skip(
         if let Some(fb_font) = fb_iter.next() {
             let fb_swash = fb_font.as_swash();
             let fb_charmap = fb_swash.charmap();
-            let fb_metrics = fb_swash.metrics(&[]);
             let fb_glyph_metrics = fb_swash.glyph_metrics(&[]).scale(1.0);
-            let fb_scale = f32::from(fb_metrics.units_per_em);
 
             for glyph in glyphs[glyph_start..].iter_mut() {
                 if glyph.glyph_id != 0 {
@@ -1086,8 +1450,6 @@ fn shape_skip(
                     glyph.glyph_id = glyph_id;
                     glyph.font_id = fb_font.id();
                     glyph.font_monospace_em_width = fb_font.monospace_em_width();
-                    glyph.ascent = fb_metrics.ascent / fb_scale;
-                    glyph.descent = fb_metrics.descent / fb_scale;
                     glyph.x_advance = fb_glyph_metrics.advance_width(glyph_id)
                         + span_attrs
                             .letter_spacing_opt
@@ -1376,29 +1738,40 @@ impl ShapeWord {
     }
 
     /// zgx patch: `new` for a word of a left-to-right line (`plain_words`),
-    /// shaped alone: all of `word`, its glyphs' ranges from its start.
+    /// shaped alone: all of `word`, its glyphs' ranges from its start. For a
+    /// caller that keeps what it shapes (zgx's word cache): found in the
+    /// run cache where a buffer shaped it, never kept there, which would
+    /// hold it twice (`shape_unkept`).
     pub fn plain(
         font_system: &mut FontSystem,
         word: &str,
         attrs_list: &AttrsList,
         blank: bool,
     ) -> Self {
-        // The run key's attributes are found again for this list, as a line
-        // finds them (`build_spans`): the last list's address could be this
-        // one's, its attributes another's.
-        #[cfg(feature = "shape-run-cache")]
-        {
-            font_system.shape_buffer.run_key_line = 0;
+        // One run: its list has no spans (as the word cache makes them) and
+        // the word no inline box. Otherwise as a line's word is, the run
+        // key's attributes found again for this list (`build_spans`): the
+        // last list's address could be this one's, its attributes another's.
+        if !attrs_list.spans.is_empty() || word.contains('\u{FFFC}') {
+            #[cfg(feature = "shape-run-cache")]
+            {
+                font_system.shape_buffer.run_key_line = 0;
+            }
+            return Self::new(
+                font_system,
+                word,
+                attrs_list,
+                0..word.len(),
+                unicode_bidi::Level::ltr(),
+                blank,
+                Shaping::Advanced,
+            );
         }
-        Self::new(
-            font_system,
-            word,
-            attrs_list,
-            0..word.len(),
-            unicode_bidi::Level::ltr(),
-            blank,
-            Shaping::Advanced,
-        )
+        let mut glyphs = Vec::new();
+        if !word.is_empty() {
+            shape_unkept(&mut glyphs, font_system, word, attrs_list);
+        }
+        Self { blank, glyphs }
     }
 
     /// See [`Self::new`].

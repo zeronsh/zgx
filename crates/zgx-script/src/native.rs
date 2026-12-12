@@ -11,7 +11,7 @@
 //! filters use: none of it is read while nothing is registered.
 use crate::{
     lower::{apply, apply_all, apply_in, is_corner, is_transform},
-    node::{Lit, Prop},
+    node::{Lit, Prop, Ty},
     points::{Filtering, KidIds, Selectable, filtered, mount_point},
     variants::{Layer, Recipe, covers, over},
 };
@@ -172,6 +172,9 @@ pub mod tag {
     /// document an editor holds once with its binding, an edit costing the
     /// chunks it touched (`compose::text_area_value`).
     pub const STATE_TEXT: u8 = 20;
+    /// Background layers (`bg_layers`): `a` points at `b`
+    /// [`RawBackgroundLayer`](super::RawBackgroundLayer)s, the first on top.
+    pub const LAYERS: u8 = 21;
 }
 
 /// A gradient's stop: where (0 to 1) and its colour, 0xRRGGBBAA.
@@ -195,6 +198,26 @@ pub struct RawShadow {
     pub rgba: u32,
 }
 
+/// A background layer (`tag::LAYERS`): a linear gradient (`stop_count`
+/// [`RawStop`]s at `stops`, two at least, at CSS's `angle`), or else an
+/// image by path (`bg_image`); and its `bg_size`, `bg_position`,
+/// `bg_repeat`, `bg_clip`, `bg_origin` and `bg_attachment` in CSS's syntax,
+/// each empty for the box's own or CSS's default.
+#[doc(hidden)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawBackgroundLayer {
+    pub angle: f32,
+    pub stops: *const RawStop,
+    pub stop_count: usize,
+    pub bg_image: RawStr,
+    pub bg_size: RawStr,
+    pub bg_position: RawStr,
+    pub bg_repeat: RawStr,
+    pub bg_clip: RawStr,
+    pub bg_origin: RawStr,
+    pub bg_attachment: RawStr,
+}
 /// The words styles take (`items`, `justify`, `direction`, `overflow`…),
 /// in the order of their indices: a word crosses as its index, and its
 /// text is made once.
@@ -525,6 +548,19 @@ unsafe fn slice<'a, T>(at: *const T, len: usize) -> &'a [T] {
 /// property is live for this call, and every state's and function's for as
 /// long as the view.
 pub unsafe fn build(raw: &RawTree) -> View {
+    if plain() {
+        // SAFETY: the caller's.
+        let tree = unsafe { Plain::of(raw) };
+        // SAFETY: the caller's.
+        let view = unsafe { tree.view() };
+        // Named elements: built again once, if an owner or the app's
+        // first animation comes (`keep`).
+        if tree.named.get() == Some(true) {
+            // SAFETY: the caller's.
+            return keep(view, unsafe { Copied::of(raw) }, (false, false));
+        }
+        return view;
+    }
     let composed = composed();
     if composed.is_none() || !animates() {
         // SAFETY: the caller's.
@@ -559,9 +595,55 @@ pub fn around(element: View, wrapper: View) -> View {
 ///
 /// # Safety
 /// As [`build`]'s.
+#[inline(always)]
 unsafe fn build_row(raw: &RawTree) -> View {
+    if plain() {
+        // SAFETY: the caller's.
+        return unsafe { Plain::of(raw).view() };
+    }
     // SAFETY: the caller's.
     unsafe { tree_view(raw, composed()) }
+}
+
+/// A list's row, its tree written by `write`: built plain (`Plain`), as
+/// before anything could be given or hooked, while nothing has switched
+/// either on (`HOOKED`, one read a row); else given what the nodes above
+/// provided, and built as [`build_row`] builds.
+///
+/// # Safety
+/// As [`build`]'s, for the tree `write` writes.
+#[inline(always)]
+unsafe fn row_view(cx: &Context, write: impl FnOnce(&mut RawTree)) -> View {
+    if !HOOKED.with(std::cell::Cell::get) {
+        let mut out = RawTree::EMPTY;
+        write(&mut out);
+        // SAFETY: the caller's.
+        return unsafe { Plain::of(&out).view() };
+    }
+    // SAFETY: the caller's.
+    unsafe { hooked_row(cx, write) }
+}
+/// [`row_view`]'s row once something is given or hooked.
+///
+/// # Safety
+/// As [`row_view`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn hooked_row(cx: &Context, write: impl FnOnce(&mut RawTree)) -> View {
+    areas::reactive::given(cx, || {
+        let mut out = RawTree::EMPTY;
+        write(&mut out);
+        // SAFETY: the caller's.
+        unsafe { build_row(&out) }
+    })
+}
+
+/// Whether no hook makes the elements of a tree built now (`Plain`): none
+/// has been switched on (`HOOKED`, one read), or none of those switched on
+/// is (a registry since dropped).
+#[inline(always)]
+fn plain() -> bool {
+    !HOOKED.with(std::cell::Cell::get) || (composed().is_none() && animating().is_none() && !ids())
 }
 
 /// `raw`'s view, its elements selectors can name mount points if
@@ -644,6 +726,9 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
             let Some(copy) = copy.take() else {
                 return;
             };
+            // The tree's own cleanups: the build in its place calls them as
+            // it goes, not this one (what they let go of, it holds).
+            let carried = copy.cleanups();
             // SAFETY: the copy's texts, and the caller's states and
             // functions, live as long as the view.
             let again = unsafe { tree_view(&copy.raw(), composed) };
@@ -663,9 +748,29 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
                     scene.reorder_children(parent, &order);
                 }
                 drop(scene);
+                let was = CARRIED.replace(carried);
                 ui.remove(node);
+                CARRIED.set(was);
             });
         });
+    })
+}
+
+thread_local! {
+    /// While a kept tree's first build goes for the one in its place: the
+    /// tree's own `on_cleanup` calls, which that build makes again and calls
+    /// as it goes (`carried`).
+    static CARRIED: std::cell::Cell<Vec<(u64, u64, u64)>> = const { std::cell::Cell::new(Vec::new()) };
+}
+/// Whether cleanup `call` (function, data, user) goes with a kept tree's
+/// build that another took the place of: the data it lets go of is that
+/// one's now.
+pub(crate) fn carried(call: (u64, u64, u64)) -> bool {
+    CARRIED.with(|c| {
+        let calls = c.take();
+        let found = calls.contains(&call);
+        c.set(calls);
+        found
     })
 }
 
@@ -715,6 +820,14 @@ impl Copied {
             _text: text,
         }
     }
+    /// Its `on_cleanup` calls (function, data, user).
+    fn cleanups(&self) -> Vec<(u64, u64, u64)> {
+        self.props
+            .iter()
+            .filter(|p| p.prop == areas::reactive::extra::ON_CLEANUP && p.tag == tag::FN)
+            .map(|p| (p.a, p.b, p.c))
+            .collect()
+    }
     fn raw(&self) -> RawTree {
         RawTree {
             nodes: self.nodes.as_ptr(),
@@ -724,6 +837,150 @@ impl Copied {
             kids: self.kids.as_ptr(),
             kids_len: self.kids.len(),
         }
+    }
+}
+
+/// A tree no hook makes elements of (the thread has no registry, no
+/// animation and no ids on): most trees, and every tree of an app that
+/// composes nothing. Its nodes of the core's first kinds, without an
+/// area's properties, are made as they were before any of those existed
+/// (`Plain::made`), each a node's test from `made::<false>`'s path, named
+/// or not (a name makes nothing without a hook); any other, with what it
+/// holds, goes through `made::<false>` (`Plain::rare`). A C app's build and
+/// its lists' rows take only this.
+struct Plain<'a> {
+    nodes: &'a [RawNode],
+    props: &'a [RawProp],
+    kids: &'a [u32],
+    /// Whether it names an element (`flag::NAMED`), once a named node was
+    /// made or a rare node asked (`build` keeps a tree that does): a tree
+    /// whose nodes are all plain and unnamed names none.
+    named: std::cell::Cell<Option<bool>>,
+}
+impl Plain<'_> {
+    /// # Safety
+    /// As [`build`]'s.
+    unsafe fn of(raw: &RawTree) -> Self {
+        // SAFETY: the caller's.
+        unsafe {
+            Plain {
+                nodes: slice(raw.nodes, raw.nodes_len),
+                props: slice(raw.props, raw.props_len),
+                kids: slice(raw.kids, raw.kids_len),
+                named: std::cell::Cell::new(None),
+            }
+        }
+    }
+    /// # Safety
+    /// As [`build`]'s.
+    unsafe fn view(&self) -> View {
+        match self.nodes.len() {
+            0 => div(),
+            // SAFETY: the caller's.
+            len => unsafe { self.made(len - 1) },
+        }
+    }
+    /// Node `at`'s view, with its children's, as [`made`] makes it.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    unsafe fn made(&self, at: usize) -> View {
+        let (raw, props, kids) = (&self.nodes[at], self.props, self.kids);
+        if raw.flags & (flag::AREA | flag::NAMED) != 0 {
+            if raw.flags & flag::AREA != 0 {
+                // SAFETY: the caller's.
+                return unsafe { self.rare(at) };
+            }
+            // A name, with no hook to give it to, makes nothing more
+            // (`made::<false>`'s), but its tree is kept (`build`).
+            self.named.set(Some(true));
+        }
+        let own = props
+            .get(raw.props as usize..(raw.props as usize).saturating_add(raw.props_len as usize))
+            .unwrap_or(&[]);
+        let mut view = match raw.kind {
+            kind::ROW => row(),
+            kind::DIV => div(),
+            // SAFETY: the caller's.
+            kind::TEXT => unsafe { text_of(own) },
+            kind::BUTTON => button(),
+            // SAFETY: the caller's.
+            kind::LIST => unsafe { list_of(own) },
+            kind::COLUMN => column(),
+            // SAFETY: the caller's.
+            _ => return unsafe { self.rare(at) },
+        };
+        if raw.flags & flag::STYLED != 0 {
+            // SAFETY: the caller's.
+            view = unsafe { styled(view, own) };
+        } else {
+            // A transform's parts and single corners combine (`apply_in`);
+            // every other style applies alone, as it is read.
+            let combined = own.iter().any(|p| {
+                Prop::ALL
+                    .get(p.prop as usize)
+                    .is_some_and(|prop| is_transform(*prop) || is_corner(*prop))
+            });
+            let mut lits: smallvec::SmallVec<[(Prop, Lit); 8]> = smallvec::SmallVec::new();
+            for p in own {
+                match p.prop {
+                    extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
+                        // SAFETY: a function of this type, the caller's.
+                        let f: Callback =
+                            unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
+                        let (data, user) =
+                            (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                        // SAFETY: the caller's: live as long as the view.
+                        view = view.on_click(move || unsafe { f(data, user) });
+                    }
+                    // Texts, lists' settings and what selectors match: read apart.
+                    0xF000.. => {}
+                    prop => {
+                        if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
+                            if combined {
+                                lits.push((*prop, lit));
+                            } else {
+                                apply(view.styles_mut(), *prop, &lit);
+                            }
+                        }
+                    }
+                }
+            }
+            if !lits.is_empty() {
+                apply_in(view.styles_mut(), &lits);
+            }
+        }
+        let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
+        for &kid in kids.get(range).unwrap_or(&[]) {
+            if (kid as usize) < at {
+                // SAFETY: the caller's.
+                view = view.child(unsafe { self.made(kid as usize) });
+            }
+        }
+        view
+    }
+    /// Node `at`, of a later kind or with an area's properties, made whole
+    /// by `made::<false>`.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    #[cold]
+    #[inline(never)]
+    unsafe fn rare(&self, at: usize) -> View {
+        if self.named.get().is_none() {
+            let named = self.nodes.iter().any(|n| n.flags & flag::NAMED != 0);
+            self.named.set(Some(named));
+        }
+        let tree = Tree {
+            nodes: self.nodes,
+            props: self.props,
+            kids: self.kids,
+            composed: None,
+            animating: None,
+            ids: false,
+        };
+        // SAFETY: the caller's.
+        unsafe { made::<false>(&tree, at) }
     }
 }
 
@@ -754,6 +1011,11 @@ impl Tree<'_> {
 
 thread_local! {
     static IDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether [`ids_on`], [`compose_on`] or [`animate_on`] has been called
+    /// on this thread, or a node has provided a value: until then, a tree
+    /// builds without asking each (`plain`), and a row without asking what
+    /// it was given (`row_view`).
+    static HOOKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// From now on, on this thread, an element's `ID` becomes its `View::id`,
@@ -763,6 +1025,12 @@ thread_local! {
 #[doc(hidden)]
 pub fn ids_on() {
     IDS.with(|ids| ids.set(true));
+    hooked_on();
+}
+/// Trees and rows built on this thread from now on ask how they are
+/// built (`HOOKED`).
+pub(crate) fn hooked_on() {
+    HOOKED.with(|hooked| hooked.set(true));
 }
 /// Whether [`ids_on`] has been called on this thread.
 pub(crate) fn ids() -> bool {
@@ -781,9 +1049,10 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         .unwrap_or(&[]);
     // One selectors can name: a mount point; a text's passes through
     // native owners' filters (`mount_point`).
-    let filtering = match COMPOSED && raw.kind == kind::TEXT && tree.composed.is_some() {
-        true => filtering(own),
-        false => None,
+    let filtering = match COMPOSED && tree.composed.is_some() {
+        true if raw.kind == kind::TEXT => filtering(own),
+        true if raw.kind == areas::containers::kind::EACH => list_filtering(own),
+        _ => None,
     };
     let mut kids_made = false;
     let mut view = match raw.kind {
@@ -804,6 +1073,15 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         // SAFETY: the caller's.
         kind::INPUT => unsafe { input_of(own) },
         kind::ORIGINAL => return crate::host_views::view(crate::host_views::ORIGINAL),
+        // A list selectors can name: its items pass through native
+        // owners' filters.
+        k if COMPOSED && k == areas::containers::kind::EACH && filtering.is_some() => {
+            match (tree.composed, &filtering) {
+                // SAFETY: the caller's.
+                (Some(composed), Some(filtering)) => unsafe { (composed.each)(own, filtering) },
+                _ => column(),
+            }
+        }
         // SAFETY: the caller's.
         k if k >= kind::AREA => match unsafe { areas::made::<COMPOSED>(tree, at, raw, own) } {
             Some(made) => {
@@ -946,10 +1224,12 @@ unsafe fn with_id(view: View, own: &[RawProp]) -> View {
 /// (the script engine, which a registry's entries may hold functions of).
 pub(crate) struct Composed {
     text: unsafe fn(&[RawProp], &Filtering) -> View,
+    each: unsafe fn(&[RawProp], &Filtering) -> View,
     selectable: unsafe fn(View, &RawNode, &[RawProp], Option<Filtering>, KidIds) -> View,
 }
 static COMPOSED: Composed = Composed {
     text: filtered_text,
+    each: areas::containers::each_filtered,
     selectable,
 };
 thread_local! {
@@ -965,6 +1245,7 @@ thread_local! {
 /// app that never animates links none of it.
 pub(crate) fn animate_on(animating: &'static crate::native::areas::anim::anime::Animating) {
     ANIMATING.with(|on| on.set(Some(animating)));
+    hooked_on();
 }
 pub(crate) fn animating() -> Option<&'static crate::native::areas::anim::anime::Animating> {
     ANIMATING.with(std::cell::Cell::get)
@@ -979,6 +1260,7 @@ fn animates() -> bool {
 /// make named elements mount points.
 pub(crate) fn compose_on() {
     COMPOSING.with(|on| on.set(Some(&COMPOSED)));
+    hooked_on();
 }
 /// How named elements are made, while the thread has a registry.
 fn composed() -> Option<&'static Composed> {
@@ -1000,6 +1282,16 @@ fn filtering(own: &[RawProp]) -> Option<Filtering> {
     let literal =
         matches!((texts.next(), texts.next()), (Some(only), None) if only.tag == tag::STR);
     (named && literal).then(Filtering::default)
+}
+
+/// For a list selectors can name: where its mount point puts its entries,
+/// which its items pass through.
+#[cold]
+#[inline(never)]
+fn list_filtering(own: &[RawProp]) -> Option<Filtering> {
+    own.iter()
+        .any(|p| (extra::ID..=extra::LABEL).contains(&p.prop) && p.tag == tag::STR)
+        .then(Filtering::default)
 }
 
 /// A text of one literal, passed through the `text` filters native owners
@@ -1380,7 +1672,7 @@ pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
             }
             return MADE.with(|made| made.get(p.word as usize).cloned());
         }
-        tag::STR | tag::PAIR..=tag::SHADOWS => return rare_lit(p),
+        tag::STR | tag::PAIR..=tag::SHADOWS | tag::LAYERS => return rare_lit(p),
         _ => return None,
     })
 }
@@ -1393,7 +1685,17 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
     let half = |w: u64, high: bool| f32::from_bits(if high { (w >> 32) as u32 } else { w as u32 });
     Some(match p.tag {
         // SAFETY: the caller's: a tree's text, live while it builds.
-        tag::STR => Lit::Str(unsafe { str_of(p) }.into()),
+        tag::STR => match unsafe { str_of(p) } {
+            // A length's `"auto"` (`m("auto")`), as a script's lowers.
+            "auto"
+                if Prop::ALL
+                    .get(usize::from(p.prop))
+                    .is_some_and(|prop| prop.ty() == Ty::Len) =>
+            {
+                Lit::Len(Length::Auto)
+            }
+            text => Lit::Str(text.into()),
+        },
         tag::PAIR => Lit::Pair(f64::from_bits(p.a) as f32, f64::from_bits(p.b) as f32),
         tag::CORNERS => Lit::Corners(zgx::decoration::Corners {
             top_left: half(p.a, false),
@@ -1403,6 +1705,8 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
         }),
         // SAFETY: the caller's: the tree's arrays, live while it builds.
         tag::GRADIENT | tag::RADIAL => return unsafe { gradient_lit(p) },
+        // SAFETY: as the gradients'.
+        tag::LAYERS => return unsafe { layers_lit(p) },
         tag::SHADOWS if p.a != 0 => {
             // SAFETY: as the gradients'.
             let raw = unsafe {
@@ -1428,6 +1732,68 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
 fn rgba(word: u32) -> Color {
     let [r, g, b, a] = word.to_be_bytes();
     Color(r, g, b, a)
+}
+/// Background layers as a script's (`bg_layers`): a layer neither a
+/// gradient nor an image left out, a property CSS wouldn't take unset.
+///
+/// # Safety
+/// `p`'s layers, and their stops and texts, are live.
+unsafe fn layers_lit(p: &RawProp) -> Option<Lit> {
+    use crate::node::{LayerLit, LayerSource};
+    use zgx::decoration::{
+        BackgroundAttachment, BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize,
+        CssBackground,
+    };
+    if p.a == 0 {
+        return None;
+    }
+    // SAFETY: the caller's.
+    let raw = unsafe {
+        std::slice::from_raw_parts(p.a as usize as *const RawBackgroundLayer, p.b as usize)
+    };
+    // SAFETY: the caller's.
+    let text = |s: RawStr| Some(unsafe { s.text() }).filter(|t| !t.is_empty());
+    let layers: Vec<LayerLit> = raw
+        .iter()
+        .filter_map(|layer| {
+            let paint = match (layer.stop_count, text(layer.bg_image)) {
+                (2.., _) if !layer.stops.is_null() => {
+                    // SAFETY: the caller's.
+                    let stops =
+                        unsafe { std::slice::from_raw_parts(layer.stops, layer.stop_count) };
+                    LayerSource::Linear(
+                        // CSS angles (0 points up, clockwise); zgx's are
+                        // clockwise from +x.
+                        (layer.angle - 90.).to_radians(),
+                        stops
+                            .iter()
+                            .map(|s| zgx::canvas::GradientStop {
+                                offset: s.offset,
+                                color: rgba(s.rgba),
+                            })
+                            .collect::<Vec<_>>()
+                            .into(),
+                    )
+                }
+                (_, Some(path)) => LayerSource::Path(path.into()),
+                _ => return None,
+            };
+            Some(LayerLit {
+                paint,
+                css: CssBackground {
+                    clip: text(layer.bg_clip).and_then(BackgroundBox::parse),
+                    origin: text(layer.bg_origin).and_then(BackgroundBox::parse),
+                    size: text(layer.bg_size).and_then(BackgroundSize::parse),
+                    position: text(layer.bg_position).and_then(BackgroundPosition::parse),
+                    repeat: text(layer.bg_repeat).and_then(BackgroundRepeat::parse),
+                    attachment: text(layer.bg_attachment).and_then(BackgroundAttachment::parse),
+                },
+            })
+        })
+        .collect();
+    Some(Lit::Gradient(std::sync::Arc::new(
+        crate::node::GradientLit::Layers(layers.into()),
+    )))
 }
 /// A linear or radial gradient as a script's (`node::lit`): two stops at
 /// least, a radial's two or three.
@@ -1533,13 +1899,20 @@ unsafe fn text_of(own: &[RawProp]) -> View {
                         Part::Num(n) => {
                             let _ = write!(out, "{}", crate::Value::Num(n.get()));
                         }
-                        Part::Text(t) => t.with(|t| out.push_str(t)),
+                        Part::Text(t) => pushed(&mut out, t),
                     }
                 }
                 out
             })
         }
     }
+}
+
+/// `t`'s text pushed onto `out`: a text's string state, out of the
+/// closure joining its parts, which costs a text of numbers what it did.
+#[inline(never)]
+fn pushed(out: &mut String, t: &Signal<String>) {
+    t.with(|t| out.push_str(t));
 }
 
 unsafe fn str_of<'a>(p: &RawProp) -> &'a str {
@@ -1709,14 +2082,8 @@ unsafe fn list_of(own: &[RawProp]) -> View {
         count,
         |index| index,
         move |_, index, cx| {
-            areas::reactive::given(cx, || {
-                let mut out = RawTree::EMPTY;
-                // SAFETY: the caller's: a whole tree written, or none.
-                unsafe {
-                    f(data, user, index as u64, &mut out);
-                    build_row(&out)
-                }
-            })
+            // SAFETY: the caller's: a whole tree written, or none.
+            unsafe { row_view(cx, |out| f(data, user, index as u64, out)) }
         },
     )
 }
@@ -1796,26 +2163,18 @@ impl Rows {
             // later allocation with it (+0.09% in micro-vscroll-variable-c).
             if row_user.is_null() {
                 let plain = move |_, index: usize, cx: &mut Context| {
-                    areas::reactive::given(cx, || {
-                        let mut out = RawTree::EMPTY;
-                        // SAFETY: the caller's: a whole tree written, or none.
-                        unsafe {
-                            f(row_data, std::ptr::null_mut(), index as u64, &mut out);
-                            build_row(&out)
-                        }
-                    })
+                    // SAFETY: the caller's: a whole tree written, or none.
+                    unsafe {
+                        row_view(cx, |out| {
+                            f(row_data, std::ptr::null_mut(), index as u64, out)
+                        })
+                    }
                 };
                 return by_place(heights, count, offset, overscan, plain);
             }
             let plain = move |_, index: usize, cx: &mut Context| {
-                areas::reactive::given(cx, || {
-                    let mut out = RawTree::EMPTY;
-                    // SAFETY: the caller's: a whole tree written, or none.
-                    unsafe {
-                        f(row_data, row_user, index as u64, &mut out);
-                        build_row(&out)
-                    }
-                })
+                // SAFETY: the caller's: a whole tree written, or none.
+                unsafe { row_view(cx, |out| f(row_data, row_user, index as u64, out)) }
             };
             return by_place(heights, count, offset, overscan, plain);
         };
@@ -1845,13 +2204,13 @@ impl Rows {
                 set.set(index.get() as i64);
             }));
             let raw = shown.into_raw();
-            let mut out = RawTree::EMPTY;
             // SAFETY: the caller's: a whole tree written, or none; the
             // handle taken back once (the effect's keeps the state).
-            let view = areas::reactive::given(cx, || unsafe {
-                f(row_data, row_user, key, now as u64, raw.cast(), &mut out);
-                build_row(&out)
-            });
+            let view = unsafe {
+                row_view(cx, |out| {
+                    f(row_data, row_user, key, now as u64, raw.cast(), out)
+                })
+            };
             // SAFETY: the handle taken back once.
             drop(unsafe { Signal::<i64>::from_raw(raw) });
             view
