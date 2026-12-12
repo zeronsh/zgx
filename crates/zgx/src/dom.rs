@@ -111,6 +111,12 @@ pub trait Hooks {
     fn editor(&self) -> Option<Rc<dyn crate::widgets::TextEdits>> {
         None
     }
+    /// `compose::gpu_view` mounted here: `view` drawn in the node (a
+    /// `<canvas>` filling it), named `label`, its frames as it asks
+    /// (`GpuView::shown_in`). Nothing where the host draws none.
+    fn gpu_view(&self, label: &str, view: &crate::gpu_view::GpuView) {
+        let _ = (label, view);
+    }
 }
 
 /// A handle to a DOM node, for `on_mount`: its measurements from `hooks`,
@@ -889,8 +895,9 @@ impl Heights {
 
 /// Whether regions keep only their DOM form: in the browser, where no `Ui`
 /// mounts them (their scene builders, and all they reach, left out of the
-/// binary). Elsewhere, with the feature on, a region keeps both.
-pub(crate) const DOM_ONLY: bool = cfg!(target_arch = "wasm32");
+/// binary), unless `scene-in-page` asks for a `Ui` there. Elsewhere, with
+/// the feature on, a region keeps both.
+pub(crate) const DOM_ONLY: bool = cfg!(all(target_arch = "wasm32", not(feature = "scene-in-page")));
 
 /// A view of `region` alone, for the DOM (`DOM_ONLY`).
 pub(crate) fn region_only(region: Region) -> View {

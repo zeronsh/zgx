@@ -1,0 +1,15 @@
+# zgx-dom, the page an app runs in (bindings/odin/web; docs/odin.md, "In a
+# browser"). One line per item: what an Odin app has in a page, or an
+# exception with its reason (crates/zgx-c/tests/odin_parity.rs). What a
+# page doesn't do yet is docs/odin.md's list.
+rust:zgx_dom::mount               run
+rust:zgx_dom::mount_in_body       run
+rust:zgx_dom::Mounted             run
+rust:zgx_dom::Mounted::unmount    not-for-apps: a page's app is kept as long as the page, as a desktop app's runs until it quits; a part of it comes and goes with show
+rust:zgx_dom::install_fetcher     fetch
+rust:zgx_dom::install_fetcher_at  fetch
+rust:zgx_dom::install_audio       not-for-apps: gives a Luau host the page's sound engine; an Odin app's sound in a page is docs/odin.md's gap
+rust:zgx_dom::install_audio_at    not-for-apps: as install_audio, with the worklet served from a URL
+rust:zgx_dom::flush               not-for-apps: what an app changes is applied at the end of the browser's task, as it is for zgx-dom's own; a test's hook
+rust:zgx_dom::live_nodes          not-for-apps: a count for zgx-dom's tests and benchmarks
+rust:zgx_dom::script              not-for-apps: zgx-script, for a Luau host in a page; an Odin app calls zgx-c

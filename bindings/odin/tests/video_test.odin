@@ -152,6 +152,47 @@ a_view_renders_to_numbered_pngs :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(fmt.tprintf("%s/%05d.png", dir, 5)))
 }
 
+@(private = "file")
+still_said: struct {
+	still:   ui.Video_Still,
+	err:     string,
+	written: bool,
+}
+@(private = "file")
+view_then_said: struct {
+	report: ui.Video_Render_Report,
+	err:    string,
+	heard:  int,
+}
+
+@(test)
+a_view_render_then_tells_its_report :: proc(t: ^testing.T) {
+	dir := scratch("then")
+	defer {
+		for i in 0 ..< 6 {os.remove(fmt.tprintf("%s/%05d.png", dir, i))}
+		os.remove(dir)
+	}
+	view_then_said = {}
+	// On the desktop, told before it returns; its sequence built in its
+	// stage as `render_view` builds it.
+	ui.render_view_then(Boxed, {output = dir, format = .PNG}, boxed, proc(r: ui.Video_Render_Report, err: string) {
+		view_then_said.report, view_then_said.err = r, err
+		view_then_said.heard += 1
+	})
+	testing.expect_value(t, view_then_said.heard, 1)
+	testing.expect_value(t, view_then_said.err, "")
+	testing.expect_value(t, view_then_said.report.frames, 6)
+	testing.expect(t, os.exists(fmt.tprintf("%s/%05d.png", dir, 5)))
+	// Why it failed, told the same way.
+	ui.render_view_then(Boxed, {output = fmt.tprintf("%s/a.prores-nope", dir)}, boxed, proc(r: ui.Video_Render_Report, err: string) {
+		view_then_said.err = strings.clone(err)
+		view_then_said.heard += 1
+	})
+	testing.expect_value(t, view_then_said.heard, 2)
+	testing.expect(t, view_then_said.err != "")
+	delete(view_then_said.err)
+}
+
 @(test)
 a_stage_draws_its_view :: proc(t: ^testing.T) {
 	s, err := ui.video_stage({width = 8, height = 4, fps = 30, scale = 2, background = 0x000000ff}, proc(_: ^ui.Video_Clock, _: rawptr) -> ui.Node {
@@ -303,6 +344,32 @@ a_scripts_compositions_are_listed_stilled_and_filmed :: proc(t: ^testing.T) {
 		os.remove(png)
 		ui.release_still(still)
 	}
+	// Told rather than returned: on the desktop, before each call returns.
+	still_said = {}
+	ui.render_still_then({script = dir, composition = "Dot", props = `{"color": "#0000ff"}`}, 0, proc(s: ui.Video_Still, err: string) {
+		still_said.still, still_said.err = s, strings.clone(err)
+	}, 20)
+	testing.expect_value(t, still_said.err, "")
+	delete(still_said.err)
+	if still_said.still != nil {
+		pixels, w, h := ui.still_pixels(still_said.still)
+		// No wider than 20 pixels: half its size.
+		testing.expect(t, w == 20 && h == 10)
+		testing.expect_value(t, pixel(pixels, w, 15, 5), [4]u8{0, 0, 255, 255})
+		png := scratch("still-then.png")
+		ui.write_still_png_then(still_said.still, png, proc(err: string) {still_said.err = strings.clone(err); still_said.written = true})
+		testing.expect(t, still_said.written)
+		testing.expect_value(t, still_said.err, "")
+		delete(still_said.err)
+		testing.expect(t, os.exists(png))
+		os.remove(png)
+		ui.release_still(still_said.still)
+	}
+	ui.render_still_then({script = dir, composition = "Dot"}, 1000, proc(s: ui.Video_Still, err: string) {
+		still_said.still, still_said.err = s, strings.clone(err)
+	})
+	testing.expect(t, still_said.still == nil && still_said.err != "")
+	delete(still_said.err)
 
 	film, ferr := ui.script_film({script = dir})
 	testing.expect_value(t, ferr, "")
