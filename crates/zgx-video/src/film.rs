@@ -2,55 +2,7 @@
 //! place on the stage's clock, and motion blur's samples.
 use crate::stage::Stage;
 
-/// How a composition's frames become a file's.
-#[derive(Clone, Copy, Debug)]
-pub struct Timing {
-    /// Frames per second of the file; the composition's if `None`.
-    pub fps: Option<f64>,
-    /// Frames blended into each.
-    pub samples: u32,
-    /// How much of a frame's time they span.
-    pub shutter: f64,
-}
-impl Default for Timing {
-    fn default() -> Self {
-        Self {
-            fps: None,
-            samples: 1,
-            shutter: 0.5,
-        }
-    }
-}
-/// [`Timing`], in a stage's ticks.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Ticks {
-    /// Frames per second of the file.
-    pub output_fps: f64,
-    /// The stage's ticks to a frame of the file.
-    pub per_frame: u32,
-    /// Those drawn and blended, the first of the frame on.
-    pub samples: u32,
-}
-impl Ticks {
-    /// `timing` of a composition running at `fps`.
-    pub fn of(timing: Timing, fps: f64) -> Self {
-        let samples = timing.samples.max(1);
-        Self {
-            output_fps: timing.fps.unwrap_or(fps),
-            // Samples span the shutter's share of each frame's ticks.
-            per_frame: match samples {
-                1 => 1,
-                _ => ((f64::from(samples) / timing.shutter.clamp(0.01, 1.)).round() as u32)
-                    .max(samples),
-            },
-            samples,
-        }
-    }
-    /// The rate its stage runs at.
-    pub fn stage_fps(&self) -> f64 {
-        self.output_fps * f64::from(self.per_frame)
-    }
-}
+pub use crate::timing::{Ticks, Timing};
 
 /// What a film asks of whatever plays on it.
 pub(crate) struct Player {
@@ -179,6 +131,60 @@ impl Film {
         self.sample = sample;
         self.blend.average_into(samples, pixels);
         Ok(())
+    }
+    /// [`Film::draw_output`] in a page, whose reads and holds are waited for
+    /// at the page's later turns.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn draw_output_async(
+        &mut self,
+        frame: u64,
+        pixels: &mut Vec<u8>,
+        hold_timeout: std::time::Duration,
+    ) -> Result<(), String> {
+        let first = frame * u64::from(self.ticks.per_frame);
+        let samples = self.ticks.samples;
+        if samples <= 1 {
+            self.step_to_tick(first)?;
+            self.wait_for_holds_async(hold_timeout).await?;
+            return (self.stage.draw_async(pixels).await).map_err(|error| error.to_string());
+        }
+        let mut sample = std::mem::take(&mut self.sample);
+        for at in 0..u64::from(samples) {
+            self.step_to_tick(first + at)?;
+            self.wait_for_holds_async(hold_timeout).await?;
+            (self.stage.draw_async(&mut sample).await).map_err(|error| error.to_string())?;
+            self.blend.add(&sample, at == 0, samples);
+        }
+        self.sample = sample;
+        self.blend.average_into(samples, pixels);
+        Ok(())
+    }
+    /// [`Film::wait_for_holds`] in a page: the page's own turns let what
+    /// the composition holds for run.
+    #[cfg(target_arch = "wasm32")]
+    async fn wait_for_holds_async(&mut self, timeout: std::time::Duration) -> Result<(), String> {
+        let started = zgx::clock::Instant::now();
+        let mut held = false;
+        loop {
+            self.stage.settle();
+            let holds = (self.player.holds)();
+            if holds.is_empty() {
+                return if held {
+                    self.stage.lay_out_again()
+                } else {
+                    Ok(())
+                };
+            }
+            held = true;
+            if started.elapsed() > timeout {
+                return Err(format!(
+                    "frame {} waited {timeout:?} for {}",
+                    self.output_frame(),
+                    holds.join(", ")
+                ));
+            }
+            zgx::timer::sleep(std::time::Duration::from_millis(1)).await;
+        }
     }
     /// [`Film::draw_output`] into a pixel buffer for a window (macOS), and
     /// into `pixels` too if `bytes`. A blurred frame, drawn of several

@@ -112,7 +112,7 @@ pub struct OrbitControls {
 #[derive(Clone, Copy, Debug)]
 struct Drag {
     at: (f32, f32),
-    when: std::time::Instant,
+    when: zgx::clock::Instant,
     panning: bool,
     /// Points a second, smoothed over its last moves.
     velocity: (f32, f32),
@@ -160,7 +160,7 @@ impl OrbitControls {
         &mut self,
         event: &zgx::input::InputEvent,
         modifiers: zgx::input::Modifiers,
-        now: std::time::Instant,
+        now: zgx::clock::Instant,
     ) -> Answer {
         use zgx::input::{InputEvent, Key, PointerButton};
         let before = self.orbit;

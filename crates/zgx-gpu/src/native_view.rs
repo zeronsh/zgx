@@ -123,7 +123,7 @@ const WRITTEN: usize = 3;
 
 struct Native<P> {
     painter: P,
-    made: std::time::Instant,
+    made: zgx::clock::Instant,
     /// The last few textures wgpu has written for it (`render`).
     written: Vec<wgpu::Texture>,
 }
@@ -244,7 +244,7 @@ unsafe fn handles(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<NativeFr
         frame.queue = std::ptr::from_ref(raw).cast_mut().cast();
         return Some(frame);
     }
-    #[cfg(not(any(windows, target_vendor = "apple")))]
+    #[cfg(not(any(windows, target_vendor = "apple", target_arch = "wasm32")))]
     if let Some(hal) = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() } {
         use ash::vk::Handle;
         let instance = hal.shared_instance();
@@ -280,7 +280,7 @@ unsafe fn texture_handle(backend: u32, texture: &wgpu::Texture) -> Option<*mut c
         // SAFETY (each): the caller's.
         backend::METAL => unsafe { texture.as_hal::<wgpu::hal::api::Metal>() }
             .map(|hal| std::ptr::from_ref(hal.raw_handle()).cast_mut().cast()),
-        #[cfg(not(any(windows, target_vendor = "apple")))]
+        #[cfg(not(any(windows, target_vendor = "apple", target_arch = "wasm32")))]
         backend::VULKAN => unsafe { texture.as_hal::<wgpu::hal::api::Vulkan>() }.map(|hal| {
             use ash::vk::Handle;
             unsafe { hal.raw_handle() }.as_raw() as *mut c_void
