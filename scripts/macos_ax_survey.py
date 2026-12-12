@@ -195,6 +195,12 @@ def check_stepper(zgx):
     heard = {h["notification"] for h in step.get("heard", [])}
     if str(step.get("value after")) != "4" or "AXValueChanged" not in heard:
         failures.append(f"incremented, the stepper is {step.get('value after')!r} and said {sorted(heard)}")
+    # An NSStepper tells its number, no text: of the text attributes,
+    # AXReplaceRangeWithText alone (as every element has it).
+    text = (set(spin["parameterized"]) - {"AXReplaceRangeWithText"}) | (
+        {"AXSelectedTextRange", "AXNumberOfCharacters", "AXSelectedText"} & set(spin["attributes"]))
+    if text:
+        failures.append(f"the stepper tells text: {sorted(text)}")
     return failures
 
 
@@ -279,8 +285,9 @@ def check_text(zgx):
     entry, view = named(zgx, "Survey entry"), named(zgx, "Survey text view")
     if entry is None or view is None:
         return ["no entry or text view"]
-    for name, element, settable in (("entry", entry, {"AXSelectedText"}),
-                                    ("text view", view, {"AXSelectedText", "AXSelectedTextRanges"})):
+    for name, element, settable in (("entry", entry, {"AXSelectedText", "AXVisibleCharacterRange"}),
+                                    ("text view", view, {"AXSelectedText", "AXSelectedTextRanges",
+                                                         "AXVisibleCharacterRange"})):
         text = element.get("text") or {}
         if not settable <= set(element["settable"]):
             failures.append(f"the {name} can't set {sorted(settable - set(element['settable']))}")
@@ -288,6 +295,11 @@ def check_text(zgx):
             failures.append(f"the {name}'s AXVisibleCharacterRange is {text.get('AXVisibleCharacterRange')}")
         if not str(text.get("AXRTFForRange 0,5") or "").endswith("bytes"):
             failures.append(f"the {name} has no AXRTFForRange: {text.get('AXRTFForRange 0,5')!r}")
+    # Past a text's last line AppKit gives none, zgx [0,0]: AppKit calls
+    # `accessibilityRangeForLine:`, whose range can't be none, and never the
+    # legacy `accessibilityAttributeValue:forParameter:` (docs/validation.md).
+    if (view.get("text") or {}).get("AXRangeForLine 1") != [20, 54]:
+        failures.append(f"the text view's AXRangeForLine 1 is {(view.get('text') or {}).get('AXRangeForLine 1')}")
     if (view.get("text") or {}).get("AXSelectedTextRanges") is None:
         failures.append("the text view has no AXSelectedTextRanges")
     if not {"AXConfirm", "AXShowMenu"} <= set(entry["actions"]) or "AXPress" in entry["actions"]:
@@ -296,6 +308,9 @@ def check_text(zgx):
     typed = steps.get("type over the entry's first word", {})
     if typed.get("result") != 0 or not str(typed.get("value after", "")).startswith("Howdy world"):
         failures.append(f"typing over by AXSelectedText: {typed.get('result')}, {typed.get('value after')!r}")
+    visible = steps.get("show the text view's end", {})
+    if visible.get("result") != 0:
+        failures.append(f"setting the text view's AXVisibleCharacterRange: {visible.get('error') or visible.get('result')}")
     ranges = steps.get("select in the text view by its ranges", {})
     if ranges.get("result") != 0 or ranges.get("selection after") != [6, 4]:
         failures.append(f"AXSelectedTextRanges set: {ranges.get('result')}, {ranges.get('selection after')}")
@@ -386,6 +401,32 @@ def check_values(zgx):
     return failures
 
 
+# Named by AXDescription (a label given from outside, as
+# `setAccessibilityLabel` gives AppKit's) or by AXTitle (a control's own
+# text), as AppKit's control of each kind is.
+DESCRIBED = ["Survey entry", "Survey text view", "Survey password", "Survey scale", "Survey spin",
+             "Survey drop down", "Survey combo", "Survey progress"]
+TITLED = ["Survey button", "Survey check", "One", "Two"]
+
+
+def check_names(zgx):
+    """Each control is named where AppKit's control of its kind is: a text
+    field, text view, slider, stepper, pop-up, combo box and progress
+    indicator by AXDescription (no AXTitle); a button, check box and radio
+    button by AXTitle."""
+    failures = []
+    for name in DESCRIBED + TITLED:
+        element = named(zgx, name)
+        if element is None:
+            failures.append(f"no {name}")
+            continue
+        a = element["attributes"]
+        want, other = ("AXDescription", "AXTitle") if name in DESCRIBED else ("AXTitle", "AXDescription")
+        if a.get(want) != name or a.get(other):
+            failures.append(f"{name}: AXTitle {a.get('AXTitle')!r}, AXDescription {a.get('AXDescription')!r}")
+    return failures
+
+
 def check_echo(zgx):
     """Typed keys are told as AppKit's field editor tells them: each key one
     AXValueChanged; in the entry one AXSelectedTextChanged with it, and none
@@ -406,7 +447,7 @@ def check_echo(zgx):
     return failures
 
 
-CHECKS = {"attributes": check_attributes, "echo": check_echo, "font": check_font, "heading": check_heading, "menu": check_menu, "secure": check_secure, "stepper": check_stepper,
+CHECKS = {"attributes": check_attributes, "echo": check_echo, "font": check_font, "names": check_names, "heading": check_heading, "menu": check_menu, "secure": check_secure, "stepper": check_stepper,
           "text": check_text, "values": check_values}
 
 

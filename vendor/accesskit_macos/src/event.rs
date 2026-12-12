@@ -329,9 +329,10 @@ impl TreeChangeHandler for EventGenerator {
             }
         }
         // zgx patch: a secure field tells no selection's move, as an
-        // NSSecureTextField tells none: where its caret goes is no one's.
-        if old_wrapper.supports_text_ranges()
-            && new_wrapper.supports_text_ranges()
+        // NSSecureTextField tells none: where its caret goes is no one's; a
+        // stepper has no text to select in (`has_text`).
+        if old_wrapper.has_text()
+            && new_wrapper.has_text()
             && new_node.role() != Role::PasswordInput
             && old_wrapper.raw_text_selection() != new_wrapper.raw_text_selection()
         {

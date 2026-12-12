@@ -133,5 +133,15 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
     fields have runs alone); a secure field raises no
     `AXSelectedTextChanged`, as an NSSecureTextField raises none. AppKit's
     field editor raises no userInfo with either (the survey's `echo`).
+15. What is left of AppKit's text and naming (`src/node.rs`): a
+    stepper has no text interface, as an NSStepper (`has_text`), and raises
+    no selection change; a text field, slider, stepper, pop-up or combo box
+    and progress indicator are named by `AXDescription`
+    (`accessibilityLabel`; AppKit asks the gate of it as
+    `_accessibilityLabel`) and have no `AXTitle`, as AppKit's, while a
+    button, check box and radio button keep `AXTitle`
+    (`named_by_description`); setting `AXVisibleCharacterRange` scrolls the
+    range into view, as NSTextView's `scrollRangeToVisible:`, sent as
+    `ScrollIntoView` with the range as its `SetTextSelection` data.
 
 Drop the patch when an upstream release does the same.

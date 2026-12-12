@@ -315,7 +315,38 @@ impl NodeWrapper<'_> {
             // includes a title, VoiceOver behavior is broken.
             return None;
         }
+        if self.named_by_description() {
+            return None;
+        }
         self.0.label()
+    }
+
+    // zgx patch: the roles AppKit's controls name by `AXDescription` (a
+    // label given from outside, `setAccessibilityLabel`), not `AXTitle` (a
+    // button's own text): a text field, slider, stepper, pop-up or combo
+    // box, progress indicator.
+    pub(crate) fn named_by_description(&self) -> bool {
+        self.0.is_text_input()
+            || matches!(
+                self.0.role(),
+                Role::Slider
+                    | Role::SpinButton
+                    | Role::ComboBox
+                    | Role::EditableComboBox
+                    | Role::ProgressIndicator
+                    | Role::Meter
+            )
+    }
+
+    // zgx patch: `AXDescription`, see `named_by_description`.
+    pub(crate) fn label(&self) -> Option<String> {
+        self.named_by_description().then(|| self.0.label()).flatten()
+    }
+
+    // zgx patch: whether a node tells a text interface: a stepper tells its
+    // number, not text, as an NSStepper does.
+    pub(crate) fn has_text(&self) -> bool {
+        self.0.supports_text_ranges() && self.0.role() != Role::SpinButton
     }
 
     pub(crate) fn description(&self) -> Option<String> {
@@ -556,6 +587,12 @@ declare_class!(
                 wrapper.title().map(|title| NSString::from_str(&title))
             })
             .flatten()
+        }
+
+        #[method_id(accessibilityLabel)]
+        fn label(&self) -> Option<Id<NSString>> {
+            self.resolve(|node| NodeWrapper(node).label().map(|label| NSString::from_str(&label)))
+                .flatten()
         }
 
         #[method_id(accessibilityHelp)]
@@ -1222,6 +1259,25 @@ declare_class!(
             .unwrap_or_else(|| NSRange::new(0, 0))
         }
 
+        // zgx patch: setting `AXVisibleCharacterRange` scrolls the range
+        // into view, as NSTextView's `scrollRangeToVisible:`; the range goes
+        // as `ScrollIntoView`'s data.
+        #[method(setAccessibilityVisibleCharacterRange:)]
+        fn set_visible_character_range(&self, range: NSRange) {
+            self.resolve_with_context(|node, tree, context| {
+                if let Some(range) = from_ns_range(node, range)
+                    && let Some((target_node, target_tree)) = tree.state().locate_node(node.id())
+                {
+                    context.do_action(ActionRequest {
+                        action: Action::ScrollIntoView,
+                        target_tree,
+                        target_node,
+                        data: Some(ActionData::SetTextSelection(range.to_text_selection())),
+                    });
+                }
+            });
+        }
+
         #[method(setAccessibilitySelectedTextRange:)]
         fn set_selected_text_range(&self, range: NSRange) {
             self.resolve_with_context(|node, tree, context| {
@@ -1525,17 +1581,18 @@ fn allows(node: &Node, selector: Sel) -> bool {
         return confirms(node);
     }
     if selector == sel!(setAccessibilitySelectedText:) {
-        return node.supports_text_ranges() && !node.is_read_only();
+        return NodeWrapper(node).has_text() && !node.is_read_only();
     }
     if selector == sel!(accessibilitySelectedTextRanges)
         || selector == sel!(setAccessibilitySelectedTextRanges:)
     {
-        return node.supports_text_ranges() && node.role() == Role::MultilineTextInput;
+        return NodeWrapper(node).has_text() && node.role() == Role::MultilineTextInput;
     }
     if selector == sel!(accessibilityVisibleCharacterRange)
+        || selector == sel!(setAccessibilityVisibleCharacterRange:)
         || selector == sel!(accessibilityRTFForRange:)
     {
-        return node.supports_text_ranges();
+        return NodeWrapper(node).has_text();
     }
     if selector == sel!(accessibilityPerformIncrement) {
         return node.supports_increment(&filter);
@@ -1557,10 +1614,10 @@ fn allows(node: &Node, selector: Sel) -> bool {
         || selector == sel!(accessibilityStyleRangeForIndex:)
         || selector == sel!(setAccessibilitySelectedTextRange:)
     {
-        return node.supports_text_ranges();
+        return NodeWrapper(node).has_text();
     }
     if selector == sel!(setAccessibilityValue:) {
-        return (node.supports_text_ranges() && !node.is_read_only()) || node.supports_action(Action::SetValue, &filter);
+        return (NodeWrapper(node).has_text() && !node.is_read_only()) || node.supports_action(Action::SetValue, &filter);
     }
     // zgx patch: see `is_expanded`.
     if selector == sel!(isAccessibilityExpanded) {
@@ -1608,6 +1665,15 @@ fn allows(node: &Node, selector: Sel) -> bool {
     }
     if selector == sel!(accessibilityAttributeValue:) {
         return node.has_braille_label() || node.has_braille_role_description()
+    }
+    // zgx patch: see `named_by_description`.
+    if selector == sel!(accessibilityTitle) {
+        return !NodeWrapper(node).named_by_description();
+    }
+    // AppKit asks of `AXDescription` by its private `_accessibilityLabel`,
+    // which calls `accessibilityLabel`.
+    if selector == sel!(accessibilityLabel) || selector == sel!(_accessibilityLabel) {
+        return NodeWrapper(node).named_by_description();
     }
     if selector == sel!(accessibilityURL) {
         return node.supports_url();
@@ -1715,6 +1781,7 @@ fn is_secure_hidden(selector: Sel) -> bool {
         || selector == sel!(accessibilitySelectedTextRanges)
         || selector == sel!(setAccessibilitySelectedTextRanges:)
         || selector == sel!(accessibilityVisibleCharacterRange)
+        || selector == sel!(setAccessibilityVisibleCharacterRange:)
         || selector == sel!(accessibilityRTFForRange:)
 }
 

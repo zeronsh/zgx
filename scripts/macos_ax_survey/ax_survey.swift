@@ -262,6 +262,7 @@ step("type over the entry's first word", "Survey entry", { element in
 step("confirm the entry", "Survey entry", perform(kAXConfirmAction))
 step("focus the text view", "Survey text view", set(kAXFocusedAttribute, kCFBooleanTrue))
 step("move the text view's caret", "Survey text view", set("AXSelectedTextRange", range(25, 0)))
+step("show the text view's end", "Survey text view", set("AXVisibleCharacterRange", range(70, 10)))
 step("select in the text view by its ranges", "Survey text view",
      set("AXSelectedTextRanges", [range(6, 4)] as CFArray))
 step("focus the password", "Survey password", set(kAXFocusedAttribute, kCFBooleanTrue))
