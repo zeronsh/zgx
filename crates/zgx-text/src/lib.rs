@@ -133,7 +133,10 @@ pub fn install_text(
         let _span = zgx::profile::nested(zgx::profile::Phase::Text);
         crate::measure_text(&mut fonts.borrow_mut(), text, size, max)
     });
-    let fonts = shared_fonts.clone();
+    // An editor's text: a paragraph from the prepared words the renderer
+    // draws it from (`TextCache::edit_layout`), so a key lays it out once;
+    // any other text shaped by cosmic-text.
+    let (fonts, cache) = (shared_fonts.clone(), shared_cache.clone());
     scene.set_font_text_shaper(
         move |text: &str,
               size: f32,
@@ -141,12 +144,15 @@ pub fn install_text(
               font: &zgx::text_layout::FontStyle|
               -> Box<dyn zgx::text_layout::TextLayout> {
             let _span = zgx::profile::nested(zgx::profile::Phase::Text);
+            let fonts = &mut fonts.borrow_mut();
+            if let Some(laid) = cache
+                .borrow_mut()
+                .edit_layout(fonts, text, size, font, width)
+            {
+                return Box::new(laid);
+            }
             Box::new(crate::text::ShapedText::with_font(
-                &mut fonts.borrow_mut(),
-                text,
-                size,
-                width,
-                font,
+                fonts, text, size, width, font,
             ))
         },
     );

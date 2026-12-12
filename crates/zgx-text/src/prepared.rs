@@ -361,6 +361,56 @@ const LAPSES: u8 = 4;
 /// with this, not looked up).
 const STREAMED: usize = 256;
 
+/// Bytes an edit changes at most for a text to be prepared from the words
+/// of the one it edits (`TextCache::edited_entry`): a key, a word pasted,
+/// a selection deleted.
+const EDITED: usize = 256;
+
+/// Where `new` is `old` edited in one place, at most `EDITED` bytes of
+/// each changed: the bytes they start with and end with alike (not
+/// overlapping, on character boundaries).
+fn one_edit(old: &str, new: &str) -> Option<(usize, usize)> {
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let longer = a.len().max(b.len());
+    if longer - a.len().min(b.len()) > EDITED {
+        return None;
+    }
+    // Sixteen bytes at a time, then byte by byte where they differ.
+    let shorter = a.len().min(b.len());
+    let mut prefix = 0;
+    for (x, y) in a[..shorter].chunks(16).zip(b[..shorter].chunks(16)) {
+        if x != y {
+            prefix += x.iter().zip(y).take_while(|(x, y)| x == y).count();
+            break;
+        }
+        prefix += x.len();
+    }
+    let room = shorter - prefix;
+    let mut suffix = 0;
+    for (x, y) in a[a.len() - room..]
+        .rchunks(16)
+        .zip(b[b.len() - room..].rchunks(16))
+    {
+        if x != y {
+            suffix += x
+                .iter()
+                .rev()
+                .zip(y.iter().rev())
+                .take_while(|(x, y)| x == y)
+                .count();
+            break;
+        }
+        suffix += x.len();
+    }
+    while !new.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    while !new.is_char_boundary(new.len() - suffix) || !old.is_char_boundary(old.len() - suffix) {
+        suffix -= 1;
+    }
+    (longer - prefix - suffix <= EDITED).then_some((prefix, suffix))
+}
+
 /// A shaped word, reduced to what line breaking reads (in a chunk of the
 /// `Slab`, packed: see `Word::pack`).
 #[derive(Clone, Copy)]
@@ -1336,6 +1386,10 @@ pub struct Laid<'a> {
     key: u64,
 }
 impl<'a> Laid<'a> {
+    /// A paragraph's lines laid out from its words, if it was.
+    pub(crate) fn word_lines(&self) -> Option<&'a [cosmic_text::LayoutLine]> {
+        self.words.map(|(_, lines)| lines)
+    }
     /// Identifies the prepared text, for `TextCache::trim`.
     pub fn key(&self) -> u64 {
         self.key
@@ -1395,6 +1449,10 @@ pub struct TextCache {
     /// The stream plain text last grew in: its next state's hash read on
     /// from its last's (`plain_entry`).
     stream: StreamHash,
+    /// The entry of the text an editor last laid out (`edit_layout`): its
+    /// next state, measured or laid out first, is prepared from its words
+    /// where it is that text edited in one place (`edited_entry`).
+    editing: u64,
     entries: Hashed<Entry>,
     recent: VecDeque<u64>,
     clock: u64,
@@ -1758,6 +1816,30 @@ impl TextCache {
         let hash = self.plain_entry(fonts, text, font_size, font, Need::Layout);
         self.laid_out(fonts, hash, width)
     }
+    /// An editor's layout of plain text, from the entry the renderer draws
+    /// it from and measuring reads: a paragraph laid out from its words (one
+    /// left-to-right span, `WordCache::words`), carets and all, without
+    /// cosmic-text shaping and breaking it again; none for any other text.
+    pub fn edit_layout(
+        &mut self,
+        fonts: &mut FontSystem,
+        text: &str,
+        font_size: f32,
+        font: &FontStyle,
+        width: Option<f32>,
+    ) -> Option<crate::text::ShapedText> {
+        if !Self::handles_plain(text, font_size) || !words::qualifies(font) {
+            return None;
+        }
+        let text: Arc<str> = text.into();
+        let hash = self.plain_entry(fonts, &text, font_size, font, Need::Layout);
+        // Its next state may be prepared from its words (`edited_entry`).
+        self.editing = hash;
+        let lines = self.laid_out(fonts, hash, width).word_lines()?.to_vec();
+        Some(crate::text::ShapedText::from_laid(
+            fonts, text, lines, font_size, width, font,
+        ))
+    }
     /// The entry for plain text. Found, as most lookups are (a layout
     /// measures a text at a few widths, each frame draws it again), it costs
     /// no rich text or key built to look it up.
@@ -1817,6 +1899,14 @@ impl TextCache {
             self.hits += 1;
             return hash;
         }
+        // An editor's text edited (a key in a long paragraph), measured or
+        // laid out: from the words of its state before.
+        if self.editing != 0
+            && need != Need::Detached
+            && let Some(hash) = self.edited_entry(fonts, text, font_size, font, need, hash)
+        {
+            return hash;
+        }
         let source = Source::Plain {
             text,
             font_size,
@@ -1830,6 +1920,69 @@ impl TextCache {
             self.armed_if_grown(text, hash);
         }
         hash
+    }
+    /// The entry, keyed `hash`, for plain text new to it that is the text
+    /// an editor last laid out (`editing`, laid out from its words) edited
+    /// in one place, not only appended to (a stream's): its words from that
+    /// one's around the edit (`WordCache::edited`), and that one gone, as a
+    /// stream's last state goes. Only the editor's: a text like another
+    /// (rows of a list) is not that one edited. None for any other text,
+    /// prepared as ever.
+    #[inline(never)]
+    fn edited_entry(
+        &mut self,
+        fonts: &mut FontSystem,
+        text: &Arc<str>,
+        font_size: f32,
+        font: &FontStyle,
+        need: Need,
+        hash: u64,
+    ) -> Option<u64> {
+        if self.entries.contains_key(&hash) {
+            return None;
+        }
+        let old = self.editing;
+        let entry = self.entries.get(&old)?;
+        let old_text = &entry.key.text;
+        if entry.words.is_none() || !entry.key.plain_at(old_text.len(), font_size, font) {
+            return None;
+        }
+        let edit = one_edit(old_text, text).filter(|(prefix, _)| *prefix < old_text.len())?;
+        self.clock += 1;
+        self.shaped += 1;
+        if self.sweep_due {
+            self.sweep_words(fonts);
+        }
+        // Its words taken, not copied: it goes as this is prepared.
+        let entry = self.entries.get_mut(&old).expect("recent");
+        let old_text = entry.key.text.clone();
+        let bytes = entry.shaped_bytes();
+        let words = entry.words.take().expect("laid out from its words");
+        entry.laid = None;
+        self.shaped_bytes -= bytes;
+        let (plain, taken) = self.words.edited(
+            fonts,
+            text,
+            &old_text,
+            font,
+            font_size,
+            &mut self.spare_words,
+            words,
+            edit,
+        )?;
+        let key = Key::plain(text, font_size, font, true);
+        self.editing = hash;
+        Some(self.prepared_words(
+            fonts,
+            key,
+            hash,
+            false,
+            plain,
+            font,
+            need,
+            (Some(old), taken),
+            &[old],
+        ))
     }
     /// The text hash (`TextHash`) of a text at least as long as the
     /// stream's latest state (`stream`): that state again, its hash as it
@@ -2692,6 +2845,7 @@ impl TextCache {
 mod tests {
     use super::*;
     use crate::text::ShapedText;
+    use unicode_segmentation::UnicodeSegmentation;
     use zgx::{rich_text::TextRun, text_layout::LineHeight};
 
     fn rich(text: &str, runs: &[(usize, FontStyle, f32)]) -> RichText {
@@ -2710,6 +2864,241 @@ mod tests {
             })
             .collect();
         RichText::new(text, runs).unwrap()
+    }
+
+    /// An editor's layout from prepared words (`edit_layout`) is the one
+    /// cosmic-text shapes and breaks (`ShapedText::with_font`): its size,
+    /// its caret at every grapheme, its hits and a range's boxes, wrapped at widths that break inside
+    /// words and between them, and after an edit in the middle. A paragraph
+    /// right to left or mixed is not laid out so, and keeps cosmic-text's.
+    #[test]
+    fn an_editors_layout_from_prepared_words_is_cosmic_texts() {
+        use zgx::text_layout::TextLayout;
+        let mut fonts = FontSystem::new();
+        let mut cache = TextCache::default();
+        let prose = "The window server shows a frame each refresh, and text wraps at its \
+                     width while keys come in from one process alone; nothing else moves.";
+        let texts = [
+            prose.to_string(),
+            format!("{prose} {prose}"),
+            "supercalifragilisticexpialidocious words longer than the line, and short".into(),
+            "  leading and trailing blanks,   runs of them   ".into(),
+            "émoji 👩‍💻 and 🇫🇷 flags with e\u{301} marks across a wrap point".into(),
+            "x".into(),
+        ];
+        let mut edited = texts[1].clone();
+        edited.insert_str(edited.len() / 2, "lll ");
+        for (size, font) in [
+            (14., FontStyle::default()),
+            (
+                18.,
+                FontStyle {
+                    weight: 700,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            for text in texts.iter().chain([&edited]) {
+                for width in [None, Some(40.), Some(97.5), Some(240.), Some(860.)] {
+                    let laid = cache
+                        .edit_layout(&mut fonts, text, size, &font, width)
+                        .unwrap_or_else(|| panic!("{text:?} not laid out from its words"));
+                    let shaped =
+                        ShapedText::with_font(&mut fonts, text.as_str(), size, width, &font);
+                    let at = format!("{text:?} at {width:?}, {size}");
+                    assert_eq!(laid.size(), shaped.size(), "{at}");
+                    let ends = text
+                        .grapheme_indices(true)
+                        .map(|(i, _)| i)
+                        .chain([text.len()]);
+                    for offset in ends {
+                        let (a, b) = (
+                            TextLayout::caret(&laid, offset),
+                            TextLayout::caret(&shaped, offset),
+                        );
+                        assert!(
+                            (a.x - b.x).abs() < 1e-3 && a.y == b.y && a.height == b.height,
+                            "{at}: caret at {offset}: {a:?} against {b:?}"
+                        );
+                    }
+                    let (w, h) = shaped.size();
+                    for (x, y) in (0..=24).flat_map(|i| {
+                        (0..=8).map(move |j| (w * i as f32 / 20. - 4., h * j as f32 / 6. - 2.))
+                    }) {
+                        assert_eq!(
+                            laid.hit_test(x, y),
+                            shaped.hit_test(x, y),
+                            "{at}: hit at {x}, {y}"
+                        );
+                    }
+                    let (third, half) = (text.len() / 3, text.len() / 2);
+                    let (from, to) = (
+                        text.floor_char_boundary(third),
+                        text.ceil_char_boundary(half + third),
+                    );
+                    assert_eq!(laid.selection(from..to), shaped.selection(from..to), "{at}");
+                }
+            }
+        }
+        for text in [
+            "English then עברית ועוד מילים and English again",
+            "مرحبا بالعالم with Latin words",
+            "שלום",
+        ] {
+            assert!(
+                cache
+                    .edit_layout(&mut fonts, text, 14., &FontStyle::default(), Some(200.))
+                    .is_none(),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// What an edit leaves alone (`one_edit`): the bytes before and after
+    /// it, on character boundaries, not overlapping; none past `EDITED`.
+    #[test]
+    fn one_edit_finds_the_bytes_an_edit_left_alone() {
+        let long = "abcdefghijklmnopqrstuvwxyz0123456789".repeat(3);
+        let cases = [
+            ("hello world", "hello brave world", Some((6, 5))),
+            ("hello brave world", "hello world", Some((6, 5))),
+            ("hello world", "hello world!", Some((11, 0))),
+            ("hello world", "Shello world", Some((0, 11))),
+            ("aaaa", "aaaaa", Some((4, 0))),
+            ("café au lait", "cafè au lait", Some((3, 8))),
+            ("x", "x", Some((1, 0))),
+        ];
+        for (old, new, edit) in cases {
+            assert_eq!(one_edit(old, new), edit, "{old:?} to {new:?}");
+        }
+        let edited = format!("{}{}", &long[..40], &long[60..]);
+        assert_eq!(one_edit(&long, &edited), Some((40, long.len() - 60)));
+        let far = format!("{long}{}", "x".repeat(EDITED + 1));
+        assert_eq!(one_edit(&long, &far), None);
+        let replaced = format!("_{}_", "y".repeat(EDITED));
+        assert_eq!(
+            one_edit(&format!("_{}_", "x".repeat(EDITED)), &replaced),
+            Some((1, 1))
+        );
+        assert_eq!(
+            one_edit(
+                &format!("_{}_", "x".repeat(EDITED + 1)),
+                &format!("_{}_", "y".repeat(EDITED + 1))
+            ),
+            None
+        );
+    }
+
+    /// An editor's paragraph edited key by key inside it, each state laid
+    /// out from the words of the last (`edited_entry`, `lay_out_edited`):
+    /// the lines a cache new to it lays out from all its words, and
+    /// cosmic-text's size and carets; while a key reads the words around
+    /// it and places the glyphs of a line or two, not the paragraph's.
+    #[test]
+    fn an_edit_inside_a_long_paragraph_lays_out_its_own_lines() {
+        use zgx::text_layout::TextLayout;
+        let mut fonts = FontSystem::new();
+        let base = "Keys come in from one process alone while the paragraph wraps at its \
+                    width; each lays it out again from the words it holds (12 of them, or \
+                    1,200), so a long one costs no more than a short one to type into. \
+                    Supercalifragilisticexpialidocious words break between their glyphs, \
+                    \"quoted\" ones and (bracketed) ones keep their punctuation, and   runs \
+                    of spaces stay where they were typed, e\u{301}m dashes \u{2014} too, \
+                    to the end of the paragraph, which is long enough to be a stream's.";
+        let bold = FontStyle {
+            weight: 700,
+            ..Default::default()
+        };
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        for (size, font, width) in [
+            (14., FontStyle::default(), Some(240.)),
+            (14., FontStyle::default(), Some(97.5)),
+            (18., bold, Some(400.)),
+            (14., FontStyle::default(), None),
+        ] {
+            let mut cache = TextCache::default();
+            let mut text = base.to_string();
+            cache.edit_layout(&mut fonts, &text, size, &font, width);
+            let (mut placed, mut glyphs, mut taken, mut steps) = (0, 0, 0, 0);
+            for step in 0..120 {
+                let at = text.floor_char_boundary(next(text.len() + 1));
+                match next(7) {
+                    0 => text.insert(at, ' '),
+                    1 if at < text.len() => drop(text.remove(at)),
+                    2 => text.insert_str(at, "word "),
+                    3 => text.insert_str(at, "supercalifragilistic"),
+                    4 => {
+                        let end = text.ceil_char_boundary((at + 12).min(text.len()));
+                        text.replace_range(at..end, "");
+                    }
+                    5 => text.insert_str(at, "(it, "),
+                    _ => text.insert(at, 'l'),
+                }
+                let at = format!("{width:?}, {size}, step {step}: {text:?}");
+                let before = cache.taken;
+                words::WORK.with(|work| work.set(words::Work::default()));
+                // Measured first, as a layout does before the editor lays
+                // its text out, every other key.
+                if step % 2 == 0 {
+                    let text: Arc<str> = text.as_str().into();
+                    cache.measure_plain(&mut fonts, &text, size, &font, width);
+                }
+                // (A paragraph some words don't qualify for, as one starting
+                // with a comma, is cosmic-text's, edited or not.)
+                let Some(laid) = cache.edit_layout(&mut fonts, &text, size, &font, width) else {
+                    let fresh =
+                        TextCache::default().edit_layout(&mut fonts, &text, size, &font, width);
+                    assert!(fresh.is_none(), "{at}: not laid out from its words");
+                    continue;
+                };
+                steps += 1;
+                placed += words::WORK.with(|work| work.get()).placed;
+                glyphs += text.chars().count();
+                taken += cache.taken - before;
+                let text: Arc<str> = text.as_str().into();
+                let lines = |cache: &mut TextCache, fonts: &mut FontSystem| {
+                    format!(
+                        "{:?}",
+                        cache
+                            .layout_plain(fonts, &text, size, &font, width)
+                            .word_lines()
+                    )
+                };
+                assert_eq!(
+                    lines(&mut cache, &mut fonts),
+                    lines(&mut TextCache::default(), &mut fonts),
+                    "{at}"
+                );
+                let shaped = ShapedText::with_font(&mut fonts, text.clone(), size, width, &font);
+                assert_eq!(laid.size(), shaped.size(), "{at}");
+                for (offset, _) in text.grapheme_indices(true).step_by(5) {
+                    let (a, b) = (
+                        TextLayout::caret(&laid, offset),
+                        TextLayout::caret(&shaped, offset),
+                    );
+                    assert!(
+                        (a.x - b.x).abs() < 1e-3 && a.y == b.y,
+                        "{at}: caret at {offset}: {a:?} against {b:?}"
+                    );
+                }
+            }
+            let at = format!("{width:?}, {size}");
+            assert!(
+                steps > 60 && taken > steps * 20,
+                "{at}: words kept, {taken} in {steps}"
+            );
+            // (No wrap width: one line, placed whole.)
+            assert!(
+                width.is_none() || placed * 4 < glyphs,
+                "{at}: {placed} glyphs placed of {glyphs}"
+            );
+        }
     }
 
     /// A paragraph's ranges found from its prepared lines (`selection`) are

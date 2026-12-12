@@ -1102,6 +1102,36 @@ impl ShapedText {
             size,
         }
     }
+    /// `text` in `font` at `font_size`, as `with_font` makes it, from
+    /// `lines` laid out already (`TextCache::edit_layout`: its prepared
+    /// words, placed as cosmic-text places a left-to-right line's): one
+    /// paragraph, not shaped again.
+    pub(crate) fn from_laid(
+        fonts: &mut FontSystem,
+        text: Arc<str>,
+        lines: Vec<cosmic_text::LayoutLine>,
+        font_size: f32,
+        width: Option<f32>,
+        font: &zgx::text_layout::FontStyle,
+    ) -> Self {
+        let size = font_size.max(1.);
+        let line_height = line_pitch(fonts, font, size);
+        let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
+        buffer.set_size(wrap_width(width), None);
+        set_buffer_text(fonts, &mut buffer, &text, font, size);
+        debug_assert_eq!(buffer.lines.len(), 1, "one paragraph");
+        buffer.lines[0].set_layout(lines);
+        let size = runs_size(&buffer);
+        let size = (layout_width(size.0, buffer.size().0), size.1);
+        Self {
+            buffer,
+            text,
+            line_offsets: Box::new([0]),
+            line_height,
+            has_ellipsis: false,
+            size,
+        }
+    }
     /// Shape all styled spans together, preserving paragraph bidi and wrapping.
     pub fn with_runs(
         fonts: &mut FontSystem,
