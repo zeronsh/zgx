@@ -2404,6 +2404,11 @@ struct ColdMaps {
     text_shadows: NodeMap<Arc<[TextShadow]>>,
     /// Where each shadowed text's shadows showed last flush.
     shadows_shown: NodeMap<Rect>,
+    /// Texts whose underlines draw below their box (set lower, thicker,
+    /// doubled or waved), by how far (`Scene::line_reach`).
+    lined: NodeMap<f32>,
+    /// Where each of them, with what its lines reach, showed last flush.
+    lines_shown: NodeMap<Rect>,
     /// Where nodes take hits while they animate (`set_hit_target`).
     hit_targets: NodeMap<HitTarget>,
     /// What sliders' values move by (`set_numeric_step`).
@@ -3941,6 +3946,10 @@ pub struct Scene {
     /// radii of their own (`corner_boxes`), or a pixel scale to put borders
     /// on (`set_box_kind`). One load, as `corner_boxes` alone was.
     kinds_watched: bool,
+    /// Whether any text paints past its box (`texts_past_box`): shadows
+    /// (`set_text_shadows`), or underlines that draw below it (`line_reach`).
+    /// One load, for renderers to look no further.
+    past_box: bool,
     /// Absolute nodes whose containing block is an ancestor above their
     /// parent: their parents leave them out, and `place_escaped` positions
     /// them once the block is laid out. May hold duplicates and stale ids.
@@ -4324,6 +4333,7 @@ impl Scene {
             contents_count: 0,
             corner_boxes: 0,
             kinds_watched: false,
+            past_box: false,
             escaped: Vec::new(),
             #[cfg(test)]
             measure_calls: 0,
@@ -9983,6 +9993,7 @@ impl Scene {
                 || cold.languages.contains_key(&id)
                 || cold.drop_shadows.contains_key(&id)
                 || cold.authored_borders.contains_key(&id)
+                || cold.lined.contains_key(&id)
         }) || self.has_own_text_shadows(id);
         self.set_special(id, COLD, cold);
     }
@@ -10761,6 +10772,7 @@ impl Scene {
             maps.size_calcs.remove(&id);
             maps.balanced.remove(&id);
             maps.text_shadows.remove(&id);
+            maps.lined.remove(&id);
             maps.content_widths.remove(&id);
             maps.hit_targets.remove(&id);
             maps.flat.remove(&id);
@@ -10788,6 +10800,7 @@ impl Scene {
             if maps.drop_shadows.remove(&id).is_some() {
                 self.filtered.set(self.filtered.get() - 1);
             }
+            self.past_box = !maps.text_shadows.is_empty() || !maps.lined.is_empty();
         }
     }
     /// Hit `id` and what it holds where an animation is taking it, not
@@ -17473,6 +17486,12 @@ impl Scene {
             node.dirty = 0;
             node.queued = false;
         }
+        // Underlines that draw below their text's box draw past its ink too:
+        // where they were and are, and all of it where it changed. Only a
+        // process that made one asks.
+        if crate::text_layout::lines_past_box() {
+            self.damage_text_lines(&dirty);
+        }
         self.dirty = dirty;
         self.dirty.clear();
         self.measure_overflow_fades();
@@ -23345,6 +23364,116 @@ mod tests {
         scene.flush();
         let bounds = scene.bounds(label);
         assert_eq!(scene.text_ink(label, bounds), bounds);
+    }
+    /// A text whose underline is set below it repaints there as it
+    /// changes, and where it was once it goes: its line draws past its box
+    /// and its glyphs' ink (`damage_text_lines`). Its renderers' clip lets
+    /// it (`line_reach`).
+    #[test]
+    fn an_underline_set_below_its_text_repaints_there() {
+        let mut scene = Scene::new(300., 100.);
+        scene.set_font_text_measurer(|text, _, _, _| (text.chars().count() as f32 * 4., 10.));
+        let label = scene.append(
+            scene.root(),
+            text("hello"),
+            Style {
+                width: Some(200.),
+                height: Some(20.),
+                ..Style::default()
+            },
+        );
+        scene.set_font(
+            label,
+            crate::text_layout::FontStyle {
+                underline: Some(crate::text_layout::TextUnderline::new(Some(10.))),
+                ..Default::default()
+            },
+        );
+        scene.flush();
+        let bounds = scene.bounds(label);
+        let below = bounds.y + bounds.height + 10.;
+        assert!(scene.texts_past_box());
+        assert!(
+            scene.line_reach(label) >= 10.,
+            "{}",
+            scene.line_reach(label)
+        );
+        let reaches = |damage: &[Rect]| damage.iter().any(|d| d.y + d.height >= below);
+        scene.set_text(label, "hello there");
+        let report = scene.flush();
+        assert!(
+            reaches(&report.damage),
+            "{:?} reaches {below}",
+            report.damage
+        );
+        // Its line at `auto`: in its ink, past its box no more.
+        scene.set_font(label, crate::text_layout::FontStyle::default());
+        let report = scene.flush();
+        assert!(reaches(&report.damage), "where it was: {:?}", report.damage);
+        assert_eq!(scene.line_reach(label), 0.);
+        assert!(!scene.texts_past_box());
+        scene.set_text(label, "hello");
+        let report = scene.flush();
+        assert!(!reaches(&report.damage), "{:?}", report.damage);
+    }
+    /// A wavy underline at `auto` swings below its text's box, so its text
+    /// repaints there; a solid one a pixel thick stays in its ink.
+    #[test]
+    fn a_wavy_underline_repaints_below_its_text() {
+        use crate::rich_text::{Decoration, LineStyle, RichText, TextRun};
+        let mut scene = Scene::new(300., 100.);
+        scene.set_font_text_measurer(|text, _, _, _| (text.chars().count() as f32 * 4., 10.));
+        let rich = |text: &str, line: LineStyle| {
+            RichText::new(
+                text,
+                vec![TextRun {
+                    range: 0..text.len(),
+                    font_size: 16.,
+                    underline: Some(Decoration::new(1.).line(line)),
+                    ..Default::default()
+                }],
+            )
+            .unwrap()
+            .into()
+        };
+        let label = scene.append(
+            scene.root(),
+            NodeKind::RichText {
+                text: rich("hello", LineStyle::Wavy),
+            },
+            Style {
+                width: Some(200.),
+                height: Some(20.),
+                ..Style::default()
+            },
+        );
+        scene.flush();
+        let bounds = scene.bounds(label);
+        let below = bounds.y + bounds.height + 4.;
+        assert!(scene.texts_past_box());
+        assert!(scene.line_reach(label) >= 4., "{}", scene.line_reach(label));
+        let reaches = |damage: &[Rect]| damage.iter().any(|d| d.y + d.height >= below);
+        scene.set_kind(
+            label,
+            NodeKind::RichText {
+                text: rich("hello there", LineStyle::Wavy),
+            },
+        );
+        let report = scene.flush();
+        assert!(
+            reaches(&report.damage),
+            "{:?} reaches {below}",
+            report.damage
+        );
+        scene.set_kind(
+            label,
+            NodeKind::RichText {
+                text: rich("hello", LineStyle::Solid),
+            },
+        );
+        let report = scene.flush();
+        assert!(reaches(&report.damage), "where it was: {:?}", report.damage);
+        assert_eq!(scene.line_reach(label), 0.);
     }
     #[test]
     fn flex_distribution_respects_limits_and_resizes() {
