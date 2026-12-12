@@ -103,7 +103,8 @@ pub fn glyph_coverage<'a, S: std::hash::BuildHasher>(
 /// a few hundred kilobytes of small masks.
 const KEPT_COVERAGE: usize = 1024;
 /// `key`'s glyph as its rasterizer draws it: on Windows DirectWrite's, as
-/// Chrome draws it there (`direct_write_glyphs`), else swash's.
+/// Chrome draws it there (`direct_write_glyphs`), on macOS Core Text's for
+/// an emoji (`core_text_glyphs::emoji_image`), else swash's.
 fn drawn(
     swash: &mut cosmic_text::SwashCache,
     fonts: &mut FontSystem,
@@ -111,6 +112,12 @@ fn drawn(
 ) -> Option<cosmic_text::SwashImage> {
     #[cfg(target_os = "windows")]
     if let Some(image) = crate::direct_write_glyphs::glyph_image(fonts, key) {
+        return Some(image);
+    }
+    // On macOS an emoji is Core Text's, as Chrome draws it; swash's where
+    // Core Text can't draw it, at the size Core Text would set it at.
+    #[cfg(target_os = "macos")]
+    if let Some(image) = crate::core_text_glyphs::emoji_image(fonts, key) {
         return Some(image);
     }
     #[cfg(target_os = "macos")]

@@ -24,6 +24,9 @@ mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
 mod editor_selection;
 #[cfg(target_os = "macos")]
+#[path = "../emoji_core_text.rs"]
+mod emoji_core_text;
+#[cfg(target_os = "macos")]
 #[path = "../emoji_device_size.rs"]
 mod emoji_device_size;
 #[path = "../emoji_presentation.rs"]
