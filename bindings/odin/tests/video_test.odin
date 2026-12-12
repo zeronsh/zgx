@@ -452,6 +452,39 @@ frames_encode_to_pngs :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(fmt.tprintf("%s/%05d.png", dir, 1)))
 	_, err = ui.start_encode({output = "out.bmp", width = 2, height = 2, fps = 10})
 	testing.expect(t, err != "")
+
+	// Told rather than returned: on the desktop, before each call returns.
+	os.remove(fmt.tprintf("%s/%05d.png", dir, 1))
+	encode_said = {}
+	ui.start_encode_then({format = .PNG, output = dir, width = 2, height = 2, fps = 10}, proc(s: ui.Video_Sink, err: string) {
+		encode_said.sink, encode_said.err = s, strings.clone(err)
+		encode_said.heard += 1
+	})
+	testing.expect_value(t, encode_said.heard, 1)
+	testing.expect_value(t, encode_said.err, "")
+	delete(encode_said.err)
+	if encode_said.sink == nil {return}
+	heard :: proc(err: string) {encode_said.err = strings.clone(err); encode_said.heard += 1}
+	ui.encode_frame_then(encode_said.sink, frame[:], heard)
+	testing.expect_value(t, encode_said.heard, 2)
+	delete(encode_said.err)
+	ui.encode_frame_then(encode_said.sink, frame[:], heard)
+	delete(encode_said.err)
+	ui.finish_encode_then(encode_said.sink, heard)
+	testing.expect_value(t, encode_said.heard, 4)
+	testing.expect_value(t, encode_said.err, "")
+	delete(encode_said.err)
+	testing.expect(t, os.exists(fmt.tprintf("%s/%05d.png", dir, 1)))
+	ui.concat_encoded_then({scratch("missing-part.mp4")}, scratch("joined.mp4"), .H264, heard)
+	testing.expect_value(t, encode_said.heard, 5)
+	testing.expect(t, encode_said.err != "")
+	delete(encode_said.err)
+}
+@(private = "file")
+encode_said: struct {
+	sink:  ui.Video_Sink,
+	err:   string,
+	heard: int,
 }
 
 // Called back in a video call, Odin runs in that call's context: not the

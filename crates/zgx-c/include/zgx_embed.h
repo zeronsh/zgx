@@ -704,6 +704,11 @@ bool zgx_video_ffmpeg(zgx_text_fn f, void *data, void *user);
  * without encoding again, the WAV `audio` muxed in if given. */
 bool zgx_video_concat(const zgx_str *parts, size_t len, zgx_str output, uint32_t format, zgx_str audio, zgx_text_fn error,
                       void *data, void *user);
+/* zgx_video_concat, `done` told once written (or why not to `error`): on
+ * the desktop before it returns; in a page (`video-render`), which reads
+ * back MP4s and WebMs this library wrote and joins them itself, once
+ * written where the page may write. */
+void zgx_video_concat_then(const zgx_str *parts, size_t len, zgx_str output, uint32_t format, zgx_str audio, zgx_written_fn done, zgx_text_fn error, void *data, void *user);
 /* The file a script starts at: `path` if a file, else its directory's
  * video.luau, app.luau, main.luau or init.luau. */
 bool zgx_video_entry_of(zgx_str path, zgx_text_fn f, zgx_text_fn error, void *data, void *user);
@@ -730,6 +735,14 @@ zgx_video_sink *zgx_video_sink_start(const zgx_encode_options *options, zgx_text
 bool zgx_video_sink_push(zgx_video_sink *sink, const uint8_t *pixels, size_t len, zgx_text_fn error, void *data, void *user);
 /* Waits for the file and lets go of the sink. */
 bool zgx_video_sink_finish(zgx_video_sink *sink, zgx_text_fn error, void *data, void *user);
+/* The encoder, told rather than waited for: on the desktop before each
+ * returns; in a page (`video-render`), the browser's encoder opened, a
+ * frame taken (copied at the call; the next waits for `done`) and the file
+ * written at its later turns. finish lets go of `sink` at the call. */
+typedef void (*zgx_video_sink_fn)(void *data, void *user, zgx_video_sink *sink);
+void zgx_video_sink_start_then(const zgx_encode_options *options, zgx_video_sink_fn done, zgx_text_fn error, void *data, void *user);
+void zgx_video_sink_push_then(zgx_video_sink *sink, const uint8_t *pixels, size_t len, zgx_written_fn done, zgx_text_fn error, void *data, void *user);
+void zgx_video_sink_finish_then(zgx_video_sink *sink, zgx_written_fn done, zgx_text_fn error, void *data, void *user);
 
 /* Sounds: interleaved stereo at 48 kHz. */
 typedef struct zgx_video_sound zgx_video_sound;

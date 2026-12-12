@@ -19,7 +19,8 @@ gray background. And a composition exports to a WebM in the page's
 folder, drawn through WebGPU and encoded by WebCodecs, which the page
 plays back: its frames' colours, and its sound; and a view's composition
 to PNGs there, its sequence showing in its time; and a still drawn and
-written as a PNG there; and a stage and a script's film drawn.
+written as a PNG there; a stage and a script's film drawn; and frames
+encoded into a WebM there, joined to itself with a WAV for its sound.
 
     python3 scripts/odin_web_smoke.py <site>
 
@@ -186,6 +187,7 @@ def main() -> int:
         ok = view_exported(driver, end) and ok
         ok = still_drawn(driver, end) and ok
         ok = staged(driver, end) and ok
+        ok = encoded(driver, end) and ok
         driver.call("POST", "/url", {"url": page})
         until("the page loads again", lambda: "Hello from Odin" in driver.text(), end)
         driver.click("Find folder")
@@ -457,6 +459,66 @@ def staged(driver, end):
     ok = until("a stage and a script's film draw in the page",
                lambda: said in driver.text() or "stage failed" in driver.text() or "film failed" in driver.text(), end)
     return ok and said in driver.text()
+
+
+PLAY_JOINED = """
+const done = arguments[arguments.length - 1];
+(async () => {
+  try {
+    let dir = await navigator.storage.getDirectory();
+    dir = await dir.getDirectoryHandle("notes");
+    const file = await (await dir.getFileHandle("joined.webm")).getFile();
+    const bytes = await file.arrayBuffer();
+    const v = document.createElement("video");
+    v.muted = true;
+    v.src = URL.createObjectURL(file);
+    await new Promise((ok, no) => {
+      v.onloadeddata = ok;
+      v.onerror = () => no("video error " + (v.error && v.error.message));
+    });
+    const k = document.createElement("canvas");
+    k.width = 64;
+    k.height = 48;
+    const g = k.getContext("2d");
+    const at = async (t) => {
+      v.currentTime = t;
+      await new Promise((ok) => (v.onseeked = ok));
+      g.drawImage(v, 0, 0);
+      return [...g.getImageData(32, 24, 1, 1).data];
+    };
+    // Red then blue in each half.
+    const colors = [await at(0.1), await at(0.4), await at(0.6), await at(0.9)];
+    const sound = await new OfflineAudioContext(2, 48000, 48000).decodeAudioData(bytes.slice(0));
+    let peak = 0;
+    for (const s of sound.getChannelData(0)) peak = Math.max(peak, Math.abs(s));
+    window.joinedPlayed = { duration: v.duration, colors, peak };
+  } catch (e) {
+    window.joinedPlayed = { error: String(e) };
+  }
+  done();
+})();
+"""
+
+
+def encoded(driver, end):
+    """Frames encoded by the browser into a WebM in the page's folder, and
+    that part joined to itself with the beep in place of its sound
+    (`ui.start_encode_then`, `ui.encode_frame_then`, `ui.finish_encode_then`,
+    `ui.concat_encoded_then`): played back by the page, a second long, red
+    then blue in each half, and sounding."""
+    driver.click("Encode")
+    ok = until("frames encode to a WebM and it joins to itself",
+               lambda: "encoded 15 frames, joined" in driver.text() or " failed: " in driver.text(), end)
+    if not (ok and "encoded 15 frames, joined" in driver.text()):
+        return False
+    driver.call("POST", "/execute/async", {"script": PLAY_JOINED, "args": []})
+    played = driver.script("return window.joinedPlayed") or {}
+    print(f"odin_web_smoke: the joined file plays as {played}")
+    red = lambda p: p[0] > 160 and p[2] < 90
+    blue = lambda p: p[2] > 160 and p[0] < 90
+    c = played.get("colors") or [[0] * 4] * 4
+    return ("error" not in played and abs(played["duration"] - 1.0) < 0.06
+            and red(c[0]) and blue(c[1]) and red(c[2]) and blue(c[3]) and played["peak"] > 0.3)
 
 
 def scene(driver: Driver, end: float) -> bool:

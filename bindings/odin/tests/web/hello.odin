@@ -29,7 +29,9 @@
 // than 32 pixels, and written as a PNG there (`ui.render_still_then`,
 // `ui.write_still_png_then`), and a stage and a script's film drawn once
 // the page's GPU is there (`ui.video_gpu_then`, `ui.stage_draw_then`,
-// `ui.film_draw_then`).
+// `ui.film_draw_then`), and frames encoded by the browser into a WebM there
+// and joined to itself, a WAV in place of its sound (`ui.start_encode_then`,
+// `ui.encode_frame_then`, `ui.finish_encode_then`, `ui.concat_encoded_then`).
 //
 //	bindings/odin/web/build.sh bindings/odin/tests/web target/odin-web-hello \
 //	  -collection:lib=bindings/odin -collection:foreign=<folder>
@@ -60,6 +62,10 @@ export_said: ui.Str
 view_said: ui.Str
 still_said: ui.Str
 stage_said: ui.Str
+encode_said: ui.Str
+encode_sink: ui.Video_Sink
+encode_index: int
+encode_pixels: []u8
 drawn_stage: ^ui.Video_Stage
 drawn_film: ^ui.Video_Film
 drawn: []u8
@@ -264,6 +270,50 @@ draw_stage :: proc() {
 		})
 	})
 }
+// 15 frames at 30 fps, red then blue from the eighth, encoded by the
+// browser into a WebM in the page's folder; then that part joined to
+// itself (a second long), the beep in place of its sound.
+encode_part :: proc() {
+	if folder_path == "" {
+		ui.set(encode_said, "no folder to write to")
+		return
+	}
+	ui.start_encode_then({format = .WebM, output = fmt.tprintf("%s/part.webm", folder_path), width = 64, height = 48, fps = 30}, proc(s: ui.Video_Sink, err: string) {
+		if err != "" {
+			ui.set(encode_said, fmt.tprintf("encode failed: %s", err))
+			return
+		}
+		encode_sink, encode_index = s, 0
+		encode_pixels = make([]u8, 64 * 48 * 4)
+		push_next()
+	})
+}
+push_next :: proc() {
+	if encode_index == 15 {
+		delete(encode_pixels)
+		ui.finish_encode_then(encode_sink, proc(err: string) {
+			if err != "" {
+				ui.set(encode_said, fmt.tprintf("encode failed: %s", err))
+				return
+			}
+			part := fmt.tprintf("%s/part.webm", folder_path)
+			ui.concat_encoded_then({part, part}, fmt.tprintf("%s/joined.webm", folder_path), .WebM, proc(err: string) {
+				ui.set(encode_said, fmt.tprintf("join failed: %s", err) if err != "" else "encoded 15 frames, joined")
+			}, VIDEO + "/beep.wav")
+		})
+		return
+	}
+	color := [4]u8{255, 0, 0, 255} if encode_index < 8 else {0, 0, 255, 255}
+	for i := 0; i < len(encode_pixels); i += 4 {copy(encode_pixels[i:][:4], color[:])}
+	ui.encode_frame_then(encode_sink, encode_pixels, proc(err: string) {
+		if err != "" {
+			ui.set(encode_said, fmt.tprintf("encode failed: %s", err))
+			return
+		}
+		encode_index += 1
+		push_next()
+	})
+}
 // The folder kept on an earlier visit.
 find_folder :: proc() {
 	path, ok := ui.remembered_folder("notes-folder", context.temp_allocator)
@@ -403,6 +453,7 @@ app :: proc() -> ui.Node {
 	view_said = ui.state("view export waits")
 	still_said = ui.state("still waits")
 	stage_said = ui.state("stage waits")
+	encode_said = ui.state("encode waits")
 	window_said = ui.state("window waits")
 	settings_open = ui.state(false)
 	settings_said = ui.state("settings waits")
@@ -461,6 +512,8 @@ app :: proc() -> ui.Node {
 		ui.text({still_said}),
 		ui.button({ui.on_click(draw_stage), "Stage"}),
 		ui.text({stage_said}),
+		ui.button({ui.on_click(encode_part), "Encode"}),
+		ui.text({encode_said}),
 		ui.button({ui.on_click(open_notes), "Open window"}),
 		ui.text({window_said}),
 		ui.button({ui.on_click(open_settings), "Settings"}),
