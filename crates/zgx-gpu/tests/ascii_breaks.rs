@@ -227,3 +227,35 @@ fn a_path_is_shaped_in_its_pieces() {
         assert_eq!(whole[0], expected, "{text:?}");
     }
 }
+
+/// cosmic-text shapes a word of printable ASCII in pieces where its bytes
+/// say (`piece_end`): at each break UAX #14 has and Blink doesn't
+/// (`pieces`, glued) but those between two marks, in every word of every
+/// pair in its contexts.
+#[test]
+fn a_words_pieces_are_uax_breaks_blink_keeps() {
+    for (text, breaks) in reference_breaks() {
+        let bytes = text.as_bytes();
+        let glued: Vec<usize> = unicode_linebreak::pieces(&text)
+            .filter(|&(at, glued)| {
+                glued && !(bytes[at - 1].is_ascii_punctuation() && bytes[at].is_ascii_punctuation())
+            })
+            .map(|(at, _)| at)
+            .collect();
+        let mut start = 0;
+        for end in breaks {
+            let word = text[start..end].trim_end();
+            let mut found = Vec::new();
+            let mut from = 0;
+            while from < word.len() {
+                from = cosmic_text::piece_end(word, from);
+                found.extend((from < word.len()).then_some(start + from));
+            }
+            let expected: Vec<usize> = (glued.iter().copied())
+                .filter(|&at| at > start && at < start + word.len())
+                .collect();
+            assert_eq!(found, expected, "{text:?}, {word:?}");
+            start = end;
+        }
+    }
+}
