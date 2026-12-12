@@ -326,6 +326,30 @@ radial_prop :: proc(s: Style, r: Radial_Gradient) -> Prop {
 		c = u64(uintptr(shape)),
 	}
 }
+// A background layer (`bg_layers`), the first on top: a linear gradient
+// at a CSS angle through `stops`, or else the image at the path
+// `bg_image`; and the box's other background styles for it in CSS's
+// syntax ("40px auto", "right 10px bottom", "no-repeat", "padding-box"),
+// each left empty for the box's own (`bg_size`...) or CSS's default.
+Background_Layer :: struct {
+	angle:                                                f32,
+	stops:                                                []Gradient_Stop,
+	bg_image:                                             string,
+	bg_size, bg_position, bg_repeat, bg_clip, bg_origin: string,
+}
+// Layers and their stops copied to the temp allocator, live until the
+// tree is mounted (their texts must live as long).
+@(private)
+layers_prop :: proc(s: Style, layers: []Background_Layer) -> Prop {
+	copied := make([]Background_Layer, len(layers), context.temp_allocator)
+	for layer, i in layers {
+		copied[i] = layer
+		stops := make([]Gradient_Stop, len(layer.stops), context.temp_allocator)
+		copy(stops, layer.stops)
+		copied[i].stops = stops
+	}
+	return {prop = u16(s), tag = TAG_LAYERS, a = u64(uintptr(raw_data(copied))), b = u64(len(copied))}
+}
 @(private)
 shadows_prop :: proc(s: Style, shadows: []Shadow) -> Prop {
 	copied := make([]Shadow, len(shadows), context.temp_allocator)
