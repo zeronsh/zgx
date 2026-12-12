@@ -252,6 +252,11 @@ pub struct SemanticRare {
     /// A text field's atoms (chips): stretches of its value a reader takes
     /// as one unit, read as their label where they have one.
     pub text_units: Option<std::sync::Arc<[TextUnit]>>,
+    /// A password field's (`EditorHandle::set_secure`): its value is a
+    /// bullet per character, and platforms read it as a secure field, whose
+    /// typed characters a screen reader doesn't echo.
+    #[doc(hidden)]
+    pub secure: bool,
 }
 /// One of a text field's atoms as assistive technology reads it
 /// (`SemanticRare::text_units`): its UTF-8 bytes of the value, and what is
@@ -280,6 +285,7 @@ static NO_RARE: SemanticRare = SemanticRare {
     active_descendant: None,
     table: None,
     text_units: None,
+    secure: false,
 };
 /// A [`SemanticRare`] made as one is first assigned to. A node's copy shares
 /// it until one of them assigns ([`Semantics::update`] copies each node it
@@ -779,6 +785,22 @@ impl Semantics {
             return;
         }
         entry.node.placeholder = placeholder.map(str::to_owned);
+        self.revision = self.revision.wrapping_add(1);
+        entry.revision = self.revision;
+    }
+    /// Mark a text input as a password's (`SemanticRare::secure`).
+    #[doc(hidden)]
+    pub fn set_secure(&mut self, id: NodeId, secure: bool) {
+        if self.buried(id) {
+            return;
+        }
+        let Some(entry) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        if entry.node.secure == secure {
+            return;
+        }
+        entry.node.secure = secure;
         self.revision = self.revision.wrapping_add(1);
         entry.revision = self.revision;
     }
