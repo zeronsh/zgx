@@ -738,8 +738,10 @@ jobs:
           report_only=$([ "$ZGX_PARITY_ENFORCE" = true ] || echo --report-only)
           python3 scripts/parity/guard.py check scripts/parity/baseline-linux.json "$RUNNER_TEMP/parity" \
             --diffs "$RUNNER_TEMP/parity-diff" $report_only
-      - name: Chrome parity's moved scenes
-        if: ${{ !cancelled() && steps.parity.outcome == 'failure' }}
+      # Every run's report (and the moved scenes' pictures), to bless the
+      # baseline from, report-only runs' too.
+      - name: Chrome parity's report and moved scenes
+        if: ${{ !cancelled() && steps.parity.outcome != 'skipped' }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
