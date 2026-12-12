@@ -43,6 +43,8 @@ mod clips;
 mod filters;
 #[path = "chrome_parity/groups.rs"]
 mod groups;
+#[path = "chrome_parity/layout.rs"]
+mod layout;
 #[path = "chrome_parity/scaled.rs"]
 mod scaled;
 #[path = "chrome_parity/text_breadth.rs"]
@@ -1392,6 +1394,8 @@ fn scenes() -> Vec<Scene> {
     .chain(transforms::scenes())
     .chain(backgrounds::scenes())
     .chain(scaled::scenes())
+    .chain(layout::scenes())
+    .chain(layout::layout2::scenes())
     .collect()
 }
 
