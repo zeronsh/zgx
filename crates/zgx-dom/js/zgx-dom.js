@@ -110,6 +110,11 @@ export function zgx_adopt(id, element) {
   nodes[id] = element;
 }
 
+// The element an id names (a GPU view's canvas, drawn from Rust).
+export function zgx_element(id) {
+  return nodes[id] ?? null;
+}
+
 // Rust's tasks (zgx's executor) and timers (zgx::timer), which the page's
 // event loop runs: it has no thread for them.
 let runTasks = null;

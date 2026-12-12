@@ -42,7 +42,7 @@ audio-opus = ["zgx-audio/opus"]
 # 3D scenes (`zgx_scene_*`, kind `ZGX_KIND_SCENE3D`): meshes, lights, glTF
 # models and environments drawn by zgx-3d. Off by default, as in zgx-script:
 # it links the 3D renderer. The prebuilt library has it.
-scene3d = ["dep:zgx-3d", "zgx-script/scene3d", "zgx-script/gltf"]
+scene3d = ["dep:zgx-3d", "zgx-script/scene3d", "zgx-script/gltf", "zgx-dom/webgpu"]
 # Videos (`zgx_video_*`, `src/embed/video.rs`): compositions rendered to
 # files, stills, stages, films, an encoder, sounds for drawing, captions,
 # and a player. Off by default: it links zgx-video. The prebuilt library

@@ -5679,7 +5679,9 @@ dependencies = [
  "wasm-bindgen-test",
  "web-sys",
  "web-time",
+ "wgpu",
  "zgx",
+ "zgx-gpu",
  "zgx-script",
 ]
 

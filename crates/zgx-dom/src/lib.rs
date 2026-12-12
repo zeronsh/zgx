@@ -36,6 +36,8 @@ mod platform;
 mod sheet;
 mod tasks;
 mod template;
+#[cfg(feature = "webgpu")]
+mod webgpu;
 #[cfg(feature = "luau")]
 mod windows;
 
