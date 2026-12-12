@@ -12809,7 +12809,7 @@ impl GpuRenderer {
                                         &mut stats,
                                     ),
                                 };
-                                let mut quad = Quad {
+                                let quad = Quad {
                                     rect: [outer.x, outer.y, outer.width, outer.height],
                                     // Where its box is, to paint only outside it
                                     // (draw.wgsl's shadow): its offset here, its
@@ -12825,18 +12825,18 @@ impl GpuRenderer {
                                     border: corners,
                                     mask: [0., spread, 0., 0.],
                                 };
-                                chrome_shadow(
-                                    &mut quad,
-                                    style,
-                                    shadow,
-                                    item.effects.opacity,
-                                    curved,
-                                );
                                 let hole = own.iter().copied().fold(0., f32::max);
                                 // (Continuous corners' shadows paint under their
                                 // box too: drawn whole.)
                                 let split = self.split_shading && !curved;
-                                push_shadow(&mut quads, quad, (bounds, hole), self.scale, split);
+                                push_chrome_shadow(
+                                    &mut quads,
+                                    quad,
+                                    (style, shadow, item.effects.opacity, curved),
+                                    (bounds, hole),
+                                    self.scale,
+                                    split,
+                                );
                             }
                             // Drawn by its border pass instead (`border_over`).
                             let later = style.border_over && ring;
@@ -24367,6 +24367,20 @@ fn chrome_shadow(
     }
     quad.mask[1] = spread + inset;
     quad.shape[0] = (quad.shape[0] - inset).max(0.);
+}
+/// `push_shadow` for a box shadow's `quad` as Chrome paints it
+/// (`chrome_shadow`). Out of line: the frame's walk calls it alone.
+#[inline(never)]
+fn push_chrome_shadow(
+    quads: &mut Vec<Quad>,
+    mut quad: Quad,
+    (style, shadow, opacity, curved): (&zgx::scene::QuadStyle, &zgx::scene::BoxShadow, f32, bool),
+    hole: (Rect, f32),
+    scale: f32,
+    split: bool,
+) {
+    chrome_shadow(&mut quad, style, shadow, opacity, curved);
+    push_shadow(quads, quad, hole, scale, split);
 }
 /// `push_shadow` for a box large enough to have an interior to leave out.
 #[inline(never)]
