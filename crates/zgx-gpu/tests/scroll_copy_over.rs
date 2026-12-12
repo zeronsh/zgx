@@ -568,6 +568,141 @@ fn in_a_view(
     )
 }
 
+/// A box whose background is laid over the window (CSS's
+/// `background-attachment: fixed`) in a scrolling list: drawn again as it
+/// moves, its stripes staying put in the window, not copied along with it.
+#[test]
+fn a_fixed_background_stays_put_as_its_box_scrolls() {
+    use zgx::decoration::{BackgroundAttachment, BackgroundSize};
+    let _gpu_fixture = gpu_fixture();
+    let stop = |offset, color| zgx::canvas::GradientStop { offset, color };
+    let (red, blue) = (Color(200, 40, 40, 255), Color(40, 40, 200, 255));
+    for scale in SCALES {
+        in_a_view(
+            "a fixed background",
+            scale,
+            false,
+            6,
+            7.,
+            |_| {
+                column()
+                    .w(W)
+                    .child(div().w(W).h(60.))
+                    .child(
+                        div()
+                            .w(W - 40.)
+                            .h(120.)
+                            // Top to bottom: stripes across, which a scroll
+                            // down would move.
+                            .bg_gradient(
+                                std::f32::consts::FRAC_PI_2,
+                                [
+                                    stop(0., red),
+                                    stop(0.5, red),
+                                    stop(0.5, blue),
+                                    stop(1., blue),
+                                ],
+                            )
+                            .bg_size(BackgroundSize::parse("24px 24px").unwrap())
+                            .bg_attachment(BackgroundAttachment::Fixed),
+                    )
+                    .child(div().w(W).h(400.))
+            },
+            |_| {},
+        );
+    }
+}
+
+/// A scroll view whose background is laid over what it holds (CSS's
+/// `background-attachment: local`): its stripes scroll with the content
+/// (with `scroll`, they stay put), drawn again as it moves, not left where
+/// they were, and only inside its border (they're painted with what it
+/// scrolls, as Chrome's are), not under it.
+#[test]
+fn a_local_background_scrolls_with_the_content() {
+    use zgx::decoration::{BackgroundAttachment, BackgroundSize};
+    let _gpu_fixture = gpu_fixture();
+    let stop = |offset, color| zgx::canvas::GradientStop { offset, color };
+    let (red, blue) = (Color(200, 40, 40, 255), Color(40, 40, 200, 255));
+    // Top to bottom: stripes 12 points tall, which a scroll down moves.
+    let striped = |offset: Signal<f32>, attachment| {
+        scroll(offset)
+            .w(W)
+            .h(H)
+            .bg_gradient(
+                std::f32::consts::FRAC_PI_2,
+                [
+                    stop(0., red),
+                    stop(0.5, red),
+                    stop(0.5, blue),
+                    stop(1., blue),
+                ],
+            )
+            .bg_size(BackgroundSize::parse("24px 24px").unwrap())
+            .bg_attachment(attachment)
+            .border_color(Color(0, 0, 0, 0))
+            .border_edges(zgx::scene::Insets::all(8.))
+            .child(column().w(W).h(600.))
+    };
+    for scale in SCALES {
+        let (w, h) = ((W * scale) as u32, (H * scale) as u32);
+        // What a pixel in the stripes shows, then once scrolled 12 down,
+        // and one under the border.
+        let before_and_after = |attachment| {
+            let mut gpu = renderer(w, h).unwrap();
+            gpu.set_scale_factor(scale);
+            gpu.debug_enable_single_pass();
+            let mut ui = Ui::new(W, H);
+            let offset = ui.signal(0_f32);
+            ui.mount(striped(offset.clone(), attachment));
+            let mut shown = || {
+                ui.prepare_frame();
+                ui.scene.borrow_mut().flush();
+                gpu.render(&ui.scene.borrow(), &[Rect::new(0., 0., W, H)])
+                    .unwrap();
+                let pixels = gpu.debug_present_offscreen().unwrap();
+                let at = |x: f32, y: f32| {
+                    let (x, y) = ((x * scale) as usize, (y * scale) as usize);
+                    pixels[(y * w as usize + x) * 4..][..4].to_vec()
+                };
+                (at(W * 0.5, 66.), at(W * 0.5, 4.))
+            };
+            let (before, border) = shown();
+            offset.set(12.);
+            (before, shown().0, border)
+        };
+        let striped_at = |pixel: &[u8]| pixel[..3] == [200, 40, 40] || pixel[..3] == [40, 40, 200];
+        let (before, after, border) = before_and_after(BackgroundAttachment::Local);
+        assert_ne!(before, after, "at {scale}x: the stripes stayed put");
+        assert!(
+            !striped_at(&border),
+            "at {scale}x: stripes under the border"
+        );
+        let (before, after, border) = before_and_after(BackgroundAttachment::Scroll);
+        assert_eq!(before, after, "at {scale}x: the stripes moved");
+        assert!(
+            striped_at(&border),
+            "at {scale}x: {border:?} under the border"
+        );
+        let gpu = renderer(w, h).unwrap();
+        let mut ui = Ui::new(W, H);
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        let offset = ui.signal(0_f32);
+        ui.mount(striped(offset.clone(), BackgroundAttachment::Local));
+        drawn_alike(
+            gpu,
+            "a local background",
+            scale,
+            &mut ui,
+            &offset,
+            6,
+            7.,
+            1,
+            |_| {},
+        );
+    }
+}
+
 /// A stripe of cells across `width`, its own colours.
 fn stripes(width: f32, height: f32) -> View {
     let mut row = row().w(width).h(height);

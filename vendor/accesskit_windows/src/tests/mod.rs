@@ -337,5 +337,6 @@ impl IUIAutomationFocusChangedEventHandler_Impl for FocusEventHandler_Impl {
 mod cell_name;
 mod heading;
 mod find_text;
+mod font_size;
 mod simple;
 mod subclassed;

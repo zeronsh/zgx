@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""What VoiceOver gets of zgx's text fields and controls, beside AppKit's.
+
+    cargo build -p zgx-desktop --example atspi_text
+    python3 scripts/macos_ax_survey.py target/debug/examples/atspi_text --output DIR
+    python3 scripts/macos_ax_survey.py target/debug/examples/atspi_text --output DIR --check stepper
+
+Opens AppKit's own controls (scripts/macos_ax_survey/appkit_reference.swift:
+NSTextField, NSTextView, NSSecureTextField, NSComboBox, NSPopUpButton,
+NSSlider, NSStepper, check box, radio buttons, NSProgressIndicator, a
+styled label), then zgx's `atspi_text` example with the same names, and
+reads each window through the AX API (scripts/macos_ax_survey/ax_survey.swift):
+every element's attributes, parameterized attributes and actions, each
+text's lines, selection, style runs and bounds, and the notifications a
+few steps raise, done through accessibility as VoiceOver does them (focus,
+a selection, an edit, a press, an increment). Writes appkit.json and
+zgx.json, and prints, control by control, where they differ.
+
+With `--check`, zgx's window alone, each check asserting what AppKit's
+control gives (exit 1 on a failure):
+  stepper   The stepper steps as an NSStepper does: AXIncrement and
+            AXDecrement, the increment moving it from 3 to 4 with an
+            AXValueChanged (before, no actions: VoiceOver's VO-Up did nothing).
+  menu      The drop-down opens as a menu and closes as one, as an
+            NSPopUpButton's does: pressed, AXMenuOpened; its menu's AXCancel
+            closes it with AXMenuClosed. The combo box's AXExpanded is set
+            open and closed, as an NSComboBox's is, and reads back so
+            (before, no AXMenuOpened, no AXCancel and no AXExpanded).
+  font      Each style run names its face as an NSTextField's does: family
+            .AppleSystemUIFont, AXFontName and AXVisibleName ("System Font
+            Regular") from AppKit's font (before, family "Sans", no names).
+
+VoiceOver stays off. Both windows show on screen and take focus, so this
+refuses to run unless the Mac has been idle (HIDIdleTime) for 20 minutes.
+Needs this terminal to be allowed to control the computer; exits 2 if not.
+"""
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+NAMES = [
+    "Survey entry", "Survey text view", "Survey password", "Survey button", "Survey check",
+    "Survey scale", "Survey spin", "One", "Two", "Survey drop down", "Survey combo",
+    "Survey progress", "Survey", "Plain bold and struck end",
+]
+# Attributes whose values differ by app or place, not by kind.
+NOISY = {"AXPosition", "AXSize", "AXFrame", "AXWindow", "AXTopLevelUIElement", "AXParent",
+         "AXIdentifier", "AXActivationPoint", "AXFocused", "AXVisibleCharacterRange"}
+
+
+def idle_minutes():
+    out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        if "HIDIdleTime" in line:
+            return int(line.split()[-1]) / 1e9 / 60
+    return 0.
+
+
+def survey(binary, args, tool):
+    app = subprocess.Popen([str(binary), *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(2)
+        run = subprocess.run([str(tool), str(app.pid)], capture_output=True, text=True, timeout=180)
+        if run.returncode == 3:
+            sys.exit(2)
+        if run.returncode != 0:
+            sys.exit(f"ax_survey failed on {binary}: {run.returncode} {run.stderr}")
+        return json.loads(run.stdout)
+    finally:
+        app.terminate()
+        try:
+            app.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            app.kill()
+
+
+def named(report, name):
+    for element in report["elements"]:
+        attributes = element["attributes"]
+        if name in (attributes.get("AXTitle"), attributes.get("AXDescription"), attributes.get("AXValue")):
+            return element
+    return None
+
+
+def compare(appkit, zgx):
+    for name in NAMES:
+        a, z = named(appkit, name), named(zgx, name)
+        print(f"\n== {name}")
+        if a is None or z is None:
+            print(f"   appkit: {a and a['label']}   zgx: {z and z['label']}")
+            continue
+        aa, za = a["attributes"], z["attributes"]
+        for key in ("AXRole", "AXSubrole", "AXRoleDescription", "AXValue", "AXOrientation",
+                    "AXMinValue", "AXMaxValue", "AXValueIncrement", "AXPlaceholderValue"):
+            if aa.get(key) != za.get(key):
+                print(f"   {key}: appkit {aa.get(key)!r}  zgx {za.get(key)!r}")
+        only_a = sorted(set(aa) - set(za) - NOISY)
+        only_z = sorted(set(za) - set(aa) - NOISY)
+        if only_a:
+            print(f"   attributes only AppKit has: {only_a}")
+        if only_z:
+            print(f"   attributes only zgx has: {only_z}")
+        for key in ("settable", "parameterized", "actions"):
+            sa, sz = set(a[key]), set(z[key])
+            if sa != sz:
+                print(f"   {key}: only AppKit {sorted(sa - sz)}  only zgx {sorted(sz - sa)}")
+        ta, tz = a.get("text"), z.get("text")
+        if ta or tz:
+            for key in sorted(set(ta or {}) | set(tz or {})):
+                va, vz = (ta or {}).get(key), (tz or {}).get(key)
+                if key == "style runs":
+                    va = [(r["range"], sorted(r["attributes"])) for r in va or []]
+                    vz = [(r["range"], sorted(r["attributes"])) for r in vz or []]
+                if va != vz:
+                    print(f"   text {key}: appkit {va!r}\n   {' ' * (len(key) + 6)}zgx    {vz!r}")
+    print("\n== steps (notifications heard)")
+    zsteps = {s["step"]: s for s in zgx["steps"]}
+    for step in appkit["steps"]:
+        z = zsteps.get(step["step"], {})
+        ha = sorted({h["notification"] for h in step.get("heard", [])})
+        hz = sorted({h["notification"] for h in z.get("heard", [])})
+        flag = "" if ha == hz else "  <- differs"
+        print(f"   {step['step']}: appkit {ha} result {step.get('result')} | zgx {hz} result {z.get('result')}{flag}")
+
+
+def check_stepper(zgx):
+    spin = named(zgx, "Survey spin")
+    failures = []
+    if spin is None:
+        return ["no stepper"]
+    missing = {"AXIncrement", "AXDecrement"} - set(spin["actions"])
+    if missing:
+        failures.append(f"the stepper lacks {sorted(missing)}: {spin['actions']}")
+    step = next(s for s in zgx["steps"] if s["step"] == "increment the stepper")
+    heard = {h["notification"] for h in step.get("heard", [])}
+    if str(step.get("value after")) != "4" or "AXValueChanged" not in heard:
+        failures.append(f"incremented, the stepper is {step.get('value after')!r} and said {sorted(heard)}")
+    return failures
+
+
+def check_menu(zgx):
+    steps = {s["step"]: s for s in zgx["steps"]}
+    failures = []
+    opened = {h["notification"] for h in steps["open the drop-down"].get("heard", [])}
+    if "AXMenuOpened" not in opened:
+        failures.append(f"the drop-down opened saying {sorted(opened)}, not AXMenuOpened")
+    close = steps.get("close the drop-down", {})
+    closed = {h["notification"] for h in close.get("heard", [])}
+    if close.get("error") or close.get("result") != 0 or "AXMenuClosed" not in closed:
+        failures.append(f"its menu's AXCancel: {close.get('error') or close.get('result')}, said {sorted(closed)}")
+    for name, want in (("expand the combo box", True), ("collapse the combo box", False)):
+        step = steps[name]
+        if step.get("result") != 0 or step.get("expanded after") is not want:
+            failures.append(f"{name}: result {step.get('result')}, AXExpanded {step.get('expanded after')!r}")
+    return failures
+
+
+def check_font(zgx):
+    """Every style run names its face as AppKit's text does: the system
+    font's family, PostScript name and visible name (an NSTextField's run is
+    `.AppleSystemUIFont`, `.AppleSystemUIFont`, "System Font Regular"). An
+    empty label's run has none, as AppKit's has none."""
+    failures = []
+    runs = [run["attributes"].get("AXFont", {})
+            for element in zgx["elements"]
+            for run in (element.get("text") or {}).get("style runs", [])
+            if run["attributes"].get("AXFont")]
+    if not runs:
+        return ["no style runs"]
+    for font in runs:
+        if (font.get("AXFontFamily") != ".AppleSystemUIFont"
+                or not str(font.get("AXFontName", "")).startswith(".AppleSystemUIFont")
+                or not str(font.get("AXVisibleName", "")).startswith("System Font")):
+            failures.append(f"a run's AXFont is {font}")
+    regular = {"AXFontName": ".AppleSystemUIFont", "AXVisibleName": "System Font Regular"}
+    if not any(all(font.get(k) == v for k, v in regular.items()) for font in runs):
+        failures.append(f"no run is the regular system font: {runs[:3]}")
+    return failures
+
+
+CHECKS = {"font": check_font, "menu": check_menu, "stepper": check_stepper}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("zgx", type=pathlib.Path, help="the atspi_text example")
+    parser.add_argument("--output", type=pathlib.Path, required=True)
+    parser.add_argument("--check", action="append", choices=sorted(CHECKS),
+                        help="zgx alone, asserting this check (repeatable)")
+    args = parser.parse_args()
+    idle = idle_minutes()
+    if idle < 20:
+        sys.exit(f"the Mac has been idle {idle:.0f} min, not 20: windows would take a user's focus")
+    args.output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        tool, reference = pathlib.Path(tmp) / "ax_survey", pathlib.Path(tmp) / "appkit_reference"
+        for source, out in (("ax_survey.swift", tool), ("appkit_reference.swift", reference)):
+            subprocess.run(["swiftc", "-O", str(HERE / "macos_ax_survey" / source), "-o", str(out)], check=True)
+        appkit = None if args.check else survey(reference, ["60"], tool)
+        zgx = survey(args.zgx, [], tool)
+    for name, report in (("appkit", appkit), ("zgx", zgx)):
+        if report is not None:
+            (args.output / f"{name}.json").write_text(json.dumps(report, indent=1, sort_keys=True))
+    if args.check:
+        failed = False
+        for name in args.check:
+            failures = CHECKS[name](zgx)
+            print(f"{'FAIL' if failures else 'ok'}  {name}" + "".join(f"\n      {f}" for f in failures))
+            failed |= bool(failures)
+        sys.exit(1 if failed else 0)
+    compare(appkit, zgx)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,7 @@
 # zgx patch to swash 0.2.10
 
 Vendored from crates.io `swash` 0.2.10 (Apache-2.0 OR MIT) and published as
-`zgx-swash` 0.2.12, its library still `swash`. `zgx-cosmic-text` renders glyphs
+`zgx-swash` 0.2.13, its library still `swash`. `zgx-cosmic-text` renders glyphs
 with it. The changes are marked `zgx:` in the source.
 
 ## Colour glyph layers composited exactly
