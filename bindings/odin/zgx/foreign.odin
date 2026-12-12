@@ -821,6 +821,8 @@ foreign lib {
 	zgx_video_still_pixels :: proc(still: rawptr, size: ^[2]u32, len: ^uint) -> [^]u8 ---
 	zgx_video_still_write_png :: proc(still: rawptr, path: Raw_Str, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
 	zgx_video_still_release :: proc(still: rawptr) ---
+	zgx_video_render_still_then :: proc(options: ^Raw_Render_Options, frame: u64, max_width: u32, done: proc "c" (data, user: rawptr, still: rawptr), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
+	zgx_video_still_write_png_then :: proc(still: rawptr, path: Raw_Str, done: proc "c" (data, user: rawptr), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
 	zgx_video_compositions :: proc(script, selected, props: Raw_Str, each: proc "c" (data, user: rawptr, c: ^Raw_Composition_Info), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
 	zgx_video_stage_new :: proc(options: ^Raw_Video_Stage_Options, build: proc "c" (data, user: rawptr, runtime: Raw_Runtime) -> Raw_View, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
 	zgx_video_stage_frame :: proc(stage: rawptr) -> u64 ---

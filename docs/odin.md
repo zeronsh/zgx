@@ -162,6 +162,9 @@ file is written (`render_video` itself says why not there), and
 `ui.render_view_then` where `ui.render_view` would: its builds run at
 the page's turns the render takes, each in the composition's stage as
 in `render_view`, and the app's own handlers between them in the app's.
+A still is drawn the same way: `ui.render_still_then` tells the still
+(the app's to release) once drawn, and `ui.write_still_png_then` writes
+it where the page may write.
 The frames are drawn through the browser's WebGPU and encoded by its
 WebCodecs at the page's turns: H.264, HEVC, VP9 or AV1, the sound in AAC or Opus,
 put in an MP4 or a WebM by the library; PNGs and GIFs are written as on
@@ -230,9 +233,10 @@ stopped), and a 3D scene, the page's screenshot showing its red cube on
 its background, and a composition exported to a WebM in the page's
 folder, played back by the page: its frames red on the left and blue on
 the right, and its beep, and a view's composition exported to PNGs
-there, its sequence blue from its fourth frame. CI's page library has 3D and video export. It checks that each C function Odin's package declares is in a page's library, or is a
+there, its sequence blue from its fourth frame, and a still drawn and
+written as a PNG there. CI's page library has 3D and video export. It checks that each C function Odin's package declares is in a page's library, or is a
 gap `bindings/odin/web/not-in-a-page.txt` lists (`scripts/odin_web_exports.py`:
-a still's render, stages and films, now), and `odin_parity` lists zgx-dom's API as it does
+stages and films, now), and `odin_parity` lists zgx-dom's API as it does
 zgx-desktop's (`bindings/odin/parity/web.txt`). Counter, messages,
 composed, tasks and notes run in a page as they do on the desktop.
 
@@ -249,8 +253,8 @@ same API, as it does for Luau there:
 | The menu bar | as the platform has it | none, as for a headless interface |
 | A folder of the person's | `ui.open_folder`'s dialog | the page's own folder (OPFS), no dialog |
 | 3D scenes | `scene3d`, drawn by the window's renderer | opt-in (`ZGX_C_WEB_FEATURES=video,scene3d`), drawn through the browser's WebGPU into a canvas; none without WebGPU (no WebGL2 path) |
-| Exporting video (`render_video`, `render_view`) | drawn by the GPU on a thread, encoded by ffmpeg or the system, and written to a file | opt-in (`ZGX_C_WEB_FEATURES=video,scene3d,video-render`): `render_video_then` and `render_view_then`, drawn through WebGPU and encoded by WebCodecs at the page's turns, into a folder or file the page may write; no ProRes, no alpha in an encoded video |
-| `render_still`, stages, films, `start_encode`, `concat_encoded`, and following a script as it's saved | drawn by the GPU, a frame at a time, and written to a file | not in a page yet |
+| Exporting video (`render_video`, `render_view`) | drawn by the GPU on a thread, encoded by ffmpeg or the system, and written to a file | opt-in (`ZGX_C_WEB_FEATURES=video,scene3d,video-render`): `render_video_then` and `render_view_then`, and stills (`render_still_then`, `write_still_png_then`), drawn through WebGPU and encoded by WebCodecs at the page's turns, into a folder or file the page may write; no ProRes, no alpha in an encoded video |
+| Stages, films, `start_encode`, `concat_encoded`, and following a script as it's saved | drawn by the GPU, a frame at a time, and written to a file | not in a page yet |
 | Playing a composition (`video_player`) | its frames drawn on a thread of their own, as a render draws them | a live preview: the composition is the view itself, placed at each frame as it plays; what moves on the clock (a tween, a timer) moves on the app's, so a seek leaves that where it is |
 | Sounds for video (`decode_video_sound`, `mix_video_audio`) | WAV, others through ffmpeg or macOS's afconvert | WAV files among the app's files; `write_wav` has no disk to write at once: `wav_bytes`, then `write_file` |
 | Sound (`ui.audio_*`) | the app's engine on the system's output | plays nothing, as a desktop build without `audio` (zgx-dom's engine on the page's AudioContext is given to Luau hosts only) |
