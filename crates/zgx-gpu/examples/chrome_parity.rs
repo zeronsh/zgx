@@ -28,7 +28,6 @@ use zgx::canvas::GradientStop;
 use zgx::compose::prelude::*;
 use zgx::decoration::Corners;
 use zgx::scene::{BlendMode, BoxShadow, Color, Insets, Transform};
-#[cfg(not(target_arch = "wasm32"))]
 use zgx::widgets::Ui;
 #[cfg(not(target_arch = "wasm32"))]
 use zgx_gpu::GpuRenderer;
