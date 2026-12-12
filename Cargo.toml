@@ -64,6 +64,53 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 
+# A page's module (`bindings/odin/build.sh --web`): the whole program
+# optimized as one unit, the crates a page runs hot optimized for speed (the
+# script engine and its VM, reactivity, layout, the DOM, drawing, text) and
+# the rest for size (shader compiling, SVG, image codecs, fonts' tables,
+# 3D, video). The hello page with 3D scenes and video rendering 7.85 -> 7.30
+# MB gzipped, and the Luau table benchmark as fast (create 10,000 rows
+# 172 ms either way; crates/zgx-dom/bench). Whole-program LTO alone is as
+# fast as thin here and 2.6% smaller.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+[profile.web.package.zgx]
+opt-level = 3
+[profile.web.package.zgx-script]
+opt-level = 3
+[profile.web.package.zgx-mlua]
+opt-level = 3
+[profile.web.package.zgx-mlua-sys]
+opt-level = 3
+[profile.web.package.zgx-dom]
+opt-level = 3
+[profile.web.package.zgx-taffy]
+opt-level = 3
+[profile.web.package.zgx-gpu]
+opt-level = 3
+[profile.web.package.zgx-text]
+opt-level = 3
+[profile.web.package.zgx-cosmic-text]
+opt-level = 3
+[profile.web.package.zgx-harfrust]
+opt-level = 3
+# The library itself, which links the rest: its level is whole-program
+# optimization's.
+[profile.web.package.zgx-c]
+opt-level = 3
+
+# A page optimized for size throughout (`ZGX_C_PROFILE=web-small`): the
+# hello page 4.96 MB gzipped, about a third smaller, and it starts sooner
+# (the table benchmark's first frame 54 -> 43 ms, served locally), but a
+# script builds its interface slower (create 10,000 rows 172 -> 189 ms,
+# append 1,000 up to 17% slower).
+[profile.web-small]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+
 [profile.bench]
 lto = "thin"
 codegen-units = 1
