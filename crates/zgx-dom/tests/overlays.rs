@@ -421,3 +421,162 @@ async fn a_popovers_arrow_points_at_its_anchor() {
     mounted.unmount();
     host.remove();
 }
+
+/// A prompt the app shows (`show_prompt`: an Odin app's `ui.prompt` in a
+/// page): a modal dialog of its heading, message and buttons, the last
+/// focused; a press answers with its button, a closing otherwise
+/// (Escape) with the one it names, and each answers once.
+#[wasm_bindgen_test]
+async fn a_prompt_is_a_dialog_answered_by_a_press_or_by_closing_it() {
+    let runtime = Runtime::new();
+    let host = host();
+    let mounted = zgx_dom::mount(&runtime, &host, column().child(text("App")));
+    let answers = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let ask = || {
+        let answers = answers.clone();
+        let buttons = vec!["No".into(), "Yes".into()];
+        let shown = zgx_dom::show_prompt(
+            "Discard changes?".into(),
+            "They can't be had back.".into(),
+            buttons,
+            0,
+            move |answer| answers.borrow_mut().push(answer),
+        );
+        assert!(shown);
+        zgx_dom::flush();
+        find(&host, "dialog[open]")
+    };
+    let dialog = ask();
+    assert!(dialog.matches(":modal").unwrap());
+    assert_eq!(
+        dialog.get_attribute("aria-label").as_deref(),
+        Some("Discard changes?")
+    );
+    let shown = dialog.text_content().unwrap();
+    assert!(shown.contains("They can't be had back."), "{shown}");
+    let yes = find(&dialog, "button:first-of-type");
+    assert_eq!(yes.text_content().as_deref(), Some("Yes"));
+    until(|| active().as_ref() == Some(yes.unchecked_ref())).await;
+    yes.click();
+    zgx_dom::flush();
+    assert_eq!(*answers.borrow(), [1]);
+    assert!(!dialog.has_attribute("open"));
+    // The next replaces it; closed by the browser, it answers "No".
+    let dialog = ask();
+    assert_eq!(host.query_selector_all("dialog").unwrap().length(), 1);
+    call(&dialog, "close");
+    until(|| answers.borrow().len() == 2).await;
+    zgx_dom::flush();
+    assert_eq!(*answers.borrow(), [1, 0]);
+    mounted.unmount();
+    host.remove();
+}
+
+/// A prompt shows beside the latest view mounted, and once that view
+/// unmounts, beside the one mounted before it: it went beside the first
+/// view mounted, and nowhere once that one unmounted.
+#[wasm_bindgen_test]
+async fn a_prompt_shows_beside_the_latest_view_still_mounted() {
+    let runtime = Runtime::new();
+    let (first, latest) = (host(), super::new_host(false));
+    let earlier = zgx_dom::mount(&runtime, &first, column().child(text("First")));
+    let later = zgx_dom::mount(&runtime, &latest, column().child(text("Latest")));
+    let ask = || {
+        let shown = zgx_dom::show_prompt(
+            "Discard changes?".into(),
+            String::new(),
+            vec!["OK".into()],
+            0,
+            |_| {},
+        );
+        assert!(shown);
+        zgx_dom::flush();
+    };
+    ask();
+    let dialog = find(&latest, "dialog[open]");
+    assert!(first.query_selector("dialog").unwrap().is_none());
+    call(&dialog, "close");
+    until(|| !dialog.has_attribute("open")).await;
+    later.unmount();
+    ask();
+    find(&first, "dialog[open]");
+    earlier.unmount();
+    first.remove();
+    latest.remove();
+}
+
+fn pointer_at(target: &web_sys::Element, kind: &str, x: i32, y: i32) {
+    let init = web_sys::PointerEventInit::new();
+    init.set_bubbles(true);
+    init.set_cancelable(true);
+    init.set_client_x(x);
+    init.set_client_y(y);
+    init.set_is_primary(true);
+    let event = web_sys::PointerEvent::new_with_event_init_dict(kind, &init).unwrap();
+    target.dispatch_event(&event).unwrap();
+}
+
+/// A window the app opens in a page (`show_panel`: an Odin app's
+/// `ui.window_open` there): a panel in the top layer, the page live around
+/// it, with its title, its content and a close button; a drag on its title
+/// bar moves it, its title follows `set_title`, and its close button asks
+/// what `on_close_request` gave before it closes, once, telling `on_closed`.
+#[wasm_bindgen_test]
+async fn a_window_in_a_page_is_a_panel_moved_by_its_title_bar_and_closed_by_its_button() {
+    let runtime = Runtime::new();
+    let host = host();
+    let mounted = zgx_dom::mount(&runtime, &host, column().child(text("App")));
+    let closed = Rc::new(Cell::new(0));
+    let allow = Rc::new(Cell::new(false));
+    let panel = zgx_dom::show_panel("Settings".into(), 300., 200., |panel| {
+        let (allow, closed) = (allow.clone(), closed.clone());
+        panel.on_close_request(move || allow.get());
+        panel.on_closed(move || closed.set(closed.get() + 1));
+        text("Settings body")
+    })
+    .expect("a view is mounted");
+    zgx_dom::flush();
+    let layer = find(&host, ".zp[data-layer]");
+    until(|| showing(&layer)).await;
+    let window = layer.first_element_child().unwrap();
+    let shown = window.text_content().unwrap();
+    assert!(
+        shown.contains("Settings") && shown.contains("Settings body"),
+        "{shown}"
+    );
+    // Its content's size, under a title bar.
+    let rect = window.get_bounding_client_rect();
+    assert_eq!(rect.width(), 300.);
+    assert!(rect.height() > 200., "{}", rect.height());
+    // A drag on the title moves it by as much.
+    let (left, top) = (rect.left(), rect.top());
+    let bar = window.first_element_child().unwrap();
+    let handle = bar.first_element_child().unwrap();
+    assert_eq!(handle.text_content().as_deref(), Some("Settings"));
+    pointer_at(&handle, "pointerdown", 100, 100);
+    pointer_at(&handle, "pointermove", 140, 130);
+    pointer_at(&handle, "pointerup", 140, 130);
+    zgx_dom::flush();
+    let moved = window.get_bounding_client_rect();
+    assert_eq!((moved.left() - left, moved.top() - top), (40., 30.));
+    panel.set_title("Preferences");
+    zgx_dom::flush();
+    assert!(window.text_content().unwrap().contains("Preferences"));
+    // Its close button asks first: refused, it stays.
+    let close = find(&window, "button[aria-label=Close]");
+    close.click();
+    zgx_dom::flush();
+    assert!(panel.is_open() && showing(&layer));
+    assert_eq!(closed.get(), 0);
+    allow.set(true);
+    close.click();
+    zgx_dom::flush();
+    assert!(!panel.is_open());
+    until(|| !showing(&layer)).await;
+    assert_eq!(closed.get(), 1);
+    // Closed, it closes no more.
+    panel.close();
+    assert_eq!(closed.get(), 1);
+    mounted.unmount();
+    host.remove();
+}

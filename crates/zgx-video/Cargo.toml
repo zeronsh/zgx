@@ -14,19 +14,23 @@ categories = ["multimedia::video", "rendering"]
 autotests = false
 
 [features]
-default = ["window", "3d"]
+default = ["window", "3d", "render"]
+# Frames drawn: stages, films, renders, stills, the studio and the player's
+# drawn frames (zgx-gpu). Without it (a page), what's left needs no GPU:
+# compositions listed, previewed live (`preview`), sounds and captions.
+render = ["dep:zgx-gpu"]
 # 3D scenes in a video (zgx-script's `scene3d`: `ui.scene3d`, `ui.mesh`,
 # `ui.light`) and glTF models in them (`gltf`: `ui.model`), drawn with
 # zgx-3d.
-3d = ["zgx-script/gltf"]
+3d = ["render", "zgx-script/gltf"]
 # `zgx video studio` in a window. Without it, the studio has only its headless
 # picture, and the crate doesn't link the desktop.
-window = ["dep:zgx-run"]
+window = ["render", "dep:zgx-run"]
 
 [dependencies]
 zgx-run = { path = "../zgx-run", version = "0.3.0", optional = true, default-features = false, features = ["fetch"] }
 zgx = { path = "../zgx", version = "0.3.0", default-features = false }
-zgx-gpu = { path = "../zgx-gpu", version = "0.3.0" }
+zgx-gpu = { path = "../zgx-gpu", version = "0.3.0", optional = true }
 zgx-script = { path = "../zgx-script", version = "0.3.0" }
 serde_json = "1"
 png = "0.18"
@@ -42,6 +46,7 @@ wgpu = { version = "29.0.4", default-features = false, features = ["noop"] }
 [[bin]]
 name = "zgx-video"
 path = "src/bin/zgx-video.rs"
+required-features = ["render"]
 
 # Native encoding and decoding on macOS (AVFoundation, on VideoToolbox's
 # hardware): no ffmpeg for H.264, HEVC and ProRes.
@@ -55,19 +60,33 @@ objc2-av-foundation = { version = "0.3.2", default-features = false, features = 
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMBase", "CMTime"] }
 
 # Area binary (see AGENTS.md).
+# Rendering's, measured.
+[[example]]
+name = "render_memory"
+required-features = ["render"]
+
+[[example]]
+name = "video_bench"
+required-features = ["render"]
+
 [[test]]
 name = "video"
 path = "tests/video/main.rs"
+required-features = ["render"]
 
 # Standalone: process-wide child rusage, RSS, global allocator, or probe target.
 [[test]]
 name = "encoder_memory"
+required-features = ["render"]
 
 [[test]]
 name = "render"
+required-features = ["render"]
 
 [[test]]
 name = "render_leaves"
+required-features = ["render"]
 
 [[test]]
 name = "render_memory"
+required-features = ["render"]

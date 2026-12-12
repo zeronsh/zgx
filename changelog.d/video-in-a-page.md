@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **Video in a page: sounds, compositions and a live preview.** An Odin app in a page decodes WAV sounds among its files (`decode_video_sound`), mixes them and reads their bars, levels and waveforms, makes a WAV's bytes (`wav_bytes`, written with `write_file`), reads formats by name or path, parses captions, eases, interpolates and springs, lists a script's compositions, and plays one in `video_player`, as a live preview: the composition is the view itself, placed at each frame as it plays. Exporting video (renders, stills, stages, films, the encoder) stays on the desktop, with no GPU or disk in a page. zgx-video's GPU parts are behind its `render` feature (default), so without it the crate builds for wasm32; `Preview` previews a composition in any app, and `Script::Files` reads a script held in memory.
