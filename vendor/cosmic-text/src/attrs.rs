@@ -189,6 +189,19 @@ impl FontFeatures {
     /// have it, as `HYPHENS`.
     pub const HAN: FeatureTag = FeatureTag::new(b"_han");
 
+    /// zgx: a paragraph whose base level is right to left (CSS's
+    /// `direction: rtl`), not found from its first strong character, so a
+    /// line beginning in English ends at its left: on a line's default
+    /// attributes (`BufferLine::shape`). No font can have it, as `HYPHENS`.
+    pub const RTL: FeatureTag = FeatureTag::new(b"_rtl");
+
+    /// zgx: how a paragraph keeps its spaces (CSS's `white-space-collapse`):
+    /// 1 a run of them one space, none at its start or end (its tabs and
+    /// line breaks given as spaces), 2 the same around its line breaks, 3
+    /// every one taking room and breaking a line after it. No font can have
+    /// it, as `HYPHENS`.
+    pub const WHITE_SPACE: FeatureTag = FeatureTag::new(b"_wsc");
+
     pub const fn new() -> Self {
         Self {
             features: Vec::new(),
@@ -202,6 +215,27 @@ impl FontFeatures {
         (self.features.iter())
             .find(|feature| feature.tag == Self::HAN)
             .map_or(0, |feature| feature.value)
+    }
+
+    /// zgx: what these say of a paragraph, in one byte
+    /// (`ShapeBuffer::own`): 1 if it runs right to left (`RTL`), and how it
+    /// keeps its spaces (`WHITE_SPACE`) above it, 0 for neither. zgx gives
+    /// its features sorted (only `HAN` may come after, added late), so its
+    /// own tags lie together before the lowercase ones: the first tag past
+    /// `_` ends the search, the first of most text with features.
+    pub fn paragraph(&self) -> u8 {
+        let mut own = 0;
+        for feature in &self.features {
+            if feature.tag.as_bytes()[0] > b'_' {
+                break;
+            }
+            if feature.tag == Self::RTL && feature.value != 0 {
+                own |= 1;
+            } else if feature.tag == Self::WHITE_SPACE {
+                own |= (feature.value.min(3) as u8) << 1;
+            }
+        }
+        own
     }
 
     /// zgx: whether these ask for hyphenation (`HYPHENS`).

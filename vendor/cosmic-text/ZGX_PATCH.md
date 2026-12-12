@@ -617,3 +617,28 @@ and zgx's startup bench made 600 (7% of its start). At 32 it makes 121 (64
 make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
 plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
 held 9 KB. `FontSystem::shape_plans_made` counts them for a test.
+
+## A slanted glyph, unhinted (zgx-cosmic-text 0.20.1)
+
+A glyph slanted for italic asked of a face without one (`FAKE_ITALIC`) is
+drawn from its unhinted outline (`hinted_glyph`), as Skia hints no glyph
+that isn't axis aligned (its FreeType typeface's `onFilterRec`: fake
+italic's skew counts). Hinted then slanted, DejaVu Sans's x-height at 15 px
+snapped to 9 whole rows; Chrome's is 8.2, its top row part covered.
+
+## Synthetic bold, stroked (zgx-cosmic-text 0.20.1)
+
+Bold asked of a face without one (weight above 500, the face below 600) is
+drawn stroked, as Skia synthesizes it (`SkScalerContextRec::
+useStrokeForFakeBold`): shaping sets `CacheKeyFlags::FAKE_BOLD`, and
+`LayoutGlyph::physical` the stroke's level for the text's size
+(`FAKE_BOLD_LEVEL`, `fake_bold_ratio`: 1/24 of the size at 9 px to 1/32 at
+36). swash emboldens by half the stroke on each side, centred, before any
+slant; advances stay the face's. A face's `bold` says whether it is bold at
+the weight it is instanced at.
+
+## Tab stops as Chrome's (zgx-cosmic-text 0.20.1)
+
+A tab goes to the next stop at least half a zero's advance past where it
+starts, as Blink's does (a nearer stop is skipped), and a tracked face's
+stops are measured in its untracked space, as Chrome's tab size is.
