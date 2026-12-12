@@ -5796,10 +5796,28 @@ impl Scene {
         }
         self.invalidate(id, COMPOSITE);
     }
-    /// `id` blends from now on: each translucent node watched for overlap
-    /// above it, up to the nearest layer, is looked at again as the next
-    /// flush starts (`regroup`), as a blended node in it groups it; and
-    /// the flush looks up from it for a colour filter (`bound_blends`).
+    /// `id` came to blur its backdrop.
+    #[cold]
+    #[inline(never)]
+    fn blur_added(&mut self, id: NodeId) {
+        self.blur_nodes.push(id);
+        self.blend_inside(id);
+    }
+    /// Whether `id` mixes with or reads what lies under it: a blend, a
+    /// backdrop blur, a layer shader reading the backdrop. Under a
+    /// translucent or colour-filtered node that is the node's group, as
+    /// CSS's backdrop root.
+    fn reads_under(&self, id: NodeId) -> bool {
+        let node = self.node(id);
+        node.blend != BlendMode::Normal
+            || blurs(node.effects.blur_radius)
+            || self.backdrop_readers().contains(&id)
+    }
+    /// `id` blends or reads its backdrop from now on (`reads_under`): each
+    /// translucent node watched for overlap above it, up to the nearest
+    /// layer, is looked at again as the next flush starts (`regroup`), as
+    /// such a node in it groups it; and the flush looks up from it for a
+    /// colour filter (`bound_blends`).
     #[cold]
     #[inline(never)]
     fn blend_inside(&mut self, id: NodeId) {
@@ -5822,10 +5840,11 @@ impl Scene {
             current = node.parent;
         }
     }
-    /// As a flush starts, its opacities settled: each blended node's
-    /// nearest colour-filtered ancestor (`Effects::color_matrix`) below any
-    /// layer is made a group, as CSS's filter isolates: the blend mixes
-    /// with what the group holds, and the filter takes the group's colours.
+    /// As a flush starts, its opacities settled: each blended or
+    /// backdrop-reading node's (`reads_under`) nearest colour-filtered
+    /// ancestor (`Effects::color_matrix`) below any layer is made a group,
+    /// as CSS's filter isolates: the blend mixes with (the backdrop filter
+    /// reads) what the group holds, and the filter takes the group's colours.
     /// A group made here no longer wanted goes (a translucent one is looked
     /// at again for overlap). Whether any group came or went.
     #[cold]
@@ -5836,7 +5855,7 @@ impl Scene {
         };
         let mut blended = std::mem::take(&mut cold.blended);
         let bound = std::mem::take(&mut cold.blend_bounds);
-        blended.retain(|&id| self.contains(id) && self.node(id).blend != BlendMode::Normal);
+        blended.retain(|&id| self.contains(id) && self.reads_under(id));
         let mut wanted = Vec::new();
         for &id in &blended {
             let mut current = self.node(id).parent;
@@ -5990,7 +6009,10 @@ impl Scene {
         // What it reads depends on what's behind it, as a backdrop blur.
         if reading != was_reading {
             match reading {
-                true => self.cold.get_or_insert_default().backdrop_readers.push(id),
+                true => {
+                    self.cold.get_or_insert_default().backdrop_readers.push(id);
+                    self.blend_inside(id);
+                }
                 false => {
                     if let Some(cold) = &mut self.cold {
                         cold.backdrop_readers.retain(|entry| *entry != id);
@@ -11536,7 +11558,7 @@ impl Scene {
         }
         let old_blur = blurs(self.node(id).effects.blur_radius);
         if !old_blur && blurs(effects.blur_radius) {
-            self.blur_nodes.push(id);
+            self.blur_added(id);
         }
         if old_blur && !blurs(effects.blur_radius) {
             self.blur_nodes.retain(|entry| *entry != id);
@@ -11791,8 +11813,12 @@ impl Scene {
                 let held = self.tree_node(child);
                 // A blended node mixes with what the group holds under it,
                 // as CSS's opacity isolates: a group, or it would mix with
-                // what lies under the node.
-                if held.blend != BlendMode::Normal {
+                // what lies under the node. A backdrop filter likewise reads
+                // the group's (`reads_under`).
+                if held.blend != BlendMode::Normal
+                    || blurs(held.effects.blur_radius)
+                    || self.backdrop_readers().contains(&child)
+                {
                     return true;
                 }
                 if !(held.isolated || held.transformed() || held.effect_layer()) {
@@ -11969,7 +11995,7 @@ impl Scene {
         }
         let old_blur = blurs(self.node(id).effects.blur_radius);
         if !old_blur && blurs(effects.blur_radius) {
-            self.blur_nodes.push(id);
+            self.blur_added(id);
         }
         if old_blur && !blurs(effects.blur_radius) {
             self.blur_nodes.retain(|entry| *entry != id);
