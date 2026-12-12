@@ -28,6 +28,7 @@ jobs:
       - run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
+      - run: cargo clippy -p zgx-desktop --all-targets --locked -- -D warnings
       - run: cargo build -p zgx-desktop --example desktop_settings --locked
       - name: GTK 4
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends gir1.2-gtk-4.0 > /dev/null
