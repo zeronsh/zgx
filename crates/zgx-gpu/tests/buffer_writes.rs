@@ -3,7 +3,12 @@
 //! write exactly the requested words and nothing around them. Direct3D 12
 //! clears by copying from a buffer of zeros it now writes itself.
 fn device() -> (wgpu::Device, wgpu::Queue) {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    // The renderer's flags: made on threads at once, as its tests make
+    // them, a debug build's would race an old Vulkan loader's debug-utils.
+    let _making = zgx_gpu::device_making();
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.flags = zgx_gpu::device_instance_flags();
+    let instance = wgpu::Instance::new(descriptor);
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
     pollster::block_on(adapter.request_device(&Default::default())).unwrap()
 }

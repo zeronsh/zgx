@@ -5214,6 +5214,9 @@ impl GpuContext {
             })
             .collect();
         let fallback = fallback_adapter_forced();
+        // Its instance, adapters and device made one context at a time where
+        // the Vulkan loader races (`device_making`).
+        let making = device_making();
         let mut found = Err(GpuError("no graphics backend".into()));
         for (backends, compiler) in attempts {
             let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -5391,6 +5394,7 @@ impl GpuContext {
             }
         };
         drop(warp_slot);
+        drop(making);
         drop(d3d12_slot);
         let SharedDevice {
             instance,
@@ -25723,6 +25727,28 @@ fn version_races_debug(version: u32) -> bool {
         version & 0xfff,
     );
     (major, minor, patch) < (1, 4, 345)
+}
+/// Held while an instance, its adapters and a device are made, where the
+/// Vulkan loader races across threads (`loader_races_debug`: before
+/// 1.4.345, Vulkan-Loader#1863): a device made while another thread listed
+/// adapters crashed in it (`vkCreateDevice`'s `vkGetDeviceProcAddr`), as
+/// renderers made on test threads at once did with Ubuntu 26.04's 1.4.341.
+/// `None` elsewhere. For a device made beside the renderer's too, with its
+/// flags (`device_instance_flags`).
+#[doc(hidden)]
+pub fn device_making() -> Option<std::sync::MutexGuard<'static, ()>> {
+    static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    loader_races_debug().then(|| MAKING.lock().unwrap_or_else(|p| p.into_inner()))
+}
+/// The flags the renderer makes its instance with (`instance_flags`), less
+/// what the Vulkan loader races (`without_racing_debug`): for a device made
+/// beside it, as tests make one on threads at once, which in a debug build
+/// named its command buffers through a racing loader's debug-utils and
+/// crashed in it (Ubuntu 26.04's 1.4.341, `buffer_writes`).
+#[doc(hidden)]
+pub fn device_instance_flags() -> wgpu::InstanceFlags {
+    let flags = wgpu::InstanceDescriptor::new_without_display_handle().flags;
+    without_racing_debug(instance_flags(flags, !cfg!(debug_assertions)))
 }
 fn instance_flags(build: wgpu::InstanceFlags, release: bool) -> wgpu::InstanceFlags {
     let mut flags = build - wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL;
