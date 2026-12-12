@@ -814,6 +814,7 @@ foreign lib {
 	zgx_scene_model_lights :: proc(scene: rawptr, group: u64, out: [^]Light_Id, room: uint) -> uint ---
 	// Videos (crates/zgx-c/src/embed/video.rs, the `video` feature).
 	zgx_video_render :: proc(options: ^Raw_Render_Options, progress: proc "c" (data, user: rawptr, done, total: u64) -> bool, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr, out: ^Raw_Render_Report) -> bool ---
+	zgx_video_render_then :: proc(options: ^Raw_Render_Options, progress: proc "c" (data, user: rawptr, done, total: u64) -> bool, done: proc "c" (data, user: rawptr, report: ^Raw_Render_Report), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
 	zgx_video_render_view :: proc(c: ^Raw_Video_Composition, options: ^Raw_Render_Options, build: proc "c" (data, user: rawptr, runtime: Raw_Runtime, clock: ^Raw_Video_Clock) -> Raw_View, progress: proc "c" (data, user: rawptr, done, total: u64) -> bool, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr, out: ^Raw_Render_Report) -> bool ---
 	zgx_video_render_still :: proc(options: ^Raw_Render_Options, frame: u64, max_width: u32, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
 	zgx_video_still_pixels :: proc(still: rawptr, size: ^[2]u32, len: ^uint) -> [^]u8 ---

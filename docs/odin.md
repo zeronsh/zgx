@@ -154,6 +154,20 @@ made at the page's next turn rather than on a thread. Headless Chrome has
 WebGPU only when told to: `--enable-unsafe-webgpu`, and with no GPU
 `--use-angle=swiftshader`, so its canvas can be presented (CI's are so).
 
+Exporting video is opt-in too, as it draws with the GPU:
+`ZGX_C_WEB_FEATURES=video,scene3d,video-render` builds the library with
+it. A page can't wait for a render, so `ui.render_video_then` renders
+where `ui.render_video` would, its `done` hearing the report once the
+file is written (`render_video` itself says why not there). The frames
+are drawn through the browser's WebGPU and encoded by its WebCodecs at
+the page's turns: H.264, HEVC, VP9 or AV1, the sound in AAC or Opus,
+put in an MP4 or a WebM by the library; PNGs and GIFs are written as on
+the desktop. The file goes where the page may write: a folder
+`ui.open_folder` gave or a file `ui.save_file` did. What a browser has no
+encoder for it can't write: ProRes, and alpha in an encoded video (PNGs
+and GIFs keep it). A page has no system fonts, so a composition's text
+uses the fonts among the app's files (`fonts/` beside its script).
+
 `ui.show_context_menu` opens its entries as a menu in the page, at the
 point given (CSS pixels from the page's top left): zgx-dom's menu, as a
 secondary click opens a view's `context_menu`. A chosen item's action goes
@@ -210,9 +224,11 @@ kept and found again once the page reloads, video: a WAV among the
 app's files decoded, measured and made a WAV again, a script's
 compositions listed, and one previewed live (opened, sought, played and
 stopped), and a 3D scene, the page's screenshot showing its red cube on
-its background. CI's page library has 3D. It checks that each C function Odin's package declares is in a page's library, or is a
+its background, and a composition exported to a WebM in the page's
+folder, played back by the page: its frames red on the left and blue on
+the right, and its beep. CI's page library has 3D and video export. It checks that each C function Odin's package declares is in a page's library, or is a
 gap `bindings/odin/web/not-in-a-page.txt` lists (`scripts/odin_web_exports.py`:
-video export's, now), and `odin_parity` lists zgx-dom's API as it does
+a view's or a still's render, stages and films, now), and `odin_parity` lists zgx-dom's API as it does
 zgx-desktop's (`bindings/odin/parity/web.txt`). Counter, messages,
 composed, tasks and notes run in a page as they do on the desktop.
 
@@ -229,7 +245,8 @@ same API, as it does for Luau there:
 | The menu bar | as the platform has it | none, as for a headless interface |
 | A folder of the person's | `ui.open_folder`'s dialog | the page's own folder (OPFS), no dialog |
 | 3D scenes | `scene3d`, drawn by the window's renderer | opt-in (`ZGX_C_WEB_FEATURES=video,scene3d`), drawn through the browser's WebGPU into a canvas; none without WebGPU (no WebGL2 path) |
-| Exporting video (`render_video`, `render_view`, `render_still`, stages, films, `start_encode`, `concat_encoded`) and following a script as it's saved | drawn by the GPU, a frame at a time, and written to a file | not in a page (no GPU to draw frames with, nor a disk to write them); desktop-only for now |
+| Exporting video (`render_video`) | drawn by the GPU on a thread, encoded by ffmpeg or the system, and written to a file | opt-in (`ZGX_C_WEB_FEATURES=video,scene3d,video-render`): `render_video_then`, drawn through WebGPU and encoded by WebCodecs at the page's turns, into a folder or file the page may write; no ProRes, no alpha in an encoded video |
+| `render_view`, `render_still`, stages, films, `start_encode`, `concat_encoded`, and following a script as it's saved | drawn by the GPU, a frame at a time, and written to a file | not in a page yet |
 | Playing a composition (`video_player`) | its frames drawn on a thread of their own, as a render draws them | a live preview: the composition is the view itself, placed at each frame as it plays; what moves on the clock (a tween, a timer) moves on the app's, so a seek leaves that where it is |
 | Sounds for video (`decode_video_sound`, `mix_video_audio`) | WAV, others through ffmpeg or macOS's afconvert | WAV files among the app's files; `write_wav` has no disk to write at once: `wav_bytes`, then `write_file` |
 | Sound (`ui.audio_*`) | the app's engine on the system's output | plays nothing, as a desktop build without `audio` (zgx-dom's engine on the page's AudioContext is given to Luau hosts only) |

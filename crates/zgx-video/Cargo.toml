@@ -14,13 +14,17 @@ categories = ["multimedia::video", "rendering"]
 autotests = false
 
 [features]
-default = ["window", "3d", "render"]
+default = ["window", "3d", "render", "script-defaults"]
 # Frames drawn: stages, films, renders, stills, the studio and the player's
-# drawn frames (zgx-gpu). Without it (a page), what's left needs no GPU:
-# compositions listed, previewed live (`preview`), sounds and captions, and
-# zgx-script without its defaults: a page leaves out its word dictionaries
-# (1.6 MB gzipped, read by native word selection alone) and SVG decoding.
-render = ["dep:zgx-gpu", "zgx-script/default"]
+# drawn frames (zgx-gpu); in a page, on its WebGPU device, its views built
+# into a scene there too (zgx's `scene-in-page`). Without it, what's left
+# needs no GPU: compositions listed, previewed live (`preview`), sounds and
+# captions.
+render = ["dep:zgx-gpu", "zgx/scene-in-page"]
+# zgx-script's default features: what a desktop's compositions have. A page
+# leaves them out: their word dictionaries (1.6 MB gzipped, read by native
+# word selection alone) and SVG decoding.
+script-defaults = ["zgx-script/default"]
 # 3D scenes in a video (zgx-script's `scene3d`: `ui.scene3d`, `ui.mesh`,
 # `ui.light`) and glTF models in them (`gltf`: `ui.model`), drawn with
 # zgx-3d.

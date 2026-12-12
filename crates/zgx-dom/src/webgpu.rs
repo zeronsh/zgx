@@ -74,6 +74,33 @@ async fn gpu(frames: &zgx::frame::FrameClock) -> Option<Rc<Gpu>> {
     }
 }
 
+/// The page's GPU context, for drawing offscreen (a video's frames): on the
+/// device its GPU views share, asked for now if no view has, and from then
+/// what `zgx_gpu::GpuContext::new` hands out. Why not, without WebGPU.
+#[doc(hidden)]
+pub async fn context() -> Result<zgx_gpu::GpuContext, String> {
+    if let Ok(context) = zgx_gpu::GpuContext::new() {
+        return Ok(context);
+    }
+    let (_, frames) = tasks::services();
+    let gpu = gpu(&frames)
+        .await
+        .ok_or("the page has no WebGPU device (the console says why)")?;
+    let context = zgx_gpu::GpuContext::on_device(
+        gpu.instance.clone(),
+        gpu.adapter.clone(),
+        gpu.device.clone(),
+        gpu.queue.clone(),
+    );
+    // Said in the console: a page's stderr goes nowhere.
+    gpu.device
+        .on_uncaptured_error(std::sync::Arc::new(|error: wgpu::Error| {
+            web_sys::console::warn_1(&format!("zgx: GPU error: {error}").into());
+        }));
+    zgx_gpu::GpuContext::set_page(Some(context.clone()));
+    Ok(context)
+}
+
 /// The asking view gone before the answer, the next view asks again.
 struct Unasked;
 impl Drop for Unasked {

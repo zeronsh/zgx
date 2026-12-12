@@ -15,7 +15,9 @@ allowed, and one declared, its close button setting its state false. A
 3D scene draws through the browser's WebGPU (with no GPU, SwiftShader's
 adapter and ANGLE, which headless Chrome uses when told to): the page,
 captured as it shows, has the red cube in the scene's middle on its dark
-gray background.
+gray background. And a composition exports to a WebM in the page's
+folder, drawn through WebGPU and encoded by WebCodecs, which the page
+plays back: its frames' colours, and its sound.
 
     python3 scripts/odin_web_smoke.py <site>
 
@@ -178,6 +180,7 @@ def main() -> int:
         driver.click("Use folder")
         ok = until("a folder of the page's own is written, listed and read, and kept",
                    lambda: "folder a.txt 11 | in a folder | kept true" in driver.text(), end) and ok
+        ok = exported(driver, end) and ok
         driver.call("POST", "/url", {"url": page})
         until("the page loads again", lambda: "Hello from Odin" in driver.text(), end)
         driver.click("Find folder")
@@ -288,7 +291,8 @@ def video(driver: Driver, end: float) -> bool:
     ok = until("a WAV among the app's files decodes, is measured and made a WAV again",
                lambda: SOUNDED in driver.text(), end)
     ok = until("a script among the app's files lists its compositions; a format's name reads",
-               lambda: "compositions Pulse 80x40 60 frames, webm alpha true" in driver.text(), end) and ok
+               lambda: "compositions Pulse 80x40 60 frames, Tone 64x48 15 frames, webm alpha true"
+               in driver.text(), end) and ok
     ok = until("a composition opens in the page's preview at its first frame",
                lambda: "pulse 0" in driver.text() and "showing 0" in driver.text(), end) and ok
     driver.click("Seek")
@@ -303,6 +307,70 @@ def video(driver: Driver, end: float) -> bool:
     time.sleep(0.5)
     ok = until("stopped, it stays", lambda: stopped is not None and shown() == stopped, end) and ok
     return ok
+
+
+# The exported WebM, read from the page's folder (its origin-private file
+# system) and played: its size and length, a frame's colours, and its
+# sound decoded.
+PLAY_EXPORT = """
+const done = arguments[arguments.length - 1];
+(async () => {
+  try {
+    let dir = await navigator.storage.getDirectory();
+    dir = await dir.getDirectoryHandle("notes");
+    const file = await (await dir.getFileHandle("tone.webm")).getFile();
+    const bytes = await file.arrayBuffer();
+    const v = document.createElement("video");
+    v.muted = true;
+    v.src = URL.createObjectURL(file);
+    await new Promise((ok, no) => {
+      v.onloadeddata = ok;
+      v.onerror = () => no("video error " + (v.error && v.error.message));
+    });
+    v.currentTime = 0.25;
+    await new Promise((ok) => (v.onseeked = ok));
+    const k = document.createElement("canvas");
+    k.width = 64;
+    k.height = 48;
+    const g = k.getContext("2d");
+    g.drawImage(v, 0, 0);
+    const px = (x, y) => [...g.getImageData(x, y, 1, 1).data];
+    const sound = await new OfflineAudioContext(2, 48000, 48000).decodeAudioData(bytes.slice(0));
+    let peak = 0;
+    for (const s of sound.getChannelData(0)) peak = Math.max(peak, Math.abs(s));
+    window.exportPlayed = {
+      bytes: bytes.byteLength, duration: v.duration, width: v.videoWidth, height: v.videoHeight,
+      left: px(10, 24), right: px(54, 24), sound: sound.duration, peak,
+    };
+  } catch (e) {
+    window.exportPlayed = { error: String(e) };
+  }
+  done();
+})();
+"""
+
+
+def exported(driver, end):
+    """`Tone` rendered to a WebM in the page's folder (`ui.render_video_then`):
+    its frames drawn through WebGPU and encoded by WebCodecs, the beep mixed
+    in as Opus; played back by the page, 0.5 s of 64x48 frames, red on the
+    left and blue on the right, and sounding."""
+    driver.click("Export")
+    ok = until("a composition renders to a WebM in the page's folder",
+               lambda: "exported 15 frames 64x48" in driver.text() or "export failed" in driver.text(), end)
+    ok = ok and "exported 15 frames 64x48" in driver.text()
+    if not ok:
+        return False
+    driver.call("POST", "/execute/async", {"script": PLAY_EXPORT, "args": []})
+    played = driver.script("return window.exportPlayed") or {}
+    print(f"odin_web_smoke: the export plays as {played}")
+    left, right = played.get("left") or [0] * 4, played.get("right") or [0] * 4
+    return until("it plays back: 0.5 s of 64x48 frames, red on the left and blue on the right, and the beep",
+                 lambda: "error" not in played
+                 and abs(played["duration"] - 0.5) < 0.05
+                 and (played["width"], played["height"]) == (64, 48)
+                 and left[0] > 160 and left[2] < 90 and right[2] > 160 and right[0] < 90
+                 and played["peak"] > 0.3, end)
 
 
 def scene(driver: Driver, end: float) -> bool:

@@ -889,8 +889,9 @@ impl Heights {
 
 /// Whether regions keep only their DOM form: in the browser, where no `Ui`
 /// mounts them (their scene builders, and all they reach, left out of the
-/// binary). Elsewhere, with the feature on, a region keeps both.
-pub(crate) const DOM_ONLY: bool = cfg!(target_arch = "wasm32");
+/// binary), unless `scene-in-page` asks for a `Ui` there. Elsewhere, with
+/// the feature on, a region keeps both.
+pub(crate) const DOM_ONLY: bool = cfg!(all(target_arch = "wasm32", not(feature = "scene-in-page")));
 
 /// A view of `region` alone, for the DOM (`DOM_ONLY`).
 pub(crate) fn region_only(region: Region) -> View {

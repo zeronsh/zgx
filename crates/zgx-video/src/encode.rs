@@ -282,15 +282,68 @@ enum Encoder {
         size: (u32, u32),
         first: usize,
     },
-    Gif {
-        writer: Box<gif::Encoder<std::io::BufWriter<std::fs::File>>>,
-        size: (u16, u16),
-        fps: f64,
-    },
+    Gif(Box<Gif<std::io::BufWriter<std::fs::File>>>),
 }
 
-/// Numbered file `index` of a PNG `pattern`.
-fn numbered(pattern: &Path, index: usize) -> PathBuf {
+/// A PNG of `frame`, RGBA `size` pixels, as a render writes each.
+#[doc(hidden)]
+pub fn png<W: std::io::Write>(out: W, frame: &[u8], size: (u32, u32)) -> Result<(), String> {
+    let mut encoder = png::Encoder::new(out, size.0, size.1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
+    writer
+        .write_image_data(frame)
+        .map_err(|error| error.to_string())
+}
+
+/// An animated GIF, written to `W` a frame at a time, looping.
+#[doc(hidden)]
+pub struct Gif<W: std::io::Write> {
+    writer: gif::Encoder<W>,
+    size: (u16, u16),
+    fps: f64,
+}
+impl<W: std::io::Write> Gif<W> {
+    /// One of RGBA frames `size` pixels, `fps` a second.
+    pub fn new(out: W, size: (u32, u32), fps: f64) -> Result<Self, String> {
+        let (Ok(width), Ok(height)) = (u16::try_from(size.0), u16::try_from(size.1)) else {
+            return Err("a GIF is at most 65535 pixels a side".into());
+        };
+        let mut writer =
+            gif::Encoder::new(out, width, height, &[]).map_err(|error| error.to_string())?;
+        writer
+            .set_repeat(gif::Repeat::Infinite)
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            writer,
+            size: (width, height),
+            fps,
+        })
+    }
+    /// Frame `index`.
+    pub fn frame(&mut self, frame: &[u8], index: usize) -> Result<(), String> {
+        let mut rgba = frame.to_vec();
+        let mut out = gif::Frame::from_rgba_speed(self.size.0, self.size.1, &mut rgba, 10);
+        // In hundredths of a second, never drifting from the frame rate.
+        let at = |n: usize| (n as f64 * 100. / self.fps).round() as i64;
+        out.delay = (at(index + 1) - at(index)).max(1) as u16;
+        self.writer
+            .write_frame(&out)
+            .map_err(|error| error.to_string())
+    }
+    /// What it was written to, all written.
+    pub fn finish(self) -> Result<W, String> {
+        self.writer.into_inner().map_err(|error| error.to_string())
+    }
+}
+
+/// Numbered file `index` of a PNG `pattern`: its `%04d` the number, or a
+/// file so numbered in the directory it names.
+#[doc(hidden)]
+pub fn numbered(pattern: &Path, index: usize) -> PathBuf {
     let text = pattern.to_string_lossy();
     match text.find("%04d") {
         Some(at) => PathBuf::from(format!("{}{index:04}{}", &text[..at], &text[at + 4..])),
@@ -321,22 +374,13 @@ impl Encoder {
             }
             Format::Gif => {
                 let (width, height) = options.size;
-                let (Ok(width), Ok(height)) = (u16::try_from(width), u16::try_from(height)) else {
+                if u16::try_from(width).is_err() || u16::try_from(height).is_err() {
                     return Err("a GIF is at most 65535 pixels a side".into());
-                };
+                }
                 let file = std::fs::File::create(&options.output)
                     .map_err(|error| format!("{}: {error}", options.output.display()))?;
-                let mut writer =
-                    gif::Encoder::new(std::io::BufWriter::new(file), width, height, &[])
-                        .map_err(|error| error.to_string())?;
-                writer
-                    .set_repeat(gif::Repeat::Infinite)
-                    .map_err(|error| error.to_string())?;
-                Ok(Self::Gif {
-                    writer: Box::new(writer),
-                    size: (width, height),
-                    fps: options.fps,
-                })
+                let gif = Gif::new(std::io::BufWriter::new(file), options.size, options.fps)?;
+                Ok(Self::Gif(Box::new(gif)))
             }
             #[cfg(target_os = "macos")]
             format if choice(format).0 == Writer::Native => {
@@ -548,24 +592,9 @@ impl Encoder {
                 let path = numbered(pattern, *first + index);
                 let file = std::fs::File::create(&path)
                     .map_err(|error| format!("{}: {error}", path.display()))?;
-                let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), size.0, size.1);
-                encoder.set_color(png::ColorType::Rgba);
-                encoder.set_depth(png::BitDepth::Eight);
-                encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-                encoder.set_compression(png::Compression::Fast);
-                let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
-                writer
-                    .write_image_data(frame)
-                    .map_err(|error| error.to_string())
+                png(std::io::BufWriter::new(file), frame, *size)
             }
-            Self::Gif { writer, size, fps } => {
-                let mut rgba = frame.to_vec();
-                let mut out = gif::Frame::from_rgba_speed(size.0, size.1, &mut rgba, 10);
-                // In hundredths of a second, never drifting from the frame rate.
-                let at = |n: usize| (n as f64 * 100. / *fps).round() as i64;
-                out.delay = (at(index + 1) - at(index)).max(1) as u16;
-                writer.write_frame(&out).map_err(|error| error.to_string())
-            }
+            Self::Gif(gif) => gif.frame(frame, index),
         }
     }
     fn finish(self) -> Result<(), String> {
@@ -591,7 +620,8 @@ impl Encoder {
                     ))
                 }
             }
-            Self::Pngs { .. } | Self::Gif { .. } => Ok(()),
+            Self::Pngs { .. } => Ok(()),
+            Self::Gif(gif) => gif.finish().map(drop),
         }
     }
 }

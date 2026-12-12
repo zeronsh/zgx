@@ -253,6 +253,48 @@ render_video :: proc(options: Video_Render_Options, progress: proc(done, total: 
 	if !zgx_video_render(&o, video_progress, video_error, &run, nil, &raw) {return {}, video_why()}
 	return report_of(raw), ""
 }
+// `render_video`, what it did told to `done` (or why it failed: `err`,
+// temporary) rather than returned. In a page (the library's
+// `video-render`), its frames are drawn through the browser's WebGPU and
+// encoded by its WebCodecs at the page's later turns, the call returning
+// at once, and the file is written where the page may write (a folder
+// `open_folder` gave, a file `save_file` gave); on the desktop, before it
+// returns. `progress` (if given) hears after each frame, and stops it by
+// returning false.
+render_video_then :: proc(options: Video_Render_Options, done: proc(report: Video_Render_Report, err: string), progress: proc(done, total: int) -> bool = nil) {
+	video_calls()
+	o := raw_render_options(options)
+	then := new_clone(Video_Then{done = done, progress = progress, allocator = context.allocator})
+	zgx_video_render_then(&o, video_then_progress, video_then_done, video_then_error, then, nil)
+}
+@(private)
+Video_Then :: struct {
+	done:      proc(report: Video_Render_Report, err: string),
+	progress:  proc(done, total: int) -> bool,
+	allocator: runtime.Allocator,
+}
+@(private)
+video_then_progress :: proc "c" (data, _: rawptr, done, total: u64) -> bool {
+	context = handler_context
+	then := (^Video_Then)(data)
+	return then.progress == nil || then.progress(int(done), int(total))
+}
+@(private)
+video_then_done :: proc "c" (data, _: rawptr, r: ^Raw_Render_Report) {
+	context = handler_context
+	then := (^Video_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done(report_of(r^), "")
+}
+@(private)
+video_then_error :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	then := (^Video_Then)(data)
+	done := then.done
+	free(then, then.allocator)
+	done({}, strings.clone(string(at[:len]), context.temp_allocator))
+}
 // Renders `c`, `build`'s view at each frame, to `options`' output, as
 // `render_video` does a script's.
 render_view :: proc(c: Video_Composition, options: Video_Render_Options, build: Video_Build, data: rawptr = nil, progress: proc(done, total: int) -> bool = nil) -> (report: Video_Render_Report, err: string) {
