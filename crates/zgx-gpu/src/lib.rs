@@ -923,6 +923,12 @@ enum Shading {
     /// (Declared here: `push_draw` and `merged_shading` each ask for a run of
     /// neighbours, one compare; apart, a bit test for every draw.)
     Continuous,
+    /// `Plain` with a sharp box shadow's edge antialiased over a device
+    /// pixel (`sharp_source`): its own pipeline, compiled when a sharp
+    /// shadow first asks for it, drawing that shadow's quads and the plain
+    /// ones after them (`push_sharp`), the rest of its box drawn as it is.
+    /// Draws whatever `Plain` draws, to the same bytes.
+    Sharp,
     /// A shader fill (`FillShader`, by id): its pipeline, `shade` for
     /// whatever else the draw holds.
     Fill(u64),
@@ -1042,7 +1048,8 @@ impl QuadPipelines {
     /// The pipeline drawing quads of `shading`.
     fn get(&self, shading: Shading) -> &wgpu::RenderPipeline {
         let (cell, stage, blend) = match shading {
-            Shading::Plain => (&self.plain, Stage::Plain, Some(OVER)),
+            // (Sharp while its own pipeline compiles: its edge stepped.)
+            Shading::Plain | Shading::Sharp => (&self.plain, Stage::Plain, Some(OVER)),
             Shading::Full
             | Shading::Fill(_)
             | Shading::Filter(_)
@@ -1222,6 +1229,60 @@ fn push_draw(
             bounds,
             shading: kind,
             // A backdrop filter goes under the first run alone.
+            blur: draw.blur.clone().filter(|_| start == draw.start),
+            ..draw.clone()
+        });
+        start = end;
+    }
+}
+/// `push_draw` for a box with a sharp shadow (`GpuRenderer::sharp_box`):
+/// the shadow's quads (`sigma` the least, 0.001) and the plain ones after
+/// them drawn with `Shading::Sharp`, the rest as `push_draw` splits them,
+/// so its fill keeps the shader it has. Drawn whole (under a backdrop
+/// blur), the box is `Sharp` unless a tiled shadow of its own needs `Full`
+/// (its sharp one stepped then). Out of line: only such boxes reach it.
+#[cold]
+#[inline(never)]
+fn push_sharp(draws: &mut Vec<Draw>, quads: &[Quad], draw: Draw, polylines: bool, scale: f32) {
+    let items = &quads[draw.start as usize..draw.end as usize];
+    let split = draw.blur.is_none() && !matches!(draw.source, TextureSource::Layer(_));
+    let whole = match items.iter().any(|quad| full_shading(quad) == Shading::Full) {
+        true => Shading::Full,
+        false => Shading::Sharp,
+    };
+    let kind_of = |quad: &Quad| {
+        if polylines && quad.mask[2] > 0. {
+            Shading::Polyline
+        } else if !split {
+            whole
+        } else if quad.options[2] < 0.5 && quad.shape[2] > 0. && quad.shape[2] < 0.0015 {
+            Shading::Sharp
+        } else {
+            shading(quad, scale)
+        }
+    };
+    let mut start = draw.start;
+    while start < draw.end {
+        let kind = kind_of(&quads[start as usize]);
+        let leads = matches!(kind, Shading::Full | Shading::Sharp);
+        let mut end = start + 1;
+        // (A shadow's run takes its box's plain quads after it, as
+        // `push_draw`'s does.)
+        while end < draw.end && {
+            let next = kind_of(&quads[end as usize]);
+            next == kind || leads && matches!(next, Shading::Plain)
+        } {
+            end += 1;
+        }
+        let bounds = match (start, end) == (draw.start, draw.end) {
+            true => draw.bounds,
+            false => quad_bounds(&quads[start as usize..end as usize]),
+        };
+        draws.push(Draw {
+            start,
+            end,
+            bounds,
+            shading: kind,
             blur: draw.blur.clone().filter(|_| start == draw.start),
             ..draw.clone()
         });
@@ -4604,7 +4665,8 @@ impl<'p> Picks<'p> {
             | Shading::Blend
             | Shading::FilterBlend(_)
             | Shading::ImageEffect
-            | Shading::Continuous => self.full,
+            | Shading::Continuous
+            | Shading::Sharp => self.full,
             Shading::Basic => self.basic,
             Shading::Opaque => self.opaque,
             // Its own beside the plain stage (`Stage::Plain`, a layer's
@@ -4668,12 +4730,21 @@ const PROMOTED_FULL_PIXELS: f32 = 1024.;
 /// every basic quad, and blending every opaque one, to the same bytes (see
 /// `shading`). Shader fills and image effects keep their own pipelines.
 fn merged_shading(a: Shading, b: Shading) -> Option<Shading> {
+    // Neither draws the other's: a tiled shadow, a sharp one's edge.
+    if matches!(
+        (a, b),
+        (Shading::Full, Shading::Sharp) | (Shading::Sharp, Shading::Full)
+    ) {
+        return None;
+    }
     let cost = |shading| match shading {
         Shading::Opaque => Some(0),
         Shading::Basic => Some(1),
         Shading::Plain => Some(2),
         // Draws all of those, and is never drawn by them.
         Shading::Full => Some(3),
+        // Draws those below `Full`, not a tiled shadow (above).
+        Shading::Sharp => Some(3),
         // Draws all of those too (its shader is `shade`, its corners asked).
         Shading::Continuous => Some(4),
         Shading::Fill(_)
@@ -6186,6 +6257,8 @@ pub struct GpuRenderer {
     /// `Shading::Continuous`'s pipeline, compiled off the frame when a box
     /// first asks for it (`prepare_continuous`).
     continuous_pipeline: std::cell::OnceCell<compile::Slot<wgpu::RenderPipeline>>,
+    /// `Shading::Sharp`'s, as `continuous_pipeline` (`prepare_sharp`).
+    sharp_pipeline: std::cell::OnceCell<compile::Slot<wgpu::RenderPipeline>>,
     /// Whether the last frame's scene had continuous corners (`curves_changed`).
     drew_curves: bool,
     /// Whether a layer prepared this frame or the last is turned and
@@ -6967,6 +7040,7 @@ impl GpuRenderer {
             backdrops: FxHashMap::default(),
             image_effect_pipeline: Default::default(),
             continuous_pipeline: Default::default(),
+            sharp_pipeline: Default::default(),
             drew_curves: false,
             turned: false,
             turned_frame: 0,
@@ -9613,6 +9687,7 @@ impl GpuRenderer {
             Shading::FilterBlend(id) => self.blend_pipelines.get(&id)?.get(),
             Shading::ImageEffect => self.image_effect_pipeline.get(),
             Shading::Continuous => self.continuous_pipeline.get()?.get(),
+            Shading::Sharp => self.sharp_pipeline.get()?.get(),
             _ => None,
         }
     }
@@ -9692,6 +9767,24 @@ impl GpuRenderer {
             }
         }
         Some(Shading::Continuous)
+    }
+    /// A box with a sharp shadow: its draw takes `Shading::Sharp`
+    /// (`push_sharp`), unless the box has a shader fill (drawn stepped) or
+    /// continuous corners (whose module antialiases it too). Stepped too
+    /// while the pipeline compiles, and drawn again once compiled
+    /// (`images_awaited`). Out of line: frames of boxes without sharp
+    /// shadows never reach it.
+    #[cold]
+    #[inline(never)]
+    fn sharp_box(&mut self, fill_shading: Option<Shading>) -> Option<Shading> {
+        if fill_shading.is_some() {
+            return fill_shading;
+        }
+        if !self.prepare_sharp() {
+            self.images_awaited = true;
+            return None;
+        }
+        Some(Shading::Sharp)
     }
     /// The scene's boxes came to have continuous corners, or have none left:
     /// then rasters drawn on them go (a frame without any reads the cache as
@@ -9793,6 +9886,21 @@ impl GpuRenderer {
                     source: wgpu::ShaderSource::Wgsl(continuous_source().into()),
                 });
                 fill_pipeline(&device, &module, &module, &layout, "fs")
+            })
+        });
+        slot.get().is_some()
+    }
+    /// `Shading::Sharp`'s pipeline, compiled or compiling, as
+    /// `prepare_continuous`'s.
+    fn prepare_sharp(&self) -> bool {
+        let slot = self.sharp_pipeline.get_or_init(|| {
+            let (device, layout) = (self.device.clone(), self.context.inner.quad_layout.clone());
+            compile::start(self.waits_for_shaders(), move || {
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("sharp shadows"),
+                    source: wgpu::ShaderSource::Wgsl(sharp_source().into()),
+                });
+                fill_pipeline(&device, &module, &module, &layout, "fs_plain")
             })
         });
         slot.get().is_some()
@@ -11892,8 +12000,8 @@ impl GpuRenderer {
                             } else {
                                 32
                             };
-                            // Whether one is sharp: the box drawn by the
-                            // corners module then (`SHARP_SHADOW_LINES`).
+                            // Whether one is sharp: its quads drawn with
+                            // their own pipeline then (`sharp_box`).
                             let mut sharp = false;
                             // CSS's order: the first on top, so it draws last.
                             for shadow in style.shadows().iter().take(shown).rev() {
@@ -11933,7 +12041,7 @@ impl GpuRenderer {
                                 // in the atlas (draw.wgsl's shadow), but a
                                 // continuous corner's, which isn't CSS's, and a
                                 // sharp one's (a square box's fits one), whose
-                                // edge the corners module ramps.
+                                // edge its own pipeline ramps (`sharp_box`).
                                 let (tile, at) = match curved || shadow.blur_radius <= 0. {
                                     true => (0., [0.; 2]),
                                     false => self.shadow_tile(
@@ -12222,8 +12330,7 @@ impl GpuRenderer {
                                 }
                             }
                             if sharp {
-                                fill_shading =
-                                    self.continuous_box(&mut quads, start, fill_shading, false);
+                                fill_shading = self.sharp_box(fill_shading);
                             }
                         }
                     }
@@ -13323,6 +13430,11 @@ impl GpuRenderer {
                             true => Shading::Full,
                             false => Shading::Basic,
                         });
+                    // A box with a sharp shadow (`sharp_box`).
+                    if draw.shading == Shading::Sharp {
+                        push_sharp(&mut draws, &quads, draw, polylines, self.scale);
+                        continue;
+                    }
                     push_draw(
                         &mut draws, &quads, draw, split, polylines, self.scale, glyphs,
                     );
@@ -13612,7 +13724,8 @@ impl GpuRenderer {
                 && self.filter_pipelines.is_empty()
                 && self.blend_pipelines.is_empty()
                 && self.image_effect_pipeline.get().is_none()
-                && self.continuous_pipeline.get().is_none())
+                && self.continuous_pipeline.get().is_none()
+                && self.sharp_pipeline.get().is_none())
                 || draws
                     .iter()
                     .chain(bands.iter().flat_map(|band| &band.draws))
@@ -13637,6 +13750,11 @@ impl GpuRenderer {
                     .get_or_init(|| self.make_metal_frame())
                     .as_ref()
                     .is_some_and(|frame| frame.corners()),
+                Shading::Sharp => self
+                    .metal_frame
+                    .get_or_init(|| self.make_metal_frame())
+                    .as_ref()
+                    .is_some_and(|frame| frame.sharp()),
                 // Layer shaders and blend modes take the wgpu path, as layers'
                 // own frames do (gradient text's, `!self.in_layer` above).
                 Shading::Filter(_)
@@ -13878,8 +13996,8 @@ impl GpuRenderer {
         } else {
             vec![0; regions.len()]
         };
-        // Shader fills, image effects and continuous corners have no
-        // pipelines writing two targets at once.
+        // Shader fills, image effects, continuous corners and sharp shadows
+        // have no pipelines writing two targets at once.
         let defer = !self.in_layer
             && self.single_pass_format.is_some()
             && !draws.iter().any(|draw| {
@@ -13891,6 +14009,7 @@ impl GpuRenderer {
                         | Shading::FilterBlend(_)
                         | Shading::ImageEffect
                         | Shading::Continuous
+                        | Shading::Sharp
                 )
             })
             && (!self.present_unpremultiplies || self.background.3 == 255)
@@ -14462,6 +14581,11 @@ impl GpuRenderer {
                 d3d11_frame::left_out("continuous corners (drawn circular)");
                 draw.shading = Shading::Full;
             }
+            // draw.hlsl's sharp shadows step at their edge.
+            if draw.shading == Shading::Sharp && draw.end > draw.start {
+                d3d11_frame::left_out("sharp shadows' edges (drawn stepped)");
+                draw.shading = Shading::Plain;
+            }
         }
     }
     /// What a frame needs that Direct3D 11 neither draws nor leaves out
@@ -14489,6 +14613,7 @@ impl GpuRenderer {
                     | Shading::SourceIn
                     | Shading::Behind
                     | Shading::Continuous
+                    | Shading::Sharp
                     // Compiled (`d3d11_app_shaders`).
                     | Shading::Fill(_)
                     | Shading::Filter(_),
@@ -15993,9 +16118,10 @@ impl GpuRenderer {
                                 open.pixels
                             } + if merged == shading { 0. } else { pixels };
                             let budget = match merged {
-                                Shading::Full | Shading::Plain | Shading::Continuous => {
-                                    PROMOTED_FULL_PIXELS
-                                }
+                                Shading::Full
+                                | Shading::Plain
+                                | Shading::Continuous
+                                | Shading::Sharp => PROMOTED_FULL_PIXELS,
                                 _ => PROMOTED_PIXELS,
                             };
                             (promoted <= budget).then_some((merged, promoted))
@@ -23534,8 +23660,8 @@ const REACH_LINES: [(&str, &str); 3] = [
     ),
 ];
 /// draw.wgsl's line shading a box shadow's blur, and what it becomes for a
-/// sharp one (`sigma` the least, 0.001), whose box the corners module draws
-/// (`render_flat_taking`'s `sharp`): antialiased over a device pixel across
+/// sharp one (`sigma` the least, 0.001), drawn with its own module
+/// (`sharp_source`) or the corners module: antialiased over a device pixel across
 /// its edge, as Chrome's is (and draw.wgsl's `rounded`), where the erfc of
 /// so small a sigma stepped on whichever side of a pixel's centre the edge
 /// fell. (Not over its slopes' sum, as a box's own edge: round a corner
@@ -23548,6 +23674,17 @@ const SHARP_SHADOW_LINES: [(&str, &str); 1] = [(
         "     color.a*=select(0.5-0.5*e,saturate(0.5-distance*viewport.z),v.shape.z<.0015);\n"
     ),
 )];
+/// The module of `Shading::Sharp`: draw.wgsl, its sharp box shadows' edges
+/// antialiased (`SHARP_SHADOW_LINES`), and nothing else.
+pub(crate) fn sharp_source() -> String {
+    let (line, sharp) = SHARP_SHADOW_LINES[0];
+    let source = wgsl!("draw.wgsl");
+    assert!(
+        source.matches(line).count() == 1,
+        "draw.wgsl's shadow line: {line}"
+    );
+    source.replace(line, sharp)
+}
 /// The module of `Shading::Continuous`: draw.wgsl, its corners those of
 /// continuous.wgsl where `shape.w` asks, reaching past the middle where
 /// they do (reach.wgsl), and its sharp box shadows' edges antialiased.
@@ -23595,6 +23732,7 @@ pub fn shader_modules() -> Vec<(&'static str, String)> {
         ("polyline with areas", polyline_source(true)),
         ("image effects", image_effect_source()),
         ("continuous corners", continuous_source()),
+        ("sharp shadows", sharp_source()),
         ("blend", blend_source()),
         (
             "fill",
@@ -29847,5 +29985,60 @@ mod geometry_budget_and_surface_tests {
             false,
             false
         ));
+    }
+}
+#[cfg(test)]
+mod sharp_tests {
+    use super::{Draw, NO_MASK, Quad, Rect, Shading, TextureSource, push_sharp};
+    /// A box with a sharp shadow draws that shadow with `Shading::Sharp`, its
+    /// plain quads after it in the same run, and the rest as `push_draw`
+    /// would: its opaque fill, and a tiled shadow beside it, keep theirs.
+    #[test]
+    fn a_sharp_shadow_alone_takes_its_pipeline() {
+        let quad = |options: [f32; 4], shape: [f32; 4], alpha: f32| Quad {
+            rect: [10., 10., 40., 40.],
+            uv: [0.; 4],
+            color: [1., 1., 1., alpha],
+            fade: [10., 10., 40., 40.],
+            options,
+            shape,
+            border: [0.; 4],
+            mask: NO_MASK,
+        };
+        let quads = [
+            // A blurred shadow read from its corner tiles.
+            quad([-4., -4., 0., 1.], [6., 30., 5., 0.], 0.2),
+            // A sharp one, and its box's rounded edge.
+            quad([0., 0., 0., 1.], [6., 0., 0.001, 0.], 1.),
+            quad([0.; 4], [6., 0., 0., 1.], 1.),
+            // Its opaque interior, and a translucent one.
+            quad([0.; 4], [0.; 4], 1.),
+            quad([0.; 4], [0.; 4], 0.5),
+        ];
+        let rect = Rect::new(0., 0., 100., 100.);
+        let draw = Draw {
+            shading: Shading::Sharp,
+            blur: None,
+            start: 0,
+            end: quads.len() as u32,
+            clip: rect,
+            bounds: rect,
+            source: TextureSource::Atlas,
+        };
+        let mut draws = Vec::new();
+        push_sharp(&mut draws, &quads, draw, false, 1.);
+        let runs: Vec<_> = draws
+            .iter()
+            .map(|draw| (draw.shading, draw.start, draw.end))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                (Shading::Full, 0, 1),
+                (Shading::Sharp, 1, 3),
+                (Shading::Opaque, 3, 4),
+                (Shading::Basic, 4, 5),
+            ]
+        );
     }
 }
