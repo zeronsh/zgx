@@ -1062,6 +1062,8 @@ pub struct ShapedText {
     /// capacity hold `size` instead (a terminal's run is one a frame).
     line_offsets: Box<[usize]>,
     line_height: f32,
+    /// Its lines' heights were set (`sets_lines`).
+    set_lines: bool,
     /// Whether `buffer` ends with a synthetic `'…'` appended by truncation
     /// (`glyph.metadata == usize::MAX`), which is not part of `self.text`.
     has_ellipsis: bool,
@@ -1140,6 +1142,7 @@ impl ShapedText {
             text,
             line_offsets,
             line_height,
+            set_lines: sets_lines(font),
             has_ellipsis: false,
             size,
         }
@@ -1203,6 +1206,7 @@ impl ShapedText {
             text: rich.text_arc(),
             line_offsets,
             line_height,
+            set_lines: rich_sets_lines(rich),
             has_ellipsis,
             size,
         }
@@ -1343,7 +1347,10 @@ impl ShapedText {
     /// `scale`, where the renderer draws it (`drawn_baseline`).
     #[doc(hidden)]
     pub fn drawn_baselines(&self, scale: f32) -> Vec<f32> {
-        let (mut runs, mut at) = (self.buffer.layout_runs(), Baselines::default());
+        without_line_phase(|| self.baselines_at(scale))
+    }
+    fn baselines_at(&self, scale: f32) -> Vec<f32> {
+        let (mut runs, mut at) = (self.buffer.layout_runs(), Baselines::new(self.set_lines));
         let mut out = Vec::new();
         while let Some(run) = runs.next() {
             out.push(at.of(&run, &runs, scale));
@@ -1840,6 +1847,19 @@ pub trait StrutRuns<'a>: Iterator<Item = cosmic_text::LayoutRun<'a>> {
     /// The strut of the run `next` last gave (zeros: none).
     fn strut(&self) -> [f32; 3];
 }
+/// Whether a text in `font` has its line heights set (`Baselines::new`): a
+/// height in pixels, or normal at a device scale (`LineHeight::normal_at`),
+/// measured where it is drawn. Not `NORMAL`, a normal line measured at 1x.
+#[doc(hidden)]
+pub fn sets_lines(font: &zgx::text_layout::FontStyle) -> bool {
+    font.line_height != zgx::text_layout::LineHeight::NORMAL
+}
+/// `sets_lines` for a rich paragraph: its first run's, whose line height
+/// is the paragraph's (`ShapedText::with_runs`).
+#[doc(hidden)]
+pub fn rich_sets_lines(rich: &zgx::rich_text::RichText) -> bool {
+    rich.runs().first().is_some_and(|run| sets_lines(&run.font))
+}
 impl<'a> StrutRuns<'a> for cosmic_text::LayoutRunIter<'a> {
     #[inline]
     fn strut(&self) -> [f32; 3] {
@@ -1881,10 +1901,12 @@ impl<'a> StrutRuns<'a> for LaidRuns<'a> {
 /// above floored, the baseline that half and the ascent below the line's
 /// top, and as far again below that as layout put it below the strut's own
 /// place (a box reaching above the strut in a CSS line box: none in a line
-/// of text alone). A line as tall as its strut's ascent and descent (CSS's
-/// `normal`, which Chrome works out in device pixels, so a pixel more or
-/// less than this at 2x) has no leading. A run without a strut keeps its
-/// own baseline.
+/// of text alone). A line of normal height measured at 1x, as tall as its
+/// strut's ascent and descent there (CSS's `normal`, which Chrome works
+/// out in device pixels, so a pixel more or less than this at 2x), has no
+/// leading; a line whose height was set (`Baselines::new`) as tall has the
+/// leading Chrome gives it in device pixels. A run without a strut
+/// keeps its own baseline.
 ///
 /// A line's strut is looked up only when its height or its baseline's place
 /// in it differs from the line before (in any text: a terminal's rows, a
@@ -1894,15 +1916,18 @@ impl<'a> StrutRuns<'a> for LaidRuns<'a> {
 #[doc(hidden)]
 pub struct Baselines {
     kept: Placed,
+    /// Its lines' heights were set (`sets_lines`).
+    set: bool,
 }
 /// What `Baselines` last worked out, for lines of `height` with the baseline
-/// `offset` below their top at `scale`: a line's baseline, `less` above its
-/// own, `above` device pixels lower.
+/// `offset` below their top at `scale`, their heights `set` or not: a line's
+/// baseline, `less` above its own, `above` device pixels lower.
 #[derive(Clone, Copy)]
 struct Placed {
     height: f32,
     offset: f32,
     scale: f32,
+    set: bool,
     less: f32,
     above: f32,
 }
@@ -1911,18 +1936,34 @@ const KEPT: usize = 4;
 thread_local! {
     static PLACED: [std::cell::Cell<Placed>; KEPT] = const {
         [const {
-            std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., less: 0., above: 0. })
+            std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., set: false, less: 0., above: 0. })
         }; KEPT]
     };
 }
 impl Default for Baselines {
     fn default() -> Self {
-        Self {
-            kept: PLACED.with(|placed| placed[0].get()),
-        }
+        Self::new(false)
     }
 }
 impl Baselines {
+    /// Baselines of lines whose heights were `set` (`sets_lines`): a line
+    /// as tall as its strut's ascent and descent at 1x has its leading.
+    #[inline]
+    pub fn new(set: bool) -> Self {
+        // The last placement, if for lines like these: all this one places
+        // are (`of` compares the rest).
+        let last = PLACED.with(|placed| placed[0].get());
+        Self {
+            kept: match last.set == set {
+                true => last,
+                false => Placed {
+                    height: f32::NAN,
+                    ..last
+                },
+            },
+            set,
+        }
+    }
     /// `run`'s baseline at `scale`, `runs` the iterator it came from.
     #[inline]
     pub fn of<'a>(
@@ -1936,7 +1977,7 @@ impl Baselines {
         if run.line_height != kept.height || offset != kept.offset || scale != kept.scale {
             self.place(run.line_height, offset, runs.strut(), scale);
         }
-        round_px((run.line_y - self.kept.less) * scale + self.kept.above)
+        baseline(run.line_y - self.kept.less, self.kept.above, scale)
     }
     #[cold]
     #[inline(never)]
@@ -1946,7 +1987,8 @@ impl Baselines {
             // with the last.
             for kept in &placed[1..] {
                 let p = kept.get();
-                if p.height == height && p.offset == offset && p.scale == scale {
+                if p.height == height && p.offset == offset && p.scale == scale && p.set == self.set
+                {
                     kept.set(placed[0].get());
                     placed[0].set(p);
                     self.kept = p;
@@ -1975,7 +2017,8 @@ impl Baselines {
             // alone is exactly there.
             true => {
                 let (a, d) = (round_px(ascent * scale), round_px(descent * scale));
-                let above = match strut_height == round_px(ascent) + round_px(descent) {
+                let above = match !self.set && strut_height == round_px(ascent) + round_px(descent)
+                {
                     true => a,
                     false => floor_px((strut_height * scale - a - d) / 2.) + a,
                 };
@@ -1987,10 +2030,68 @@ impl Baselines {
             height,
             offset,
             scale,
+            set: self.set,
             less,
             above,
         };
     }
+}
+thread_local! {
+    /// The phase lines are placed for (`begin_line_phase`), in 64ths of a
+    /// device pixel, and whether a line placed since lay part way into one.
+    static LINE_PHASE: std::cell::Cell<(i32, bool)> = const { std::cell::Cell::new((0, false)) };
+}
+/// Lines placed from here (`Baselines::of`) are a text's whose top lies
+/// `phase` 64ths of a device pixel past the pixel it is drawn from (-32 up
+/// to 32): Chrome rounds a line's place on the page once, its box's and
+/// the line's own together, so a line a fraction into a pixel goes to
+/// whichever the two make. Until `end_line_phase`; with none, a phase of 0.
+#[doc(hidden)]
+#[inline]
+pub fn begin_line_phase(phase: i32) {
+    LINE_PHASE.set((phase, false));
+}
+/// The phase lines were placed for since `begin_line_phase`, if one of them
+/// lay part way into a device pixel (only such a line's place moves with
+/// it); lines placed after are for none.
+#[doc(hidden)]
+#[inline]
+pub fn end_line_phase() -> Option<i32> {
+    let (phase, moves) = LINE_PHASE.replace((0, false));
+    moves.then_some(phase)
+}
+/// `f`, its lines placed for no text's phase (`begin_line_phase`): text
+/// placed apart from a frame's shaping (a canvas's, a hit test's), the
+/// phase a text being shaped armed kept for it.
+#[doc(hidden)]
+#[inline(never)]
+pub fn without_line_phase<T>(f: impl FnOnce() -> T) -> T {
+    let kept = LINE_PHASE.replace((0, false));
+    let out = f();
+    LINE_PHASE.set(kept);
+    out
+}
+/// A line's baseline in device pixels, `y` (its place less its strut's
+/// centring, in points) at `scale` and `above` on: to a 64th of a device
+/// pixel first, as a LayoutUnit holds it (a line at a half, 54.5 for 18 px
+/// lines at 1.75x, is one, not the float a hair short of it that layout's
+/// sums leave), then with the text's phase (`begin_line_phase`), a half up.
+/// A call of its own: inlined, it moved the frame's code about
+/// (`render_flat_taking`, where lines are placed when a text is shaped).
+#[inline(never)]
+fn baseline(y: f32, above: f32, scale: f32) -> f32 {
+    let exact = floor_i((y * scale + above) * 64. + 0.5);
+    let (phase, moves) = LINE_PHASE.get();
+    if exact & 63 != 0 && !moves {
+        LINE_PHASE.set((phase, true));
+    }
+    ((exact + phase + 32) >> 6) as f32
+}
+/// `floor_px`, as an integer.
+#[inline]
+fn floor_i(x: f32) -> i32 {
+    let whole = x as i32;
+    whole - i32::from(x < whole as f32)
 }
 /// `x.round()` for a pixel coordinate (under 2^23), without the libm call
 /// x86-64's baseline makes of it: exact, halves away from zero.
@@ -5298,6 +5399,14 @@ mod line_pitch_tests {
             (20., Some(26.), 2., 40.),
             (13., None, 1., 13.),
             (18., None, 2., 36.),
+            // A line set as tall as its font's ascent and descent at 1x
+            // (22 and 6) takes the leading Chrome gives it at 2x: 44 and 13
+            // in a line of 56, a pixel less above. A normal one measured at
+            // 1x, as tall, has none.
+            (22., Some(28.), 2., 43.),
+            (22., None, 2., 44.),
+            // 28 and 8 at 1x, 56 and 17 in 72 at 2x.
+            (28., Some(36.), 2., 55.),
         ] {
             let laid = ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(line));
             assert_eq!(
@@ -5309,6 +5418,17 @@ mod line_pitch_tests {
         // A second line one line height below the first.
         let two = ShapedText::with_font(&mut fonts, "Quartz\nQuartz", 15., None, &geist(Some(22.)));
         assert_eq!(two.drawn_baselines(1.), [16., 38.]);
+        // 18 px lines at 1.75x are 31.5 device pixels apart: the second's
+        // baseline at 54.5 below the top, which Chrome (a LayoutUnit holds
+        // the half exactly) rounds to 55.
+        let wrapped = ShapedText::with_font(
+            &mut fonts,
+            "Toggle switch help text that wraps onto a second line",
+            13.,
+            Some(196.),
+            &geist(Some(18.)),
+        );
+        assert_eq!(wrapped.drawn_baselines(1.75), [23., 55.]);
         // Texts of five styles in turn, more than `Baselines` keeps: each
         // its own baseline whichever was placed before it.
         let styles = [(13., 20.), (11., 16.), (15., 22.), (13., 17.), (20., 26.)];
