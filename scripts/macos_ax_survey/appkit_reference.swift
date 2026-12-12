@@ -1,0 +1,122 @@
+// AppKit's own controls, named as the `atspi_text` example's are, for
+// `macos_ax_survey.py` to read through accessibility beside zgx's: what
+// VoiceOver gets of NSTextField, NSTextView, NSSecureTextField and the
+// standard controls.
+//
+//     swiftc -O scripts/macos_ax_survey/appkit_reference.swift -o /tmp/appkit_reference
+//     /tmp/appkit_reference [seconds]
+import AppKit
+
+let entryText = "Hello world. Second sentence here."
+let viewText = "First line of text.\nSecond line, which is a little longer than the first.\nThird."
+
+final class Delegate: NSObject, NSApplicationDelegate {
+    var window: NSWindow!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 720),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.title = "AppKit text survey"
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+
+        let heading = NSTextField(labelWithString: "Survey")
+        heading.font = .boldSystemFont(ofSize: 22)
+        stack.addArrangedSubview(heading)
+
+        let rich = NSMutableAttributedString(string: "Plain bold and struck end")
+        rich.addAttribute(.font, value: NSFont.systemFont(ofSize: 13), range: NSRange(location: 0, length: 25))
+        rich.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 13), range: NSRange(location: 6, length: 4))
+        rich.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: NSRange(location: 15, length: 6))
+        stack.addArrangedSubview(NSTextField(labelWithAttributedString: rich))
+
+        let entry = NSTextField(string: entryText)
+        entry.setAccessibilityLabel("Survey entry")
+        entry.widthAnchor.constraint(equalToConstant: 420).isActive = true
+        stack.addArrangedSubview(entry)
+
+        let scroll = NSTextView.scrollableTextView()
+        let view = scroll.documentView as! NSTextView
+        view.string = viewText
+        view.setAccessibilityLabel("Survey text view")
+        scroll.widthAnchor.constraint(equalToConstant: 420).isActive = true
+        scroll.heightAnchor.constraint(equalToConstant: 96).isActive = true
+        stack.addArrangedSubview(scroll)
+
+        let password = NSSecureTextField(string: "secret")
+        password.setAccessibilityLabel("Survey password")
+        password.widthAnchor.constraint(equalToConstant: 420).isActive = true
+        stack.addArrangedSubview(password)
+
+        stack.addArrangedSubview(NSButton(title: "Survey button", target: nil, action: nil))
+        stack.addArrangedSubview(NSButton(checkboxWithTitle: "Survey check", target: nil, action: nil))
+
+        let scale = NSSlider(value: 40, minValue: 0, maxValue: 100, target: nil, action: nil)
+        scale.setAccessibilityLabel("Survey scale")
+        scale.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        stack.addArrangedSubview(scale)
+
+        // A stepper as AppKit apps make one: a field beside an NSStepper.
+        let spin = NSStepper()
+        spin.minValue = 0
+        spin.maxValue = 10
+        spin.increment = 1
+        spin.integerValue = 3
+        spin.setAccessibilityLabel("Survey spin")
+        let spinField = NSTextField(string: "3")
+        spinField.setAccessibilityLabel("Survey spin field")
+        spinField.widthAnchor.constraint(equalToConstant: 60).isActive = true
+        let spinRow = NSStackView(views: [spinField, spin])
+        stack.addArrangedSubview(spinRow)
+
+        let one = NSButton(radioButtonWithTitle: "One", target: self, action: #selector(radio(_:)))
+        let two = NSButton(radioButtonWithTitle: "Two", target: self, action: #selector(radio(_:)))
+        one.state = .on
+        let radios = NSStackView(views: [one, two])
+        radios.setAccessibilityElement(true)
+        radios.setAccessibilityRole(.radioGroup)
+        radios.setAccessibilityLabel("Survey choice")
+        stack.addArrangedSubview(radios)
+
+        let drop = NSPopUpButton(frame: .zero, pullsDown: false)
+        drop.addItems(withTitles: ["Apple", "Pear"])
+        drop.setAccessibilityLabel("Survey drop down")
+        stack.addArrangedSubview(drop)
+
+        let combo = NSComboBox()
+        combo.addItems(withObjectValues: ["Oslo"])
+        combo.stringValue = "Os"
+        combo.setAccessibilityLabel("Survey combo")
+        combo.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        stack.addArrangedSubview(combo)
+
+        let progress = NSProgressIndicator()
+        progress.isIndeterminate = false
+        progress.minValue = 0
+        progress.maxValue = 1
+        progress.doubleValue = 0.5
+        progress.setAccessibilityLabel("Survey progress")
+        progress.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        stack.addArrangedSubview(progress)
+
+        window.contentView = stack
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeFirstResponder(entry)
+    }
+
+    @objc func radio(_ sender: NSButton) {}
+}
+
+let seconds = CommandLine.arguments.count > 1 ? Double(CommandLine.arguments[1])! : 60
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+let delegate = Delegate()
+app.delegate = delegate
+DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { NSApp.terminate(nil) }
+app.run()

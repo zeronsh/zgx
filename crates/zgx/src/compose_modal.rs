@@ -122,6 +122,18 @@ pub(crate) fn activate(
         InputEvent::FocusScopeClosed if cx.phase == EventPhase::Target => {
             close.set(false);
         }
+        // Assistive technology closing it (a menu's AXCancel): as Escape.
+        InputEvent::Action(ref action)
+            if cx.phase != EventPhase::Capture
+                && !cx.default_prevented()
+                && action.downcast_ref::<crate::actions::SetExpanded>()
+                    == Some(&crate::actions::SetExpanded(false)) =>
+        {
+            close.set(false);
+            dismissed();
+            cx.prevent_default();
+            cx.stop_propagation();
+        }
         InputEvent::KeyDown {
             key: Key::Escape, ..
         } if cx.phase != EventPhase::Capture

@@ -31,6 +31,11 @@ fonts as fontconfig says (`fc-match -v sans-serif`), as a desktop Chrome
 does: the headless shell's own default, full hinting, puts every glyph on a
 whole pixel, where Chrome on a desktop hinting slightly places them at
 fractions. See docs/validation.md.
+
+On macOS, Chrome draws each page with desktop Chrome's generic families
+(sans-serif Helvetica, serif Times, and its per-script ones), set over the
+DevTools protocol (`cdp.py`): the headless shell's own are Arial and Times
+New Roman, and no flag or preference changes them.
 """
 import argparse
 import functools
@@ -46,6 +51,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+
+import cdp
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # GPU raster, as Chrome draws on screen with a usable GPU: ANGLE on Metal on
@@ -106,7 +113,24 @@ def linux_hinting():
 FAR = 0.5
 
 
+# `Page.setFontFamilies`' parameters on macOS (`cdp.mac_font_families`),
+# found once a run; elsewhere none, and Chrome is driven by its command line.
+FAMILIES = None
+
+
 def screenshot(chrome, flags, page, shot, width, height, scale, profile):
+    if FAMILIES:
+        shown = cdp.Page(
+            chrome, [f"--user-data-dir={profile}", *COMMON_FLAGS.get(platform.system(), []), *flags],
+            width, height, scale,
+        )
+        try:
+            shown.show(pathlib.Path(page).as_uri(), FAMILIES)
+            with open(shot, "wb") as f:
+                f.write(shown.screenshot())
+        finally:
+            shown.close()
+        return
     subprocess.run(
         [
             chrome,
@@ -145,6 +169,18 @@ def check_gpu_raster(chrome, out, profile):
 
 def chrome_geometry(chrome, flags, page, width, height, scale):
     """Where Chrome lays out the page's elements with ids (see GEOMETRY in the example)."""
+    if FAMILIES:
+        shown = cdp.Page(chrome, flags, width, height, scale)
+        try:
+            shown.show(pathlib.Path(page).as_uri() + "#geometry", FAMILIES)
+            found = shown.evaluate(
+                "new Promise(done => { const read = () => { const pre ="
+                " document.getElementById('geometry'); pre ? done(pre.textContent)"
+                " : setTimeout(read, 20); }; read(); })"
+            )
+        finally:
+            shown.close()
+        return json.loads(found)
     dom = subprocess.run(
         [
             chrome,
@@ -267,6 +303,9 @@ def main():
         help="no software raster pass (the noise floor): guard.py's check, whose baseline has it",
     )
     args = parser.parse_args()
+    global FAMILIES
+    if platform.system() == "Darwin":
+        FAMILIES = cdp.mac_font_families()
     out = os.path.abspath(args.out or tempfile.mkdtemp(prefix="chrome-parity-"))
     gpu = GPU_FLAGS.get(platform.system(), []) if args.raster == "gpu" else SOFTWARE_FLAGS
     profile = tempfile.mkdtemp(prefix="chrome-parity-profile-")
@@ -279,6 +318,8 @@ def main():
         report.append(f"Chrome raster: gpu (its probe differs from software raster's by {check_gpu_raster(args.chrome, out, profile)})")
     else:
         report.append("Chrome raster: cpu (software)")
+    if FAMILIES:
+        report.append(f"Chrome's generic families, desktop Chrome's: {FAMILIES['fontFamilies']}")
     results = {}
     served = None
     if args.dom:

@@ -81,7 +81,13 @@ fn render_group(
         max_bbox: ctx.max_bbox.to_rect().transform(inv_rest)?.round_out()?,
         needed_bbox: ctx.needed_bbox.to_rect().transform(inv_rest)?.round_out()?,
     };
-    let (layer, ibbox) = render_layer(group, &layer_ctx, inv_rest.pre_concat(transform))?;
+    // zgx: a layer turned off the page's pixels (by its filters' space)
+    // draws its gradients undithered.
+    let layer = || render_layer(group, &layer_ctx, inv_rest.pre_concat(transform));
+    let (layer, ibbox) = match rest.is_identity() {
+        true => layer(),
+        false => crate::dither::with_origin(None, layer),
+    }?;
 
     let paint = tiny_skia::Paint {
         shader: tiny_skia::Pattern::new(
@@ -160,7 +166,12 @@ fn render_layer(
     let mut sub_pixmap = tiny_skia::Pixmap::new(ibbox.width(), ibbox.height())
         .log_none(|| log::warn!("Failed to allocate a group layer for: {:?}.", ibbox))?;
 
-    render_nodes(group, ctx, transform, &mut sub_pixmap.as_mut());
+    // zgx: its gradients dithered in phase with the page's pixels, from
+    // where the layer lies on them.
+    let origin = crate::dither::origin().map(|(x, y)| (x + ibbox.x(), y + ibbox.y()));
+    crate::dither::with_origin(origin, || {
+        render_nodes(group, ctx, transform, &mut sub_pixmap.as_mut())
+    });
 
     if !group.filters().is_empty() {
         for filter in group.filters() {
