@@ -4873,12 +4873,18 @@ impl Host {
         &mut self,
         window: &Arc<Window>,
     ) -> Result<Option<GpuRenderer>, Box<dyn Error>> {
-        use crate::raster_window::{RasterWindow, RendererChoice, can_draw, software_adapter};
+        use crate::raster_window::{
+            RasterWindow, RendererChoice, can_draw, raster_shows, software_adapter,
+        };
         let choice = self
             .options
             .renderer
             .unwrap_or_else(RendererChoice::from_env);
-        let drawable = can_draw(self.options.is_transparent(), window.scale_factor());
+        // Where the raster's frames would show nothing (a window made for
+        // DirectComposition alone, its adapter found software only after),
+        // the GPU, WARP or not.
+        let drawable =
+            can_draw(self.options.is_transparent(), window.scale_factor()) && raster_shows(window);
         // Software alone, known without a device (`zgx_gpu::software_only`):
         // none made. Otherwise a renderer, let go below if its adapter is
         // software after all (a driver that falls back to llvmpipe): its
