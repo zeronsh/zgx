@@ -10028,6 +10028,36 @@ impl Scene {
         self.relayered(id, &rich, self.languages)
             .map_or(rich, std::sync::Arc::new)
     }
+    /// `font` as `set_font` stores it on `id` in this scene, its alignment
+    /// aside: a normal line at the pixel scale and the language its text
+    /// is in (`set_font_adjusted`). What lays out a node's text apart from
+    /// the node (an editor's carets and hits) lays it out in the font it is
+    /// measured and drawn in.
+    pub(crate) fn adjusted_font<'a>(
+        &self,
+        id: NodeId,
+        font: std::borrow::Cow<'a, crate::text_layout::FontStyle>,
+    ) -> std::borrow::Cow<'a, crate::text_layout::FontStyle> {
+        if !self.adjusts_fonts {
+            return font;
+        }
+        let line = crate::text_layout::LineHeight::normal_at(self.pixel_scale);
+        let line = (font.line_height.is_normal() && font.line_height != line).then_some(line);
+        let features = (self.languages && self.contains(id))
+            .then(|| self.language_features(id, &font.features))
+            .filter(|features| *features != font.features);
+        if line.is_none() && features.is_none() {
+            return font;
+        }
+        let mut font = font.into_owned();
+        if let Some(line) = line {
+            font.line_height = line;
+        }
+        if let Some(features) = features {
+            font.features = features;
+        }
+        std::borrow::Cow::Owned(font)
+    }
     /// `rich` with its runs' fonts adjusted again (`rich_with_languages`),
     /// if any changed: their languages taken again where `languages` (in a
     /// scene that says one, or after one changed: what it gave is taken

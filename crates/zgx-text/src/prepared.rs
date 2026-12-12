@@ -202,6 +202,10 @@ impl Key {
         padding.1.to_bits().hash(hasher);
         font.weight.hash(hasher);
         font.italic.hash(hasher);
+        // A text measured in a node's font and laid out by its editor in
+        // the editor's (a line height of its own) is two keys: hashed
+        // apart, so neither drops the other as a collision every frame.
+        font.line_height.hash(hasher);
     }
     /// Plain text's key: one run over all of it, as `Key::of` makes for
     /// that text as rich text.
@@ -1449,10 +1453,11 @@ pub struct TextCache {
     /// The stream plain text last grew in: its next state's hash read on
     /// from its last's (`plain_entry`).
     stream: StreamHash,
-    /// The entry of the text an editor last laid out (`edit_layout`): its
-    /// next state, measured or laid out first, is prepared from its words
-    /// where it is that text edited in one place (`edited_entry`).
-    editing: u64,
+    /// The text an editor last laid out (`edit_layout`): its next state,
+    /// measured or laid out first, in any font, is prepared from the words
+    /// of its entry in that font where it is that text edited in one place
+    /// (`edited_entry`).
+    editing: Option<Arc<str>>,
     entries: Hashed<Entry>,
     recent: VecDeque<u64>,
     clock: u64,
@@ -1834,7 +1839,7 @@ impl TextCache {
         let text: Arc<str> = text.into();
         let hash = self.plain_entry(fonts, &text, font_size, font, Need::Layout);
         // Its next state may be prepared from its words (`edited_entry`).
-        self.editing = hash;
+        self.editing = Some(text.clone());
         let lines = self.laid_out(fonts, hash, width).word_lines()?.to_vec();
         Some(crate::text::ShapedText::from_laid(
             fonts, text, lines, font_size, width, font,
@@ -1901,7 +1906,7 @@ impl TextCache {
         }
         // An editor's text edited (a key in a long paragraph), measured or
         // laid out: from the words of its state before.
-        if self.editing != 0
+        if self.editing.is_some()
             && need != Need::Detached
             && let Some(hash) = self.edited_entry(fonts, text, font_size, font, need, hash)
         {
@@ -1941,13 +1946,16 @@ impl TextCache {
         if self.entries.contains_key(&hash) {
             return None;
         }
-        let old = self.editing;
-        let entry = self.entries.get(&old)?;
-        let old_text = &entry.key.text;
-        if entry.words.is_none() || !entry.key.plain_at(old_text.len(), font_size, font) {
-            return None;
-        }
-        let edit = one_edit(old_text, text).filter(|(prefix, _)| *prefix < old_text.len())?;
+        let editing = self.editing.clone()?;
+        let edit = one_edit(&editing, text).filter(|(prefix, _)| *prefix < editing.len())?;
+        // Its entry in this font, laid out from its words.
+        let old = self.recent.iter().rev().copied().find(|recent| {
+            self.entries.get(recent).is_some_and(|entry| {
+                entry.words.is_some()
+                    && entry.key.plain_at(editing.len(), font_size, font)
+                    && *entry.key.text == *editing
+            })
+        })?;
         self.clock += 1;
         self.shaped += 1;
         if self.sweep_due {
@@ -1971,7 +1979,6 @@ impl TextCache {
             edit,
         )?;
         let key = Key::plain(text, font_size, font, true);
-        self.editing = hash;
         Some(self.prepared_words(
             fonts,
             key,

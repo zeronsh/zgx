@@ -2961,6 +2961,9 @@ fn memchr_count(byte: u8, bytes: &[u8]) -> usize {
 /// An editor's text style as its text shows: `Start` is its right when the
 /// editor runs right to left. Its inner nodes lay out left to right (they
 /// are placed from this layout), so the scene doesn't resolve it for them.
+/// And as the scene stores it on its text (`Scene::adjusted_font`: a normal
+/// line at the pixel scale, its language), so its carets and hits are the
+/// lines drawn, and the text it lays out is the one measured and drawn.
 fn editor_font<'a>(
     scene: &Scene,
     node: NodeId,
@@ -2972,12 +2975,15 @@ fn editor_font<'a>(
         TextAlign::Start if rtl() => TextAlign::Right,
         TextAlign::End if rtl() => TextAlign::Left,
         TextAlign::End => TextAlign::Right,
-        _ => return std::borrow::Cow::Borrowed(font),
+        _ => return scene.adjusted_font(node, std::borrow::Cow::Borrowed(font)),
     };
-    std::borrow::Cow::Owned(FontStyle {
-        align,
-        ..font.clone()
-    })
+    scene.adjusted_font(
+        node,
+        std::borrow::Cow::Owned(FontStyle {
+            align,
+            ..font.clone()
+        }),
+    )
 }
 
 /// A long text's layout by its lines, the editor's last if the text is the
@@ -13617,6 +13623,30 @@ mod editor_layout_cache_tests {
     use super::*;
     use crate::text_layout::FontFamily;
 
+    /// At a pixel scale that rounds a normal line (2x), an editor lays its
+    /// text out in the font the scene stores on its text node, measures and
+    /// draws it in (`normal_at` the scale): its carets on the lines drawn.
+    #[test]
+    fn an_editor_lays_out_in_the_font_its_text_is_drawn_in() {
+        let mut ui = Ui::new(300., 200.);
+        ui.scene.borrow_mut().set_pixel_scale(2.);
+        let editor = ui.text_input(
+            ui.root(),
+            "Editor",
+            ui.signal(String::from("Lines wrapped, laid out where they are drawn")),
+            120.,
+            true,
+        );
+        ui.prepare_frame();
+        let scene = ui.scene.borrow();
+        let font = editor.typography.borrow().2.clone();
+        let laid = editor_font(&scene, editor.node, &font);
+        assert_eq!(*laid, *scene.font(editor.text));
+        assert_eq!(
+            laid.line_height,
+            crate::text_layout::LineHeight::normal_at(2.)
+        );
+    }
     #[test]
     fn cache_charges_named_font_key_and_bounds_display_text() {
         let mut ui = Ui::new(300., 200.);
