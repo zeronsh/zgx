@@ -228,6 +228,94 @@ async fn luau_timers_and_promises_run_in_the_browser() {
 }
 
 #[wasm_bindgen_test]
+async fn luau_renders_a_canvas_into_a_picture_file_in_the_browser() {
+    // `ui.render_canvas` in a page: the page's Canvas 2D on a canvas no one
+    // sees, read back, its file written by zgx-decode's encoders (a PNG,
+    // in base64), as on the desktop.
+    let runtime = Runtime::new();
+    let script = ScriptHost::inline(
+        &runtime,
+        "picture.luau",
+        r##"
+        local said = ui.state("said", "none")
+        local function square(c)
+            c:rect(0, 0, 10, 10, "#ff0000")
+        end
+        -- Before a view is mounted the page has none to draw it in.
+        local early = ui.render_canvas(square, { width = 10, height = 10 })
+        -- Once it is: a PNG, and a lossless WebP.
+        ui.after(1, function()
+            ui.task(function()
+                local ok, why = pcall(function()
+                    return early:await()
+                end)
+                local png = ui.render_canvas(square, { width = 10, height = 10, scale = 2 }):await()
+                local webp = ui.render_canvas(square, { width = 10, height = 10, format = "webp" }):await()
+                said:set(`{ok} {why} | {png:sub(1, 11)} {webp:sub(1, 5)}`)
+            end)
+        end)
+        return ui.text { "{said}" }
+        "##,
+    );
+    script.reload().expect("the script loads");
+    let host = host();
+    let _mounted = zgx_dom::mount(&runtime, &host, script.view());
+    let text = || host.text_content().unwrap_or_default();
+    sleep(50).await;
+    // PNG's signature, and a RIFF (WebP) file's, in base64.
+    assert!(text().contains("iVBORw0KGgo UklGR"), "{}", text());
+    assert!(
+        text().contains("false") && text().contains("no page"),
+        "{}",
+        text()
+    );
+}
+
+#[wasm_bindgen_test]
+async fn luau_background_work_runs_at_the_next_turn() {
+    // One thread in a page: `ui.background` runs its module at the next
+    // turn, after what called it goes on, in a VM of its own.
+    let runtime = Runtime::new();
+    let files = zgx_script::MemoryFiles::new(
+        "page",
+        [
+            (
+                "work.luau",
+                "return function(job) return { sum = job[1] + job[2], had_ui = ui ~= nil } end",
+            ),
+            (
+                "app.luau",
+                r#"
+                local said = ui.state("said", "none")
+                local after = ui.state("after", "no")
+                ui.task(function()
+                    local p = ui.background("work.luau", { 40, 2 })
+                    after:set("yes")
+                    local out = p:await()
+                    said:set(`sum {out.sum} {out.had_ui}`)
+                end)
+                return ui.column { ui.text { "{said}" }, ui.text { "went on {after}" } }
+                "#,
+            ),
+        ]
+        .map(|(path, text)| (path.to_owned(), text.as_bytes().to_vec())),
+    );
+    let script = ScriptHost::from_files(
+        &runtime,
+        zgx_script::ScriptFiles::Memory(std::sync::Arc::new(files)),
+        "app.luau",
+        zgx_script::Code::Source,
+    );
+    script.reload().expect("the script loads");
+    let host = host();
+    let _mounted = zgx_dom::mount(&runtime, &host, script.view());
+    let text = || host.text_content().unwrap_or_default();
+    sleep(50).await;
+    assert!(text().contains("sum 42 false"), "{}", text());
+    assert!(text().contains("went on yes"), "{}", text());
+}
+
+#[wasm_bindgen_test]
 async fn luau_tweens_springs_and_anime_run_in_the_browser() {
     // `ui.tween`, `ui.spring_to` and `anime.animate` tick on the page's
     // frame clock: none of them moved in the browser without one.

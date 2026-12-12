@@ -111,7 +111,7 @@ pub unsafe extern "C" fn zgx_timer_stop(timer: *mut c_void) {
 #[unsafe(no_mangle)]
 pub extern "C" fn zgx_now() -> f64 {
     zgx::clock::system_now()
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .duration_since(crate::SystemTime::UNIX_EPOCH)
         .map_or(0., |d| d.as_secs_f64() * 1000.)
 }
 

@@ -1,0 +1,124 @@
+// An Odin app in a page, as scripts/odin_web_smoke.py drives it in headless
+// Chrome: its text shown, a button's press counted, f16 converted both
+// ways through Odin's runtime helpers (wasm has no f16: compiler_builtins
+// defines the same helpers, and the link must take Odin's, not trap),
+// messages read from its locales folder, which build.sh puts in the page,
+// work off the app's thread (`ui.background`: in a page, its next turn,
+// once `main` has returned) posting what it made back to the interface, a
+// PNG decoded (`ui.decode_image`) as on the desktop, and a drawing made into
+// a PNG (`ui.render_canvas`: the page's Canvas 2D on a canvas no one sees)
+// and decoded back, and a menu the app opens (`ui.show_context_menu`: an
+// in-page menu) whose item's action comes to its handler.
+//
+//	bindings/odin/web/build.sh bindings/odin/tests/web target/odin-web-hello \
+//	  -collection:lib=bindings/odin -collection:foreign=<folder>
+//	python3 scripts/odin_web_smoke.py target/odin-web-hello
+package hello
+
+import "core:fmt"
+import ui "lib:zgx"
+
+LOCALES :: #directory + "/locales"
+// Two pixels: opaque red, then half-transparent blue.
+TWO :: #load("two.png")
+
+count: ui.Int
+done: ui.Str
+menu_said: ui.Str
+main_returned: bool
+
+add_one :: proc(n: ui.Int) {ui.add(n, 1)}
+in_french :: proc() {ui.set_locale("fr")}
+
+// A menu at a point of the page, as a desktop's pop-up menu: its item's
+// action comes to the menu action handler.
+open_menu :: proc() {
+	entries := []ui.Menu_Entry {
+		ui.Menu_Item{label = "Say hi", action = "hi", keys = "cmd+shift+h"},
+		ui.Menu_Separator{},
+		ui.Menu_Item{label = "Not now", action = "never", disabled = true},
+	}
+	if !ui.show_context_menu(entries, 40, 40) {ui.set(menu_said, "menu didn't open")}
+}
+heard_menu :: proc(action: string) {ui.set(menu_said, fmt.tprintf("menu chose %s", action))}
+
+// Off the app's thread, its result posted back.
+work :: proc() {ui.post(show_work)}
+show_work :: proc() {ui.set(done, "background ok" if main_returned else "background ran in main")}
+
+// 0.1 to f16 and back: 0.0999755859375, f16's nearest, in f32 exactly. The
+// value is read from state, so the conversions happen as the app runs.
+half_trip :: proc() -> string {
+	x := f32(ui.get(count)) + 0.1
+	h := f16(x)
+	back := f32(h)
+	return fmt.aprintf("half %s", "ok" if back == 0.0999755859375 else fmt.tprint(back))
+}
+
+// The PNG's size and pixels, straight RGBA.
+decoded :: proc() -> string {
+	b, why := ui.decode_image(TWO)
+	if b == nil {return fmt.aprintf("decode: %s", why)}
+	defer ui.release_bitmap(b)
+	w, h := ui.bitmap_size(b)
+	p := ui.bitmap_pixels(b, context.temp_allocator)
+	if len(p) != 8 {return fmt.aprintf("decoded %dx%d, %d bytes", w, h, len(p))}
+	return fmt.aprintf("decoded %dx%d %02x%02x%02x%02x %02x%02x%02x%02x", w, h, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7])
+}
+
+// Three squares, red, blue and green, one point each.
+squares :: proc(c: ui.Canvas, w, h: f32) {
+	colors := [3]u32{0xff0000, 0x0000ff, 0x00ff00}
+	for color, i in colors {
+		p := ui.path()
+		defer ui.release_path(p)
+		ui.path_rect(p, f32(i), 0, 1, 1)
+		ui.canvas_fill(c, p, ui.rgb(color))
+	}
+}
+
+// The squares from the drawing's point 1 on, two points wide: blue, then
+// green, as a PNG's pixels read back.
+rendered :: proc() -> string {
+	png, why := ui.render_canvas(squares, {width = 2, height = 1, x = 1}, context.temp_allocator)
+	if why != "" {return fmt.aprintf("render: %s", why)}
+	b, bad := ui.decode_image(png)
+	if b == nil {return fmt.aprintf("rendered, undecoded: %s", bad)}
+	defer ui.release_bitmap(b)
+	w, h := ui.bitmap_size(b)
+	p := ui.bitmap_pixels(b, context.temp_allocator)
+	if len(p) != 8 {return fmt.aprintf("rendered %dx%d, %d bytes", w, h, len(p))}
+	return fmt.aprintf("rendered %dx%d %02x%02x%02x%02x %02x%02x%02x%02x", w, h, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7])
+}
+
+app :: proc() -> ui.Node {
+	count = ui.state(0)
+	done = ui.state("background waits")
+	menu_said = ui.state("menu waits")
+	ui.on_menu_action(heard_menu)
+	if !ui.background(work) {ui.set(done, "background didn't start")}
+	loaded := "i18n ok"
+	if ok, why := ui.i18n(LOCALES, allocator = context.temp_allocator); !ok {
+		loaded = fmt.aprintf("i18n: %s", why)
+	}
+	return ui.column({
+		ui.p(.Space_4), ui.gap(.Space_2),
+		ui.text({"Hello from Odin"}),
+		ui.text({half_trip()}),
+		ui.text({"Clicked ", count, " times"}),
+		ui.button({ui.on_click(add_one, count), "Add one"}),
+		ui.text({loaded}),
+		ui.text({ui.t("files", {"n", 2.0})}),
+		ui.button({ui.on_click(in_french), "Français"}),
+		ui.text({done}),
+		ui.text({decoded()}),
+		ui.text({rendered()}),
+		ui.button({ui.on_click(open_menu), "Open menu"}),
+		ui.text({menu_said}),
+	})
+}
+
+main :: proc() {
+	ui.run({title = "Odin in a page", width = 480, height = 320}, app)
+	main_returned = true
+}
