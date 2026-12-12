@@ -12239,6 +12239,100 @@ impl GpuRenderer {
         (*quads_out, *stats_out) = (quads, stats);
         Ok(Some((glyphs_alone, shadow_quads, gradient_text)))
     }
+    /// `item`'s box shadows (`style`'s, round `bounds`), under its box, and
+    /// whether one is sharp. Out of line: most boxes cast none.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn push_box_shadows(
+        &mut self,
+        quads: &mut Vec<Quad>,
+        scene: &Scene,
+        item: &zgx::scene::PaintItem<'_>,
+        style: &zgx::scene::QuadStyle,
+        bounds: Rect,
+        continuous: bool,
+        stats: &mut GpuStats,
+    ) -> bool {
+        // (None for a popup's panel its system shadows,
+        // `set_unshadowed`.)
+        let shown = if self.unshadowed == Some(item.id) {
+            0
+        } else {
+            32
+        };
+        // Whether one is sharp: its quads drawn with
+        // their own pipeline then (`sharp_box`).
+        let mut sharp = false;
+        // CSS's order: the first on top, so it draws last.
+        for shadow in style.shadows().iter().take(shown).rev() {
+            // A negative spread shrinks the box, as CSS's does.
+            let spread = shadow.spread.max(-bounds.width.min(bounds.height) * 0.5);
+            let core = bounds.expand(spread);
+            let core = Rect::new(
+                core.x + shadow.offset.x,
+                core.y + shadow.offset.y,
+                core.width,
+                core.height,
+            );
+            // Three sigmas out (`blur_radius` is the sigma), a
+            // device pixel at least: a sharp one's far edge
+            // on a pixel's centre covers half of it, which
+            // a quad ending there wouldn't draw.
+            let outer = core.expand((shadow.blur_radius.max(0.) * 3.).max(1. / self.scale));
+            let corners = decoration::shadow_corners(style, core.width, core.height, spread);
+            let own = decoration::shadow_corners(style, bounds.width, bounds.height, 0.);
+            let sigma = shadow.blur_radius.max(0.001);
+            sharp |= shadow.blur_radius <= 0.;
+            let curved = continuous && scene.corner_curve(item.id) == CornerCurve::Continuous;
+            // Its box blurred read from its corners' tile
+            // in the atlas (draw.wgsl's shadow), but a
+            // continuous corner's, which isn't CSS's, and a
+            // sharp one's (a square box's fits one), whose
+            // edge its own pipeline ramps (`sharp_box`).
+            // Under an opaque box, a pixel inside it
+            // (`opaque_inset`).
+            let inset = match curved {
+                true => 0.,
+                false => opaque_inset(style, item.effects.opacity),
+            };
+            let (tile, at) = match curved || shadow.blur_radius <= 0. {
+                true => (0., [0.; 2]),
+                false => self.shadow_tile(
+                    decoration::shadow_tile_corners(corners, core.width, core.height),
+                    sigma,
+                    (core.width, core.height),
+                    stats,
+                ),
+            };
+            let quad = Quad {
+                rect: [outer.x, outer.y, outer.width, outer.height],
+                // Where its box is, to paint only outside it
+                // (draw.wgsl's shadow): its offset here, its
+                // spread in `mask`, and in `shape` the box's
+                // radius where the spread took a corner off
+                // (its corners are `border`'s).
+                uv: [shadow.offset.x, shadow.offset.y, 0., 0.],
+                color: rgba(shadow.color, item.effects.opacity),
+                fade: [core.x, core.y, core.width, core.height],
+                // (Its tile's place, negated, in `options.xy`.)
+                options: [at[0], at[1], 0., 1.],
+                shape: [
+                    (shadow_hole_radius(own, corners) - inset).max(0.),
+                    tile,
+                    sigma,
+                    0.,
+                ],
+                border: corners,
+                mask: [0., spread + inset, 0., 0.],
+            };
+            let hole = own.iter().copied().fold(0., f32::max);
+            // (Continuous corners' shadows paint under their
+            // box too: drawn whole.)
+            let split = self.split_shading && !curved;
+            push_shadow(quads, quad, (bounds, hole), self.scale, split);
+        }
+        sharp
+    }
     fn render_flat_taking<const MODE: u8, const CURVES: bool, const TEXT: bool>(
         &mut self,
         scene: &Scene,
@@ -12928,101 +13022,12 @@ impl GpuRenderer {
                                     self.continuous_box(&mut quads, start, fill_shading, false);
                             }
                         } else {
-                            // (None for a popup's panel its system shadows,
-                            // `set_unshadowed`.)
-                            let shown = if self.unshadowed == Some(item.id) {
-                                0
-                            } else {
-                                32
-                            };
                             // Whether one is sharp: its quads drawn with
                             // their own pipeline then (`sharp_box`).
-                            let mut sharp = false;
-                            // CSS's order: the first on top, so it draws last.
-                            for shadow in style.shadows().iter().take(shown).rev() {
-                                // A negative spread shrinks the box, as CSS's does.
-                                let spread =
-                                    shadow.spread.max(-bounds.width.min(bounds.height) * 0.5);
-                                let core = bounds.expand(spread);
-                                let core = Rect::new(
-                                    core.x + shadow.offset.x,
-                                    core.y + shadow.offset.y,
-                                    core.width,
-                                    core.height,
+                            let sharp = !style.shadows().is_empty()
+                                && self.push_box_shadows(
+                                    &mut quads, scene, &item, style, bounds, continuous, &mut stats,
                                 );
-                                // Three sigmas out (`blur_radius` is the sigma), a
-                                // device pixel at least: a sharp one's far edge
-                                // on a pixel's centre covers half of it, which
-                                // a quad ending there wouldn't draw.
-                                let outer = core
-                                    .expand((shadow.blur_radius.max(0.) * 3.).max(1. / self.scale));
-                                let corners = decoration::shadow_corners(
-                                    style,
-                                    core.width,
-                                    core.height,
-                                    spread,
-                                );
-                                let own = decoration::shadow_corners(
-                                    style,
-                                    bounds.width,
-                                    bounds.height,
-                                    0.,
-                                );
-                                let sigma = shadow.blur_radius.max(0.001);
-                                sharp |= shadow.blur_radius <= 0.;
-                                let curved = continuous
-                                    && scene.corner_curve(item.id) == CornerCurve::Continuous;
-                                // Its box blurred read from its corners' tile
-                                // in the atlas (draw.wgsl's shadow), but a
-                                // continuous corner's, which isn't CSS's, and a
-                                // sharp one's (a square box's fits one), whose
-                                // edge its own pipeline ramps (`sharp_box`).
-                                // Under an opaque box, a pixel inside it
-                                // (`opaque_inset`).
-                                let inset = match curved {
-                                    true => 0.,
-                                    false => opaque_inset(style, item.effects.opacity),
-                                };
-                                let (tile, at) = match curved || shadow.blur_radius <= 0. {
-                                    true => (0., [0.; 2]),
-                                    false => self.shadow_tile(
-                                        decoration::shadow_tile_corners(
-                                            corners,
-                                            core.width,
-                                            core.height,
-                                        ),
-                                        sigma,
-                                        (core.width, core.height),
-                                        &mut stats,
-                                    ),
-                                };
-                                let quad = Quad {
-                                    rect: [outer.x, outer.y, outer.width, outer.height],
-                                    // Where its box is, to paint only outside it
-                                    // (draw.wgsl's shadow): its offset here, its
-                                    // spread in `mask`, and in `shape` the box's
-                                    // radius where the spread took a corner off
-                                    // (its corners are `border`'s).
-                                    uv: [shadow.offset.x, shadow.offset.y, 0., 0.],
-                                    color: rgba(shadow.color, item.effects.opacity),
-                                    fade: [core.x, core.y, core.width, core.height],
-                                    // (Its tile's place, negated, in `options.xy`.)
-                                    options: [at[0], at[1], 0., 1.],
-                                    shape: [
-                                        (shadow_hole_radius(own, corners) - inset).max(0.),
-                                        tile,
-                                        sigma,
-                                        0.,
-                                    ],
-                                    border: corners,
-                                    mask: [0., spread + inset, 0., 0.],
-                                };
-                                let hole = own.iter().copied().fold(0., f32::max);
-                                // (Continuous corners' shadows paint under their
-                                // box too: drawn whole.)
-                                let split = self.split_shading && !curved;
-                                push_shadow(&mut quads, quad, (bounds, hole), self.scale, split);
-                            }
                             // Drawn by its border pass instead (`border_over`).
                             let later = style.border_over && ring;
                             // Per-corner radii over a flat fill need no raster: the
