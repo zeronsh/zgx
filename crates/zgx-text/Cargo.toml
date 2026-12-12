@@ -22,6 +22,8 @@ smallvec = "1.16"
 zgx = { path = "../zgx", version = "0.3.0", default-features = false }
 cosmic-text = { package = "zgx-cosmic-text", version = "0.20.1", path = "../../vendor/cosmic-text", features = ["shape-run-cache"] }
 unicode-segmentation = "1.12"
+# The script a fallback list is for (`font_cache::SystemFallback`); cosmic-text's, already in the tree.
+unicode-script = "0.5"
 rustc-hash = "2.1"
 
 # Where autohinted faces' glyph styles are kept between launches
