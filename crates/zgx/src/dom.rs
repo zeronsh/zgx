@@ -2845,6 +2845,30 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
     {
         let _ = write!(css, "letter-spacing:{}px;", num(spacing.pixels()));
     }
+    // A text's case (`FontFeatures::TEXT_TRANSFORM`), whether its lines
+    // keep words whole (`KEEP_WORDS`) and how it keeps its white space
+    // (`WHITE_SPACE`: the longhand, after `text_wrap`'s `white-space`):
+    // features set replace the inherited ones in zgx, so they say theirs.
+    if let Some(features) = r.font_features.as_ref().filter(|f| !f.inherits()) {
+        use crate::text_layout::TextTransform;
+        css.push_str(match features.text_transform() {
+            TextTransform::None => "text-transform:none;",
+            TextTransform::Uppercase => "text-transform:uppercase;",
+            TextTransform::Lowercase => "text-transform:lowercase;",
+            TextTransform::Capitalize => "text-transform:capitalize;",
+        });
+        css.push_str(match features.keep_words() {
+            true => "overflow-wrap:normal;",
+            false => "overflow-wrap:anywhere;",
+        });
+        use crate::text_layout::WhiteSpace;
+        css.push_str(match features.white_space() {
+            WhiteSpace::Preserve => "white-space-collapse:preserve;",
+            WhiteSpace::Collapse => "white-space-collapse:collapse;",
+            WhiteSpace::PreserveBreaks => "white-space-collapse:preserve-breaks;",
+            WhiteSpace::BreakSpaces => "white-space-collapse:break-spaces;",
+        });
+    }
     if r.underline == Some(true) {
         css.push_str("text-decoration:underline;");
     }

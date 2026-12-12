@@ -49,6 +49,8 @@ mod hinting_scale;
 mod inline_box_glyph;
 #[path = "../justify.rs"]
 mod justify;
+#[path = "../keep_words.rs"]
+mod keep_words;
 #[path = "../letter_spacing_fallback.rs"]
 mod letter_spacing_fallback;
 #[path = "../line_mark_selection.rs"]
@@ -57,6 +59,10 @@ mod line_mark_selection;
 mod low_density_text;
 #[path = "../no_area_text.rs"]
 mod no_area_text;
+#[path = "../rich_rtl.rs"]
+mod rich_rtl;
+#[path = "../rtl_base_level.rs"]
+mod rtl_base_level;
 #[path = "../rtl_editors.rs"]
 mod rtl_editors;
 #[path = "../span_box.rs"]
