@@ -48,6 +48,10 @@ pub fn system_fonts() -> FontSystem {
     // (`core_text_fallback`).
     #[cfg(target_os = "macos")]
     crate::core_text_fallback::install_core_text_fallback(&mut fonts);
+    // On Windows, Chrome's: a family by the character's script
+    // (`direct_write_fallback`).
+    #[cfg(windows)]
+    crate::direct_write_fallback::install_direct_write_fallback(&mut fonts);
     #[cfg(feature = "hyphens")]
     fonts.set_hyphenator(Some(std::sync::Arc::new(hyphenation_points)));
     fonts

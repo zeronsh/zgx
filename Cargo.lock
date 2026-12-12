@@ -5921,6 +5921,7 @@ dependencies = [
  "hypher",
  "rustc-hash 2.1.3",
  "smallvec",
+ "unicode-script",
  "unicode-segmentation",
  "windows",
  "zgx",
