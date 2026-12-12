@@ -1256,6 +1256,16 @@ impl Effects {
     pub fn paints_layer(&self) -> bool {
         self.filter_blur > 0. || self.brightness > 1. || self.contrast > 1. || self.saturate > 1.
     }
+    /// Whether a colour can leave 0 to 1 between its colour filters, which
+    /// CSS clamps there and one map (`color_matrix`) can't: a brightness
+    /// past 1 before a contrast or saturate, or a contrast past 1 before a
+    /// saturate. Such a node composites through CSS's filter chain, step by
+    /// step (`Scene::set_layer_shader`'s, `filter_shader`).
+    #[inline]
+    pub(crate) fn stepped(&self) -> bool {
+        (self.brightness > 1. && (self.contrast != 1. || self.saturate != 1.))
+            || (self.contrast > 1. && self.saturate != 1.)
+    }
 }
 impl Default for Effects {
     fn default() -> Self {
@@ -1358,6 +1368,27 @@ pub fn compose_color(
         let column = |c: usize| o[0] * inner[0][c] + o[1] * inner[1][c] + o[2] * inner[2][c];
         [column(0), column(1), column(2), column(3) + o[3]]
     }))
+}
+/// What a node whose colour filters take steps (`Effects::stepped`)
+/// composites through: the layer it was `given`, if that has a shader;
+/// else CSS's filter chain (`css_filter::filter_shader`) taking its
+/// brightness, contrast and saturate in turn, clamped between them.
+fn chained_layer(effects: &Effects, given: &LayerShader) -> LayerShader {
+    if given.shader.is_some() {
+        return given.clone();
+    }
+    LayerShader {
+        shader: Some(crate::css_filter::filter_shader()),
+        uniforms: crate::decoration::ShaderUniforms {
+            time: 0.,
+            params: crate::css_filter::effects_chain(
+                effects.brightness,
+                effects.contrast,
+                effects.saturate,
+            ),
+        },
+        ..given.clone()
+    }
 }
 /// How a container lays out its children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2459,6 +2490,10 @@ struct ColdMaps {
     /// blur, what they show depends on that. (Here, cold: few scenes have
     /// any, and the scene's own layout is what every frame's walk reads.)
     backdrop_readers: Vec<NodeId>,
+    /// The layer each stepped node (`Effects::stepped`) was given, its
+    /// own (default if none): it composites through its colour filters'
+    /// chain unless that has a shader (`Scene::chained_layer`).
+    chained: NodeMap<LayerShader>,
     /// Nodes whose layer shaders have inputs (passes, pictures, boxes): a
     /// renderer prepares those only in a frame that has any.
     layer_inputs: Vec<NodeId>,
@@ -5927,8 +5962,8 @@ impl Scene {
         id: NodeId,
         shader: Option<Arc<crate::decoration::FillShader>>,
     ) {
-        let held = self.layer_shader(id).cloned().unwrap_or_default();
-        self.set_layer(id, LayerShader { shader, ..held });
+        let held = self.given_layer(id);
+        self.set_given_layer(id, LayerShader { shader, ..held });
     }
     /// How far past `id`'s box its layer shader paints and reads: `bleed`
     /// points past it the shader runs (a glow's or a ripple's reach, cut by
@@ -5939,8 +5974,8 @@ impl Scene {
         fn length(value: f32) -> f32 {
             if value.is_finite() { value.max(0.) } else { 0. }
         }
-        let held = self.layer_shader(id).cloned().unwrap_or_default();
-        self.set_layer(
+        let held = self.given_layer(id);
+        self.set_given_layer(
             id,
             LayerShader {
                 bleed: length(bleed),
@@ -5962,11 +5997,77 @@ impl Scene {
         }
         uniforms.time = finite(uniforms.time);
         uniforms.params = uniforms.params.map(|row| row.map(finite));
-        let held = self.layer_shader(id).cloned().unwrap_or_default();
+        let held = self.given_layer(id);
         if let Some(fps) = held.shader.as_deref().and_then(|shader| shader.fps()) {
             uniforms.time = (uniforms.time * fps).floor() / fps;
         }
-        self.set_layer(id, LayerShader { uniforms, ..held });
+        self.set_given_layer(id, LayerShader { uniforms, ..held });
+    }
+    /// `node`'s colour filters as one map (`Effects::color_matrix`), for
+    /// all it paints: `None` where its chain applies them at its composite,
+    /// step by step (`chained_layer`).
+    #[inline(always)]
+    fn own_color(&self, id: NodeId, node: &Node) -> Option<ColorMatrix> {
+        match node.effects.color_matrix() {
+            Some(_) if node.effects.stepped() && self.chains(id) => None,
+            color => color,
+        }
+    }
+    /// Whether stepped `id` composites through its chain: given no shader.
+    #[cold]
+    #[inline(never)]
+    fn chains(&self, id: NodeId) -> bool {
+        (self.cold.as_ref())
+            .and_then(|cold| cold.chained.get(&id))
+            .is_some_and(|given| given.shader.is_none())
+    }
+    /// The layer `id` was given (`set_layer_shader` and the rest): the one
+    /// it composites through, but a stepped node's own (`chained`).
+    fn given_layer(&self, id: NodeId) -> LayerShader {
+        let chained = self.cold.as_ref().and_then(|cold| cold.chained.get(&id));
+        match chained {
+            Some(given) => given.clone(),
+            None => self.layer_shader(id).cloned().unwrap_or_default(),
+        }
+    }
+    /// Give `id` `layer`: what it composites through, unless its colour
+    /// filters take steps (`chained_layer`).
+    fn set_given_layer(&mut self, id: NodeId, layer: LayerShader) {
+        if !self.contains(id) || !self.node(id).effects.stepped() {
+            self.set_layer(id, layer);
+            return;
+        }
+        let effects = self.node(id).effects;
+        let shown = chained_layer(&effects, &layer);
+        self.cold.get_or_insert_default().chained.insert(id, layer);
+        self.set_layer(id, shown);
+    }
+    /// `id`'s effects to be `effects`, it or they painting as a layer:
+    /// coming to take steps between colour filters (`Effects::stepped`),
+    /// it composites through their chain; no longer, through what it was
+    /// given; still, through their chain as they are now.
+    #[cold]
+    #[inline(never)]
+    fn chain_changing(&mut self, id: NodeId, effects: &Effects) {
+        let (was, is) = (self.node(id).effects.stepped(), effects.stepped());
+        if !was && !is {
+            return;
+        }
+        let given = match was {
+            true => (self.cold.as_mut())
+                .and_then(|cold| cold.chained.remove(&id))
+                .unwrap_or_default(),
+            false => self.layer_shader(id).cloned().unwrap_or_default(),
+        };
+        let shown = match is {
+            true => {
+                let shown = chained_layer(effects, &given);
+                self.cold.get_or_insert_default().chained.insert(id, given);
+                shown
+            }
+            false => given,
+        };
+        self.set_layer(id, shown);
     }
     fn set_layer(&mut self, id: NodeId, layer: LayerShader) {
         let old = self.layer_shader(id);
@@ -9742,6 +9843,7 @@ impl Scene {
         {
             self.filtered.set(self.filtered.get() - 1);
             if let Some(cold) = &mut self.cold {
+                cold.chained.remove(&id);
                 if layer.reads_backdrop() {
                     cold.backdrop_readers.retain(|entry| *entry != id);
                 }
@@ -11569,8 +11671,8 @@ impl Scene {
         if !same_area {
             self.damage_subtree_with(id, &mut context);
         }
-        let old_filter = self.node(id).filtered();
-        if old_filter != effects.paints_layer() {
+        let (old_filter, filter) = (self.node(id).filtered(), effects.paints_layer());
+        if old_filter != filter {
             if old_filter {
                 self.filtered.set(self.filtered.get() - 1);
             } else {
@@ -11580,6 +11682,10 @@ impl Scene {
                     self.promoted_count += 1;
                 }
             }
+        }
+        // Steps between colour filters paint a layer (`Effects::stepped`).
+        if old_filter || filter {
+            self.chain_changing(id, &effects);
         }
         self.node_mut(id).effects = effects;
         self.damage_subtree_with(id, &mut context);
@@ -11993,8 +12099,8 @@ impl Scene {
     /// Bookkeeping between a node's old damage and its new effects.
     #[inline(always)]
     fn filter_changing(&mut self, id: NodeId, effects: &Effects) {
-        let old_filter = self.node(id).filtered();
-        if old_filter != effects.paints_layer() {
+        let (old_filter, filter) = (self.node(id).filtered(), effects.paints_layer());
+        if old_filter != filter {
             if old_filter {
                 self.filtered.set(self.filtered.get() - 1);
             } else {
@@ -12004,6 +12110,10 @@ impl Scene {
                     self.promoted_count += 1;
                 }
             }
+        }
+        // Steps between colour filters paint a layer (`Effects::stepped`).
+        if old_filter || filter {
+            self.chain_changing(id, effects);
         }
     }
     // Inlined: each caller's `flags` is a constant, so the bits that demote a
@@ -20343,10 +20453,9 @@ macro_rules! layer_items_walk_impl {
             effects.opacity *= parent_opacity;
             // Its colour filters after its ancestors' (a layer root's own
             // apply at its composite).
-            let own_color = if is_root {
-                None
-            } else {
-                node.effects.color_matrix()
+            let own_color = match is_root {
+                true => None,
+                false => scene.own_color(id, node),
             };
             // Fully transparent subtrees contribute no cached pixels or layer
             // bounds. An explicit layer root keeps opacity external above.
@@ -20748,7 +20857,7 @@ impl<'a> Iterator for PaintIter<'a> {
         {
             child_rounded = round_inset(child_rounded, inset);
         }
-        let color = compose_color(parent_color, node.effects.color_matrix());
+        let color = compose_color(parent_color, self.scene.own_color(id, node));
         let own = if color == parent_color {
             extras
         } else {
