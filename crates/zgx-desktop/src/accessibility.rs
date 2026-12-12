@@ -1107,6 +1107,20 @@ impl AccessibilityTree {
             }
             if let Some(expanded) = semantic.expanded {
                 n.set_expanded(expanded);
+                // Opened or closed by assistive technology (`expand_action`):
+                // UIA's ExpandCollapse, macOS's AXExpanded and AXShowMenu.
+                if !disabled {
+                    n.add_action(if expanded {
+                        Action::Collapse
+                    } else {
+                        Action::Expand
+                    });
+                }
+            }
+            // An open menu closes by assistive technology as by Escape
+            // (macOS's AXCancel).
+            if semantic.role == Role::Menu {
+                n.add_action(Action::Collapse);
             }
             if let Some(popup) = semantic.has_popup {
                 n.set_has_popup(match popup {
@@ -2678,6 +2692,38 @@ pub(crate) fn clipboard_action(action: i32) -> Option<&'static str> {
         -0x7a67_0003 => Some("v"),
         _ => None,
     }
+}
+
+/// Assistive technology expanding (`expand`) or collapsing `node`: asked of
+/// it first (`SetExpanded`, which an open menu and a combobox's field
+/// take); a trigger collapsed while what it opened has the focus (a
+/// select's menu, past which the window is inert) asks that, as Escape
+/// there would close it; else the trigger's activation, where that
+/// changes it (a select's or a disclosure's opens as it is clicked).
+pub(crate) fn expand_action(ui: &zgx::widgets::Ui, node: NodeId, expand: bool) {
+    let ask = |target| {
+        let asked = zgx::input::InputEvent::Action(zgx::actions::Action::new(
+            zgx::actions::SetExpanded(expand),
+        ));
+        ui.input
+            .dispatch_to(&ui.scene, target, asked)
+            .default_prevented
+    };
+    if ask(node) {
+        return;
+    }
+    let expanded = ui.semantics.borrow().get(node).and_then(|n| n.expanded);
+    if expanded != Some(!expand) {
+        return;
+    }
+    if !expand
+        && let Some(focused) = ui.input.focused().filter(|focused| *focused != node)
+        && ask(focused)
+    {
+        return;
+    }
+    ui.input
+        .dispatch_to(&ui.scene, node, zgx::input::InputEvent::Activate);
 }
 
 pub(crate) fn scroll_action(ui: &zgx::widgets::Ui, node: NodeId, action: Action) -> bool {
@@ -6140,6 +6186,93 @@ mod pacing_tests {
 mod slider_tests {
     use super::*;
     use zgx::{compose::prelude::*, widgets::Ui};
+
+    /// A drop-down and a combobox open and close by assistive technology,
+    /// and an open menu closes, as AppKit's and UIA's do: each says which it
+    /// can (Expand while closed, Collapse while open, an open menu's
+    /// Collapse), which macOS gives as AXExpanded, AXShowMenu and AXCancel
+    /// and UIA as ExpandCollapse; each asked (`expand_action`) does it.
+    #[test]
+    fn a_drop_down_and_a_combobox_open_and_close_by_assistive_technology() {
+        use zgx_components::{ComboItem, ComboboxOptions, SelectOption, combobox, select};
+        let mut ui = Ui::new(400., 300.);
+        ui.set_assistive_technology(true);
+        let fruit = ui.signal("pear".to_owned());
+        let (typed, chosen) = (ui.signal("Os".to_owned()), ui.signal(None));
+        let cities = ui.signal(vec![ComboItem::new("oslo", "Oslo")]);
+        let options = vec![
+            SelectOption::new("apple", "Apple"),
+            SelectOption::new("pear", "Pear"),
+        ];
+        ui.mount(
+            column()
+                .w(300.)
+                .child(select("Fruit", fruit, options, "Pick one"))
+                .child(combobox(
+                    "City",
+                    typed,
+                    chosen,
+                    cities,
+                    ComboboxOptions::default(),
+                )),
+        );
+        let mut adapter = AccessibilityTree::new();
+        let mut sent = |ui: &mut Ui| {
+            ui.prepare_frame();
+            adapter
+                .update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "T", 1.)
+                .nodes
+                .into_iter()
+                .filter_map(|(native, n)| {
+                    let node = *adapter.ids.iter().find(|(_, id)| **id == native)?.0;
+                    Some((node, n))
+                })
+                .collect::<Vec<_>>()
+        };
+        let find = |nodes: &[(NodeId, Node)], role: accesskit::Role| {
+            nodes
+                .iter()
+                .find(|(_, n)| n.role() == role)
+                .map(|(id, n)| (*id, n.clone()))
+        };
+        let nodes = sent(&mut ui);
+        let (trigger, drop_down) = find(&nodes, accesskit::Role::ComboBox).unwrap();
+        let (field, city) = find(&nodes, accesskit::Role::EditableComboBox).unwrap();
+        for node in [&drop_down, &city] {
+            assert_eq!(node.is_expanded(), Some(false));
+            assert!(node.supports_action(Action::Expand));
+            assert!(!node.supports_action(Action::Collapse));
+        }
+
+        expand_action(&ui, trigger, true);
+        let nodes = sent(&mut ui);
+        let (_, drop_down) = find(&nodes, accesskit::Role::ComboBox).unwrap();
+        assert_eq!(drop_down.is_expanded(), Some(true));
+        assert!(drop_down.supports_action(Action::Collapse));
+        let (menu, list) = find(&nodes, accesskit::Role::Menu).expect("its menu, open");
+        assert!(list.supports_action(Action::Collapse));
+        // The open menu closed, as Escape closes it.
+        expand_action(&ui, menu, false);
+        let nodes = sent(&mut ui);
+        assert!(find(&nodes, accesskit::Role::Menu).is_none());
+        let expanded = |ui: &Ui, node| ui.semantics.borrow().get(node).and_then(|n| n.expanded);
+        assert_eq!(expanded(&ui, trigger), Some(false));
+        // The drop-down opened and closed by its own expand and collapse.
+        expand_action(&ui, trigger, true);
+        ui.prepare_frame();
+        assert_eq!(expanded(&ui, trigger), Some(true));
+        expand_action(&ui, trigger, false);
+        ui.prepare_frame();
+        assert_eq!(expanded(&ui, trigger), Some(false));
+
+        // The combobox's field opens its list and closes it.
+        expand_action(&ui, field, true);
+        ui.prepare_frame();
+        assert_eq!(expanded(&ui, field), Some(true));
+        expand_action(&ui, field, false);
+        ui.prepare_frame();
+        assert_eq!(expanded(&ui, field), Some(false));
+    }
 
     /// A stepper steps by assistive technology as a slider does: macOS's
     /// AXIncrement and AXDecrement (an NSStepper's), UIA's RangeValue with

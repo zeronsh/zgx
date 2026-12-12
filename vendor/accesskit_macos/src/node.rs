@@ -743,6 +743,51 @@ declare_class!(
             .unwrap_or(false)
         }
 
+        // zgx patch: what opens and closes, as AppKit's: a combo box's or a
+        // pop-up's AXExpanded (settable), its AXShowMenu (opening it, as
+        // an NSPopUpButton's does), and an open menu's AXCancel (closing
+        // it, as Escape does an NSMenu), each by AccessKit's Expand or
+        // Collapse (ZGX_PATCH.md).
+        #[method(isAccessibilityExpanded)]
+        fn is_expanded(&self) -> bool {
+            self.resolve(|node| node.data().is_expanded().unwrap_or(false))
+                .unwrap_or(false)
+        }
+
+        #[method(setAccessibilityExpanded:)]
+        fn set_expanded(&self, expanded: bool) {
+            self.resolve_with_context(|node, tree, context| {
+                let action = if expanded { Action::Expand } else { Action::Collapse };
+                if node.data().is_expanded() == Some(!expanded) && node.supports_action(action, &filter) {
+                    expand_or_collapse(node, tree, context, action);
+                }
+            });
+        }
+
+        #[method(accessibilityPerformShowMenu)]
+        fn show_menu(&self) -> bool {
+            self.resolve_with_context(|node, tree, context| {
+                let shows = node.supports_action(Action::Expand, &filter);
+                if shows {
+                    expand_or_collapse(node, tree, context, Action::Expand);
+                }
+                shows
+            })
+            .unwrap_or(false)
+        }
+
+        #[method(accessibilityPerformCancel)]
+        fn cancel(&self) -> bool {
+            self.resolve_with_context(|node, tree, context| {
+                let cancels = node.role() == Role::Menu && node.supports_action(Action::Collapse, &filter);
+                if cancels {
+                    expand_or_collapse(node, tree, context, Action::Collapse);
+                }
+                cancels
+            })
+            .unwrap_or(false)
+        }
+
         #[method(accessibilityNotifiesWhenDestroyed)]
         fn notifies_when_destroyed(&self) -> bool {
             true
@@ -1277,6 +1322,21 @@ declare_class!(
                 if selector == sel!(setAccessibilityValue:) {
                     return (node.supports_text_ranges() && !node.is_read_only()) || node.supports_action(Action::SetValue, &filter);
                 }
+                // zgx patch: see `is_expanded`.
+                if selector == sel!(isAccessibilityExpanded) {
+                    return node.data().is_expanded().is_some() && node.role() != Role::Menu;
+                }
+                if selector == sel!(setAccessibilityExpanded:) {
+                    return node.data().is_expanded().is_some()
+                        && (node.supports_action(Action::Expand, &filter)
+                            || node.supports_action(Action::Collapse, &filter));
+                }
+                if selector == sel!(accessibilityPerformShowMenu) {
+                    return node.supports_action(Action::Expand, &filter);
+                }
+                if selector == sel!(accessibilityPerformCancel) {
+                    return node.role() == Role::Menu && node.supports_action(Action::Collapse, &filter);
+                }
                 if selector == sel!(isAccessibilitySelected) {
                     let wrapper = NodeWrapper(node);
                     return wrapper.is_item_like();
@@ -1392,4 +1452,16 @@ fn table_rows<'a>(node: &Node<'a>) -> impl DoubleEndedIterator<Item = Node<'a>> 
         FilterResult::Include => FilterResult::ExcludeNode,
         other => other,
     })
+}
+
+// zgx patch: ask the app to expand or collapse `node` (see `is_expanded`).
+fn expand_or_collapse(node: &Node, tree: &Tree, context: &Rc<Context>, action: Action) {
+    if let Some((target_node, target_tree)) = tree.state().locate_node(node.id()) {
+        context.do_action(ActionRequest {
+            action,
+            target_tree,
+            target_node,
+            data: None,
+        });
+    }
 }
