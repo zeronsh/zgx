@@ -71,6 +71,18 @@ pub fn fill_path(
     paint.anti_alias = path.rendering_mode().use_shape_antialiasing();
     paint.blend_mode = blend_mode;
 
+    // zgx: the host's coverage, where it has a raster of its own.
+    let shape = crate::coverage::Shape::Fill(rule);
+    if crate::coverage::draw(
+        path.data(),
+        shape,
+        path.outline(),
+        &paint,
+        transform,
+        pixmap,
+    ) {
+        return Some(());
+    }
     pixmap.fill_path(path.data(), &paint, rule, transform, None);
     Some(())
 }
@@ -119,7 +131,21 @@ fn stroke_path(
         return non_scaling_stroke(path, stroke, paint, transform, pixmap);
     }
 
-    pixmap.stroke_path(path.data(), &paint, &stroke.to_tiny_skia(), transform, None);
+    let dash = stroke.dasharray().map(|d| (d, stroke.dashoffset()));
+    let stroke = stroke.to_tiny_skia();
+    // zgx: the host's coverage, where it has a raster of its own.
+    let shape = crate::coverage::Shape::Stroke(&stroke, dash.filter(|_| stroke.dash.is_some()));
+    if crate::coverage::draw(
+        path.data(),
+        shape,
+        path.outline(),
+        &paint,
+        transform,
+        pixmap,
+    ) {
+        return Some(());
+    }
+    pixmap.stroke_path(path.data(), &paint, &stroke, transform, None);
 
     Some(())
 }
@@ -140,15 +166,25 @@ fn non_scaling_stroke(
         .sqrt();
     let mut device = stroke.to_tiny_skia();
     device.width *= scale;
-    if let Some(dashes) = stroke.dasharray() {
-        device.dash = tiny_skia::StrokeDash::new(
-            dashes.iter().map(|d| d * scale).collect(),
-            stroke.dashoffset() * scale,
-        );
+    let dashes: Option<Vec<f32>> = stroke
+        .dasharray()
+        .map(|d| d.iter().map(|d| d * scale).collect());
+    if let Some(dashes) = &dashes {
+        device.dash = tiny_skia::StrokeDash::new(dashes.clone(), stroke.dashoffset() * scale);
     }
     let data = path.data().clone().transform(transform)?;
     // Its paint was placed in the path's space.
     paint.shader.transform(transform);
+    // zgx: the host's coverage, where it has a raster of its own.
+    let dash = dashes.as_deref().map(|d| (d, stroke.dashoffset() * scale));
+    let shape = crate::coverage::Shape::Stroke(&device, dash.filter(|_| device.dash.is_some()));
+    // Blink strokes it through a path moved to the viewport: an oval or a
+    // rounded rect no longer.
+    let outline = usvg::Outline::Path;
+    let identity = tiny_skia::Transform::identity();
+    if crate::coverage::draw(&data, shape, outline, &paint, identity, pixmap) {
+        return Some(());
+    }
     pixmap.stroke_path(
         &data,
         &paint,
@@ -305,15 +341,22 @@ fn render_pattern_pixmap(
     ctx: &Context,
     transform: tiny_skia::Transform,
 ) -> Option<(tiny_skia::Pixmap, tiny_skia::Transform)> {
+    // zgx: the tile is drawn at the scale its matrix's QR decomposition
+    // gives (its first column's length, and its area over that): a skewed
+    // tile is drawn no finer than its area, as Chrome draws it (upstream:
+    // both columns' lengths). Its size is rounded up, as Skia's picture
+    // shader rounds it (upstream: to the nearest).
     let (sx, sy) = {
         let ts2 = transform.pre_concat(pattern.transform());
-        ts2.get_scale()
+        let first = ts2.sx.hypot(ts2.ky);
+        (first, (ts2.sx * ts2.sy - ts2.ky * ts2.kx).abs() / first)
     };
 
     let rect = pattern.rect();
     let img_size = tiny_skia::IntSize::from_wh(
-        (rect.width() * sx).round() as u32,
-        (rect.height() * sy).round() as u32,
+        // A hair under a whole pixel, as float error leaves it, isn't one more.
+        (rect.width() * sx - 1e-3).ceil() as u32,
+        (rect.height() * sy - 1e-3).ceil() as u32,
     )?;
     let mut pixmap = tiny_skia::Pixmap::new(img_size.width(), img_size.height())?;
 
