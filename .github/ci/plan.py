@@ -16,8 +16,8 @@ unsure, everything runs.
   - A workspace package's files run the jobs that compile it (CRATE_JOBS,
     from the manifests: the jobs building the whole workspace, and those
     building a part of it that depends on the package); its tests, the jobs
-    that run them (TEST_JOBS), never perf. The Odin bindings run linux-odin,
-    and each script the jobs that run it.
+    that run them (TEST_JOBS), never perf. The Odin bindings run linux-odin
+    and windows, and each script the jobs that run it.
   - Anything else (vendor/, Cargo.*, CI itself, a file no rule knows) runs
     every job.
 
@@ -262,12 +262,14 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # The Linux desktop's code: every Linux job building zgx-desktop.
     (("linux-lint", "linux-test", "linux-gpu", "linux-probes", "linux-odin"), LINUX_ONLY),
     # The Linux jobs' packages and Vulkan loader; perf installs with apt-install.sh too.
-    (LINUX, [".github/linux-packages.txt", "scripts/build_vulkan_loader.sh", "scripts/fetch_release.sh"]),
+    (LINUX, [".github/linux-packages.txt", "scripts/build_vulkan_loader.sh"]),
+    # Release downloads: the Linux jobs' and Windows' Odin (odin_tools.sh).
+    (LINUX + ("windows",), ["scripts/fetch_release.sh"]),
     (LINUX + ("perf",), [".github/apt-install.sh"]),
     # Luau formatting.
     (("linux-lint",), ["stylua.toml", ".styluaignore"]),
-    # The Odin bindings: tested in linux-odin.
-    (("linux-odin",), ["bindings/**"]),
+    # The Odin bindings: tested in linux-odin and on Windows.
+    (("linux-odin", "windows"), ["bindings/**"]),
 ]
 # What Chrome parity's scenes draw and lay out with, and its guard: a change
 # to one runs the guard, a step of linux-gpu (the `parity` output), when
@@ -296,8 +298,9 @@ SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # The native probes: Linux's (linux-lint tests their list's core counts).
     (("linux-lint", "linux-probes"), ["scripts/linux_smokes.py", "scripts/platform_smoke.py"]),
     (("linux-probes",), ["scripts/*_smoke.py"]),
-    # The Odin package's install check and its tools: linux-odin runs them.
-    (("linux-odin",), ["scripts/odin_*.sh"]),
+    # The Odin package's install check and its tools: linux-odin runs them,
+    # and windows the tools.
+    (("linux-odin", "windows"), ["scripts/odin_*.sh"]),
     # Any other script the Linux jobs may run.
     (LINUX, ["scripts/**"]),
     # Markdown nothing compiles (Markdown inside a crate's sources or

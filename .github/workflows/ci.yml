@@ -1884,6 +1884,32 @@ jobs:
         env:
           LOCALAPPDATA: ${{ runner.temp }}\zgx-cold
           ZGX_EXPECT_COLD_CACHE: "1"
+      # Odin views drawn as their Luau twins, every channel within a level
+      # (twins_test.odin), on WARP, as linux-odin draws them on Linux.
+      # Against zgx-c's shared library, built as the tests above build their
+      # crates (the static one is built on the static C runtime,
+      # `+crt-static`, which shares nothing with them: release.yml's foreign
+      # job builds and links it). The Odin release and opm are
+      # scripts/odin_tools.sh's, kept between runs. The bindings' other
+      # tests run in linux-odin: on Windows some still ask for '/' in paths.
+      - uses: actions/cache@v4
+        with:
+          path: ~/odin-tools
+          key: odin-tools-${{ hashFiles('scripts/odin_tools.sh') }}-windows-amd64
+      - name: Odin twins
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          odin=$(scripts/odin_tools.sh ~/odin-tools | sed -n 1p)
+          cargo rustc --locked -p zgx-c --lib --crate-type cdylib --features audio,audio-vorbis,audio-mp3,audio-opus,scene3d,video
+          shared=target/odin-foreign/zgx/windows-amd64/shared
+          mkdir -p "$shared"
+          cp target/debug/zgx_c.dll target/debug/zgx_c.dll.lib "$shared/"
+          PATH="$PWD/$shared:$PATH" "$odin" test bindings/odin/tests \
+            -collection:lib=bindings/odin -collection:foreign=target/odin-foreign -define:ZGX_SHARED=true \
+            -define:ODIN_TEST_NAMES=zgx_test.odin_views_draw_as_their_luau_twins
       # zgx-video's tests, as the linux and macOS jobs run them, with
       # ffmpeg (without it, the tests of what it encodes pass by skipping).
       # On a pull request only when it changes what zgx-video compiles:
