@@ -1848,6 +1848,7 @@ impl ShapeWord {
                 let start_egc = word_range.start + egc_i;
                 let attrs_egc = attrs_list.get_span(start_egc);
                 if !attrs.compatible(&attrs_egc) {
+                    let before = glyphs.len();
                     shaping.run(
                         &mut glyphs,
                         font_system,
@@ -1857,12 +1858,14 @@ impl ShapeWord {
                         start_egc,
                         span_rtl,
                     );
+                    visual_runs(&mut glyphs, before, span_rtl);
 
                     start_run = start_egc;
                     attrs = attrs_egc;
                 }
             }
             if start_run < word_range.end {
+                let before = glyphs.len();
                 shaping.run(
                     &mut glyphs,
                     font_system,
@@ -1872,6 +1875,7 @@ impl ShapeWord {
                     word_range.end,
                     span_rtl,
                 );
+                visual_runs(&mut glyphs, before, span_rtl);
             }
         }
 
@@ -1886,6 +1890,18 @@ impl ShapeWord {
             width += glyph.width(font_size);
         }
         width
+    }
+}
+
+/// zgx: a word's runs, each shaped in visual order, in visual order too: in
+/// a right-to-left word the run after (`glyphs[before..]`) goes before the
+/// ones before it, as a word of one run's glyphs are. A word split between
+/// faces (Arabic and the "." its face lacks) drew its runs left to right,
+/// the "." inside the line rather than at the word's left.
+#[inline]
+fn visual_runs(glyphs: &mut [ShapeGlyph], before: usize, rtl: bool) {
+    if rtl && before > 0 {
+        glyphs.rotate_right(glyphs.len() - before);
     }
 }
 
@@ -1915,7 +1931,9 @@ fn build_boxed(
         let inline = attrs_egc.inline_box_of();
         if let Some(inline) = inline {
             if start_run < start_egc {
+                let before = glyphs.len();
                 shaping.run(glyphs, font_system, line, attrs_list, start_run, start_egc, span_rtl);
+                visual_runs(glyphs, before, span_rtl);
             }
             let text = !egc.starts_with('\u{FFFC}');
             let after = start_egc + if text { egc.len() } else { '\u{FFFC}'.len_utf8() };
@@ -1927,7 +1945,9 @@ fn build_boxed(
             } else {
                 0.0
             };
+            let before = glyphs.len();
             box_glyphs(glyphs, font_system, line, &attrs_egc, inline, start_egc, after, width, text);
+            visual_runs(glyphs, before, span_rtl);
             start_run = after;
             attrs = if after < word_range.end {
                 attrs_list.get_span(after)
@@ -1936,14 +1956,18 @@ fn build_boxed(
             };
         } else if !attrs.compatible(&attrs_egc) {
             if start_run < start_egc {
+                let before = glyphs.len();
                 shaping.run(glyphs, font_system, line, attrs_list, start_run, start_egc, span_rtl);
+                visual_runs(glyphs, before, span_rtl);
             }
             start_run = start_egc;
             attrs = attrs_egc;
         }
     }
     if start_run < word_range.end {
+        let before = glyphs.len();
         shaping.run(glyphs, font_system, line, attrs_list, start_run, word_range.end, span_rtl);
+        visual_runs(glyphs, before, span_rtl);
     }
 }
 
