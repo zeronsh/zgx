@@ -257,6 +257,110 @@ fn gradients_along_an_axis_draw_as_ramps_matching_the_raster() {
 }
 
 #[test]
+fn gradients_along_an_axis_dither_as_chromes_do() {
+    // Black to a grey of 16 across 64 pixels, a quarter of a level a pixel:
+    // each pixel its value plus Skia's dither there (its 8x8 pattern, in the
+    // frame's pixels), rounded, as Chrome draws a CSS gradient.
+    let mut scene = Scene::new(64., 16.);
+    let quad = QuadStyle {
+        decoration: Some(Arc::new(Decoration {
+            background: Some(Background::Linear {
+                angle: 0.,
+                stops: vec![
+                    GradientStop {
+                        offset: 0.,
+                        color: Color(0, 0, 0, 255),
+                    },
+                    GradientStop {
+                        offset: 1.,
+                        color: Color(16, 16, 16, 255),
+                    },
+                ]
+                .into(),
+            }),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    scene.append(
+        scene.root(),
+        NodeKind::Quad(quad),
+        Style {
+            width: Some(64.),
+            height: Some(16.),
+            ..Default::default()
+        },
+    );
+    let mut gpu = GpuRenderer::new(64, 16).unwrap();
+    let report = scene.flush();
+    let stats = gpu.render(&scene, &report.damage).unwrap();
+    assert_eq!(stats.canvas_rasterizations, 0, "drawn on the GPU");
+    let pixels = gpu.readback().unwrap();
+    let dither = |x: u32, y: u32| {
+        let (x, y) = (x & 7, y & 7);
+        let m =
+            (y & 1) << 5 | (x & 1) << 4 | (y & 2) << 2 | (x & 2) << 1 | (y & 4) >> 1 | (x & 4) >> 2;
+        ((m as f32 / 64. + 1. / 128.) * 255. + 0.5).floor() / 255. - 0.5
+    };
+    let mut off = Vec::new();
+    for y in 0..16 {
+        for x in 0..64 {
+            let value = (x as f32 + 0.5) / 64. * 16.;
+            let expected = (value + dither(x, y) + 0.5).floor() as u8;
+            let found = pixels[((y * 64 + x) * 4) as usize];
+            if found != expected {
+                off.push((x, y, found, expected));
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:?}");
+}
+
+#[test]
+fn a_shader_fill_leaves_its_spread_shadow_its_own_colour() {
+    // A box shadow holds its spread where a fill's quad holds its uniforms:
+    // the fill shades its box alone.
+    let mut scene = Scene::new(100., 100.);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    let quad = QuadStyle {
+        decoration: Some(Arc::new(Decoration {
+            background: Some(Background::Shader(FillShader::new(
+                "fn fill(input: FillInput) -> vec4<f32> { return vec4(1.0, 0.0, 0.0, 1.0); }",
+                None,
+            ))),
+            shadows: Some(
+                vec![BoxShadow {
+                    color: Color(0, 255, 0, 255),
+                    offset: Transform { x: 0., y: 0. },
+                    blur_radius: 0.,
+                    spread: 10.,
+                }]
+                .into(),
+            ),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let node = scene.append(
+        scene.root(),
+        NodeKind::Quad(quad),
+        Style {
+            width: Some(40.),
+            height: Some(40.),
+            ..Default::default()
+        },
+    );
+    scene.set_transform(node, Transform { x: 30., y: 30. });
+    let mut gpu = GpuRenderer::new(100, 100).unwrap();
+    let report = scene.flush();
+    gpu.render(&scene, &report.damage).unwrap();
+    let pixels = gpu.readback().unwrap();
+    let at = |x: usize, y: usize| &pixels[(y * 100 + x) * 4..][..4];
+    assert_eq!(at(50, 50), [255, 0, 0, 255], "the fill");
+    assert_eq!(at(25, 50), [0, 255, 0, 255], "its shadow");
+}
+
+#[test]
 fn underlined_plain_text_draws_a_line_under_each_line_of_glyphs() {
     let render = |underline: Option<zgx::text_layout::TextUnderline>| {
         let mut gpu = GpuRenderer::new(120, 40).unwrap();
