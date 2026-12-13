@@ -65,6 +65,10 @@ struct FlexRounds {
     /// The room along the main axis, and the gaps' share of it.
     limit: f32,
     gaps: f32,
+    /// Whether the rounds grow (else shrink): decided once, by whether the
+    /// children began short of `limit` (CSS 9.7 step 1), though a minimum
+    /// that stops one can leave less room than the others were given.
+    grow: bool,
 }
 /// A `Measurement::pass` no layout pass has (`Scene::expire_this_pass`).
 const EXPIRED_PASS: u64 = u64::MAX - 1;
@@ -3474,6 +3478,33 @@ fn contents_style(mut own: Style, lead: &Style) -> Style {
         }
     };
     own
+}
+/// Whether a minimum of `style`'s along the main axis can hold it above
+/// its flex base size (`Scene::grow_from_bases`): one above 0 and above a
+/// size it sets. (A `min_w(0.)` beside `grow`, as most are, never does.)
+#[inline]
+fn holds_above_base(style: &Style, horizontal: bool) -> bool {
+    let options = style.layout_options.as_deref();
+    let (min, own, set) = if horizontal {
+        (
+            style.min_width,
+            style.width,
+            options.and_then(|o| o.min_width),
+        )
+    } else {
+        (
+            style.min_height,
+            style.height,
+            options.and_then(|o| o.min_height),
+        )
+    };
+    let above = |m: f32| m > 0.0 && own.is_none_or(|own| own < m);
+    min.is_some_and(above)
+        || match set {
+            Some(crate::layout::Length::Px(m)) => above(m),
+            Some(crate::layout::Length::Percent(p)) => p > 0.0,
+            _ => false,
+        }
 }
 fn dimension(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
     value
@@ -15094,6 +15125,7 @@ impl Scene {
             horizontal,
             limit,
             gaps,
+            grow,
         } = rounds;
         let main = |size: (f32, f32)| if horizontal { size.0 } else { size.1 };
         let main_margin = |s: &Style| {
@@ -15123,7 +15155,7 @@ impl Scene {
                         let s = &self.node(*child).style;
                         if frozen[i] {
                             0.0
-                        } else if remaining > 0.0 {
+                        } else if grow {
                             s.flex_grow.max(0.0)
                         } else {
                             s.flex_shrink.max(0.0) * bases[i]
@@ -15293,6 +15325,9 @@ impl Scene {
             (sizes[i], kept[i]) = self.measure_kept(ids[i], asked[i]);
             allocated[i] = false;
         }
+        if rounds.grow {
+            self.grow_from_bases(ids, asked, sizes, rounds.horizontal);
+        }
         frozen.clear();
         frozen.resize(ids.len(), false);
         self.flex_rounds::<false>(
@@ -15309,6 +15344,76 @@ impl Scene {
             &mut pending,
             None,
         );
+    }
+    /// Each growing child of `ids` that sets a minimum along the main axis,
+    /// its size there the one it has without that minimum when that is
+    /// less: its flex base size, which distribution grows from (CSS 9.7).
+    /// Each is given a share and measured at it, its minimum applied there.
+    /// The room that gives back.
+    #[cold]
+    #[inline(never)]
+    fn grow_from_bases(
+        &mut self,
+        ids: &[NodeId],
+        asked: &[Constraints],
+        sizes: &mut [(f32, f32)],
+        horizontal: bool,
+    ) -> f32 {
+        let mut freed = 0.;
+        for (i, &id) in ids.iter().enumerate() {
+            let node = self.node_mut(id);
+            if node.style.flex_grow <= 0.0 || !holds_above_base(&node.style, horizontal) {
+                continue;
+            }
+            let saved_options = node.style.layout_options.clone();
+            let saved = if horizontal {
+                node.style.min_width.take()
+            } else {
+                node.style.min_height.take()
+            };
+            if let Some(options) = node.style.layout_options.as_mut() {
+                let set = if horizontal {
+                    options.min_width.is_some()
+                } else {
+                    options.min_height.is_some()
+                };
+                if set {
+                    let options = std::sync::Arc::make_mut(options);
+                    if horizontal {
+                        options.min_width = None;
+                    } else {
+                        options.min_height = None;
+                    }
+                }
+            }
+            if saved.is_none() && saved_options == node.style.layout_options {
+                continue;
+            }
+            let kept = (
+                node.measurement.take(),
+                std::mem::take(&mut node.alternates),
+                std::mem::take(&mut node.sizes),
+            );
+            let base = self.measure(id, asked[i]);
+            let node = self.node_mut(id);
+            if horizontal {
+                node.style.min_width = saved;
+            } else {
+                node.style.min_height = saved;
+            }
+            node.style.layout_options = saved_options;
+            (node.measurement, node.alternates, node.sizes) = kept;
+            let (base, size) = if horizontal {
+                (base.0, &mut sizes[i].0)
+            } else {
+                (base.1, &mut sizes[i].1)
+            };
+            if base < *size {
+                freed += *size - base;
+                *size = base;
+            }
+        }
+        freed
     }
     /// `id` laid out under `constraints`, the result it then holds (with its
     /// children's places) for `arrange`.
@@ -15636,7 +15741,7 @@ impl Scene {
     fn flex_round<const FITTING: bool>(
         &mut self,
         (id, horizontal, limit, gaps): (NodeId, bool, f32, f32),
-        remaining: f32,
+        mut remaining: f32,
         ids: &[NodeId],
         asked: &mut [Constraints],
         sizes: &mut [(f32, f32)],
@@ -15661,10 +15766,15 @@ impl Scene {
         };
         // No child frozen yet: each weighs its grow, or its shrink times
         // its base (its size now). A line none of them flexes in ends here.
+        // CSS grows a child from its flex base size, not from a minimum of
+        // its own that holds it larger (its hypothetical size): such a child
+        // starts from what it holds, its minimum stopping it as a round does.
+        let mut floored = false;
         weights.clear();
         weights.extend(ids.iter().enumerate().map(|(i, child)| {
             let s = &self.node(*child).style;
             if remaining > 0.0 {
+                floored |= s.flex_grow > 0.0 && holds_above_base(s, horizontal);
                 s.flex_grow.max(0.0)
             } else {
                 s.flex_shrink.max(0.0) * main(sizes[i])
@@ -15683,6 +15793,9 @@ impl Scene {
         // clips (a scroll container's is 0) or sets its own.
         floors.clear();
         floors.resize(ids.len(), None);
+        if floored {
+            remaining += self.grow_from_bases(ids, asked, sizes, horizontal);
+        }
         // One round: a round that stops no child is the
         // last, and one that stops a child goes on out of line.
         'round: {
@@ -15745,6 +15858,7 @@ impl Scene {
                             horizontal,
                             limit,
                             gaps,
+                            grow: remaining > 0.0,
                         },
                         ids,
                         asked,
