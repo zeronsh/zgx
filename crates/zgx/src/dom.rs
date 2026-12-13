@@ -2848,9 +2848,6 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
     if r.underline == Some(true) {
         css.push_str("text-decoration:underline;");
     }
-    if r.box_sizing == Some(crate::layout::BoxSizing::ContentBox) {
-        css.push_str("box-sizing:content-box;");
-    }
     if r.text_overflow == Some(crate::text_layout::TextOverflow::Ellipsis) {
         css.push_str("overflow:hidden;text-overflow:ellipsis;");
         if text {
@@ -2878,6 +2875,9 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         );
     }
     if let Some(cold) = &r.cold {
+        if cold.box_sizing == Some(crate::layout::BoxSizing::ContentBox) {
+            css.push_str("box-sizing:content-box;");
+        }
         if let Some(clip) = cold.clip_path() {
             let _ = write!(css, "clip-path:{};", clip.css());
         }

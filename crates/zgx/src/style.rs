@@ -836,6 +836,9 @@ pub(crate) struct ColdStyles {
     pub(crate) border_image_css: crate::decoration::CssBorderImage,
     /// `Styled::display_contents`.
     pub(crate) display_contents: bool,
+    /// `Styled::box_sizing`: here, where a byte of the last word was free;
+    /// in `RareStyles` it took a word more of every one.
+    pub(crate) box_sizing: Option<crate::layout::BoxSizing>,
     /// `Styled::sticky_top`.
     pub(crate) sticky_top: Option<f32>,
     /// `Styled::object_position`.
@@ -967,8 +970,6 @@ pub(crate) struct RareStyles {
     /// `Styled::text_underline`, `underline_offset`.
     pub(crate) underline: Option<bool>,
     pub(crate) underline_offset: Option<f32>,
-    /// `Styled::box_sizing`.
-    pub(crate) box_sizing: Option<crate::layout::BoxSizing>,
     pub(crate) text_overflow: Option<crate::text_layout::TextOverflow>,
     pub(crate) line_clamp: Option<Option<std::num::NonZeroU32>>,
     pub(crate) font_features: Option<crate::text_layout::FontFeatures>,
@@ -1019,7 +1020,6 @@ impl RareStyles {
         letter_spacing: None,
         underline: None,
         underline_offset: None,
-        box_sizing: None,
         text_overflow: None,
         line_clamp: None,
         font_features: None,
@@ -1158,6 +1158,9 @@ impl RareStyles {
             image.width = theirs_image.width.or(image.width);
             image.repeat = theirs_image.repeat.or(image.repeat);
             mine.display_contents |= theirs.display_contents;
+            if theirs.box_sizing.is_some() {
+                mine.box_sizing = theirs.box_sizing;
+            }
             if let Some(template) = &theirs.grid_template {
                 match &mut mine.grid_template {
                     Some(mine) => {
@@ -1216,9 +1219,6 @@ impl RareStyles {
         }
         if other.underline_offset.is_some() {
             self.underline_offset = other.underline_offset;
-        }
-        if other.box_sizing.is_some() {
-            self.box_sizing = other.box_sizing;
         }
         if other.text_overflow.is_some() {
             self.text_overflow = other.text_overflow;
@@ -1746,7 +1746,11 @@ pub trait Styled: Sized {
     /// either way.
     #[doc(hidden)]
     fn box_sizing(mut self, value: crate::layout::BoxSizing) -> Self {
-        self.styles_mut().rare_mut().box_sizing = Some(value);
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .box_sizing = Some(value);
         self
     }
     /// Paint and hit it by `z` among its siblings, higher over lower (`0`, as

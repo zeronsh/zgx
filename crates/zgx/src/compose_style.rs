@@ -2119,7 +2119,8 @@ fn apply_resolved(
     // Read again past a barrier, not kept from the test above: the
     // compiler would merge the two reads, and a value live across all of a
     // style's application spilled others on x86 at every node (#1276).
-    if let Some(rare) = std::hint::black_box(resolved).rare_set() {
+    let again = std::hint::black_box(resolved);
+    if let Some(rare) = again.rare_set() {
         let cold = rare.cold.as_deref();
         if let Some(uniforms) = cold.and_then(|cold| cold.shader_uniforms.as_ref()) {
             scene.set_shader_uniforms(node, *uniforms);
@@ -2139,8 +2140,9 @@ fn apply_resolved(
         if let Some(mode) = rare.blend {
             scene.set_blend(node, mode);
         }
-        if rare.box_sizing == Some(crate::layout::BoxSizing::ContentBox) {
-            content_box(&mut scene, node, resolved, &mut style);
+        if cold.is_some_and(|cold| cold.box_sizing == Some(crate::layout::BoxSizing::ContentBox)) {
+            // `again`: `resolved` live here spilled the rest of the effect.
+            content_box(&mut scene, node, again, &mut style);
         }
     }
     style
