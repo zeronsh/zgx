@@ -146,7 +146,8 @@ pub mod extra {
     pub const RADIO: u16 = AT + 11;
     /// A menu item's keys, shown beside it (`"cmd+shift+z"`).
     pub const SHORTCUT: u16 = AT + 12;
-    /// Text shown as the pointer rests on it (any element).
+    /// Shown as the pointer rests on it (any element): text (a string), or
+    /// a tree a [`RowFn`](crate::native::RowFn) writes as it first shows.
     pub const TOOLTIP: u16 = AT + 13;
     /// The menu a secondary click on it opens (any element): a [`crate::native::RowFn`]
     /// writing a tree whose root's children are the menu's items.
@@ -482,7 +483,17 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     for p in own {
         match p.prop {
             // SAFETY: the caller's.
-            extra::TOOLTIP if p.tag == tag::STR => tip = Some(unsafe { str_of(p) }.to_string()),
+            extra::TOOLTIP if p.tag == tag::STR => {
+                tip = Some(zgx::compose::Tooltip::from(
+                    unsafe { str_of(p) }.to_string(),
+                ));
+            }
+            extra::TOOLTIP if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: RowFn = unsafe { std::mem::transmute::<usize, RowFn>(p.a as usize) };
+                // SAFETY: the caller's: it lives as long as the view.
+                tip = Some(unsafe { tip_view(called(f, p)) }.into());
+            }
             // Above it, 6 points off, unless it says.
             extra::TOOLTIP_PLACEMENT => tip_at = Some(placement(p, 6.)),
             extra::TOOLTIP_DELAY if p.tag == tag::NUM => {
@@ -558,7 +569,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     let Some(tip) = tip else {
         return view;
     };
-    let mut tip = zgx::compose::Tooltip::from(tip).interactive(tip_card);
+    let mut tip = tip.interactive(tip_card);
     if let Some(at) = tip_at {
         tip = tip.placement(at);
     }
@@ -666,6 +677,26 @@ pub unsafe fn toast(runtime: &zgx::reactive::Runtime, spec: ToastSpec) -> u64 {
 #[cfg(feature = "components")]
 pub fn dismiss_toast(runtime: &zgx::reactive::Runtime, id: u64) {
     zgx_components::Toaster::of(runtime).dismiss(id);
+}
+
+/// A tooltip's own content (`TOOLTIP`'s function): made as the tip first
+/// shows (its popover is lazy), never while the tree holding it builds.
+///
+/// # Safety
+/// The caller's: the function lives as long as the view.
+#[cold]
+#[inline(never)]
+unsafe fn tip_view((f, data, user): crate::native::Called<RowFn>) -> View {
+    component(move |cx| {
+        super::reactive::given(cx, || {
+            let mut out = RawTree::EMPTY;
+            // SAFETY: the caller's: a whole tree written, or none.
+            unsafe {
+                f(data, user, 0, &mut out);
+                crate::native::build_row(&out)
+            }
+        })
+    })
 }
 
 /// A modal's or popover's content (`BUILD`): made each time `open` turns
