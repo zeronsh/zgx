@@ -2012,9 +2012,29 @@ fn styled_glyphs<'a, const FINE: bool>(
             // Each glyph in its subpixel place at every scale, as Chrome's
             // text is on macOS (by quarters), Linux (as fontconfig hints by
             // default) and Windows (DirectWrite's, by sixths).
+            // On Windows, cosmic-text's place and key (`WHOLE_PIXEL_GLYPHS`).
+            #[cfg(windows)]
             let p = glyph.physical_at(scale);
+            #[cfg(windows)]
+            let (mut key, y) = (p.cache_key, p.y);
+            // Elsewhere its key made here, its quarter below: the place
+            // across `physical` works out would be thrown away. Its row as
+            // `physical_at`'s, truncated.
+            #[cfg(not(windows))]
+            let (mut key, y) = (
+                cosmic_text::CacheKey {
+                    font_id: glyph.font_id,
+                    glyph_id: glyph.glyph_id,
+                    font_size_bits: (glyph.font_size * scale).to_bits(),
+                    x_bin: cosmic_text::SubpixelBin::Zero,
+                    y_bin: cosmic_text::SubpixelBin::Zero,
+                    font_weight: glyph.font_weight,
+                    font_optical: glyph.font_optical,
+                    flags: glyph.cache_key_flags,
+                },
+                ((glyph.y - glyph.font_size * glyph.y_offset) * scale) as i32,
+            );
             let (run_index, level) = style(run.line_i, glyph);
-            let mut key = p.cache_key;
             // (Shaping sets no level: `text::smoothed` without clearing one.)
             key.flags |= cosmic_text::CacheKeyFlags::from_bits_retain(u32::from(level) << 6);
             // macOS: hinted at 1x only, as Core Text draws (`hinted_at`).
@@ -2039,7 +2059,7 @@ fn styled_glyphs<'a, const FINE: bool>(
                 key,
                 run: run_index,
                 x,
-                y: p.y as f32 + baseline,
+                y: y as f32 + baseline,
                 #[cfg(not(windows))]
                 local,
             });
