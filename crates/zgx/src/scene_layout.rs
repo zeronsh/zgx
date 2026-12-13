@@ -933,7 +933,7 @@ impl Scene {
     /// Whether one of `children` has an `order` (`set_order`), which lays
     /// them out in a flex or grid as their options do
     /// (`child_takes_advanced_layout`): asked once per container, in a scene
-    /// where a node has one (`any_order`).
+    /// where a node was given one (`ever_ordered`).
     #[cold]
     #[inline(never)]
     pub(super) fn any_ordered(&self, mut children: impl Iterator<Item = NodeId>) -> bool {
@@ -942,13 +942,15 @@ impl Scene {
     pub(super) fn uses_advanced_layout(&self, id: NodeId) -> bool {
         // By reference: most nodes have no options, and a copy is ~170 bytes.
         let node = self.node(id);
+        // An ordered child asked first, in a scene with one: the scene is
+        // then not needed past the children's loop.
         Self::own_options_take_advanced_layout(node)
             || node.style.align == Align::Baseline
+            || (self.ever_ordered() && self.any_ordered(self.children_raw(node).iter().copied()))
             || self
                 .children_raw(node)
                 .iter()
                 .any(|child| self.child_takes_advanced_layout(*child))
-            || (self.any_order() && self.any_ordered(self.children_raw(node).iter().copied()))
     }
     /// Whether `id` lays its children out in its place, its special bit
     /// asked first: most children have none.
