@@ -23,6 +23,48 @@ impl XConnection {
         self.update_cursor(window, cursor).expect("Failed to set cursor");
     }
 
+    /// zgx patch: the cursor theme GTK takes on X11, from XSETTINGS
+    /// (`Gtk/CursorThemeName`), given to libXcursor as GTK gives it
+    /// (`XcursorSetTheme`). Without it libXcursor goes by the `Xcursor.theme`
+    /// resource as it was when it first read it (GNOME's settings daemon sets
+    /// that too, but a change never reached it) and by `XCURSOR_THEME`.
+    /// `Gtk/CursorThemeSize` is left alone, as GTK 4 leaves it on X11: its
+    /// cursors stay at libXcursor's size whatever the setting says. Whether the
+    /// theme changed: the cursors made before are then forgotten, to be made
+    /// again in the new theme (`UnownedWindow::refresh_cursor`).
+    pub fn apply_cursor_settings(&self) -> bool {
+        let Some(screen) = self.xsettings_screen() else {
+            return false;
+        };
+        let theme = match self.xsettings_cursor_theme(screen) {
+            Ok(theme) => theme,
+            Err(err) => {
+                tracing::warn!("failed to fetch XSettings: {err}");
+                return false;
+            },
+        };
+        let Some(theme) = theme.filter(|t| !t.is_empty()).and_then(|t| CString::new(t).ok()) else {
+            return false;
+        };
+        let changed = unsafe {
+            let now = (self.xcursor.XcursorGetTheme)(self.display);
+            let changed = now.is_null() || std::ffi::CStr::from_ptr(now) != theme.as_c_str();
+            if changed {
+                (self.xcursor.XcursorSetTheme)(self.display, theme.as_ptr());
+            }
+            changed
+        };
+        if changed {
+            let mut cache = self.cursor_cache.lock().unwrap();
+            for (_, cursor) in cache.drain() {
+                if cursor != 0 {
+                    unsafe { (self.xlib.XFreeCursor)(self.display, cursor) };
+                }
+            }
+        }
+        changed
+    }
+
     pub(crate) fn set_custom_cursor(&self, window: xproto::Window, cursor: &CustomCursor) {
         self.update_cursor(window, cursor.inner.cursor).expect("Failed to set cursor");
     }

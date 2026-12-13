@@ -1488,6 +1488,8 @@ impl Application {
             native_data: None,
             #[cfg(target_os = "linux")]
             appearance: None,
+            #[cfg(target_os = "linux")]
+            xsettings: None,
             _native_events: native_events,
             application_event: self.application_event,
             quit_on_last_window_close: self.quit_on_last_window_close,
@@ -8527,6 +8529,9 @@ struct WindowManager {
     native_data: Option<crate::wayland_data::NativeData>,
     #[cfg(target_os = "linux")]
     appearance: Option<crate::linux_appearance::Watcher>,
+    /// On X11, the session's XSETTINGS, followed as they change.
+    #[cfg(target_os = "linux")]
+    xsettings: Option<crate::x11_settings::Watcher>,
     _native_events: Option<crate::native_events::NativeApplicationEvents>,
     application_event: Option<ApplicationEventHandler>,
     quit_on_last_window_close: bool,
@@ -9370,6 +9375,16 @@ impl WindowManager {
         if self.appearance.is_none() {
             let proxy = self.factory.proxy.clone();
             self.appearance = crate::linux_appearance::watch(move || {
+                let _ = proxy.send_event(Event::AppearanceChanged);
+            });
+        }
+        #[cfg(target_os = "linux")]
+        if self.xsettings.is_none() && {
+            use winit::platform::x11::ActiveEventLoopExtX11;
+            event_loop.is_x11()
+        } {
+            let proxy = self.factory.proxy.clone();
+            self.xsettings = crate::x11_settings::watch(move || {
                 let _ = proxy.send_event(Event::AppearanceChanged);
             });
         }
@@ -13050,6 +13065,8 @@ mod tests {
             native_data: None,
             #[cfg(target_os = "linux")]
             appearance: None,
+            #[cfg(target_os = "linux")]
+            xsettings: None,
             _native_events: None,
             application_event: None,
             quit_on_last_window_close: true,
@@ -13776,6 +13793,7 @@ mod tests {
         let manager = WindowManager {
             native_data: None,
             appearance: None,
+            xsettings: None,
             _native_events: None,
             application_event: None,
             quit_on_last_window_close: true,

@@ -569,3 +569,20 @@ A change of XSETTINGS rescales windows as a change of `Xft/DPI` did.
 
 zgx-desktop's `tests/desktop_scale.rs` includes `desktop_scale.rs`;
 `scripts/fractional_scale_smoke.py` checks it against Chrome.
+
+## X11: the cursor theme is XSETTINGS' and follows its change
+
+libXcursor took the theme from `XCURSOR_THEME`, else the `Xcursor.theme`
+resource as it read it once, so a session whose settings daemon names the
+theme in XSETTINGS alone (XFCE's; GNOME's also sets the resource, but never
+again after a change) showed winit's cursors in another theme than GTK's,
+and a change of theme reached GTK's windows and not winit's.
+`XConnection::apply_cursor_settings` (`util/cursor.rs`) gives libXcursor
+XSETTINGS' `Gtk/CursorThemeName` as GTK does (`XcursorSetTheme`), as the
+event loop starts and on every XSETTINGS change (`process_dpi_change`);
+where it changed, the cursors made before are freed and each window sets its
+cursor again (`UnownedWindow::refresh_cursor`). `Gtk/CursorThemeSize` is
+left alone, as GTK 4 leaves it on X11 (its cursor stays 24 pixels under 48
+and 32). `xsettings.rs` reads string settings (`xsettings_cursor_theme`).
+
+`scripts/desktop_settings_smoke.py` checks it beside GTK 4.
