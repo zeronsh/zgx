@@ -1747,6 +1747,13 @@ fn apply_resolved(
         } else {
             style.layout_options = Some(resolved_options.clone());
         }
+        // A grid's `justify` unset is CSS's `normal`: its `auto` tracks
+        // share the free width, as `stretch` gives them (a `justify` it
+        // sets is taken below). Read with the options it set, not for
+        // every node.
+        if resolved_options.display == Some(crate::layout::Display::Grid) {
+            style.justify = crate::scene::Justify::Stretch;
+        }
     }
     macro_rules! field { ($($field:ident),* $(,)?) => { $(if let Some(value) = Option::from(resolved.$field) { style.$field = value; })* }; }
     let rare = resolved.rare();
@@ -1771,16 +1778,6 @@ fn apply_resolved(
         text_wrap,
         margin
     );
-    // A grid's `justify` unset is CSS's `normal`: its `auto` tracks share
-    // the free width, as `stretch` gives them.
-    if resolved.justify.is_none()
-        && style
-            .layout_options
-            .as_deref()
-            .is_some_and(|o| o.display == Some(crate::layout::Display::Grid))
-    {
-        style.justify = crate::scene::Justify::Stretch;
-    }
     // CSS `position`: relative and absolute exclude each other.
     if let Some(value) = rare.relative {
         style.relative = value;
