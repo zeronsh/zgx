@@ -10361,14 +10361,15 @@ impl WindowManager {
     /// banner, and the app keeps running; zgx's state stays consistent
     /// across an unwind (its borrows, subscriptions and focus recover).
     /// Panics that keep coming (20 within a second) end the app instead.
+    /// On macOS, so is an Objective-C exception AppKit raises under it
+    /// (`contain::catch`).
     fn contain(
         &mut self,
         event_loop: &ActiveEventLoop,
         token: Option<u64>,
         turn: impl FnOnce(&mut Self),
     ) {
-        let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| turn(self)))
-        else {
+        let Err(payload) = crate::contain::catch(|| turn(self)) else {
             return;
         };
         let message = payload

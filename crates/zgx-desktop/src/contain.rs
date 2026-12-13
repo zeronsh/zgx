@@ -10,6 +10,42 @@ use std::{
     time::{Duration, Instant},
 };
 
+thread_local! {
+    /// What runs on this thread inside `catch`: a panic now is contained.
+    static CONTAINED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+/// Whether a panic on this thread now would be contained: zgx would drop
+/// what panicked (the event loop's turn, or a window's frame) and the app
+/// keep running, until they come 20 in a second. For an app's panic hook,
+/// which still runs first: a panic it sees with this true is worth
+/// reporting, but is not what ends the app.
+pub fn panic_is_contained() -> bool {
+    CONTAINED.get() > 0
+}
+/// Run `piece`, catching its panic. On macOS an Objective-C exception raised
+/// under it (AppKit's, for one) is caught too, as AppKit's own event loop
+/// catches one, and raised again as a panic, which the panic hook reports:
+/// Rust can't catch a foreign unwind, and `catch_unwind` meeting one aborts
+/// the process (`__rust_foreign_exception`), every window with it.
+pub(crate) fn catch<R>(piece: impl FnOnce() -> R) -> std::thread::Result<R> {
+    /// Its piece ended, unwound or not.
+    struct Contained;
+    impl Drop for Contained {
+        fn drop(&mut self) {
+            CONTAINED.set(CONTAINED.get() - 1);
+        }
+    }
+    CONTAINED.set(CONTAINED.get() + 1);
+    let _contained = Contained;
+    #[cfg(target_os = "macos")]
+    let piece = || match objc2::exception::catch(AssertUnwindSafe(piece)) {
+        Ok(value) => value,
+        Err(Some(exception)) => panic!("an Objective-C {exception:?}"),
+        Err(None) => panic!("an Objective-C exception (nil)"),
+    };
+    catch_unwind(AssertUnwindSafe(piece))
+}
+
 /// How soon a faulted piece may be tried again, once what it draws changed.
 const RETRY: Duration = Duration::from_secs(1);
 
@@ -62,13 +98,13 @@ pub(crate) fn run<R>(
     {
         return None;
     }
-    match catch_unwind(AssertUnwindSafe(|| {
+    match catch(|| {
         #[cfg(debug_assertions)]
         if injected(what) {
             panic!("ZGX_PANIC_IN: {what}");
         }
         piece()
-    })) {
+    }) {
         Ok(done) => {
             *fault = None;
             Some(done)
@@ -279,6 +315,28 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    /// A panic is caught, its message kept, and said to be contained while
+    /// its piece runs.
+    #[test]
+    fn a_panic_is_caught_and_known_to_be() {
+        assert!(!panic_is_contained());
+        assert!(catch(panic_is_contained).unwrap());
+        let payload = catch(|| panic!("{}", "gone")).unwrap_err();
+        assert_eq!(payload.downcast_ref::<String>().unwrap(), "gone");
+        assert!(!panic_is_contained(), "nor after it unwound");
+    }
+    /// An Objective-C exception is caught as a panic, not the abort
+    /// `catch_unwind` alone makes of it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_objective_c_exception_is_caught_as_a_panic() {
+        use objc2::{exception::Exception, rc::Retained, runtime::NSObject};
+        // SAFETY: Any object can be thrown; this one is only described.
+        let exception: Retained<Exception> = unsafe { Retained::cast_unchecked(NSObject::new()) };
+        let payload = catch(|| objc2::exception::throw(exception)).unwrap_err();
+        let message = payload.downcast_ref::<String>().expect("a message");
+        assert!(message.starts_with("an Objective-C exception"), "{message}");
+    }
     /// A piece that panics every frame is run once per change at most once
     /// a second, reported once, and the caller goes on each frame.
     #[test]
