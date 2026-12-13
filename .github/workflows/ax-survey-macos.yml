@@ -7,8 +7,6 @@ name: Accessibility survey (macOS)
 # difference, only on a survey that couldn't run.
 on:
   workflow_dispatch:
-  push:
-    branches: [a11y-list-native-survey]
 permissions:
   contents: read
 env:

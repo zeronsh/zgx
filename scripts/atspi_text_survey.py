@@ -165,14 +165,16 @@ FRUITS = ("Apple", "Apricot", "Avocado", "Banana", "Blackberry", "Blueberry", "C
           "Dragonfruit", "Elderberry", "Fig", "Grape", "Guava", "Kiwi", "Lemon", "Lime", "Mango", "Melon", "Nectarine",
           "Orange", "Papaya", "Peach", "Pear", "Plum", "Quince", "Raspberry", "Strawberry", "Watermelon")
 # Keys through the lists, as windows_uia_survey.py's LIST_KEYS (xdotool's
-# names): "pause" lets type-ahead's search end, "type x" types.
+# names): "pause" lets type-ahead's search end, "type x" types. The list
+# choosing several goes before the one rows are removed from: GTK4's
+# reference app exits on a removal.
 LIST_KEYS = {
     "Survey list": ["Page_Down", "Page_Down", "Page_Up", "End", "Page_Up", "Page_Up", "Home", "Page_Up", "End",
                     "Page_Down"],
-    "Survey fruits": ["type b", "pause", "type b", "pause", "type b", "pause", "type cr", "pause", "type pe", "pause",
-                      "type pear", "pause", "type z", "pause", "type m", "Delete", "End", "Delete", "Home", "Delete"],
     "Survey multi": ["shift+Down", "shift+Down", "shift+Up", "ctrl+Down", "ctrl+Down", "ctrl+space", "shift+Down",
                      "Down", "shift+End", "shift+Home", "ctrl+a", "Home"],
+    "Survey fruits": ["type b", "pause", "type b", "pause", "type b", "pause", "type cr", "pause", "type pe", "pause",
+                      "type pear", "pause", "type z", "pause", "type m", "Delete", "End", "Delete", "Home", "Delete"],
 }
 # A list typed into (Delete removes its chosen row: the key controller
 # gtk4_app adds) or choosing several, rows 28 pixels tall as the first's.

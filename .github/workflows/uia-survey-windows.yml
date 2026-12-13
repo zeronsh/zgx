@@ -6,8 +6,6 @@ name: UI Automation survey (Windows)
 # nothing fails on a difference, only on a survey that couldn't run.
 on:
   workflow_dispatch:
-  push:
-    branches: [a11y-list-native-survey]
 permissions:
   contents: read
 env:
