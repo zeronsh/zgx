@@ -196,6 +196,9 @@ pub mod raster;
 mod raster_window;
 #[doc(hidden)]
 pub use raster_window::RendererChoice;
+/// Windows' system caret at the focused editor's (`system_caret::SystemCaret`).
+#[cfg(windows)]
+mod system_caret;
 pub mod terminal_process;
 #[cfg(any(windows, test))]
 mod text_store;

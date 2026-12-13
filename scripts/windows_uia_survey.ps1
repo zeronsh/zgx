@@ -5,6 +5,8 @@
 #   listen <hwnd>  start keeping the window's events (and focus anywhere)
 #   drain          the events kept since the last drain
 #   state          the focused element, and its caret and selections
+#   candidates     an input method's candidate lists showing: Windows 11's
+#                  host and classic candidate windows, with their items
 #   quit
 # The client is C# (Add-Type): UI Automation calls event handlers on its
 # own threads, where a PowerShell script block can't run.
@@ -174,6 +176,8 @@ public static class UiaSurvey {
     static void Keep(string kind, AutomationElement source, object detail) {
         var row = new Dictionary<string, object>();
         row["t"] = clock.ElapsedMilliseconds;
+        // Unix milliseconds: ordered among events another client keeps.
+        row["at"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         row["type"] = kind;
         row["source"] = Describe(source);
         row["detail"] = detail;
@@ -214,6 +218,38 @@ public static class UiaSurvey {
         return "[" + string.Join(",", rows) + "]";
     }
 
+    // Windows 11 draws an input method's candidates in TextInputHost's
+    // "Windows Input Experience" window; older ones in classic windows.
+    static readonly string[] CandidateClasses = {
+        "Microsoft.IME.UIManager.CandidateWindow.Host", "Microsoft.IME.CandidateWindow.View", "IME", "MSCTFIME UI" };
+
+    public static string Candidates() {
+        var found = new List<object>();
+        var walker = TreeWalker.ControlViewWalker;
+        for (var top = walker.GetFirstChild(AutomationElement.RootElement); top != null; top = walker.GetNextSibling(top)) {
+            string name, cls;
+            try { name = top.Current.Name; cls = top.Current.ClassName; } catch (Exception) { continue; }
+            if (name != "Windows Input Experience" && Array.IndexOf(CandidateClasses, cls) < 0) continue;
+            var r = new Dictionary<string, object>();
+            r["window"] = name; r["class"] = cls;
+            var rect = top.Current.BoundingRectangle;
+            r["rect"] = rect.IsEmpty ? null : new List<object> { (int)rect.X, (int)rect.Y, (int)rect.Width, (int)rect.Height };
+            r["offscreen"] = top.Current.IsOffscreen;
+            var lists = top.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.List));
+            r["lists"] = lists.Cast<AutomationElement>().Select(l => {
+                var lr = l.Current.BoundingRectangle;
+                var d = new Dictionary<string, object>();
+                d["name"] = l.Current.Name;
+                d["rect"] = lr.IsEmpty ? null : new List<object> { (int)lr.X, (int)lr.Y, (int)lr.Width, (int)lr.Height };
+                d["items"] = l.FindAll(TreeScope.Children, Condition.TrueCondition).Cast<AutomationElement>()
+                    .Take(9).Select(i => (object)i.Current.Name).ToList();
+                return (object)d;
+            }).ToList();
+            found.Add(r);
+        }
+        return Json(found);
+    }
+
     public static string State() {
         var r = new Dictionary<string, object>();
         AutomationElement focused = null;
@@ -226,6 +262,10 @@ public static class UiaSurvey {
                 var document = t.DocumentRange;
                 return t.GetSelection().Select(s => (object)Offsets(document, s)).ToList();
             });
+            // Where each selection shows (a caret's box is its line's height).
+            r["selection_rects"] = Try(() => t.GetSelection().Select(s => (object)s.GetBoundingRectangles()
+                .Select(b => (object)new List<object> { (int)b.X, (int)b.Y, (int)b.Width, (int)b.Height }).ToList()).ToList());
+            r["text"] = Try(() => t.DocumentRange.GetText(-1));
         }
         if (focused != null && focused.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)) {
             r["value"] = Try(() => ((ValuePattern)pattern).Current.Value);
@@ -246,6 +286,7 @@ while ($true) {
             'listen' { [UiaSurvey]::Listen([long]$argument) }
             'drain' { [UiaSurvey]::Drain() }
             'state' { [UiaSurvey]::State() }
+            'candidates' { [UiaSurvey]::Candidates() }
             default { '{"error":"unknown command"}' }
         }
     } catch {

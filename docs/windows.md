@@ -637,9 +637,11 @@ window whatever its title bar:
   (`Ui::set_overlay_scrollbars`), as Edge's and WinUI's do.
 - The text cursor's thickness (Accessibility, Text cursor): editors draw
   their caret that many points wide (`SPI_GETCARETWIDTH`, `Ui::set_caret_width`),
-  changed live. macOS and GTK have no such setting to follow. Windows' text
-  cursor indicator does not find zgx's caret yet: it reads a system caret or
-  UI Automation's `GetCaretRange`, and zgx gives neither.
+  changed live. macOS and GTK have no such setting to follow. The focused
+  editor's window has a system caret at the editor's caret, never shown, as
+  a Win32 edit's and a WPF text box's window has one (`system_caret.rs`):
+  tools that follow the text cursor from outside read it
+  (`GetGUIThreadInfo`). zgx draws its own caret.
 - The text cursor's blink rate (Accessibility, Text cursor): the focused
   editor's caret blinks at it (`GetCaretBlinkTime` each way), solid while
   the user types or moves it, and stops after the caret timeout
