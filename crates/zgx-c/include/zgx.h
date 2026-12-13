@@ -138,6 +138,9 @@ void zgx_state_str_release(const void *state);
 const void *zgx_computed_int_new(const zgx_runtime *runtime, zgx_compute_int f, void *data, void *user);
 const void *zgx_computed_num_new(const zgx_runtime *runtime, zgx_compute_num f, void *data, void *user);
 const void *zgx_computed_bool_new(const zgx_runtime *runtime, zgx_compute_bool f, void *data, void *user);
+/* A text state holding what f writes to out (lent until it returns);
+ * what reads it is told only when the text differs. */
+const void *zgx_computed_str_new(const zgx_runtime *runtime, void (*f)(void *data, void *user, zgx_str *out), void *data, void *user);
 void zgx_computed_release(const void *state);
 /* A state following source once it has stayed unchanged for ms (every: told
  * at each rest, even at the value it held); released by zgx_computed_release. */

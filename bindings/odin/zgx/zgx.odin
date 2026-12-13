@@ -926,6 +926,26 @@ computed_bool :: proc(f: proc() -> bool) -> Bool {
 computed_bool_with :: proc(f: proc(data: ^$T) -> bool, data: ^T) -> Bool {
 	return Bool(zgx_computed_bool_new(current_runtime, call_compute_bool_with, rawptr(f), data))
 }
+// A text worked out from states (a label, a placeholder, an image's
+// source): what `f` returns, which need only live until it returns
+// (`fmt.tprintf`'s), copied; what shows it updates only when the text
+// differs.
+computed_str :: proc(f: proc() -> string) -> Str {
+	return Str(zgx_computed_str_new(current_runtime, call_compute_str, rawptr(f), nil))
+}
+computed_str_with :: proc(f: proc(data: ^$T) -> string, data: ^T) -> Str {
+	return Str(zgx_computed_str_new(current_runtime, call_compute_str_with, rawptr(f), data))
+}
+@(private)
+call_compute_str :: proc "c" (data, _: rawptr, out: ^Raw_Str) {
+	context = handler_context
+	out^ = raw_str((cast(proc() -> string)data)())
+}
+@(private)
+call_compute_str_with :: proc "c" (data, user: rawptr, out: ^Raw_Str) {
+	context = handler_context
+	out^ = raw_str((cast(proc(_: rawptr) -> string)data)(user))
+}
 computed :: proc {
 	computed_int,
 	computed_int_with,
@@ -933,6 +953,8 @@ computed :: proc {
 	computed_num_with,
 	computed_bool,
 	computed_bool_with,
+	computed_str,
+	computed_str_with,
 }
 // Stops a computed value: what shows it keeps its last value.
 release_computed :: proc(s: $S) where S == Int || S == Num || S == Bool || S == Str {zgx_computed_release(rawptr(s))}

@@ -311,6 +311,64 @@ computed! {
     bool: ComputeBool, zgx_computed_bool_new;
 }
 
+/// A computed text: what it writes to `out` (lent until it returns), called
+/// with `data` and `user`.
+pub type ComputeStr =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, out: *mut platform::RawStr);
+
+/// A text state holding what `f` writes, called again as a state it read
+/// changes (and only then), as `zgx_computed_int_new`'s number: a label, a
+/// placeholder or a source worked out from several states. What reads it
+/// is told only when the text differs. It lives until
+/// [`zgx_computed_release`], or its runtime ends.
+///
+/// # Safety
+/// `runtime` is live; `f` may be called, with `data` and `user`, until the
+/// value is released or its runtime ends.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_computed_str_new(
+    runtime: *const Runtime,
+    f: ComputeStr,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    // SAFETY: the caller's.
+    let runtime = unsafe { &*runtime };
+    let out = runtime.signal(String::new());
+    let set = out.clone();
+    // There as soon as it is made, as the other computeds are.
+    let effect = runtime.effect_now(move || {
+        let mut text = platform::RawStr {
+            at: std::ptr::null(),
+            len: 0,
+        };
+        // SAFETY: the caller's; what it writes is read before it is called
+        // again.
+        let text = unsafe {
+            f(data, user, &mut text);
+            String::from_utf8_lossy(bytes(text.at, text.len))
+        };
+        if set.with_untracked(|was| *was != text) {
+            set.set(text.into_owned());
+        }
+    });
+    let handle = out.into_raw();
+    let release = Box::new(move || {
+        // SAFETY: the caller's handle, given back once.
+        drop(unsafe { Signal::<String>::from_raw(handle) });
+    });
+    computing(
+        handle as usize,
+        Computing {
+            runtime: runtime.downgrade(),
+            effect,
+            release,
+            key: None,
+        },
+    );
+    handle.cast()
+}
+
 macro_rules! debounced {
     ($($ty:ty: $new:ident;)*) => {$(
         #[doc = concat!("A `", stringify!($ty), "` state following `source` once it has stayed")]

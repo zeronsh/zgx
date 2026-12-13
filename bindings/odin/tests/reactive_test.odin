@@ -734,3 +734,39 @@ a_component_reads_its_node_as_rusts_do :: proc(t: ^testing.T) {
 	})
 	testing.expect_value(t, inside, 10)
 }
+
+// A text worked out from two states, shown wherever a text state is (a
+// text's part, a placeholder); what reads it is told only when the text
+// differs.
+Labelled :: struct {
+	name:  ui.Str,
+	count: ui.Int,
+	label: ui.Str,
+	told:  int,
+}
+
+@(test)
+a_computed_text_follows_the_states_it_reads :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	l := Labelled{name = ui.state("Ada"), count = ui.state(1)}
+	l.label = ui.computed(proc(l: ^Labelled) -> string {
+			return fmt.tprintf("%s: %s", ui.get(l.name), "one" if ui.get(l.count) == 1 else "many")
+		}, &l)
+	defer ui.release_computed(l.label)
+	e := ui.effect(proc(l: ^Labelled) {_ = ui.get(l.label); l.told += 1}, &l)
+	defer ui.release_effect(e)
+	ui.mount(h, ui.column({ui.text({l.label, "."}), ui.input({ui.state(""), ui.placeholder_state(l.label)})}))
+	testing.expect(t, ui.has_text(h, "Ada: one."))
+	testing.expect_value(t, ui.get(l.label), "Ada: one")
+	ui.set(l.count, 3)
+	testing.expect(t, ui.has_text(h, "Ada: many."))
+	ui.set(l.name, "Bo")
+	testing.expect(t, ui.has_text(h, "Bo: many."))
+	testing.expect_value(t, l.told, 3)
+	// A state it reads changed, its text not: nothing told.
+	ui.set(l.count, 4)
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.get(l.label), "Bo: many")
+	testing.expect_value(t, l.told, 3)
+}
