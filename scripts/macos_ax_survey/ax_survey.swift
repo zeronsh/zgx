@@ -414,7 +414,8 @@ func settle(quiet: Double = 0.3, limit: Double = 2) {
 // Virtual key codes: 123 left, 124 right, 125 down, 126 up, 48 Tab, 49
 // space, 51 Delete, 18 the 1 key ("!" with Shift).
 let keyCodes: [String: CGKeyCode] = ["left": 123, "right": 124, "down": 125, "up": 126, "tab": 48, "space": 49,
-                                     "delete": 51, "home": 115, "pageup": 116, "end": 119, "pagedown": 121]
+                                     "delete": 51, "home": 115, "pageup": 116, "end": 119, "pagedown": 121,
+                                     "fwddelete": 117]
 /// A key by its name: "shift+opt+right", "cmd+a", "type !".
 func press(_ name: String) {
     if name.hasPrefix("type ") {
@@ -507,10 +508,10 @@ func rowsOf(_ list: AXUIElement) -> [AXUIElement] {
     if let children = attribute(list, kAXChildrenAttribute) as? [AXUIElement] { return children }
     return []
 }
-/// The list named "Survey list": the element of that name, or the table
-/// inside it (an NSScrollView named as its table).
-func surveyList() -> AXUIElement? {
-    guard var list = byName["Survey list"] else { return nil }
+/// The list named `name`: the element of that name, or the table inside it
+/// (an NSScrollView named as its table).
+func surveyList(_ name: String = "Survey list") -> AXUIElement? {
+    guard var list = byName[name] else { return nil }
     if attribute(list, kAXRoleAttribute) as? String == kAXScrollAreaRole,
        let inner = (attribute(list, kAXChildrenAttribute) as? [AXUIElement])?.first(where: {
            [kAXTableRole, kAXListRole, kAXOutlineRole].contains(attribute($0, kAXRoleAttribute) as? String ?? "")
@@ -576,8 +577,68 @@ func listSteps() -> [String: Any] {
         steps.append(keyStep(k).merging(chosen()) { a, _ in a })
     }
     out["steps"] = steps
+    // Each list through the keys the other platforms' surveys press
+    // (windows_uia_survey.py's LIST_KEYS), Control as Command: the focused
+    // element, the rows chosen after each.
+    let keys: [(String, [String])] = [
+        ("Survey list", ["pagedown", "pagedown", "pageup", "end", "pageup", "pageup", "home", "pageup", "end",
+                         "pagedown"]),
+        ("Survey fruits", ["type b", "pause", "type b", "pause", "type b", "pause", "type cr", "pause", "type pe",
+                           "pause", "type pear", "pause", "type z", "pause", "type m", "delete", "end", "delete",
+                           "home", "delete"]),
+        ("Survey multi", ["shift+down", "shift+down", "shift+up", "ctrl+down", "ctrl+down", "ctrl+space",
+                          "shift+down", "down", "shift+end", "shift+home", "ctrl+a", "home"]),
+    ]
+    var lists: [String: Any] = [:]
+    for (name, presses) in keys {
+        guard let list = surveyList(name), let first = rowsOf(list).first else {
+            lists[name] = ["error": "no \(name)"]
+            continue
+        }
+        func now() -> [String: Any] {
+            var state = focusedNow()
+            let rows = (attribute(list, "AXSelectedRows") as? [AXUIElement])
+                ?? (attribute(list, "AXSelectedChildren") as? [AXUIElement]) ?? []
+            state["chosen"] = rows.map { reads($0) }
+            if let focused = attribute(app, kAXFocusedUIElementAttribute) {
+                state["focused reads"] = reads(focused as! AXUIElement)
+            }
+            return state
+        }
+        heard.removeAll()
+        click(first)
+        settle()
+        var entry = now()
+        entry["step"] = "click"
+        entry["heard"] = heard
+        var steps: [[String: Any]] = [entry]
+        for press in presses {
+            if press == "pause" {
+                pump(1.5)
+                continue
+            }
+            heard.removeAll()
+            if press.hasPrefix("type ") {
+                for letter in press.dropFirst(5) {
+                    press_(String(letter))
+                    pump(0.08)
+                }
+            } else {
+                press_(press.replacingOccurrences(of: "ctrl+", with: "cmd+")
+                    .replacingOccurrences(of: "delete", with: "fwddelete"))
+            }
+            settle()
+            var entry = now()
+            entry["step"] = press
+            entry["heard"] = heard
+            steps.append(entry)
+        }
+        lists[name] = ["steps": steps]
+    }
+    out["lists"] = lists
     return out
 }
+func press_(_ name: String) { press(name) }
 
 var keysReport: [String: Any] = [:]
 var tabsReport: [[String: Any]] = []

@@ -234,6 +234,16 @@ def compare_keys(appkit, zgx):
         if told(sa) != told(sz) or seen(sa) != seen(sz):
             print(f"   {sa['step']}: appkit {told(sa)} at {sa.get('focused')} {seen(sa)}")
             print(f"   {' ' * len(sa['step'])}  zgx    {told(sz)} at {sz.get('focused')} {seen(sz)}")
+    for name in ("Survey list", "Survey fruits", "Survey multi"):
+        print(f"\n== {name}, key by key: the focused row and the rows chosen")
+        za, zz = ((report.get("list") or {}).get("lists", {}).get(name, {}) for report in (appkit, zgx))
+        if za.get("error") or zz.get("error"):
+            print(f"   appkit {za.get('error')}  zgx {zz.get('error')}")
+        for sa, sz in zip(za.get("steps", []), zz.get("steps", [])):
+            def seen(s):
+                return (s.get("focused reads"), sorted(s.get("chosen") or []))
+            mark = "" if seen(sa) == seen(sz) else "   <- differs"
+            print(f"   {sa['step']:12} appkit {seen(sa)}  zgx {seen(sz)}{mark}")
     for mode in sorted(appkit.get("tabs") or {}):
         print(f"\n== Tab from the password field, keyboard navigation {mode}")
         for who, report in (("appkit", appkit), ("zgx", zgx)):

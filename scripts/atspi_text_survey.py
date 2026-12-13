@@ -64,6 +64,33 @@ def gtk4_app():
     # single selection and a scrolled window of lines.
     builder = P(g.gtk_builder_new_from_string(GTK4_SIDE.encode(), -1))
     g.gtk_box_append(sides, P(g.gtk_builder_get_object(builder, b"side")))
+    # Rows as tall as their label, 28 pixels, as zgx's: six show.
+    for name in ("gtk_css_provider_new", "gdk_display_get_default", "gtk_event_controller_key_new"):
+        getattr(g, name).restype = P
+    css = P(g.gtk_css_provider_new())
+    g.gtk_css_provider_load_from_string(css, b"listview > row { padding: 0; min-height: 0; }")
+    g.gtk_style_context_add_provider_for_display(P(g.gdk_display_get_default()), css, 800)
+    # Delete removes the typed-into list's chosen row, as an app's handler.
+    fruits = P(g.gtk_builder_get_object(builder, b"fruits_selection"))
+    strings = P(g.gtk_builder_get_object(builder, b"fruits_strings"))
+    g.gtk_single_selection_get_selected.argtypes = [P]
+    g.gtk_single_selection_get_selected.restype = ctypes.c_uint
+    g.gtk_string_list_remove.argtypes = [P, ctypes.c_uint]
+
+    @ctypes.CFUNCTYPE(ctypes.c_int, P, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, P)
+    def pressed(controller, keyval, keycode, state, data):
+        if keyval != 0xFFFF:  # GDK_KEY_Delete
+            return 0
+        at = g.gtk_single_selection_get_selected(fruits)
+        if at != 0xFFFFFFFF:  # GTK_INVALID_LIST_POSITION
+            g.gtk_string_list_remove(strings, at)
+        return 1
+    gtk4_app.pressed = pressed  # alive as long as the app
+    controller = P(g.gtk_event_controller_key_new())
+    gobject_ = ctypes.CDLL("libgobject-2.0.so.0")
+    gobject_.g_signal_connect_data.argtypes = [P, ctypes.c_char_p, P, P, P, ctypes.c_int]
+    gobject_.g_signal_connect_data(controller, b"key-pressed", ctypes.cast(pressed, P), None, None, 0)
+    g.gtk_widget_add_controller(P(g.gtk_builder_get_object(builder, b"fruits_view")), controller)
 
     def label(widget, name):
         g.gtk_accessible_update_property(widget, 4, name.encode(), -1)  # GTK_ACCESSIBLE_PROPERTY_LABEL
@@ -125,6 +152,59 @@ def gtk4_app():
         glib.g_main_context_iteration(None, 1)
 
 
+# The rows of the lists typed into and choosing several, as zgx's example's.
+FRUITS = ("Apple", "Apricot", "Avocado", "Banana", "Blackberry", "Blueberry", "Cherry", "Coconut", "Cranberry", "Date",
+          "Dragonfruit", "Elderberry", "Fig", "Grape", "Guava", "Kiwi", "Lemon", "Lime", "Mango", "Melon", "Nectarine",
+          "Orange", "Papaya", "Peach", "Pear", "Plum", "Quince", "Raspberry", "Strawberry", "Watermelon")
+# Keys through the lists, as windows_uia_survey.py's LIST_KEYS (xdotool's
+# names): "pause" lets type-ahead's search end, "type x" types.
+LIST_KEYS = {
+    "Survey list": ["Page_Down", "Page_Down", "Page_Up", "End", "Page_Up", "Page_Up", "Home", "Page_Up", "End",
+                    "Page_Down"],
+    "Survey fruits": ["type b", "pause", "type b", "pause", "type b", "pause", "type cr", "pause", "type pe", "pause",
+                      "type pear", "pause", "type z", "pause", "type m", "Delete", "End", "Delete", "Home", "Delete"],
+    "Survey multi": ["shift+Down", "shift+Down", "shift+Up", "ctrl+Down", "ctrl+Down", "ctrl+space", "shift+Down",
+                     "Down", "shift+End", "shift+Home", "ctrl+a", "Home"],
+}
+# A list typed into (Delete removes its chosen row: the key controller
+# gtk4_app adds) or choosing several, rows 28 pixels tall as the first's.
+GTK4_LIST = """
+  <child>
+   <object class="GtkScrolledWindow">
+    <property name="width-request">200</property>
+    <property name="height-request">168</property>
+    <property name="hscrollbar-policy">never</property>
+    <property name="halign">start</property>
+    <child>
+     <object class="GtkListView" id="%(id)s_view">
+      <accessibility><property name="label">%(name)s</property></accessibility>
+      <property name="model">
+       <object class="%(selection)s" id="%(id)s_selection">
+        <property name="model">
+         <object class="GtkStringList" id="%(id)s_strings"><items>%(items)s</items></object>
+        </property>
+       </object>
+      </property>
+      <property name="factory">
+       <object class="GtkBuilderListItemFactory">
+        <property name="bytes"><![CDATA[<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+ <template class="GtkListItem">
+  <property name="child">
+   <object class="GtkLabel">
+    <property name="xalign">0</property>
+    <property name="height-request">28</property>
+    <binding name="label"><lookup name="string" type="GtkStringObject"><lookup name="item">GtkListItem</lookup></lookup></binding>
+   </object>
+  </property>
+ </template>
+</interface>]]></property>
+       </object>
+      </property>
+     </object>
+    </child>
+   </object>
+  </child>"""
 # The list's rows are labels bound to a string list's items (no callback:
 # GtkBuilderListItemFactory's template), each a list item, the one
 # reached chosen (GtkSingleSelection).
@@ -183,11 +263,14 @@ GTK4_SIDE = """<interface>
      </object>
     </child>
    </object>
-  </child>
+  </child>%s
  </object>
 </interface>""" % ("".join(f"<item>Row {n}</item>" for n in range(1, 31)),
                    "".join(f'<child><object class="GtkLabel"><property name="label">Line {n}</property>'
-                           f'<property name="xalign">0</property></object></child>' for n in range(1, 13)))
+                           f'<property name="xalign">0</property></object></child>' for n in range(1, 13)),
+                   "".join(GTK4_LIST % dict(name=name, id=id, selection=selection, items="".join(f"<item>{f}</item>" for f in FRUITS))
+                           for name, id, selection in (("Survey fruits", "fruits", "GtkSingleSelection"),
+                                                       ("Survey multi", "multi", "GtkMultiSelection"))))
 
 
 def gtk3_app():
@@ -617,6 +700,34 @@ def survey(args):
                 ["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True)))
             for k in ("Down", "Down", "End", "Home", "Page_Down", "Up", "ctrl+Down", "space"):
                 result["list"]["steps"].append(list_step(k, key(k)))
+        # Each list through LIST_KEYS, from a click on its first row: the
+        # focused row and the rows chosen after each.
+        result["lists"] = {}
+        for name in LIST_KEYS:
+            lst = find(name)
+            if lst is None:
+                result["lists"][name] = dict(error="no " + name)
+                continue
+            rows = [n for n, d in tree(lst) if d and n.get_role_name() in ("list item", "list box option", "table row", "table cell")]
+            box = extents(rows[0] if rows else lst)
+            x, y = box.x + min(box.width // 2, 40), box.y + min(box.height // 2, 12)
+            steps = []
+
+            def list_entry(label, action, lst=lst, name=name):
+                entry = step(label, action)
+                node = focused()
+                entry["row"] = dict(role=node.get_role_name(), reads=reads(node)) if node is not None else None
+                entry["chosen"] = chosen(find(name))
+                return entry
+            steps.append(list_entry("click", lambda: subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True)))
+            for k in LIST_KEYS[name]:
+                if k == "pause":
+                    time.sleep(1.5)
+                elif k.startswith("type "):
+                    steps.append(list_entry(k, lambda k=k: subprocess.run(["xdotool", "type", "--delay", "80", k[5:]], check=True)))
+                else:
+                    steps.append(list_entry(k, key(k)))
+            result["lists"][name] = dict(steps=steps)
         # The scrolled area: three notches of the wheel over it, then back.
         scrolled = find("Survey scrolled")
         result["scrolled"] = dict(steps=[])
@@ -735,6 +846,14 @@ def compare(zgx, gtk):
         if seen(a) != seen(b) or told(a) != told(b):
             print(f"   {a['step']}: zgx {seen(a)} {told(a)}")
             print(f"   {' ' * len(a['step'])}  gtk4 {seen(b)} {told(b)}")
+    for name in LIST_KEYS:
+        print(f"\n== {name}, key by key: the focused row and the rows chosen")
+        zs, gs = (((survey.get("lists") or {}).get(name) or {}).get("steps", []) for survey in (zgx, gtk))
+        for a, b in zip(zs, gs):
+            def seen(s):
+                return ((s.get("row") or {}).get("reads"), sorted(s.get("chosen") or []))
+            mark = "" if seen(a) == seen(b) else "   <- differs"
+            print(f"   {a['step']:12} zgx {seen(a)}  gtk4 {seen(b)}{mark}")
     print("\n== wheel over Survey scrolled")
     for a, b in zip(*((survey.get("scrolled") or {}).get("steps", []) for survey in (zgx, gtk))):
         print(f"   {a['step']}: zgx {told(a)} showing {a.get('showing')}")

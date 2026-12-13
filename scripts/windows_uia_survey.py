@@ -26,6 +26,19 @@ import time
 ENTRY = "Hello world. Second sentence here."
 TEXT_VIEW = "First line of text.\nSecond line, which is a little longer than the first.\nThird."
 FIELDS = ("Survey entry", "Survey text view", "Survey password")
+# The rows of the lists typed into and choosing several, as zgx's example's.
+FRUITS = ("Apple", "Apricot", "Avocado", "Banana", "Blackberry", "Blueberry", "Cherry", "Coconut", "Cranberry", "Date",
+          "Dragonfruit", "Elderberry", "Fig", "Grape", "Guava", "Kiwi", "Lemon", "Lime", "Mango", "Melon", "Nectarine",
+          "Orange", "Papaya", "Peach", "Pear", "Plum", "Quince", "Raspberry", "Strawberry", "Watermelon")
+# Keys through the lists, the same on every platform's survey (Control is
+# Command on macOS); "pause" lets type-ahead's search end, "type x" types.
+LIST_KEYS = {
+    "Survey list": ["pagedown", "pagedown", "pageup", "end", "pageup", "pageup", "home", "pageup", "end", "pagedown"],
+    "Survey fruits": ["type b", "pause", "type b", "pause", "type b", "pause", "type cr", "pause", "type pe", "pause",
+                      "type pear", "pause", "type z", "pause", "type m", "delete", "end", "delete", "home", "delete"],
+    "Survey multi": ["shift+down", "shift+down", "shift+up", "ctrl+down", "ctrl+down", "ctrl+space", "shift+down",
+                     "down", "shift+end", "shift+home", "ctrl+a", "home"],
+}
 HERE = pathlib.Path(__file__).resolve().parent
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -43,16 +56,28 @@ $form.Location = New-Object System.Drawing.Point(40, 20)
 $panel = New-Object System.Windows.Forms.FlowLayoutPanel
 $panel.FlowDirection = 'TopDown'; $panel.WrapContents = $false; $panel.Dock = 'Left'; $panel.Width = 460; $panel.Padding = 16
 $form.Controls.Add($panel)
-# Beside them, as zgx's example has them: a list view (SysListView32) of
-# rows, one chosen at a time.
-$list = New-Object System.Windows.Forms.ListView
-$list.AccessibleName = 'Survey list'
-$list.View = 'Details'; $list.HeaderStyle = 'None'; $list.FullRowSelect = $true; $list.MultiSelect = $false
-$list.HideSelection = $false
-$list.Location = New-Object System.Drawing.Point(480, 16); $list.Size = New-Object System.Drawing.Size(200, 168)
-[void]$list.Columns.Add('Row', 176)
-foreach ($n in 1..30) { [void]$list.Items.Add("Row $n") }
-$form.Controls.Add($list)
+# Beside them, as zgx's example has them: list views (SysListView32) of
+# rows 28 pixels tall in 168 (six show), where zgx's are: one chosen at a
+# time, one typed into whose Delete removes the focused row, and one
+# choosing several.
+function List($name, $top, $rows, $multi) {
+    $list = New-Object System.Windows.Forms.ListView
+    $list.AccessibleName = $name
+    $list.View = 'Details'; $list.HeaderStyle = 'None'; $list.FullRowSelect = $true; $list.MultiSelect = $multi
+    $list.HideSelection = $false; $list.BorderStyle = 'None'
+    $images = New-Object System.Windows.Forms.ImageList
+    $images.ImageSize = New-Object System.Drawing.Size(1, 28)
+    $list.SmallImageList = $images
+    $list.Location = New-Object System.Drawing.Point(496, $top); $list.Size = New-Object System.Drawing.Size(200, 168)
+    [void]$list.Columns.Add('Row', 176)
+    foreach ($row in $rows) { [void]$list.Items.Add($row) }
+    $form.Controls.Add($list)
+    $list
+}
+$list = List 'Survey list' 16 (1..30 | ForEach-Object { "Row $_" }) $false
+$fruits = List 'Survey fruits' 336 ('FRUITS' -split ',') $false
+$fruits.Add_KeyDown({ param($s, $e) if ($e.KeyCode -eq 'Delete' -and $s.FocusedItem) { $s.Items.Remove($s.FocusedItem) } })
+$multi = List 'Survey multi' 520 ('FRUITS' -split ',') $true
 function Add($control, $name, $width) {
     if ($name) { $control.AccessibleName = $name }
     if ($width) { $control.Width = $width }
@@ -111,13 +136,35 @@ $panel.Margin = 16; $panel.Width = 460
 $outer = New-Object System.Windows.Controls.StackPanel
 $outer.Orientation = 'Horizontal'
 [void]$outer.Children.Add($panel)
-# Beside them, as zgx's example has them: a list view of rows, one chosen at
-# a time (XAML's ListView, whose peers WinUI's follow).
-$list = New-Object System.Windows.Controls.ListView
-$A::SetName($list, 'Survey list')
-$list.SelectionMode = 'Single'; $list.Width = 200; $list.Height = 168; $list.Margin = 16; $list.VerticalAlignment = 'Top'
-foreach ($n in 1..30) { [void]$list.Items.Add("Row $n") }
-[void]$outer.Children.Add($list)
+# Beside them, as zgx's example has them: list views (XAML's ListView, whose
+# peers WinUI's follow) of rows 28 pixels tall in 168 (six show): one
+# chosen at a time, one typed into whose Delete removes the focused row,
+# and one choosing several (Extended: Shift and Control as Explorer's).
+$side = New-Object System.Windows.Controls.StackPanel
+$side.Margin = 16
+[void]$outer.Children.Add($side)
+function List($name, $rows, $mode, $below) {
+    $list = New-Object System.Windows.Controls.ListView
+    $A::SetName($list, $name)
+    $list.SelectionMode = $mode; $list.Width = 200; $list.Height = 168; $list.BorderThickness = 0; $list.Padding = 0
+    $list.HorizontalAlignment = 'Left'; $list.Margin = "0,0,0,$below"
+    foreach ($row in $rows) {
+        $item = New-Object System.Windows.Controls.ListViewItem
+        $item.Content = $row; $item.Height = 28; $item.Padding = 0
+        [void]$list.Items.Add($item)
+    }
+    [void]$side.Children.Add($list)
+    $list
+}
+$list = List 'Survey list' (1..30 | ForEach-Object { "Row $_" }) 'Single' 152
+$fruits = List 'Survey fruits' ('FRUITS' -split ',') 'Single' 16
+$fruits.Add_KeyDown({
+    if ($_.Key -eq 'Delete') {
+        $item = [System.Windows.Input.Keyboard]::FocusedElement
+        if ($item -is [System.Windows.Controls.ListViewItem]) { $fruits.Items.Remove($item) }
+    }
+})
+$multi = List 'Survey multi' ('FRUITS' -split ',') 'Extended' 0
 $window.Content = $outer
 function Add($control, $name, $width) {
     if ($name) { $A::SetName($control, $name) }
@@ -168,7 +215,7 @@ $app = New-Object System.Windows.Application
 
 def reference(source, text_view):
     """A reference app's script, its texts filled in (PowerShell's quoting)."""
-    return (source.replace("'ENTRY'", "'" + ENTRY + "'")
+    return (source.replace("'ENTRY'", "'" + ENTRY + "'").replace("'FRUITS'", "'" + ",".join(FRUITS) + "'")
             .replace("'TEXT_VIEW'", "'" + text_view.replace("\n", "' + \"`r`n\" + '") + "'"))
 
 
@@ -361,6 +408,30 @@ def survey(args):
                 result["list"]["steps"].append(step(k, lambda k=k: win.key(k)))
             result["list"]["list"] = find("Survey list")
             result["list"]["rows"] = [r for r in tree() if r["name"] in ("Row 1", "Row 2", "Row 30")]
+        # Each list through LIST_KEYS, from a click on its first row: the
+        # focused row and the rows chosen after each.
+        result["lists"] = {}
+        for name, first_row in (("Survey list", "Row 1"), ("Survey fruits", "Apple"), ("Survey multi", "Apple")):
+            rows = tree()
+            target = next((r for r in rows if r["name"] == name), None)
+            if target is None:
+                result["lists"][name] = dict(error="no " + name)
+                continue
+            # The list's own first row: inside its rectangle, by name.
+            left, top, width, height = target["rect"]
+            row = next((r for r in rows if r["name"] == first_row and r.get("rect")
+                        and left <= r["rect"][0] < left + width and top <= r["rect"][1] < top + height), target)
+            steps = [step("click", lambda row=row: click(row, 40))]
+            for k in LIST_KEYS[name]:
+                if k == "pause":
+                    time.sleep(1.5)
+                elif k.startswith("type "):
+                    # Letter keys, as a user types them (a search's keys
+                    # well inside its second).
+                    steps.append(step(k, lambda k=k: win.key(*k[5:], delay=.08)))
+                else:
+                    steps.append(step(k, lambda k=k: win.key(k)))
+            result["lists"][name] = dict(steps=steps)
         # Over the controls, from the password field.
         click(find("Survey password"), 20)
         settle()
@@ -422,6 +493,14 @@ def compare(zgx, other):
             if told(a) != told(b) or a.get("selections") != b.get("selections") or a.get("focused") != b.get("focused"):
                 print(f"   {a['step']}: zgx {told(a)} at {a.get('focused')} {a.get('selections')}")
                 print(f"   {' ' * len(a['step'])}  {them} {told(b)} at {b.get('focused')} {b.get('selections')}")
+    for name in LIST_KEYS:
+        print(f"\n== {name}, key by key: the focused row and the rows chosen")
+        zs, os_ = (((survey.get("lists") or {}).get(name) or {}).get("steps", []) for survey in (zgx, other))
+        for a, b in zip(zs, os_):
+            def seen(s):
+                return ((s.get("focused") or ":").split(":", 1)[1], sorted((c or ":").split(":", 1)[1] for c in s.get("chosen") or []))
+            mark = "" if seen(a) == seen(b) else "   <- differs"
+            print(f"   {a['step']:12} zgx {seen(a)}  {them} {seen(b)}{mark}")
     print("\n== keys in Survey list")
     zs, os_ = ((survey.get("list") or {}).get("steps", []) for survey in (zgx, other))
     for a, b in zip(zs, os_):
