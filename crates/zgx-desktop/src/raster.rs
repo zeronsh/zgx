@@ -1424,7 +1424,7 @@ impl Raster {
     #[allow(clippy::too_many_arguments)]
     fn shared_plain_text(
         &mut self,
-        text: &std::sync::Arc<str>,
+        text: &zgx::TextStr,
         bounds: Rect,
         clip: Rect,
         color: Color,
@@ -3495,7 +3495,7 @@ mod rest_tests {
         let mut scene = Scene::new(400., 60.);
         services.install(&mut scene);
         // Long enough that none fits what a trim keeps of text not drawn.
-        let words = |word: &str| -> std::sync::Arc<str> {
+        let words = |word: &str| -> zgx::TextStr {
             (0..300).map(|_| word).collect::<Vec<_>>().join(" ").into()
         };
         scene.append(

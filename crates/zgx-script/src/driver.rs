@@ -1001,7 +1001,7 @@ pub fn tree_lines(
         let role = s
             .map(semantic_role_name)
             .filter(|r| *r != "group" || options.all);
-        let label = s.map(|s| s.label.clone()).filter(|l| !l.is_empty());
+        let label = s.map(|s| s.label.to_string()).filter(|l| !l.is_empty());
         let text = label.or_else(|| own_text(&scene, node));
         let id = ids.get(&node).cloned();
         let shown = options.all || id.is_some() || role.is_some() || text.is_some();
@@ -1205,7 +1205,7 @@ pub fn node(
     if let Some(s) = semantics.get(node) {
         out.push(("role".into(), semantic_role_name(s).into()));
         if !s.label.is_empty() {
-            out.push(("name".into(), s.label.clone()));
+            out.push(("name".into(), s.label.to_string()));
         }
         if let Some(value) = &s.value {
             out.push(("value".into(), clip(value, 200)));
@@ -1426,7 +1426,7 @@ pub(crate) fn controls_where(
         else {
             continue;
         };
-        let name = Some(s.label.clone())
+        let name = Some(s.label.to_string())
             .filter(|label| !label.is_empty())
             .or_else(|| first_text_where(&scene, node, &foreign))
             .unwrap_or_default();

@@ -1837,7 +1837,7 @@ unsafe fn semantics_of(
     }
     let texts = [
         format!("{:?}", n.role),
-        n.label.clone(),
+        n.label.to_string(),
         n.value.clone().unwrap_or_default(),
         n.description.clone().unwrap_or_default(),
         semantics.error(node).unwrap_or_default().to_owned(),

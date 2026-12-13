@@ -97,7 +97,9 @@ pub(crate) fn mount_list_box(ui: &mut crate::widgets::Ui, root: crate::scene::No
                 typed
                     .borrow_mut()
                     .find(text, options.len(), Some(at), |index| {
-                        semantics.get(options[index]).map(|node| node.label.clone())
+                        semantics
+                            .get(options[index])
+                            .map(|node| node.label.to_string())
                     })
                     .map(|index| options[index])
             }

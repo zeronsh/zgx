@@ -8684,7 +8684,7 @@ impl FromLua for ComputedText {
 
 fn render_text(text: &Text, vm: &Vm) -> String {
     match text {
-        Text::Literal(s) => s.clone(),
+        Text::Literal(s) => s.to_string(),
         Text::Template(segments) => {
             let mut out = String::new();
             for segment in segments {
@@ -8743,7 +8743,7 @@ fn copy_text(text: &Text) -> Text {
 }
 fn lower_text(text: &Text, vm: &Rc<Vm>) -> View {
     match text {
-        Text::Literal(s) => zgx::compose::text(s.clone()),
+        Text::Literal(s) => zgx::compose::text_str(s.clone()),
         Text::Template(segments) => {
             let segments: Vec<_> = segments
                 .iter()

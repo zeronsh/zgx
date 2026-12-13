@@ -3,7 +3,6 @@
 //! a family not installed (macOS's), which shaping replaces, and the
 //! fallbacks took everything they had (a Hebrew face the digits and spaces
 //! of the system font's text).
-use std::sync::Arc;
 use zgx::text_layout::{FontFamily, FontStyle};
 
 const HEBREW: &[u8] = include_bytes!("fonts/FixedHebrew-subset.ttf");
@@ -25,7 +24,7 @@ fn a_generic_family_keeps_what_its_face_has() {
         fallbacks: [FontFamily::Named("Fixed Hebrew Test".into())].into(),
         ..Default::default()
     };
-    let text: Arc<str> = "שלום שלום".into();
+    let text: zgx::TextStr = "שלום שלום".into();
     let (places, ..) =
         zgx_gpu::plain_glyph_places(&mut fonts, &mut cache, &text, 16., &font, 1_000., 100., 1.)
             .expect("plain text");

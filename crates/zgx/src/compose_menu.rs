@@ -302,7 +302,9 @@ pub(crate) fn mount(
                 let found = search
                     .borrow_mut()
                     .find(text, items.len(), current, |index| {
-                        semantics.get(items[index]).map(|node| node.label.clone())
+                        semantics
+                            .get(items[index])
+                            .map(|node| node.label.to_string())
                     });
                 found.map(|index| items[index])
             }
