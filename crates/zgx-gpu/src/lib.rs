@@ -1995,7 +1995,7 @@ fn glyph_texture(color: bool, scale: f32) -> f32 {
 }
 /// `glyphs_of`, each glyph's run and smoothing level from `style` (given
 /// its line), placed `phase` of a pixel past their origin's whole pixel
-/// (`glyph_phase`; on Windows none); `set`, the lines' heights set
+/// (`glyph_phase`); `set`, the lines' heights set
 /// (`text::sets_lines`).
 fn styled_glyphs<'a, const FINE: bool>(
     mut glyphs: Vec<Glyph>,
@@ -2006,8 +2006,6 @@ fn styled_glyphs<'a, const FINE: bool>(
     set: bool,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> (usize, u8),
 ) -> Vec<Glyph> {
-    #[cfg(windows)]
-    let _ = phase;
     let mut baselines = text::Baselines::new(set);
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
@@ -2023,15 +2021,9 @@ fn styled_glyphs<'a, const FINE: bool>(
             // Each glyph in its subpixel place at every scale, as Chrome's
             // text is on macOS (by quarters), Linux (as fontconfig hints by
             // default) and Windows (DirectWrite's, by sixths).
-            // On Windows, cosmic-text's place and key (`WHOLE_PIXEL_GLYPHS`).
-            #[cfg(windows)]
-            let p = glyph.physical_at(scale);
-            #[cfg(windows)]
-            let (mut key, y) = (p.cache_key, p.y);
-            // Elsewhere its key made here, its quarter below: the place
+            // Its key made here, its quarter below: the place
             // across `physical` works out would be thrown away. Its row as
             // `physical_at`'s, truncated.
-            #[cfg(not(windows))]
             let (mut key, y) = (
                 cosmic_text::CacheKey {
                     font_id: glyph.font_id,
@@ -2052,9 +2044,7 @@ fn styled_glyphs<'a, const FINE: bool>(
             #[cfg(target_os = "macos")]
             let key = text::hinted_at(key, scale);
             // Its place within the pixel kept, its quarter and pixel from
-            // that (`quarter_of`), as `phase_glyphs` works them out again
-            // (on Windows, `WHOLE_PIXEL_GLYPHS` instead).
-            #[cfg(not(windows))]
+            // that (`quarter_of`), as `phase_glyphs` works them out again.
             let (key, x, local) = {
                 let at = (glyph.x + glyph.font_size * glyph.x_offset) * scale;
                 let whole = floor(at);
@@ -2064,14 +2054,11 @@ fn styled_glyphs<'a, const FINE: bool>(
                 key.x_bin = bin;
                 (key, whole + carry, local)
             };
-            #[cfg(windows)]
-            let x = p.x as f32;
             glyphs.push(Glyph {
                 key,
                 run: run_index,
                 x,
                 y: y as f32 + baseline,
-                #[cfg(not(windows))]
                 local,
             });
         }
@@ -2146,9 +2133,7 @@ struct Glyph {
     y: f32,
     /// Where it lies within its device pixel as laid out: its quarter
     /// (`x_bin`) worked out again from this and its text's place within the
-    /// pixel (`phase_glyphs`), not added to a quarter rounded already
-    /// (not on Windows: `WHOLE_PIXEL_GLYPHS`).
-    #[cfg(not(windows))]
+    /// pixel (`phase_glyphs`), not added to a quarter rounded already.
     local: f32,
 }
 /// A text's cached quad, in its own place: its box, atlas cell, colour and
@@ -2433,16 +2418,13 @@ struct Shaped {
     /// `colored` and `smoothing`, in the room `colored` left.)
     smoothed_for: u32,
     /// How far past its origin's device pixel its glyphs are placed
-    /// (`phase_glyphs`; not on Windows).
-    #[cfg(not(windows))]
+    /// (`phase_glyphs`).
     phase: f32,
     /// Where its glyphs' origin lay in device pixels when they were last
     /// placed, and its whole pixel there: a text that hasn't moved takes
     /// them again each frame rather than working them out
     /// (`glyph_phase`). Not a number before it is placed.
-    #[cfg(not(windows))]
     placed_at: f32,
-    #[cfg(not(windows))]
     placed_whole: f32,
     atlas_epoch: u64,
     last_used: u64,
@@ -2539,11 +2521,14 @@ fn mask_texels(rgba: &mut [u8], mask: &[u8], width: u32, alpha: impl Fn(u8) -> u
     }
 }
 /// A text's glyph origin in device pixels, `at`, as Chrome places its
-/// glyphs on macOS and Linux (and at a fractional scale, where a box's
-/// place falls between pixels): its place along the line kept rather than rounded to a whole
-/// pixel, each glyph then on the nearest quarter of one (Skia's subpixel
-/// glyphs). The whole pixel its glyphs are placed from, and how far past it
-/// the text lies (`phase_glyphs`).
+/// glyphs on macOS, Linux and Windows (and at a fractional scale, where a
+/// box's place falls between pixels): its place along the line kept rather
+/// than rounded to a whole pixel, each glyph then on the nearest quarter of
+/// one (Skia's subpixel glyphs; DirectWrite draws a quarter at its sixths).
+/// The whole pixel its glyphs are placed from, and how far past it the text
+/// lies (`phase_glyphs`). (On Windows a box 12.4 CSS pixels in lies 15.5
+/// device pixels in at 1.25x: rounded to 16, every glyph drew half a pixel
+/// right of Chrome's.)
 ///
 /// Its place first to the nearest 64th of a pixel, as Blink's layout keeps
 /// places (`LayoutUnit`): a sum landing a hair short of a quarter's edge
@@ -2553,7 +2538,6 @@ fn mask_texels(rgba: &mut [u8], mask: &[u8], width: u32, alpha: impl Fn(u8) -> u
 /// conversion (no call into libm, which x86-64's baseline would take for
 /// `floor`), as every drawn text works it out each frame. Past 2^30 64ths
 /// (16M pixels), and NaN, as it is.
-#[cfg(not(windows))]
 fn glyph_phase(at: f32) -> (f32, f32) {
     let units = at * 64. + 0.5;
     if units.abs() < 1_073_741_824. {
@@ -2569,7 +2553,6 @@ fn glyph_phase(at: f32) -> (f32, f32) {
 /// `x.floor()` in two conversions and a compare, not a call into libm
 /// (x86-64's baseline has no rounding instruction): each glyph's pixel as
 /// a text is shaped (`styled_glyphs`). Past 2^23 a float is whole already.
-#[cfg(not(windows))]
 #[inline]
 fn floor(x: f32) -> f32 {
     if x.abs() < 8_388_608. {
@@ -2580,7 +2563,7 @@ fn floor(x: f32) -> f32 {
         x
     }
 }
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 mod glyph_phase_tests {
     use super::*;
 
@@ -2619,7 +2602,6 @@ mod glyph_phase_tests {
 /// its origin's: the pixels it moves on by and its quarter within the
 /// pixel, the nearest (Skia rounds a glyph's position so for its subpixel
 /// bin, as cosmic-text bins it).
-#[cfg(not(windows))]
 #[inline]
 fn quarter_of(local: f32, phase: f32) -> (f32, cosmic_text::SubpixelBin) {
     use cosmic_text::SubpixelBin;
@@ -2636,20 +2618,16 @@ fn quarter_of(local: f32, phase: f32) -> (f32, cosmic_text::SubpixelBin) {
 /// Where a renderer of its own (the desktop raster, a canvas picture) draws
 /// a text whose glyph origin is `at` device pixels, as this one does: the
 /// whole pixel its glyphs are placed from, and how far past it they lie
-/// (`glyph_phase`; on Windows none), for `plain_glyph_places` and
+/// (`glyph_phase`), for `plain_glyph_places` and
 /// `rich_glyph_places`.
 #[doc(hidden)]
 #[inline]
 pub fn text_origin(at: f32) -> (f32, f32) {
-    #[cfg(not(windows))]
-    return glyph_phase(at);
-    #[cfg(windows)]
-    (at.round(), 0.)
+    glyph_phase(at)
 }
 /// `glyphs`, laid out `from` past their origin's pixel, placed `phase`
 /// past it: each one's quarter and pixel worked out again from
 /// where it lies (`quarter_of`).
-#[cfg(not(windows))]
 fn shift_glyphs(glyphs: &mut [Glyph], from: f32, phase: f32) {
     for glyph in glyphs {
         let (was, _) = quarter_of(glyph.local, from);
@@ -2661,7 +2639,6 @@ fn shift_glyphs(glyphs: &mut [Glyph], from: f32, phase: f32) {
 /// Place `shaped`'s glyphs `phase` of a pixel past their origin's
 /// whole pixel (`glyph_phase`), unless they are already. Its quads then
 /// hold other glyphs, placed again from the new ones.
-#[cfg(not(windows))]
 fn phase_glyphs(shaped: &mut Shaped, at: f32, whole: f32, phase: f32) {
     shaped.placed_at = at;
     shaped.placed_whole = whole;
@@ -6622,15 +6599,12 @@ macro_rules! text_arm {
         // Where it lies in device pixels; a text that hasn't moved takes
         // its place from its shape (`placed_at`). In a layer turned and
         // rasterized finer, as laid out (`on_fine_grid`).
-        #[cfg(not(windows))]
         let at = match CURVES && $this.fine > 1. {
             false => ($bounds.x + inset) * $this.scale,
             true => f32::NAN,
         };
-        #[cfg(not(windows))]
         let mut placed = None;
         let stale = $this.shapes.get_mut(&$item.id).is_none_or(|shaped| {
-            #[cfg(not(windows))]
             if shaped.placed_at == at {
                 placed = Some((shaped.placed_whole, shaped.phase));
             }
@@ -6662,18 +6636,13 @@ macro_rules! text_arm {
                 || shaped.scale != $this.scale
         });
         // Its glyphs' origin: its whole device pixel, and how far past it
-        // the glyphs are laid out (`glyph_phase`; on Windows on a whole
-        // pixel, `WHOLE_PIXEL_GLYPHS`).
-        #[cfg(not(windows))]
+        // the glyphs are laid out (`glyph_phase`).
         let moved = placed.is_none();
-        #[cfg(not(windows))]
         let (glyph_whole, phase) = match placed {
             Some(placed) => placed,
             None if at.is_nan() => (0., 0.),
             None => glyph_phase(at),
         };
-        #[cfg(windows)]
-        let phase = 0.;
         // A shape made this frame, held here until placed: into
         // the map once, not in and out again to place it.
         let mut fresh = None;
@@ -6696,7 +6665,6 @@ macro_rules! text_arm {
         // Shaped now, its glyphs are laid out at `phase`; a twin's or a
         // kept shape's are placed so where it is taken (`phase_glyphs`), not
         // looked up again here.
-        #[cfg(not(windows))]
         if let Some(shaped) = fresh.as_mut() {
             phase_glyphs(shaped, at, glyph_whole, phase);
         }
@@ -6707,12 +6675,8 @@ macro_rules! text_arm {
         // (`phase` none).
         let (x, y, glyph_x) = match CURVES && $this.fine > 1. {
             false => {
-                // On Windows, on a whole pixel (`WHOLE_PIXEL_GLYPHS`).
-                #[cfg(windows)]
-                let glyph_x = snap($bounds.x + inset);
-                // Elsewhere within the pixel by quarters, as Chrome
-                // places it (`glyph_phase`).
-                #[cfg(not(windows))]
+                // Within the pixel by quarters, as Chrome places it
+                // (`glyph_phase`).
                 let glyph_x = glyph_whole / $this.scale;
                 let (x, y) = match $this.root_on_pixels {
                     Some(at) if $this.layer_root == Some($item.id) => at,
@@ -6945,7 +6909,6 @@ macro_rules! text_arm {
             && {
                 // Placed where it now lies first, if it moved: a new phase
                 // makes its quads again (`phase_glyphs`).
-                #[cfg(not(windows))]
                 if moved {
                     phase_glyphs(shaped, at, glyph_whole, phase);
                 }
@@ -6963,7 +6926,6 @@ macro_rules! text_arm {
                     #[allow(unused_mut)]
                     let mut shaped = $this.shapes.remove(&$item.id).unwrap();
                     $this.shaped_bytes -= shaped.bytes();
-                    #[cfg(not(windows))]
                     if moved {
                         phase_glyphs(&mut shaped, at, glyph_whole, phase);
                     }
@@ -12437,7 +12399,6 @@ impl GpuRenderer {
         );
         // (A twin's glyphs are laid out at its phase, placed at this text's
         // as it is placed: `phase_glyphs`.)
-        #[cfg(not(windows))]
         let mut twin_phase = phase;
         let twin = content
             .and_then(|content| self.shaped_like.get(&content))
@@ -12455,7 +12416,6 @@ impl GpuRenderer {
             .map(|twin| {
                 spare_glyphs.extend_from_slice(&twin.glyphs);
                 twin_smoothing = (twin.smoothing, twin.smoothed_for);
-                #[cfg(not(windows))]
                 {
                     twin_phase = twin.phase;
                 }
@@ -12577,11 +12537,8 @@ impl GpuRenderer {
             colored: twin_colored,
             smoothing: twin_smoothing.0,
             smoothed_for: twin_smoothing.1,
-            #[cfg(not(windows))]
             phase: twin_phase,
-            #[cfg(not(windows))]
             placed_at: f32::NAN,
-            #[cfg(not(windows))]
             placed_whole: 0.,
             atlas_epoch: epoch.unwrap_or(0),
             last_used: self.frame,
@@ -28034,7 +27991,6 @@ mod atlas_glyph_errors_tests {
                     run: 0,
                     x: 0.,
                     y,
-                    #[cfg(not(windows))]
                     local: 0.,
                 })
                 .collect(),
@@ -28042,11 +27998,8 @@ mod atlas_glyph_errors_tests {
             colored: false,
             smoothing: UNKEYED,
             smoothed_for: 0,
-            #[cfg(not(windows))]
             phase: 0.,
-            #[cfg(not(windows))]
             placed_at: f32::NAN,
-            #[cfg(not(windows))]
             placed_whole: 0.,
             atlas_epoch: 0,
             last_used: 0,
