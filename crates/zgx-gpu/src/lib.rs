@@ -2887,13 +2887,25 @@ struct Placed {
 }
 impl Placed {
     /// `grid`, where it lands each texel of a raster at `scale` on a pixel
-    /// of its own: scaled alike both ways by as much, not turned or skewed.
-    fn aligned(&self, scale: f32) -> Option<zgx::affine::Affine> {
+    /// of its own along the axes it is scaled by as much (`Aligned`): not
+    /// turned or skewed, and one way at least. Scaled more one way than the
+    /// other (`scale(1.3, 0.7)`), it rasterizes at the larger, which puts
+    /// its texels on pixels along that axis alone.
+    fn aligned(&self, scale: f32) -> Option<Aligned> {
         let grid = self.grid;
         let near = |v: f32| (v.abs() - scale).abs() <= scale * 1e-4;
         let level = |v: f32| v.abs() <= scale * 1e-6;
-        (near(grid.a) && near(grid.d) && level(grid.b) && level(grid.c)).then_some(grid)
+        let (x, y) = (near(grid.a), near(grid.d));
+        (level(grid.b) && level(grid.c) && (x || y)).then_some(Aligned { grid, x, y })
     }
+}
+/// A layer's grid (`Placed::aligned`), and the axes along which its texels
+/// land on pixels of their own.
+#[derive(Clone, Copy)]
+struct Aligned {
+    grid: zgx::affine::Affine,
+    x: bool,
+    y: bool,
 }
 /// Whether `inner` lies within `outer`.
 fn within(outer: Rect, inner: Rect) -> bool {
@@ -9675,7 +9687,7 @@ impl GpuRenderer {
         let aligned_scale =
             ((magnifying || shrunk) && !exact && !moving).then_some(self.scale * factor);
         let off_pixels = |cache: &LayerCache| {
-            let Some(grid) =
+            let Some(aligned) =
                 aligned_scale.and_then(|scale| placed.and_then(|placed| placed.aligned(scale)))
             else {
                 return false;
@@ -9684,8 +9696,9 @@ impl GpuRenderer {
                 cache.bounds.x + root.x - cache.root_origin.0,
                 cache.bounds.y + root.y - cache.root_origin.1,
             );
-            let (px, py) = grid.point(corner.0, corner.1);
-            (px - px.round()).abs() > 1e-3 || (py - py.round()).abs() > 1e-3
+            let (px, py) = aligned.grid.point(corner.0, corner.1);
+            (aligned.x && (px - px.round()).abs() > 1e-3)
+                || (aligned.y && (py - py.round()).abs() > 1e-3)
         };
         if let Some(cache) = self.layers.get_mut(&id)
             && cache.revision == revision
@@ -9826,7 +9839,7 @@ impl GpuRenderer {
                 on_grid(bounds.x, root.x, phase.0),
                 on_grid(bounds.y, root.y, phase.1),
             ),
-            (false, Some(grid)) => {
+            (false, Some(Aligned { grid, x, y })) => {
                 // Back from the texel corner to the pixel corner before it.
                 let back = |at: f32, by: f32| {
                     let fraction = match by > 0. {
@@ -9836,7 +9849,22 @@ impl GpuRenderer {
                     fraction / by.abs()
                 };
                 let (px, py) = grid.point(bounds.x, bounds.y);
-                (bounds.x - back(px, grid.a), bounds.y - back(py, grid.d))
+                // An axis it isn't scaled along by as much: as it would be
+                // aligned along neither.
+                let other = |edge: f32, from: f32, phase: f32| match magnifying {
+                    true => on_grid(edge, from, phase),
+                    false => edge,
+                };
+                (
+                    match x {
+                        true => bounds.x - back(px, grid.a),
+                        false => other(bounds.x, root.x, phase.0),
+                    },
+                    match y {
+                        true => bounds.y - back(py, grid.d),
+                        false => other(bounds.y, root.y, phase.1),
+                    },
+                )
             }
             // Else counted from its box's corner too, which pixel snapping
             // puts on a pixel: it composites on whole pixels, as Chrome's
