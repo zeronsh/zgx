@@ -13255,6 +13255,9 @@ impl Scene {
             false => rect.map(quantized),
         }
     }
+    /// Out of line: `flush` takes it at a dozen places, each a rare path
+    /// that its loop over dirty nodes would otherwise carry.
+    #[inline(never)]
     fn add_damage(&mut self, rect: Rect) {
         self.add_damage_as::<false>(rect);
     }
@@ -20749,15 +20752,52 @@ fn clip_axes(style: &Style) -> (bool, bool) {
         options.and_then(|o| o.clip_y).unwrap_or(style.clip),
     )
 }
-/// `rect` with its edges out to whole points (see `Scene::add_damage`).
+/// `rect` with its edges out to whole points (see `Scene::add_damage`):
+/// its near edges floored, its far ones ceiled as `-floor(-v)`, the four at
+/// once (`floored`).
 #[inline(always)]
 fn quantized(rect: Rect) -> Rect {
-    Rect::new(
-        rect.x.floor(),
-        rect.y.floor(),
-        (rect.x + rect.width).ceil() - rect.x.floor(),
-        (rect.y + rect.height).ceil() - rect.y.floor(),
-    )
+    let [x, y, right, bottom] = floored([
+        rect.x,
+        rect.y,
+        -(rect.x + rect.width),
+        -(rect.y + rect.height),
+    ]);
+    Rect::new(x, y, -right - x, -bottom - y)
+}
+/// Each of `v` floored, equal to `f32::floor` (if not in a zero's sign:
+/// -0.5 to 0 here, -0 there; an edge either way). On x86-64's baseline,
+/// where `floor` is a call into libm (damage quantizes four edges a
+/// rectangle: a terminal's frame, thousands), the four in SSE2 at once:
+/// truncated, one down where that rose above; from 2^23 on (and NaN and
+/// the infinities) as they are, whole already.
+#[cfg(all(target_arch = "x86_64", not(target_feature = "sse4.1")))]
+#[inline(always)]
+fn floored(v: [f32; 4]) -> [f32; 4] {
+    use core::arch::x86_64::*;
+    // SAFETY: SSE2 is x86-64's baseline: every x86-64 processor has it.
+    // `__m128` is 16 bytes, as four `f32`s are, every bit pattern of each
+    // valid.
+    unsafe {
+        let value = _mm_setr_ps(v[0], v[1], v[2], v[3]);
+        let whole = _mm_cvttps_epi32(value);
+        let above = _mm_cmpgt_ps(_mm_cvtepi32_ps(whole), value);
+        // A mask is -1: the step down.
+        let floor = _mm_cvtepi32_ps(_mm_add_epi32(whole, _mm_castps_si128(above)));
+        // No comparison holds for NaN: it is kept.
+        let small = _mm_cmplt_ps(
+            _mm_andnot_ps(_mm_set1_ps(-0.), value),
+            _mm_set1_ps(8_388_608.),
+        );
+        let out = _mm_or_ps(_mm_and_ps(small, floor), _mm_andnot_ps(small, value));
+        core::mem::transmute::<__m128, [f32; 4]>(out)
+    }
+}
+/// `floored` where `floor` is an instruction.
+#[cfg(not(all(target_arch = "x86_64", not(target_feature = "sse4.1"))))]
+#[inline(always)]
+fn floored(v: [f32; 4]) -> [f32; 4] {
+    v.map(f32::floor)
 }
 /// Whether `node` has never held a child: its list has no room, so the
 /// first one appended grows it (`append_as`), where a translucent parent
@@ -21464,6 +21504,76 @@ impl<'a> Iterator for PaintIter<'a> {
 
 #[cfg(test)]
 mod tests {
+    /// `floored` equals libm's `floor`, and `quantized` rounds a rectangle's
+    /// edges as `floor` and `ceil` do: either side of zero, at and past
+    /// 2^23, at the last fraction below a whole, and at NaN and the
+    /// infinities.
+    #[test]
+    fn quantized_edges_are_libms_floor_and_ceil() {
+        use super::{Rect, floored, quantized};
+        let mut values = vec![
+            0.,
+            -0.,
+            0.5,
+            -0.5,
+            1.,
+            -1.,
+            f32::MIN_POSITIVE,
+            -f32::MIN_POSITIVE,
+            8_388_607.5,
+            -8_388_607.5,
+            8_388_608.,
+            -8_388_608.,
+            16_777_217.,
+            f32::MAX,
+            f32::MIN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+        for i in -2000..2000 {
+            let v = i as f32 / 16.;
+            values.extend([v, v + 0.01, f32::from_bits(v.to_bits() + 1), v - 0.01]);
+        }
+        values.extend([1., 7., 100., 4096., 1e6].map(|v: f32| f32::from_bits(v.to_bits() - 1)));
+        let same = |a: f32, b: f32| a == b || a.is_nan() && b.is_nan();
+        for (i, &v) in values.iter().enumerate() {
+            // Each lane on its own: its neighbours some other value.
+            let others = [values[(i + 1) % values.len()], -v, values[i / 2]];
+            for lane in 0..4 {
+                let mut four = [0.; 4];
+                four[lane] = v;
+                for (at, other) in (0..4).filter(|&at| at != lane).zip(others) {
+                    four[at] = other;
+                }
+                let floor = floored(four);
+                for at in 0..4 {
+                    assert!(
+                        same(floor[at], four[at].floor()),
+                        "floor {:?}: {:?}",
+                        four[at],
+                        floor[at]
+                    );
+                }
+            }
+            let size = values[(i * 7 + 3) % values.len()].abs();
+            let rect = Rect::new(v, -v, size, v.abs());
+            let (x, y) = (rect.x.floor(), rect.y.floor());
+            let libm = [
+                x,
+                y,
+                (rect.x + rect.width).ceil() - x,
+                (rect.y + rect.height).ceil() - y,
+            ];
+            let out = quantized(rect);
+            for (got, want) in [out.x, out.y, out.width, out.height].into_iter().zip(libm) {
+                assert!(
+                    same(got, want),
+                    "quantized {rect:?}: {out:?}, libm {libm:?}"
+                );
+            }
+        }
+    }
     /// `snap_box` rounds each edge as `floor(v * scale + 0.5)` would,
     /// without the call: below zero, at halves (up, as Blink rounds), on
     /// whole pixels, at 1x and 2x.
