@@ -2491,7 +2491,11 @@ fn draw_label(
         size.1,
         &label.text.font,
         zoom * fine,
-        fine,
+        // Drawn finer than it shows: laid out at the zoom it shows at.
+        match fine != 1. {
+            true => zoom,
+            false => 0.,
+        },
         label.text.color,
         phase,
     );
@@ -2746,14 +2750,14 @@ fn rasterize_scaled(
     height: f32,
     font: &zgx::text_layout::FontStyle,
     scale: f32,
-    fine: f32,
+    shown: f32,
     color: zgx::scene::Color,
     phase: u8,
 ) -> Vec<(i32, i32, Arc<cosmic_text::SwashImage>)> {
     // Laid out in points once, placed at this scale each time.
     let lines = raster.layout(text, size, width, height, font);
     let runs = crate::text::LaidRuns::new(&lines);
-    let glyphs = crate::styled_glyphs::<true>(Vec::new(), runs, scale, fine, |_, _| 0);
+    let glyphs = crate::styled_glyphs::<true>(Vec::new(), runs, scale, shown, |_, _| 0);
     let smoothing = crate::text::smoothing(color);
     glyphs
         .into_iter()

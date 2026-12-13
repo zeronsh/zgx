@@ -1314,6 +1314,84 @@ fn a_still_shrunk_layers_edges_are_covered_once() {
     assert!(row[3] >= 250, "{row:?}");
 }
 
+/// Text in a still layer shown smaller has its baseline where Chrome's
+/// goes: laid out on a whole pixel at the window's scale, then scaled and
+/// put on a pixel, not laid out on a pixel of the smaller scale (18
+/// points at 0.9 on a display of 2×: a pixel higher). The window's scale
+/// as it is: 16 point Geist's normal line is 31 pixels at 1.5×, with no
+/// leading over its ascent and descent there, but a pixel less above its
+/// baseline at 1.35 over 0.9 in f32 (1.4999999), floored.
+#[test]
+fn text_shown_smaller_keeps_its_baseline_where_it_is_laid_out() {
+    let _gpu_fixture = gpu_fixture();
+    const GEIST: &[u8] = include_bytes!("fonts/GeistVariable-subset.ttf");
+    // The last row its glyphs ink at `window`, drawn at `shown` about its
+    // box's corner, in Geist or the default face.
+    let last_row = |window: f32, shown: f32, size: f32, geist: bool| {
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.set_scale_factor(window);
+        let mut scene = Scene::new(SIZE as f32 / window, SIZE as f32 / window);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        // As a window's host does: its lines' normal height in its pixels.
+        scene.set_pixel_scale(window);
+        let card = label(&mut scene, 10., 10., (60., 24.), size);
+        let text = scene.children(card)[0];
+        scene.set_kind(
+            text,
+            NodeKind::Text {
+                text: "HH".into(),
+                color: Color(255, 255, 255, 255),
+                font_size: size,
+            },
+        );
+        if geist {
+            zgx_gpu::text::FontData::new(GEIST.to_vec())
+                .unwrap()
+                .install(&mut gpu.text_system().borrow_mut());
+            scene.set_font(
+                text,
+                zgx::text_layout::FontStyle {
+                    family: zgx::text_layout::FontFamily::Named("Geist".into()),
+                    ..Default::default()
+                },
+            );
+        }
+        if shown != 1. {
+            scene.set_local_transform(
+                card,
+                LocalTransform {
+                    origin: (0., 0.),
+                    ..scaled(shown)
+                },
+            );
+        }
+        let damage = scene.flush().damage;
+        gpu.render(&scene, &damage).unwrap();
+        let a = alphas(&gpu.readback().unwrap());
+        (0..SIZE)
+            .rev()
+            .find(|y| (0..SIZE).any(|x| a[(y * SIZE + x) as usize] > 127))
+            .expect("inked")
+    };
+    // Those where the two roundings part.
+    for (window, size, shown, geist) in [
+        (2., 18., 0.9, false),
+        (2., 18., 0.7, false),
+        (2., 12., 0.8, false),
+        (1.5, 16., 0.9, true),
+    ] {
+        // Its box's corner at 10 points; its baseline the row after its ink.
+        let corner = 10. * window;
+        let laid = last_row(window, 1., size, geist) + 1 - corner as u32;
+        let expected = (corner + laid as f32 * shown).round() as u32 - 1;
+        assert_eq!(
+            last_row(window, shown, size, geist),
+            expected,
+            "{size} at {shown} at {window}x: laid out {laid} below its box"
+        );
+    }
+}
+
 /// Shrinking, a layer keeps to √2 steps, drawn once per step it crosses;
 /// held still, it is drawn once more at its scale exactly, then kept.
 #[test]
