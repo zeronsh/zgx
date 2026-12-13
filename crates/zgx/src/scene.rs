@@ -1252,15 +1252,17 @@ impl Effects {
     /// filters a group: applied to each primitive before they blend (as a
     /// filter keeping colours in range is, exactly), a translucent one over
     /// another would clamp apart from it and its overlap show.
-    #[inline]
     pub fn paints_layer(&self) -> bool {
-        self.layer_filters() != 0
+        self.filter_blur > 0. || self.brightness > 1. || self.contrast > 1. || self.saturate > 1.
     }
     /// The filters that paint it as a layer (`paints_layer`), a bit each:
-    /// content blur, brightness, contrast, saturation. A node keeps them
-    /// (`Node::FILTERS`), and an effects write compares them with its own
-    /// (`Scene::filter_changing`), an animation's every frame: on x86-64
-    /// (SSE2, its baseline) the four at once.
+    /// content blur, brightness, contrast, saturation, of effects a writer
+    /// made finite (`finite_effects`: none is NaN, which this would count
+    /// as past its identity). A node keeps them (`Node::FILTERS`), and an
+    /// effects write compares them with its own (`Scene::filter_changing`),
+    /// an animation's every frame: on x86-64 (SSE2, its baseline) the four
+    /// at once, against their identities in memory (not past them: no
+    /// register loaded with them first).
     #[inline]
     pub(crate) fn layer_filters(&self) -> u8 {
         #[cfg(target_arch = "x86_64")]
@@ -1274,7 +1276,7 @@ impl Effects {
                     self.contrast,
                     self.saturate,
                 );
-                _mm_movemask_ps(_mm_cmpgt_ps(filters, _mm_setr_ps(0., 1., 1., 1.))) as u8
+                _mm_movemask_ps(_mm_cmpnle_ps(filters, _mm_setr_ps(0., 1., 1., 1.))) as u8
             }
         }
         #[cfg(not(target_arch = "x86_64"))]
@@ -22031,11 +22033,13 @@ mod tests {
         }
     }
 
-    /// `Effects::paints_layer` (four compared at once on x86-64) says what
-    /// its rule does: a content blur, or brightness, contrast or saturation
-    /// past 1, each alone or with the others, at and around their ends.
+    /// `Effects::layer_filters` (four compared at once on x86-64) says of
+    /// effects made finite, as every writer makes them, what
+    /// `paints_layer`'s rule does of each filter: a content blur, or
+    /// brightness, contrast or saturation past 1, each alone or with the
+    /// others, at and around their ends.
     #[test]
-    fn paints_layer_is_its_rule() {
+    fn layer_filters_are_paints_layers_rule() {
         let values = [
             -1.,
             -0.,
@@ -22062,9 +22066,16 @@ mod tests {
                         };
                         let rule = blur > 0. || b > 1. || c > 1. || s > 1.;
                         assert_eq!(effects.paints_layer(), rule, "{effects:?}");
-                        let bits = [blur > 0., b > 1., c > 1., s > 1.];
+                        let e = finite_effects(effects);
+                        let bits = [
+                            e.filter_blur > 0.,
+                            e.brightness > 1.,
+                            e.contrast > 1.,
+                            e.saturate > 1.,
+                        ];
                         let filters = (0..4).fold(0, |all, i| all | u8::from(bits[i]) << i);
-                        assert_eq!(effects.layer_filters(), filters, "{effects:?}");
+                        assert_eq!(e.layer_filters(), filters, "{e:?}");
+                        assert_eq!(e.paints_layer(), filters != 0, "{e:?}");
                     }
                 }
             }
