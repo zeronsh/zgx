@@ -924,19 +924,23 @@ fn a_box_takes_its_background_boxes() {
     assert!(laid[2].is_none(), "unset: CSS's defaults, a plain fill");
 }
 
-/// `bg_size`, `bg_position` and `bg_repeat` read CSS's syntax and lay a
-/// gradient's tiles; a value CSS wouldn't take leaves CSS's default.
+/// `bg_size`, `bg_position`, `bg_repeat` and `bg_attachment` read CSS's
+/// syntax and lay a gradient's tiles; a value CSS wouldn't take leaves
+/// CSS's default.
 #[test]
 fn a_box_lays_its_background_tiles() {
     use zgx::decoration::{
-        Background, BackgroundPosition, BackgroundRepeat, BackgroundSize, LayerLength, Repeat,
+        Background, BackgroundAttachment, BackgroundPosition, BackgroundRepeat, BackgroundSize,
+        LayerLength, Repeat,
     };
     let mut h = Harness::inline(
         r##"return ui.column {
             ui.div { id = "tiled", w = 40, h = 40, gradient = { "#f00", "#00f" },
-                bg_size = "10px 50%", bg_position = "right 4px bottom", bg_repeat = "space" },
+                bg_size = "10px 50%", bg_position = "right 4px bottom", bg_repeat = "space",
+                bg_attachment = "fixed" },
             ui.div { id = "odd", w = 40, h = 40, gradient = { "#f00", "#00f" },
-                bg_size = "10px", bg_position = "sideways", bg_repeat = "tile" } }"##,
+                bg_size = "10px", bg_position = "sideways", bg_repeat = "tile",
+                bg_attachment = "pinned" } }"##,
     );
     h.ui.prepare_frame();
     let ids = ["tiled", "odd"].map(|id| h.find(id).unwrap());
@@ -966,6 +970,7 @@ fn a_box_lays_its_background_tiles() {
             y: Repeat::Space
         }
     );
+    assert_eq!(tiled.attachment, BackgroundAttachment::Fixed);
     let odd = layer(ids[1]);
     assert_eq!(
         odd.size,
@@ -973,6 +978,7 @@ fn a_box_lays_its_background_tiles() {
     );
     assert_eq!(odd.position, BackgroundPosition::default());
     assert_eq!(odd.repeat, BackgroundRepeat::default());
+    assert_eq!(odd.attachment, BackgroundAttachment::Scroll);
 }
 
 /// `bg_layers` lowers a list of tables onto the box's layers, the first on
@@ -1300,6 +1306,105 @@ fn mask_image_takes_css_masks() {
         (alpha(&h, ids[0], 3, 5), alpha(&h, ids[0], 3, 15)),
         (0, 255)
     );
+}
+
+/// A `mask_image` a node's variants give it masks it as its own does,
+/// chosen once or by a state.
+#[test]
+fn a_variants_mask_image_masks_the_node() {
+    let mut h = Harness::inline(
+        r##"local masked = ui.variants {
+            base = { w = 40, h = 20, bg = "#fff" },
+            variants = { cut = {
+                half = { mask_image = "linear-gradient(to right, #000 50%, transparent 50%)" },
+                whole = {},
+            } },
+            defaults = { cut = "whole" },
+        }
+        local cut = ui.state("cut", "whole")
+        return ui.column {
+            ui.div { id = "fixed", variants = masked { cut = "half" } },
+            ui.div { id = "chosen", variants = masked { cut = cut } },
+            ui.div { id = "plain", variants = masked },
+            ui.button { id = "cut", on_click = function() cut:set("half") end } }"##,
+    );
+    assert!(h.error().is_none(), "{:?}", h.error());
+    h.ui.prepare_frame();
+    h.ui.scene.borrow_mut().flush();
+    let ids = ["fixed", "chosen", "plain"].map(|id| h.find(id).unwrap());
+    let alpha = |h: &Harness, id, x: usize| {
+        let scene = h.ui.scene.borrow();
+        let mask = scene.mask(id)?;
+        let w = mask.image.width() as usize;
+        Some(mask.image.pixels()[(10 * w + x) * 4 + 3])
+    };
+    assert_eq!(
+        (alpha(&h, ids[0], 5), alpha(&h, ids[0], 35)),
+        (Some(255), Some(0))
+    );
+    assert_eq!(alpha(&h, ids[1], 5), None, "not cut yet");
+    assert_eq!(alpha(&h, ids[2], 5), None);
+    h.click("cut");
+    h.ui.prepare_frame();
+    h.ui.scene.borrow_mut().flush();
+    assert_eq!(
+        (alpha(&h, ids[1], 5), alpha(&h, ids[1], 35)),
+        (Some(255), Some(0))
+    );
+}
+
+/// A `mask_image` given before a `bg_image` keeps both: the mask marks
+/// the node as background layers do, and its image is still found.
+#[test]
+fn a_mask_before_a_background_image_keeps_both() {
+    // In a Luau string, so `/` even on Windows (a `\` would escape).
+    let png = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/images/components.png"
+    )
+    .replace('\\', "/");
+    let mut h = Harness::inline(&format!(
+        r##"return ui.div {{ id = "d", w = 40, h = 20,
+            mask_image = "linear-gradient(to right, #000 50%, transparent 50%)",
+            bg_image = "{png}" }}"##
+    ));
+    for _ in 0..10 {
+        h.frame();
+    }
+    h.ui.scene.borrow_mut().flush();
+    let node = h.find("d").unwrap();
+    let scene = h.ui.scene.borrow();
+    assert!(scene.mask(node).is_some(), "the mask");
+    let text = format!("{:?}", scene.kind(node));
+    assert!(text.contains("Image {"), "the background image: {text}");
+}
+
+/// `isolation` takes CSS's `isolation`: "isolate" isolates the box (as
+/// `layer = true`), "auto" doesn't, other text leaves it. Following a
+/// state, it changes with it.
+#[test]
+fn isolation_takes_css_isolation() {
+    let mut h = Harness::inline(
+        r##"local i = ui.state("i", "isolate")
+        return ui.column {
+            ui.div { id = "isolated", w = 40, h = 40, isolation = "isolate" },
+            ui.div { id = "auto", w = 40, h = 40, isolation = "auto" },
+            ui.div { id = "unread", w = 40, h = 40, isolation = "group" },
+            ui.div { id = "followed", w = 40, h = 40, isolation = i },
+            ui.button { id = "swap", on_click = function() i:set("auto") end } }"##,
+    );
+    h.ui.prepare_frame();
+    h.ui.scene.borrow_mut().flush();
+    let ids = ["isolated", "auto", "unread", "followed"].map(|id| h.find(id).unwrap());
+    {
+        let scene = h.ui.scene.borrow();
+        let isolated = ids.map(|id| scene.is_isolated(id));
+        assert_eq!(isolated, [true, false, false, true]);
+    }
+    h.click("swap");
+    h.ui.prepare_frame();
+    h.ui.scene.borrow_mut().flush();
+    assert!(!h.ui.scene.borrow().is_isolated(ids[3]));
 }
 
 /// `text_gradient` and `text_radial` fill text with a gradient; text

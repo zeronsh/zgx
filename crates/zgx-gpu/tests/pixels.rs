@@ -414,7 +414,9 @@ fn thousand_streaming_frames_keep_caches_bounded_and_reuse_vertices() {
         let c = gpu.debug_cache_stats();
         assert!(c.shaped_nodes <= 2);
         assert!(c.shaped_bytes <= 8 * 1024 * 1024);
-        assert_eq!(c.swash_images, 0);
+        // Glyphs' coverage kept for their other classes (white and red text
+        // on Windows and Linux: `text::glyph_coverage`), at most 1024.
+        assert!(c.swash_images <= 1024, "{} kept", c.swash_images);
         assert_eq!(c.swash_outlines, 0);
         assert!(
             c.vertex_buffers <= 4,

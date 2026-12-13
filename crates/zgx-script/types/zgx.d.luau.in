@@ -673,6 +673,7 @@ export type BackgroundLayer = {
 	bg_size: string?,
 	bg_position: string?,
 	bg_repeat: string?,
+	bg_attachment: ("scroll" | "fixed" | "local")?,
 }
 
 export type Direction = "row" | "row_reverse" | "column" | "column_reverse"
@@ -686,6 +687,8 @@ export type TextAlign = "start" | "end" | "left" | "center" | "right"
 -- "mono" (or "monospace"), "sans" ("sans-serif"), "serif", or a family name.
 -- A family name, or a font token (`FontToken`).
 export type Font = string
+-- CSS's `isolation`: "isolate" makes the node a group of its own.
+export type Isolation = "auto" | "isolate"
 -- How a node mixes with what lies beneath it: CSS `mix-blend-mode`.
 export type BlendMode =
 	"normal"
@@ -2423,6 +2426,9 @@ export type Styles = {
 	mask_repeat: string?,
 	-- Mixes the node with what lies beneath it (CSS `mix-blend-mode`).
 	blend: BlendMode?,
+	-- CSS's `isolation`: "isolate" paints the subtree as one group, which
+	-- a blended node inside mixes within (as `layer = true`).
+	isolation: Isolation?,
 	blur: number?,
 	backdrop_blur: Num?,
 	fade: Pair?,
@@ -2464,6 +2470,11 @@ export type Styles = {
 	bg_size: string?,
 	bg_position: string?,
 	bg_repeat: string?,
+	-- What its gradient or image is laid over as things scroll (CSS's
+	-- background-attachment): "scroll", its box, moving with it (the
+	-- default); "fixed", the window, so it stays put as the box scrolls
+	-- past; "local", a scroll view's content, scrolling with it.
+	bg_attachment: ("scroll" | "fixed" | "local")?,
 	-- Its background as CSS's list of layers, the first on top, over `bg`
 	-- (cut to the last one's clip); it replaces `gradient` and `bg_image`.
 	bg_layers: { BackgroundLayer }?,
@@ -2704,6 +2715,7 @@ export type StyleProps = {
 	mask_position: Reactive<string>?,
 	mask_repeat: Reactive<string>?,
 	blend: Reactive<BlendMode>?,
+	isolation: Reactive<Isolation>?,
 	blur: Reactive<number>?,
 	backdrop_blur: Reactive<Num>?,
 	fade: Reactive<Pair>?,
@@ -2724,6 +2736,7 @@ export type StyleProps = {
 	bg_size: Reactive<string>?,
 	bg_position: Reactive<string>?,
 	bg_repeat: Reactive<string>?,
+	bg_attachment: Reactive<"scroll" | "fixed" | "local">?,
 	bg_layers: Reactive<{ BackgroundLayer }>?,
 	border_image: Reactive<string | Bitmap | Gradient>?,
 	border_image_slice: Reactive<string>?,

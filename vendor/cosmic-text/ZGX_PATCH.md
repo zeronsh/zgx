@@ -547,7 +547,7 @@ is forgotten in `db_mut`. zgx-text's `line_pitch_is_the_fonts_own`,
 `line_pitch_on_macos_is_chromes` check them.
 
 
-## A line's strut (zgx-cosmic-text 0.19.16)
+## A line's strut (zgx-cosmic-text 0.20.0)
 
 `LayoutRunIter::last_strut`: the ascent, descent and line height of the text
 of the line `next` last gave, its own (`max_ascent`, `max_descent`, its

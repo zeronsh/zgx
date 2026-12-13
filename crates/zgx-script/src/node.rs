@@ -57,6 +57,7 @@ pub(crate) struct Node {
     pub shaders: Option<Box<Shaders>>,
     /// `window_drag = true` (`WINDOW_DRAG`) and `focus_on_press = false`
     /// (`KEEPS_FOCUS`): rare, tested together where the node is styled.
+    /// Also `IN_PLACE`, and `MASKED` for a node with a `mask_image`.
     pub press_flags: u8,
     /// `selectable = true`: the pointer selects the text in it (`false`
     /// keeps a part of a selectable node out).
@@ -2216,6 +2217,24 @@ pub(crate) const KEEPS_FOCUS: u8 = 2;
 /// `Node::press_flags`: a node holding another in its place where scripts
 /// add (`lower::in_place`): never a target itself.
 pub(crate) const IN_PLACE: u8 = 4;
+/// `Node::press_flags`: it has a `mask_image` (`RARE_FIELDS`), read with
+/// its background image (`mark_masked`).
+pub(crate) const MASKED: u8 = 8;
+/// Marks `node` as having a `mask_image`: `MASKED`, and a `bg_image` of
+/// `false`, as background layers have, so that the one scan
+/// `lower::styled` makes for a background image finds its mask too.
+pub(crate) fn mark_masked(node: &mut Node) {
+    let marked = node.press_flags & MASKED != 0
+        || node
+            .rare
+            .as_deref()
+            .is_some_and(|rare| rare.bg_layers.is_some() || rare.border_image.is_some());
+    node.press_flags |= MASKED;
+    if !marked {
+        node.props
+            .push((Prop::BgImage, Source::Lit(Lit::Bool(false))));
+    }
+}
 
 /// A node's tooltip (`tooltip`, `tooltip_placement`).
 #[derive(Default, Clone)]
@@ -2393,6 +2412,13 @@ pub(crate) enum GradientLit {
     /// Background layers (`bg_layers`, `Ty::Layers`): here, not in a `Lit`
     /// of their own, for the same reason.
     Layers(Arc<[LayerLit]>),
+    /// A CSS transform property's value between two (`transform`,
+    /// `translate`, `rotate`, `scale`, `transform_origin` tweened from one
+    /// string to another), as CSS interpolates it: here, not in a `Lit` of
+    /// its own, for the same reason (as `Lit::Transform` it cost every
+    /// styled node a drop call per literal: +70k instructions in
+    /// `library-scroll`).
+    Transform(zgx::css_transform::CssTransform),
 }
 // By hand: a derived `eq` comparing layers inline grew `Lit`'s, which
 // styles compare on every node.
@@ -2402,6 +2428,7 @@ impl PartialEq for GradientLit {
             (GradientLit::Linear(a, s), GradientLit::Linear(b, t)) => a == b && s == t,
             (GradientLit::Radial(a), GradientLit::Radial(b)) => a == b,
             (GradientLit::Layers(a), GradientLit::Layers(b)) => layers_eq(a, b),
+            (GradientLit::Transform(a), GradientLit::Transform(b)) => a == b,
             _ => false,
         }
     }
@@ -2443,10 +2470,6 @@ pub(crate) enum Lit {
     /// A theme token's colour `t` of the way to another colour or token:
     /// a tween between theme colours, resolved when the node styles.
     Mix(zgx::theme::TokenId, zgx::theme::Themed<Color>, f32),
-    /// A CSS transform property's value between two (`transform`,
-    /// `translate`, `rotate`, `scale`, `transform_origin` tweened from one
-    /// string to another), as CSS interpolates it.
-    Transform(Arc<zgx::css_transform::CssTransform>),
 }
 
 #[derive(Clone)]
@@ -2719,6 +2742,8 @@ props! {
     "bg_layers" => BgLayers: Layers,
     "border_image" => BorderImage: Source, "border_image_slice" => BorderImageSlice: Str,
     "border_image_width" => BorderImageWidth: Str, "border_image_repeat" => BorderImageRepeat: Str,
+    "bg_attachment" => BgAttachment: Str,
+    "isolation" => Isolation: Str,
     "mask_image" => MaskImage: Str, "mask_size" => MaskSize: Str,
     "mask_position" => MaskPosition: Str, "mask_repeat" => MaskRepeat: Str,
     "backface_visibility" => BackfaceVisibility: Str,
@@ -3859,13 +3884,14 @@ fn word_num(value: &Value) -> Option<Lit> {
 /// Converts a value to a property's type, or `None` if it does not fit.
 /// One of `bg_layers`' tables, the box's background properties for one
 /// layer: a `gradient` (as the style takes one) or a `bg_image` (a path or
-/// a bitmap), and `bg_clip`, `bg_origin`, `bg_size`, `bg_position` and
-/// `bg_repeat` (a value CSS wouldn't take left unset).
+/// a bitmap), and `bg_clip`, `bg_origin`, `bg_size`, `bg_position`,
+/// `bg_repeat` and `bg_attachment` (a value CSS wouldn't take left unset).
 #[cold]
 #[inline(never)]
 fn layer_lit(table: &Value) -> Option<LayerLit> {
     use zgx::decoration::{
-        BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize, CssBackground,
+        BackgroundAttachment, BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize,
+        CssBackground,
     };
     let text = |key: &str| match table.field(key) {
         Some(Value::Str(v)) => Some(v.clone()),
@@ -3891,6 +3917,7 @@ fn layer_lit(table: &Value) -> Option<LayerLit> {
             size: text("bg_size").and_then(|v| BackgroundSize::parse(&v)),
             position: text("bg_position").and_then(|v| BackgroundPosition::parse(&v)),
             repeat: text("bg_repeat").and_then(|v| BackgroundRepeat::parse(&v)),
+            attachment: text("bg_attachment").and_then(|v| BackgroundAttachment::parse(&v)),
         },
     })
 }
@@ -5310,9 +5337,10 @@ fn style_key(name: &str) -> Option<Prop> {
     // As `fill_from`'s walk would: widget fields are read by their widgets.
     Prop::parse(name).filter(|_| !WIDGET_FIELDS.contains(&name) && !RARE_FIELDS.contains(&name))
 }
-/// Style properties a node keeps in `NodeRare`, read by name (an atom of
-/// their own would put them in `props`).
-const RARE_FIELDS: &[&str] = &["bg_layers", "border_image"];
+/// Style properties a node keeps in `NodeRare`, or marks in `press_flags`
+/// (`MASKED`), read by name (an atom of their own would put them in
+/// `props` unmarked).
+const RARE_FIELDS: &[&str] = &["bg_layers", "border_image", "mask_image"];
 impl Prop {
     /// The property `style_key` gave a string as its atom.
     fn of_atom(atom: i32) -> Option<Prop> {
@@ -5955,7 +5983,8 @@ fn fill_from(
                     // background image finds them.
                     Prop::BgLayers | Prop::BorderImage => {
                         let marked = node.rare().bg_layers.is_some()
-                            || node.rare().border_image.is_some();
+                            || node.rare().border_image.is_some()
+                            || node.press_flags & MASKED != 0;
                         let rare = node.rare_mut();
                         match prop {
                             Prop::BgLayers => rare.bg_layers = Some(source),
@@ -5964,6 +5993,10 @@ fn fill_from(
                         if !marked {
                             node.props.push((Prop::BgImage, Source::Lit(Lit::Bool(false))));
                         }
+                    }
+                    Prop::MaskImage => {
+                        mark_masked(node);
+                        node.props.push((prop, source));
                     }
                     _ => node.props.push((prop, source)),
                 }
@@ -8030,7 +8063,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     ui.set(
         "state",
-        lua.create_function(|lua, (key, initial): (String, Value)| {
+        lua.create_function(|lua, (key, initial): (mlua::Value, Value)| {
+            let key = state_key(lua, "state", key, &initial)?;
             let env = env(lua)?;
             let key = module_key(lua, &env, key);
             if let Some(meter) = &env.meter
@@ -8053,7 +8087,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     // restored on the next run (and kept across reloads, like `ui.state`).
     ui.set(
         "persist",
-        lua.create_function(|lua, (key, initial): (String, Value)| {
+        lua.create_function(|lua, (key, initial): (mlua::Value, Value)| {
+            let key = state_key(lua, "persist", key, &initial)?;
             let env = env(lua)?;
             let key = module_key(lua, &env, key);
             if let Some(meter) = &env.meter
@@ -8075,7 +8110,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     ui.set(
         "shared",
-        lua.create_function(|lua, (key, initial): (String, Value)| {
+        lua.create_function(|lua, (key, initial): (mlua::Value, Value)| {
+            let key = state_key(lua, "shared", key, &initial)?;
             let env = env(lua)?;
             let made = env.journal.active() && env.shared.get(&key).is_none();
             let state = State::new(env.shared.shared(&key, initial, env.root));
@@ -8415,6 +8451,34 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     // Read-only once the host's own parts are in (see `ScriptHost::run`).
     lua.globals().set("ui", ui)
+}
+
+/// A state's key, as `ui.state`, `ui.persist` and `ui.shared` take it: a
+/// string, or a number as Luau would make it one. A number with no initial
+/// value is a state's initial value given as its key (`ui.state(0)`, as
+/// Odin's `ui.state` and React's `useState` read): a state named "0" that
+/// starts as nil, which no animation or list offset can start from, so an
+/// error says so rather than an app quietly holding nil.
+fn state_key(lua: &Lua, what: &str, key: mlua::Value, initial: &Value) -> mlua::Result<String> {
+    if matches!(key, mlua::Value::Integer(_) | mlua::Value::Number(_))
+        && matches!(initial, Value::Nil)
+    {
+        return Err(state_key_is_a_value(what, &key));
+    }
+    String::from_lua(key, lua)
+}
+#[cold]
+#[inline(never)]
+fn state_key_is_a_value(what: &str, key: &mlua::Value) -> mlua::Error {
+    let key = key.to_string().unwrap_or_default();
+    let component = match what {
+        "state" => format!(", or ui.use_state({key}) in a component"),
+        _ => String::new(),
+    };
+    mlua::Error::runtime(format!(
+        "ui.{what}({key}) names a state \"{key}\" that starts as nil: \
+         ui.{what} takes a key, then the initial value (ui.{what}(\"count\", {key})){component}"
+    ))
 }
 
 /// A state key as the calling chunk names it: a required module's keys are

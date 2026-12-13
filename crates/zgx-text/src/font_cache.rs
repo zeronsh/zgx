@@ -50,7 +50,33 @@ pub fn system_fonts() -> FontSystem {
     crate::core_text_fallback::install_core_text_fallback(&mut fonts);
     #[cfg(feature = "hyphens")]
     fonts.set_hyphenator(Some(std::sync::Arc::new(hyphenation_points)));
+    if DRAWN.get().is_none() {
+        let db = fonts.db();
+        let drawn = |family| {
+            let name = db.family_name(&family);
+            db.faces()
+                .any(|face| face.families.iter().any(|(each, _)| each == name))
+                .then(|| name.to_owned())
+        };
+        let _ = DRAWN.set([
+            drawn(fontdb::Family::SansSerif),
+            drawn(fontdb::Family::Serif),
+            drawn(fontdb::Family::Monospace),
+        ]);
+    }
     fonts
+}
+
+static DRAWN: std::sync::OnceLock<[Option<String>; 3]> = std::sync::OnceLock::new();
+
+/// The families sans-serif, serif and monospace text is drawn in, each
+/// where the system has faces of it (none: faces found by fallback draw
+/// it), as the first fonts loaded resolved them; none before. Assistive
+/// technology is told them, as the platform's own text names its face.
+#[doc(hidden)]
+pub fn generic_families() -> &'static [Option<String>; 3] {
+    static UNKNOWN: [Option<String>; 3] = [None, None, None];
+    DRAWN.get().unwrap_or(&UNKNOWN)
 }
 
 /// Where `word` may break with a hyphen, in `locale`'s language (English

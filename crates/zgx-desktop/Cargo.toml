@@ -83,7 +83,7 @@ zgx-gpu = { path = "../zgx-gpu", version = "0.3.0", default-features = false }
 winit = "0.30.13"
 softbuffer = "0.4.8"
 fontdue = "0.9.3"
-cosmic-text = { package = "zgx-cosmic-text", version = "0.19.16", path = "../../vendor/cosmic-text" }
+cosmic-text = { package = "zgx-cosmic-text", version = "0.20.1", path = "../../vendor/cosmic-text" }
 arboard = { package = "zgx-arboard", version = "3.6.3", path = "../../vendor/arboard", default-features = false, features = ["image-data"] }
 accesskit = "0.24.1"
 # The adapters' (through accesskit_winit), named for its `links` metadata:

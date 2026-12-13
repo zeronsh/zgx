@@ -78,7 +78,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             bottom_right: 0.,
             bottom_left: 0.,
         });
-    let header = div().h(40.).p(4.);
+    let header = div().h(40.).shrink_0().p(4.);
     let (header, list) = match inside {
         false => (
             header.child(tab),

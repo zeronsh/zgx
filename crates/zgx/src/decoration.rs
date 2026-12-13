@@ -170,11 +170,17 @@ pub struct CssBackground {
     pub position: Option<BackgroundPosition>,
     /// `background-repeat`.
     pub repeat: Option<BackgroundRepeat>,
+    /// `background-attachment`.
+    pub attachment: Option<BackgroundAttachment>,
 }
 impl CssBackground {
-    /// Whether it sets how a layer's tiles lie (size, position or repeat).
+    /// Whether it sets how a layer's tiles lie (size, position, repeat or
+    /// attachment).
     fn tiled(&self) -> bool {
-        self.size.is_some() || self.position.is_some() || self.repeat.is_some()
+        self.size.is_some()
+            || self.position.is_some()
+            || self.repeat.is_some()
+            || self.attachment.is_some()
     }
     /// What it sets, and where it doesn't, what `box_wide` does: a layer's
     /// properties over the box's single-layer ones.
@@ -186,6 +192,7 @@ impl CssBackground {
             size: self.size.or(box_wide.size),
             position: self.position.or(box_wide.position),
             repeat: self.repeat.or(box_wide.repeat),
+            attachment: self.attachment.or(box_wide.attachment),
         }
     }
 }
@@ -197,7 +204,7 @@ impl CssBackground {
 pub struct LayerStyle {
     /// What it paints.
     pub paint: LayerPaint,
-    /// Its clip, origin, size, position and repeat.
+    /// Its clip, origin, size, position, repeat and attachment.
     pub css: CssBackground,
 }
 /// `quad`'s decoration with its background laid as CSS lays it, where a
@@ -251,6 +258,7 @@ pub fn css_layers(
                     size: own.size.unwrap_or_default(),
                     position: own.position.unwrap_or_default(),
                     repeat: own.repeat.unwrap_or_default(),
+                    attachment: own.attachment.unwrap_or_default(),
                 }
             })
             .collect();
@@ -283,6 +291,7 @@ pub fn css_layers(
                 size: css.size.unwrap_or_default(),
                 position: css.position.unwrap_or_default(),
                 repeat: css.repeat.unwrap_or_default(),
+                attachment: css.attachment.unwrap_or_default(),
             }]
         }
         Some(Background::Image { image, fit })
@@ -308,6 +317,7 @@ pub fn css_layers(
                     x: Repeat::NoRepeat,
                     y: Repeat::NoRepeat,
                 }),
+                attachment: css.attachment.unwrap_or_default(),
             }]
         }
         _ => return None,
@@ -349,6 +359,9 @@ pub struct BackgroundLayer {
     /// How it repeats out to the clip (CSS's `background-repeat`; every
     /// way).
     pub repeat: BackgroundRepeat,
+    /// What it's laid over as things scroll (CSS's `background-attachment`;
+    /// its box).
+    pub attachment: BackgroundAttachment,
 }
 /// What a background layer paints.
 #[doc(hidden)]
@@ -720,6 +733,40 @@ impl BackgroundBox {
             Self::Border => "border-box",
             Self::Padding => "padding-box",
             Self::Content => "content-box",
+        }
+    }
+}
+/// What a background layer is laid over as things scroll (CSS's
+/// `background-attachment`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BackgroundAttachment {
+    /// Its box: it moves with the box, scrolled or not (`scroll`).
+    #[default]
+    Scroll,
+    /// The window: its origin box is the viewport, so it stays where it is
+    /// as the box scrolls past it (`fixed`).
+    Fixed,
+    /// A scroll view's content: it scrolls with what the box holds
+    /// (`local`).
+    Local,
+}
+impl BackgroundAttachment {
+    /// From CSS's name: `"scroll"`, `"fixed"` or `"local"`.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim() {
+            "scroll" => Some(Self::Scroll),
+            "fixed" => Some(Self::Fixed),
+            "local" => Some(Self::Local),
+            _ => None,
+        }
+    }
+    /// CSS's name for it.
+    pub fn css(self) -> &'static str {
+        match self {
+            Self::Scroll => "scroll",
+            Self::Fixed => "fixed",
+            Self::Local => "local",
         }
     }
 }
