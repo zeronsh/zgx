@@ -126,6 +126,8 @@ func press(_ name: String) {
 // what the input method sent (`IMECALL` lines, in `calls`).
 var logOffset: UInt64 = 0
 var calls: [String] = []
+// The questions it asked (`CLIENT` lines): which, how many each key.
+var clientCalls: [String] = []
 let screenHeight = Double(CGDisplayBounds(CGMainDisplayID()).height)
 func asked() -> [[String: Any]] {
     guard let handle = FileHandle(forReadingAtPath: logPath) else { return [] }
@@ -136,6 +138,7 @@ func asked() -> [[String: Any]] {
     var out: [[String: Any]] = []
     let lines = String(decoding: data, as: UTF8.self).split(separator: "\n")
     calls += lines.filter { $0.hasPrefix("IMECALL ") }.map { String($0.dropFirst(8)) }
+    clientCalls += lines.filter { $0.hasPrefix("CLIENT ") }.map { String($0.dropFirst(7)) }
     for line in lines where line.hasPrefix("FIRSTRECT") {
         let p = line.split(separator: " ").map(String.init)
         guard p.count >= 12, let x = Double(p[8]), let y = Double(p[9]), let w = Double(p[10]),
@@ -262,6 +265,7 @@ for (field, caret) in [("Survey entry", 6), ("Survey text view", 27)] {
     out["warm up"] = warmUp(element, caret)
     _ = asked()
     calls = []
+    clientCalls = []
     let start = selection(element)?[0] ?? caret
     out["composition start"] = start
     out["start box"] = bounds(element, start, 0)
@@ -288,6 +292,8 @@ for (field, caret) in [("Survey entry", 6), ("Survey text view", 27)] {
         record["asked"] = asked()
         record["calls"] = calls
         calls = []
+        record["client"] = clientCalls
+        clientCalls = []
         records.append(record)
     }
     out["steps"] = records

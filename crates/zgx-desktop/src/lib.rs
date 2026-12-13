@@ -200,7 +200,9 @@ pub use raster_window::RendererChoice;
 #[cfg(windows)]
 mod system_caret;
 pub mod terminal_process;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(target_os = "macos", zgx_winit_patched), test))]
+// macOS reads the document only (its input methods edit through the view).
+#[cfg_attr(not(windows), allow(dead_code))]
 mod text_store;
 #[cfg(windows)]
 mod tsf;

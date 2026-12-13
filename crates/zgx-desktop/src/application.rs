@@ -2578,6 +2578,11 @@ struct Host {
     /// matter, so animating geometry need not be hit-tested every frame.
     pointer_inside: bool,
     ime_geometry: Option<Rect>,
+    /// The focused editor's selection and composition (text and caret) as
+    /// the view's input context was last told they moved
+    /// (`sync_ime_area`).
+    #[cfg(target_os = "macos")]
+    ime_marked: Option<((usize, usize), Option<zgx::text_edit::Preedit>)>,
     /// Windows' system caret, at the focused editor's (`sync_ime_area`).
     #[cfg(windows)]
     system_caret: crate::system_caret::SystemCaret,
@@ -3042,6 +3047,8 @@ impl Host {
             cursor_query: None,
             pointer_inside: false,
             ime_geometry: None,
+            #[cfg(target_os = "macos")]
+            ime_marked: None,
             #[cfg(windows)]
             system_caret: Default::default(),
             ime_target: None,
@@ -4468,6 +4475,8 @@ impl Host {
             }
         }
         let editor = crate::native_ime::editable_editor(ui, self.native_focused);
+        #[cfg(target_os = "macos")]
+        self.tell_characters_moved(window, editor.as_ref());
         // The clause an input method converts, else the caret, where they
         // show (zoomed too): where its candidates go, as under a native
         // field's marked text.
@@ -4535,6 +4544,40 @@ impl Host {
                 }
             }
             self.ime_geometry = caret;
+        }
+    }
+    /// AppKit's text view tells its input context its characters moved
+    /// whenever its selection or marked text changes (NSTextView's
+    /// setSelectedRanges: sends invalidateCharacterCoordinates, inside
+    /// setMarkedText: too), and an input method asks again where they are
+    /// (`firstRectForCharacterRange:`): so does a field of zgx's, after each
+    /// composition change (`WindowEvent::Ime`, inside the input method's
+    /// call) and caret move (`sync_ime_area`). The IME area, whose changes
+    /// winit tells, stays at the clause while one is composed.
+    #[cfg(target_os = "macos")]
+    fn tell_characters_moved(
+        &mut self,
+        window: &Window,
+        editor: Option<&zgx::widgets::EditorHandle>,
+    ) {
+        let moved = match (editor, &self.ime_marked) {
+            (None, None) => false,
+            (Some(handle), Some((selection, marked))) => {
+                let editor = handle.editor.borrow();
+                let now = editor.selection();
+                (now.anchor, now.focus) != *selection || editor.preedit() != marked.as_ref()
+            }
+            _ => true,
+        };
+        if moved {
+            self.ime_marked = editor.map(|handle| {
+                let editor = handle.editor.borrow();
+                let now = editor.selection();
+                ((now.anchor, now.focus), editor.preedit().cloned())
+            });
+            if editor.is_some() {
+                crate::native_ime::invalidate_character_coordinates(window);
+            }
         }
     }
     /// X11's and Wayland's primary selection follows what is selected in
@@ -6908,6 +6951,12 @@ impl Host {
                     )?
                 {
                     self.ime_active = composing;
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(window) = self.window.clone() {
+                    let editor =
+                        crate::native_ime::editable_editor(&self.context.ui, self.native_focused);
+                    self.tell_characters_moved(&window, editor.as_ref());
                 }
             }
             // Winit synthesizes held-key presses/releases on X11 focus changes.

@@ -317,15 +317,33 @@ password sends both. zgx-desktop sets it for an editor's `spellcheck` or
 `autocorrect`; `scripts/wayland_ime_smoke.py --content-hints` reads the
 hints sent.
 
-## macOS: where an input method asks, answered
+## macOS: an input method reads the field's text
 
-`firstRectForCharacterRange:actualRange:` asks the app where the range of
-the marked text shows (`SelectionServices::marked_text_area`, defaulting to
-none), and answers it with the range as the actual one, as NSTextView
-does; with no answer (nothing composed, NSNotFound asked) the IME cursor
-area, as before. Kotoeri asks for the clause it converts, which stays put
-as more is typed: answered with the IME area, which follows the caret, its
-predictions moved a character a key (`view.rs`, `platform/macos.rs`).
+The view answers an input method from the focused field's text as
+NSTextView does, through `SelectionServices` (each defaulting to none,
+winit's answers then), in UTF-16 units of the committed text with any
+composition in place of the selection:
+
+- `selectedRange` the selection, the caret in the composition while there
+  is one (`input_ranges`; winit answered `{NSNotFound, 0}`), and
+  `markedRange` where the composition is in the text (winit: from 0);
+- `attributedSubstringForProposedRange:actualRange:` the text of the range,
+  cut to the text (`input_text`; winit: nil);
+- `firstRectForCharacterRange:actualRange:` where the range shows
+  (`input_area`), the range as the actual one; with no answer the IME
+  cursor area, as before. Kotoeri asks for the clause it converts, which
+  stays put as more is typed: answered with the IME area, which follows the
+  caret, its predictions moved a character a key;
+- `insertText:replacementRange:` with nothing composed and a replacement
+  range puts the text there (`replace_input_range`, Pinyin's "." after a
+  digit turned to "。"), a commit: the key types nothing of its own;
+- `setMarkedText:selectedRange:replacementRange:` with nothing composed and
+  a replacement range selects it first (`select_input_range`), the
+  composition then in its place (reconversion).
+
+Answered nothing (`{NSNotFound, 0}`, nil), Pinyin asked where its
+characters were at a composition's first key only, and its candidates
+stayed there (`view.rs`, `platform/macos.rs`).
 
 ## macOS: where an input method asks, logged
 
@@ -336,7 +354,9 @@ NSTextView's (`scripts/macos_ime_survey.py`): which places Japanese and
 Pinyin ask for, and zgx's answer beside AppKit's (`view.rs`).
 `setMarkedText:`, `unmarkText` and `insertText:` write what the input
 method sent (`IMECALL` lines), and whether a commit had marked text to
-replace.
+replace; the client's answers (`selectedRange`, `markedRange`,
+`attributedSubstringForProposedRange:`, `characterIndexForPoint:`,
+`validAttributesForMarkedText`) write `CLIENT` lines.
 
 ## macOS: a trackpad's swipe between pages
 
