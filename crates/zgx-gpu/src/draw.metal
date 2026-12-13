@@ -172,6 +172,18 @@ float region(
     return _e47;
 }
 
+float chrome_lod(
+    metal::float2 uv_1,
+    metal::texture2d<float, metal::access::sample> atlas
+) {
+    metal::float2 size = static_cast<metal::float2>(metal::uint2(atlas.get_width(), atlas.get_height()));
+    metal::float2 _e5 = metal::dfdx(uv_1 * size);
+    metal::float2 _e8 = metal::dfdy(uv_1 * size);
+    float raw = metal::log2(metal::max(metal::max(metal::length(_e5), metal::length(_e8)), 0.000001));
+    float level = metal::floor(raw);
+    return level + metal::max((raw - level) - 0.5, 0.0);
+}
+
 float shadow_outside(
     Out v_6,
     constant metal::float4& viewport
@@ -371,66 +383,68 @@ metal::float4 shade_texel(
         tex = given;
         if (!(has_texel)) {
             metal::float2 _e443 = v_7.uv;
-            metal::float4 _e445 = atlas.sample(tex_sampler, _e443, metal::bias(-0.5));
-            tex = _e445;
+            metal::float2 _e445 = v_7.uv;
+            float _e446 = chrome_lod(_e445, atlas);
+            metal::float4 _e447 = atlas.sample(tex_sampler, _e443, metal::level(_e446));
+            tex = _e447;
         }
-        float _e448 = v_7.options.y;
-        if (_e448 > 1.5) {
+        float _e450 = v_7.options.y;
+        if (_e450 > 1.5) {
             premultiplied_1 = true;
-            metal::float4 _e452 = color_1;
-            metal::float4 _e454 = tex;
-            float _e458 = color_1.w;
-            rgb = (_e452.xyz * _e454.xyz) * _e458;
-            float _e462 = color_1.w;
-            float _e464 = tex.w;
-            color_1.w = _e462 * _e464;
+            metal::float4 _e454 = color_1;
+            metal::float4 _e456 = tex;
+            float _e460 = color_1.w;
+            rgb = (_e454.xyz * _e456.xyz) * _e460;
+            float _e464 = color_1.w;
+            float _e466 = tex.w;
+            color_1.w = _e464 * _e466;
         } else {
-            metal::float4 _e466 = color_1;
-            metal::float4 _e468 = tex;
-            float _e472 = color_1.w;
-            float _e474 = tex.w;
-            float _e477 = v_7.options.y;
-            metal::float4 _e478 = color_1;
-            float _e480 = firmness(_e477, _e478.xyz);
-            float _e481 = firm(_e474, _e480);
-            color_1 = metal::float4(_e466.xyz * _e468.xyz, _e472 * _e481);
+            metal::float4 _e468 = color_1;
+            metal::float4 _e470 = tex;
+            float _e474 = color_1.w;
+            float _e476 = tex.w;
+            float _e479 = v_7.options.y;
+            metal::float4 _e480 = color_1;
+            float _e482 = firmness(_e479, _e480.xyz);
+            float _e483 = firm(_e476, _e482);
+            color_1 = metal::float4(_e468.xyz * _e470.xyz, _e474 * _e483);
         }
     }
-    float _e486 = v_7.options.x;
-    if (_e486 > 0.0) {
-        metal::float2 _e490 = v_7.point;
-        metal::float4 _e492 = v_7.fade;
-        metal::float4 _e496 = v_7.fade;
-        metal::float4 _e499 = v_7.fade;
-        metal::float2 _e503 = v_7.point;
-        metal::float2 distance_1 = metal::min(_e490 - _e492.xy, (_e496.xy + _e499.zw) - _e503);
-        float _e511 = v_7.options.x;
-        float f_1 = metal::saturate(metal::min(distance_1.x, distance_1.y) / _e511);
-        float _e515 = color_1.w;
-        color_1.w = _e515 * f_1;
-        float _e517 = scale;
-        scale = _e517 * f_1;
+    float _e488 = v_7.options.x;
+    if (_e488 > 0.0) {
+        metal::float2 _e492 = v_7.point;
+        metal::float4 _e494 = v_7.fade;
+        metal::float4 _e498 = v_7.fade;
+        metal::float4 _e501 = v_7.fade;
+        metal::float2 _e505 = v_7.point;
+        metal::float2 distance_1 = metal::min(_e492 - _e494.xy, (_e498.xy + _e501.zw) - _e505);
+        float _e513 = v_7.options.x;
+        float f_1 = metal::saturate(metal::min(distance_1.x, distance_1.y) / _e513);
+        float _e517 = color_1.w;
+        color_1.w = _e517 * f_1;
+        float _e519 = scale;
+        scale = _e519 * f_1;
     }
-    float _e521 = v_7.mask.x;
-    if (_e521 > 0.5) {
-        float _e526 = v_7.mask.x;
-        metal::float4 _e528 = v_7.position;
-        float _e530 = region(_e526, _e528.xy, viewport, regions, _buffer_sizes);
-        float _e532 = color_1.w;
-        color_1.w = _e532 * _e530;
-        float _e534 = scale;
-        scale = _e534 * _e530;
+    float _e523 = v_7.mask.x;
+    if (_e523 > 0.5) {
+        float _e528 = v_7.mask.x;
+        metal::float4 _e530 = v_7.position;
+        float _e532 = region(_e528, _e530.xy, viewport, regions, _buffer_sizes);
+        float _e534 = color_1.w;
+        color_1.w = _e534 * _e532;
+        float _e536 = scale;
+        scale = _e536 * _e532;
     }
-    float _e538 = v_7.mask.x;
-    metal::float4 _e539 = color_1;
-    float _e542 = color_1.w;
-    float _e545 = color_1.w;
-    metal::float3 _e547 = rgb;
-    float _e548 = scale;
-    float _e551 = color_1.w;
-    bool _e553 = premultiplied_1;
-    metal::float4 _e555 = tinted(_e538, _e553 ? metal::float4(_e547 * _e548, _e551) : metal::float4(_e539.xyz * _e542, _e545), regions, _buffer_sizes);
-    return _e555;
+    float _e540 = v_7.mask.x;
+    metal::float4 _e541 = color_1;
+    float _e544 = color_1.w;
+    float _e547 = color_1.w;
+    metal::float3 _e549 = rgb;
+    float _e550 = scale;
+    float _e553 = color_1.w;
+    bool _e555 = premultiplied_1;
+    metal::float4 _e557 = tinted(_e540, _e555 ? metal::float4(_e549 * _e550, _e553) : metal::float4(_e541.xyz * _e544, _e547), regions, _buffer_sizes);
+    return _e557;
 }
 
 metal::float4 shade(
@@ -451,9 +465,10 @@ metal::float4 basic(
     metal::sampler tex_sampler
 ) {
     if (v_8.texture > 0.5) {
-        metal::float4 tex_1 = atlas.sample(tex_sampler, v_8.uv, metal::bias(-0.5));
-        float _e13 = firm(tex_1.w, v_8.firmness);
-        float a_2 = v_8.color.w * _e13;
+        float _e8 = chrome_lod(v_8.uv, atlas);
+        metal::float4 tex_1 = atlas.sample(tex_sampler, v_8.uv, metal::level(_e8));
+        float _e14 = firm(tex_1.w, v_8.firmness);
+        float a_2 = v_8.color.w * _e14;
         return metal::float4((v_8.color.xyz * tex_1.xyz) * ((v_8.texture > 1.5) ? v_8.color.w : a_2), a_2);
     }
     return metal::float4(v_8.color.xyz * v_8.color.w, v_8.color.w);
@@ -564,7 +579,7 @@ fragment fsOutput fs(
         metal::r_address::clamp_to_edge,
         metal::mag_filter::linear,
         metal::min_filter::linear,
-        metal::mip_filter::nearest,
+        metal::mip_filter::linear,
         metal::coord::normalized
     );
     const Out v_1 = { position_2, varyings_1.uv, {}, varyings_1.color, varyings_1.point, {}, varyings_1.fade, varyings_1.options, varyings_1.shape, varyings_1.border, varyings_1.mask };
@@ -600,7 +615,7 @@ fragment fs_plainOutput fs_plain(
         metal::r_address::clamp_to_edge,
         metal::mag_filter::linear,
         metal::min_filter::linear,
-        metal::mip_filter::nearest,
+        metal::mip_filter::linear,
         metal::coord::normalized
     );
     const Out v_2 = { position_3, varyings_2.uv, {}, varyings_2.color, varyings_2.point, {}, varyings_2.fade, varyings_2.options, varyings_2.shape, varyings_2.border, varyings_2.mask };
@@ -637,7 +652,7 @@ fragment fs_bothOutput fs_both(
         metal::r_address::clamp_to_edge,
         metal::mag_filter::linear,
         metal::min_filter::linear,
-        metal::mip_filter::nearest,
+        metal::mip_filter::linear,
         metal::coord::normalized
     );
     const Out v_3 = { position_4, varyings_3.uv, {}, varyings_3.color, varyings_3.point, {}, varyings_3.fade, varyings_3.options, varyings_3.shape, varyings_3.border, varyings_3.mask };
@@ -706,7 +721,7 @@ fragment fs_basicOutput fs_basic(
         metal::r_address::clamp_to_edge,
         metal::mag_filter::linear,
         metal::min_filter::linear,
-        metal::mip_filter::nearest,
+        metal::mip_filter::linear,
         metal::coord::normalized
     );
     const Basic v_4 = { position_5, varyings_5.uv, {}, varyings_5.color, varyings_5.texture, varyings_5.firmness };
@@ -736,7 +751,7 @@ fragment fs_basic_bothOutput fs_basic_both(
         metal::r_address::clamp_to_edge,
         metal::mag_filter::linear,
         metal::min_filter::linear,
-        metal::mip_filter::nearest,
+        metal::mip_filter::linear,
         metal::coord::normalized
     );
     const Basic v_5 = { position_6, varyings_6.uv, {}, varyings_6.color, varyings_6.texture, varyings_6.firmness };

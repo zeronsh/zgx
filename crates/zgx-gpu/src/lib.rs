@@ -17790,6 +17790,9 @@ impl GpuRenderer {
                         &wgpu::SamplerDescriptor {
                             mag_filter: wgpu::FilterMode::Linear,
                             min_filter: wgpu::FilterMode::Linear,
+                            // Between two mip levels, both: Chrome's GPU
+                            // samples a picture's levels trilinearly.
+                            mipmap_filter: wgpu::MipmapFilterMode::Linear,
                             ..Default::default()
                         },
                     )),

@@ -68,6 +68,18 @@ fn faded(b:vec4<f32>, f:vec4<f32>, p:vec2<f32>)->f32 {
  return k.x*k.y*k.z*k.w;
 }
 @group(0) @binding(2) var tex_sampler:sampler;
+// The mip level Chrome samples a picture drawn smaller than its texture
+// at: cc's level L, its largest halving still covering the draw, then the
+// GPU's trilinear sample of that upload, biased half a level down, so
+// past 1/sqrt(2) of L partly the next (`GpuRenderer::mip_image`). As one
+// texture's levels: L plus what of the fraction lies past a half. One
+// level (every texture but a picture drawn at several sizes): its own.
+fn chrome_lod(uv:vec2<f32>)->f32 {
+  let size=vec2<f32>(textureDimensions(atlas));
+  let raw=log2(max(max(length(dpdx(uv*size)),length(dpdy(uv*size))),1e-6));
+  let level=floor(raw);
+  return level+max(raw-level-.5,0.);
+}
 @vertex fn vs(v:Vertex,@builtin(vertex_index) i:u32)->Out {
  // A quad is a four-vertex strip, (0,0) (1,0) (0,1) (1,1): its two
  // triangles with two fewer vertex invocations than a list. Corners come
@@ -210,7 +222,7 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool, tiles:bool)->vec4<f32
  // scales alpha, rather than divided by it and multiplied back.
  var premultiplied=false; var rgb=vec3f(); var scale=1.;
  if v.options.y>0.5 {
-   var tex=given; if !has_texel {tex=textureSampleBias(atlas,tex_sampler,v.uv,-.5);}
+   var tex=given; if !has_texel {tex=textureSampleLevel(atlas,tex_sampler,v.uv,chrome_lod(v.uv));}
    if v.options.y>1.5 {premultiplied=true; rgb=color.rgb*tex.rgb*color.a; color.a=color.a*tex.a;}
    else {color=vec4(color.rgb*tex.rgb,color.a*firm(tex.a,firmness(v.options.y,color.rgb)));}
  }
@@ -247,7 +259,7 @@ struct Basic { @builtin(position) position:vec4<f32>, @location(0) uv:vec2<f32>,
 // Straight samples: colour.rgb * tex.rgb * (colour.a * tex.a). Premultiplied
 // ones already carry tex.a in tex.rgb: colour.rgb * tex.rgb * colour.a.
 fn basic(v:Basic)->vec4<f32> {
- if v.texture>0.5 {let tex=textureSampleBias(atlas,tex_sampler,v.uv,-.5); let a=v.color.a*firm(tex.a,v.firmness); return vec4(v.color.rgb*tex.rgb*select(a,v.color.a,v.texture>1.5),a);}
+ if v.texture>0.5 {let tex=textureSampleLevel(atlas,tex_sampler,v.uv,chrome_lod(v.uv)); let a=v.color.a*firm(tex.a,v.firmness); return vec4(v.color.rgb*tex.rgb*select(a,v.color.a,v.texture>1.5),a);}
  return vec4(v.color.rgb*v.color.a,v.color.a);
 }
 @fragment fn fs_basic(v:Basic)->@location(0) vec4<f32> { return basic(v); }

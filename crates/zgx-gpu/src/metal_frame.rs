@@ -592,7 +592,7 @@ impl MetalFrame {
     fn nearest_pipeline(&self, shading: Shading) -> Option<Pipeline> {
         let pipelines = self.nearest.get_or_init(|| {
             let source = DRAW_MSL
-                .replace("mip_filter::nearest", "mip_filter::none")
+                .replace("mip_filter::linear", "mip_filter::none")
                 .replace("filter::linear", "filter::nearest");
             let draw = Library::translated(&self.device, &source, Kind::Quads).ok()?;
             let pipeline = |vertex: &str, fragment: &str, blend: Blend| {
@@ -1411,9 +1411,10 @@ fn translate(
             border_color: naga::back::msl::sampler::BorderColor::TransparentBlack,
             mag_filter: naga::back::msl::sampler::Filter::Linear,
             min_filter: naga::back::msl::sampler::Filter::Linear,
-            // An image drawn smaller than it is held samples the level
-            // nearest its size (`GpuRenderer::mip_image`); others have one.
-            mip_filter: Some(naga::back::msl::sampler::Filter::Nearest),
+            // An image drawn smaller than it is held samples its two
+            // levels about its size, blended, as Chrome's GPU does
+            // (`GpuRenderer::mip_image`); others have one.
+            mip_filter: Some(naga::back::msl::sampler::Filter::Linear),
             lod_clamp: None,
             max_anisotropy: None,
             compare_func: naga::back::msl::sampler::CompareFunc::Never,
