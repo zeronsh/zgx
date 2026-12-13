@@ -16658,7 +16658,8 @@ impl Scene {
             let end = &self.children_raw(node)[keep..];
             if end.iter().any(|child| {
                 self.tree_node(*child).style.absolute || self.child_takes_advanced_layout(*child)
-            }) {
+            }) || (self.any_order() && self.any_ordered(end.iter().copied()))
+            {
                 continue;
             }
             let mut reads = at[keep + 1 - placed].reads;
@@ -16826,7 +16827,8 @@ impl Scene {
         // it keeps were laid out as a column, unchanged).
         if ids[keep..].iter().any(|child| {
             self.tree_node(*child).style.absolute || self.child_takes_advanced_layout(*child)
-        }) {
+        }) || (self.any_order() && self.any_ordered(ids[keep..].iter().copied()))
+        {
             return None;
         }
         let style = self.resolved_leaf_style(id, constraints);
@@ -16887,7 +16889,11 @@ impl Scene {
                         held.constraints == under && held.size == (placed.width, placed.height)
                     })
             });
-            if !plain {
+            let ordered = || {
+                let kept = last.children[..keep].iter().map(|&(child, ..)| child);
+                self.any_ordered(kept)
+            };
+            if !plain || (self.any_order() && ordered()) {
                 return None;
             }
         }
