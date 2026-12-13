@@ -936,19 +936,17 @@ fn hooked_children(
     // its own.
     view.children_vec(children)
 }
-/// A childless container that is a mount point, where owners may add its
-/// first and last child: built with regions for them.
-#[cold]
-#[inline(never)]
-fn hooked_container(view: View, node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
+/// Whether a childless container is a mount point, where owners may add
+/// its first and last child: built with regions for them
+/// (`hooked_children`). Asked before the view goes into a call, so one
+/// that is not (most) stays where it is.
+#[inline]
+fn hooked_container(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> bool {
     let container = matches!(
         node.kind,
         Kind::Column | Kind::Row | Kind::Div | Kind::Overlay | Kind::Button
     );
-    match container && hooks.inner_built && hooks.mounts(node, low.applied.as_deref()) {
-        true => hooked_children(view, node, low, hooks, None),
-        false => view,
-    }
+    container && hooks.inner_built && hooks.mounts(node, low.applied.as_deref())
 }
 /// A child lowered where owners add: a mount point if what is added at it
 /// may change while it shows, else as it is (nothing is added at it, nor
@@ -4675,10 +4673,11 @@ fn build(node: &Rc<Node>, vm: &Rc<Vm>, low: &Rc<Lowering>, mut cx: Option<&mut C
             .then(|| flow(node));
         match &low.hooks {
             None => {
-                // Each pushed as `lower` returns it and the vector kept as the
-                // view's (`children_vec`): a view is hundreds of bytes, moved
-                // once more for each through a local, and again by `children`.
-                let mut children: Vec<View> = Vec::with_capacity(node.children.len());
+                // Each pushed as `lower` returns it, into the view's own
+                // children: a view is hundreds of bytes, and one handed its
+                // children (`children_vec`) moves in and out of the call.
+                let children = view.children_mut();
+                children.reserve_exact(node.children.len());
                 for child in &node.children {
                     children.push(lower(child, low));
                     if let Some(flow) = &flow
@@ -4688,13 +4687,14 @@ fn build(node: &Rc<Node>, vm: &Rc<Vm>, low: &Rc<Lowering>, mut cx: Option<&mut C
                         apply_in(view.styles_mut(), flow);
                     }
                 }
-                view = view.children_vec(children);
             }
             // What scripts add at an element is its sibling, or in its place.
             Some(hooks) => view = hooked_children(view, node, low, hooks, flow.as_deref()),
         }
-    } else if let Some(hooks) = low.hooks.as_deref() {
-        view = hooked_container(view, node, low, hooks);
+    } else if let Some(hooks) = low.hooks.as_deref()
+        && hooked_container(node, low, hooks)
+    {
+        view = hooked_children(view, node, low, hooks, None);
     }
     styled(view, node, vm, low, cx, element)
 }
