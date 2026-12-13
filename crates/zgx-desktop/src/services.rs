@@ -2,12 +2,24 @@
 //! `winit::platform::macos::set_selection_services`): a service takes the
 //! selected text, a field's or selectable text's, and one that returns
 //! text puts it in place of a field's selection, as in AppKit's text views.
-use std::{cell::RefCell, collections::HashMap};
+//! The same views ask where an input method's composition shows
+//! (`firstRectForCharacterRange:`, `marked_text_area`).
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
 use winit::window::WindowId;
+
+/// A window's interface, and the view's logical points per point of it
+/// (its zoom), as its IME area was last given (`set_scale`).
+struct Shown {
+    ui: zgx::widgets::WeakUi,
+    scale: Cell<(f64, f64)>,
+}
 
 thread_local! {
     /// The windows' interfaces, by their winit window.
-    static WINDOWS: RefCell<HashMap<WindowId, zgx::widgets::WeakUi>> = RefCell::default();
+    static WINDOWS: RefCell<HashMap<WindowId, Shown>> = RefCell::default();
 }
 
 /// `window` shows `ui`: the Services menu acts on its selection. The first
@@ -16,7 +28,13 @@ thread_local! {
 pub(crate) fn add(window: WindowId, ui: &zgx::widgets::Ui) {
     let first = WINDOWS.with(|windows| {
         let mut windows = windows.borrow_mut();
-        windows.insert(window, ui.downgrade());
+        windows.insert(
+            window,
+            Shown {
+                ui: ui.downgrade(),
+                scale: Cell::new((1., 1.)),
+            },
+        );
         windows.len() == 1
     });
     if first {
@@ -30,8 +48,26 @@ pub(crate) fn remove(window: WindowId) {
     WINDOWS.with(|windows| windows.borrow_mut().remove(&window));
 }
 
+/// `window`'s view has `scale` logical points per point of its interface.
+pub(crate) fn set_scale(window: WindowId, scale: (f64, f64)) {
+    WINDOWS.with(|windows| {
+        if let Some(shown) = windows.borrow().get(&window) {
+            shown.scale.set(scale);
+        }
+    });
+}
+
 fn ui(window: WindowId) -> Option<zgx::widgets::Ui> {
-    WINDOWS.with(|windows| windows.borrow().get(&window)?.upgrade())
+    WINDOWS.with(|windows| windows.borrow().get(&window)?.ui.upgrade())
+}
+
+fn scale(window: WindowId) -> (f64, f64) {
+    WINDOWS.with(|windows| {
+        windows
+            .borrow()
+            .get(&window)
+            .map_or((1., 1.), |s| s.scale.get())
+    })
 }
 
 struct Windows;
@@ -60,6 +96,42 @@ impl winit::platform::macos::SelectionServices for Windows {
         }
         editor.paste(text);
         true
+    }
+    /// Where `range` (UTF-16, of the composition) shows: the box of its
+    /// characters, as NSTextView answers an input method (Kotoeri asks for
+    /// the clause it converts, which stays put as it is typed; Pinyin for
+    /// the last character). Before, every range was the IME area, which
+    /// follows the caret: the candidates moved a character a key.
+    fn marked_text_area(
+        &self,
+        window: WindowId,
+        range: std::ops::Range<usize>,
+    ) -> Option<(f64, f64, f64, f64)> {
+        let editor = ui(window)?.focused_editor()?;
+        let shown = {
+            let e = editor.editor.borrow();
+            let preedit = e.preedit()?;
+            let byte = |utf16: usize| {
+                let mut units = 0;
+                for (at, c) in preedit.text.char_indices() {
+                    if units >= utf16 {
+                        return at;
+                    }
+                    units += c.len_utf16();
+                }
+                preedit.text.len()
+            };
+            let start = e.selection().range().start;
+            start + byte(range.start)..start + byte(range.end)
+        };
+        let area = editor.text_area(shown)?;
+        let (sx, sy) = scale(window);
+        Some((
+            f64::from(area.x) * sx,
+            f64::from(area.y) * sy,
+            f64::from(area.width) * sx,
+            f64::from(area.height) * sy,
+        ))
     }
 }
 
@@ -103,7 +175,15 @@ mod tests {
         ui.prepare_frame();
         // A placeholder id, never a window's.
         let window = WindowId::dummy();
-        WINDOWS.with(|windows| windows.borrow_mut().insert(window, ui.downgrade()));
+        WINDOWS.with(|windows| {
+            windows.borrow_mut().insert(
+                window,
+                Shown {
+                    ui: ui.downgrade(),
+                    scale: Cell::new((1., 1.)),
+                },
+            )
+        });
         let services = Windows;
         assert_eq!(services.selected_text(window), None, "nothing selected");
         // A field's selection: sent, and replaced by what returns.
@@ -150,5 +230,81 @@ mod tests {
         assert!(!services.replace_selection(window, "x"));
         remove(window);
         assert_eq!(services.selected_text(window), None, "closed");
+    }
+
+    /// An input method asking where a range of the composition is gets
+    /// the box of those characters (UTF-16 offsets into the composition),
+    /// in the view's points, as NSTextView answers: a clause stays where it
+    /// is as more is typed after it. Nothing composed answers nothing (the
+    /// IME area then).
+    #[test]
+    fn an_input_method_asking_where_composed_characters_are_gets_their_box() {
+        let mut ui = zgx::widgets::Ui::new(400., 300.);
+        let value = ui.signal(String::from("Hello world"));
+        let view = ui.mount(column().child(text_input("Name", value).id("field").size(300., 30.)));
+        ui.prepare_frame();
+        let window = WindowId::dummy();
+        WINDOWS.with(|windows| {
+            windows.borrow_mut().insert(
+                window,
+                Shown {
+                    ui: ui.downgrade(),
+                    scale: Cell::new((1., 1.)),
+                },
+            )
+        });
+        let services = Windows;
+        let field = view.find("field").unwrap();
+        ui.input.focus(&ui.scene, Some(field));
+        let editor = ui.editor(field).unwrap();
+        editor.set_selection(6, 6);
+        assert_eq!(
+            services.marked_text_area(window, 0..1),
+            None,
+            "nothing composed"
+        );
+        let compose = |ui: &mut zgx::widgets::Ui, text: &str| {
+            ui.dispatch(zgx::input::InputEvent::ImePreedit {
+                text: text.into(),
+                cursor: Some((text.len(), text.len())),
+            });
+            ui.prepare_frame();
+        };
+        compose(&mut ui, "日本");
+        let second = services.marked_text_area(window, 1..2).unwrap();
+        let shown = editor.text_area(9..12).unwrap();
+        assert_eq!(
+            second,
+            (
+                f64::from(shown.x),
+                f64::from(shown.y),
+                f64::from(shown.width),
+                f64::from(shown.height)
+            )
+        );
+        assert!(
+            second.2 > 1.,
+            "a character's width, not a caret's: {second:?}"
+        );
+        // More typed after it: the same character is where it was, while
+        // the caret (the IME area) moved on.
+        compose(&mut ui, "日本語");
+        assert_eq!(services.marked_text_area(window, 1..2), Some(second));
+        let caret = editor.input_method_area();
+        assert!(
+            f64::from(caret.x) > second.0 + second.2,
+            "{caret:?} {second:?}"
+        );
+        // Past its end: its end.
+        let end = services.marked_text_area(window, 9..9).unwrap();
+        assert!(end.0 >= second.0 + second.2);
+        // At twice the scale, twice the points.
+        set_scale(window, (2., 2.));
+        let scaled = services.marked_text_area(window, 1..2).unwrap();
+        assert_eq!(
+            scaled,
+            (second.0 * 2., second.1 * 2., second.2 * 2., second.3 * 2.)
+        );
+        remove(window);
     }
 }

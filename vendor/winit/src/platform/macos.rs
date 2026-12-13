@@ -542,6 +542,19 @@ pub trait SelectionServices {
     fn selection_editable(&self, window: crate::window::WindowId) -> bool;
     /// Put `text` in place of `window`'s selection; whether it did.
     fn replace_selection(&self, window: crate::window::WindowId, text: &str) -> bool;
+    /// Where `range` (UTF-16 units) of the text an input method is
+    /// composing in `window` shows: `(x, y, width, height)` in the view's
+    /// logical points, from its top left, as `Window::set_ime_cursor_area`
+    /// takes. The view's `firstRectForCharacterRange:` answers it, as
+    /// NSTextView's does; `None` (nothing composed, the default) answers
+    /// the IME cursor area.
+    fn marked_text_area(
+        &self,
+        _window: crate::window::WindowId,
+        _range: std::ops::Range<usize>,
+    ) -> Option<(f64, f64, f64, f64)> {
+        None
+    }
 }
 
 /// zgx patch: give windows' views `services`, as they answer the Services

@@ -4433,6 +4433,16 @@ impl Host {
     }
     /// Tell the input method where the focused editor or page edits.
     fn sync_ime_area(&mut self, window: &Window) {
+        // The view's logical points per point, for where an input method's
+        // composition is asked (`services::marked_text_area`).
+        #[cfg(all(target_os = "macos", zgx_winit_patched))]
+        {
+            let factor = window.scale_factor();
+            crate::services::set_scale(
+                window.id(),
+                (self.pointer_scale.0 / factor, self.pointer_scale.1 / factor),
+            );
+        }
         let ui = &self.context.ui;
         // Windows' system caret at any focused editor's caret, read-only
         // and password fields too, as a Win32 edit has it.

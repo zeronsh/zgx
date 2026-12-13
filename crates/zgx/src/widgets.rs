@@ -9430,6 +9430,17 @@ impl Ui {
                     draw_read_only.get(),
                     &draw_semantic_revision,
                 );
+            } else if cfg!(target_os = "macos")
+                && let Some(preedit) = e.preedit()
+            {
+                composing_semantics(
+                    &mut semantics,
+                    root,
+                    &e,
+                    preedit,
+                    draw_read_only.get(),
+                    &draw_semantic_revision,
+                );
             } else if draw_semantic_revision.get() == Some((e.revision(), false)) {
                 semantics.update_text_selection(
                     root,
@@ -10134,7 +10145,23 @@ impl Ui {
                             };
                             (at(anchor), at(focus))
                         }
-                        false => (anchor, focus),
+                        // On macOS a composition is told in the text
+                        // (`composing_semantics`): offsets after it are
+                        // the committed text's less its length, and one
+                        // inside it is where it began.
+                        false => match edit.preedit() {
+                            Some(preedit) if cfg!(target_os = "macos") => {
+                                let start = edit.selection().range().start;
+                                let end = start + preedit.text.len();
+                                let at = |told: usize| match told {
+                                    _ if told <= start => told,
+                                    _ if told >= end => told - preedit.text.len(),
+                                    _ => start,
+                                };
+                                (at(anchor), at(focus))
+                            }
+                            _ => (anchor, focus),
+                        },
                     };
                     edit.set_selection(anchor, focus);
                     position.set(TextPosition {
@@ -12396,6 +12423,42 @@ fn acts(event: &InputEvent) -> bool {
             | InputEvent::SetValue(_)
             | InputEvent::SetNumericValue(_)
     )
+}
+
+/// A text input's semantics while an input method composes in it, on macOS
+/// (a text input's refresh, out of line: few frames compose): its text as
+/// it shows, the composition in place of the selection, and the selection
+/// the input method's in the composition, as NSTextField's and
+/// NSTextView's value and selected range are (VoiceOver reads the marked
+/// text from them). The text is told again once the composition ends.
+#[cold]
+#[inline(never)]
+fn composing_semantics(
+    semantics: &mut Semantics,
+    root: NodeId,
+    e: &TextEditor,
+    preedit: &crate::text_edit::Preedit,
+    read_only: bool,
+    revision: &Cell<Option<(u64, bool)>>,
+) {
+    let range = e.selection().range();
+    let (from, to) = preedit
+        .cursor
+        .unwrap_or((preedit.text.len(), preedit.text.len()));
+    let told = (range.start + from, range.start + to);
+    match e.long_text() {
+        Some(text) => {
+            let mut shown = text.clone();
+            shown.replace_range(range, &preedit.text);
+            semantics.update_long_text_input(root, &shown, told, read_only);
+        }
+        None => {
+            let mut shown = e.text().into_owned();
+            shown.replace_range(range, &preedit.text);
+            semantics.update_text_input(root, &shown, told, read_only);
+        }
+    }
+    revision.set(None);
 }
 
 /// A password's semantics (a text input's refresh, out of line: most aren't

@@ -317,6 +317,27 @@ password sends both. zgx-desktop sets it for an editor's `spellcheck` or
 `autocorrect`; `scripts/wayland_ime_smoke.py --content-hints` reads the
 hints sent.
 
+## macOS: where an input method asks, answered
+
+`firstRectForCharacterRange:actualRange:` asks the app where the range of
+the marked text shows (`SelectionServices::marked_text_area`, defaulting to
+none), and answers it with the range as the actual one, as NSTextView
+does; with no answer (nothing composed, NSNotFound asked) the IME cursor
+area, as before. Kotoeri asks for the clause it converts, which stays put
+as more is typed: answered with the IME area, which follows the caret, its
+predictions moved a character a key (`view.rs`, `platform/macos.rs`).
+
+## macOS: where an input method asks, logged
+
+With `ZGX_PRESENT_LOG` set, `firstRectForCharacterRange:actualRange:`
+writes the range asked and the rect it answers (Cocoa's screen points) to
+stderr, a line each, as the IME survey's AppKit reference writes
+NSTextView's (`scripts/macos_ime_survey.py`): which places Japanese and
+Pinyin ask for, and zgx's answer beside AppKit's (`view.rs`).
+`setMarkedText:`, `unmarkText` and `insertText:` write what the input
+method sent (`IMECALL` lines), and whether a commit had marked text to
+replace.
+
 ## macOS: a trackpad's swipe between pages
 
 Safari, Finder and Xcode go back and forward on a trackpad's swipe between
