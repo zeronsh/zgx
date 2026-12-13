@@ -25,9 +25,10 @@ fn a_right_to_left_words_runs_keep_its_order() {
         ..Default::default()
     };
     let text: Arc<str> = "שלום שלום.".into();
-    let (places, ..) =
-        zgx_gpu::plain_glyph_places(&mut fonts, &mut cache, &text, 16., &font, 1_000., 100., 1.)
-            .expect("plain text");
+    let (places, ..) = zgx_gpu::plain_glyph_places(
+        &mut fonts, &mut cache, &text, 16., &font, 1_000., 100., 1., 0.,
+    )
+    .expect("plain text");
     let faces =
         |key: &cosmic_text::CacheKey| places.iter().filter(|p| p.0.font_id == key.font_id).count();
     let stop: Vec<f32> = places
