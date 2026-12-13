@@ -19008,30 +19008,24 @@ impl GpuRenderer {
     ) -> Result<(), GpuError> {
         let s = self.scale;
         let b = d.bounds;
-        let (mut left, mut right) = (b.x * s, (b.x + b.width) * s);
-        if let Some([x, width]) = d.uncut {
-            if (left - x * s).abs() > 1e-3 {
-                left = left.round();
+        let span = solid_span(
+            (b.x * s, (b.x + b.width) * s),
+            d.uncut.map(|[x, width]| (x * s, (x + width) * s)),
+        );
+        let body = |out: &mut Vec<TextQuad>| {
+            if let Some((from, to)) = span.whole {
+                out.push(rich_decoration_quad(&text::RichDecoration {
+                    bounds: Rect {
+                        x: from / s,
+                        width: (to - from) / s,
+                        ..b
+                    },
+                    ..*d
+                }));
             }
-            if (right - (x + width) * s).abs() > 1e-3 {
-                right = right.round();
-            }
-        }
-        // An end within a 64th of a pixel lies on it.
-        let whole = |v: f32| match (v - v.round()).abs() < 1. / 64. {
-            true => v.round(),
-            false => v,
         };
-        let (left, right) = (whole(left), whole(right));
-        if left.fract() == 0. && right.fract() == 0. {
-            out.push(rich_decoration_quad(&text::RichDecoration {
-                bounds: Rect {
-                    x: left / s,
-                    width: (right - left) / s,
-                    ..b
-                },
-                ..*d
-            }));
+        if span.ends == [None, None] {
+            body(out);
             return Ok(());
         }
         let key = WAVE_CELL | 2 << 40;
@@ -19055,9 +19049,9 @@ impl GpuRenderer {
         let atlas = self.atlas_size as f32;
         let color = rgba(d.color, 1.);
         let (top, tall) = (b.y, b.height);
-        // A pixel `at` covered `share`: its texel's middle, sampled alone.
-        let mut pixel = |at: f32, share: f32| {
-            let step = (share * COVER_STEPS as f32).round();
+        // A pixel `at` covered `step` 64ths: its texel's middle, sampled alone.
+        for (at, step) in span.ends.into_iter().flatten() {
+            let step = f32::from(step);
             out.push(TextQuad {
                 rect: [at / s, top, 1. / s, tall],
                 color,
@@ -19069,28 +19063,8 @@ impl GpuRenderer {
                 ],
                 paint: [0., 2., 0., 0.],
             });
-        };
-        let (inner, outer) = (left.ceil(), right.floor());
-        if outer < inner {
-            pixel(outer, right - left);
-            return Ok(());
         }
-        if left < inner {
-            pixel(inner - 1., inner - left);
-        }
-        if right > outer {
-            pixel(outer, right - outer);
-        }
-        if outer > inner {
-            out.push(rich_decoration_quad(&text::RichDecoration {
-                bounds: Rect {
-                    x: inner / s,
-                    width: (outer - inner) / s,
-                    ..b
-                },
-                ..*d
-            }));
-        }
+        body(out);
         Ok(())
     }
     /// `line_quads` of a dotted, dashed, double or wavy line, whole.
@@ -23186,6 +23160,58 @@ const WAVE_CELL: u64 = 1 << 63;
 /// The steps of a solid line's end pixel's cover (`solid_line`): a 64th of
 /// a pixel, finer than a byte of alpha shows at a line's usual colours.
 const COVER_STEPS: u32 = 64;
+/// A solid line's pixels from `left` to `right` (device pixels), as
+/// `solid_line` draws them: `uncut` the whole line's ends where glyphs' ink
+/// cut this piece of it, whose cut ends then lie on whole pixels. For the
+/// software raster, to draw a line's ends as the GPU does.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SolidSpan {
+    /// The pixels wholly covered, from and to, if any.
+    pub whole: Option<(f32, f32)>,
+    /// An end pixel covered in part, either side: the pixel, and its share
+    /// in 64ths (`line_cover`).
+    pub ends: [Option<(f32, u8)>; 2],
+}
+#[doc(hidden)]
+pub fn solid_span((left, right): (f32, f32), uncut: Option<(f32, f32)>) -> SolidSpan {
+    let (mut left, mut right) = (left, right);
+    if let Some((from, to)) = uncut {
+        if (left - from).abs() > 1e-3 {
+            left = left.round();
+        }
+        if (right - to).abs() > 1e-3 {
+            right = right.round();
+        }
+    }
+    // An end within a 64th of a pixel lies on it.
+    let whole = |v: f32| match (v - v.round()).abs() < 1. / 64. {
+        true => v.round(),
+        false => v,
+    };
+    let (left, right) = (whole(left), whole(right));
+    let step = |share: f32| (share * COVER_STEPS as f32).round() as u8;
+    let (inner, outer) = (left.ceil(), right.floor());
+    if outer < inner {
+        return SolidSpan {
+            whole: None,
+            ends: [Some((outer, step(right - left))), None],
+        };
+    }
+    SolidSpan {
+        whole: (outer > inner).then_some((inner, outer)),
+        ends: [
+            (left < inner).then(|| (inner - 1., step(inner - left))),
+            (right > outer).then(|| (outer, step(right - outer))),
+        ],
+    }
+}
+/// The alpha a solid line's end pixel covered `step` 64ths is drawn at
+/// (`SolidSpan`), as its texel in the atlas holds it.
+#[doc(hidden)]
+pub fn line_cover(step: u8) -> f32 {
+    ((f32::from(step) / COVER_STEPS as f32).min(1.) * 255.).round() / 255.
+}
 /// Points along one period of Blink's wave (`WavyCenterlinePath`), `period`
 /// long and down `reach` and up again at its control points: from its middle
 /// down, then up, back to its middle.
@@ -26133,14 +26159,15 @@ fn merge_damage(damage: &[Rect], viewport: Rect, scale: f32) -> Vec<Rect> {
 }
 
 /// `plain_glyph_places`: each glyph's key and pen position, the
-/// underlines' boxes, and the prepared text's key (for `trim_text`).
+/// underlines (each a piece cut for ink keeping its whole line's ends,
+/// `uncut`), and the prepared text's key (for `trim_text`).
 #[doc(hidden)]
-pub type PlainGlyphs = (Vec<(CacheKey, f32, f32)>, Vec<Rect>, u64);
+pub type PlainGlyphs = (Vec<(CacheKey, f32, f32)>, Vec<text::RichDecoration>, u64);
 /// Plain text's glyphs as a renderer at `scale` places them: each one's key
 /// and its pen position in device pixels from the text's origin (its box's,
 /// snapped to a device pixel; on macOS its glyphs `phase` of one past that,
 /// `text_origin`), laid out by `cache` as layout measured it;
-/// then its underlines' boxes (`FontStyle::underline`), in points from
+/// then its underlines (`FontStyle::underline`), in points from
 /// there. For the software raster, to draw the glyphs the GPU draws where
 /// it does. `None` for text the prepared cache doesn't lay out
 /// (`handles_plain`).
@@ -26184,7 +26211,7 @@ pub fn plain_glyph_places(
             (fonts, swash),
             scale,
         );
-        lines.into_iter().map(|d| d.bounds).collect()
+        lines
     });
     Some((
         glyphs.into_iter().map(|g| (g.key, g.x, g.y)).collect(),

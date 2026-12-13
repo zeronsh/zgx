@@ -55,7 +55,10 @@ fn plain_underlines_sit_where_chrome_draws_them() {
         )
         .expect("plain text");
         let at = |v: f32| (v * scale * 1000.).round() / 1000.;
-        let got: Vec<_> = underlines.iter().map(|r| (at(r.y), at(r.height))).collect();
+        let got: Vec<_> = underlines
+            .iter()
+            .map(|d| (at(d.bounds.y), at(d.bounds.height)))
+            .collect();
         assert_eq!(
             got,
             vec![(top, rows)],
