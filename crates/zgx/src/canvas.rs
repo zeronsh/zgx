@@ -556,8 +556,9 @@ impl Default for Stroke {
         }
     }
 }
-/// One canvas drawing command.
+/// One canvas drawing command. (More may come: match the ones you draw.)
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Draw {
     /// Clip later commands to `path` until the matching `Restore`.
     Clip {
@@ -566,7 +567,18 @@ pub enum Draw {
         /// Which parts of it are inside.
         rule: FillRule,
     },
-    /// End the most recent clip.
+    /// Draw later commands, until the matching `Restore`, as one picture
+    /// cut to `path`: its edge anti-aliased once over all of them, where a
+    /// `Clip` cuts each (as CSS cuts a box's background and border
+    /// together).
+    #[doc(hidden)]
+    Group {
+        /// The group's shape.
+        path: Path,
+        /// Which parts of it are inside.
+        rule: FillRule,
+    },
+    /// End the most recent clip or group.
     Restore,
     /// Fill `path` with `brush`.
     Fill {
@@ -612,6 +624,64 @@ pub enum Draw {
         /// How far it grows past the shape, or below 0 shrinks into it.
         spread: f32,
     },
+    /// `image` stretched to `tile` and repeated from it, across and down as
+    /// `repeat` says, over `area` (see [`Canvas::image_pattern`]).
+    #[doc(hidden)]
+    ImagePattern {
+        /// The picture, drawn still.
+        image: Arc<crate::image::ImageData>,
+        /// Where one copy of it lies.
+        tile: Rect,
+        /// Whether it repeats across, and down.
+        repeat: (bool, bool),
+        /// What it may cover: past the tile only where it repeats.
+        area: Rect,
+        /// How opaque it is, 0 to 1.
+        opacity: f32,
+    },
+}
+/// What `Draw::ImagePattern` covers: `area`, cut to `tile`'s column or row
+/// where it doesn't repeat that way; `None` if nothing.
+#[doc(hidden)]
+pub fn pattern_cover(tile: Rect, (across, down): (bool, bool), area: Rect) -> Option<Rect> {
+    let (x0, x1) = match across {
+        true => (area.x, area.x + area.width),
+        false => (
+            area.x.max(tile.x),
+            (area.x + area.width).min(tile.x + tile.width),
+        ),
+    };
+    let (y0, y1) = match down {
+        true => (area.y, area.y + area.height),
+        false => (
+            area.y.max(tile.y),
+            (area.y + area.height).min(tile.y + tile.height),
+        ),
+    };
+    (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+}
+/// The copies `Draw::ImagePattern` lays over `cover` (`pattern_cover`), for
+/// targets that draw them one by one; `None` if more than `most`.
+#[doc(hidden)]
+pub fn pattern_tiles(tile: Rect, cover: Rect, most: usize) -> Option<Vec<Rect>> {
+    let steps = |start: f32, size: f32, from: f32, to: f32| {
+        let low = ((from - start) / size).floor();
+        let high = ((to - start) / size).ceil();
+        (size > 0. && low.is_finite() && high.is_finite() && high - low <= most as f32)
+            .then(|| (low as i64..high as i64).map(move |k| start + k as f32 * size))
+    };
+    let columns: Vec<f32> = steps(tile.x, tile.width, cover.x, cover.x + cover.width)?.collect();
+    let rows = steps(tile.y, tile.height, cover.y, cover.y + cover.height)?;
+    let mut tiles = Vec::new();
+    for y in rows {
+        for &x in &columns {
+            if tiles.len() == most {
+                return None;
+            }
+            tiles.push(Rect::new(x, y, tile.width, tile.height));
+        }
+    }
+    Some(tiles)
 }
 /// Where a text's point falls across it (`Canvas::text`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -921,7 +991,7 @@ impl Canvas {
     fn push(&mut self, command: Draw) {
         // (Out of line: a command before any text, a terminal's row's
         // background, keeps no order, and is a push as it was.)
-        let clip = matches!(command, Draw::Clip { .. });
+        let clip = matches!(command, Draw::Clip { .. } | Draw::Group { .. });
         if clip || (self.order.is_none() && !self.text.is_empty()) {
             self.order_command(clip);
         }
@@ -978,6 +1048,28 @@ impl Canvas {
         });
         self
     }
+    /// Draw `image` stretched to `tile` and repeated from it, across where
+    /// `repeat.0` and down where `repeat.1`, over `area`, at `opacity`: a
+    /// repeating background, sampled as one pattern (no seams where copies
+    /// meet inside a pixel).
+    #[doc(hidden)]
+    pub fn image_pattern(
+        &mut self,
+        image: Arc<crate::image::ImageData>,
+        tile: Rect,
+        repeat: (bool, bool),
+        area: Rect,
+        opacity: f32,
+    ) -> &mut Self {
+        self.push(Draw::ImagePattern {
+            image,
+            tile,
+            repeat,
+            area,
+            opacity,
+        });
+        self
+    }
     /// Draw the shadow `path` casts: the shape grown by `spread`, moved by
     /// `offset` and blurred by a Gaussian of `blur` sigma, in `color`, under
     /// what is drawn after it (the shape itself, drawn next, for a card's
@@ -1004,7 +1096,14 @@ impl Canvas {
         self.push(Draw::Clip { path, rule });
         self
     }
-    /// End the most recent clip.
+    /// Draw the commands after this, until `restore`, as one picture cut
+    /// to `path` (`Draw::Group`).
+    #[doc(hidden)]
+    pub fn group(&mut self, path: Path, rule: FillRule) -> &mut Self {
+        self.push(Draw::Group { path, rule });
+        self
+    }
+    /// End the most recent clip or group.
     pub fn restore(&mut self) -> &mut Self {
         self.push(Draw::Restore);
         self
@@ -1167,7 +1266,7 @@ impl Canvas {
         let mut depth = 0usize;
         let balanced = other.commands.iter().all(|command| {
             match command {
-                Draw::Clip { .. } => depth += 1,
+                Draw::Clip { .. } | Draw::Group { .. } => depth += 1,
                 Draw::Restore if depth == 0 => return false,
                 Draw::Restore => depth -= 1,
                 _ => {}
@@ -1205,7 +1304,7 @@ impl Canvas {
                 clips.push(open.last().copied().flatten());
             }
             match self.commands.get(at) {
-                Some(Draw::Clip { path, .. }) => {
+                Some(Draw::Clip { path, .. } | Draw::Group { path, .. }) => {
                     let (rect, radius) = clip_box(path);
                     let clip = match open.last().copied().flatten() {
                         None => TextClip { rect, radius },
@@ -1385,7 +1484,7 @@ impl Canvas {
         let mut open: Vec<usize> = Vec::new();
         for (at, command) in self.commands[..layer.commands.start].iter().enumerate() {
             match command {
-                Draw::Clip { .. } => open.push(at),
+                Draw::Clip { .. } | Draw::Group { .. } => open.push(at),
                 Draw::Restore => {
                     open.pop();
                 }
@@ -1399,7 +1498,7 @@ impl Canvas {
         let mut depth = open.len();
         for command in &self.commands[layer.commands.clone()] {
             match command {
-                Draw::Clip { .. } => depth += 1,
+                Draw::Clip { .. } | Draw::Group { .. } => depth += 1,
                 Draw::Restore => depth = depth.saturating_sub(1),
                 _ => {}
             }
@@ -1507,6 +1606,9 @@ fn command_bounds(command: &Draw) -> Option<Rect> {
             rect.width.abs(),
             rect.height.abs(),
         )),
+        Draw::ImagePattern {
+            tile, repeat, area, ..
+        } => pattern_cover(*tile, *repeat, *area),
         // A blur reaches about three sigmas.
         Draw::Shadow {
             path,
@@ -1526,7 +1628,7 @@ fn command_bounds(command: &Draw) -> Option<Rect> {
                 .expand(spread.max(0.) + 3. * blur.max(0.)),
             )
         }
-        Draw::Clip { .. } | Draw::Restore => None,
+        Draw::Clip { .. } | Draw::Group { .. } | Draw::Restore => None,
     }
 }
 
@@ -1955,5 +2057,29 @@ mod tests {
             plain.texts_last(),
             "an identity transform keeps the plain path"
         );
+    }
+
+    /// A repeating image covers its area where it repeats and its own
+    /// row or column where it doesn't, in copies counted out from its tile.
+    #[test]
+    fn an_image_pattern_covers_its_area_where_it_repeats() {
+        let tile = Rect::new(-5., 4., 10., 10.);
+        let area = Rect::new(0., 0., 25., 30.);
+        assert_eq!(pattern_cover(tile, (true, true), area), Some(area));
+        assert_eq!(
+            pattern_cover(tile, (true, false), area),
+            Some(Rect::new(0., 4., 25., 10.))
+        );
+        assert_eq!(
+            pattern_cover(tile, (false, false), area),
+            Some(Rect::new(0., 4., 5., 10.))
+        );
+        let outside = Rect::new(40., 4., 10., 10.);
+        assert_eq!(pattern_cover(outside, (false, true), area), None);
+        let row = pattern_tiles(tile, Rect::new(0., 4., 25., 10.), 64).unwrap();
+        let xs: Vec<f32> = row.iter().map(|r| r.x).collect();
+        assert_eq!(xs, [-5., 5., 15.]);
+        assert!(row.iter().all(|r| r.y == 4. && r.width == 10.));
+        assert_eq!(pattern_tiles(tile, area, 4), None, "past the most");
     }
 }

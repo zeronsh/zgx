@@ -338,14 +338,15 @@ split_max :: proc(points: f32) -> Prop {return area_num(in_containers(EXTRA_SPLI
 min_rest :: proc(points: f32) -> Prop {return area_num(in_containers(EXTRA_SPLIT_MIN_REST), points)}
 
 // `then`'s elements while `cond` is true, else `otherwise`'s (or nothing),
-// each made as it shows: a branch never shown is never made.
-show :: proc(cond: Bool, then: proc() -> Node, otherwise: proc() -> Node = nil) -> Node {
+// each made as it shows: a branch never shown is never made. Each builds
+// with `context.user_ptr` set to `data`, if given.
+show :: proc(cond: Bool, then: proc() -> Node, otherwise: proc() -> Node = nil, data: rawptr = nil) -> Node {
 	own: [3]Raw_Prop
 	own[0] = {prop = in_containers(EXTRA_SHOW_WHEN), tag = TAG_STATE_BOOL, a = u64(uintptr(cond))}
-	own[1] = {prop = in_containers(EXTRA_SHOW_THEN), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(then)))}
+	own[1] = {prop = in_containers(EXTRA_SHOW_THEN), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(then))), c = u64(uintptr(data))}
 	n := 2
 	if otherwise != nil {
-		own[2] = {prop = in_containers(EXTRA_SHOW_OTHERWISE), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(otherwise)))}
+		own[2] = {prop = in_containers(EXTRA_SHOW_OTHERWISE), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(otherwise))), c = u64(uintptr(data))}
 		n = 3
 	}
 	return node(in_containers(KIND_SHOW), nil, own[:n])
@@ -366,10 +367,10 @@ show :: proc(cond: Bool, then: proc() -> Node, otherwise: proc() -> Node = nil) 
 // (a focusable element of the same role and name, else the one in its
 // place); with `hold`, where `take_focus` took it rather than as it
 // switches (an interface built again).
-switch_view :: proc(value: Int, case_of: proc(value: int) -> Node, keep_focus := false, hold: Focus_Hold = nil) -> Node {
+switch_view :: proc(value: Int, case_of: proc(value: int) -> Node, keep_focus := false, hold: Focus_Hold = nil, data: rawptr = nil) -> Node {
 	own := [3]Raw_Prop {
 		{prop = in_containers(EXTRA_SWITCH_VALUE), tag = TAG_STATE_INT, a = u64(uintptr(value))},
-		{prop = in_containers(EXTRA_SWITCH_CASE), tag = TAG_FN, a = u64(uintptr(rawptr(call_case))), b = u64(uintptr(rawptr(case_of)))},
+		{prop = in_containers(EXTRA_SWITCH_CASE), tag = TAG_FN, a = u64(uintptr(rawptr(call_case))), b = u64(uintptr(rawptr(case_of))), c = u64(uintptr(data))},
 		{},
 	}
 	if hold != nil {
@@ -462,13 +463,16 @@ area_num :: #force_inline proc(prop: u16, v: f32) -> Prop {return {prop = prop, 
 
 // A branch's tree, written as a row's is.
 @(private)
-call_branch :: proc "c" (data: rawptr, _: rawptr, _: u64, out: ^Raw_Tree) {
+call_branch :: proc "c" (data: rawptr, user: rawptr, _: u64, out: ^Raw_Tree) {
 	context = handler_context
+	// (A block would scope it: `context` set in one lasts to its end.)
+	context.user_ptr = user if user != nil else context.user_ptr
 	row_tree(proc(r: Row) -> Node {return (cast(proc() -> Node)r.data)()}, {data = data}, out)
 }
 @(private)
-call_case :: proc "c" (data: rawptr, _: rawptr, value: u64, out: ^Raw_Tree) {
+call_case :: proc "c" (data: rawptr, user: rawptr, value: u64, out: ^Raw_Tree) {
 	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
 	row_tree(proc(r: Row) -> Node {return (cast(proc(value: int) -> Node)r.data)(r.index)}, {index = int(i64(value)), data = data}, out)
 }
 

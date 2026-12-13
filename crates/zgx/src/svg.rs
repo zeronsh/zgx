@@ -81,6 +81,11 @@ impl SvgData {
             ..self.clone()
         }
     }
+    /// Whether the source names `currentColor` (see `current_color`).
+    #[cfg(feature = "dom")]
+    pub(crate) fn names_current_color(&self) -> bool {
+        self.names_current_color
+    }
     /// Whether it paints in its view's text colour (see `current_color`).
     pub fn follows_text_color(&self) -> bool {
         self.current_color

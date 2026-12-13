@@ -153,16 +153,18 @@ def main():
             output = (args.output / "probe.log").read_text()
             reports = [line for line in output.splitlines() if line.startswith("DPI ")]
             assert len(reports) == 4, output
-            for report, expected_viewport, model in zip(reports, ["(1200.0, 800.0)", "(600.0, 400.0)", "(800.0, 533.33", "(1200.0, 800.0)"], ["A0123456789", "BA0123456789", "DBA0123456789", "CDBA0123456789"]):
+            for report, expected_viewport, scale, model in zip(reports, ["(1200.0, 800.0)", "(600.0, 400.0)", "(800.0, 533.33", "(1200.0, 800.0)"], [1, 2, 1.5, 1], ["A0123456789", "BA0123456789", "DBA0123456789", "CDBA0123456789"]):
                 assert "viewport=" + expected_viewport in report, report
                 assert 'model="' + model + '"' in report and "selection=1 " in report, report
                 assert "editor=Rect { x: 20.0, y: 54.0, width: 400.0, height: 44.0 }" in report, report
                 # The single line, the own pitch at 16 px of the face zgx
-                # draws monospace in (`font_pitch.py`), is centred in the
-                # 44-pixel box.
-                line = font_pitch.pitch(font_pitch.zgx_monospace(), 16)
+                # draws monospace in (`font_pitch.py`), its metrics rounded
+                # in device pixels at the window's scale (28 at 1.5x of
+                # DejaVu Sans Mono's 19 at 1x), is centred in the 44-pixel
+                # box.
+                line = font_pitch.pitch(font_pitch.zgx_monospace(), 16, scale)
                 caret = re.search(r"caret=Rect \{ x: [\d.]+, y: ([\d.]+), width: 1\.0, height: ([\d.]+) \}", report)
-                assert caret and (float(caret[1]), float(caret[2])) == (54 + (44 - line) / 2, line), (line, report)
+                assert caret and all(math.isclose(float(got), want, abs_tol=1e-3) for got, want in zip(caret.groups(), (54 + (44 - line) / 2, line))), (line, report)
             # One 16px monospace advance (0.55-0.65 em, whichever system face
             # answers) past the 28px text origin, unmoved by scale changes.
             carets = {float(re.search(r"caret=Rect \{ x: ([\d.]+)", report)[1]) for report in reports}

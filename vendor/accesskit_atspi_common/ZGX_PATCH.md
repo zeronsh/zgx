@@ -7,3 +7,10 @@ AT-SPI's `Table` and `TableCell` interfaces, and the `expandable`,
 A node whose author ID embeds another process's tree (`EMBED`, a web page's
 root) says it is focused when focus moves to it, and names the embedded
 tree's toolkit (`embedded_toolkit`) as its `toolkit` attribute.
+
+A text field's one action (`Action::Click`, Return in it) is named
+"activate", as a GtkEntry's is, not "click".
+
+A node controlled by another (`controls` the other way, the consumer's
+`Node::controlled_by`) has the `ControlledBy` relation, as GTK gives a
+notebook's page beside its tab's `ControllerFor`.

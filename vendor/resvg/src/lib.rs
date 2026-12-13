@@ -22,6 +22,7 @@ pub use coverage::{Coverage, Dash, Rasterizer, Shape, set_rasterizer};
 mod clip;
 // zgx: a host's own raster of paths' coverage.
 mod coverage;
+mod dither;
 mod filter;
 mod geom;
 mod image;
@@ -47,6 +48,19 @@ pub fn render(
         needed_bbox: tiny_skia::IntRect::from_xywh(0, 0, pixmap.width(), pixmap.height()).unwrap(),
     };
     render::render_nodes(tree.root(), &ctx, transform, pixmap);
+}
+
+/// zgx: [`render`] with gradients dithered as Chrome draws an SVG's (Skia's
+/// 8×8 ordered dither, in phase with the page's pixels): `origin` is the
+/// page's device pixel the pixmap's first pixel lies on.
+#[doc(hidden)]
+pub fn render_dithered(
+    tree: &usvg::Tree,
+    transform: tiny_skia::Transform,
+    pixmap: &mut tiny_skia::PixmapMut,
+    origin: (i32, i32),
+) {
+    dither::with_origin(Some(origin), || render(tree, transform, pixmap));
 }
 
 /// Renders a node onto the pixmap.
