@@ -3783,6 +3783,7 @@ fn refused_lit(value: &Value, ty: Ty, name: &str) -> mlua::Result<Lit> {
 /// lowers: `"auto"`, `"50%"` or `"12px"`, or size math (`"min-content"`,
 /// `"calc(50% - 8px)"`) where `prop` takes it; nothing for what doesn't
 /// parse.
+#[cfg(feature = "native")]
 pub(crate) fn text_length(prop: Prop, text: &str) -> Option<Lit> {
     if let Some(length) = length(&Value::Str(text.into())) {
         return Some(Lit::Len(length));
