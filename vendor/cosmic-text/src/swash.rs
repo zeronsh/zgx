@@ -184,6 +184,24 @@ fn swash_image(
     };
 
     let bold = fake_bold(cache_key);
+    // zgx: a COLRv1 glyph from its paint graph, gradients and all (swash
+    // draws a colour font's COLRv0 layers alone).
+    #[cfg(feature = "colr-v1")]
+    if scaler.has_color_outlines() {
+        let image = crate::colr_v1::image(
+            font.data(),
+            font.index(),
+            cache_key.glyph_id,
+            f32::from_bits(cache_key.font_size_bits),
+            fake_italic_skew(cache_key),
+            [1., 0., 0., 1.],
+            (offset.x, -offset.y),
+        );
+        if image.is_some() {
+            return image;
+        }
+    }
+
     // Select our source order
     Render::new(&[
         // Color outline with the first palette
@@ -215,6 +233,110 @@ fn swash_image(
 /// included): Chrome draws a slanted glyph from its unhinted outline.
 fn hinted_glyph(cache_key: CacheKey) -> bool {
     !(cache_key.flags).intersects(CacheKeyFlags::DISABLE_HINTING | CacheKeyFlags::FAKE_ITALIC)
+}
+
+/// zgx: `cache_key`'s glyph through `matrix` (`[a, b, c, d]`: a point at
+/// `(x, y)`, y down, goes to `(a x + c y, b x + d y)`), then moved `offset`
+/// pixels (y down), as Skia draws a glyph under a transform in device
+/// space: its outline at the key's size taken through the matrix, and
+/// unhinted where that turns it or shears it down (hinted in y, Skia keeps
+/// a shear across hinted), and thickened as its `SMOOTHING` says. Its subpixel bins are the caller's,
+/// for keeping it; `offset` places it.
+fn swash_image_transformed(
+    font_system: &mut FontSystem,
+    context: &mut ScaleContext,
+    cache_key: CacheKey,
+    [a, b, c, d]: [f32; 4],
+    offset: (f32, f32),
+) -> Option<SwashImage> {
+    let font = font_system.get_font(cache_key.font_id, cache_key.font_weight)?;
+    let variable_width = font
+        .as_swash()
+        .variations()
+        .find_by_tag(swash::Tag::from_be_bytes(*b"wght"));
+    // Hinted where the map keeps its lines level or turns them a quarter:
+    // Skia hints in y (light hinting, as Linux's fontconfig asks) and then
+    // takes the outline across, so a shear across keeps an upright glyph's
+    // rows; a turn or a shear down does not.
+    let aligned = b == 0. || (a == 0. && d == 0.);
+    let mut scaler = context
+        .builder(font.as_swash())
+        .size(f32::from_bits(cache_key.font_size_bits))
+        .hint(aligned && hinted_glyph(cache_key));
+    if let Some(variation) = variable_width {
+        let wght = (
+            swash::Tag::from_be_bytes(*b"wght"),
+            crate::clamp_to_axis(
+                f32::from(cache_key.font_weight.0),
+                variation.min_value(),
+                variation.max_value(),
+            ),
+        );
+        let opsz = (cache_key.font_optical > 0).then(|| {
+            (swash::Tag::from_be_bytes(*b"opsz"), f32::from(cache_key.font_optical))
+        });
+        scaler = scaler.normalized_coords(
+            font.as_swash()
+                .variations()
+                .normalized_coords(std::iter::once(wght).chain(opsz)),
+        );
+    } else if cache_key.font_optical > 0 {
+        scaler = scaler.normalized_coords(font.as_swash().variations().normalized_coords([(
+            swash::Tag::from_be_bytes(*b"opsz"),
+            f32::from(cache_key.font_optical),
+        )]));
+    }
+    let mut scaler = scaler.build();
+    #[cfg(feature = "colr-v1")]
+    if scaler.has_color_outlines() {
+        let image = crate::colr_v1::image(
+            font.data(),
+            font.index(),
+            cache_key.glyph_id,
+            f32::from_bits(cache_key.font_size_bits),
+            fake_italic_skew(cache_key),
+            [a, b, c, d],
+            offset,
+        );
+        if image.is_some() {
+            return image;
+        }
+    }
+    // Outlines are y up: the matrix as it maps them.
+    let mut transform = Transform {
+        xx: a,
+        xy: -b,
+        yx: -c,
+        yy: d,
+        x: 0.,
+        y: 0.,
+    };
+    if cache_key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+        transform = Transform::skew(Angle::from_degrees(14.0), Angle::from_degrees(0.0))
+            .then(&transform);
+    }
+    Render::new(&[
+        Source::ColorOutline(0),
+        Source::ColorBitmap(StrikeWith::BestFit),
+        Source::Outline,
+    ])
+    .format(Format::Alpha)
+    .offset(Vector::new(offset.0, -offset.1))
+    .transform(Some(transform))
+    // Thickened in device space, as macOS's smoothing thickens it there.
+    .dilate_box(smoothing_dilation(cache_key))
+    .render(&mut scaler, cache_key.glyph_id)
+}
+
+/// zgx: the slant a fake italic draws `cache_key` at (x per y, y up), as
+/// the 14 degree skew swash is given for it.
+#[cfg(feature = "colr-v1")]
+fn fake_italic_skew(cache_key: CacheKey) -> f32 {
+    if cache_key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+        14f32.to_radians().tan()
+    } else {
+        0.
+    }
 }
 
 /// zgx: the dilation `cache_key`'s `SMOOTHING` level asks for, in pixels:
@@ -387,6 +509,18 @@ impl SwashCache {
             self.keeps_hinted.then_some(&mut self.hinted),
             cache_key,
         )
+    }
+
+    /// zgx: `cache_key`'s glyph drawn through `matrix` and moved `offset`
+    /// pixels (`swash_image_transformed`), uncached.
+    pub fn get_image_transformed(
+        &mut self,
+        font_system: &mut FontSystem,
+        cache_key: CacheKey,
+        matrix: [f32; 4],
+        offset: (f32, f32),
+    ) -> Option<SwashImage> {
+        swash_image_transformed(font_system, &mut self.context, cache_key, matrix, offset)
     }
 
     /// Create a swash Image from a cache key, caching results
