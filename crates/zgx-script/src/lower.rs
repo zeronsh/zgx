@@ -2640,7 +2640,14 @@ pub fn shortcut_label(keys: &str) -> String {
     let mut shown: Vec<&str> = Vec::new();
     for index in order {
         let (_, glyph, word) = MODIFIERS[index];
-        let label = if mac { glyph } else { word };
+        // Windows names its Super key after itself.
+        let label = if mac {
+            glyph
+        } else if index == 4 && cfg!(windows) {
+            "Win"
+        } else {
+            word
+        };
         if parts.iter().any(|part| modifier(part) == Some(index)) && !shown.contains(&label) {
             shown.push(label);
         }
