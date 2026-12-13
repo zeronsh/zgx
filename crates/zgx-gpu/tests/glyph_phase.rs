@@ -199,3 +199,41 @@ fn a_text_moved_back_within_the_pixel_is_drawn_where_a_fresh_one_is() {
         assert!(moved == fresh, "moved through {places:?}");
     }
 }
+
+/// A run of a line after its first starts where Blink starts an inline
+/// item: the line before it as wide as it is up to the next 64th of a
+/// pixel (`ShapeResult::SnappedWidth`). "Before " in 16 px Geist is 52.368
+/// pixels, so a run after it starts at 52.375: its "j" in the quarter at
+/// 52.5, as Chrome draws it (the parity harness's decoration scenes), not
+/// at 52.25 where its own place rounds, and every glyph of the run moved
+/// as far ("p" at 79.25, not 79).
+#[cfg(not(windows))]
+#[test]
+fn a_run_starts_on_the_64th_past_the_runs_before_it() {
+    use zgx::rich_text::{RichText, TextRun};
+    let services = zgx_gpu::TextServices::new();
+    let (fonts, cache) = (services.text_system(), services.text_cache());
+    let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
+    FontData::new(GEIST.to_vec()).unwrap().install(&mut fonts);
+    let font = zgx::text_layout::FontStyle {
+        family: "Geist".into(),
+        ..Default::default()
+    };
+    let text = "Before jumpy";
+    let run = |range: std::ops::Range<usize>| TextRun {
+        range,
+        font: font.clone(),
+        font_size: 16.,
+        ..Default::default()
+    };
+    // The places of "j" and "p" (its first and fourth): whole pixel and quarter.
+    let mut places = |runs: Vec<TextRun>| {
+        let rich = RichText::new(text, runs).unwrap();
+        let (glyphs, _, _) =
+            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., 1., 0.);
+        let place = |i: usize| glyphs[i].1 + glyphs[i].0.x_bin as u8 as f32 / 4.;
+        (place(7), place(10))
+    };
+    assert_eq!(places(vec![run(0..12)]), (52.25, 79.), "one run");
+    assert_eq!(places(vec![run(0..7), run(7..12)]), (52.5, 79.25), "two");
+}
