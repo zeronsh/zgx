@@ -456,6 +456,19 @@ fn stacked_style(mut mapped: t::Style) -> t::Style {
     mapped.justify_self = mapped.align_self.take();
     mapped
 }
+/// What of a containing block `basis` wide an absolute box's horizontal
+/// insets and margins leave it (an `auto` one takes nothing).
+fn absolute_room(mapped: &t::Style, basis: f32) -> f32 {
+    let taken =
+        |side: t::LengthPercentageAuto| side.resolve_to_option(basis, |_, _| 0.).unwrap_or(0.);
+    let sides = [
+        mapped.inset.left,
+        mapped.inset.right,
+        mapped.margin.left,
+        mapped.margin.right,
+    ];
+    (basis - sides.into_iter().map(taken).sum::<f32>()).max(0.)
+}
 /// Taffy's overflow for a node that clips, or not: clipping on either axis
 /// makes it a scroll container, whose automatic minimum is 0.
 fn overflow(clips: bool) -> taffy::geometry::Point<taffy::style::Overflow> {
@@ -808,42 +821,31 @@ impl Scene {
         // Heights by what the box holds are its height at its width:
         // `auto`, as CSS lays most boxes out.
         let widths = self.content_widths(id);
+        // `fit-content` fits an absolute box in the room its insets and
+        // margins leave in its containing block (CSS 2 §10.3.7), not in
+        // all of it.
+        let room = match mapped.position {
+            t::Position::Absolute => bases.0.map(|basis| absolute_room(mapped, basis)),
+            t::Position::Relative => bases.0,
+        };
         let set = |dimension: &mut t::Dimension,
                    size: &Option<std::sync::Arc<crate::size_calc::SizeCalc>>,
-                   basis,
+                   (basis, room),
                    content| {
             if let Some(size) = size {
                 *dimension = size
-                    .resolve_in(basis, content)
+                    .resolve_in(basis, room, content)
                     .map_or(t::Dimension::auto(), t::Dimension::length);
             }
         };
-        set(&mut mapped.size.width, &sizes.width, bases.0, widths);
-        set(&mut mapped.size.height, &sizes.height, bases.1, None);
-        set(
-            &mut mapped.min_size.width,
-            &sizes.min_width,
-            bases.0,
-            widths,
-        );
-        set(
-            &mut mapped.max_size.width,
-            &sizes.max_width,
-            bases.0,
-            widths,
-        );
-        set(
-            &mut mapped.min_size.height,
-            &sizes.min_height,
-            bases.1,
-            None,
-        );
-        set(
-            &mut mapped.max_size.height,
-            &sizes.max_height,
-            bases.1,
-            None,
-        );
+        let across = (bases.0, room);
+        let down = (bases.1, bases.1);
+        set(&mut mapped.size.width, &sizes.width, across, widths);
+        set(&mut mapped.size.height, &sizes.height, down, None);
+        set(&mut mapped.min_size.width, &sizes.min_width, across, widths);
+        set(&mut mapped.max_size.width, &sizes.max_width, across, widths);
+        set(&mut mapped.min_size.height, &sizes.min_height, down, None);
+        set(&mut mapped.max_size.height, &sizes.max_height, down, None);
         true
     }
     /// Place `id` in its grid by name or line, if it has such a place.
@@ -1169,6 +1171,7 @@ impl Scene {
                 .flex_direction,
             t::FlexDirection::Row | t::FlexDirection::RowReverse
         );
+        let grid = root_options.display == Some(ViewDisplay::Grid);
         let flex = root_options.display.unwrap_or_default() == ViewDisplay::Flex
             && root_options.wrap.is_none();
         for pass in 0..2 {
@@ -1255,42 +1258,57 @@ impl Scene {
             - root_layout.border.top
             - root_layout.border.bottom)
             .max(0.);
-        let positions = ids
-            .into_iter()
-            .zip(children)
-            .map(|(child, key)| {
-                let child_layout = *cache.tree.layout(key).expect("computed child");
-                let child_constraints = Constraints {
-                    width: Some(child_layout.size.width),
-                    height: Some(child_layout.size.height),
-                    percent_width: Some(inner_width),
-                    percent_height: Some(inner_height),
-                    force_width: Some(child_layout.size.width),
-                    force_height: Some(child_layout.size.height),
-                };
-                if self
-                    .node(child)
-                    .style
-                    .layout_options
-                    .as_deref()
-                    .is_some_and(|options| options.display == Some(ViewDisplay::None))
-                {
-                    self.measure_hidden(child, child_constraints);
-                } else {
-                    self.measure(child, child_constraints);
-                }
-                (
-                    child,
-                    Rect::new(
-                        child_layout.location.x,
-                        child_layout.location.y,
-                        child_layout.size.width,
-                        child_layout.size.height,
-                    ),
-                    child_constraints,
-                )
-            })
-            .collect();
+        let mut place = |child: NodeId, child_layout: t::Layout, percent: (f32, f32)| {
+            let child_constraints = Constraints {
+                width: Some(child_layout.size.width),
+                height: Some(child_layout.size.height),
+                percent_width: Some(percent.0),
+                percent_height: Some(percent.1),
+                force_width: Some(child_layout.size.width),
+                force_height: Some(child_layout.size.height),
+            };
+            if self
+                .node(child)
+                .style
+                .layout_options
+                .as_deref()
+                .is_some_and(|options| options.display == Some(ViewDisplay::None))
+            {
+                self.measure_hidden(child, child_constraints);
+            } else {
+                self.measure(child, child_constraints);
+            }
+            (
+                child,
+                Rect::new(
+                    child_layout.location.x,
+                    child_layout.location.y,
+                    child_layout.size.width,
+                    child_layout.size.height,
+                ),
+                child_constraints,
+            )
+        };
+        let positions = match grid {
+            // A grid item's percentages count from its area, as taffy
+            // placed it in it.
+            true => ids
+                .into_iter()
+                .zip(children)
+                .map(|(child, key)| {
+                    let (child_layout, area) = cache.tree.layout_in_grid(key);
+                    place(child, *child_layout, (area.width, area.height))
+                })
+                .collect(),
+            false => ids
+                .into_iter()
+                .zip(children)
+                .map(|(child, key)| {
+                    let child_layout = *cache.tree.layout(key).expect("computed child");
+                    place(child, child_layout, (inner_width, inner_height))
+                })
+                .collect(),
+        };
         let size = (root_layout.size.width, root_layout.size.height);
         self.store_measurement(id, constraints, size, positions);
         self.node_mut(id).advanced_layout = Some(cache);

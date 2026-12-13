@@ -136,6 +136,7 @@ fn layout_scene(name: &'static str, (width, height): (f32, f32), items: Vec<El>)
         view,
         html,
         ids,
+        after_mount: None,
     }
 }
 

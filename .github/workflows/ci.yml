@@ -738,8 +738,10 @@ jobs:
           report_only=$([ "$ZGX_PARITY_ENFORCE" = true ] || echo --report-only)
           python3 scripts/parity/guard.py check scripts/parity/baseline-linux.json "$RUNNER_TEMP/parity" \
             --diffs "$RUNNER_TEMP/parity-diff" $report_only
-      - name: Chrome parity's moved scenes
-        if: ${{ !cancelled() && steps.parity.outcome == 'failure' }}
+      # Every run's report (and the moved scenes' pictures), to bless the
+      # baseline from, report-only runs' too.
+      - name: Chrome parity's report and moved scenes
+        if: ${{ !cancelled() && steps.parity.outcome != 'skipped' }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -1824,6 +1826,19 @@ jobs:
         run: |
           cargo build -p zgx-desktop --features webview2 --example web_view --locked
           python scripts/windows_webview_smoke.py target/debug/examples/web_view.exe --no-foreground --only trust
+      # A window shows on screen and to captures, in front of a red window
+      # (scripts/windows_capture_probe.py): the runner's only adapter is
+      # WARP, so by default the raster draws it, whose frames had nowhere to
+      # land in a window made for DirectComposition alone (the red showed
+      # through); and on the GPU, through DirectComposition.
+      - name: Windows show in screen captures
+        timeout-minutes: 10
+        run: |
+          cargo build -p zgx-desktop --example atspi_text --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/windows_capture_probe.py target/debug/examples/atspi_text.exe --output "$env:RUNNER_TEMP\capture-auto" --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/windows_capture_probe.py target/debug/examples/atspi_text.exe --output "$env:RUNNER_TEMP\capture-gpu" --renderer gpu --check
       # zgx-script's unit tests (its file events wait on Windows' own
       # notifications) and its bundled script paths (caught a Windows
       # separator bug), in one run.
