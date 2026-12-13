@@ -293,3 +293,34 @@ fn toggling_a_branch_only_reads_the_children_being_opened() {
     ui.prepare_frame();
     assert!(reads.borrow().is_empty());
 }
+
+/// An item given another label keeps its row (its id is the same), which
+/// shows and says the new one.
+#[test]
+fn an_item_renamed_in_place_is_shown_by_its_new_name() {
+    let f = fixture(0);
+    f.loaded.set(Some(vec![TreeItem::leaf("b1", "Before")]));
+    f.open.set(vec!["b".into()]);
+    f.ui.prepare_frame();
+    let names = |f: &Fixture| -> Vec<String> {
+        let scene = f.ui.scene.borrow();
+        let semantics = f.ui.semantics.borrow();
+        let mut nodes = vec![f.view.find("root").unwrap()];
+        let mut names = Vec::new();
+        while let Some(node) = nodes.pop() {
+            nodes.extend(scene.children(node));
+            if let Some(said) = semantics.get(node).filter(|s| s.role == Role::TreeItem) {
+                names.push(said.label.clone());
+            }
+            if let zgx::scene::NodeKind::Text { text, .. } = scene.kind(node) {
+                names.push(text.to_string());
+            }
+        }
+        names
+    };
+    let count = |f: &Fixture, name: &str| names(f).iter().filter(|n| *n == name).count();
+    assert_eq!(count(&f, "Before"), 2, "said and shown: {:?}", names(&f));
+    f.loaded.set(Some(vec![TreeItem::leaf("b1", "After")]));
+    f.ui.prepare_frame();
+    assert_eq!((count(&f, "Before"), count(&f, "After")), (0, 2));
+}
