@@ -127,16 +127,20 @@ pub fn glass(mut style: impl FnMut() -> GlassStyle + 'static) -> View {
         let natives = natives.filter(|natives| natives.supported() && natives.glass_supported());
         let Some(natives) = natives else {
             // No system glass: drawn. It's a box at the same place, following
-            // what `style` reads.
-            let rounded = style();
+            // what `style` reads: its fill, and its corners.
             let theme = cx.theme();
             let themes = crate::theme::Themes::of(&cx.runtime());
-            let filled = match rounded.corners {
-                Some(corners) => filling().rounded_corners(corners),
-                None => filling().rounded(radius_of(&rounded)),
-            };
+            let style = Rc::new(RefCell::new(style));
+            let rounding = style.clone();
+            let filled = filling().reactive_style(move || {
+                let rounded = (rounding.borrow_mut())();
+                match rounded.corners {
+                    Some(corners) => Styles::new().rounded_corners(corners),
+                    None => Styles::new().rounded(radius_of(&rounded)),
+                }
+            });
             return filled.shader_drive(move || {
-                let mut drive = style().drawn(theme.theme_kind().is_dark());
+                let mut drive = (style.borrow_mut())().drawn(theme.theme_kind().is_dark());
                 // Asked for less transparency, as the system's goes solid.
                 if themes.system_preferences().reduced_transparency {
                     drive.params[0][3] = 0.97;

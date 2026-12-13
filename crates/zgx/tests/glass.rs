@@ -88,3 +88,49 @@ fn drawn_glass_rounds_each_corner_by_its_own_radius() {
     }
     assert_eq!(found, Some(corners));
 }
+
+/// The drawn glass's corners follow what its style reads, as its fill does.
+#[test]
+fn drawn_glass_corners_follow_its_style() {
+    let natives = NativeViews::new();
+    natives.set_supported(true);
+    let mut ui = Ui::new(400., 300.);
+    let radius = ui.signal(0_f32);
+    let read = radius.clone();
+    ui.mount(provide(
+        natives.clone(),
+        glass(move || {
+            let r = read.get();
+            GlassStyle {
+                corners: Some(zgx::decoration::Corners {
+                    top_left: r,
+                    top_right: r,
+                    bottom_right: r,
+                    bottom_left: r,
+                }),
+                ..Default::default()
+            }
+        })
+        .w(200.)
+        .h(200.),
+    ));
+    let corner = |ui: &mut Ui| {
+        ui.prepare_frame();
+        let scene = ui.scene.borrow();
+        let mut todo = vec![scene.root()];
+        let mut found = None;
+        while let Some(id) = todo.pop() {
+            todo.extend_from_slice(scene.children(id));
+            if let zgx::scene::NodeKind::Quad(quad) | zgx::scene::NodeKind::Panel { quad, .. } =
+                scene.kind(id)
+                && let Some(c) = quad.decoration.as_deref().and_then(|d| d.corners)
+            {
+                found = Some(c.top_left);
+            }
+        }
+        found
+    };
+    assert_eq!(corner(&mut ui), Some(0.));
+    radius.set(24.);
+    assert_eq!(corner(&mut ui), Some(24.));
+}
