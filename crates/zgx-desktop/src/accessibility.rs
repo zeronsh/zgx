@@ -6116,6 +6116,95 @@ mod atspi_tests {
         assert_eq!(level("Apple").as_deref(), Some("2"));
     }
 
+    /// A data grid's Selection is its rows chosen, as a GtkColumnView's is
+    /// (AccessKit counted item-like children alone, which a grid's rows are
+    /// not: Orca heard nothing chosen), and a row chosen tells its grid's
+    /// `selection-changed`.
+    #[test]
+    fn a_grids_selection_is_its_rows_chosen() {
+        use accesskit_atspi_common::{Interface, ObjectEvent};
+        use std::sync::{Arc, Mutex};
+        use zgx_components::GridSelection;
+        struct Log(Arc<Mutex<usize>>);
+        impl AdapterCallback for Log {
+            fn register_interfaces(
+                &self,
+                _: &Adapter,
+                _: accesskit_atspi_common::NodeId,
+                _: InterfaceSet,
+            ) {
+            }
+            fn unregister_interfaces(
+                &self,
+                _: &Adapter,
+                _: accesskit_atspi_common::NodeId,
+                _: InterfaceSet,
+            ) {
+            }
+            fn emit_event(&self, _: &Adapter, event: Event) {
+                if let Event::Object {
+                    event: ObjectEvent::SelectionChanged,
+                    ..
+                } = event
+                {
+                    *self.0.lock().unwrap() += 1;
+                }
+            }
+        }
+        let mut ui = Ui::new(600., 400.);
+        let columns = ui.signal(vec![GridColumn::new("name", "Name", 160.)]);
+        let (sort, current) = (ui.signal(None), ui.signal(None));
+        let selection = ui.signal(GridSelection::from_rows([1, 3]));
+        let source =
+            GridSource::new(|| 20, |r, _| format!("Fruit {r}")).selection(selection.clone());
+        ui.mount(
+            column()
+                .w(300.)
+                .h(300.)
+                .child(data_grid("Fruits", columns, sort, current, source)),
+        );
+        ui.prepare_frame();
+        let mut tree = AccessibilityTree::new();
+        let update = tree.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.);
+        let changes = Arc::new(Mutex::new(0));
+        let mut adapter = Adapter::new(
+            &AppContext::new(None),
+            Log(changes.clone()),
+            update,
+            true,
+            WindowBounds::default(),
+            Ignore,
+        );
+        let chosen = |adapter: &Adapter| {
+            let mut nodes = Vec::new();
+            walk(
+                adapter,
+                adapter.platform_node(adapter.root_id()),
+                &mut nodes,
+            );
+            let grid = nodes
+                .into_iter()
+                .find(|n| n.role().unwrap() == AtspiRole::Table && n.name().unwrap() == "Fruits")
+                .expect("the grid");
+            assert!(grid.interfaces().unwrap().contains(Interface::Selection));
+            (0..grid.n_selected_children().unwrap() as usize)
+                .map(|i| {
+                    let row = adapter.platform_node(grid.selected_child(i).unwrap().unwrap());
+                    assert_eq!(row.role().unwrap(), AtspiRole::TableRow);
+                    // Its cell's row in the table, the header's 0.
+                    let cell = row.child_at_index(0).unwrap().expect("its cell");
+                    cell.table_cell_position().unwrap().0 - 1
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(chosen(&adapter), [1, 3]);
+        selection.set(GridSelection::from_rows([2]));
+        ui.prepare_frame();
+        adapter.update(tree.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.));
+        assert_eq!(chosen(&adapter), [2]);
+        assert!(*changes.lock().unwrap() > 0, "selection-changed told");
+    }
+
     /// A list a person moves through by its rows is a list to AT-SPI, as a
     /// GtkListView is: its Selection says which row is chosen, and a row
     /// chosen anew tells `selection-changed`. A scroll view is a scroll

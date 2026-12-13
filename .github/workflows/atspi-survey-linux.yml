@@ -42,6 +42,7 @@ jobs:
       - name: Checks (scratch)
         run: |
           cargo test -p zgx-desktop --lib --locked -- atspi_tests list_items
+          cargo test -p zgx-components --test components --locked -- grid::
           cargo clippy -p zgx-desktop --all-targets --locked -- -D warnings
           python3 scripts/atspi_text_smoke.py target/debug/examples/atspi_text --output "$RUNNER_TEMP/survey/smoke" --only list || echo "smoke failed: $?"
       - name: Surveys

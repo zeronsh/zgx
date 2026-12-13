@@ -698,6 +698,8 @@ def survey(args):
                 result["lists"][name] = dict(error="no " + name)
                 continue
             rows = [n for n, d in tree(lst) if d and n.get_role_name() in ("list item", "list box option", "table row", "table cell")]
+            # Not a grid's header row: its first row of data.
+            rows = [r for r in rows if not any(n.get_role_name() == "column header" for n, _ in tree(r))]
             box = extents(rows[0] if rows else lst)
             x, y = box.x + min(box.width // 2, 40), box.y + min(box.height // 2, 12)
             steps = []

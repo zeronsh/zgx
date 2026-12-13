@@ -543,6 +543,64 @@ fn rows_are_selected_by_click_shift_and_command_and_copied_as_a_spreadsheet_does
 }
 
 #[test]
+fn ctrl_moves_the_current_row_alone_and_space_then_chooses_it_off_macos() {
+    let mut ui = Ui::new(500., 300.);
+    let columns = ui.signal(vec![GridColumn::new("name", "Name", 160.)]);
+    let (sort, current) = (ui.signal(None), ui.signal(None));
+    let selection = ui.signal(GridSelection::default());
+    let source = GridSource::new(|| 50, |r, _| format!("Row {r}")).selection(selection.clone());
+    ui.mount(column().w(500.).h(300.).child(data_grid(
+        "Rows",
+        columns,
+        sort,
+        current.clone(),
+        source,
+    )));
+    ui.prepare_frame();
+    ui.prepare_frame();
+    let grid = with_role(&ui, Role::Grid)[0];
+    ui.input.focus(&ui.scene, Some(grid));
+    ui.prepare_frame();
+    let rows = |s: &GridSelection| s.rows().collect::<Vec<_>>();
+    assert_eq!(rows(&selection.get()), [0]);
+    let ctrl = Modifiers {
+        control: true,
+        ..Default::default()
+    };
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    key_with(&mut ui, Key::ArrowDown, ctrl);
+    assert_eq!(current.get(), at(1, "name"));
+    if cfg!(target_os = "macos") {
+        // ⌘ is the list's modifier there; Ctrl and an arrow is an arrow.
+        assert_eq!(rows(&selection.get()), [1]);
+        return;
+    }
+    // As Win32's, WPF's and GTK4's lists: Ctrl moves the current row
+    // without choosing it, Ctrl+Space adds it (and anchors), Shift extends
+    // from there, an arrow alone chooses one again.
+    assert_eq!(
+        rows(&selection.get()),
+        [0],
+        "Ctrl+Down: the current row alone"
+    );
+    key_with(&mut ui, Key::ArrowDown, ctrl);
+    key_with(&mut ui, Key::Character(" ".into()), ctrl);
+    assert_eq!(rows(&selection.get()), [0, 2], "Ctrl+Space adds it");
+    key_with(&mut ui, Key::ArrowUp, ctrl);
+    key_with(&mut ui, Key::Character(" ".into()), ctrl);
+    assert_eq!(rows(&selection.get()), [0, 1, 2]);
+    key_with(&mut ui, Key::Character(" ".into()), ctrl);
+    assert_eq!(rows(&selection.get()), [0, 2], "and takes it away");
+    key_with(&mut ui, Key::ArrowDown, shift);
+    assert_eq!(rows(&selection.get()), [1, 2], "Shift: from the anchor");
+    key(&mut ui, Key::ArrowDown);
+    assert_eq!(rows(&selection.get()), [3]);
+}
+
+#[test]
 fn a_selection_toggles_and_joins_its_ranges() {
     let s = GridSelection::span(2, 4).toggled(5).toggled(9);
     assert_eq!(s.rows().collect::<Vec<_>>(), [2, 3, 4, 5, 9]);

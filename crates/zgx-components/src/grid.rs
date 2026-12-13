@@ -13,7 +13,9 @@
 //!
 //! Rows are selected as a list's are: a click selects one, Shift extends
 //! from the last one clicked (the arrows with Shift too), ⌘ (Ctrl) adds or
-//! takes one away, ⌘A (Ctrl+A) selects them all. ⌘C (Ctrl+C) copies as a
+//! takes one away, ⌘A (Ctrl+A) selects them all. Off macOS, Ctrl with an
+//! arrow moves the current row without selecting, and Ctrl+Space adds or
+//! takes it away. ⌘C (Ctrl+C) copies as a
 //! spreadsheet does: the current cell, or the rows selected, as
 //! tab-separated text and an HTML table.
 use std::{
@@ -894,11 +896,17 @@ fn grid_keys(grid: &Rc<Grid>, cx: &mut EventContext) {
         cx.stop_propagation();
         return;
     }
+    // Ctrl (off macOS, where ⌘ is the list's modifier) moves the current
+    // row alone and Space then adds or takes it away, as Windows' and GTK's
+    // lists do.
+    let apart = modifiers.control && !modifiers.shift && !cfg!(target_os = "macos");
     // In the rows, a move selects the row it reaches; with Shift, from the
     // anchor to it.
     let go = |r: usize, c: usize| {
         go(r, c);
-        grid.select(r, modifiers.shift, false);
+        if !apart {
+            grid.select(r, modifiers.shift, false);
+        }
     };
     // A page: the rows that show, less one.
     let page = grid
@@ -943,6 +951,7 @@ fn grid_keys(grid: &Rc<Grid>, cx: &mut EventContext) {
                 edit(at.row, &at.column, String::new());
             }
         }
+        Key::Character(s) if apart && s == " " => grid.select(r, false, true),
         Key::Character(s) if command && s.eq_ignore_ascii_case("a") => {
             grid.selection.set(GridSelection::all(rows));
         }
