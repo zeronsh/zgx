@@ -332,7 +332,7 @@ fn turned_glyphs_are_core_texts() {
                 18.,
                 (0.25, 0.),
                 fontdb::Weight::NORMAL,
-                0,
+                cosmic_text::Optical::NONE,
                 flags | CacheKeyFlags::DISABLE_HINTING,
             );
             let what = format!("{c:?}, {flags:?}");
