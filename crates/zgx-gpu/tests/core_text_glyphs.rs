@@ -306,3 +306,67 @@ fn system_font_read_as_its_first_face_draws_alike() {
     assert!(first.iter().any(|(_, data)| !data.is_empty()));
     assert!(first == whole, "drawn otherwise than the whole file's face");
 }
+
+/// A glyph drawn through a map (a turned text's, in device space) is Core
+/// Text's too, as Chrome draws a turned text's glyphs through Core Text
+/// with the turn, smoothed or not as upright text is: unturned, exactly
+/// the upright glyph; a quarter turn turns it, as heavy.
+#[test]
+fn turned_glyphs_are_core_texts() {
+    let mut db = fontdb::Database::new();
+    db.load_font_data(DEJAVU.to_vec());
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+    let id = fonts.db().faces().next().expect("DejaVu Sans").id;
+    let font = fonts.get_font(id, fontdb::Weight::NORMAL).expect("a font");
+    let charmap = font.as_swash().charmap();
+    let mut swash = SwashCache::new();
+    let ink = |image: &SwashImage| image.data.iter().map(|&a| u32::from(a)).sum::<u32>() as f32;
+    for c in ['a', 'g', 'W'] {
+        for flags in [
+            CacheKeyFlags::DISABLE_HINTING,
+            CacheKeyFlags::from_bits_retain(2 << 6),
+        ] {
+            let (key, _, _) = CacheKey::new(
+                id,
+                charmap.map(c),
+                18.,
+                (0.25, 0.),
+                fontdb::Weight::NORMAL,
+                0,
+                flags | CacheKeyFlags::DISABLE_HINTING,
+            );
+            let what = format!("{c:?}, {flags:?}");
+            let turned = |matrix: [f32; 4], swash: &mut SwashCache, fonts: &mut FontSystem| {
+                zgx_gpu::text::glyph_image_transformed(swash, fonts, key, matrix, (0.25, 0.))
+                    .expect("drawn")
+            };
+            let upright = zgx_gpu::core_text_glyph(&mut fonts, key).expect("Core Text draws it");
+            let same = turned([1., 0., 0., 1.], &mut swash, &mut fonts);
+            assert_eq!(
+                (same.placement.left, same.placement.top),
+                (upright.placement.left, upright.placement.top),
+                "{what}"
+            );
+            assert_eq!(
+                (same.placement.width, same.placement.height),
+                (upright.placement.width, upright.placement.height),
+                "{what}"
+            );
+            assert!(
+                same.data == upright.data,
+                "{what}: unturned, the upright glyph"
+            );
+            // A quarter turn clockwise on screen (y down): its width is
+            // its height, as heavy (within 5%: smoothing thickens across
+            // more than down, as Core Graphics' does).
+            let quarter = turned([0., 1., -1., 0.], &mut swash, &mut fonts);
+            let (p, q) = (upright.placement, quarter.placement);
+            assert!(
+                p.width.abs_diff(q.height) <= 1 && p.height.abs_diff(q.width) <= 1,
+                "{what}: {p:?} turned is {q:?}"
+            );
+            let (a, b) = (ink(&upright), ink(&quarter));
+            assert!((a - b).abs() / a < 0.05, "{what}: {a} against {b} turned");
+        }
+    }
+}

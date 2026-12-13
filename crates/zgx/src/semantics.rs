@@ -515,7 +515,7 @@ impl Semantics {
             self.errors.remove(&id);
         }
         if !self.controls.is_empty() {
-            self.controls.remove(&id);
+            self.forget_controls(&id);
         }
         if !self.text_nodes.is_empty() {
             self.text_nodes.remove(&id);
@@ -911,6 +911,14 @@ impl Semantics {
         self.revision = self.revision.wrapping_add(1);
         entry.revision = self.revision;
     }
+    /// `id` controls nothing now. Out of line, the `Controls` it drops
+    /// with it: `remove` runs for every node unmounted, few of which
+    /// control another.
+    #[cold]
+    #[inline(never)]
+    fn forget_controls(&mut self, id: &NodeId) {
+        self.controls.remove(id);
+    }
     /// The nodes `id` controls (`set_controls`) mounted now, in the order
     /// their ids were given: none for most nodes, without a lookup.
     #[inline]
@@ -940,7 +948,7 @@ impl Semantics {
         if self.nodes.remove(&id).is_some() {
             self.long.remove(&id);
             if !self.controls.is_empty() {
-                self.controls.remove(&id);
+                self.forget_controls(&id);
             }
             if !self.errors.is_empty() {
                 self.errors.remove(&id);
