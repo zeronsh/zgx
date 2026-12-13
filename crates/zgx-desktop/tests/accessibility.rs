@@ -815,7 +815,8 @@ fn virtual_keyboard_navigation_exports_offscreen_row_position_with_bounded_work(
     let root = initial
         .nodes
         .iter()
-        .find(|(_, n)| n.role() == NativeRole::ScrollView)
+        // Navigated by its rows, the list is their list.
+        .find(|(_, n)| n.role() == NativeRole::List)
         .unwrap();
     assert_eq!(root.1.size_of_set(), Some(1_000_000));
     assert!(root.1.supports_action(Action::Focus));
