@@ -50,6 +50,44 @@ pub(crate) fn editable_editor(ui: &Ui, native_focused: bool) -> Option<zgx::widg
         .filter(|editor| !editor.is_read_only() && !editor.is_secure())
 }
 
+/// Tell the window's input context its characters moved, as AppKit's text
+/// view does when its selection or marked text changes (`sync_ime_area`):
+/// an input method asks again where they are (`firstRectForCharacterRange:`).
+#[cfg(target_os = "macos")]
+pub(crate) fn invalidate_character_coordinates(window: &winit::window::Window) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: winit's content view, alive while its window is (borrowed
+    // here); winit hands out an AppKit handle only on the main thread.
+    let view = unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+    if let Some(context) = view.inputContext() {
+        context.invalidateCharacterCoordinates();
+    }
+}
+
+/// Where an IMM32 input method's candidates go (winit's cursor area), in
+/// the window's points: the clause it converts; while a composition shows
+/// with none, the composition's start, where a Win32 edit and WPF's text
+/// box keep them as the caret moves through it; else the caret.
+#[cfg(any(windows, test))]
+pub(crate) fn candidate_area(editor: &zgx::widgets::EditorHandle) -> zgx::scene::Rect {
+    if editor.composition_area().is_none() {
+        let start = {
+            let e = editor.editor.borrow();
+            e.preedit().map(|_| e.selection().range().start)
+        };
+        if let Some(at) = start.and_then(|start| editor.text_area(start..start)) {
+            return at;
+        }
+    }
+    editor.input_method_area()
+}
+
 /// What an input method is told an editor takes (winit's `ImePurpose`, a
 /// Wayland text-input-v3 content purpose) for its `InputMode`. Wayland has
 /// no search purpose or one with no on-screen keyboard: those are normal.
@@ -381,6 +419,50 @@ mod tests {
         assert_eq!(clauses_of_feedback(text, Vec::new()), None);
         // Feedback for another text.
         assert_eq!(clauses_of_feedback(text, vec![(0..2, 1)]), None);
+    }
+
+    /// IMM32's candidates stay at the composition's start while it is
+    /// typed, the caret moving through it, as a Win32 edit's and WPF's text
+    /// box's do; at the clause once it converts; at the caret with none.
+    #[test]
+    fn candidates_stay_at_the_compositions_start_until_a_clause_converts() {
+        use zgx::compose::prelude::*;
+        let mut ui = Ui::new(500., 200.);
+        let value = ui.signal("Hello world".to_owned());
+        let view = ui.mount(text_input("Name", value).w(300.));
+        ui.prepare_frame();
+        ui.input.focus(&ui.scene, Some(view.node()));
+        let editor = ui.focused_editor().unwrap();
+        editor.set_selection(6, 6);
+        ui.prepare_frame();
+        let start = candidate_area(&editor);
+        assert_eq!(start, editor.input_method_area(), "the caret with none");
+        ui.dispatch(InputEvent::ImePreedit {
+            text: "にほんご".into(),
+            cursor: Some((12, 12)),
+        });
+        ui.prepare_frame();
+        let caret = editor.input_method_area();
+        assert!(
+            caret.x > start.x + 10.,
+            "the caret moved: {caret:?} {start:?}"
+        );
+        let area = candidate_area(&editor);
+        assert!(
+            (area.x - start.x).abs() < 0.5 && area.y == start.y && area.height == start.height,
+            "at the start: {area:?} {start:?}"
+        );
+        // Converting: the clause (the first two characters, six bytes).
+        ui.dispatch(InputEvent::ImePreedit {
+            text: "日本語".into(),
+            cursor: Some((0, 6)),
+        });
+        ui.prepare_frame();
+        assert_eq!(Some(candidate_area(&editor)), editor.composition_area());
+        ui.dispatch(InputEvent::ImeCommit("日本語".into()));
+        ui.prepare_frame();
+        assert_eq!(candidate_area(&editor), editor.input_method_area());
+        assert!(candidate_area(&editor).x > start.x, "the caret after it");
     }
 
     /// An editor's input mode is what its input method hears it takes:
