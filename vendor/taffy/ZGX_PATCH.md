@@ -79,6 +79,14 @@ caches as they were.
    ratio only to an axis whose preferred size is auto (CSS Sizing 4 §5.2):
    `width: 30px; aspect-ratio: 1; max-height: 20px` was 20 wide, where
    Chrome keeps it 30 (20 high).
+10. In `src/compute/flexbox.rs`, an item with an aspect ratio and no set
+    cross size has its hypothetical cross size from the main size flex gave
+    it, through the ratio: exactly that for a replaced element
+    (`item_is_replaced`, which zgx sets on an image with a ratio), no less
+    than its content for any other box. Upstream measured its content
+    alone, so a flexed `aspect_ratio(1.)` image came out its pixels' shape,
+    and `flex-grow: 1; aspect-ratio: 3` grown to 240 was 0 high where
+    Chrome makes it 80.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
@@ -87,7 +95,8 @@ constrained-axis cache entries for pinned dimensions, takes a stretched
 item's line size as its hypothetical cross size, refreshes every grid
 item's contribution before sizing its tracks again, sizes a stretched item
 of an aspect ratio from its cross size and keeps a set size from a
-transferred limit (the zgx tests are
+transferred limit, and sizes an item's cross side from its flexed main
+size through its aspect ratio (the zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
 `viewports_within.rs`, `grid_tracks.rs`'s
 `a_min_content_grid_track_sizes_its_row_to_the_wrapped_height`,
@@ -96,5 +105,6 @@ transferred limit (the zgx tests are
 `scene.rs`'s
 `a_flex_item_naming_its_minimum_is_not_laid_out_at_min_content` and
 `a_stretched_item_in_a_taffy_line_of_fixed_height_is_laid_out_once`,
-`grid_aspect_stretch.rs`, and `advanced_layout.rs`'s
-`a_stretched_aspect_ratio_sizes_from_the_row_and_a_cap_keeps_a_set_width`).
+`grid_aspect_stretch.rs`, `advanced_layout.rs`'s
+`a_stretched_aspect_ratio_sizes_from_the_row_and_a_cap_keeps_a_set_width`,
+and `image_aspect.rs`).
