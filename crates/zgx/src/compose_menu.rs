@@ -304,7 +304,7 @@ pub(crate) fn mount(
                     .find(text, items.len(), current, |index| {
                         semantics
                             .get(items[index])
-                            .map(|node| node.label.to_string())
+                            .map(|node| node.label.as_str().to_owned())
                     });
                 found.map(|index| items[index])
             }

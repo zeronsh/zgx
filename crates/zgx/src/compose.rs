@@ -1546,7 +1546,7 @@ impl View {
     #[doc(hidden)]
     pub fn filter_text(mut self, f: impl Fn(String) -> String + 'static) -> Self {
         self.kind = match std::mem::replace(&mut self.kind, Kind::Button) {
-            Kind::Text(text) => Kind::BoundText(Box::new(move || f(text.to_string()))),
+            Kind::Text(text) => Kind::BoundText(Box::new(move || f(text.as_str().to_owned()))),
             Kind::BoundText(mut text) => Kind::BoundText(Box::new(move || f(text()))),
             kind => kind,
         };
@@ -4979,7 +4979,7 @@ impl<K: Eq + 'static, L: Fn() -> Option<usize>> crate::selection::ListRows for S
 /// it builds when mounted (components, regions) is left out.
 pub(crate) fn view_text(view: &mut View) -> String {
     match &mut view.kind {
-        Kind::Text(text) => return text.to_string(),
+        Kind::Text(text) => return text.as_str().to_owned(),
         Kind::BoundText(text) => return text(),
         Kind::RichText(spans) => return spans().iter().map(|span| &*span.text).collect(),
         _ => {}

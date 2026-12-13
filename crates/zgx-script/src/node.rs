@@ -4261,7 +4261,7 @@ fn template(lua: &Lua, text: &str) -> mlua::Result<Text> {
         rest = after;
     }
     if segments.is_empty() {
-        return Ok(Text::Literal(literal.into()));
+        return Ok(Text::Literal(zgx::TextStr::new(&literal)));
     }
     if !literal.is_empty() {
         segments.push(Segment::Literal(literal));

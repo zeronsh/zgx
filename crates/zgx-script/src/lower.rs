@@ -8684,7 +8684,7 @@ impl FromLua for ComputedText {
 
 fn render_text(text: &Text, vm: &Vm) -> String {
     match text {
-        Text::Literal(s) => s.to_string(),
+        Text::Literal(s) => s.as_str().to_owned(),
         Text::Template(segments) => {
             let mut out = String::new();
             for segment in segments {

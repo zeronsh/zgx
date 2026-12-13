@@ -7,21 +7,41 @@ use std::{borrow::Cow, fmt, hash::Hash, ops::Deref, sync::Arc};
 const INLINE: usize = 22;
 
 /// Text as a node holds it: in itself when short (a label, a time, a
-/// count), a program's literal as it is, or shared when long. As large as
-/// a `String`, and cloned without allocating: a text node's scene entry and
-/// its accessible name are one text, where each was a copy of its own.
+/// count), a program's literal as it is, or a long `String` as it was made
+/// (shared once cloned). As large as a `String`, and cloned without
+/// allocating but for that first clone: a text node's scene entry and its
+/// accessible name are one text, where each was a copy of its own.
 ///
 /// It reads as a `str` (`Deref`), and is made from what a `String` is
 /// (`From`).
 #[doc(hidden)]
-#[derive(Clone)]
 pub struct TextStr(Repr);
 
-#[derive(Clone)]
 enum Repr {
-    Inline { len: u8, bytes: [u8; INLINE] },
+    /// The bytes past `len` are 0, so equal texts are equal arrays.
+    Inline {
+        len: u8,
+        bytes: [u8; INLINE],
+    },
     Static(&'static str),
+    /// A long `String`'s allocation, moved in: never copied until cloned.
+    Owned(Box<str>),
     Shared(Arc<str>),
+}
+
+impl Clone for TextStr {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self(match &self.0 {
+            Repr::Inline { len, bytes } => Repr::Inline {
+                len: *len,
+                bytes: *bytes,
+            },
+            Repr::Static(text) => Repr::Static(text),
+            Repr::Owned(text) => Repr::Shared(Arc::from(&**text)),
+            Repr::Shared(text) => Repr::Shared(text.clone()),
+        })
+    }
 }
 
 impl TextStr {
@@ -63,6 +83,7 @@ impl TextStr {
                 std::str::from_utf8_unchecked(bytes.get_unchecked(..usize::from(*len)))
             },
             Repr::Static(text) => text,
+            Repr::Owned(text) => text,
             Repr::Shared(text) => text,
         }
     }
@@ -72,6 +93,7 @@ impl TextStr {
     pub fn heap_bytes(&self) -> usize {
         match &self.0 {
             Repr::Shared(text) => text.len() + 2 * size_of::<usize>(),
+            Repr::Owned(text) => text.len(),
             _ => 0,
         }
     }
@@ -82,7 +104,8 @@ impl TextStr {
         match (&self.0, &other.0) {
             (Repr::Shared(a), Repr::Shared(b)) => Arc::ptr_eq(a, b),
             (Repr::Static(a), Repr::Static(b)) => std::ptr::eq(*a, *b),
-            (Repr::Inline { .. }, Repr::Inline { .. }) => self.as_str() == other.as_str(),
+            (Repr::Owned(a), Repr::Owned(b)) => std::ptr::eq(&**a, &**b),
+            (Repr::Inline { .. }, Repr::Inline { .. }) => self == other,
             _ => false,
         }
     }
@@ -103,6 +126,7 @@ impl Deref for TextStr {
 }
 
 impl AsRef<str> for TextStr {
+    #[inline]
     fn as_ref(&self) -> &str {
         self
     }
@@ -127,8 +151,21 @@ impl fmt::Display for TextStr {
 }
 
 impl PartialEq for TextStr {
+    /// Short texts as arrays, one allocation or literal without reading it.
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
+        match (&self.0, &other.0) {
+            (
+                Repr::Inline { len, bytes },
+                Repr::Inline {
+                    len: other_len,
+                    bytes: other_bytes,
+                },
+            ) => len == other_len && bytes == other_bytes,
+            (Repr::Shared(a), Repr::Shared(b)) if Arc::ptr_eq(a, b) => true,
+            (Repr::Static(a), Repr::Static(b)) if std::ptr::eq(*a, *b) => true,
+            _ => self.as_str() == other.as_str(),
+        }
     }
 }
 impl Eq for TextStr {}
@@ -195,12 +232,13 @@ impl From<&String> for TextStr {
     }
 }
 impl From<String> for TextStr {
-    /// Short text copied in (the `String` freed), long text moved into a
-    /// shared allocation.
+    /// Short text copied in (the `String` freed), long text's allocation
+    /// moved in.
+    #[inline]
     fn from(text: String) -> Self {
         match Self::inline(&text) {
             Some(inline) => inline,
-            None => Self(Repr::Shared(Arc::from(text))),
+            None => Self(Repr::Owned(text.into_boxed_str())),
         }
     }
 }
@@ -208,7 +246,7 @@ impl From<Box<str>> for TextStr {
     fn from(text: Box<str>) -> Self {
         match Self::inline(&text) {
             Some(inline) => inline,
-            None => Self(Repr::Shared(Arc::from(text))),
+            None => Self(Repr::Owned(text)),
         }
     }
 }
@@ -242,7 +280,10 @@ impl From<&TextStr> for TextStr {
 }
 impl From<TextStr> for String {
     fn from(text: TextStr) -> Self {
-        text.as_str().to_owned()
+        match text.0 {
+            Repr::Owned(text) => text.into(),
+            _ => text.as_str().to_owned(),
+        }
     }
 }
 impl From<&TextStr> for String {
@@ -252,13 +293,17 @@ impl From<&TextStr> for String {
 }
 impl From<TextStr> for Box<str> {
     fn from(text: TextStr) -> Self {
-        text.as_str().into()
+        match text.0 {
+            Repr::Owned(text) => text,
+            _ => text.as_str().into(),
+        }
     }
 }
 impl From<TextStr> for Arc<str> {
     fn from(text: TextStr) -> Self {
         match text.0 {
             Repr::Shared(text) => text,
+            Repr::Owned(text) => Arc::from(text),
             _ => Arc::from(text.as_str()),
         }
     }
@@ -283,6 +328,15 @@ mod tests {
                 "{len}"
             );
         }
+        let long = "a String's text, too long to be held in itself".to_string();
+        let at = long.as_ptr();
+        let moved = TextStr::from(long);
+        assert_eq!(moved.as_ptr(), at, "moved in, not copied");
+        let shared = moved.clone();
+        assert!(shared.clone().ptr_eq(&shared));
+        assert_eq!(shared, moved);
+        let back = String::from(moved);
+        assert_eq!(back.as_ptr(), at, "moved back out");
         let literal = "a literal, kept as it is: never copied";
         assert!(TextStr::from_static(literal).ptr_eq(&TextStr::from_static(literal)));
     }

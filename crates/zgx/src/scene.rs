@@ -14358,11 +14358,12 @@ impl Scene {
         // ASCII holds none: a reply streaming in is checked a word at a
         // time, not a character at a time.
         #[inline(always)]
-        fn rtl(text: &str, flags: &std::cell::Cell<u8>) -> bool {
+        fn rtl<T: AsRef<str> + ?Sized>(text: &T, flags: &std::cell::Cell<u8>) -> bool {
             let validity = flags.get();
             if validity & NON_RTL != 0 {
                 return false;
             }
+            let text = text.as_ref();
             let rtl = !text.is_ascii()
                 && text.chars().any(|c| {
                 matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)

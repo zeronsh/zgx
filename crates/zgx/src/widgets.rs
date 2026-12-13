@@ -6140,7 +6140,7 @@ impl Ui {
         };
         let semantics = self.semantics.borrow();
         let (role, label) = semantics.get(focused).map_or((None, String::new()), |s| {
-            (Some(s.role), s.label.to_string())
+            (Some(s.role), s.label.as_str().to_owned())
         });
         Some(FocusTrail {
             role,
