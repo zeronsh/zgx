@@ -51,7 +51,7 @@ fn plain_underlines_sit_where_chrome_draws_them() {
             ..geist(line)
         };
         let (_, underlines, _) = zgx_gpu::plain_glyph_places(
-            &mut fonts, &mut cache, &text, size, &font, 1_000., 100., scale,
+            &mut fonts, &mut cache, &text, size, &font, 1_000., 100., scale, 0.,
         )
         .expect("plain text");
         let at = |v: f32| (v * scale * 1000.).round() / 1000.;
@@ -100,7 +100,7 @@ fn rich_lines_sit_where_chrome_draws_them() {
         )
         .unwrap();
         let (glyphs, decorations, _) =
-            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., scale);
+            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., scale, 0.);
         let baseline = glyphs[0].2;
         let at = |v: f32| (v * scale * 1000.).round() / 1000.;
         let got: Vec<_> = decorations
@@ -452,7 +452,7 @@ fn an_overline_stands_on_the_rounded_ascent() {
         )
         .unwrap();
         let (glyphs, decorations, _) =
-            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 10_000., 1_000., 1.);
+            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 10_000., 1_000., 1., 0.);
         let baseline = glyphs[0].2;
         let got: Vec<_> = decorations
             .iter()
@@ -506,7 +506,7 @@ fn underline_thickness_and_position_modes_sit_where_chrome_draws_them() {
         )
         .unwrap();
         let (glyphs, decorations, _) =
-            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., scale);
+            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., scale, 0.);
         let baseline = glyphs[0].2;
         let at = |v: f32| (v * scale * 1000.).round() / 1000.;
         let got: Vec<_> = decorations
@@ -622,7 +622,7 @@ fn skip_ink_none_and_all_say_what_is_cut() {
         )
         .unwrap();
         let (_, decorations, _) =
-            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., 1.);
+            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., 1., 0.);
         assert!(!decorations.is_empty(), "{text} {skip:?}: a line");
         assert_eq!(
             decorations.len() > 1,
