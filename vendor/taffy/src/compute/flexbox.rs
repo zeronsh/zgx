@@ -2077,7 +2077,10 @@ fn final_layout_pass(
 }
 
 /// Perform absolute layout on all absolutely positioned children.
-#[inline]
+// zgx: out of line (upstream inlined it into `compute_preliminary`, its one
+// caller): it runs once a layout, and its absolute boxes' rules weighed on
+// every flex container's layout, absolute children or not.
+#[inline(never)]
 fn perform_absolute_layout_on_absolute_children(
     tree: &mut impl LayoutFlexboxContainer,
     node: NodeId,
@@ -2166,34 +2169,20 @@ fn perform_absolute_layout_on_absolute_children(
             known_dimensions.height = Some(f32_max(new_height_raw, 0.0));
             known_dimensions = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
         }
-        // zgx: sized by its content (shrink-to-fit), it has the room its
-        // insets and margins leave in the containing block, as CSS's: text
-        // pinned near the block's end wraps there.
-        let room = Size {
-            width: f32_max(
-                inset_relative_size.width
-                    - left.unwrap_or(0.0)
-                    - right.unwrap_or(0.0)
-                    - margin.left.unwrap_or(0.0)
-                    - margin.right.unwrap_or(0.0),
-                0.0,
-            ),
-            height: f32_max(
-                inset_relative_size.height
-                    - top.unwrap_or(0.0)
-                    - bottom.unwrap_or(0.0)
-                    - margin.top.unwrap_or(0.0)
-                    - margin.bottom.unwrap_or(0.0),
-                0.0,
-            ),
+        // zgx: sized by its content (shrink-to-fit), it has the width its
+        // insets and margins leave in the containing block (`shrink_to_fit_room`).
+        // Sized (a picture), or down the block, the container's room as before.
+        let room_width = match known_dimensions.width {
+            Some(_) => container_width,
+            None => shrink_to_fit_room(inset_relative_size.width, left, right, margin),
         };
         let layout_output = tree.perform_child_layout(
             child,
             known_dimensions,
             constants.node_inner_size,
             Size {
-                width: AvailableSpace::Definite(room.width.maybe_clamp(min_size.width, max_size.width)),
-                height: AvailableSpace::Definite(room.height.maybe_clamp(min_size.height, max_size.height)),
+                width: AvailableSpace::Definite(room_width.maybe_clamp(min_size.width, max_size.width)),
+                height: AvailableSpace::Definite(container_height.maybe_clamp(min_size.height, max_size.height)),
             },
             SizingMode::InherentSize,
             Line::FALSE,
@@ -2372,6 +2361,21 @@ fn perform_absolute_layout_on_absolute_children(
     }
 
     content_size
+}
+
+/// zgx: the width an absolute box of no set width lays out in: what its insets
+/// and margins leave of its containing block (`inner`), as CSS's shrink-to-fit
+/// width; text pinned near the block's end wraps there. Its height is its
+/// content's whatever room is left, so down the block it has the block's, and a
+/// box that moves (a picture in a scrolling terminal) keeps the space taffy
+/// cached it in. Out of line: sized boxes, the common case, take the block's.
+#[cold]
+#[inline(never)]
+fn shrink_to_fit_room(inner: f32, left: Option<f32>, right: Option<f32>, margin: Rect<Option<f32>>) -> f32 {
+    f32_max(
+        inner - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margin.left.unwrap_or(0.0) - margin.right.unwrap_or(0.0),
+        0.0,
+    )
 }
 
 /// Computes the total space taken up by gaps in an axis given:

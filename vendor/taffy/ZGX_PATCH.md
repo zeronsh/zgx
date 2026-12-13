@@ -63,11 +63,14 @@ caches as they were.
    of everything in it on every change, which Blink doesn't do: a split's
    fixed pane, a scroll in it.
 8. In `src/compute/flexbox.rs` and `src/compute/grid/alignment.rs`, an
-   absolute box sized by its content lays out in the room its insets and
+   absolute box of no set width lays out in the width its insets and
    margins leave in its containing block (its area in a grid), as CSS's
    shrink-to-fit width is: upstream gave it the whole block, so text
    pinned near the block's end ran past it instead of wrapping (zgx's own
-   path, for a box escaping to a relative ancestor, already did).
+   path, for a box escaping to a relative ancestor, already did). Its
+   height is its content's, so the room down the block stays the
+   block's: a picture moving in a scrolling terminal keeps its cached
+   layout.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's

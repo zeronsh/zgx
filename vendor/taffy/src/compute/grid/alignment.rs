@@ -199,13 +199,14 @@ pub(super) fn align_and_position_item(
 
     // Layout node
     drop(style);
-    // zgx: an absolute box sized by its content has the room its insets
-    // leave in its area, as CSS's (and the flexbox's above).
-    let room = if position == Position::Absolute {
-        let Size { width: w, height: h } = grid_area_minus_item_margins_size;
+    // zgx: an absolute box sized by its content has the width its insets
+    // leave in its area, as CSS's (and the flexbox's): its height is its
+    // content's whatever room is left.
+    let room = if position == Position::Absolute && width.is_none() {
+        let w = grid_area_minus_item_margins_size.width;
         Size {
             width: f32_max(w - inset_horizontal.start.unwrap_or(0.0) - inset_horizontal.end.unwrap_or(0.0), 0.0),
-            height: f32_max(h - inset_vertical.start.unwrap_or(0.0) - inset_vertical.end.unwrap_or(0.0), 0.0),
+            height: grid_area_minus_item_margins_size.height,
         }
     } else {
         grid_area_minus_item_margins_size
