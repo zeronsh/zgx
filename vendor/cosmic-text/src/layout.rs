@@ -144,7 +144,7 @@ impl LayoutGlyph {
             (x, y),
             self.font_weight,
             self.font_optical,
-            self.cache_key_flags,
+            self.key_flags(scale),
         );
         PhysicalGlyph { cache_key, x, y }
     }
