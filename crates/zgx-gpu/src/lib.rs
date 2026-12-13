@@ -25079,6 +25079,23 @@ const SHARP_SHADOW_LINES: [(&str, &str); 1] = [(
         "     color.a*=select(0.5-0.5*e,saturate(0.5-distance*viewport.z),v.shape.z<.0015);\n"
     ),
 )];
+/// What `CONTINUOUS_LINES` makes of a box's edge, and on Linux what it
+/// becomes for a box whose corners reach past the middle (`limit` 1,
+/// `REACH_LINES`): over its slopes' sum, as Chrome draws such a box there
+/// (radii_overflow's edges 0.27 from Chrome's at 1x, where a device pixel
+/// along the normal was 2.23 off). On macOS a device pixel is Chrome's
+/// (0.06), as it is for every other rounded box on both.
+#[cfg(target_os = "linux")]
+const REACH_EDGE_LINES: [(&str, &str); 1] = [(
+    wgsl_text!(
+        "let aa=select(max(select(length(slope),max(dx,dy),radius<=0.),min(0.5,1./viewport.z)),dx+dy,continuous);"
+    ),
+    wgsl_text!(
+        "let aa=select(max(select(select(length(slope),dx+dy,limit>0.75),max(dx,dy),radius<=0.),min(0.5,1./viewport.z)),dx+dy,continuous);"
+    ),
+)];
+#[cfg(not(target_os = "linux"))]
+const REACH_EDGE_LINES: [(&str, &str); 0] = [];
 /// The module of `Shading::Continuous`: draw.wgsl, its corners those of
 /// continuous.wgsl where `shape.w` asks, reaching past the middle where
 /// they do (reach.wgsl), and its sharp box shadows' edges antialiased.
@@ -25087,6 +25104,7 @@ pub(crate) fn continuous_source() -> String {
     for (line, continuous) in REACH_LINES
         .into_iter()
         .chain(CONTINUOUS_LINES)
+        .chain(REACH_EDGE_LINES)
         .chain(SHARP_SHADOW_LINES)
     {
         assert!(
@@ -26675,6 +26693,17 @@ fn swap_image(texture: &wgpu::Texture) -> Option<u64> {
     use ash::vk::Handle;
     unsafe { texture.as_hal::<wgpu::hal::api::Vulkan>() }
         .map(|t| unsafe { t.raw_handle() }.as_raw())
+}
+
+/// On Linux the corners module spreads the edge of a box whose corners
+/// reach past the middle over its slopes' sum (`REACH_EDGE_LINES`), and
+/// only there: draw.wgsl's own boxes keep a device pixel.
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_box_reaching_past_the_middle_keeps_its_slopes_sum_on_linux() {
+    let (_, reach) = REACH_EDGE_LINES[0];
+    assert!(continuous_source().contains(reach));
+    assert!(!wgsl!("draw.wgsl").contains("limit>0.75"));
 }
 
 #[cfg(test)]
