@@ -844,7 +844,8 @@ fn virtual_keyboard_navigation_exports_offscreen_row_position_with_bounded_work(
         .find(|(id, _)| *id == update.focus)
         .unwrap();
     assert_eq!(row.1.role(), NativeRole::ListItem);
-    assert_eq!(row.1.position_in_set(), Some(1_000_000));
+    // The last of a million: AccessKit counts from zero.
+    assert_eq!(row.1.position_in_set(), Some(999_999));
     assert!(row.1.supports_action(Action::Focus));
     consumer.update_and_process_changes(update, &mut Changes::default());
     count.set(3);

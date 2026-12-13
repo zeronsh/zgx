@@ -1040,7 +1040,7 @@ impl AccessibilityTree {
                         && cached.is_disabled() == disabled
                         && cached.controls() == controls.as_slice()
                         && cached.position_in_set()
-                            == semantic.position_in_set.or(counted.map(|c| c.0))
+                            == set_position(semantic.position_in_set.or(counted.map(|c| c.0)))
                         && cached.size_of_set() == semantic.size_of_set.or(counted.map(|c| c.1))
                         && look.as_ref().is_none_or(|look| look.is_on(cached))
                         && if cuts.is_empty() {
@@ -1318,7 +1318,8 @@ impl AccessibilityTree {
                 n.add_action(Action::Focus);
             }
             let counted = list_items.get(&id);
-            if let Some(position) = semantic.position_in_set.or(counted.map(|c| c.0)) {
+            if let Some(position) = set_position(semantic.position_in_set.or(counted.map(|c| c.0)))
+            {
                 n.set_position_in_set(position);
             }
             if let Some(size) = semantic.size_of_set.or(counted.map(|c| c.1)) {
@@ -2833,6 +2834,13 @@ pub(crate) fn expand_action(ui: &zgx::widgets::Ui, node: NodeId, expand: bool) {
     }
     ui.input
         .dispatch_to(&ui.scene, node, zgx::input::InputEvent::Activate);
+}
+
+/// An item's place in its set as AccessKit counts it, from zero (its
+/// adapters add one for UI Automation and AT-SPI), from zgx's, ARIA's
+/// `aria-posinset`, which counts from one: the first row read "1 of 30".
+fn set_position(position: Option<usize>) -> Option<usize> {
+    position.map(|p| p.saturating_sub(1))
 }
 
 /// Whether `node` scrolls what it holds: a scroll view, or a virtual list
@@ -5445,12 +5453,12 @@ mod vocabulary_tests {
         };
         assert_eq!(
             items(&mut ui),
-            [(Some(1), Some(3)), (Some(2), Some(3)), (Some(3), Some(3))]
+            [(Some(0), Some(3)), (Some(1), Some(3)), (Some(2), Some(3))]
         );
         count.set(4);
         let after = items(&mut ui);
-        assert!(after.contains(&(Some(1), Some(4))), "{after:?}");
-        assert!(after.contains(&(Some(4), Some(4))), "{after:?}");
+        assert!(after.contains(&(Some(0), Some(4))), "{after:?}");
+        assert!(after.contains(&(Some(3), Some(4))), "{after:?}");
     }
 
     #[test]
@@ -6219,6 +6227,13 @@ mod atspi_tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(selected(&adapter), ["Row 1"]);
+        // The first row reads "1 of 10" (before, "2 of 10": AccessKit counts
+        // from zero, and was given ARIA's count from one).
+        let first = find(&adapter, "Row 1").attributes().unwrap();
+        assert_eq!(
+            (first["posinset"].as_str(), first["setsize"].as_str()),
+            ("1", "10")
+        );
         assert_eq!(
             find(&adapter, "Lines").role().unwrap(),
             AtspiRole::ScrollPane
