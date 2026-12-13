@@ -43,6 +43,33 @@ impl TextHighlight {
         shape_pieces(&self.rects, self.radius, (x, y), scale, &mut pieces);
         pieces
     }
+    /// Its rectangles at (`x`, `y`), square, each edge on its device pixel
+    /// at `scale` (`device_pixel`) as Blink's selection rects are
+    /// (`ToPixelSnappedRect`): where the node lies, not where its box would
+    /// snap to, so a line between pixels lands as Chrome's does.
+    #[doc(hidden)]
+    pub fn device_rects(&self, x: f32, y: f32, scale: f32) -> impl Iterator<Item = Rect> + '_ {
+        self.rects.iter().map(move |r| {
+            let (left, top) = (device_pixel(x + r.x, scale), device_pixel(y + r.y, scale));
+            let right = device_pixel(x + r.x + r.width, scale);
+            let bottom = device_pixel(y + r.y + r.height, scale);
+            Rect::new(left, top, right - left, bottom - top)
+        })
+    }
+}
+
+/// `v` points on the nearest whole device pixel at `scale` (none: as it
+/// is), a half rounding down the page and to the right, as Blink snaps a
+/// caret's and a selection's rects. Blink adds in 64ths of a pixel
+/// (`LayoutUnit`); an `f32` sum of thirds or sevenths lands a hair under a
+/// half that is one, so `v` is first taken to its 64th.
+#[doc(hidden)]
+#[inline]
+pub fn device_pixel(v: f32, scale: f32) -> f32 {
+    match scale > 0. {
+        true => (((v * scale * 64.).round() / 64.) + 0.5).floor() / scale,
+        false => v,
+    }
 }
 
 /// `TextHighlight::pieces` of `rects` rounded by `radius`, into `pieces`.
@@ -53,7 +80,7 @@ fn shape_pieces(
     scale: f32,
     pieces: &mut Vec<HighlightPiece>,
 ) {
-    let snap = |value: f32| (value * scale).round() / scale;
+    let snap = |value: f32| device_pixel(value, scale);
     let pixel = 1. / scale;
     let mut rects = rects.to_vec();
     rects.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
