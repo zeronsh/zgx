@@ -8,11 +8,12 @@ use read_fonts::{
         hvar::Hvar,
         loca::Loca,
         mvar::Mvar,
+        variations::{DeltaSetIndex, FloatItemDeltaTarget},
         vmtx::Vmtx,
         vorg::Vorg,
         vvar::Vvar,
     },
-    types::{BoundingBox, F2Dot14, Fixed, GlyphId, Point},
+    types::{BoundingBox, F2Dot14, FWord, Fixed, GlyphId, Point},
     FontRef,
 };
 
@@ -133,6 +134,43 @@ impl<'a> GlyphMetrics<'a> {
             }
         }
         advance
+    }
+
+    /// zgx: `populated_advance_width`, and what its variation's delta adds
+    /// past it, in font units (under one; 0 but on macOS): the delta is
+    /// rounded to a whole unit there, as HarfBuzz's own advances take it,
+    /// but not in the advances Chrome shapes with on macOS (Core Text's,
+    /// from Skia), which keep it (`AdvanceCache`).
+    #[cfg(feature = "std")]
+    pub fn populated_advance_and_fraction(&self, gid: GlyphId, coords: &[F2Dot14]) -> (i32, f32) {
+        let advance = self.populated_advance_width(gid, coords);
+        let fraction = match self.hvar.as_ref() {
+            _ if coords.is_empty() || !cfg!(target_os = "macos") => 0.,
+            // read-fonts rounds `advance_width_delta`; its store's float
+            // delta is the exact one.
+            Some(hvar) => {
+                let rounded = hvar.advance_width_delta(gid, coords).unwrap_or_default();
+                let index = match hvar.advance_width_mapping() {
+                    Some(Ok(map)) => map.get(gid.to_u32()).ok(),
+                    _ => Some(DeltaSetIndex {
+                        outer: 0,
+                        inner: gid.to_u32() as u16,
+                    }),
+                };
+                let exact = index.and_then(|index| {
+                    let store = hvar.item_variation_store().ok()?;
+                    store.compute_float_delta(index, coords).ok()
+                });
+                exact.map_or(0., |exact| {
+                    FWord::new(0).apply_float_delta(exact) - rounded.to_i32() as f32
+                })
+            }
+            None => self.phantom_deltas(gid, coords).map_or(0., |deltas| {
+                let exact = (deltas[1].x - deltas[0].x).to_f32();
+                exact - (deltas[1].x.to_i32() - deltas[0].x.to_i32()) as f32
+            }),
+        };
+        (advance, fraction)
     }
 
     /// zgx: the glyphs the font holds (`AdvanceCache`).
