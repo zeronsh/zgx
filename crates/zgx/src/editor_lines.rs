@@ -22,6 +22,25 @@ use std::{
     sync::Arc,
 };
 
+/// A map of lines by their text (or their number), hashed by zgx's seeded
+/// hasher (`key_hasher`): with std's SipHash, finding the lines a scroll
+/// shows again cost a long editor's scroll an eighth of its frame.
+type ByLine<K, V> = HashMap<K, V, LineHasher>;
+#[derive(Clone)]
+struct LineHasher(crate::KeyHasher);
+impl Default for LineHasher {
+    fn default() -> Self {
+        Self(crate::key_hasher())
+    }
+}
+impl std::hash::BuildHasher for LineHasher {
+    type Hasher = <crate::KeyHasher as std::hash::BuildHasher>::Hasher;
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        self.0.build_hasher()
+    }
+}
+
 /// Shapes one line, wrapped at a width if given (`Scene::line_shaper`).
 pub(crate) type LineShaper = Rc<dyn Fn(&str, Option<f32>) -> Box<dyn TextLayout>>;
 /// Shapes a styled line (`Scene::rich_line_shaper`).
@@ -1159,13 +1178,13 @@ struct Shaping {
 #[derive(Default)]
 pub(crate) struct LineCache {
     shaping: RefCell<Option<Shaping>>,
-    shaped: RefCell<HashMap<Box<str>, Shaped>>,
+    shaped: RefCell<ByLine<Box<str>, Shaped>>,
     /// Lines whose spans shape them (weights, italics), by their text and
     /// those spans' shaping (`shape_key`).
-    styled: RefCell<HashMap<StyledKey, Shaped>>,
+    styled: RefCell<ByLine<StyledKey, Shaped>>,
     /// A wrapped line's height once shaped, by its text: kept when its
     /// layout is evicted, so the lines above what shows keep their places.
-    heights: RefCell<HashMap<Box<str>, f32>>,
+    heights: RefCell<ByLine<Box<str>, f32>>,
     clock: Cell<u64>,
     last: RefCell<Option<Rc<LinesLayout>>>,
     /// The editor's text revision `last` is of, if it is its committed text.
@@ -1198,7 +1217,7 @@ pub(crate) struct LineCache {
     /// colours end there).
     tail: RefCell<Option<Tail>>,
     /// Highlighted lines, by their text and what the line before left.
-    colored: RefCell<HashMap<(Box<str>, u32), Colored>>,
+    colored: RefCell<ByLine<(Box<str>, u32), Colored>>,
 }
 /// What few editors' lines have (`LineCache::rare`): their atoms' spans
 /// and their spans' looks.
@@ -2116,7 +2135,7 @@ impl LineCache {
 }
 /// Shaped lines past the most kept: the least recently used half goes
 /// (amortized, a line a shape).
-fn evict<K: Eq + std::hash::Hash>(shaped: &mut HashMap<K, Shaped>) {
+fn evict<K: Eq + std::hash::Hash>(shaped: &mut ByLine<K, Shaped>) {
     if shaped.len() >= SHAPED_LINES {
         let mut uses: Vec<u64> = shaped.values().map(|(_, used)| *used).collect();
         let (_, median, _) = uses.select_nth_unstable(SHAPED_LINES / 2);
@@ -2207,7 +2226,7 @@ pub(crate) struct LinesLayout {
     groups: RefCell<Option<Box<LayoutGroups>>>,
     /// Lines across chunks, joined once (a long line's every draw would
     /// copy it): a few, by number.
-    joined: RefCell<HashMap<usize, Arc<str>>>,
+    joined: RefCell<ByLine<usize, Arc<str>>>,
 }
 /// A line shaped with its room (`LineInset`) in it: its carets, hits,
 /// selection and size moved past its indent and the room above, its height
@@ -2398,7 +2417,7 @@ impl LinesLayout {
     }
     /// Line `line`'s height before it is shaped: as last shaped, or estimated
     /// at `width`.
-    fn bare_height(&self, line: &str, known: &HashMap<Box<str>, f32>, width: f32) -> f32 {
+    fn bare_height(&self, line: &str, known: &ByLine<Box<str>, f32>, width: f32) -> f32 {
         known
             .get(line)
             .copied()
