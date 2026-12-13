@@ -9056,31 +9056,11 @@ impl Scene {
     /// (`set_kind_known`).
     #[inline(never)]
     fn set_node_kind(&mut self, id: NodeId, kind: NodeKind) {
-        // A text for a text: its text (and size) compared once, for all
-        // three asking it: an equal kind, a layout unchanged, a colour alone.
-        let same_text = match (&self.node(id).kind, &kind) {
-            (
-                NodeKind::Text {
-                    text: a,
-                    font_size: x,
-                    ..
-                },
-                NodeKind::Text {
-                    text: b,
-                    font_size: y,
-                    ..
-                },
-            ) => Some(x == y && a == b),
-            _ => None,
-        };
-        let unchanged = match (same_text, &self.node(id).kind, &kind) {
-            (Some(same), NodeKind::Text { color: c, .. }, NodeKind::Text { color: d, .. }) => {
-                same && c == d
-            }
-            _ => self.node(id).kind == kind,
-        };
-        if unchanged {
+        if self.node(id).kind == kind {
             return;
+        }
+        if let (NodeKind::Text { .. }, NodeKind::Text { .. }) = (&self.node(id).kind, &kind) {
+            return self.set_text_over_text(id, kind);
         }
         // Renderer caches are keyed by node and kind; only a different kind or
         // a replaced texture-backed resource can leave one stale. Text and
@@ -9119,7 +9099,10 @@ impl Scene {
                 NodeKind::Rect(_) | NodeKind::Quad(_)
             )
         ) || (old_layout.is_some() && old_layout == container_layout(&kind))
-            || same_text == Some(true)
+            || matches!((&self.node(id).kind, &kind),
+                (NodeKind::Text { text: old_text, font_size: old_size, .. },
+                 NodeKind::Text { text: new_text, font_size: new_size, .. })
+                 if old_text == new_text && old_size == new_size)
             || matches!((&self.node(id).kind, &kind),
                 (NodeKind::RichText { text: old }, NodeKind::RichText { text: new }) if old.same_metrics(new))
             || matches!((&self.node(id).kind, &kind),
@@ -9146,12 +9129,44 @@ impl Scene {
         {
             self.geometry_revision = self.geometry_revision.wrapping_add(1);
         }
-        let colour = same_text.unwrap_or_else(|| paints_only(&self.node(id).kind, &kind));
+        let colour = paints_only(&self.node(id).kind, &kind);
         let node = self.node_mut(id);
         node.kind = kind;
         node.boxed &= !HIT_INSIDE;
         self.invalidate(id, if colour { PAINT | PAINT_ONLY } else { PAINT });
         if !layout_unchanged {
+            self.invalidate_layout(id);
+        }
+    }
+    /// `set_node_kind` of a text for another (an unequal one): what it does
+    /// for them, its text compared once for the layout and the colour it
+    /// asks, where each asked it again.
+    #[inline(never)]
+    fn set_text_over_text(&mut self, id: NodeId, kind: NodeKind) {
+        let (
+            NodeKind::Text {
+                text: a,
+                font_size: x,
+                ..
+            },
+            NodeKind::Text {
+                text: b,
+                font_size: y,
+                ..
+            },
+        ) = (&self.node(id).kind, &kind)
+        else {
+            unreachable!("a text for a text");
+        };
+        // The same text at its size: its colour alone changed, its layout
+        // not (`paints_only`).
+        let same = x == y && a == b;
+        self.damage_subtree(id);
+        let node = self.node_mut(id);
+        node.kind = kind;
+        node.boxed &= !HIT_INSIDE;
+        self.invalidate(id, if same { PAINT | PAINT_ONLY } else { PAINT });
+        if !same {
             self.invalidate_layout(id);
         }
     }
