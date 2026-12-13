@@ -186,7 +186,13 @@ pub(super) fn scenes() -> Vec<Scene> {
                 (view, format!("{FOCUS_CSS}{html}"))
             }],
         )
-        .after_mount(focus_first, "setTimeout(() => { document.querySelector('input').focus(); }, 1900);"),
+        .after_mount(
+            // The caret placed, at the start: a script's focus leaves
+            // Chrome's where the field's selection was (0 for one never
+            // selected in), zgx's editor at its text's end.
+            |ui, handle| focus_field(ui, handle, 0),
+            "setTimeout(() => { const f = document.querySelector('input'); f.focus(); f.setSelectionRange(0, 0); }, 1900);",
+        ),
         // A focused button with its ring beside a disabled one.
         scene(
             "controls_button_states",
