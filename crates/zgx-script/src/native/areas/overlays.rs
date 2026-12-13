@@ -191,13 +191,15 @@ pub mod extra {
 }
 
 /// A context menu's items (`CONTEXT_MENU_SPAN`) for a press at `x`, `y`
-/// (in the window; `local_x`, `local_y` in the view) on run `span` of its
+/// (in the window; `local_x`, `local_y` in the view) with the keys `held`
+/// ([`events::held`](super::events::held)'s bits) on run `span` of its
 /// paragraph (-1 off its runs: `href` and `text` empty), written to `out`
 /// as a row's tree (its root's children are the items).
 pub type SpanMenuFn = unsafe extern "C" fn(
     data: *mut c_void,
     user: *mut c_void,
     at: *const [f32; 4],
+    held: u32,
     span: i64,
     href: *const u8,
     href_len: usize,
@@ -549,6 +551,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                             data,
                             user,
                             &at,
+                            super::events::flags_of(e.modifiers),
                             index,
                             href.as_ptr(),
                             href.len(),

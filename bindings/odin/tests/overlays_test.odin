@@ -312,6 +312,25 @@ a_context_menu_is_told_where_it_was_asked_for :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(asked_text[:asked_len]), "Word")
 }
 
+asked_held: bit_set[ui.Held;u32]
+
+// It's told the keys held: from the keyboard, Shift+F10 with Alt.
+@(test)
+a_context_menu_is_told_the_keys_held :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	asked_held = {}
+	ui.mount(h, ui.column({ui.button({ui.context_menu_span(proc(e: ui.Menu_Event) -> ui.Node {
+			asked_held = e.held
+			return ui.column({ui.menu_item("More" if .Alt in e.held else "Less")})
+		}), "File"})}))
+	testing.expect(t, ui.click(h, "File"))
+	testing.expect(t, ui.press_key(h, "F10", {.Shift, .Alt}))
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "More"))
+	testing.expect(t, .Shift in asked_held && .Alt in asked_held && .Ctrl not_in asked_held)
+}
+
 @(test)
 hoisted_content_shows_over_its_holder :: proc(t: ^testing.T) {
 	h := ui.headless()

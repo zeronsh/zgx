@@ -330,6 +330,16 @@ fn dispatch(id: u32, kind: u32, number: f64, text: Option<String>) {
                     y,
                     local_x,
                     local_y,
+                    // The keys held, as bits (Shift 1, Control 2, Alt 4, Meta 8).
+                    modifiers: {
+                        let keys = number as u32;
+                        zgx::input::Modifiers {
+                            shift: keys & 1 != 0,
+                            control: keys & 2 != 0,
+                            alt: keys & 4 != 0,
+                            meta: keys & 8 != 0,
+                        }
+                    },
                 },
                 span,
             )

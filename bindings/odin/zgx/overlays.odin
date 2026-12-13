@@ -147,6 +147,8 @@ context_menu_below :: proc(on := true) -> Prop {return area_flag(in_overlays(EXT
 // text; -1 off its runs), so one menu serves every run and link in it.
 Menu_Event :: struct {
 	x, y, local_x, local_y: f32,
+	// The keys held as it was asked for (more in it with Option held).
+	held:                   bit_set[Held;u32],
 	span:                   int,
 	href, text:             string,
 }
@@ -159,9 +161,9 @@ context_menu_span :: proc(items: proc(e: Menu_Event) -> Node) -> Prop {
 @(private, thread_local)
 menu_asked: Menu_Event
 @(private)
-call_span_menu :: proc "c" (data, _: rawptr, at: ^[4]f32, span: i64, href: [^]u8, href_len: uint, text: [^]u8, text_len: uint, out: ^Raw_Tree) {
+call_span_menu :: proc "c" (data, _: rawptr, at: ^[4]f32, held: u32, span: i64, href: [^]u8, href_len: uint, text: [^]u8, text_len: uint, out: ^Raw_Tree) {
 	context = handler_context
-	menu_asked = {at[0], at[1], at[2], at[3], int(span), string(href[:href_len]), string(text[:text_len])}
+	menu_asked = {at[0], at[1], at[2], at[3], transmute(bit_set[Held;u32])held, int(span), string(href[:href_len]), string(text[:text_len])}
 	row_tree(proc(r: Row) -> Node {return (cast(proc(e: Menu_Event) -> Node)r.data)(menu_asked)}, {data = data}, out)
 }
 
