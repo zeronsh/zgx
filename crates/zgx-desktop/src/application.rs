@@ -4262,10 +4262,11 @@ impl Host {
     /// none over a native view (which sets its own).
     fn sync_cursor(&mut self, window: &Window) {
         let ui = &self.context.ui;
+        // While pressed, what the press landed on, so the role's cursor
+        // doesn't change when an ancestor of it captures.
         let pointer = ui
             .input
-            .captured()
-            .or(ui.input.hovered())
+            .cursor_role(&ui.scene.borrow())
             .filter(|id| ui.input.is_enabled(&ui.scene.borrow(), *id));
         let role = pointer.and_then(|id| ui.semantics.borrow().get(id).map(|node| node.role));
         let scene = ui.scene.borrow();
@@ -4283,11 +4284,14 @@ impl Host {
         {
             self.cursor_query = Some((at, revision, ui.input.cursor_at(&scene, at.0, at.1)));
         }
-        let explicit = ui
-            .input
-            .captured()
-            .and_then(|id| scene.contains(id).then(|| scene.cursor_for(id)).flatten())
-            .or(self.cursor_query.and_then(|(_, _, cursor)| cursor));
+        // A press keeps the cursor it was made under until the release; a
+        // drag's is that, or what it is over or its overlay says.
+        let under = self.cursor_query.and_then(|(_, _, cursor)| cursor);
+        let explicit = match ui.input.press_cursor(&scene) {
+            Some(pressed) if ui.input.is_dragging() => pressed.or(under),
+            Some(pressed) => pressed,
+            None => under,
+        };
         drop(scene);
         let cursor = explicit
             .map(native_cursor)

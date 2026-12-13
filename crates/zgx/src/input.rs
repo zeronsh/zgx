@@ -966,6 +966,11 @@ struct State {
     in_place: bool,
     captured: Option<NodeId>,
     capture_button: Option<PointerButton>,
+    /// Where the last press landed, as hovering finds the cursor there: the
+    /// node it came from (`cursor_source`) and the hit its role came from.
+    /// A press shows these until the release (`InputDispatcher::press_cursor`).
+    press_cursor: Option<NodeId>,
+    press_target: Option<NodeId>,
     /// The hovered node (the pointer's hit target) and its ancestors, up to
     /// the active modal root.
     hover: Vec<NodeId>,
@@ -3180,6 +3185,40 @@ impl InputDispatcher {
         if !scene.has_cursors() {
             return None;
         }
+        self.cursor_source(scene, x, y)
+            .and_then(|id| scene.cursor_over(id))
+    }
+    /// The cursor while a press holds the pointer (`None` while none does):
+    /// the one hovering its point showed, over it or dragged off it, until
+    /// the release, whichever node captures. It is read again, so a grip's
+    /// still turns to the closed hand as it drags. `Some(None)` leaves it to
+    /// the role (`cursor_role`).
+    pub fn press_cursor(&self, scene: &Scene) -> Option<Option<crate::cursor::Cursor>> {
+        let pressed = self.captured().filter(|id| scene.contains(*id))?;
+        let from = self.state.borrow().press_cursor;
+        Some(
+            match from.filter(|id| scene.contains(*id) && scene.is_within(*id, pressed)) {
+                Some(from) => scene.cursor_over(from),
+                None => scene.cursor_for(pressed),
+            },
+        )
+    }
+    /// The node whose role picks the cursor where no node says one: while a
+    /// press holds the pointer what it landed on, as hovering it had it,
+    /// else the hovered node.
+    pub fn cursor_role(&self, scene: &Scene) -> Option<NodeId> {
+        let Some(pressed) = self.captured().filter(|id| scene.contains(*id)) else {
+            return self.hovered();
+        };
+        let target = self.state.borrow().press_target;
+        Some(
+            target
+                .filter(|id| scene.contains(*id) && scene.is_within(*id, pressed))
+                .unwrap_or(pressed),
+        )
+    }
+    /// The node hovering `x, y` takes its cursor from (`cursor_at`).
+    fn cursor_source(&self, scene: &Scene, x: f32, y: f32) -> Option<NodeId> {
         // (The hits a move's dispatch found, not walked again.)
         scene.with_hits(x, y, |hits| {
             'hits: for &hit in hits {
@@ -3193,7 +3232,7 @@ impl InputDispatcher {
                         .is_some_and(|options| self.passes(scene, id, &options))
                     {
                         match scene.own_cursor(id) {
-                            Some(cursor) => return Some(cursor),
+                            Some(_) => return Some(id),
                             None => continue 'hits,
                         }
                     }
@@ -3202,7 +3241,7 @@ impl InputDispatcher {
                     }
                     node = scene.parent(id);
                 }
-                return scene.cursor_over(hit);
+                return Some(hit);
             }
             None
         })
@@ -3216,9 +3255,7 @@ impl InputDispatcher {
     /// `hover_past_disabled`, for a move that hit nothing.
     fn move_past_disabled(&self, scene: &Rc<RefCell<Scene>>, event: &InputEvent) -> Option<NodeId> {
         match event {
-            InputEvent::PointerMove { x, y } => {
-                self.hover_past_disabled(&scene.borrow(), *x, *y)
-            }
+            InputEvent::PointerMove { x, y } => self.hover_past_disabled(&scene.borrow(), *x, *y),
             _ => None,
         }
     }
@@ -3551,6 +3588,14 @@ impl InputDispatcher {
             }
             _ => None,
         };
+        if let InputEvent::PointerDown { x, y, .. } = &event
+            && capture.is_none()
+        {
+            let from = self.cursor_source(&scene.borrow(), *x, *y);
+            let mut state = self.state.borrow_mut();
+            state.press_cursor = from;
+            state.press_target = hit;
+        }
         if matches!(event, InputEvent::PointerMove { .. }) {
             let mut state = self.state.borrow_mut();
             if state
@@ -3566,8 +3611,10 @@ impl InputDispatcher {
         if matches!(
             event,
             InputEvent::PointerMove { .. } | InputEvent::PointerLeave
-        ) && self.set_hover(scene, hit.or_else(|| self.move_past_disabled(scene, &event)))
-        {
+        ) && self.set_hover(
+            scene,
+            hit.or_else(|| self.move_past_disabled(scene, &event)),
+        ) {
             let scene = scene.borrow();
             hit = hit.filter(|id| scene.contains(*id));
             if capture.is_some_and(|id| !scene.contains(id)) {
