@@ -3005,11 +3005,16 @@ fn memchr_count(byte: u8, bytes: &[u8]) -> usize {
 /// A focused field's caret bar at (`cx`, `cy`) in its text, `width` wide:
 /// centred on its place, as Blink's (`caret_left -= caret_width / 2`), no
 /// further back than the line's start, on a whole device pixel of the
-/// text's own box (`ClampAndRound`), a gap's bar as it is placed; within a
-/// wrapped field's `wrap` width, else moved by its `scroll`; then on whole
-/// device pixels where it lies, as Blink's caret rect is (placed by its
-/// translation, which paint adds unsnapped). Out of line: one field a
-/// window has focused, so every other's draw runs none of it.
+/// line's box (`ClampAndRound`): the text's own, plus how far an aligned
+/// line lies into the field (its lead, a negative `scroll`), as Blink's
+/// line offset is in the caret's rect before it rounds (a right-to-left
+/// field's caret a device pixel from the text's start at 2x and 1.25x
+/// otherwise). A gap's bar as it is placed; within the field's `inner`
+/// width (Blink's clamp: a right-aligned line's start keeps its bar inside),
+/// moved by its `scroll` unless it wraps; then on whole device pixels where it
+/// lies, as Blink's caret rect is (placed by its translation, which paint
+/// adds unsnapped). Out of line: one field a window has focused, so every
+/// other's draw runs none of it.
 #[cold]
 #[inline(never)]
 fn place_caret(
@@ -3018,18 +3023,26 @@ fn place_caret(
     (cx, cy): (f32, f32),
     width: f32,
     gap: bool,
-    wrap: Option<f32>,
+    (inner, wraps): (f32, bool),
     scroll: (f32, f32),
 ) -> Transform {
+    let lead = match wraps {
+        true => 0.,
+        false => (-scroll.0).max(0.),
+    };
     let left = match gap {
         true => cx,
-        false => crate::scene::device_pixel((cx - width / 2.).max(0.), scene.pixel_scale()),
+        // Rounded, then no further back than the line's start.
+        false => {
+            crate::scene::device_pixel(cx - width / 2. + lead, scene.pixel_scale()).max(0.) - lead
+        }
     };
     let at = Transform {
-        x: match wrap {
-            Some(inner_width) => left.min((inner_width - width).max(0.)),
-            None => left - scroll.0,
-        },
+        x: match wraps {
+            true => left,
+            false => left - scroll.0,
+        }
+        .min((inner - width).max(0.)),
         y: cy - scroll.1,
     };
     scene.translation_on_pixels(caret, at)
@@ -8466,14 +8479,16 @@ impl Ui {
             // Unwrapped text aligned right (right to left, by default) or
             // centred lies that far into the field while it is narrower:
             // as a scroll before its start, so the caret, selection and
-            // pointer, all placed from the layout, follow it.
+            // pointer, all placed from the layout, follow it. Its end meets
+            // the padding, as Blink's line (no caret's room kept there: an
+            // input's text aligns as a div's does).
             let factor = match font.align {
                 _ if draw_wrap.get() => 0.,
                 crate::text_layout::TextAlign::Right => 1.,
                 crate::text_layout::TextAlign::Center => 0.5,
                 _ => 0.,
             };
-            let lead = (inner_width - 1. - tw).max(0.) * factor;
+            let lead = (inner_width - tw).max(0.) * factor;
             scroll.0 = if lead > 0. {
                 -lead
             } else {
@@ -8507,7 +8522,7 @@ impl Ui {
             // aligns in as the layout does; its placeholder, the field's.
             let aligned_placeholder = factor > 0. && shown.is_some();
             let unwrapped = if aligned_placeholder {
-                (inner_width - 1.).max(1.)
+                inner_width.max(1.)
             } else if factor > 0. {
                 tw + 0.01
             } else {
@@ -8727,7 +8742,7 @@ impl Ui {
                     (cx, cy),
                     caret_width,
                     gap_at.is_some(),
-                    draw_wrap.get().then_some(inner_width),
+                    (inner_width, draw_wrap.get()),
                     *scroll,
                 ),
                 false => Transform {
