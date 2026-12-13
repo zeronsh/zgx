@@ -2222,6 +2222,11 @@ fn apply_rare(
         scene.set_z(node, cold.and_then(|cold| cold.z).unwrap_or(0));
         scene.set_display_contents(node, cold.is_some_and(|cold| cold.display_contents));
         scene.set_sticky(node, cold.and_then(|cold| cold.sticky_top));
+        // A style with none, on a scene with none, has none to let go.
+        let order = cold.and_then(|cold| cold.order).filter(|order| *order != 0);
+        if order.is_some() || scene.any_order() {
+            scene.set_order(node, order);
+        }
         scene.set_size_calcs(node, cold.and_then(|cold| cold.size_calcs.as_ref()));
         if scene.set_text_balance(node, cold.and_then(|cold| cold.text_balance)) {
             // Lines moved in boxes that did not: what follows their geometry

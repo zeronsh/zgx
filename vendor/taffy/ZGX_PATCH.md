@@ -62,6 +62,10 @@ caches as they were.
    holds, so measuring it at its content's size first was a second layout
    of everything in it on every change, which Blink doesn't do: a split's
    fixed pane, a scroll in it.
+8. In `src/tree/taffy_tree.rs`, `TaffyTree::set_children` is
+   `#[inline(always)]`. zgx sets a tree's children where it maps them and,
+   for CSS `order`, where it sorts them: at two calls the compiler kept it
+   out of line, which cost every container mapping its children a call.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
