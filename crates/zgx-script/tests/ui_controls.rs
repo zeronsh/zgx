@@ -197,6 +197,37 @@ return ui.column { w = 400, h = 300,
     assert_eq!(h.text("out"), "[][]");
 }
 
+/// `aria_hidden` given as a state: what it holds leaves the accessibility
+/// tree and comes back as it changes.
+#[test]
+fn aria_hidden_follows_a_state() {
+    let mut h = Harness::inline(
+        r##"
+local out, locked = ui.state("out", ""), ui.state("locked", true)
+ui.command { id = "unlock", run = function() locked:set(false) end }
+ui.command { id = "read", run = function()
+    for _, c in ui.controls() do
+        if c.role == "dialog" then out:set(ui.text_of(c.handle)) end
+    end
+end }
+return ui.column { w = 400, h = 300,
+    ui.column { role = "dialog", label = "Account",
+        ui.text { "Locked" },
+        ui.column { aria_hidden = locked, ui.text { "Balance" } },
+    },
+    ui.text { id = "out", function() return out:get() end },
+}"##,
+    );
+    h.settle();
+    h.frames(3);
+    run(&mut h, "read");
+    assert_eq!(h.text("out"), "Locked");
+    run(&mut h, "unlock");
+    h.frames(1);
+    run(&mut h, "read");
+    assert_eq!(h.text("out"), "Locked Balance");
+}
+
 #[test]
 fn scroll_info_says_how_far_a_scroll_view_can_go() {
     let mut h = Harness::inline(

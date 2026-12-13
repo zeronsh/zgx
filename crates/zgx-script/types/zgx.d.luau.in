@@ -2856,8 +2856,9 @@ export type NodeProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: (string | Readable<string?> | (() -> string?))?,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
-	aria_hidden: boolean?,
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
+	aria_hidden: (boolean | Readable<boolean> | (() -> boolean))?,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
 	aria_modal: boolean?,

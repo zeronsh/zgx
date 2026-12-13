@@ -4441,6 +4441,8 @@ pub(crate) struct A11y {
     /// A `description` given as a state or function.
     pub description_of: Option<Source>,
     pub hidden: bool,
+    /// `aria_hidden` given as a state or function.
+    pub hidden_when: Option<Source>,
     /// `aria_modal = true`: while it shows, nothing else is read.
     pub modal: bool,
     pub focus_group: Option<zgx::input::FocusGroup>,
@@ -5896,9 +5898,14 @@ fn fill_from(
                         Some(source(lua, Ty::Str, "description", value)?);
                 }
             },
-            "aria_hidden" => {
-                node.a11y.get_or_insert_default().hidden = lua.unpack(value)?;
-            }
+            "aria_hidden" => match source(lua, Ty::Bool, "aria_hidden", value)? {
+                Source::Lit(Lit::Bool(hidden)) => {
+                    node.a11y.get_or_insert_default().hidden = hidden;
+                }
+                followed => {
+                    node.a11y.get_or_insert_default().hidden_when = Some(followed);
+                }
+            },
             "aria_modal" => {
                 node.a11y.get_or_insert_default().modal = lua.unpack(value)?;
             }

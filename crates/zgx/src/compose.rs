@@ -2315,6 +2315,14 @@ impl View {
         self.accessibility_mut().hidden = true;
         self
     }
+    /// `accessible_hidden` while `hidden` says so, followed: what may only
+    /// be read at some times (a locked window's content under its cover).
+    /// Followed whether or not assistive technology listens, so a client
+    /// that starts asking never finds it shown.
+    pub fn accessible_hidden_when(mut self, hidden: impl FnMut() -> bool + 'static) -> Self {
+        self.accessibility_mut().hidden_when = Some(Box::new(hidden));
+        self
+    }
     /// While this shows, assistive technology reads it alone, not what lies
     /// behind it (`aria-modal`): a sheet or dialog an app builds itself.
     /// `modal` views are so already.
@@ -11618,6 +11626,8 @@ pub(crate) struct Accessibility {
     description_when: Option<Box<dyn FnMut() -> String>>,
     error: Option<Box<dyn FnMut() -> Option<String>>>,
     hidden: bool,
+    /// `View::accessible_hidden_when`: `hidden`, worked out from state.
+    hidden_when: Option<Box<dyn FnMut() -> bool>>,
     /// `View::accessible_modal`: while it shows, nothing else is read.
     modal: bool,
     focus_group: Option<crate::input::FocusGroup>,
@@ -11676,6 +11686,11 @@ impl Accessibility {
             inner.error = outer.error;
         }
         inner.hidden |= outer.hidden;
+        inner.hidden_when = match (outer.hidden_when, inner.hidden_when.take()) {
+            // (Both asked, so both are followed.)
+            (Some(mut outer), Some(mut inner)) => Some(Box::new(move || outer() | inner())),
+            (outer, inner) => outer.or(inner),
+        };
         inner.modal |= outer.modal;
         if outer.focus_group.is_some() {
             inner.focus_group = outer.focus_group;
@@ -11740,6 +11755,7 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
         description_when,
         error,
         hidden,
+        hidden_when,
         modal,
         focus_group,
         label,
@@ -11800,6 +11816,14 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
             node.description = description.or(node.description.take());
             node.hidden |= hidden;
             node.modal |= modal;
+        });
+    }
+    // (Nothing to say where it is hidden whatever this says.)
+    if let Some(mut hidden_when) = hidden_when.filter(|_| !hidden) {
+        let tree = ui.semantics.clone();
+        ui.bind(root, move || {
+            let hidden = hidden_when();
+            tree.borrow_mut().update(root, |node| node.hidden = hidden);
         });
     }
     // A name or value worked out from state is read by assistive technology

@@ -2961,8 +2961,9 @@ export type NodeProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: (string | Readable<string?> | (() -> string?))?,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
-	aria_hidden: boolean?,
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
+	aria_hidden: (boolean | Readable<boolean> | (() -> boolean))?,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
 	aria_modal: boolean?,
@@ -3443,7 +3444,8 @@ export type Props = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -3855,7 +3857,7 @@ export type Props_live = ("polite" | "assertive" | "off")?
 export type Props_description = (string | ReadOnlyState<string> | (() -> string))?
 export type Props_value_text = Reactive<string>?
 export type Props_error = (string | Readable<string?> | (() -> string?))?
-export type Props_aria_hidden = boolean?
+export type Props_aria_hidden = (boolean | Readable<boolean> | (() -> boolean))?
 export type Props_aria_modal = boolean?
 export type Props_focus_group = ("vertical" | "horizontal" | "both")?
 export type Props_pointer_events = (PointerEvents | Readable<PointerEvents> | (() -> PointerEvents))?
@@ -4200,7 +4202,8 @@ export type ContainerProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -4696,7 +4699,8 @@ export type GlassProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -5201,7 +5205,8 @@ export type ScrollProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -5723,7 +5728,8 @@ export type TextProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -6204,7 +6210,8 @@ export type MarkdownViewProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -6787,7 +6794,8 @@ export type RichProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -7262,7 +7270,8 @@ export type ImageProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -7754,7 +7763,8 @@ export type SvgProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -8357,7 +8367,8 @@ export type Scene3DProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -8855,7 +8866,8 @@ export type CanvasProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -9362,7 +9374,8 @@ export type CheckboxProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -9847,7 +9860,8 @@ export type InputProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -10541,7 +10555,8 @@ export type ProgressProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -11014,7 +11029,8 @@ export type SliderProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -11508,7 +11524,8 @@ export type SegmentedProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -11995,7 +12012,8 @@ export type StepperProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -12483,7 +12501,8 @@ export type DisclosureProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -12982,7 +13001,8 @@ export type AccordionProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -13455,7 +13475,8 @@ export type SectionProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -13953,7 +13974,8 @@ export type SeparatorProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -14434,7 +14456,8 @@ export type TabsProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -14937,7 +14960,8 @@ export type TreeProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -15436,7 +15460,8 @@ export type DataGridProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -15931,7 +15956,8 @@ export type CalendarProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -16419,7 +16445,8 @@ export type DatePickerProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -16905,7 +16932,8 @@ export type TimeFieldProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -17390,7 +17418,8 @@ export type ComboboxProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -17883,7 +17912,8 @@ export type CommandPaletteProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -18364,7 +18394,8 @@ export type SelectProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -18852,7 +18883,8 @@ export type SplitProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -19396,7 +19428,8 @@ export type ListProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -19971,7 +20004,8 @@ export type LayerProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -20466,7 +20500,8 @@ export type ModalProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -20979,7 +21014,8 @@ export type PopoverProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -21498,7 +21534,8 @@ export type MenuItemProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -21982,7 +22019,8 @@ export type SubmenuProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -22486,7 +22524,8 @@ export type WebViewProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -23003,7 +23042,8 @@ export type TerminalProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -23479,7 +23519,8 @@ export type HostViewProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -23955,7 +23996,8 @@ export type SlotProps = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -24531,7 +24573,8 @@ export type EachOptions = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
@@ -25022,7 +25065,8 @@ export type PresenceOptions = {
 	-- is fine. Assistive technology hears it with the field.
 	error: Props_error,
 	-- Left out of the accessibility tree with what it holds (`aria-hidden`):
-	-- decoration, or what is said elsewhere.
+	-- decoration, or what is said elsewhere. A state or function is followed:
+	-- what may only be read at some times.
 	aria_hidden: Props_aria_hidden,
 	-- While it shows, assistive technology reads it alone, not what lies behind
 	-- it (aria-modal): a sheet or dialog the app builds itself.
