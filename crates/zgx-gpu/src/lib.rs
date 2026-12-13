@@ -3602,8 +3602,10 @@ struct Patchable {
     skip: u8,
     backoff: u8,
     /// A kept frame was given up since one last drew from it, its splices
-    /// walking too much of it (`SPLICE_SHARE`): frames repainting more than
-    /// leaves don't count as frames that would patch until one does.
+    /// walking too much of it (`SPLICE_SHARE`), or one walked to be kept
+    /// could not be (an item drawn in a layer of its own): frames
+    /// repainting more than leaves don't count as frames that would patch
+    /// until one does.
     refused: bool,
 }
 /// The items a frame loop leaves (`render_flat`, which may return early),
@@ -6050,6 +6052,8 @@ pub struct GpuRenderer {
     /// Keep no frame to patch (`debug_never_keep`): a reference drawing
     /// every frame afresh.
     never_keep: bool,
+    /// Frames that walked the window whole to keep it (`debug_keep_walks`).
+    keep_walks: usize,
     /// Texts a kept frame patched (at most `SHAPED_LIKE`): the ones a kept
     /// frame gives spare room to grow into (`text_room`).
     changed_texts: rustc_hash::FxHashSet<NodeId>,
@@ -7488,6 +7492,7 @@ impl GpuRenderer {
             kept_upload: None,
             kept_ordered: 0,
             never_keep: false,
+            keep_walks: 0,
             changed_texts: Default::default(),
             box_draws: Vec::new(),
             draw_made: false,
@@ -8161,6 +8166,12 @@ impl GpuRenderer {
     #[doc(hidden)]
     pub fn debug_kept_items(&self) -> Option<usize> {
         self.kept.as_ref().map(|kept| kept.items.len())
+    }
+    /// Frames that walked the window whole to keep it to patch, kept or
+    /// not. For tests.
+    #[doc(hidden)]
+    pub fn debug_keep_walks(&self) -> usize {
+        self.keep_walks
     }
     /// Test hook: keep no frame to patch, drawing each afresh (a reference
     /// for frames patched into a kept one).
@@ -9009,6 +9020,7 @@ impl GpuRenderer {
             }
             None => (scene.layer_items(start), merged),
         };
+        self.keep_walks += usize::from(keep);
         // Fades its walk passed draw their bands as one; a frame kept to
         // patch would draw them item by item.
         // A frame kept to patch fades item by item: kept only where that is
@@ -9103,6 +9115,7 @@ impl GpuRenderer {
         self.prepare_effects(scene, &items, self.plane_offset().unwrap_or_default())?;
         // Kept only if every item draws flat (no layer, no effect) from
         // what the scene marks when it changes.
+        let wanted = keep && !stacked;
         let keep = keep
             && !stacked
             && self.effect_jobs.is_empty()
@@ -9111,6 +9124,14 @@ impl GpuRenderer {
             && items
                 .iter()
                 .all(|item| !item.isolated && !changes_unmarked(item.kind));
+        // Walked whole to be kept, and not kept: as a kept frame lost
+        // unpatched, and the next frames walk only their damage until one
+        // would patch with leaves alone (a window scrolling over a layered
+        // item walked whole each frame for nothing).
+        if wanted && !keep {
+            self.patchable.refused = true;
+            self.unpatched_keeps = self.unpatched_keeps.saturating_add(1);
+        }
         self.banding = banding;
         let mut stats = match keep {
             true => self.render_keeping(scene, items, inherited, damage, merged, viewport)?,
