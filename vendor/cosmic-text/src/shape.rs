@@ -1313,6 +1313,40 @@ static WORD_BYTES: [u8; 256] = {
     bytes
 };
 
+/// zgx: whether `word` may hold an inline box (U+FFFC) or a mark Blink keeps
+/// a line whole after ('!', '/', '|', '}'): any byte past ASCII, or one of
+/// those, eight bytes at a time (a short word's read as overlapping halves,
+/// a tiny one's three bytes). One pass for both, in what the inline box's
+/// search alone took: each new word the word cache shapes asks
+/// (`ShapeWord::plain`), and nearly all are ASCII letters.
+#[doc(hidden)]
+#[inline]
+pub fn word_may_hold_box_or_pieces(word: &str) -> bool {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = ONES * 0x80;
+    // A byte past ASCII, '!', '/', or '|' or '}' (one bit apart), in `v`:
+    // a zero byte of `v` xor'd with each, found as words find them.
+    let odd = |v: u64| {
+        let zero = |x: u64| x.wrapping_sub(ONES) & !x & HIGH;
+        (v & HIGH)
+            | zero(v ^ (ONES * u64::from(b'!')))
+            | zero(v ^ (ONES * u64::from(b'/')))
+            | zero((v | ONES) ^ (ONES * u64::from(b'}')))
+            != 0
+    };
+    let bytes = word.as_bytes();
+    let n = bytes.len();
+    let eight = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]));
+    let four = |at: usize| u64::from(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap_or([0; 4])));
+    match n {
+        0 => false,
+        // Zero bytes above: none of those.
+        1..=3 => odd(u64::from(bytes[0]) | u64::from(bytes[n / 2]) << 8 | u64::from(bytes[n - 1]) << 16),
+        4..=8 => odd(four(0) | four(n - 4) << 32),
+        _ => (0..n - 8).step_by(8).any(|at| odd(eight(at))) || odd(eight(n - 8)),
+    }
+}
+
 /// zgx: where the piece of ASCII `word` from byte `from` ends: at a break
 /// UAX #14 has and Blink doesn't (`unicode_linebreak::pieces`), or its end.
 /// Inside a word of printable ASCII, past those between two marks (shaped
@@ -1799,8 +1833,9 @@ impl ShapeWord {
         // A word Blink keeps whole where UAX #14 breaks (a path) as a line's
         // is shaped too, in its pieces (`build`), for the glyphs it has there.
         if !attrs_list.spans.is_empty()
-            || word.contains('\u{FFFC}')
-            || word.bytes().any(|b| WORD_BYTES[b as usize] & WORD_PIECES != 0)
+            || word_may_hold_box_or_pieces(word)
+                && (word.contains('\u{FFFC}')
+                    || word.bytes().any(|b| WORD_BYTES[b as usize] & WORD_PIECES != 0))
         {
             #[cfg(feature = "shape-run-cache")]
             {
