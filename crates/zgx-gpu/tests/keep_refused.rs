@@ -1,8 +1,9 @@
 //! A window scrolling over an item drawn in a layer of its own (a badge at
 //! half opacity) can't keep its frame to patch: walking it whole to keep it
 //! each frame, then drawing it as usual, did the frame's walk for nothing.
-//! Once refused, its scroll frames walk only their damage; once the layer
-//! is gone, frames changing leaves alone keep the window again.
+//! Once refused, its scroll frames walk only their damage, while the items
+//! that refused it are there as they were; once the layer is gone, the
+//! window keeps again within as many frames as it would have.
 use zgx::{compose::prelude::*, reactive::Signal, scene::Color, widgets::Ui};
 use zgx_gpu::{GpuRenderer, text::FontData};
 
@@ -114,21 +115,21 @@ fn a_window_that_cant_be_kept_stops_walking_whole_to_keep_it() {
     );
     assert_eq!(window.gpu.debug_kept_items(), None);
     window.matches_afresh("scrolled over the badge");
-    // The badge drawn as any other box: the status bar's changes keep the
-    // window again, and patch it, once the scroll frames' backoff (up to 32
-    // frames unread, as for any frames that wouldn't patch) has run out.
+    // The badge drawn as any other box: the window keeps again at once, as
+    // it would have had the badge never been layered, and the status bar's
+    // changes patch it.
     window.opacity.set(1.);
     window.draw();
-    let kept = (1..=40).position(|blink| {
+    let kept = (1..=3).position(|blink| {
         window.blink.set(blink);
         window.draw();
         window.gpu.debug_kept_items().is_some()
     });
     assert!(
         kept.is_some(),
-        "the window keeps no frame once nothing in it is layered"
+        "the window keeps no frame 3 frames after nothing in it is layered"
     );
-    for blink in 41..=43 {
+    for blink in 4..=6 {
         window.blink.set(blink);
         window.draw();
     }
