@@ -545,6 +545,23 @@ fn tweens_run_in_rust_and_stop_requesting_frames_at_rest() {
 }
 
 #[test]
+fn a_tween_of_no_time_lands_on_its_state_in_a_frame() {
+    let mut h = Harness::inline(
+        r#"local open = ui.state("open", false)
+        return ui.column {
+            ui.button { id = "toggle", w = 80, h = 30, on_click = ui.toggle(open) },
+            ui.div { id = "panel", w = 50, h = 50, opacity = ui.tween(open, { duration = 0, from = 0.2, to = 1 }) },
+        }"#,
+    );
+    assert_eq!(h.error(), None, "Reduce motion's zero duration is allowed");
+    assert!((h.opacity("panel") - 0.2).abs() < 1e-6);
+    h.click("toggle");
+    h.frame();
+    assert_eq!(h.opacity("panel"), 1.);
+    assert!(!h.clock.wants_frame(), "and it's done");
+}
+
+#[test]
 fn springs_settle_on_their_target() {
     let mut h = Harness::inline(
         r#"local x = ui.state("x", 0)

@@ -8118,10 +8118,16 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 fps: opts.get::<Option<f64>>("fps")?.or(fps),
             },
         };
-        if let Curve::Tween { ms, .. } | Curve::Loop { ms, .. } = curve
-            && !(ms.is_finite() && ms > 0.)
-        {
-            return Err(mlua::Error::runtime("duration must be positive"));
+        // A tween of no time (Reduce motion's `duration = 0`) follows its
+        // state at once; a loop needs a length to repeat.
+        match curve {
+            Curve::Tween { ms, .. } if !(ms.is_finite() && ms >= 0.) => {
+                return Err(mlua::Error::runtime("duration must be zero or more"));
+            }
+            Curve::Loop { ms, .. } if !(ms.is_finite() && ms > 0.) => {
+                return Err(mlua::Error::runtime("duration must be positive"));
+            }
+            _ => {}
         }
         let from: Option<Value> = opts.get("from")?;
         let to: Option<Value> = opts.get("to")?;

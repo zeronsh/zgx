@@ -132,7 +132,7 @@ pub(crate) fn drive(cx: &mut Context, anim: &Anim) -> Signal<f32> {
                             _ => *start.insert((frame.time, current, target.get())),
                         };
                         let t = (frame.time - t0).as_secs_f32() * 1000. / *ms;
-                        value.set(if t >= 1. {
+                        value.set(if *ms <= 0. || t >= 1. {
                             to
                         } else {
                             // In f64: `to - from` may pass f32's range.
