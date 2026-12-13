@@ -3908,8 +3908,8 @@ fn list_default_size() -> crate::scene::Style {
 pub fn text(value: impl Into<String>) -> View {
     text_str(value.into())
 }
-/// [`text`] from text as a node holds it: a C or script tree's, or a
-/// literal (`TextStr::from_static`), not copied into a `String` first.
+/// [`text`] from text as a node holds it (a C or script tree's), not
+/// copied into a `String` first.
 #[doc(hidden)]
 pub fn text_str(value: impl Into<crate::TextStr>) -> View {
     View::new(Kind::Text(value.into()))
