@@ -665,6 +665,28 @@ def survey(args):
                 battery["editable"] = editable
                 field["battery"] = battery
             result["fields"][name] = field
+        # The list's rows through the keys, from a click on its first: where
+        # focus is (the row's role, what it reads as and its states), what
+        # is chosen (the Selection interface) and what is told.
+        def reads(node):
+            """A row's name, or its text where it has none (a label in it)."""
+            if node is None:
+                return None
+            name = node.get_name()
+            if name:
+                return name
+            for child, _ in tree(node):
+                text = child.get_name() or (Atspi.Text.get_text(child, 0, -1) if "Text" in child.get_interfaces() else "")
+                if text:
+                    return text
+            return ""
+
+        def chosen(lst):
+            if lst is None or "Selection" not in lst.get_interfaces():
+                return None
+            return attempt(lambda: [reads(Atspi.Selection.get_selected_child(lst, i))
+                                    for i in range(Atspi.Selection.get_n_selected_children(lst))])
+
         # Each list through LIST_KEYS, from a click on its first row: the
         # focused row and the rows chosen after each.
         result["lists"] = {}
@@ -693,28 +715,6 @@ def survey(args):
                 else:
                     steps.append(list_entry(k, key(k)))
             result["lists"][name] = dict(steps=steps)
-        # The list's rows through the keys, from a click on its first: where
-        # focus is (the row's role, what it reads as and its states), what
-        # is chosen (the Selection interface) and what is told.
-        def reads(node):
-            """A row's name, or its text where it has none (a label in it)."""
-            if node is None:
-                return None
-            name = node.get_name()
-            if name:
-                return name
-            for child, _ in tree(node):
-                text = child.get_name() or (Atspi.Text.get_text(child, 0, -1) if "Text" in child.get_interfaces() else "")
-                if text:
-                    return text
-            return ""
-
-        def chosen(lst):
-            if lst is None or "Selection" not in lst.get_interfaces():
-                return None
-            return attempt(lambda: [reads(Atspi.Selection.get_selected_child(lst, i))
-                                    for i in range(Atspi.Selection.get_n_selected_children(lst))])
-
         def list_step(label, action):
             entry = step(label, action)
             node, lst = focused(), find("Survey list")

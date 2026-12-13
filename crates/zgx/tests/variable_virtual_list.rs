@@ -235,13 +235,21 @@ fn keyboard_pages_use_pixel_prefixes_and_tall_rows_still_make_progress() {
     ui.input.focus(&ui.scene, Some(view.node()));
     key(&mut ui, Key::ArrowDown);
     assert_eq!(position(&ui), Some(1));
+    // Rows 10, 70, 20, 50, 15 and 35 high in 80: Page Down goes to the
+    // last row showing whole (the second), then a page on, the row it is on
+    // at the view's top: the third (the second alone shows whole from 10),
+    // then the fourth (from 80, the third and fourth do). Page Up from it
+    // goes to the first row showing whole, the third.
+    key(&mut ui, Key::PageDown);
+    assert_eq!(position(&ui), Some(2));
+    assert_eq!(offset.get(), 0.);
     key(&mut ui, Key::PageDown);
     assert_eq!(position(&ui), Some(3));
     assert_eq!(offset.get(), 20.);
     key(&mut ui, Key::PageDown);
-    assert_eq!(position(&ui), Some(5));
+    assert_eq!(position(&ui), Some(4));
     key(&mut ui, Key::PageUp);
-    assert_eq!(position(&ui), Some(2));
+    assert_eq!(position(&ui), Some(3));
     key(&mut ui, Key::End);
     assert_eq!(position(&ui), Some(6));
     assert_eq!(offset.get(), 120.);

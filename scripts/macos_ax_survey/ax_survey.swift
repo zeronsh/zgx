@@ -577,7 +577,10 @@ func listSteps() -> [String: Any] {
     ]
     var lists: [String: Any] = [:]
     for (name, presses) in keys {
-        guard let list = surveyList(name), let first = rowsOf(list).first else {
+        // Its first row by its name (a grid's header row comes before).
+        let firstName = name == "Survey list" ? "Row 1" : "Apple"
+        guard let list = surveyList(name),
+              let first = rowsOf(list).first(where: { reads($0) == firstName }) ?? rowsOf(list).first else {
             lists[name] = ["error": "no \(name)"]
             continue
         }
