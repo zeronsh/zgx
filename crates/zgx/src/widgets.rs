@@ -43,8 +43,9 @@ struct Owned {
     bindings: Vec<InputBinding>,
     resources: Vec<Box<dyn Any>>,
 }
-/// An editor's box size, style, shaper revision and content insets.
-type EditorGeometry = (Rect, Style, u64, Insets);
+/// An editor's box size, style, shaper revision and content insets, and the
+/// pixel scale its lines were measured at.
+type EditorGeometry = (Rect, Style, u64, Insets, f32);
 /// What an editor is bound to: a string, or a [`TextValue`] (which holds a
 /// long document once, shared with the editor, and which an edit updates
 /// without copying it). Either converts from its signal.
@@ -2503,14 +2504,16 @@ impl EditorHandle {
         let style = scene.style(self.node);
         let shaper = scene.text_shaper_revision();
         let insets = scene.content_insets(self.node);
+        let scale = scene.pixel_scale();
         let changed = self.geometry.borrow().as_ref().is_none_or(
-            |(prev_rect, prev_style, prev_shaper, prev_insets)| {
+            |(prev_rect, prev_style, prev_shaper, prev_insets, prev_scale)| {
                 resized(
                     (prev_rect.width, prev_rect.height),
                     (bounds.width, bounds.height),
                 ) || *prev_style != style
                     || *prev_shaper != shaper
                     || *prev_insets != insets
+                    || *prev_scale != scale
             },
         );
         drop(scene);
@@ -3038,34 +3041,43 @@ fn place_caret(
 /// An editor's text style as its text shows: `Start` is its right when the
 /// editor runs right to left. Its inner nodes lay out left to right (they
 /// are placed from this layout), so the scene doesn't resolve it for them.
+/// A normal line is the scene's at its pixel scale (`LineHeight::normal_at`),
+/// as its text node's is: the caret and the line's centre in a field are
+/// placed from this layout.
 fn editor_font<'a>(
     scene: &Scene,
     node: NodeId,
     font: &'a FontStyle,
 ) -> std::borrow::Cow<'a, FontStyle> {
-    use crate::text_layout::{LineHeight, TextAlign};
+    use crate::text_layout::TextAlign;
     let rtl = || scene.contains(node) && scene.direction(node) == crate::scene::Direction::Rtl;
-    // A normal line at the scene's pixel scale, as its text node takes it
-    // (`Scene::set_font`): the caret and the line centred in a field are
-    // the node's line, 20.5 points of 16 px Geist at 2x as Chrome's, not 21.
-    let line_height = match font.line_height.is_normal() {
-        true => LineHeight::normal_at(scene.pixel_scale()),
-        false => font.line_height,
-    };
-    // (Asked in the match's last arm, as a kept font returns: most editors
-    // keep theirs, at 1x and with no pixel scale set, as before.)
+    let scale = scene.pixel_scale();
     let align = match font.align {
         TextAlign::Start if rtl() => TextAlign::Right,
         TextAlign::End if rtl() => TextAlign::Left,
         TextAlign::End => TextAlign::Right,
-        _ if line_height == font.line_height => return std::borrow::Cow::Borrowed(font),
+        // A normal line at 1x (or no scale) is the font's own.
+        _ if !(font.line_height.is_normal() && scale > 0. && scale != 1.) => {
+            return std::borrow::Cow::Borrowed(font);
+        }
         align => align,
     };
-    std::borrow::Cow::Owned(FontStyle {
+    std::borrow::Cow::Owned(editor_font_as(font, align, scale))
+}
+/// `font` aligned to `align`, a normal line at `scale` (`editor_font`): out
+/// of line, as most editors' fonts are their own.
+#[cold]
+#[inline(never)]
+fn editor_font_as(font: &FontStyle, align: crate::text_layout::TextAlign, scale: f32) -> FontStyle {
+    FontStyle {
         align,
-        line_height,
+        line_height: if font.line_height.is_normal() {
+            crate::text_layout::LineHeight::normal_at(scale)
+        } else {
+            font.line_height
+        },
         ..font.clone()
-    })
+    }
 }
 
 /// A long text's layout by its lines, the editor's last if the text is the
@@ -8184,6 +8196,7 @@ impl Ui {
                 root_style.clone(),
                 s.text_shaper_revision(),
                 s.content_insets(root),
+                s.pixel_scale(),
             ));
             let padding = if styled {
                 s.content_insets(root)
