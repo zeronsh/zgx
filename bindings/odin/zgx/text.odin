@@ -315,9 +315,11 @@ i18n :: proc(dir: string, source := "en", allocator := context.allocator) -> (ok
 Message_Value :: union {
 	f64,
 	string,
+	bool,
 	Int,
 	Num,
 	Str,
+	Bool,
 }
 // A message's argument: `{"n", count}`.
 Message_Arg :: struct {
@@ -346,12 +348,18 @@ t :: proc(key: string, args: ..Message_Arg) -> Str {
 			r.tag, r.a = TAG_NUM, transmute(u64)v
 		case string:
 			r.tag, r.a, r.b = TAG_STR, u64(uintptr(raw_data(v))), u64(len(v))
+		case bool:
+			// As Luau's: the text "true" or "false", what selects choose by.
+			text := "true" if v else "false"
+			r.tag, r.a, r.b = TAG_STR, u64(uintptr(raw_data(text))), u64(len(text))
 		case Int:
 			r.tag, r.a = TAG_STATE_INT, u64(uintptr(v))
 		case Num:
 			r.tag, r.a = TAG_STATE_NUM, u64(uintptr(v))
 		case Str:
 			r.tag, r.a = TAG_STATE_STR, u64(uintptr(v))
+		case Bool:
+			r.tag, r.a = TAG_STATE_BOOL, u64(uintptr(v))
 		}
 		raw[i] = r
 	}
