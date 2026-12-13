@@ -30,6 +30,9 @@ const BUTTON_HEIGHT: f64 = 32.;
 /// Resize bands inside a frameless window's edges, in points of the display:
 /// it has no frame outside them to take the pointer.
 const RESIZE_BAND: f64 = 5.;
+/// How far along an edge from a corner resizes both ways, as a framed
+/// window's corners do: the band's own square is too small to find.
+const RESIZE_CORNER: f64 = 16.;
 /// WinUI's caption glyphs, in points of the display: a 10-point square (the
 /// restored window's two 8-point ones in it).
 const GLYPH: f64 = 10.;
@@ -133,16 +136,22 @@ impl Geometry {
                 }));
             }
         }
-        Some(match (top, bottom, left, right) {
+        if !(top || bottom || left || right) {
+            return None;
+        }
+        // On an edge, and how far along it: near an end, both ways.
+        let reach = (RESIZE_CORNER * self.scale).round() as i32;
+        let (by_left, by_right) = (x < reach, x >= width - reach);
+        let (by_top, by_bottom) = (y < reach, y >= height - reach);
+        Some(match (by_top, by_bottom, by_left, by_right) {
             (true, _, true, _) => Hit::TopLeft,
             (true, _, _, true) => Hit::TopRight,
             (_, true, true, _) => Hit::BottomLeft,
             (_, true, _, true) => Hit::BottomRight,
-            (true, ..) => Hit::Top,
-            (_, true, ..) => Hit::Bottom,
-            (.., true, _) => Hit::Left,
-            (.., true) => Hit::Right,
-            _ => return None,
+            _ if top => Hit::Top,
+            _ if bottom => Hit::Bottom,
+            _ if left => Hit::Left,
+            _ => Hit::Right,
         })
     }
     /// The caption strip of a window `width` pixels wide, less its buttons
@@ -571,14 +580,22 @@ mod tests {
         // The buttons, 46 wide from the right, 32 tall; the outermost pixel
         // stays the resize band.
         assert_eq!(at(790, 10), Some(Hit::Button(Close)));
-        assert_eq!(at(799, 10), Some(Hit::Right));
+        assert_eq!(at(799, 10), Some(Hit::TopRight));
+        assert_eq!(at(799, 20), Some(Hit::Right));
         assert_eq!(at(799, 2), Some(Hit::TopRight));
         assert_eq!(at(740, 10), Some(Hit::Button(Maximize)));
         assert_eq!(at(700, 10), Some(Hit::Button(Minimize)));
         assert_eq!(at(640, 10), None, "left of the buttons");
         assert_eq!(at(790, 40), None, "below the buttons");
         // Without buttons (`Titlebar::Hidden`) the corner resizes.
-        assert_eq!(g.hit((790, 2), size, false, false), Some(Hit::Top));
+        let bare = |x, y| g.hit((x, y), size, false, false);
+        assert_eq!(bare(770, 2), Some(Hit::Top));
+        // A corner reaches 16 along both its edges, and no further in.
+        assert_eq!(bare(790, 2), Some(Hit::TopRight));
+        assert_eq!(bare(799, 15), Some(Hit::TopRight));
+        assert_eq!(bare(799, 16), Some(Hit::Right));
+        assert_eq!(bare(15, 599), Some(Hit::BottomLeft));
+        assert_eq!(bare(10, 590), None);
     }
 
     #[test]
@@ -655,9 +672,9 @@ mod tests {
         assert_eq!(at(60, 10), Some(Hit::Button(Maximize)));
         assert_eq!(at(100, 10), Some(Hit::Button(Minimize)));
         assert_eq!(at(160, 10), None, "right of the buttons");
-        assert_eq!(at(798, 10), Some(Hit::Right), "the right edge only resizes");
+        assert_eq!(at(798, 20), Some(Hit::Right), "the right edge only resizes");
         assert_eq!(
-            at(0, 10),
+            at(0, 20),
             Some(Hit::Left),
             "the outermost pixel still resizes"
         );
