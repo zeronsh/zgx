@@ -35,6 +35,45 @@ bitflags::bitflags! {
     }
 }
 
+/// zgx: every flag holds bits of its own: two claiming one bit would each
+/// read the other's glyphs as theirs, and nothing would say so. `STRUT` is
+/// left out: its bits are cleared from the glyphs once they take its font
+/// (`Attrs::strut`), so flags set after shaping may use them.
+const _: () = assert!(
+    flags_disjoint(&NAMED_FLAGS, CacheKeyFlags::STRUT),
+    "two CacheKeyFlags claim one bit"
+);
+
+/// Every flag `CacheKeyFlags` names.
+const NAMED_FLAGS: [CacheKeyFlags; <CacheKeyFlags as bitflags::Flags>::FLAGS.len()] = {
+    let named = <CacheKeyFlags as bitflags::Flags>::FLAGS;
+    let mut flags = [CacheKeyFlags::empty(); <CacheKeyFlags as bitflags::Flags>::FLAGS.len()];
+    let mut i = 0;
+    while i < named.len() {
+        flags[i] = *named[i].value();
+        i += 1;
+    }
+    flags
+};
+
+/// zgx: whether `flags` hold disjoint bits, all but `shared`.
+#[doc(hidden)]
+pub const fn flags_disjoint(flags: &[CacheKeyFlags], shared: CacheKeyFlags) -> bool {
+    let mut claimed = 0;
+    let mut i = 0;
+    while i < flags.len() {
+        let bits = flags[i].bits();
+        if bits != shared.bits() {
+            if claimed & bits != 0 {
+                return false;
+            }
+            claimed |= bits;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// Key for building a glyph cache
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CacheKey {
