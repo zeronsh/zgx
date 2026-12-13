@@ -97,6 +97,28 @@ fn borders_sit_inside_a_box_and_its_content_inside_them() {
     }
 }
 
+/// An absolutely placed box as tall as what it holds has no definite
+/// height: a percentage height in it is its content's, as in CSS, though
+/// its parent lays it out by taffy (its insets) and gives that height back.
+#[test]
+fn a_percentage_height_in_an_absolute_box_of_content_height_is_its_contents() {
+    let (ui, handle) = mount(
+        div().w(300.).h(200.).child(
+            row()
+                .id("box")
+                .absolute()
+                .left(10.)
+                .top(20.)
+                .w(120.)
+                .items_start()
+                .child(div().id("half").w(30.).h_percent(50.).child(div().h(14.)))
+                .child(div().w(30.).h(40.)),
+        ),
+    );
+    let outer = rect(&ui, &handle, "box");
+    assert_eq!((outer.x, outer.y, outer.height), (10., 20., 40.));
+    assert_eq!(rect(&ui, &handle, "half").height, 14.);
+}
 #[test]
 fn paint_only_rings_take_no_room() {
     let (ui, h) = mount(
