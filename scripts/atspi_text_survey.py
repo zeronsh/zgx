@@ -77,15 +77,23 @@ def gtk4_app():
     g.gtk_single_selection_get_selected.restype = ctypes.c_uint
     g.gtk_string_list_remove.argtypes = [P, ctypes.c_uint]
 
+    # Removed once the key is handled: a row taken away under its own key
+    # press crashes the list.
+    @ctypes.CFUNCTYPE(ctypes.c_int, P)
+    def remove(data):
+        at = g.gtk_single_selection_get_selected(fruits)
+        if at != 0xFFFFFFFF:  # GTK_INVALID_LIST_POSITION
+            g.gtk_string_list_remove(strings, at)
+        return 0  # G_SOURCE_REMOVE
+
     @ctypes.CFUNCTYPE(ctypes.c_int, P, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, P)
     def pressed(controller, keyval, keycode, state, data):
         if keyval != 0xFFFF:  # GDK_KEY_Delete
             return 0
-        at = g.gtk_single_selection_get_selected(fruits)
-        if at != 0xFFFFFFFF:  # GTK_INVALID_LIST_POSITION
-            g.gtk_string_list_remove(strings, at)
+        glib.g_idle_add(remove, None)
         return 1
-    gtk4_app.pressed = pressed  # alive as long as the app
+    glib.g_idle_add.argtypes = [P, P]
+    gtk4_app.callbacks = (pressed, remove)  # alive as long as the app
     controller = P(g.gtk_event_controller_key_new())
     gobject_ = ctypes.CDLL("libgobject-2.0.so.0")
     gobject_.g_signal_connect_data.argtypes = [P, ctypes.c_char_p, P, P, P, ctypes.c_int]
@@ -657,6 +665,34 @@ def survey(args):
                 battery["editable"] = editable
                 field["battery"] = battery
             result["fields"][name] = field
+        # Each list through LIST_KEYS, from a click on its first row: the
+        # focused row and the rows chosen after each.
+        result["lists"] = {}
+        for name in LIST_KEYS:
+            lst = find(name)
+            if lst is None:
+                result["lists"][name] = dict(error="no " + name)
+                continue
+            rows = [n for n, d in tree(lst) if d and n.get_role_name() in ("list item", "list box option", "table row", "table cell")]
+            box = extents(rows[0] if rows else lst)
+            x, y = box.x + min(box.width // 2, 40), box.y + min(box.height // 2, 12)
+            steps = []
+
+            def list_entry(label, action, lst=lst, name=name):
+                entry = step(label, action)
+                node = focused()
+                entry["row"] = dict(role=node.get_role_name(), reads=reads(node)) if node is not None else None
+                entry["chosen"] = chosen(find(name))
+                return entry
+            steps.append(list_entry("click", lambda: subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True)))
+            for k in LIST_KEYS[name]:
+                if k == "pause":
+                    time.sleep(1.5)
+                elif k.startswith("type "):
+                    steps.append(list_entry(k, lambda k=k: subprocess.run(["xdotool", "type", "--delay", "80", k[5:]], check=True)))
+                else:
+                    steps.append(list_entry(k, key(k)))
+            result["lists"][name] = dict(steps=steps)
         # The list's rows through the keys, from a click on its first: where
         # focus is (the row's role, what it reads as and its states), what
         # is chosen (the Selection interface) and what is told.
@@ -700,34 +736,6 @@ def survey(args):
                 ["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True)))
             for k in ("Down", "Down", "End", "Home", "Page_Down", "Up", "ctrl+Down", "space"):
                 result["list"]["steps"].append(list_step(k, key(k)))
-        # Each list through LIST_KEYS, from a click on its first row: the
-        # focused row and the rows chosen after each.
-        result["lists"] = {}
-        for name in LIST_KEYS:
-            lst = find(name)
-            if lst is None:
-                result["lists"][name] = dict(error="no " + name)
-                continue
-            rows = [n for n, d in tree(lst) if d and n.get_role_name() in ("list item", "list box option", "table row", "table cell")]
-            box = extents(rows[0] if rows else lst)
-            x, y = box.x + min(box.width // 2, 40), box.y + min(box.height // 2, 12)
-            steps = []
-
-            def list_entry(label, action, lst=lst, name=name):
-                entry = step(label, action)
-                node = focused()
-                entry["row"] = dict(role=node.get_role_name(), reads=reads(node)) if node is not None else None
-                entry["chosen"] = chosen(find(name))
-                return entry
-            steps.append(list_entry("click", lambda: subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True)))
-            for k in LIST_KEYS[name]:
-                if k == "pause":
-                    time.sleep(1.5)
-                elif k.startswith("type "):
-                    steps.append(list_entry(k, lambda k=k: subprocess.run(["xdotool", "type", "--delay", "80", k[5:]], check=True)))
-                else:
-                    steps.append(list_entry(k, key(k)))
-            result["lists"][name] = dict(steps=steps)
         # The scrolled area: three notches of the wheel over it, then back.
         scrolled = find("Survey scrolled")
         result["scrolled"] = dict(steps=[])

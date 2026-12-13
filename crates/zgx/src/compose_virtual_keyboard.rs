@@ -55,6 +55,9 @@ impl Navigation {
         let rows = Rc::new(RefCell::new(Rows::default()));
         let state = rows.clone();
         let typed = RefCell::new(crate::typeahead::Typeahead::default());
+        // The row focused when a page key scrolled it away, the list keeping
+        // focus (`set_list_keys_scroll`): the arrows go on from it.
+        let left = std::cell::Cell::new(None::<usize>);
         let weak = ui.downgrade();
         ui.on_event(root, true, move |cx| {
             if cx.phase == EventPhase::Capture || cx.default_prevented() {
@@ -76,39 +79,93 @@ impl Navigation {
             if rows.length == 0 {
                 return;
             }
-            let visible_start = match &geometry {
-                Geometry::Fixed(row_height) => ((offset.get() as f64 / *row_height as f64).floor()
-                    as usize)
-                    .min(rows.length - 1),
-                Geometry::Variable(heights) => heights
-                    .row_at(offset.get())
-                    .unwrap_or(0)
-                    .min(rows.length - 1),
+            // Where each row lies down the list, and the rows the view
+            // shows whole.
+            let top = |index: usize| match &geometry {
+                Geometry::Fixed(row_height) => index as f32 * row_height,
+                Geometry::Variable(heights) => heights.row_offset(index),
             };
-            let base = current.unwrap_or(visible_start);
-            let (previous_page, next_page) = match &geometry {
-                Geometry::Fixed(row_height) => {
-                    let page = ((size.get().1 as f64 / *row_height as f64).floor() as usize).max(1);
-                    (base.saturating_sub(page), base.saturating_add(page))
-                }
+            let bottom = |index: usize| match &geometry {
+                Geometry::Fixed(row_height) => (index + 1) as f32 * row_height,
                 Geometry::Variable(heights) => {
-                    let top = heights.row_offset(base);
-                    let viewport = size.get().1.max(0.);
-                    let previous = heights.row_at((top - viewport).max(0.)).unwrap_or(0);
-                    let next = heights
-                        .row_at((top as f64 + viewport as f64).min(f32::MAX as f64) as f32)
-                        .unwrap_or(0);
-                    (
-                        previous.min(base.saturating_sub(1)),
-                        next.max(base.saturating_add(1)),
-                    )
+                    heights.row_offset(index) + heights.row_height(index).unwrap_or(0.)
                 }
+            };
+            let row_at = |y: f32| {
+                match &geometry {
+                    Geometry::Fixed(row_height) => {
+                        (y.max(0.) as f64 / *row_height as f64).floor() as usize
+                    }
+                    Geometry::Variable(heights) => heights.row_at(y.max(0.)).unwrap_or(0),
+                }
+                .min(rows.length - 1)
+            };
+            let viewport = size.get().1.max(0.);
+            // The first and last rows showing whole with the view's top at
+            // `from` (half a pixel's slack); a row taller than the view is
+            // both.
+            let whole = |from: f32| {
+                let mut first = row_at(from);
+                if top(first) < from - 0.5 && first + 1 < rows.length {
+                    first += 1;
+                }
+                let mut last = row_at(from + viewport);
+                while last > first && bottom(last) > from + viewport + 0.5 {
+                    last -= 1;
+                }
+                (first, last)
+            };
+            let (first_whole, last_whole) = whole(offset.get());
+            let visible_start = row_at(offset.get());
+            // Where the host says (macOS), a list's page keys, Home and End
+            // scroll it and leave the row focused and chosen where it is, as
+            // an NSTableView's do.
+            if matches!(key, Key::PageDown | Key::PageUp | Key::Home | Key::End)
+                && weak.upgrade().is_some_and(|ui| ui.input.list_keys_scroll())
+            {
+                let end = (bottom(rows.length - 1) - viewport).max(0.);
+                let to = match key {
+                    Key::PageDown => (offset.get() + viewport).min(end),
+                    Key::PageUp => (offset.get() - viewport).max(0.),
+                    Key::Home => 0.,
+                    _ => end,
+                };
+                // Unborrowed: the rows placed anew as it scrolls.
+                drop(rows);
+                // The list keeps focus, as an NSTableView is first
+                // responder, while its row may scroll away.
+                if let Some(index) = current {
+                    left.set(Some(index));
+                    cx.focus();
+                }
+                offset.set(to);
+                cx.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+            // A page key goes to the last (first) row showing whole, and from
+            // there a page on: the view moved to put the row at its top
+            // (bottom), the last (first) row it then shows whole, as a Win32
+            // list view's, a WPF list's and a GTK4 list view's do.
+            let next_page = match current {
+                Some(index) if index >= last_whole => whole(top(index)).1.max(index + 1),
+                _ => last_whole,
+            };
+            let previous_page = match current {
+                Some(index) if index <= first_whole => whole((bottom(index) - viewport).max(0.))
+                    .0
+                    .min(index.saturating_sub(1)),
+                _ => first_whole,
             };
             let target = match key {
                 Key::Home => 0,
                 Key::End => rows.length - 1,
-                Key::ArrowDown => current.map_or(visible_start, |index| index.saturating_add(1)),
-                Key::ArrowUp => current.map_or(visible_start, |index| index.saturating_sub(1)),
+                Key::ArrowDown => current
+                    .or(left.take())
+                    .map_or(visible_start, |index| index.saturating_add(1)),
+                Key::ArrowUp => current
+                    .or(left.take())
+                    .map_or(visible_start, |index| index.saturating_sub(1)),
                 Key::PageDown => next_page,
                 Key::PageUp => previous_page,
                 // Typing jumps to the next row whose text starts with it,

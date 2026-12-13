@@ -563,20 +563,6 @@ func listSteps() -> [String: Any] {
         }
         return state
     }
-    var steps: [[String: Any]] = []
-    if let first = rowsOf(list).first {
-        heard.removeAll()
-        click(first)
-        settle()
-        var entry = focusedNow().merging(chosen()) { a, _ in a }
-        entry["step"] = "click"
-        entry["heard"] = heard
-        steps.append(entry)
-    }
-    for k in ["down", "down", "end", "home", "pagedown", "up", "space"] {
-        steps.append(keyStep(k).merging(chosen()) { a, _ in a })
-    }
-    out["steps"] = steps
     // Each list through the keys the other platforms' surveys press
     // (windows_uia_survey.py's LIST_KEYS), Control as Command: the focused
     // element, the rows chosen after each.
@@ -636,6 +622,20 @@ func listSteps() -> [String: Any] {
         lists[name] = ["steps": steps]
     }
     out["lists"] = lists
+    var steps: [[String: Any]] = []
+    if let first = rowsOf(list).first {
+        heard.removeAll()
+        click(first)
+        settle()
+        var entry = focusedNow().merging(chosen()) { a, _ in a }
+        entry["step"] = "click"
+        entry["heard"] = heard
+        steps.append(entry)
+    }
+    for k in ["down", "down", "end", "home", "pagedown", "up", "space"] {
+        steps.append(keyStep(k).merging(chosen()) { a, _ in a })
+    }
+    out["steps"] = steps
     return out
 }
 func press_(_ name: String) { press(name) }

@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .window(WindowOptions {
             title: "zgx text survey".into(),
             width: 900.,
-            height: 720.,
+            height: 760.,
             ..Default::default()
         })
         .run(move |cx| {
