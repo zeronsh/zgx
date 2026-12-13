@@ -44,7 +44,7 @@ return ui.column {{
             if m[1] ~= 0 then composer:set(composer:get() + m[1]) end
             for _ = 1, m[2] do items:push({{ id = #items:get() + 1 }}) end
         end }},
-    ui.button {{ id = "far", absolute = true, top = 0, right = 4, w = 2, h = 2,
+    ui.button {{ id = "far", absolute = true, top = 0, right = 40, w = 2, h = 2,
         on_click = function() offset:set(100000) end }},
     ui.text {{ id = "offset", absolute = true, top = 0, left = 0, w = 1, h = 1,
         function() return tostring(offset:get()) end }},
