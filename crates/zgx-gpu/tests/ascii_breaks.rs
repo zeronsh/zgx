@@ -63,6 +63,7 @@ fn a_path_moves_to_the_next_line_whole() {
         width + 2.,
         100.,
         1.,
+        0.,
     )
     .expect("plain text");
     let y = |c: usize| places[c].2;
@@ -70,9 +71,10 @@ fn a_path_moves_to_the_next_line_whole() {
     assert_eq!(y(8), y(3), "\"to\" with \"path/\", unbroken");
     // Shaped as UAX #14's pieces, "path/" and "to", one word: glyph after
     // glyph along one line, as the line shaped whole by cosmic-text has them.
-    let (wide, ..) =
-        zgx_gpu::plain_glyph_places(&mut fonts, &mut cache, &text, 13., &font, 1000., 100., 1.)
-            .expect("plain text");
+    let (wide, ..) = zgx_gpu::plain_glyph_places(
+        &mut fonts, &mut cache, &text, 13., &font, 1000., 100., 1., 0.,
+    )
+    .expect("plain text");
     let pens: Vec<(f32, f32)> = wide.iter().map(|&(_, x, y)| (x, y)).collect();
     assert_eq!(pens.len(), text.len());
     assert!(
