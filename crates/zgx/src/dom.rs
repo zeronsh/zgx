@@ -2616,16 +2616,17 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     }
     if let Some(options) = &s.layout_options {
         layout_css(options, css);
-        // A basis of `content` (`Styled::flex_basis_content`), over `auto`.
+        // A basis of one of its content's sizes (`Styled::flex_basis_sized`),
+        // over `auto`.
         if options.basis == Some(crate::layout::Length::Auto)
             && let Some(rare) = &s.rare
             && let Some(cold) = &rare.cold
-            && cold
+            && let Some(content) = cold
                 .size_calcs
                 .as_ref()
-                .is_some_and(|sizes| sizes.basis_content)
+                .and_then(|sizes| sizes.basis_content)
         {
-            css.push_str("flex-basis:content;");
+            let _ = write!(css, "flex-basis:{};", content.css());
         }
     }
     if let Some(rare) = &s.rare {

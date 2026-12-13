@@ -1,7 +1,9 @@
 //! Advanced layout is entered only for containers with opted-in properties.
 //! Ordinary rows/columns retain the existing allocation/cache path.
 use super::*;
-use crate::layout::{ContentAlign, Display as ViewDisplay, FlexWrap as ViewWrap, Length};
+use crate::layout::{
+    BasisContent, ContentAlign, Display as ViewDisplay, FlexWrap as ViewWrap, Length,
+};
 use taffy::{
     prelude as t,
     style_helpers::{line, span},
@@ -478,6 +480,14 @@ fn available(value: Option<f32>) -> t::AvailableSpace {
 /// every opportunity and report their widest unbreakable piece. Treating it
 /// as unbounded (max-content) made a shrink-to-fit box as wide as its
 /// unwrapped content: a wrapping row inside a narrower column overflowed it.
+/// How a flex item with a basis of its content is measured for it: as asked,
+/// at its min-content size, or (`fit-content`) within the room.
+#[derive(Clone, Copy)]
+enum BasisProbe {
+    Measured,
+    Least,
+    Fit(f32),
+}
 fn bound(value: t::AvailableSpace) -> Option<f32> {
     match value {
         t::AvailableSpace::Definite(v) => Some(v),
@@ -546,7 +556,7 @@ impl Scene {
         self.rebase(cache, ids, keys, bases);
         for (child, key) in ids.iter().zip(keys) {
             let laid = self.laid_out_as(*child);
-            if self.basis_content(laid)
+            if let Some(kind) = self.basis_content(laid)
                 && let Some(row) = self.line_row(*child)
                 && self
                     .node(laid)
@@ -556,31 +566,35 @@ impl Scene {
                     .and_then(|o| o.basis)
                     == Some(Length::Auto)
             {
-                self.set_content_basis(cache, (*child, *key), laid, row, bases);
+                self.set_content_basis(cache, (*child, *key), laid, kind, row, bases);
             }
         }
     }
-    /// Give `child` (keyed `key`, laid out as `laid`), of a basis of its
-    /// content along its line (`row`: a row's), that basis in pixels, its
-    /// size along the line set aside: its max-content size, measured as
-    /// `measure_content_basis` measures. Its automatic minimum (no minimum
-    /// of its own, and not clipping) becomes its size measured with no room
-    /// along the line, no more than its own size (CSS's specified size
-    /// suggestion), which taffy, its size set aside, would otherwise take
-    /// from a measure of it with that size.
+    /// Give `child` (keyed `key`, laid out as `laid`), of a basis of `kind`
+    /// of its content along its line (`row`: a row's), that basis in
+    /// pixels, its size along the line set aside: `min-content` its
+    /// min-content size, `fit-content` its max-content size within the
+    /// container's room less its margins (and no less than its min-content
+    /// size), `max-content` and `content` its max-content size, each
+    /// measured as `measure_content_basis` measures. Its automatic minimum
+    /// (no minimum of its own, and not clipping) becomes its min-content
+    /// size, no more than its own size (CSS's specified size suggestion),
+    /// which taffy, its size set aside, would otherwise take from a measure
+    /// of it with that size.
     fn set_content_basis(
         &mut self,
         cache: &mut AdvancedLayoutCache,
         (child, key): (NodeId, t::NodeId),
         laid: NodeId,
+        kind: BasisContent,
         row: bool,
         bases: (Option<f32>, Option<f32>),
     ) {
         let style = &self.node(child).style;
         let margin = style.margin;
-        let across = match row {
-            true => margin.top + margin.bottom,
-            false => margin.left + margin.right,
+        let (along, across) = match row {
+            true => (margin.left + margin.right, margin.top + margin.bottom),
+            false => (margin.top + margin.bottom, margin.left + margin.right),
         };
         let own = match row {
             true => style
@@ -590,9 +604,9 @@ impl Scene {
                 .height
                 .or(style.height_percent.zip(bases.1).map(|(p, b)| p * b)),
         };
-        let cross = match row {
-            true => bases.1,
-            false => bases.0,
+        let (room, cross) = match row {
+            true => (bases.0, bases.1),
+            false => (bases.1, bases.0),
         };
         // Measured as taffy measures an item for its base size: unbounded
         // along the line, within the container across it.
@@ -606,7 +620,12 @@ impl Scene {
             force_height: None,
         };
         let main = |size: (f32, f32)| if row { size.0 } else { size.1 };
-        let basis = main(self.measure_content_basis(child, probe, row));
+        let sized = match (kind, room) {
+            (BasisContent::MinContent, _) => BasisProbe::Least,
+            (BasisContent::FitContent, Some(room)) => BasisProbe::Fit(room - along),
+            _ => BasisProbe::Measured,
+        };
+        let basis = main(self.measure_content_basis(child, probe, row, sized));
         let held = cache.tree.style(key).expect("retained style");
         let mut mapped = held.clone();
         match row {
@@ -615,12 +634,10 @@ impl Scene {
         }
         mapped.flex_basis = t::Dimension::length(basis);
         if self.minimum_automatic(laid, row) {
-            let least = Constraints {
-                width: if row { Some(0.) } else { probe.width },
-                height: if row { probe.height } else { Some(0.) },
-                ..probe
+            let least = match sized {
+                BasisProbe::Least => basis,
+                _ => main(self.measure_content_basis(child, probe, row, BasisProbe::Least)),
             };
-            let least = main(self.measure_content_basis(child, least, row));
             let least = own.map_or(least, |own| least.min(own));
             match row {
                 true => mapped.min_size.width = t::Dimension::length(least),
@@ -738,7 +755,7 @@ impl Scene {
     /// `min-content` and the like, or a basis of its content (that of what
     /// it lays out as, for a `contents` node).
     fn content_sized(&self, id: NodeId) -> bool {
-        self.intrinsic_sized(id) || self.basis_content(self.laid_out_as(id))
+        self.intrinsic_sized(id) || self.basis_content(self.laid_out_as(id)).is_some()
     }
     /// Whether `id` takes a width from what it holds (`min-content` and the
     /// like), which its parent measures first.
@@ -814,8 +831,9 @@ impl Scene {
         (node.measurement, node.alternates, node.sizes) = kept;
         width
     }
-    /// `id` measured for its content as a flex item of a basis of `content`
-    /// (CSS `flex-basis: content`): its own size and largest size along the
+    /// `id` measured for its content as a flex item of a basis of its
+    /// content (CSS `flex-basis: content`, `max-content`, `min-content`,
+    /// `fit-content`; `sized` says which size): its own size and largest size along the
     /// line's main axis (`row`: a row's) set aside, as `max_content_width`
     /// sets aside a width, so that it is what it holds (taffy's content-size
     /// probe, which leaves a leaf's own size out). Its kept results are set aside with them, and so are those
@@ -823,7 +841,13 @@ impl Scene {
     /// with its own style).
     #[cold]
     #[inline(never)]
-    fn measure_content_basis(&mut self, id: NodeId, probe: Constraints, row: bool) -> (f32, f32) {
+    fn measure_content_basis(
+        &mut self,
+        id: NodeId,
+        probe: Constraints,
+        row: bool,
+        sized: BasisProbe,
+    ) -> (f32, f32) {
         let mut chain = vec![id];
         let mut at = id;
         while self.node(at).contents()
@@ -865,6 +889,49 @@ impl Scene {
                 (saved, kept)
             })
             .collect();
+        // Its min-content size along the axis (a `min-content` basis, or
+        // the automatic minimum's probe): what its content needs at the
+        // least, a wrapping row its widest item. A `fit-content` one's is
+        // the room, no less than that and no more than its max-content
+        // size. Laid out there.
+        let along = match sized {
+            BasisProbe::Measured => None,
+            BasisProbe::Least => Some(self.min_content(id, probe, row)),
+            BasisProbe::Fit(room) => {
+                let least = self.min_content(id, probe, row);
+                let unbounded = match row {
+                    true => Constraints {
+                        width: None,
+                        force_width: None,
+                        ..probe
+                    },
+                    false => Constraints {
+                        height: None,
+                        force_height: None,
+                        ..probe
+                    },
+                };
+                let most = self.measure(id, unbounded);
+                let most = if row { most.0 } else { most.1 };
+                Some(room.min(most).max(least))
+            }
+        };
+        let probe = if let Some(size) = along {
+            match row {
+                true => Constraints {
+                    width: Some(size),
+                    force_width: Some(size),
+                    ..probe
+                },
+                false => Constraints {
+                    height: Some(size),
+                    force_height: Some(size),
+                    ..probe
+                },
+            }
+        } else {
+            probe
+        };
         let size = self.measure(id, probe);
         for (&id, (saved, kept)) in chain.iter().zip(saved) {
             let node = self.node_mut(id);
@@ -1068,9 +1135,10 @@ impl Scene {
             _ => Some(layout == Layout::Row),
         }
     }
-    /// Whether `id`'s basis is its content (`Styled::flex_basis_content`).
-    fn basis_content(&self, id: NodeId) -> bool {
-        self.size_calcs(id).is_some_and(|sizes| sizes.basis_content)
+    /// Which of its content's sizes `id`'s basis is, if any
+    /// (`Styled::flex_basis_sized`).
+    fn basis_content(&self, id: NodeId) -> Option<BasisContent> {
+        self.size_calcs(id).and_then(|sizes| sizes.basis_content)
     }
 
     /// Place `id` in its grid by name or line, if it has such a place.
