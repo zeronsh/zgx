@@ -176,6 +176,7 @@ def main():
     parser.add_argument('--password', action='store_true', help="a password field takes no input method")
     parser.add_argument('--atom', action='store_true', help="composing right after and right before an atom")
     parser.add_argument('--server-stopped', action='store_true', help="ibus-x11 answers nothing as the window closes (#564)")
+    parser.add_argument('--xim', action='store_true', help="through ibus-x11 (XIM), zgx's fallback, not IBus over D-Bus")
     args = parser.parse_args()
     for executable in ('Xvfb', 'openbox', 'dbus-daemon', 'gsettings', 'ibus-daemon', 'ibus', 'xdotool', 'xwininfo'):
         if shutil.which(executable) is None:
@@ -238,7 +239,11 @@ def main():
                 # --server-stopped: the app closes its own window (after 12 s),
                 # as it would quitting: no key and no window manager grab in
                 # flight to the stopped input method.
-                app_env = dict(env, ZGX_SECONDS='12') if args.server_stopped else env
+                app_env = dict(env, ZGX_SECONDS='12') if args.server_stopped else dict(env)
+                # zgx talks to IBus over D-Bus as GTK would; XIM, its fallback,
+                # where asked, and for ibus-x11's own failures (#564).
+                if args.xim or args.server_gone or args.server_stopped:
+                    app_env['ZGX_IME'] = 'xim'
                 app = subprocess.Popen([str(args.binary.resolve())] + (['--password'] if args.password else []) + (['--atom'] if args.atom else []),
                                        env=app_env, stdout=output, stderr=output)
                 deadline=time.monotonic()+20
@@ -393,7 +398,7 @@ def main():
                 if not any(abs(r['x']-desired_x)<=3 and abs(r['y']-desired_y)<=3 for r in sample['candidates']):
                     raise AssertionError(f'Candidate does not follow caret below text: {sample!r}')
             if text.count('COMMIT ') != 2: raise AssertionError('Unexpected extra commit: '+text)
-            result={'result':'pass' ,'backend':'X11 XIM / IBus libpinyin','ibus_enable_sync_mode':env['IBUS_ENABLE_SYNC_MODE'],'nudged_stages':nudges,'ibus_version':subprocess.check_output(['ibus','version'],env=env,text=True).strip(),'limitations':['IBus 1.5.29 default synchronous bridge omits preedit lifecycle signals; this run explicitly uses the asynchronous bridge.'],'checks':['native preedit','Unicode commits','Escape cancellation','focus switch cancellation','separate editor models','candidate popup follows caret below text'],'snapshots':snapshots}
+            result={'result':'pass' ,'backend':('X11 XIM' if args.xim else 'X11 IBus over D-Bus')+' / IBus libpinyin','ibus_enable_sync_mode':env['IBUS_ENABLE_SYNC_MODE'],'nudged_stages':nudges,'ibus_version':subprocess.check_output(['ibus','version'],env=env,text=True).strip(),'limitations':['IBus 1.5.29 default synchronous bridge omits preedit lifecycle signals; this run explicitly uses the asynchronous bridge.'],'checks':['native preedit','Unicode commits','Escape cancellation','focus switch cancellation','separate editor models','candidate popup follows caret below text'],'snapshots':snapshots}
             (args.output/'result.json').write_text(json.dumps(result,indent=2)+'\n')
             print('PASS: '+', '.join(result['checks']))
         finally:

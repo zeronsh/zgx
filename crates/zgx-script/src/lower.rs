@@ -17,7 +17,7 @@ use crate::{
     value::Value,
 };
 use mlua::FromLua;
-use std::{cell::OnceCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{cell::OnceCell, collections::HashMap, mem::MaybeUninit, rc::Rc, sync::Arc};
 use zgx::{
     compose::{Context, NodeHandle, TextSpan, View, prelude::*},
     image::ImageData,
@@ -912,12 +912,12 @@ fn slot_item(n: &Rc<Node>, context: Option<&Value>, low: &Rc<Lowering>) -> View 
 #[cold]
 #[inline(never)]
 fn hooked_children(
-    view: View,
+    view: &mut View,
     node: &Rc<Node>,
     low: &Rc<Lowering>,
     hooks: &Hooks,
     flow: Option<&[(Prop, Lit)]>,
-) -> View {
+) {
     let parent = static_name(node);
     // A mount point's children, with what owners add as its first and last.
     let inner = hooks.inner_built && hooks.mounts(node, low.applied.as_deref());
@@ -934,21 +934,22 @@ fn hooked_children(
     }
     // Taken as built: `children` would copy every view into a vector of
     // its own.
-    view.children_vec(children)
+    match view.children_mut() {
+        own if own.is_empty() => *own = children,
+        own => own.append(&mut children),
+    }
 }
-/// A childless container that is a mount point, where owners may add its
-/// first and last child: built with regions for them.
-#[cold]
-#[inline(never)]
-fn hooked_container(view: View, node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
+/// Whether a childless container is a mount point, where owners may add
+/// its first and last child: built with regions for them
+/// (`hooked_children`). Asked before the view goes into a call, so one
+/// that is not (most) stays where it is.
+#[inline]
+fn hooked_container(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> bool {
     let container = matches!(
         node.kind,
         Kind::Column | Kind::Row | Kind::Div | Kind::Overlay | Kind::Button
     );
-    match container && hooks.inner_built && hooks.mounts(node, low.applied.as_deref()) {
-        true => hooked_children(view, node, low, hooks, None),
-        false => view,
-    }
+    container && hooks.inner_built && hooks.mounts(node, low.applied.as_deref())
 }
 /// A child lowered where owners add: a mount point if what is added at it
 /// may change while it shows, else as it is (nothing is added at it, nor
@@ -2052,29 +2053,70 @@ impl Lowering {
 }
 
 pub(crate) fn lower(node: &Rc<Node>, low: &Rc<Lowering>) -> View {
+    let mut view = MaybeUninit::uninit();
+    lower_into(node, low, &mut view);
+    // SAFETY: `lower_into` returns having written it.
+    unsafe { view.assume_init() }
+}
+/// `lower`, written into `out`: a parent's children are lowered into their
+/// places in its list, and each built where it ends up. A view is hundreds
+/// of bytes; one returned through `lower`, `build` and `styled` was copied
+/// at each.
+fn lower_into(node: &Rc<Node>, low: &Rc<Lowering>, out: &mut MaybeUninit<View>) {
     let depth = low.depth.get();
     low.depth.set(depth + 1);
-    let view = zgx::deep(depth, || lower_node(node, low));
+    zgx::deep(depth, || lower_node(node, low, out));
     low.depth.set(depth);
-    view
 }
-fn lower_node(node: &Rc<Node>, low: &Rc<Lowering>) -> View {
+fn lower_node(node: &Rc<Node>, low: &Rc<Lowering>, out: &mut MaybeUninit<View>) {
     let Some(vm) = node.owner.upgrade() else {
-        return div();
+        out.write(div());
+        return;
     };
     let view = if node.needs_context() {
         let (node, low, vm) = (node.clone(), low.clone(), vm.clone());
-        component(move |cx| build(&node, &vm, &low, Some(cx)))
+        out.write(component(move |cx| {
+            let mut view = MaybeUninit::uninit();
+            build(&mut view, &node, &vm, &low, Some(cx));
+            // SAFETY: `build` returns having written it.
+            unsafe { view.assume_init() }
+        }))
     } else {
-        build(node, &vm, low, None)
+        build(out, node, &vm, low, None);
+        // SAFETY: `build` returns having written it.
+        unsafe { out.assume_init_mut() }
     };
-    decorated(view, node, &vm, low)
+    // What `decorated` adds is the inspector's (with a source) or rare.
+    if node.source.is_some() || node.rare.is_some() {
+        moved_through(view, |view| decorated(view, node, &vm, low));
+    }
+}
+
+/// `view` passed through `f` by value, in its place. Should `f` unwind, a
+/// `div` takes its place: what `f` was given is dropped as it unwinds.
+#[inline(always)]
+fn moved_through(view: &mut View, f: impl FnOnce(View) -> View) {
+    struct Refill(*mut View);
+    impl Drop for Refill {
+        fn drop(&mut self) {
+            // SAFETY: the view was read out of it and is no longer there.
+            unsafe { self.0.write(div()) }
+        }
+    }
+    let at: *mut View = view;
+    let refill = Refill(at);
+    // SAFETY: `at` is a live view, read out once and written back once; if
+    // `f` unwinds, `refill` writes another in its place.
+    let made = f(unsafe { at.read() });
+    std::mem::forget(refill);
+    // SAFETY: as above.
+    unsafe { at.write(made) };
 }
 
 /// A lowered node with what wraps it: its inspector label, tooltip and
 /// theme. Apart from `lower`, whose frame stays live while the node's
-/// children lower (debug builds give each view a stack slot of its own).
-#[cfg_attr(debug_assertions, inline(never))]
+/// children lower.
+#[inline(never)]
 fn decorated(mut view: View, node: &Rc<Node>, vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
     // Each changes the view only when it applies: a view moved through a
     // `match` arm that leaves it as it was is 632 bytes copied for nothing.
@@ -2190,6 +2232,7 @@ fn token_field(prop: Prop) -> Option<zgx::theme::Field> {
         TextColor => Field::TextColor,
         BorderColor => Field::BorderColor,
         OutlineColor => Field::OutlineColor,
+        OutlineInnerColor => Field::OutlineInnerColor,
         Rounded => Field::Radius,
         Border => Field::BorderWidth,
         P => Field::Padding(15),
@@ -4636,7 +4679,14 @@ fn kind_view(
     }
 }
 
-fn build(node: &Rc<Node>, vm: &Rc<Vm>, low: &Rc<Lowering>, mut cx: Option<&mut Context>) -> View {
+/// `node`'s view, written into `out`.
+fn build(
+    out: &mut MaybeUninit<View>,
+    node: &Rc<Node>,
+    vm: &Rc<Vm>,
+    low: &Rc<Lowering>,
+    mut cx: Option<&mut Context>,
+) {
     // Layout moves animate through an element too, one selectors do not find.
     let element = (node.targetable() || node.tracks_layout()).then(|| {
         Element::new(
@@ -4646,17 +4696,31 @@ fn build(node: &Rc<Node>, vm: &Rc<Vm>, low: &Rc<Lowering>, mut cx: Option<&mut C
             node.tag(),
         )
     });
-    let mut view = kind_view(node, vm, low, cx.as_deref_mut(), element.as_deref());
+    let view = out.write(kind_view(
+        node,
+        vm,
+        low,
+        cx.as_deref_mut(),
+        element.as_deref(),
+    ));
     if let Some(mask) = &node.rare().mask {
-        view = view
-            .mask(mask.image.clone(), mask.size)
-            .mask_offset(mask.offset.0, mask.offset.1);
+        moved_through(view, |view| {
+            view.mask(mask.image.clone(), mask.size)
+                .mask_offset(mask.offset.0, mask.offset.1)
+        });
         // The engine moves a sweeping mask itself, frame by frame.
         if let Some(sweep) = mask.sweep.clone() {
             let cx = need(&mut cx);
             let (tasks, frames) = (cx.tasks(), cx.frames());
-            view = view.on_mount(move |mounted| {
-                tasks.spawn(mounted.sweep_mask(frames.clone(), sweep.by, sweep.period, sweep.rate));
+            moved_through(view, |view| {
+                view.on_mount(move |mounted| {
+                    tasks.spawn(mounted.sweep_mask(
+                        frames.clone(),
+                        sweep.by,
+                        sweep.period,
+                        sweep.rate,
+                    ));
+                })
             });
         }
     }
@@ -4674,28 +4738,30 @@ fn build(node: &Rc<Node>, vm: &Rc<Vm>, low: &Rc<Lowering>, mut cx: Option<&mut C
             .then(|| flow(node));
         match &low.hooks {
             None => {
-                // Each pushed as `lower` returns it and the vector kept as the
-                // view's (`children_vec`): a view is hundreds of bytes, moved
-                // once more for each through a local, and again by `children`.
-                let mut children: Vec<View> = Vec::with_capacity(node.children.len());
+                // Each lowered into its place in the view's own children.
+                let children = view.children_mut();
+                children.reserve_exact(node.children.len());
                 for child in &node.children {
-                    children.push(lower(child, low));
+                    let at = children.len();
+                    lower_into(child, low, &mut children.spare_capacity_mut()[0]);
+                    // SAFETY: `lower_into` wrote it, within the capacity.
+                    unsafe { children.set_len(at + 1) };
                     if let Some(flow) = &flow
                         && child.kind.flows()
-                        && let Some(view) = children.last_mut()
                     {
-                        apply_in(view.styles_mut(), flow);
+                        apply_in(children[at].styles_mut(), flow);
                     }
                 }
-                view = view.children_vec(children);
             }
             // What scripts add at an element is its sibling, or in its place.
-            Some(hooks) => view = hooked_children(view, node, low, hooks, flow.as_deref()),
+            Some(hooks) => hooked_children(view, node, low, hooks, flow.as_deref()),
         }
-    } else if let Some(hooks) = low.hooks.as_deref() {
-        view = hooked_container(view, node, low, hooks);
+    } else if let Some(hooks) = low.hooks.as_deref()
+        && hooked_container(node, low, hooks)
+    {
+        hooked_children(view, node, low, hooks, None);
     }
-    styled(view, node, vm, low, cx, element)
+    styled(view, node, vm, low, cx, element);
 }
 
 /// `window_drag` and `focus_on_press`, rare: apart from the node's common
@@ -4722,29 +4788,30 @@ fn fitted<T>(list: &mut Vec<T>) -> &mut Vec<T> {
     list
 }
 /// What a node sets on its view, after its children: styles, handlers,
-/// observers. Apart from `build` for its frame, as `kind_view`.
-#[cfg_attr(debug_assertions, inline(never))]
+/// observers. Apart from `build` for its frame, as `kind_view`: `build`'s
+/// stays live while its children lower.
+#[inline(never)]
 fn styled(
-    mut view: View,
+    view: &mut View,
     node: &Rc<Node>,
     vm: &Rc<Vm>,
     low: &Rc<Lowering>,
     mut cx: Option<&mut Context>,
     element: Option<Rc<Element>>,
-) -> View {
+) {
     // Literal styles apply once. Anything that can change, and an element's
     // animated values, share one reactive style.
     let mut statics: smallvec::SmallVec<[(Prop, Lit); 8]> = smallvec::SmallVec::new();
     // Kept by the node's reactive style for its life. Its first entry takes
     // room for one (`fitted`), not four: most have one.
     let mut dynamic = Vec::new();
+    // An animated `x` or `y` lands on whole pixels.
+    let mut snap = false;
     for (prop, source) in &node.props {
         match source {
             Source::Lit(lit) => statics.push((*prop, lit.clone())),
             Source::Anim(spec) => {
-                if matches!(prop, Prop::X | Prop::Y) {
-                    view = view.pixel_snap();
-                }
+                snap |= matches!(prop, Prop::X | Prop::Y);
                 let scalar = anim::drive(need(&mut cx), spec);
                 fitted(&mut dynamic).push((*prop, resolve_owned(source), Some(scalar)));
             }
@@ -4821,6 +4888,9 @@ fn styled(
     // A background image: over `bg`, under the border and children, cut by
     // the corners. It goes in the node's one reactive style, after anything
     // animated, so an animated `bg` keeps it.
+    // Background layers and a border image too (a node with either carries
+    // a `bg_image` of `false`, so this one scan finds them), each image
+    // loaded by its path.
     let bg_image = node
         .props
         .iter()
@@ -4842,6 +4912,49 @@ fn styled(
                 low.clone(),
             )
         });
+    // The rest takes the view by value (its builders do): only a node that
+    // sets any of it has its view moved through them. Most of a list's rows
+    // set literal styles and nothing else.
+    if snap
+        || !dynamic.is_empty()
+        || element.is_some()
+        || bg_image.is_some()
+        || node.shaders.is_some()
+        || node.rare.is_some()
+        || node.events.is_some()
+        || !node.pseudo.is_empty()
+        || node.focusable.is_some()
+        || node.press_flags != 0
+        || node.selectable.is_some()
+        || node.id.is_some()
+        || node.label.is_some()
+        || node.a11y.is_some()
+    {
+        moved_through(view, |view| {
+            styled_rest(view, snap, dynamic, bg_image, node, vm, low, cx, element)
+        });
+    }
+}
+
+/// `styled`'s handlers, observers and what follows a state: what a node
+/// sets beyond its literal styles. Every branch here is a field `styled`
+/// tests before calling it.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn styled_rest(
+    mut view: View,
+    snap: bool,
+    dynamic: Vec<(Prop, Owned, Option<Signal<f32>>)>,
+    bg_image: Option<BgImage>,
+    node: &Rc<Node>,
+    vm: &Rc<Vm>,
+    low: &Rc<Lowering>,
+    mut cx: Option<&mut Context>,
+    element: Option<Rc<Element>>,
+) -> View {
+    if snap {
+        view = view.pixel_snap();
+    }
     if let Some((_, _, low)) = &bg_image {
         view = swept(view, low);
     }
@@ -4883,7 +4996,7 @@ fn styled(
         // An `if`, not `bool::then`: its closure would take the three by
         // value (a shader's parameters are 64 bytes) on every node.
         let extras = if bg_image.is_some() || shader.is_some() || params_only.is_some() {
-            Some(Box::new((bg_image, shader, params_only)))
+            Some(extras_of(bg_image, shader, params_only, node))
         } else {
             None
         };
@@ -4956,7 +5069,7 @@ fn styled(
             };
             // An image and a shader, from their box: a node with neither
             // takes this one branch.
-            let Some((bg_image, shader, params_only)) = extras.as_deref() else {
+            let Some((bg_image, shader, params_only, pictures)) = extras.as_deref() else {
                 return styles;
             };
             let image = bg_image.as_ref().and_then(|(src, fit, low)| {
@@ -4968,6 +5081,10 @@ fn styled(
             let styles = match image {
                 Some((image, fit)) => styles.bg_image(image, fit),
                 None => styles,
+            };
+            let styles = match (bg_image, pictures) {
+                (Some((_, _, low)), Some(pictures)) => with_pictures(styles, pictures, low, &vm),
+                _ => styles,
             };
             // A shader fill, with its literal parameters unless animated.
             match shader {
@@ -5171,6 +5288,13 @@ fn styled(
     }
     if events.any_drag() || events.drags().drag_preview.is_some() {
         view = with_drag(view, node, vm, low, handle_for());
+    }
+    if let Some(guard) = events
+        .rare
+        .as_ref()
+        .and_then(|rare| rare.link_open.as_ref())
+    {
+        view = link_guarded(view, guard.clone(), vm);
     }
     if let Some(style) = &node.events().context_menu_style {
         view = view.context_menu_style(apply_all(Styles::new(), style));
@@ -6232,6 +6356,210 @@ fn remote_status_in(
         runtime.batch(|| arriving.set(READY));
     });
     ready.get()
+}
+/// A node's background image: its source, fit and lowering.
+type BgImage = (Owned, ObjectFit, Rc<Lowering>);
+/// A node's shader fill: the shader, its parameters, the theme tokens bound
+/// to them and whether a drive keeps it.
+type ShaderFill = (
+    Arc<zgx::decoration::FillShader>,
+    [[f32; 4]; 4],
+    [Option<zgx::theme::TokenId>; 4],
+    bool,
+);
+/// A node's background image, shader fill and parameters, as `styled`'s
+/// style keeps them, with what it shows beside its image (`Pictures`).
+type Extras = (
+    Option<BgImage>,
+    Option<ShaderFill>,
+    Option<[[f32; 4]; 4]>,
+    Option<Box<Pictures>>,
+);
+/// `Extras`, boxed out of `styled`: built there, its code cost every node
+/// (`styled`'s registers held more across its loop over the props).
+#[inline(never)]
+fn extras_of(
+    bg_image: Option<BgImage>,
+    shader: Option<ShaderFill>,
+    params_only: Option<[[f32; 4]; 4]>,
+    node: &Node,
+) -> Box<Extras> {
+    let pictures = bg_image.as_ref().and_then(|_| pictures(node));
+    Box::new((bg_image, shader, params_only, pictures))
+}
+/// What a node shows beside its `bg_image` (boxed, as few nodes have any):
+/// its background layers and border image, and its image if the
+/// `bg_image` found first was the `false` beside them
+/// (`node::RARE_FIELDS`).
+struct Pictures {
+    image: Option<(Owned, ObjectFit)>,
+    layers: Option<Owned>,
+    border: Option<Owned>,
+}
+/// `node`'s `Pictures`: none if it has neither layers nor a border image.
+#[cold]
+#[inline(never)]
+fn pictures(node: &Node) -> Option<Box<Pictures>> {
+    let rare = node.rare.as_deref()?;
+    if rare.bg_layers.is_none() && rare.border_image.is_none() {
+        return None;
+    }
+    let marked = node
+        .props
+        .iter()
+        .find(|(p, _)| *p == Prop::BgImage)
+        .is_some_and(|(_, found)| matches!(found, Source::Lit(Lit::Bool(_))));
+    let image = node
+        .props
+        .iter()
+        .find(|(p, s)| *p == Prop::BgImage && !matches!(s, Source::Lit(Lit::Bool(_))))
+        .filter(|_| marked)
+        .map(|(_, source)| (resolve_owned(source), bg_fit(node)));
+    Some(Box::new(Pictures {
+        image,
+        layers: rare.bg_layers.as_ref().map(resolve_owned),
+        border: rare.border_image.as_ref().map(resolve_owned),
+    }))
+}
+/// `node`'s `bg_fit`.
+fn bg_fit(node: &Node) -> ObjectFit {
+    let fit = node.props.iter().find_map(|(p, s)| match (p, s) {
+        (Prop::BgFit, Source::Lit(Lit::Str(v))) => Some(match &**v {
+            "contain" => ObjectFit::Contain,
+            "fill" => ObjectFit::Fill,
+            "none" => ObjectFit::None,
+            "scale_down" => ObjectFit::ScaleDown,
+            _ => ObjectFit::Cover,
+        }),
+        _ => None,
+    });
+    fit.unwrap_or(ObjectFit::Cover)
+}
+/// `styles` with `pictures` resolved: an image, its `bg_layers` and its
+/// `border_image`, each image loaded by path, a layer whose image hasn't
+/// loaded left out until it has (and a border drawn as its colour).
+#[cold]
+#[inline(never)]
+fn with_pictures(styles: Styles, pictures: &Pictures, low: &Lowering, vm: &Rc<Vm>) -> Styles {
+    use crate::node::{GradientLit, LayerSource};
+    use zgx::decoration::{LayerPaint, LayerStyle};
+    let paint = |source: &LayerSource| {
+        Some(match source {
+            LayerSource::Linear(angle, stops) => LayerPaint::Linear {
+                angle: *angle,
+                stops: stops.clone(),
+            },
+            LayerSource::Image(image) => LayerPaint::Image(image.clone()),
+            LayerSource::Path(path) => LayerPaint::Image(load_image(vm, low, path)?),
+        })
+    };
+    let image =
+        pictures
+            .image
+            .as_ref()
+            .and_then(|(src, fit)| match resolve(src, Ty::Str, None, vm) {
+                Some(Lit::Str(path)) => load_image(vm, low, &path).map(|image| (image, *fit)),
+                _ => None,
+            });
+    let mut styles = match image {
+        Some((image, fit)) => styles.bg_image(image, fit),
+        None => styles,
+    };
+    let list =
+        pictures
+            .layers
+            .as_ref()
+            .and_then(|source| match resolve(source, Ty::Layers, None, vm)? {
+                Lit::Gradient(g) => match &*g {
+                    GradientLit::Layers(list) => Some(list.clone()),
+                    _ => None,
+                },
+                _ => None,
+            });
+    if let Some(list) = list {
+        let layers: Vec<LayerStyle> = list
+            .iter()
+            .filter_map(|layer| {
+                Some(LayerStyle {
+                    paint: paint(&layer.paint)?,
+                    css: layer.css,
+                })
+            })
+            .collect();
+        styles = styles.bg_layers(layers);
+    }
+    // A path, a bitmap or a gradient (Odin's come as a string or a gradient).
+    let border =
+        pictures
+            .border
+            .as_ref()
+            .and_then(|source| match resolve(source, Ty::Source, None, vm)? {
+                Lit::Str(path) => paint(&LayerSource::Path(Arc::from(&*path))),
+                Lit::Gradient(g) => match &*g {
+                    GradientLit::Linear(angle, stops) => {
+                        paint(&LayerSource::Linear(*angle, stops.clone()))
+                    }
+                    GradientLit::Layers(list) => paint(&list.first()?.paint),
+                    GradientLit::Radial(_) => None,
+                },
+                _ => None,
+            });
+    match border {
+        Some(paint) => styles.border_image(paint),
+        None => styles,
+    }
+}
+/// `s` with `layers` (`GradientLit::Layers`), as a native tree gives them:
+/// their gradients and bitmaps, as no path loads here (nor a native tree's
+/// `bg_image`).
+#[cold]
+#[inline(never)]
+fn given_layers<S: Styled>(s: S, layers: &crate::node::GradientLit) -> S {
+    use crate::node::{GradientLit, LayerSource};
+    use zgx::decoration::{LayerPaint, LayerStyle};
+    let GradientLit::Layers(list) = layers else {
+        return s;
+    };
+    let layers: Vec<LayerStyle> = list
+        .iter()
+        .filter_map(|layer| {
+            Some(LayerStyle {
+                paint: match &layer.paint {
+                    LayerSource::Linear(angle, stops) => LayerPaint::Linear {
+                        angle: *angle,
+                        stops: stops.clone(),
+                    },
+                    LayerSource::Image(image) => LayerPaint::Image(image.clone()),
+                    LayerSource::Path(_) => return None,
+                },
+                css: layer.css,
+            })
+        })
+        .collect();
+    s.bg_layers(layers)
+}
+/// `s` with a native tree's `border_image` given as a gradient (a path
+/// loads nowhere here).
+#[cold]
+#[inline(never)]
+fn given_border_image<S: Styled>(s: S, paint: &crate::node::GradientLit) -> S {
+    use crate::node::{GradientLit, LayerSource};
+    use zgx::decoration::LayerPaint;
+    let (angle, stops) = match paint {
+        GradientLit::Linear(angle, stops) => (angle, stops),
+        GradientLit::Layers(list) => match list.first().map(|layer| &layer.paint) {
+            Some(LayerSource::Linear(angle, stops)) => (angle, stops),
+            Some(LayerSource::Image(image)) => {
+                return s.border_image(LayerPaint::Image(image.clone()));
+            }
+            _ => return s,
+        },
+        GradientLit::Radial(_) => return s,
+    };
+    s.border_image(LayerPaint::Linear {
+        angle: *angle,
+        stops: stops.clone(),
+    })
 }
 /// `src`'s picture, if it has one to show: a picture that can't be (a file
 /// gone or not a picture, a remote one that failed) is logged and draws
@@ -8296,6 +8624,11 @@ fn gradient_of(gradient: &crate::node::GradientLit) -> zgx::decoration::Gradient
             center: radial.center,
             radius: radial.radius,
             stops: radial.stops,
+        },
+        // (A list of tables lists no gradient: none.)
+        crate::node::GradientLit::Layers(_) => zgx::decoration::Gradient::Linear {
+            angle: 0.,
+            stops: Arc::from([]),
         },
     }
 }
@@ -10542,6 +10875,12 @@ pub(crate) fn apply_in(styles: &mut Styles, lits: &[(Prop, Lit)]) {
             apply(&mut *styles, *prop, lit);
         }
     }
+    apply_whole(styles, lits);
+}
+/// What `apply_in` sets of `lits` once the rest is applied: single corners
+/// refining the radius or corners set with them, and the transform of its
+/// parts. Given the transforms, corners and radii alone, the same.
+pub(crate) fn apply_whole(styles: &mut Styles, lits: &[(Prop, Lit)]) {
     // Single corners refine the radius or corners set with them.
     if lits.iter().any(|(p, _)| is_corner(*p)) {
         refine_corners(styles, lits);
@@ -10805,25 +11144,14 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             s.text_gradient(gradient_of(gradient))
         }
         (MaskGradient | MaskRadial, Lit::Gradient(gradient)) => {
-            s.mask_gradient(match &**gradient {
-                crate::node::GradientLit::Linear(angle, stops) => {
-                    zgx::decoration::Gradient::Linear {
-                        angle: *angle,
-                        stops: stops.clone(),
-                    }
-                }
-                crate::node::GradientLit::Radial(radial) => zgx::decoration::Gradient::Radial {
-                    center: radial.center,
-                    radius: radial.radius,
-                    stops: radial.stops,
-                },
-            })
+            s.mask_gradient(gradient_of(gradient))
         }
         (Gradient | Radial, Lit::Gradient(gradient)) => match &**gradient {
             crate::node::GradientLit::Linear(angle, stops) => s.bg_gradient(*angle, stops.clone()),
             crate::node::GradientLit::Radial(radial) => {
                 s.bg_radial(radial.center, radial.radius, radial.stops)
             }
+            crate::node::GradientLit::Layers(_) => s,
         },
         (TextColor, Lit::Color(c)) => s.text_color(*c),
         (Rounded, Lit::Num(v)) => s.rounded(*v),
@@ -10843,6 +11171,10 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (Outline, Lit::Num(v)) => s.outline_width(*v),
         (OutlineColor, Lit::Color(c)) => s.outline_color(*c),
         (OutlineOffset, Lit::Num(v)) => s.outline_offset(*v),
+        // A ring this wide inside the outline (its colour the background's
+        // until `outline_inner_color`).
+        (OutlineInner, Lit::Num(v)) => s.outline_inner_width(*v),
+        (OutlineInnerColor, Lit::Color(c)) => s.outline_inner_color(*c),
         (BorderDash, Lit::Pair(length, gap)) => {
             s.border_style(zgx::decoration::BorderStyle::Dashed {
                 length: *length,
@@ -10904,8 +11236,12 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         },
         // CSS `mix-blend-mode` names; another leaves it normal.
         (Blend, Lit::Str(v)) => s.blend(zgx::scene::BlendMode::parse(v).unwrap_or_default()),
+        // CSS's `isolation`: "isolate" or "auto"; other text, as it was.
+        (Isolation, Lit::Str(v)) => s.css_isolation(v),
         (Fade, Lit::Pair(top, bottom)) => s.fade_edges(*top, *bottom),
         (FadeX, Lit::Pair(left, right)) => s.fade_edges_x(*left, *right),
+        (FadeInsets, Lit::Pair(top, bottom)) => s.fade_insets(*top, *bottom),
+        (FadeInsetsX, Lit::Pair(left, right)) => s.fade_insets_x(*left, *right),
         (FadeOverflow, Lit::Bool(v)) => s.fade_overflow(*v),
         (Snap, Lit::Bool(v)) => s.snap(*v),
         (Zoom, Lit::Num(v)) => s.zoom(*v),
@@ -10913,6 +11249,11 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         // `{ top, right, bottom, left }` in points; negative reaches past the box.
         (ClipInset, Lit::Corners(c)) => {
             s.clip_inset(c.top_left, c.top_right, c.bottom_right, c.bottom_left)
+        }
+        // As `clip_inset`, in percent of the node's own height (top, bottom)
+        // and width (left, right).
+        (ClipInsetPercent, Lit::Corners(c)) => {
+            s.clip_inset_percent(c.top_left, c.top_right, c.bottom_right, c.bottom_left)
         }
         // A nine-patch: `{ top, right, bottom, left }` into the image's
         // pixels, drawn as many points in from the box's edges.
@@ -10922,6 +11263,34 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         }
         // Points inside its rounded clip that its content fades out over.
         (ClipFeather, Lit::Num(v)) => s.clip_feather(*v),
+        (BgClip, Lit::Str(name)) => match zgx::decoration::BackgroundBox::parse(name) {
+            Some(to) => s.bg_clip(to),
+            None => s,
+        },
+        (BgOrigin, Lit::Str(name)) => match zgx::decoration::BackgroundBox::parse(name) {
+            Some(over) => s.bg_origin(over),
+            None => s,
+        },
+        // CSS's syntax: "cover", "40px 20px", "50% auto".
+        (BgSize, Lit::Str(css)) => match zgx::decoration::BackgroundSize::parse(css) {
+            Some(size) => s.bg_size(size),
+            None => s,
+        },
+        // CSS's syntax: "center", "right 10px bottom 20%", "25% 75%".
+        (BgPosition, Lit::Str(css)) => match zgx::decoration::BackgroundPosition::parse(css) {
+            Some(at) => s.bg_position(at),
+            None => s,
+        },
+        // CSS's syntax: "repeat-x", "space", "round no-repeat".
+        (BgRepeat, Lit::Str(css)) => match zgx::decoration::BackgroundRepeat::parse(css) {
+            Some(repeat) => s.bg_repeat(repeat),
+            None => s,
+        },
+        // CSS's names: "scroll", "fixed", "local".
+        (BgAttachment, Lit::Str(css)) => match zgx::decoration::BackgroundAttachment::parse(css) {
+            Some(attachment) => s.bg_attachment(attachment),
+            None => s,
+        },
         (CornerCurve, Lit::Str(name)) => s.corner_curve(match &**name {
             "continuous" => zgx::decoration::CornerCurve::Continuous,
             _ => zgx::decoration::CornerCurve::Circular,
@@ -10931,7 +11300,24 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             s.fade_sides(c.top_left, c.top_right, c.bottom_right, c.bottom_left)
         }
         (Layer, Lit::Bool(v)) => s.isolated(*v),
-        (BgImage | BgFit, _) => s,
+        (BorderImageSlice, Lit::Str(css)) => match zgx::decoration::BorderImageSlice::parse(css) {
+            Some(slice) => s.border_image_slice(slice),
+            None => s,
+        },
+        (BorderImageWidth, Lit::Str(css)) => match zgx::decoration::BorderImageWidth::parse(css) {
+            Some(width) => s.border_image_width(width),
+            None => s,
+        },
+        (BorderImageRepeat, Lit::Str(css)) => {
+            match zgx::decoration::BorderImageRepeat::parse(css) {
+                Some(repeat) => s.border_image_repeat(repeat),
+                None => s,
+            }
+        }
+        // A native tree's (a script's are read apart, `node::RARE_FIELDS`).
+        (BgLayers, Lit::Gradient(layers)) => given_layers(s, layers),
+        (BorderImage, Lit::Gradient(paint)) => given_border_image(s, paint),
+        (BgImage | BgFit | BgLayers | BorderImage, _) => s,
         (ObjectPosition, Lit::Pair(x, y)) => s.object_position(*x, *y),
         (ImageRendering, Lit::Str(v)) => s.image_rendering(match &**v {
             "pixelated" => zgx::image::ImageRendering::Pixelated,
@@ -10961,7 +11347,16 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             "end" => TextAlign::End,
             _ => TextAlign::Start,
         }),
-        (Font, Lit::Str(v)) => s.font_family(font_family(v)),
+        // `"Inter, Noto Sans, sans"`: a family, then those tried before the
+        // platform's fallback, as CSS's `font-family` lists them.
+        (Font, Lit::Str(v)) => match v.split_once(',') {
+            None => s.font_family(font_family(v)),
+            Some((first, rest)) => s.font_family(font_family(first.trim())).font_fallbacks(
+                rest.split(',')
+                    .map(|n| font_family(n.trim()))
+                    .collect::<Vec<_>>(),
+            ),
+        },
         (Wrap, Lit::Bool(v)) => s.text_wrap(*v),
         (Wrap, Lit::Str(_)) => s.text_balance(true),
         // The ellipsis alone: text with one and no clamp keeps one line, so
@@ -10969,6 +11364,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (Truncate, Lit::Bool(true)) => s.text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
         (Lines, Lit::Num(v)) => s.line_clamp(*v as u32),
         (LineHeight, Lit::Num(v)) => s.line_height(*v),
+        (LineHeight, Lit::Str(_)) => s.line_height_normal(),
         (LetterSpacing, Lit::Num(v)) => s.letter_spacing(*v),
         (Underline, Lit::Bool(v)) => s.text_underline(*v),
         (UnderlineOffset, Lit::Num(v)) => s.underline_offset(*v),
@@ -11450,6 +11846,32 @@ fn on_paste(view: View, hook: mlua::Function, vm: &Rc<Vm>) -> View {
     })
 }
 
+/// `on_link_open`: asked before a link in the subtree's text opens, as is
+/// any guard over it (both must let it).
+#[cold]
+#[inline(never)]
+fn link_guarded(view: View, guard: mlua::Function, vm: &Rc<Vm>) -> View {
+    use zgx::platform::LinkGuard;
+    let vm = Rc::downgrade(vm);
+    zgx::compose::provide_with(
+        move |cx| {
+            let outer = cx.try_service::<LinkGuard>();
+            LinkGuard(Rc::new(move |url: &str| {
+                let own = vm.upgrade().is_none_or(|vm| {
+                    match vm.call_as::<Option<bool>>("the on_link_open handler", &guard, url) {
+                        Ok(open) => open.unwrap_or(true),
+                        Err(e) => {
+                            vm.report(e);
+                            true
+                        }
+                    }
+                });
+                own && outer.as_ref().is_none_or(|outer| (outer.0)(url))
+            }))
+        },
+        view,
+    )
+}
 /// A selectable region's `on_copy`, if it has one.
 #[cold]
 #[inline(never)]

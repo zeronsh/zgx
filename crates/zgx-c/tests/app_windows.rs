@@ -1,6 +1,7 @@
 //! An app's windows through the C interface, as an Odin app opens them: one
 //! opened, one declared (open while its state is), one for each item of a
-//! list, and the app's own window's states. macOS, offscreen (an app runs
+//! list, and the app's own window's states; a close request refused and
+//! then let through, and each window told as it closes. macOS, offscreen (an app runs
 //! on the main thread, one a process, and `ZGX_OFFSCREEN` is read once);
 //! elsewhere it passes without running.
 fn main() {
@@ -15,7 +16,7 @@ mod mac {
         ffi::c_void,
         sync::atomic::{AtomicU64, Ordering},
     };
-    use zgx_c::{platform::RawStr, reactive::zgx_timer_new, windows::*, *};
+    use zgx_c::{platform::RawStr, reactive::zgx_timer_new, text::zgx_replace_font, windows::*, *};
 
     fn s(text: &'static str) -> RawStr {
         RawStr {
@@ -87,9 +88,37 @@ mod mac {
     static ITEM_20: AtomicU64 = AtomicU64::new(0);
     static FREED: AtomicU64 = AtomicU64::new(0);
     static PASSED: AtomicU64 = AtomicU64::new(0);
+    static ASKED: AtomicU64 = AtomicU64::new(0);
+    static CLOSED: AtomicU64 = AtomicU64::new(0);
+    static MAIN_CLOSED: AtomicU64 = AtomicU64::new(0);
 
+    /// The second window's close request: refused the first time.
+    unsafe extern "C" fn ask(_: *mut c_void, _: *mut c_void) -> bool {
+        ASKED.fetch_add(1, Ordering::SeqCst) > 0
+    }
+    unsafe extern "C" fn closed(_: *mut c_void, _: *mut c_void) {
+        CLOSED.fetch_add(1, Ordering::SeqCst);
+    }
+    unsafe extern "C" fn main_closed(_: *mut c_void, _: *mut c_void) {
+        MAIN_CLOSED.fetch_add(1, Ordering::SeqCst);
+    }
     unsafe extern "C" fn second(_: *mut c_void, _: *mut c_void, w: u64) -> *mut zgx::compose::View {
         SECOND.store(w, Ordering::SeqCst);
+        // SAFETY: plain functions, no words.
+        unsafe {
+            assert!(zgx_window_on_close_request(
+                ask,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                None
+            ));
+            assert!(zgx_window_on_closed(
+                closed,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                None
+            ));
+        }
         view("second")
     }
     unsafe extern "C" fn declared(
@@ -174,9 +203,43 @@ mod mac {
                     assert_eq!(zgx_state_num_get(zoom), 1.);
                     // A window that has closed: nothing.
                     assert!(zgx_window_bool(DECLARED.load(Ordering::SeqCst), 0).is_null());
-                    zgx_window_do(SECOND.load(Ordering::SeqCst), 3);
+                    let menu = RawMenu {
+                        label: s(""),
+                        entries: std::ptr::null(),
+                        entries_len: 0,
+                    };
+                    let gone = DECLARED.load(Ordering::SeqCst);
+                    assert!(!zgx_window_context_menu(gone, &menu, 10., 10.));
+                    zgx_window_do(main, 5);
+                    // Outside a window's build: refused, its words let go.
+                    let before = FREED.load(Ordering::SeqCst);
+                    let null = std::ptr::null_mut();
+                    assert!(!zgx_window_on_closed(closed, null, null, Some(freed)));
+                    assert_eq!(FREED.load(Ordering::SeqCst), before + 1);
+                    FREED.store(before, Ordering::SeqCst);
+                    // A font in place of the families it holds, in every window.
+                    let font = include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf");
+                    let mut families = Vec::<String>::new();
+                    assert!(zgx_replace_font(
+                        font.as_ptr(),
+                        font.len(),
+                        Some(family),
+                        None,
+                        (&mut families as *mut Vec<String>).cast(),
+                        null
+                    ));
+                    assert_eq!(families, ["DejaVu Sans"]);
+                    // Asked to close: its handler refuses the first time.
+                    zgx_window_do(SECOND.load(Ordering::SeqCst), 2);
                 }
-                3 if !open(&SECOND) => {
+                3 if ASKED.load(Ordering::SeqCst) == 1 => {
+                    assert!(open(&SECOND), "kept open by its handler");
+                    assert_eq!(CLOSED.load(Ordering::SeqCst), 0);
+                    zgx_window_do(SECOND.load(Ordering::SeqCst), 2);
+                }
+                4 if !open(&SECOND) => {
+                    assert_eq!(ASKED.load(Ordering::SeqCst), 2);
+                    assert_eq!(CLOSED.load(Ordering::SeqCst), 1, "told as it closed");
                     // The opened window's data let go as it closed.
                     assert_eq!(FREED.load(Ordering::SeqCst), 1);
                     PASSED.store(1, Ordering::SeqCst);
@@ -190,11 +253,22 @@ mod mac {
         true
     }
 
+    unsafe extern "C" fn family(data: *mut c_void, _: *mut c_void, at: *const u8, len: usize) {
+        // SAFETY: the test's list; the name lent for the call.
+        unsafe {
+            let name = std::slice::from_raw_parts(at, len);
+            (*(data as *mut Vec<String>)).push(String::from_utf8_lossy(name).into_owned());
+        }
+    }
+
     unsafe extern "C" fn setup(data: *mut c_void, app: *mut App<'_>) {
         // SAFETY: the app lent, live for the call; the test's data.
         unsafe {
             let runtime = zgx_app_runtime(app);
             zgx_app_render(app, view("first"));
+            // The first window's build: its close handlers are its own.
+            let null = std::ptr::null_mut();
+            assert!(zgx_window_on_closed(main_closed, null, null, None));
             let t = &mut *(data as *mut Test);
             t.open = zgx_state_bool_new(runtime, false);
             t.count = zgx_state_int_new(runtime, 2);
@@ -281,6 +355,11 @@ mod mac {
         let ran = unsafe { zgx_app_run_with(&app, setup, (&mut test as *mut Test).cast()) };
         assert_eq!(ran, 0);
         assert_eq!(PASSED.load(Ordering::SeqCst), 1, "every step passed");
+        assert_eq!(
+            MAIN_CLOSED.load(Ordering::SeqCst),
+            1,
+            "the first window's told"
+        );
         // An application id that isn't reverse-DNS: refused before it runs.
         let bad = RawAppOptions {
             application_id: s("notes"),

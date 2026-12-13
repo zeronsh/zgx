@@ -1,7 +1,8 @@
 # zgx patch to cosmic-text 0.19.0
 
 Vendored from crates.io `cosmic-text` 0.19.0 (MIT OR Apache-2.0, license files
-unchanged) and published as `zgx-cosmic-text`, its library still
+unchanged; `src/aaa.rs`, ported from Skia, is BSD-3-Clause, its licence in
+`LICENSE-SKIA` and the file's head) and published as `zgx-cosmic-text`, its library still
 `cosmic_text`, which zgx's crates depend on by path and version
 (`cosmic-text = { package = "zgx-cosmic-text", … }`): they build from
 crates.io with these changes and no `[patch]` section. Changes are marked "zgx patch" or "zgx:" in the source. The
@@ -547,7 +548,7 @@ is forgotten in `db_mut`. zgx-text's `line_pitch_is_the_fonts_own`,
 `line_pitch_on_macos_is_chromes` check them.
 
 
-## A line's strut (zgx-cosmic-text 0.19.16)
+## A line's strut (zgx-cosmic-text 0.20.0)
 
 `LayoutRunIter::last_strut`: the ascent, descent and line height of the text
 of the line `next` last gave, its own (`max_ascent`, `max_descent`, its
@@ -578,6 +579,18 @@ installs Core Text's on macOS (`core_text_fallback`). A run whose family has
 no face of its own takes its scripts' fallback from `first_fallback` only
 when the platform has no face for its characters, which go by characters,
 not scripts.
+
+Before the platform's own pick, `platform_face` tries the language's
+standard fonts (the `standard` given with it; Chrome's per-script
+`webkit.webprefs.fonts.standard.<script>`): Hiragino Kaku Gothic ProN for
+Japanese, Apple SD Gothic Neo for Korean, PingFang for Chinese. The language
+is the text's own where it says one (`FontFeatures::said_language`, `_han`
+from `lang` and not from a line's hint, which marks its guess `_hhn`,
+`HAN_HINTED`), else the font system's. `shape_run` notes it for each run
+beyond ASCII (`ShapeBuffer::said`), and the platform's picks are kept by it:
+a `lang="ja"` line in an English app is wholly Hiragino, as in Chrome,
+where its kanji took PingFang and its kana Core Text's own pick. Han
+saying no language takes Core Text's pick as before.
 
 A face with a `trak` table (and `STAT`, no `sbix`) is tracked: the table
 applies at the optical size (pixels) as harfrust's point size
@@ -617,3 +630,71 @@ and zgx's startup bench made 600 (7% of its start). At 32 it makes 121 (64
 make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
 plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
 held 9 KB. `FontSystem::shape_plans_made` counts them for a test.
+
+## A common family at its nearest weight (zgx-cosmic-text 0.19.20)
+
+`Fallback::common_at_any_weight`: a fallback whose common families are a
+priority order (zgx-text's `SystemFallback`, fontconfig's `sans-serif`
+sort on Linux) has each family taken at its nearest weight when it lacks
+the weight asked for, before the next family is looked at. fontconfig, and
+Chrome's fallback on Linux through it, rank family before weight: a regular
+CJK character falls back to WenQuanYi Zen Hei, whose one face is medium,
+ahead of Droid Sans Fallback's regular. By default (`false`) a common
+family is taken only at the weight asked for, as before.
+
+## Linux glyph masks as Skia fills them (zgx-cosmic-text 0.20.1)
+
+On Linux (`unix`, not Apple, not Android) `Hinted::image` fills a glyph's
+outline with `aaa::skia_glyph_mask`, not zeno: Chrome's A8 glyph mask, byte
+for byte. So does an outline glyph not kept (slanted, of a pixel font, or
+with outlines not kept), where `Render` drew it: slanted after scaling, as
+`Render` slants it. Chrome rasterizes a glyph's path with Skia's analytic anti-aliasing
+(AAA), whose coverage differs from zeno's by a level or more along most
+edges. `src/aaa.rs` ports the path Skia takes from
+`SkScalerContext::GenerateImageFromPath`: the bounds rounded out, the path
+moved to the mask's origin and its convexity found
+(src/core/SkPathPriv.cpp's `ComputeConvexity` and `IsRectContour`), the edge
+list (src/core/SkEdgeBuilder.cpp's analytic builder, SkAnalyticEdge.{h,cpp},
+SkGeometry.cpp's chopping at y extrema, sorted by SkTSort.h's introsort), the
+fill (src/core/SkScan_AAAPath.cpp: a mask blitter for a glyph up to 32 pixels
+wide, a rectangle's `blitFatAntiRect` from SkBlitter.cpp, runs otherwise, as
+SkAlphaRuns.h) and Skia's A8 blitter (src/core/SkBlitter_A8.cpp: source over
+at full alpha), its fixed-point arithmetic kept exactly. Skia's licence is
+BSD-3-Clause: its notice is at the file's head and in `LICENSE-SKIA`, and the
+crate's licence is `(MIT OR Apache-2.0) AND BSD-3-Clause`.
+
+Checked against skia-python 144.1's raster fill on some 915,000 masks (Geist
+at four weights hinted and not, at every subpixel place, NimbusSans and P052's
+cubics, DejaVu Sans, Liberation Serif, Instrument Serif, 4 to 424 px): every
+one alike, once skia-python's coverage blend is taken as its raster pipeline
+blends (`(d * (255 - a) + 255 * a + 255) >> 8`), where Chrome's A8 blitter
+divides by 255 exactly; the two differ only where a row writes a pixel
+twice. zgx-text's `skia_glyph_masks` pins six shapes to Skia's bytes. Other
+platforms keep zeno, and so does a glyph drawn under a transform
+(`swash_image_transformed`), as yet unmeasured against Skia's.
+
+The fill gives Skia's bytes but doesn't always follow the shape of Skia's
+code. A thread keeps a glyph's buffers (its path, edges and row of runs). A
+mask up to 32 pixels wide is filled in the image's own bytes. A glyph's
+edges, up to 256, sit in an array indexed by a byte, with a quad's state in
+a cubic's fields. The fill is compiled once for each blitter. SkTSort's
+insertion sorts are done by any stable sort, which gives the same order
+because theirs is stable. A row of runs blends without branches, and the
+bounds round out without libm. Against the port as first written, it gives
+the same bytes on 2.6 million masks (twelve faces, hinted and not, slanted,
+at six subpixel places, 4 to 424 px) for 19% fewer instructions at text
+sizes.
+
+## COLRv1 colour glyphs (`colr-v1`)
+
+With the `colr-v1` feature, a glyph of a colour font with a COLRv1 paint
+graph is painted from it (`colr_v1.rs`): skrifa walks the graph, tiny-skia
+paints it (linear, radial and sweep gradients, transforms, glyph and box
+clips, layers composited by their blend modes), unhinted, in the first
+palette, as Chrome paints it with Skia. swash draws only COLRv0, so Segoe
+UI Emoji (COLRv1 with flat v0 layers beside it for older renderers) came
+out flat where Chrome draws its gradients. A glyph without a v1 graph, or
+whose graph fails, is swash's as before. Both `swash_image` and
+`swash_image_transformed` take it, fake italic slant included. The 0.11
+tiny-skia dev-dependency, unused, is dropped for the 0.12 one zgx-gpu
+already has.

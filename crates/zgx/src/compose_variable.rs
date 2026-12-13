@@ -1482,6 +1482,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             width,
                             structure: heights.structure.get(),
                             settled,
+                            revision,
                             focus_goes: keyboard_navigation,
                         },
                         measured,

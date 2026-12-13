@@ -223,12 +223,21 @@ impl UserData for LocaleUd {
         // The locale shown: the one asked for, or preferred, as the app
         // has it (tracked).
         fields.add_field_method_get("current", |_, l| Ok(l.i18n()?.current().to_string()));
+        // The way it runs, "ltr" or "rtl" (tracked).
+        fields.add_field_method_get("direction", |_, l| {
+            Ok(match l.i18n()?.direction() {
+                zgx::scene::Direction::Rtl => "rtl",
+                zgx::scene::Direction::Ltr => "ltr",
+            })
+        });
     }
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("get", |_, l, ()| Ok(l.i18n()?.requested().get()));
         methods.add_method("peek", |_, l, ()| {
             Ok(l.i18n()?.requested().with_untracked(Clone::clone))
         });
+        // The locales the app has, the source first.
+        methods.add_method("locales", |_, l, ()| Ok(l.i18n()?.locales()));
         methods.add_method("set", |_, l, locale: Option<String>| {
             l.i18n()?.set_locale(locale.as_deref());
             Ok(())

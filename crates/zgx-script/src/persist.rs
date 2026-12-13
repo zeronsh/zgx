@@ -397,7 +397,7 @@ fn remove(dir: &Path) {
     }
 }
 /// Replaces the file at `path` whole: a temporary file renamed over it.
-fn write(path: &Path, json: &str) -> std::io::Result<()> {
+pub(crate) fn write(path: &Path, json: &str) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -413,7 +413,7 @@ fn write(path: &Path, json: &str) -> std::io::Result<()> {
 
 /// `name` as a file name: letters, digits, `-`, `_` and inner `.` as they
 /// are, every other byte as `%XX`.
-fn file_name(name: &str) -> String {
+pub(crate) fn file_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for (i, byte) in name.bytes().enumerate() {
         let plain =

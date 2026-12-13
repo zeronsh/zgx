@@ -4,6 +4,7 @@
 // activated.
 package zgx_test
 
+import "core:os"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -145,4 +146,136 @@ a_controls_sound_plays_as_it_is_activated :: proc(t: ^testing.T) {
 	render(4800)
 	testing.expect(t, ui.click(h, "Maybe"))
 	testing.expect(t, abs(loudest(render(960)) - 0.5) < 0.01)
+}
+
+@(private = "file")
+side_heard: f32 = -1
+
+@(test)
+voices_send_filter_and_start_partway_and_buses_hear_in_two_ears :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	testing.expect(t, ui.audio_offline())
+	defer ui.audio_end()
+	testing.expect_value(t, ui.audio_rate(), 48_000)
+
+	// Silent for half a second, then 0.5: started half a second in, loud
+	// from the first frame.
+	step := make([]f32, 48_000, context.temp_allocator)
+	for &s in step[24_000:] {s = 0.5}
+	stepped := ui.sound_from_samples(step)
+	defer ui.release_sound(stepped)
+	frames, channels, rate, known := ui.sound_format(stepped)
+	testing.expect(t, known && frames == 48_000 && channels == 1 && rate == 48_000)
+	v := ui.play_sound(stepped, {offset = 0.5})
+	testing.expect(t, abs(loudest(render(480)) - 0.5) < 0.01)
+	ui.voice_stop(v, 0)
+	ui.release_voice(v)
+	render(960)
+
+	// The highest note there is (+, -, +, ...), through its own low-pass:
+	// quiet from the start, and loud again once the filter opens.
+	high := make([]f32, 48_000, context.temp_allocator)
+	for &s, i in high {s = i % 2 == 0 ? 0.5 : -0.5}
+	shrill := ui.sound_from_samples(high)
+	defer ui.release_sound(shrill)
+	v = ui.play_sound(shrill, {loop = true, cutoff = 100})
+	render(480)
+	testing.expect(t, loudest(render(480)) < 0.05)
+	ui.voice_cutoff(v, f32(20_000))
+	render(4800)
+	testing.expect(t, loudest(render(480)) > 0.4)
+	ui.voice_cutoff(v, f32(100))
+	render(4800)
+	testing.expect(t, loudest(render(480)) < 0.05)
+	ui.voice_stop(v, 0)
+	ui.release_voice(v)
+	render(960)
+
+	// A 6 kHz note sent to a bus of its own, its own bus silent, from the
+	// right: the head's shadow leaves the left ear the quieter.
+	world := ui.bus("world")
+	defer ui.release_bus(world)
+	ui.bus_mute(world, true)
+	space := ui.add_bus("space")
+	defer ui.release_bus(space)
+	ears := ui.bus_add_binaural(space, azimuth = f32(90))
+	testing.expect(t, ears != nil)
+	defer ui.release_audio_effect(ears)
+	flat := make([]f32, 48_000, context.temp_allocator)
+	for &s, i in flat {s = i % 8 < 4 ? 0.25 : -0.25}
+	tone := ui.sound_from_samples(flat)
+	defer ui.release_sound(tone)
+	sent := ui.play_sound(tone, {loop = true, sends = {{space, 1}, {}}})
+	defer ui.release_voice(sent)
+	render(9600)
+	out := render(4800)
+	left, right: f32
+	for i := 0; i < len(out); i += 2 {
+		left, right = max(left, abs(out[i])), max(right, abs(out[i + 1]))
+	}
+	testing.expectf(t, right > 0.05 && right > left * 1.5, "left %v right %v", left, right)
+	// Brought to 0, the send is taken away: nothing heard.
+	ui.voice_send(sent, space, 0)
+	render(9600)
+	testing.expect(t, loudest(render(480)) < 1e-3)
+	ui.voice_send(sent, space, 1, 0.01)
+	render(9600)
+	testing.expect(t, loudest(render(480)) > 0.05)
+
+	// A set of the app's own: two directions, a tap each.
+	set, why := ui.hrtf_set(48_000, {{0, 0, -1}, {1, 0, 0}}, {1, 0.5}, {1, 1})
+	testing.expect(t, set != nil, why)
+	own := ui.bus_add_binaural(space, set = set)
+	testing.expect(t, own != nil)
+	ui.release_hrtf_set(set)
+	ui.audio_effect_remove(own)
+	ui.release_audio_effect(own)
+	_, bad := ui.hrtf_set(48_000, {{0, 0, -1}}, {1, 2}, {1})
+	testing.expect(t, len(bad) > 0)
+
+	// An effect given world's level: none there, muted.
+	heard := ui.bus_add_custom_effect(
+		space,
+		{
+			process = proc "c" (_, _: rawptr, block: [^]f32, n: uint, ctx: rawptr) {
+				level, ok := ui.effect_side_chain(ctx)
+				side_heard = ok ? level : -2
+			},
+			side = world,
+		},
+	)
+	testing.expect(t, heard != nil)
+	render(960)
+	testing.expect(t, side_heard >= 0 && side_heard < 1e-3)
+	ui.audio_effect_remove(heard)
+	ui.release_audio_effect(heard)
+
+	times := ui.audio_block_times()
+	blocks: u32
+	for n in times {blocks += n}
+	testing.expect(t, len(times) > 0 && blocks > 0)
+
+	// The user's interface-sound setting, passed on.
+	testing.expect(t, ui.set_ui_sounds(false))
+	testing.expect(t, !ui.ui_sounds_enabled())
+	testing.expect(t, ui.set_ui_sounds(true))
+	testing.expect(t, ui.ui_sounds_enabled())
+}
+
+@(test)
+a_wav_file_is_read_as_it_was_written :: proc(t: ^testing.T) {
+	path := "zgx-odin-test-read.wav"
+	defer os.remove(path)
+	written := []f32{0, 0.5, -0.5, 0.25}
+	_, ok := ui.wav_write(path, written, channels = 2, rate = 44_100, encoding = .Float32)
+	testing.expect(t, ok)
+	bytes, err := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, err == nil)
+	samples, channels, rate, why := ui.wav_read(bytes, context.temp_allocator)
+	testing.expect(t, why == "", why)
+	testing.expect(t, channels == 2 && rate == 44_100)
+	testing.expect(t, len(samples) == 4 && samples[1] == 0.5 && samples[3] == 0.25)
+	_, _, _, why = ui.wav_read({1, 2, 3}, context.temp_allocator)
+	testing.expect(t, len(why) > 0)
 }

@@ -50,12 +50,22 @@ typedef void (*zgx_displays_fn)(void *data, void *user, const zgx_display *at, s
 bool zgx_window_displays(zgx_window_id window, zgx_displays_fn f, void *data, void *user);
 /* `ms` 0 releases. */
 void zgx_window_hold_frames(zgx_window_id window, double ms);
+bool zgx_window_find(zgx_window_id window, uint32_t op, const uint8_t *query, size_t len);
+typedef struct zgx_find_status {
+  bool open;
+  bool done;
+  uint64_t count;
+  int64_t current;
+} zgx_find_status;
+bool zgx_window_find_status(zgx_window_id window, zgx_find_status *out, zgx_text_fn f, void *data, void *user);
+bool zgx_window_selected_text(zgx_window_id window, bool html, zgx_text_fn f, void *data, void *user);
+bool zgx_window_selection(zgx_window_id window, bool look_up);
 
 /* What it does. Flags: 0 full screen, 1 minimized, 2 maximized, 3 shown,
  * 4 frame and title bar, 5 shadow, 6 pointer passes through, 7 always on
  * top. Sizes: 0 its content's, 1 smallest, 2 largest (0 by 0: no limit).
  * Do: 0 focus, 1 native move, 2 close as its button does, 3 close at once,
- * 4 read its bounds again. Appearance: 0 the system's, 1 light, 2 dark. */
+ * 4 read its bounds again, 5 repaint all of it next frame. Appearance: 0 the system's, 1 light, 2 dark. */
 void zgx_window_set_flag(zgx_window_id window, uint32_t which, bool on);
 void zgx_window_set_size(zgx_window_id window, uint32_t which, double width, double height);
 void zgx_window_set_bounds(zgx_window_id window, int32_t x, int32_t y, uint32_t width, uint32_t height, bool placed);
@@ -138,6 +148,19 @@ bool zgx_set_menus(const zgx_menu *menus, size_t len, zgx_text_fn error, void *d
 /* enabled, checked: 0 off, 1 on, else unchanged. */
 bool zgx_set_menu_state(const uint8_t *action, size_t len, uint32_t enabled, uint32_t checked);
 bool zgx_has_native_app_menu(void);
+/* `menu`'s entries as a native pop-up menu at x, y (points in the window's
+ * content; macOS, elsewhere nothing), a chosen item's action going to the
+ * menu action handler. False without the window. */
+bool zgx_window_context_menu(zgx_window_id window, const zgx_menu *menu, double x, double y);
+
+/* While a window's content is built (its build function, or the first
+ * window's): `f` is asked as it is asked to close (false keeps it open),
+ * in place of one before; `on_closed`'s runs once as it closes, each in
+ * order. `free` is called once the window has closed. False, `free` called
+ * at once, outside a window's build. */
+typedef bool (*zgx_close_fn)(void *data, void *user);
+bool zgx_window_on_close_request(zgx_close_fn f, void *data, void *user, zgx_free free);
+bool zgx_window_on_closed(zgx_callback f, void *data, void *user, zgx_free free);
 
 /* The app's commands (ui.command): items in its menus (menu empty: "File")
  * with their keys, what a command palette lists without its own. Flags: 1

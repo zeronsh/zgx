@@ -362,10 +362,17 @@ impl GpuRenderer {
         {
             return;
         }
-        let moved = state
-            .rect
-            .is_none_or(|old| (old.x, old.y) != (snapped.x, snapped.y));
+        let old = state.rect;
+        let moved = old.is_none_or(|old| (old.x, old.y) != (snapped.x, snapped.y));
         state.rect = Some(snapped);
+        // Its items count from its corner, a kept layer's texels from the
+        // window's: they move with it (a popover flipped above its trigger),
+        // or they'd draw where it was. Whole device pixels, as it snaps.
+        if let Some(old) = old
+            && moved
+        {
+            self.popup_moved(snapped.x - old.x, snapped.y - old.y);
+        }
         self.layer_origin = (snapped.x, snapped.y);
         self.resize(width, height);
         if moved {

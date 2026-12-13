@@ -209,7 +209,29 @@ pub struct DropShadow {
     /// this one's.
     pub color: Color,
 }
+/// A drop shadow as drawn (first: what the renderer reads) and its offset
+/// as given, for a new pixel grid (`Scene::set_pixel_scale`).
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub(super) struct CastShadow {
+    /// Its offset on whole device pixels (`DropShadow::on_pixels`).
+    drawn: DropShadow,
+    given: Transform,
+}
 impl DropShadow {
+    /// It moved by whole device pixels at `scale` (none: as it is), rounded
+    /// down as Chrome's is: 3 points at 1.25x are 3 pixels, not 3.75, and
+    /// -3 are -4.
+    pub(crate) fn on_pixels(mut self, scale: f32) -> Self {
+        if scale > 0. {
+            let on = |at: f32| (at * scale + 1e-3).floor() / scale;
+            self.offset = Transform {
+                x: on(self.offset.x),
+                y: on(self.offset.y),
+            };
+        }
+        self
+    }
     /// Where it can paint, for a subtree painting in `ink`.
     pub(crate) fn ink(&self, ink: Rect) -> Rect {
         ink.translated(self.offset).expand(self.blur.max(0.) * 3.)
@@ -807,20 +829,33 @@ impl Scene {
     /// the shadow's colour; `None`: no more. It paints as a cached layer
     /// while it has one, and the shadow is that layer's, blurred once: a
     /// shadow moved or recoloured composites again without repainting it.
+    /// On a pixel grid (`set_pixel_scale`), it lies on whole device pixels
+    /// from what casts it, its offset rounded down as Chrome's is
+    /// (`drop_shadow` gives it so).
     pub fn set_drop_shadow(&mut self, id: NodeId, shadow: Option<DropShadow>) {
         let shadow = shadow.filter(|shadow| shadow.color.3 > 0);
-        let held = self
-            .cold
-            .as_ref()
-            .and_then(|cold| cold.drop_shadows.get(&id));
-        if !self.contains(id) || held == shadow.as_ref() {
+        let held = self.cold.as_ref().and_then(|cold| {
+            let cast = cold.drop_shadows.get(&id)?;
+            Some(DropShadow {
+                offset: cast.given,
+                ..cast.drawn
+            })
+        });
+        if !self.contains(id) || held == shadow {
             return;
         }
         self.damage_subtree(id);
         let shadowed = shadow.is_some();
+        let scale = self.pixel_scale;
         let maps = self.cold.get_or_insert_default();
         let had = match shadow {
-            Some(shadow) => maps.drop_shadows.insert(id, shadow),
+            Some(shadow) => maps.drop_shadows.insert(
+                id,
+                CastShadow {
+                    drawn: shadow.on_pixels(scale),
+                    given: shadow.offset,
+                },
+            ),
             None => maps.drop_shadows.remove(&id),
         }
         .is_some();
@@ -842,6 +877,39 @@ impl Scene {
         self.invalidate(id, COMPOSITE);
         self.damage_subtree(id);
     }
+    /// Each drop shadow on the pixel grid as it is now, from its offset as
+    /// given: one that moves damages where it was and where it is.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn place_drop_shadows(&mut self) {
+        let scale = self.pixel_scale;
+        let Some(cold) = &self.cold else {
+            return;
+        };
+        let mut moved = Vec::new();
+        for (id, cast) in cold.drop_shadows.iter() {
+            let given = DropShadow {
+                offset: cast.given,
+                ..cast.drawn
+            };
+            let drawn = given.on_pixels(scale);
+            if drawn != cast.drawn {
+                moved.push((*id, drawn));
+            }
+        }
+        for (id, drawn) in moved {
+            self.damage_subtree(id);
+            if let Some(cast) = self
+                .cold
+                .as_mut()
+                .and_then(|cold| cold.drop_shadows.get_mut(&id))
+            {
+                cast.drawn = drawn;
+            }
+            self.invalidate(id, COMPOSITE);
+            self.damage_subtree(id);
+        }
+    }
     /// Whether any node has a drop shadow.
     #[inline(always)]
     pub fn has_drop_shadows(&self) -> bool {
@@ -849,13 +917,15 @@ impl Scene {
             .as_ref()
             .is_some_and(|cold| !cold.drop_shadows.is_empty())
     }
-    /// Node `id`'s drop shadow (`set_drop_shadow`), if it has one.
+    /// Node `id`'s drop shadow (`set_drop_shadow`), if it has one, as it's
+    /// drawn: on the pixel grid.
     #[inline]
     pub fn drop_shadow(&self, id: NodeId) -> Option<&DropShadow> {
         self.cold
             .as_ref()
             .filter(|cold| !cold.drop_shadows.is_empty())
             .and_then(|cold| cold.drop_shadows.get(&id))
+            .map(|cast| &cast.drawn)
     }
     /// Whether any node has text shadows.
     #[inline(always)]

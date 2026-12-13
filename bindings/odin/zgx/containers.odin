@@ -13,8 +13,10 @@
 //	})
 package zgx
 
+import "base:runtime"
 import "core:fmt"
 import "core:slice"
+import "core:strings"
 
 // The `containers` area works once enabled: the first of its procs an app uses
 // enables it, so an app that uses none doesn't link it (zgx_area_containers).
@@ -336,14 +338,15 @@ split_max :: proc(points: f32) -> Prop {return area_num(in_containers(EXTRA_SPLI
 min_rest :: proc(points: f32) -> Prop {return area_num(in_containers(EXTRA_SPLIT_MIN_REST), points)}
 
 // `then`'s elements while `cond` is true, else `otherwise`'s (or nothing),
-// each made as it shows: a branch never shown is never made.
-show :: proc(cond: Bool, then: proc() -> Node, otherwise: proc() -> Node = nil) -> Node {
+// each made as it shows: a branch never shown is never made. Each builds
+// with `context.user_ptr` set to `data`, if given.
+show :: proc(cond: Bool, then: proc() -> Node, otherwise: proc() -> Node = nil, data: rawptr = nil) -> Node {
 	own: [3]Raw_Prop
 	own[0] = {prop = in_containers(EXTRA_SHOW_WHEN), tag = TAG_STATE_BOOL, a = u64(uintptr(cond))}
-	own[1] = {prop = in_containers(EXTRA_SHOW_THEN), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(then)))}
+	own[1] = {prop = in_containers(EXTRA_SHOW_THEN), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(then))), c = u64(uintptr(data))}
 	n := 2
 	if otherwise != nil {
-		own[2] = {prop = in_containers(EXTRA_SHOW_OTHERWISE), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(otherwise)))}
+		own[2] = {prop = in_containers(EXTRA_SHOW_OTHERWISE), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(otherwise))), c = u64(uintptr(data))}
 		n = 3
 	}
 	return node(in_containers(KIND_SHOW), nil, own[:n])
@@ -364,10 +367,10 @@ show :: proc(cond: Bool, then: proc() -> Node, otherwise: proc() -> Node = nil) 
 // (a focusable element of the same role and name, else the one in its
 // place); with `hold`, where `take_focus` took it rather than as it
 // switches (an interface built again).
-switch_view :: proc(value: Int, case_of: proc(value: int) -> Node, keep_focus := false, hold: Focus_Hold = nil) -> Node {
+switch_view :: proc(value: Int, case_of: proc(value: int) -> Node, keep_focus := false, hold: Focus_Hold = nil, data: rawptr = nil) -> Node {
 	own := [3]Raw_Prop {
 		{prop = in_containers(EXTRA_SWITCH_VALUE), tag = TAG_STATE_INT, a = u64(uintptr(value))},
-		{prop = in_containers(EXTRA_SWITCH_CASE), tag = TAG_FN, a = u64(uintptr(rawptr(call_case))), b = u64(uintptr(rawptr(case_of)))},
+		{prop = in_containers(EXTRA_SWITCH_CASE), tag = TAG_FN, a = u64(uintptr(rawptr(call_case))), b = u64(uintptr(rawptr(case_of))), c = u64(uintptr(data))},
 		{},
 	}
 	if hold != nil {
@@ -402,9 +405,35 @@ Each :: struct {
 	data:  rawptr,
 	// A row per word, keyed by it (`Row.key`), in place of `count` and
 	// `key`.
-	items: Items,
+	items:       Items,
+	// Motion (keyed rows: `key` or `items`; each_motion.odin): rows that
+	// stay slide to where a change puts them (`animate`, over `move_ms`
+	// with `move_ease`, a spring by default); new rows play `enter`, rows
+	// whose items went leave the flow where they stood and play `exit`
+	// (anime's properties, timed by `opts`) before they unmount;
+	// `initial` has the first rows enter too.
+	animate:     bool,
+	move_ms:     f32,
+	move_ease:   string,
+	enter, exit: []Anime_Prop,
+	opts:        Animate,
+	initial:     bool,
+	// Rows the person drags into a new order, or moves with Alt+Up and
+	// Alt+Down: `reorder(from, to, data)` moves the items (places from 0,
+	// `to` where the row ends up). A keyboard move is heard as "Moved
+	// Inbox to position 2 of 5", the row named by `item_label` (its key
+	// without).
+	reorder:     proc(from, to: int, data: rawptr),
+	item_label:  proc(r: Row) -> string,
 }
-each :: proc(e: Each) -> Node {
+// `args` style the box the rows lay out in and name it (`id`, a class:
+// what `filter_items` targets).
+each :: proc(e: Each, args: []Arg = nil) -> Node {
+	if moves(e) {return each_motion(e, args)}
+	return each_with(e, args)
+}
+@(private)
+each_with :: proc(e: Each, args: []Arg) -> Node {
 	own: [3]Raw_Prop
 	switch c in e.count {
 	case int:
@@ -416,15 +445,15 @@ each :: proc(e: Each) -> Node {
 	if e.items != nil {
 		own[0] = {prop = in_containers(EXTRA_EACH_LIST), a = u64(uintptr(e.items))}
 		own[1] = {prop = in_containers(EXTRA_EACH_KEYED_ROW), tag = TAG_FN, a = u64(uintptr(rawptr(call_keyed_row))), b = row, c = data}
-		return node(in_containers(KIND_EACH), nil, own[:2])
+		return node(in_containers(KIND_EACH), args, own[:2])
 	}
 	if e.key != nil {
 		own[1] = {prop = in_containers(EXTRA_EACH_KEYS), tag = TAG_FN, a = u64(uintptr(rawptr(call_keys))), b = u64(uintptr(rawptr(e.key))), c = data}
 		own[2] = {prop = in_containers(EXTRA_EACH_KEYED_ROW), tag = TAG_FN, a = u64(uintptr(rawptr(call_keyed_row))), b = row, c = data}
-		return node(in_containers(KIND_EACH), nil, own[:])
+		return node(in_containers(KIND_EACH), args, own[:])
 	}
 	own[1] = {prop = in_containers(EXTRA_EACH_ROW), tag = TAG_FN, a = u64(uintptr(rawptr(call_row))), b = row, c = data}
-	return node(in_containers(KIND_EACH), nil, own[:2])
+	return node(in_containers(KIND_EACH), args, own[:2])
 }
 
 @(private)
@@ -434,13 +463,16 @@ area_num :: #force_inline proc(prop: u16, v: f32) -> Prop {return {prop = prop, 
 
 // A branch's tree, written as a row's is.
 @(private)
-call_branch :: proc "c" (data: rawptr, _: rawptr, _: u64, out: ^Raw_Tree) {
+call_branch :: proc "c" (data: rawptr, user: rawptr, _: u64, out: ^Raw_Tree) {
 	context = handler_context
+	// (A block would scope it: `context` set in one lasts to its end.)
+	context.user_ptr = user if user != nil else context.user_ptr
 	row_tree(proc(r: Row) -> Node {return (cast(proc() -> Node)r.data)()}, {data = data}, out)
 }
 @(private)
-call_case :: proc "c" (data: rawptr, _: rawptr, value: u64, out: ^Raw_Tree) {
+call_case :: proc "c" (data: rawptr, user: rawptr, value: u64, out: ^Raw_Tree) {
 	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
 	row_tree(proc(r: Row) -> Node {return (cast(proc(value: int) -> Node)r.data)(r.index)}, {index = int(i64(value)), data = data}, out)
 }
 
@@ -589,4 +621,95 @@ presence_enter :: proc(s: ^Presence_State) {
 	s.enter_timer = after(0, proc(s: ^Presence_State) {
 		release_animation(animate(fmt.tprintf("#%s", presence_id(s.entering)), s.p.enter, s.p.opts))
 	}, s)
+}
+
+// Themes, read, registered and followed (`set_theme`, `load_theme` and
+// `declare` are zgx.odin's).
+
+// Switches to `name` unless the app chose a theme: a default a reload
+// keeps (Luau's `ui.theme.default`).
+default_theme :: proc(name: string) -> bool {
+	return zgx_theme_default(current_runtime, raw_data(name), uint(len(name)))
+}
+// Registers the theme `json` holds (a theme file's JSON, or a VS Code
+// colour theme's): its name, made with `allocator`, or why not.
+register_theme :: proc(json: string, allocator := context.allocator) -> (name: string, ok: bool) {
+	said: string
+	ok = zgx_theme_register(current_runtime, raw_data(json), uint(len(json)), keep_why, &said, nil)
+	return strings.clone(said, allocator), ok
+}
+// Every theme's name, made with `allocator`.
+theme_names :: proc(allocator := context.allocator) -> []string {
+	Names :: struct {
+		out: [dynamic]string,
+	}
+	names := Names{out = make([dynamic]string, allocator)}
+	zgx_theme_names(current_runtime, proc "c" (data, _: rawptr, at: [^]u8, n: uint) {
+		context = handler_context
+		names := (^Names)(data)
+		append(&names.out, strings.clone(string(at[:n]), names.out.allocator))
+	}, &names, nil)
+	return names.out[:]
+}
+Theme_Kind :: enum u32 {
+	Dark,
+	Light,
+	High_Contrast,
+	High_Contrast_Light,
+}
+// The applied theme's name (made with `allocator`) and kind, followed: an
+// effect or computed reading them runs again as the theme changes.
+current_theme :: proc(allocator := context.temp_allocator) -> (name: string, kind: Theme_Kind) {
+	said: string
+	kind = Theme_Kind(zgx_theme_current(current_runtime, keep_why, &said, nil))
+	return strings.clone(said, allocator), kind
+}
+// Switches between `dark` and `light` as the system's appearance changes;
+// `follow_system_theme(nil)` stops.
+follow_system_theme :: proc(themes: Maybe([2]string)) {
+	pair, on := themes.?
+	if !on {
+		zgx_theme_follow_system(current_runtime, nil, 0, nil, 0)
+		return
+	}
+	zgx_theme_follow_system(current_runtime, raw_data(pair[0]), uint(len(pair[0])), raw_data(pair[1]), uint(len(pair[1])))
+}
+// What a token holds in the applied theme: a colour, a number, a font's
+// name or text (`string`), or shadows; nil where nothing sets it.
+Token_Value :: union {
+	Rgba,
+	f64,
+	string,
+	[]Shadow,
+}
+// Token `t`'s value, followed; strings and shadows made with `allocator`.
+token_value :: proc(t: Token, allocator := context.temp_allocator) -> Token_Value {
+	Got :: struct {
+		text:      string,
+		shadows:   []Shadow,
+		allocator: runtime.Allocator,
+	}
+	got := Got{allocator = allocator}
+	color: u32
+	number: f64
+	kind := zgx_theme_get(current_runtime, t.id, &color, &number, proc "c" (data, _: rawptr, at: [^]u8, n: uint) {
+		context = handler_context
+		got := (^Got)(data)
+		got.text = strings.clone(string(at[:n]), got.allocator)
+	}, proc "c" (data, _: rawptr, at: [^]Shadow, n: uint) {
+		context = handler_context
+		got := (^Got)(data)
+		got.shadows = slice.clone(at[:n], got.allocator)
+	}, &got, nil)
+	switch kind {
+	case 1:
+		return Rgba{color}
+	case 2:
+		return number
+	case 3, 5:
+		return got.text
+	case 4:
+		return got.shadows
+	}
+	return nil
 }

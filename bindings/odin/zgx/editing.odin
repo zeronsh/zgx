@@ -710,6 +710,10 @@ get_text :: proc(s: Text, allocator := context.temp_allocator) -> string {
 	return string(out)
 }
 set_text :: #force_inline proc(s: Text, v: string) {zgx_state_text_set(rawptr(s), raw_data(v), uint(len(v)))}
+// Adds `v` to the end of a long text state: its new value shares all but
+// its last chunk (a log, a reply streamed in), as Luau's `state:append` and
+// Rust's `Text::append` do.
+append_text :: #force_inline proc(s: Text, v: string) {zgx_state_text_append(rawptr(s), raw_data(v), uint(len(v)))}
 // An input's or text area's text, a long text's state: bound both ways.
 text_value :: proc(s: Text) -> Prop {
 	return {prop = EXTRA_INPUT_VALUE, tag = TAG_STATE_TEXT, a = u64(uintptr(s))}

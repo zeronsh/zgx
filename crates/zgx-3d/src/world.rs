@@ -224,6 +224,19 @@ impl Transmission {
         };
         self
     }
+    /// What it says: its factor, index of refraction, thickness, the
+    /// colour (linear) light falls to and over what distance (infinite:
+    /// none).
+    #[doc(hidden)]
+    pub fn values(&self) -> (f32, f32, f32, [f32; 3], f32) {
+        (
+            self.factor,
+            self.ior,
+            self.thickness,
+            self.attenuation,
+            self.distance,
+        )
+    }
     /// Its numbers, for a binding to be found by.
     pub(crate) fn numbers(&self) -> [u32; 7] {
         let [r, g, b] = self.attenuation.map(f32::to_bits);
@@ -254,6 +267,11 @@ impl Clearcoat {
     pub fn roughness(mut self, roughness: f32) -> Self {
         self.roughness = roughness.clamp(0., 1.);
         self
+    }
+    /// What it says: its factor and roughness.
+    #[doc(hidden)]
+    pub fn values(&self) -> (f32, f32) {
+        (self.factor, self.roughness)
     }
     /// Its numbers, for a binding to be found by.
     pub(crate) fn numbers(&self) -> [u32; 2] {
@@ -293,6 +311,11 @@ impl Specular {
     pub fn ior(mut self, ior: f32) -> Self {
         self.ior = ior.max(1.);
         self
+    }
+    /// What it says: its factor, colour (linear) and index of refraction.
+    #[doc(hidden)]
+    pub fn values(&self) -> (f32, [f32; 3], f32) {
+        (self.factor, self.color, self.ior)
     }
     /// How much it reflects facing it, by channel, before its factor
     /// (above 1 where its colour is: the shader clamps).

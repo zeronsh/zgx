@@ -47,6 +47,210 @@ pub unsafe extern "C" fn zgx_clipboard_write(at: *const u8, len: usize) -> bool 
     platform().is_some_and(|p| p.0.set_clipboard_text(text.to_owned()))
 }
 
+/// A bitmap later (a `zgx_bitmap_*`'s handle, the receiver's to release
+/// with `zgx_bitmap_release`), or null for none.
+pub type BitmapFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, bitmap: *const c_void);
+/// Whether something asked later went: told once.
+pub type DoneFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, ok: bool);
+
+/// The clipboard's HTML, its rich form (a browser's or a word processor's
+/// copy), lent to `f` for the call. False, and `f` not called, when it
+/// holds none.
+///
+/// # Safety
+/// As [`zgx_clipboard_read`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_clipboard_read_html(
+    f: TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    let Some(html) = platform().and_then(|p| p.0.clipboard_html()) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    unsafe { f(data, user, html.as_ptr(), html.len()) };
+    true
+}
+
+/// The text of the clipboard's MIME type `mime` (`len` bytes) of the app's
+/// own (a `zgx_clipboard_write_content`'s, or a web page's copy), lent to
+/// `f` for the call. False, and `f` not called, when it holds none.
+///
+/// # Safety
+/// `mime` is `len` bytes, live for the call; as [`zgx_clipboard_read`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_clipboard_read_type(
+    mime: *const u8,
+    len: usize,
+    f: TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(mime) = (unsafe { text(mime, len) }) else {
+        return false;
+    };
+    let Some(typed) = platform().and_then(|p| p.0.clipboard_typed(mime)) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    unsafe { f(data, user, typed.as_ptr(), typed.len()) };
+    true
+}
+
+/// What goes on the clipboard in one change: its text; its HTML, if
+/// `has_html`; `type_count` types of the app's own, pairs of MIME type and
+/// text; and an image, `image_len` bytes of a PNG (0 for none). Each lent
+/// for the call.
+#[repr(C)]
+pub struct RawClipboard {
+    pub text: RawStr,
+    pub html: RawStr,
+    pub has_html: bool,
+    pub types: *const RawStr,
+    pub type_count: usize,
+    pub image: *const u8,
+    pub image_len: usize,
+}
+
+/// Puts `content` on the clipboard in one change (Luau's
+/// `ui.clipboard.write { text, html, types, image }`): whether it took it.
+/// With an image, put off the thread as a platform pasting images decoded
+/// decodes it: whether it went is told to `done` (with `data` and `user`)
+/// once, the return saying whether it was asked (false for bytes that
+/// aren't a PNG's, or nothing shown yet). Without one, `done` isn't told.
+///
+/// # Safety
+/// `content`'s texts and bytes are as long as they say, live for the call;
+/// `done` may be called with `data` and `user` until it has been, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_clipboard_write_content(
+    content: *const RawClipboard,
+    done: Option<DoneFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let c = unsafe { &*content };
+    let lossy = |s: &RawStr| {
+        // SAFETY: the caller's.
+        String::from_utf8_lossy(unsafe { crate::bytes(s.at, s.len) }).into_owned()
+    };
+    let types = match c.type_count {
+        0 => Vec::new(),
+        // SAFETY: the caller's.
+        n => unsafe { std::slice::from_raw_parts(c.types, n * 2) }
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[mime, value]| (lossy(mime), lossy(value)))
+            .collect(),
+    };
+    let (text, html) = (lossy(&c.text), c.has_html.then(|| lossy(&c.html)));
+    let Some(platform) = platform() else {
+        return false;
+    };
+    if c.image_len == 0 {
+        return zgx::widgets::ClipboardContent { text, html, types }.write(&*platform.0);
+    }
+    // SAFETY: the caller's.
+    let png: std::sync::Arc<[u8]> = unsafe { crate::bytes(c.image, c.image_len) }.into();
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return false;
+    }
+    let wrote = platform
+        .0
+        .set_clipboard_typed_image(text, html, &types, png);
+    spawn(async move {
+        let ok = wrote.await;
+        if let Some(done) = done {
+            // SAFETY: the caller's.
+            unsafe { done(data, user, ok) };
+        }
+    });
+    true
+}
+
+/// Puts `text` on the clipboard with `html`, its rich form, where the
+/// platform takes both (Luau's `ui.clipboard.write_html`): whether it took
+/// them.
+///
+/// # Safety
+/// The texts are as long as they say, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_clipboard_write_html(text: RawStr, html: RawStr) -> bool {
+    // SAFETY: the caller's.
+    let (text, html) = unsafe {
+        (
+            crate::bytes(text.at, text.len),
+            crate::bytes(html.at, html.len),
+        )
+    };
+    let (text, html) = (String::from_utf8_lossy(text), String::from_utf8_lossy(html));
+    platform().is_some_and(|p| {
+        p.0.set_clipboard_rich_text(text.into_owned(), html.into_owned())
+    })
+}
+
+/// The clipboard's image (a screenshot, an image editor's copy), decoded
+/// off the thread: told to `f` (with `data` and `user`) once, null where it
+/// holds none.
+///
+/// # Safety
+/// `f` may be called with `data` and `user` until it has been, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_clipboard_read_image(
+    f: BitmapFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    let Some(platform) = platform() else {
+        // SAFETY: the caller's.
+        return unsafe { f(data, user, std::ptr::null()) };
+    };
+    let reading = platform.0.clipboard_image();
+    spawn(async move {
+        let bitmap = reading.await.map_or(std::ptr::null(), |image| {
+            std::sync::Arc::into_raw(std::sync::Arc::new(image))
+        });
+        // SAFETY: the caller's.
+        unsafe { f(data, user, bitmap.cast()) };
+    });
+}
+
+/// Puts `bitmap` (a `zgx_bitmap_*`'s, still the caller's) on the clipboard
+/// as the platform's apps paste images, encoded off the thread: whether it
+/// went told to `done` (with `data` and `user`) once.
+///
+/// # Safety
+/// `bitmap` is live for the call; `done` may be called with `data` and
+/// `user` until it has been, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_clipboard_write_image(
+    bitmap: *const c_void,
+    done: DoneFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's: a handle of the bitmap's, taken for the write.
+    let image = unsafe {
+        std::sync::Arc::increment_strong_count(bitmap.cast::<zgx::image::ImageData>());
+        std::sync::Arc::from_raw(bitmap.cast::<zgx::image::ImageData>())
+    };
+    let Some(platform) = platform() else {
+        // SAFETY: the caller's.
+        return unsafe { done(data, user, false) };
+    };
+    let wrote = platform.0.set_clipboard_image(image);
+    spawn(async move {
+        let ok = wrote.await;
+        // SAFETY: the caller's.
+        unsafe { done(data, user, ok) };
+    });
+}
+
 /// Opens a link (`len` bytes) in the system's browser, or what opens it;
 /// whether the system took it.
 ///

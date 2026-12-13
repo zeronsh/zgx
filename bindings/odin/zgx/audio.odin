@@ -14,6 +14,7 @@
 //	ui.bus_gain(ui.bus("music"), volume)            // a Num state, followed
 package zgx
 
+import "base:runtime"
 import "core:math"
 
 // zgx-audio's bounds: the most a voice's or a bus's gain can be (+18 dB),
@@ -87,6 +88,11 @@ audio_pull_fill :: proc "c" (p: Audio_Pull, out: []f32) -> bool {
 	return zgx_audio_pull_fill(rawptr(p), raw_data(out), uint(len(out)))
 }
 release_audio_pull :: proc(p: Audio_Pull) {zgx_audio_pull_release(rawptr(p))}
+// Whether the app's output should be running: false once the quiet after
+// the last sound has lasted, until a sound wakes it.
+audio_pull_running :: proc "c" (p: Audio_Pull) -> bool {return zgx_audio_pull_running(rawptr(p))}
+// The app's output now runs at `rate` frames a second (its device changed).
+audio_pull_set_rate :: proc "c" (p: Audio_Pull, rate: u32) {zgx_audio_pull_set_rate(rawptr(p), rate)}
 
 // Lets go of the thread's engine, if it isn't an app's: what plays stops.
 audio_end :: proc() {zgx_audio_end()}
@@ -101,6 +107,21 @@ audio_prewarm :: proc() {zgx_audio_prewarm()}
 // Whether interface sounds (the `ui` bus) play: the user's setting,
 // followed in a computed value or an effect.
 ui_sounds_enabled :: proc() -> bool {return zgx_audio_ui_sounds_enabled()}
+// Follows the user's interface-sound setting, as an app with its own
+// output passes it on (an app's window does on its own): off, the `ui` bus
+// is silent and every other plays on. False with no engine.
+set_ui_sounds :: proc(enabled: bool) -> bool {return zgx_audio_set_ui_sounds(enabled)}
+// The engine's frames a second (0 with none): `seconds * audio_rate()`
+// frames on its clock.
+audio_rate :: proc() -> u32 {return zgx_audio_rate()}
+// How many blocks took each number of microseconds to mix (the last
+// entry: that long or longer), since the engine was made.
+audio_block_times :: proc(allocator := context.temp_allocator) -> []u32 {
+	n := zgx_audio_block_times(nil, 0)
+	times := make([]u32, n, allocator)
+	zgx_audio_block_times(raw_data(times), n)
+	return times
+}
 
 // What the mixer has done: voices playing, stolen, plays never started,
 // plays and commands applied late, times a stream ran dry, streams open,
@@ -157,6 +178,12 @@ release_sound :: proc(s: Sound) {zgx_sound_release(rawptr(s))}
 sound_ready :: proc(s: Sound) -> bool {return zgx_sound_ready(rawptr(s))}
 // Its length in seconds once ready (else 0), followed.
 sound_duration :: proc(s: Sound) -> f64 {return zgx_sound_duration(rawptr(s))}
+// Its frames, channels and rate; not ok until it's decoded.
+sound_format :: proc(s: Sound) -> (frames: u64, channels, rate: u32, ok: bool) {
+	out: [3]u64
+	ok = zgx_sound_format(rawptr(s), &out)
+	return out[0], u32(out[1]), u32(out[2]), ok
+}
 // Why it couldn't be loaded, followed: not ok while it could.
 sound_error :: proc(s: Sound, allocator := context.temp_allocator) -> (why: string, ok: bool) {
 	into := Read_Into{allocator = allocator}
@@ -212,7 +239,9 @@ choose_sound :: proc(choose: proc() -> Maybe(Sound_With)) -> Arg {
 // plays; starting `at` a time on `audio_now`'s clock (on that frame);
 // looping, between `loop_start` and `loop_end` seconds into it (`loop_end`
 // 0: the whole); kept over lower `priority` when every voice plays; faded
-// in over `fade_in` seconds.
+// in over `fade_in` seconds; through its own low-pass at `cutoff` Hz (0:
+// none, `voice_cutoff`); started `offset` seconds into a sound (not
+// music); mixed into up to two more buses at their levels (`voice_send`).
 Play_Options :: struct {
 	bus:                  Bus,
 	gain, pan, pitch:     Audio_Num,
@@ -223,6 +252,14 @@ Play_Options :: struct {
 	fade_in:              f64,
 	fade_curve:           Curve,
 	law:                  Pan_Law,
+	cutoff:               f32,
+	offset:               f64,
+	sends:                [2]Audio_Send,
+}
+// A send: a voice mixed into `bus` too, at `level` (a gain).
+Audio_Send :: struct {
+	bus:   Bus,
+	level: f32,
 }
 @(private)
 Raw_Play :: struct {
@@ -234,6 +271,10 @@ Raw_Play :: struct {
 	law:                                Pan_Law,
 	priority:                           i8,
 	looping:                            bool,
+	cutoff:                             f32,
+	offset:                             f64,
+	send_buses:                         [2]rawptr,
+	send_levels:                        [2]f32,
 }
 @(private)
 audio_num :: proc(n: Audio_Num, default: f32) -> (f32, rawptr) {
@@ -255,6 +296,10 @@ raw_play :: proc(o: Play_Options) -> (r: Raw_Play) {
 	r.loop_start, r.loop_end = o.loop_start, o.loop_end
 	r.fade_in, r.fade_curve, r.law = o.fade_in, o.fade_curve, o.law
 	r.priority, r.looping = o.priority, o.loop
+	r.cutoff, r.offset = o.cutoff, o.offset
+	for send, i in o.sends {
+		r.send_buses[i], r.send_levels[i] = rawptr(send.bus), send.level
+	}
 	return
 }
 
@@ -300,6 +345,13 @@ voice_set :: proc(v: Voice, which: u32, n: Audio_Num, default: f32) {
 voice_gain :: proc(v: Voice, gain: Audio_Num) {voice_set(v, 0, gain, 1)}
 voice_pan :: proc(v: Voice, pan: Audio_Num) {voice_set(v, 1, pan, 0)}
 voice_pitch :: proc(v: Voice, pitch: Audio_Num) {voice_set(v, 2, pitch, 1)}
+// Its own low-pass's cutoff in Hz (12 dB an octave; 20 000: none): for
+// what's between a sound and its listener, a wall or the air.
+voice_cutoff :: proc(v: Voice, hz: Audio_Num) {voice_set(v, 3, hz, 20_000)}
+// Mixes it into `bus` too, at `level` (a gain) over `seconds`: a send, to
+// a bus with a reverb or a binaural effect. Two buses at most: a third is
+// refused until one is brought to 0, which takes it away.
+voice_send :: proc(v: Voice, b: Bus, level: f32, seconds: f64 = 0) {zgx_voice_send(rawptr(v), rawptr(b), level, seconds)}
 // Fades it out (and stops it) while `to`, started silent (gain 0), comes
 // up to `gain`, along equal-power curves.
 voice_crossfade :: proc(v, to: Voice, seconds: f64, gain: f32 = 1) {
@@ -498,6 +550,8 @@ Custom_Effect :: struct {
 	data:       rawptr,
 	// Called once the effect is gone, on the app's thread.
 	free:       proc "c" (data, user: rawptr),
+	// A bus whose level it's given each block (`effect_side_chain`).
+	side:       Bus,
 }
 @(private)
 Raw_Effect_Parameter :: struct {
@@ -514,6 +568,7 @@ Raw_Custom_Effect :: struct {
 	tail:       Effect_Tail,
 	data, user: rawptr,
 	free:       proc "c" (data, user: rawptr),
+	side:       rawptr,
 }
 // Puts the app's effect on the bus: it, or nil.
 bus_add_custom_effect :: proc(b: Bus, e: Custom_Effect) -> Audio_Effect {
@@ -521,7 +576,7 @@ bus_add_custom_effect :: proc(b: Bus, e: Custom_Effect) -> Audio_Effect {
 	for p, i in e.parameters {
 		params[i] = {raw_str(p.name), p.default, p.min, p.max, p.wraps}
 	}
-	r := Raw_Custom_Effect{raw_data(params), uint(len(params)), e.prepare, e.process, e.tail, e.data, nil, e.free}
+	r := Raw_Custom_Effect{raw_data(params), uint(len(params)), e.prepare, e.process, e.tail, e.data, nil, e.free, rawptr(e.side)}
 	return Audio_Effect(zgx_bus_add_custom_effect(rawptr(b), &r))
 }
 // Parameter `index`'s value for the block's first frame, smoothed.
@@ -535,6 +590,41 @@ effect_block :: proc "c" (ctx: rawptr) -> (time: u64, frames: int, rate: u32) {
 	out: [3]u64
 	zgx_effect_context_block(ctx, &out)
 	return out[0], int(out[1]), u32(out[2])
+}
+// The level of the bus the effect was given as its side chain over the
+// block before (the root of its mean square); not ok without one.
+effect_side_chain :: proc "c" (ctx: rawptr) -> (level: f32, ok: bool) {
+	level = zgx_effect_context_side_chain(ctx)
+	return level, level == level
+}
+
+// Sound in two ears.
+
+// A set of head-related impulse responses (a SOFA file's, read by the
+// app): directions (unit vectors, y up, -z ahead, x right) and each one's
+// left and right responses, `len(left) / len(directions)` samples each,
+// direction by direction, at `rate` (copied); why not, if they aren't one.
+Hrtf_Set :: distinct rawptr
+hrtf_set :: proc(rate: u32, directions: [][3]f32, left, right: []f32, allocator := context.temp_allocator) -> (set: Hrtf_Set, error: string) {
+	into := Read_Into{allocator = allocator}
+	n := len(directions)
+	taps := n > 0 && len(left) == len(right) ? len(left) / n : 0
+	set = Hrtf_Set(zgx_hrtf_set_new(rate, raw_data(directions), uint(n), raw_data(left), raw_data(right), uint(taps), read_into, &into, nil))
+	return set, into.text
+}
+// Lets go of it: effects made with it keep it.
+release_hrtf_set :: proc(set: Hrtf_Set) {zgx_hrtf_set_release(rawptr(set))}
+// Puts the bus's sound in two ears, from `azimuth` degrees (-180 to 180,
+// 0 ahead, 90 right) and `elevation` (-90 to 90), each a number or a Num
+// state followed, through `set` (nil: a spherical head, a head's size and
+// shadow without outer ears): the effect, whose parameters are `azimuth`
+// and `elevation`; or nil. Send voices to its bus (`voice_send`).
+bus_add_binaural :: proc(b: Bus, azimuth: Audio_Num = nil, elevation: Audio_Num = nil, set: Hrtf_Set = nil) -> Audio_Effect {
+	given := [2]Audio_Num{azimuth, elevation}
+	values: [2]f32
+	states: [2]rawptr
+	raw_values(given[:], values[:], states[:])
+	return Audio_Effect(zgx_bus_add_binaural(rawptr(b), rawptr(set), &values, &states))
 }
 
 // WAV files.
@@ -550,4 +640,29 @@ wav_write :: proc(path: string, samples: []f32, channels: u32 = 2, rate: u32 = 4
 	into := Read_Into{allocator = allocator}
 	ok = zgx_wav_write(raw_data(path), uint(len(path)), raw_data(samples), uint(len(samples)), channels, rate, u32(encoding), read_into, &into, nil)
 	return into.text, ok
+}
+// A WAV file's bytes read (8, 16, 24 or 32-bit PCM, or 32 or 64-bit float):
+// its samples, `channels` interleaved, at `rate`; why not, if they aren't
+// one.
+wav_read :: proc(bytes: []u8, allocator := context.allocator) -> (samples: []f32, channels, rate: u32, error: string) {
+	Read :: struct {
+		samples:        []f32,
+		channels, rate: u32,
+		error:          Read_Into,
+		allocator:      runtime.Allocator,
+	}
+	read := Read{error = {allocator = allocator}, allocator = allocator}
+	took :: proc "c" (data, _: rawptr, at: [^]f32, len: uint, channels, rate: u32) {
+		r := (^Read)(data)
+		context = handler_context
+		r.samples = make([]f32, int(len), r.allocator)
+		copy(r.samples, at[:len])
+		r.channels, r.rate = channels, rate
+	}
+	failed :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+		r := (^Read)(data)
+		read_into(&r.error, nil, at, len)
+	}
+	zgx_wav_read(raw_data(bytes), uint(len(bytes)), took, failed, &read, nil)
+	return read.samples, read.channels, read.rate, read.error.text
 }

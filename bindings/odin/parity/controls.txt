@@ -95,11 +95,17 @@ rust:zgx::compose::radio_group        radio_group
 rust:zgx::compose::slider             slider
 rust:zgx_components::CloseTab         Tabs
 rust:zgx_components::ComboItem        combo_item
+rust:zgx_components::ComboItem::detail       combo_item.detail
+rust:zgx_components::ComboItem::new          combo_item
 rust:zgx_components::ComboboxOptions  combobox
 rust:zgx_components::MoveTab          Tabs
 rust:zgx_components::SelectOption     option_label
+rust:zgx_components::SelectOption::disabled  select_option.disabled
+rust:zgx_components::SelectOption::new       select_option
 rust:zgx_components::StepperOptions   stepper
 rust:zgx_components::Tab              Tab
+rust:zgx_components::Tab::closable           Tab.closable
+rust:zgx_components::Tab::new                Tab
 rust:zgx_components::TabsMore         Tabs
 rust:zgx_components::TabsOptions      Tabs
 rust:zgx_components::TearOffTab       Tabs

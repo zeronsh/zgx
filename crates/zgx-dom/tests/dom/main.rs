@@ -49,6 +49,9 @@ mod dom;
 #[path = "../events.rs"]
 mod events;
 #[cfg(target_arch = "wasm32")]
+#[path = "../faces.rs"]
+mod faces;
+#[cfg(target_arch = "wasm32")]
 #[path = "../focus.rs"]
 mod focus;
 #[cfg(target_arch = "wasm32")]
@@ -57,6 +60,9 @@ mod lists;
 #[cfg(target_arch = "wasm32")]
 #[path = "../overlays.rs"]
 mod overlays;
+#[cfg(target_arch = "wasm32")]
+#[path = "../paint.rs"]
+mod paint;
 #[cfg(target_arch = "wasm32")]
 #[path = "../pixel_snap.rs"]
 mod pixel_snap;

@@ -110,6 +110,57 @@ dates_and_times_show_their_values :: proc(t: ^testing.T) {
 	testing.expect(t, !ui.is_leap_year(2026))
 }
 
+@(test)
+dates_and_times_count_as_the_calendar_does :: proc(t: ^testing.T) {
+	d, ok := ui.date_parse(" 2026-10-23 ")
+	testing.expect(t, ok)
+	testing.expect_value(t, d, ui.Date{2026, 10, 23})
+	testing.expect_value(t, ui.date_string(d), "2026-10-23")
+	_, ok = ui.date(2026, 2, 29)
+	testing.expect(t, !ok)
+	_, ok = ui.date_parse("2026-13-01")
+	testing.expect(t, !ok)
+	_, ok = ui.date_parse("2026-10")
+	testing.expect(t, !ok)
+	// Days from 1 January 1970, either way.
+	testing.expect_value(t, ui.date_days({1970, 1, 1}), 0)
+	testing.expect_value(t, ui.date_days({1969, 12, 31}), -1)
+	testing.expect_value(t, ui.date_days(d), 20_749)
+	testing.expect_value(t, ui.date_from_days(20_749), d)
+	testing.expect_value(t, ui.date_from_days(-719_528), ui.Date{0, 1, 1})
+	testing.expect_value(t, ui.date_weekday(d), 5)
+	testing.expect_value(t, ui.date_weekday({1969, 12, 28}), 0)
+	testing.expect_value(t, ui.date_add_days(d, 10), ui.Date{2026, 11, 2})
+	testing.expect_value(t, ui.date_add_days(d, -300), ui.Date{2025, 12, 27})
+	// A month on keeps the day, or the month's last.
+	testing.expect_value(t, ui.date_add_months({2026, 1, 31}, 1), ui.Date{2026, 2, 28})
+	testing.expect_value(t, ui.date_add_months({2026, 1, 31}, -2), ui.Date{2025, 11, 30})
+	testing.expect_value(t, ui.date_add_months({2028, 3, 31}, -1), ui.Date{2028, 2, 29})
+	testing.expect_value(t, ui.date_first_of_month(d), ui.Date{2026, 10, 1})
+	testing.expect_value(t, ui.date_clamp(d, ui.Date{2026, 11, 1}), ui.Date{2026, 11, 1})
+	testing.expect_value(t, ui.date_clamp(d, nil, ui.Date{2026, 1, 1}), ui.Date{2026, 1, 1})
+	testing.expect_value(t, ui.date_clamp(d), d)
+	today := ui.date_today()
+	_, ok = ui.date(today.year, today.month, today.day)
+	testing.expect(t, ok && today.year >= 2026)
+
+	at, at_ok := ui.time_of_day_parse("9:05")
+	testing.expect(t, at_ok)
+	testing.expect_value(t, at, ui.Time_Of_Day{9, 5})
+	testing.expect_value(t, ui.time_of_day_string(at), "09:05")
+	_, at_ok = ui.time_of_day_parse("24:00")
+	testing.expect(t, !at_ok)
+	_, at_ok = ui.time_of_day_parse("0930")
+	testing.expect(t, !at_ok)
+	_, at_ok = ui.time_of_day(23, 60)
+	testing.expect(t, !at_ok)
+	now := ui.time_of_day_now()
+	_, at_ok = ui.time_of_day(now.hour, now.minute)
+	testing.expect(t, at_ok)
+	// Local time is UTC moved by the offset.
+	testing.expect(t, abs(ui.local_seconds() - (i64(ui.now() / 1000) + i64(ui.utc_offset()))) <= 2)
+}
+
 ran_command: string
 run_command :: proc(id: string) {ran_command = strings.clone(id, context.temp_allocator)}
 
@@ -223,4 +274,49 @@ the_apps_commands_run_and_show_in_a_palette :: proc(t: ^testing.T) {
 	testing.expect(t, saved)
 	testing.expect(t, ui.remove_command("save"))
 	testing.expect(t, !ui.run_command("save"))
+}
+
+// One set of procs for two trees and two grids, each told which by its
+// `data` (`context.user_ptr`).
+Folder :: struct {
+	name:   string,
+	opened: string,
+}
+folder_items :: proc(parent: string) -> Maybe([]ui.Tree_Item) {
+	f := (^Folder)(context.user_ptr)
+	if parent != "" {return []ui.Tree_Item{}}
+	items := make([]ui.Tree_Item, 1, context.temp_allocator)
+	items[0] = {id = f.name, label = strings.concatenate({f.name, " root"}, context.temp_allocator), parent = true}
+	return items
+}
+folder_opened :: proc(id: string) {(^Folder)(context.user_ptr).opened = strings.clone(id, context.temp_allocator)}
+folder_cell :: proc(row: int, column: string) -> string {
+	return strings.concatenate({(^Folder)(context.user_ptr).name, " cell"}, context.temp_allocator)
+}
+folder_branch :: proc() -> ui.Node {
+	return ui.text({strings.concatenate({(^Folder)(context.user_ptr).name, " shown"}, context.temp_allocator)})
+}
+
+@(test)
+components_sharing_procs_are_told_apart_by_their_data :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	left, right := Folder{name = "left"}, Folder{name = "right"}
+	open_left, open_right := ui.state(""), ui.state("")
+	rows := ui.state(1)
+	shown := ui.state(true)
+	ui.mount(h, ui.column({
+		ui.tree({children = folder_items, open = open_left, value = ui.state(""), on_open = folder_opened, data = &left}),
+		ui.tree({children = folder_items, open = open_right, value = ui.state(""), on_open = folder_opened, data = &right}),
+		ui.data_grid({columns = {{id = "a"}}, rows = rows, cell = folder_cell, data = &left}, {ui.w(200), ui.h(80)}),
+		ui.data_grid({columns = {{id = "a"}}, rows = rows, cell = folder_cell, data = &right}, {ui.w(200), ui.h(80)}),
+		ui.show(shown, folder_branch, nil, &left),
+		ui.disclosure(shown, ui.text({"more"}), folder_branch, nil, &right),
+	}))
+	for want in ([]string{"left root", "right root", "left cell", "right cell", "left shown", "right shown"}) {
+		testing.expectf(t, ui.has_text(h, want), "%q shown", want)
+	}
+	ui.set_lines(open_right, {"right"})
+	testing.expect_value(t, right.opened, "right")
+	testing.expect_value(t, left.opened, "")
 }

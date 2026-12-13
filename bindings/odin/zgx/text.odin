@@ -226,6 +226,19 @@ load_font :: proc(bytes: []u8, allocator := context.allocator) -> (families: []s
 	}
 	return f.names[:], ""
 }
+// `load_font`, the families `bytes` holds shaped with it in place of the
+// font they had (one loaded before, or the system's): every window's text
+// measures, lays out and draws again. A family not had before is added.
+replace_font :: proc(bytes: []u8, allocator := context.allocator) -> (families: []string, why: string) {
+	f := Families {
+		names = make([dynamic]string, allocator),
+	}
+	if !zgx_replace_font(raw_data(bytes), uint(len(bytes)), call_family, call_family_why, &f, nil) {
+		delete(f.names)
+		return nil, f.why
+	}
+	return f.names[:], ""
+}
 // The points `text` takes, as the app lays it out, without mounting
 // anything (as `ui.canvas_measure_text`; `style.width` wraps it).
 measure_text :: proc(text: string, style := Text_Style{size = 14}) -> (w, h: f32) {
@@ -383,6 +396,52 @@ locale :: proc(allocator := context.temp_allocator) -> (current: string, ok: boo
 	ok = zgx_locale_current(read_into, &into, nil)
 	return into.text, ok
 }
+Locale_Direction :: enum u32 {
+	Ltr,
+	Rtl,
+}
+// The way the locale shown runs (followed): right to left for Arabic or
+// Hebrew; left to right with no catalog loaded.
+locale_direction :: proc() -> Locale_Direction {return Locale_Direction(zgx_locale_direction())}
+// The locales the app has, the source first, made with `allocator`; none
+// with no catalog loaded.
+locales :: proc(allocator := context.allocator) -> []string {
+	Found :: struct {
+		out: [dynamic]string,
+	}
+	found := Found{out = make([dynamic]string, allocator)}
+	zgx_locales(proc "c" (data, _: rawptr, at: [^]u8, n: uint) {
+		context = handler_context
+		found := (^Found)(data)
+		append(&found.out, strings.clone(string(at[:n]), found.out.allocator))
+	}, &found, nil)
+	return found.out[:]
+}
+
+// The window's text selection (its selectable text's, not a field's: that
+// is `selection`), as its menus copy it (Luau's `ui.text_selection`).
+
+// The selected text as a copy puts it on the clipboard, plain (made with
+// `allocator`); not ok with nothing selected.
+selected_text :: proc(w: Window_Id = 0, allocator := context.temp_allocator) -> (text: string, ok: bool) {
+	into := Read_Into{allocator = allocator}
+	ok = zgx_window_selected_text(win_of(w), false, read_into, &into, nil)
+	return into.text, ok
+}
+// The selected text as HTML, for pasting into rich text.
+selected_html :: proc(w: Window_Id = 0, allocator := context.temp_allocator) -> (html: string, ok: bool) {
+	into := Read_Into{allocator = allocator}
+	ok = zgx_window_selected_text(win_of(w), true, read_into, &into, nil)
+	return into.text, ok
+}
+// Clears the window's text selection.
+clear_text_selection :: proc(w: Window_Id = 0) {zgx_window_selection(win_of(w), false)}
+// Shows the platform's definition of the selected word over it (Look Up on
+// macOS); false where the platform has none.
+look_up_selection :: proc(w: Window_Id = 0) -> bool {return zgx_window_selection(win_of(w), true)}
+// Selects all of the selectable text holding `r`'s element; false where
+// none holds it.
+select_all_text :: proc(r: Ref) -> bool {return zgx_ref_select_all_text(rawptr(r))}
 
 // A copy out of a selectable region, heard whole: what `on_selection_copy`
 // is given, lent for the call (Luau's `on_copy` request).
@@ -415,8 +474,7 @@ Raw_Selection_Copy :: struct {
 	rows_len:   uint,
 }
 @(private)
-call_selection_copy :: proc "c" (data, _: rawptr, r: ^Raw_Selection_Copy, out: rawptr) -> bool {
-	context = handler_context
+selection_copy_of :: proc(r: ^Raw_Selection_Copy) -> Selection_Copy {
 	lent :: proc(s: Raw_Str) -> string {return string(s.at[:s.len])}
 	leaves := make([]string, r.leaves_len, context.temp_allocator)
 	for &leaf, i in leaves {leaf = lent(r.leaves[i])}
@@ -425,8 +483,20 @@ call_selection_copy :: proc "c" (data, _: rawptr, r: ^Raw_Selection_Copy, out: r
 		raw := r.rows[i]
 		row = {lent(raw.list), int(raw.first), int(raw.last)}
 	}
-	request := Selection_Copy{lent(r.text), lent(r.html), leaves, rows}
-	t, h, ok := (cast(proc(_: Selection_Copy) -> (string, string, bool))data)(request)
+	return {lent(r.text), lent(r.html), leaves, rows}
+}
+@(private)
+call_selection_copy_content :: proc "c" (data, _: rawptr, r: ^Raw_Selection_Copy, out: rawptr) -> bool {
+	context = handler_context
+	c, ok := (cast(proc(_: Selection_Copy) -> (Clipboard_Content, bool))data)(selection_copy_of(r))
+	if !ok {return false}
+	copy_answered(out, c)
+	return true
+}
+@(private)
+call_selection_copy :: proc "c" (data, _: rawptr, r: ^Raw_Selection_Copy, out: rawptr) -> bool {
+	context = handler_context
+	t, h, ok := (cast(proc(_: Selection_Copy) -> (string, string, bool))data)(selection_copy_of(r))
 	if !ok {return false}
 	zgx_copy_answer(out, raw_str(t), raw_str(h), len(h) > 0)
 	return true
@@ -440,10 +510,34 @@ call_selection_copy :: proc "c" (data, _: rawptr, r: ^Raw_Selection_Copy, out: r
 //		if len(c.leaves) == 0 || c.leaves[0] != "q1" {return "", "", false}
 //		return strings.concatenate({c.text, " (Darwin)"}, context.temp_allocator), "", true
 //	})
-on_selection_copy :: proc(f: proc(c: Selection_Copy) -> (text, html: string, ok: bool)) -> Prop {
+//
+// Answering with a `Clipboard_Content`, types of the app's own go beside
+// the text and HTML.
+on_selection_copy :: proc {
+	on_selection_copy_text,
+	on_selection_copy_content,
+}
+on_selection_copy_text :: proc(f: proc(c: Selection_Copy) -> (text, html: string, ok: bool)) -> Prop {
 	// The ids its leaves are in: found from the tree this prop is in on.
 	ids_on()
 	return drag_prop(EXTRA_ON_SELECTION_COPY, rawptr(call_selection_copy), rawptr(f))
+}
+on_selection_copy_content :: proc(f: proc(c: Selection_Copy) -> (out: Clipboard_Content, ok: bool)) -> Prop {
+	ids_on()
+	return drag_prop(EXTRA_ON_SELECTION_COPY, rawptr(call_selection_copy_content), rawptr(f))
+}
+
+@(private)
+call_link_open :: proc "c" (data, _: rawptr, url: Raw_Str) -> bool {
+	context = handler_context
+	return (cast(proc(url: string) -> bool)data)(string(url.at[:url.len]))
+}
+// Asked before a link in the element's text opens (a click on an `href`,
+// the Open Link menu item), told the URL: false leaves it unopened (the
+// app opens it in its own view, or not at all). A guard further out is
+// asked too: both must let it.
+on_link_open :: proc(f: proc(url: string) -> bool) -> Prop {
+	return drag_prop(EXTRA_ON_LINK_OPEN, rawptr(call_link_open), rawptr(f))
 }
 // Selects all of the selectable region holding the text showing exactly
 // `text` and copies it, as a person's Select All and copy do (its copy
@@ -512,6 +606,11 @@ Markdown_Block_Kind :: enum {
 	Table,
 	// A picture on a line of its own: `src`, `alt`.
 	Image,
+	// Not parsed yet (`markdown_parse_lazy`): `hint` what it will be by
+	// its first token (`"p"`, `"h"`, `"code"`, `"ul"`…), `lines` how many,
+	// `from` and `to` its bytes in the text (from 1, inclusive), to stand
+	// in at about its size.
+	Pending,
 }
 Markdown_Block :: struct {
 	kind:   Markdown_Block_Kind,
@@ -539,6 +638,11 @@ Markdown_Block :: struct {
 	// A picture's source and alt text.
 	src:    string,
 	alt:    string,
+	// A pending block's.
+	hint:   string,
+	lines:  int,
+	from:   int,
+	to:     int,
 }
 @(private)
 markdown_flags :: proc(o: Markdown_Options) -> u32 {
@@ -563,6 +667,25 @@ markdown_parse :: proc(p: Markdown_Parser, text: string, allocator := context.al
 	into := Read_Into{allocator = context.temp_allocator}
 	zgx_markdown_parser_set(rawptr(p), raw_data(text), uint(len(text)), read_into, &into, nil)
 	return markdown_read(into.text, allocator)
+}
+// A text landing whole (a long reply loaded at once), as Luau's
+// `ui.markdown { key, lazy }`: one of `threshold` bytes or more comes back
+// at once, each block but the last `.Pending` until `markdown_parse_pending`
+// parses it; a shorter text, or one that extends the last, parses as
+// `markdown_parse` does.
+markdown_parse_lazy :: proc(p: Markdown_Parser, text: string, threshold := 4096, allocator := context.allocator) -> []Markdown_Block {
+	into := Read_Into{allocator = context.temp_allocator}
+	zgx_markdown_parser_set_lazy(rawptr(p), raw_data(text), uint(len(text)), uint(max(threshold, 0)), read_into, &into, nil)
+	return markdown_read(into.text, allocator)
+}
+// Parses about `budget` bytes of the pending blocks, block `first` (from
+// 1, as Luau's `first`; 0 for none) before the others, then from the end
+// back: the blocks now, and whether any are still pending. Called a frame
+// apart (`ui.every(8, …)`) until it says none are, as Luau's `lazy` does.
+markdown_parse_pending :: proc(p: Markdown_Parser, first := 0, budget := 8192, allocator := context.allocator) -> (blocks: []Markdown_Block, more: bool) {
+	into := Read_Into{allocator = context.temp_allocator}
+	more = zgx_markdown_parser_step(rawptr(p), uint(max(budget, 0)), i64(first - 1), read_into, &into, nil)
+	return markdown_read(into.text, allocator), more
 }
 release_markdown_parser :: proc(p: Markdown_Parser) {zgx_markdown_parser_free(rawptr(p))}
 
@@ -650,6 +773,9 @@ md_blocks :: proc(v: json.Value, allocator: runtime.Allocator) -> []Markdown_Blo
 			for a, i in align {b.align[i] = md_str(a, allocator)}
 		case "img":
 			b.kind, b.src, b.alt = .Image, md_str(o["src"], allocator), md_str(o["alt"], allocator)
+		case "pending":
+			b.kind, b.hint, b.lines = .Pending, md_str(o["hint"], allocator), md_int(o["lines"])
+			b.from, b.to = md_int(o["from"]), md_int(o["to"])
 		case:
 			continue
 		}

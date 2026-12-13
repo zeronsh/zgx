@@ -414,7 +414,9 @@ fn thousand_streaming_frames_keep_caches_bounded_and_reuse_vertices() {
         let c = gpu.debug_cache_stats();
         assert!(c.shaped_nodes <= 2);
         assert!(c.shaped_bytes <= 8 * 1024 * 1024);
-        assert_eq!(c.swash_images, 0);
+        // Glyphs' coverage kept for their other classes (white and red text
+        // on Windows and Linux: `text::glyph_coverage`), at most 1024.
+        assert!(c.swash_images <= 1024, "{} kept", c.swash_images);
         assert_eq!(c.swash_outlines, 0);
         assert!(
             c.vertex_buffers <= 4,
@@ -1835,16 +1837,17 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
     );
     let mut previous_extent = 0.;
     // The platform's thumb at rest, in a track at the content's edge (120):
-    // zgx's 6 across an 8 track and at least 24 long; GNOME's 8 across a 12
-    // track and at least 40; Windows' 6 across a 12 track and at least 30,
-    // between arrow buttons 12 long at each end. Each rounded, its ends 2 in.
-    // (track, across, least, arrows)
-    let (track, across, least, arrows) = if cfg!(target_os = "linux") {
-        (12, 8, 40, 0)
+    // zgx's 7 across an 11 track, 2 short of each end and at least 22 long
+    // (Chrome's on macOS), drawn whole; GNOME's 8 across a 12 track and at
+    // least 40; Windows' 6 across a 12 track and at least 30, between arrow
+    // buttons 12 long at each end. Each rounded; GNOME's and Windows' ends
+    // drawn 2 in. (track, across, least, arrows, ends, inset)
+    let (track, across, least, arrows, ends, inset) = if cfg!(target_os = "linux") {
+        (12, 8, 40, 0, 0, 2)
     } else if cfg!(windows) {
-        (12, 6, 30, 12)
+        (12, 6, 30, 12, 0, 2)
     } else {
-        (8, 6, 24, 0)
+        (11, 7, 22, 0, 2, 0)
     };
     let left = 120 - track + (track - across) / 2;
     for (position, height, shown) in [
@@ -1879,10 +1882,10 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
             .filter(|(_, row)| *row >= 8 + arrows && *row < 8 + 64 - arrows)
             .collect();
         if shown {
-            // Along the 64 the padding leaves (less its arrows), over the
-            // 336 it scrolls.
-            let along = 64 - 2 * arrows;
-            let y = 8 + arrows + ((along - least) as f32 * position / 336.) as usize;
+            // Along the 64 the padding leaves (less its arrows or ends),
+            // over the 336 it scrolls.
+            let along = 64 - 2 * (arrows + ends);
+            let y = 8 + arrows + ends + ((along - least) as f32 * position / 336.) as usize;
             assert!(
                 visible.contains(&(left + across / 2, y + least / 2)),
                 "thumb at {y}: {visible:?}"
@@ -1890,8 +1893,8 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
             assert!(
                 visible.iter().all(|(x, row)| *x >= left
                     && *x < left + across
-                    && *row >= y + 2
-                    && *row < y + least - 2),
+                    && *row >= y + inset
+                    && *row < y + least - inset),
                 "thumb at {y}: {visible:?}"
             );
         } else {
@@ -6559,6 +6562,60 @@ fn lines_running_past_a_clip_share_a_draw() {
     );
 }
 
+/// Lines whose ink reaches past their box where the clip they share has its
+/// edge (Instrument Serif's "j", 1.6 device pixels left of its line; Segoe
+/// UI's "4" on Windows) share a draw too: the clip cuts that ink as each
+/// line's own would.
+#[test]
+fn lines_inked_past_their_box_at_the_clip_edge_share_a_draw() {
+    let _gpu_fixture = gpu_fixture();
+    use zgx::{compose::prelude::*, widgets::Ui};
+    const SERIF: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/InstrumentSerif-Regular.ttf");
+    let render = |own_boxes: bool| {
+        let mut gpu = GpuRenderer::new(600, 400).unwrap();
+        gpu.set_scale_factor(2.);
+        zgx_gpu::text::FontData::new(SERIF)
+            .unwrap()
+            .install(&mut gpu.text_system().borrow_mut());
+        let mut ui = Ui::new(300., 200.);
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        let line = |i: usize| {
+            let text = text(format!("j{i} MWMWMWMWMWMWMWMWMWMWMWMWMWMW"))
+                .font_family("Instrument Serif")
+                .text_size(13.)
+                .text_wrap(false)
+                .text_color(rgb(0x202020));
+            match own_boxes {
+                true => row().w(100.3).h(16.).overflow_hidden().child(text),
+                false => row().h(16.).child(text),
+            }
+        };
+        let lines = column()
+            .w(100.3)
+            .h(160.)
+            .overflow_hidden()
+            .children((0..10).map(line));
+        ui.mount(div().size(300., 200.).bg(rgb(0xffffff)).child(lines));
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        let draws = gpu.render(&ui.scene.borrow(), &damage).unwrap().draw_calls;
+        (draws, gpu.readback().unwrap())
+    };
+    let (draws, shared) = render(false);
+    assert!(draws <= 4, "{draws} draw calls");
+    let (_, own) = render(true);
+    let differing = shared
+        .chunks(4)
+        .zip(own.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        differing, 0,
+        "{differing} pixels differ from lines cut alone"
+    );
+}
+
 /// Opaque rounded and bordered panels draw a flat interior with the basic
 /// shader and only their edge bands with the full one: the same bytes as one
 /// quad, at fractional positions and sizes, per-corner radii and any scale.
@@ -6772,8 +6829,28 @@ fn text_lands_on_whole_device_pixels() {
     };
     let on = draw(10., 10.);
     assert!(on.chunks(4).any(|p| p[3] == 255), "drawn");
-    assert!(on == draw(10.3, 10.3), "0.3 off draws as on the pixel");
-    assert!(draw(11., 11.) == draw(10.7, 10.7), "0.7 off as on the next");
+    // On macOS and Linux a text keeps its place along the line within the
+    // pixel, each glyph on the nearest quarter, as Chrome's there does: only
+    // its line snaps. Windows puts its glyphs on whole pixels below 2x.
+    #[cfg(windows)]
+    {
+        assert!(on == draw(10.3, 10.3), "0.3 off draws as on the pixel");
+        assert!(draw(11., 11.) == draw(10.7, 10.7), "0.7 off as on the next");
+    }
+    #[cfg(not(windows))]
+    {
+        assert!(on == draw(10., 10.3), "0.3 down draws as on the pixel");
+        assert!(draw(10., 11.) == draw(10., 10.7), "0.7 down as on the next");
+        assert!(on != draw(10.25, 10.), "a quarter along is drawn so");
+        // Each glyph on the quarter nearest its own place: a pixel along,
+        // the same picture a column on.
+        let next = draw(11., 10.);
+        let row = 80 * 4;
+        for y in 0..40 {
+            let (on, next) = (&on[y * row..][..row], &next[y * row..][..row]);
+            assert!(on[..row - 4] == next[4..], "a pixel along, row {y}");
+        }
+    }
 }
 
 /// A long text scrolled in a clipping view makes quads for the lines that
@@ -8073,4 +8150,233 @@ fn translucent_overlap_composites_as_a_group_and_apart_takes_no_layer() {
 /// The pixel at (`x`, `y`) of a 120-wide readback.
 fn at_of(p: &[u8], x: usize, y: usize) -> &[u8] {
     &p[(y * 120 + x) * 4..(y * 120 + x) * 4 + 4]
+}
+/// A field's line is its text's at the device scale (Chrome's rounding of a
+/// normal line there): its caret as tall, and the line centred from it.
+/// Given after the field draws, a new scale places it again.
+#[test]
+fn a_fields_line_is_its_texts_at_a_device_scale() {
+    let _gpu_fixture = gpu_fixture();
+    use zgx::{compose::prelude::*, widgets::Ui};
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+    // The caret's top and height, in device pixels, and the text's height.
+    let caret = |scale: f32, before: bool| -> (f32, f32, f32) {
+        let mut gpu = GpuRenderer::new((240. * scale) as u32, (56. * scale) as u32).unwrap();
+        gpu.set_scale_factor(scale);
+        zgx_gpu::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut gpu.text_system().borrow_mut());
+        let mut ui = Ui::new(240., 56.);
+        if before {
+            ui.scene.borrow_mut().set_pixel_scale(scale);
+        }
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        let handle = ui.mount(
+            column().size(240., 56.).child(
+                component(|cx| text_input("Name", cx.state("Retained views".to_string())))
+                    .absolute()
+                    .left(10.)
+                    .top(10.)
+                    .w(220.)
+                    .h(36.)
+                    .px(8.)
+                    .border(1.)
+                    .font_family("Geist")
+                    .text_size(16.)
+                    .id("field"),
+            ),
+        );
+        ui.prepare_frame();
+        let field = handle.find("field").expect("the field");
+        ui.input.focus(&ui.scene, Some(field));
+        if let Some(editor) = ui.focused_editor() {
+            editor.editor.borrow_mut().set_selection(14, 14);
+            editor.refresh();
+        }
+        ui.prepare_frame();
+        if !before {
+            ui.scene.borrow_mut().set_pixel_scale(scale);
+            ui.prepare_frame();
+        }
+        let editor = ui.focused_editor().expect("the field focused");
+        let s = ui.scene.borrow();
+        // Its text: the one text node in the field.
+        fn text_in(s: &Scene, id: NodeId) -> Option<NodeId> {
+            if matches!(s.kind(id), NodeKind::Text { .. }) {
+                return Some(id);
+            }
+            s.children(id).iter().find_map(|&child| text_in(s, child))
+        }
+        let text = text_in(&s, editor.node).expect("the field's text");
+        let (caret, text) = (s.bounds(editor.caret), s.bounds(text));
+        (caret.y * scale, caret.height * scale, text.height * scale)
+    };
+    // Chrome's lines of 16 px Geist: 21 device pixels at 1x, 26 at 1.25x,
+    // 31 at 1.5x, 36 at 1.75x and 41 at 2x (the field's was 21 points at
+    // each), centred in the field's 34 points from 11 down.
+    for before in [true, false] {
+        for (scale, top, height) in [
+            (1., 17.5, 21.),
+            (1.25, 22., 26.),
+            (1.5, 26.5, 31.),
+            (1.75, 31., 36.),
+            (2., 35.5, 41.),
+        ] {
+            let (at, tall, text) = caret(scale, before);
+            let case = format!("{scale}x, scale before mount {before}");
+            assert!((at - top).abs() < 1e-3, "caret top {at}, {case}");
+            assert!((tall - height).abs() < 1e-3, "caret height {tall}, {case}");
+            assert!((text - height).abs() < 1e-3, "text height {text}, {case}");
+        }
+    }
+}
+
+/// A line set as tall as its font's ascent and descent at 1x takes the
+/// leading Chrome gives it at a device scale: 22 px of Geist in a 28 px
+/// line is 44 and 13 device pixels in 56 at 2x, its baseline a pixel
+/// higher than a normal line's (which has no leading there).
+#[test]
+fn a_set_line_as_tall_as_its_font_at_1x_takes_its_leading_at_2x() {
+    let _gpu_fixture = gpu_fixture();
+    use zgx::{compose::prelude::*, widgets::Ui};
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+    let scale = 2.;
+    let (w, h) = (120 * 2, 40 * 2);
+    let mut gpu = GpuRenderer::new(w as u32, h as u32).unwrap();
+    gpu.set_scale_factor(scale);
+    zgx_gpu::text::FontData::new(GEIST)
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
+    let mut ui = Ui::new(120., 40.);
+    ui.scene.borrow_mut().set_pixel_scale(scale);
+    gpu.install_text(&mut ui.scene.borrow_mut());
+    let figure = |set: bool| {
+        let line = text("H")
+            .font_family("Geist")
+            .text_size(22.)
+            .text_color(rgb(0x000000));
+        if set { line.line_height(28.) } else { line }
+    };
+    ui.mount(
+        row()
+            .size(120., 40.)
+            .bg(rgb(0xffffff))
+            .items_start()
+            .child(figure(true))
+            .child(div().w(20.).h(1.))
+            .child(figure(false)),
+    );
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let pixels = gpu.readback().unwrap();
+    // The last dark row of each "H": its baseline's.
+    let foot = |from: usize, to: usize| {
+        (0..h)
+            .filter(|y| {
+                (from..to).any(|x| {
+                    let at = (y * w + x) * 4;
+                    u32::from(pixels[at]) < 128
+                })
+            })
+            .max()
+            .expect("an H drawn")
+    };
+    let (set, normal) = (foot(0, 40), foot(80, 160));
+    assert_eq!(set + 1, normal, "the set line's H a device pixel higher");
+}
+/// A text whose place layout's float sums leave a hair short of a half
+/// device pixel (394.49997 for 394.5 at 1.75x, a table's row in a
+/// dashboard) is drawn where it is at the half: Chrome's LayoutUnit holds
+/// the half exactly and rounds it up, so its rows went a pixel higher.
+#[test]
+fn a_text_a_floats_error_short_of_a_half_pixel_rounds_as_the_half() {
+    let _gpu_fixture = gpu_fixture();
+    let scale = 1.75;
+    // 6 is 10.5 device pixels at 1.75x; the float before it 10.499999.
+    let render = |y: f32| {
+        let mut gpu = GpuRenderer::new(175, 70).unwrap();
+        gpu.set_scale_factor(scale);
+        let mut scene = Scene::new(100., 40.);
+        scene.set_pixel_scale(scale);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        scene.append(
+            scene.root(),
+            NodeKind::Rect(Color(255, 255, 255, 255)),
+            fixed(100., 40.),
+        );
+        let text = scene.append(
+            scene.root(),
+            NodeKind::Text {
+                text: "Hxg".into(),
+                color: Color(0, 0, 0, 255),
+                font_size: 14.,
+            },
+            fixed(100., 24.),
+        );
+        scene.set_transform(text, Transform { x: 4., y });
+        scene.flush();
+        gpu.render(&scene, &[Rect::new(0., 0., 100., 40.)]).unwrap();
+        gpu.readback().unwrap()
+    };
+    let half = render(6.);
+    assert!(half.as_chunks::<4>().0.iter().any(|p| p[0] < 100));
+    let short = render(f32::from_bits(6f32.to_bits() - 1));
+    assert!(short == half, "a hair short of the half draws elsewhere");
+}
+
+/// A text's lines are rounded to device pixels once, with its box's place,
+/// as Chrome rounds a line's place on the page: 18 px lines at 1.25x are
+/// 22.5 device pixels apart, so a paragraph moved half a device pixel down
+/// draws its first line a pixel lower and its second where it was (zgx
+/// rounded the box and each line apart, and moved both).
+#[test]
+fn a_texts_lines_round_once_with_its_place() {
+    let _gpu_fixture = gpu_fixture();
+    use zgx::{compose::prelude::*, widgets::Ui};
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+    let scale = 1.25;
+    let (w, h) = (100, 75);
+    let tops = |down: f32| {
+        let mut gpu = GpuRenderer::new(w as u32, h as u32).unwrap();
+        gpu.set_scale_factor(scale);
+        zgx_gpu::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut gpu.text_system().borrow_mut());
+        let mut ui = Ui::new(80., 60.);
+        ui.scene.borrow_mut().set_pixel_scale(scale);
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        ui.mount(
+            column()
+                .size(80., 60.)
+                .bg(rgb(0xffffff))
+                .child(div().w(1.).h(4. + down))
+                .child(
+                    text("H\nH")
+                        .font_family("Geist")
+                        .text_size(14.)
+                        .line_height(18.)
+                        .text_color(rgb(0x000000)),
+                ),
+        );
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let dark = |y: usize| (0..w).any(|x| pixels[(y * w + x) * 4] < 128);
+        // The top row of each line's "H".
+        let rows: Vec<usize> = (0..h)
+            .filter(|&y| dark(y) && (y == 0 || !dark(y - 1)))
+            .collect();
+        assert_eq!(rows.len(), 2, "two lines drawn at {down}: {rows:?}");
+        (rows[0], rows[1])
+    };
+    // 4 is 5 device pixels; 4.4, 5.5.
+    let (first, second) = tops(0.);
+    let (first_down, second_down) = tops(0.4);
+    assert_eq!(first_down, first + 1, "the first line a pixel lower");
+    assert_eq!(second_down, second, "the second line where it was");
 }
