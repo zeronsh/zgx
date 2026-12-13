@@ -9,6 +9,8 @@ name: AT-SPI survey (Linux)
 # only on a survey that couldn't run.
 on:
   workflow_dispatch:
+  push:
+    branches: [a11y-list-native-survey]
 permissions:
   contents: read
 env:
@@ -37,6 +39,11 @@ jobs:
           token: ${{ secrets.ZGX_CACHE_RO_TOKEN }}
           prefix: u26
       - run: cargo build -p zgx-desktop --example atspi_text --locked
+      - name: Checks (scratch)
+        run: |
+          cargo test -p zgx-desktop --lib --locked -- atspi_tests list_items
+          cargo clippy -p zgx-desktop --all-targets --locked -- -D warnings
+          python3 scripts/atspi_text_smoke.py target/debug/examples/atspi_text --output "$RUNNER_TEMP/survey/smoke" --only list || echo "smoke failed: $?"
       - name: Surveys
         run: |
           out="$RUNNER_TEMP/survey"
