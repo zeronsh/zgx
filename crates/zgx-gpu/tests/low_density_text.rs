@@ -123,14 +123,13 @@ fn a_glyph_keeps_its_quarter_pixel_place_at_1x() {
 }
 
 /// A text keeps the place within its pixel of the box it lies in at 1.25x,
-/// as Chrome's does on macOS and Windows: a box moved along a quarter of a
-/// device pixel at a time moves its ink a quarter at a time. On Windows
+/// as Chrome's does: a box moved along a quarter of a device pixel at a time
+/// moves its ink a quarter at a time (on Linux since #3038). On Windows
 /// every quarter moves it, by between a tenth and a half: DirectWrite draws
 /// the glyph anew at each place (at sixths of a pixel), so its ink's centre
 /// moves unevenly (0.35, 0.20, 0.31 and 0.14 on CI's WARP). A box 12.4 CSS
 /// pixels in lies 15.5 device pixels in at 1.25x; rounded to 16, every glyph
 /// in it drew half a pixel right of Chrome's, and the ink moved 0, 1, 0, 0.
-/// On Linux text starts on a whole pixel.
 #[test]
 fn a_text_keeps_its_boxs_place_within_a_pixel_at_1_25x() {
     use zgx::text_layout::FontStyle;
@@ -191,18 +190,6 @@ fn a_text_keeps_its_boxs_place_within_a_pixel_at_1_25x() {
             }
         }
         centres.push(sum / ink);
-    }
-    if cfg!(target_os = "linux") {
-        let moved = centres[4] - centres[0];
-        assert!((moved - 1.).abs() < 0.06, "{centres:?}");
-        for pair in centres.windows(2) {
-            let moved = pair[1] - pair[0];
-            assert!(
-                moved.abs() < 0.06 || (moved - 1.).abs() < 0.06,
-                "{centres:?}"
-            );
-        }
-        return;
     }
     if cfg!(windows) {
         let moved = centres[4] - centres[0];
