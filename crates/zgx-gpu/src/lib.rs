@@ -1043,6 +1043,17 @@ struct QuadPipelines {
     /// the first is needed.
     warm: warm::Warming<warm::Quads>,
 }
+/// Shadow tiles a frame refused for want of credit (`retry_shadow_tile`).
+#[derive(Default)]
+struct ShadowTileRetry {
+    /// The frame `now` is of.
+    frame: u64,
+    /// Refused the frame before `frame`, and in `frame`.
+    last: Vec<u64>,
+    now: Vec<u64>,
+    /// What `frame`'s retried tiles may still take.
+    credit: u32,
+}
 /// The polyline strokes' module (draw.wgsl and polyline.wgsl), its layout
 /// (the quads' groups, and their points as group 2) and its pipeline into
 /// the retained target: made when a frame first draws one.
@@ -1105,7 +1116,9 @@ impl QuadPipelines {
             let device = &self.device;
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("polylines"),
-                source: wgpu::ShaderSource::Wgsl(polyline_source(self.areas).into()),
+                source: parsed_module(POLYLINE_MODULES[usize::from(self.areas)], || {
+                    polyline_source(self.areas).into()
+                }),
             });
             let points_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("polyline points"),
@@ -1888,7 +1901,10 @@ fn spans_cover(clip: Rect, rects: impl Iterator<Item = Rect>, scale: f32) -> boo
 /// not at all.
 /// `FINE`: in a layer rasterized finer than it shows, `fine` times
 /// (`GpuRenderer::fine`); the copy for every other text has no such code.
+/// `font` is plain text's, whose line height says whether its lines' heights
+/// were set (`text::sets_lines`); rich text's runs say it.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn glyphs_of<'a, const FINE: bool>(
     glyphs: Vec<Glyph>,
     runs: impl text::StrutRuns<'a>,
@@ -1897,7 +1913,14 @@ fn glyphs_of<'a, const FINE: bool>(
     scale: f32,
     fine: f32,
     color: Option<zgx::scene::Color>,
+    font: &zgx::text_layout::FontStyle,
 ) -> Vec<Glyph> {
+    // Lines whose heights were set (`text::sets_lines`): a rich paragraph's
+    // first run's, else the text's font's.
+    let set = match rich {
+        Some(rich) => text::rich_sets_lines(rich),
+        None => text::sets_lines(font),
+    };
     match rich {
         // Glyphs come mostly in their run's order: the run of the last one
         // is tried first, and searched for (`run_at`) only when it isn't
@@ -1909,7 +1932,7 @@ fn glyphs_of<'a, const FINE: bool>(
                 _ => 0,
             };
             let (mut current, mut level) = (0, level_of(0));
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, |line, glyph| {
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, set, |line, glyph| {
                 let byte = starts[line] + glyph.start;
                 if !rich.runs()[current].range.contains(&byte) {
                     current = text::run_at(rich, byte);
@@ -1921,7 +1944,7 @@ fn glyphs_of<'a, const FINE: bool>(
         // Every plain buffer here uses text::attrs, without colour spans.
         None => {
             let level = color.map_or(0, text::smoothing);
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, |_, _| (0, level))
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, set, |_, _| (0, level))
         }
     }
 }
@@ -1959,15 +1982,16 @@ fn glyph_texture(color: bool, scale: f32) -> f32 {
     }
 }
 /// `glyphs_of`, each glyph's run and smoothing level from `style` (given
-/// its line).
+/// its line); `set`, the lines' heights set (`text::sets_lines`).
 fn styled_glyphs<'a, const FINE: bool>(
     mut glyphs: Vec<Glyph>,
     mut runs: impl text::StrutRuns<'a>,
     scale: f32,
     fine: f32,
+    set: bool,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> (usize, u8),
 ) -> Vec<Glyph> {
-    let mut baselines = text::Baselines::default();
+    let mut baselines = text::Baselines::new(set);
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
@@ -2863,13 +2887,25 @@ struct Placed {
 }
 impl Placed {
     /// `grid`, where it lands each texel of a raster at `scale` on a pixel
-    /// of its own: scaled alike both ways by as much, not turned or skewed.
-    fn aligned(&self, scale: f32) -> Option<zgx::affine::Affine> {
+    /// of its own along the axes it is scaled by as much (`Aligned`): not
+    /// turned or skewed, and one way at least. Scaled more one way than the
+    /// other (`scale(1.3, 0.7)`), it rasterizes at the larger, which puts
+    /// its texels on pixels along that axis alone.
+    fn aligned(&self, scale: f32) -> Option<Aligned> {
         let grid = self.grid;
         let near = |v: f32| (v.abs() - scale).abs() <= scale * 1e-4;
         let level = |v: f32| v.abs() <= scale * 1e-6;
-        (near(grid.a) && near(grid.d) && level(grid.b) && level(grid.c)).then_some(grid)
+        let (x, y) = (near(grid.a), near(grid.d));
+        (level(grid.b) && level(grid.c) && (x || y)).then_some(Aligned { grid, x, y })
     }
+}
+/// A layer's grid (`Placed::aligned`), and the axes along which its texels
+/// land on pixels of their own.
+#[derive(Clone, Copy)]
+struct Aligned {
+    grid: zgx::affine::Affine,
+    x: bool,
+    y: bool,
 }
 /// Whether `inner` lies within `outer`.
 fn within(outer: Rect, inner: Rect) -> bool {
@@ -6336,6 +6372,9 @@ pub struct GpuRenderer {
     /// more texels new tiles may take before a frame wants none: a quarter
     /// of the atlas (`shadow_tile`).
     shadow_tile_credit: (u64, u32),
+    /// Tiles refused for want of that credit, made the frame after if still
+    /// wanted (`retry_shadow_tile`): none until one is refused.
+    shadow_tile_retry: Option<Box<ShadowTileRetry>>,
     /// Whether this frame's shadows read a corner tile (`shadow_tile`).
     shadows_tiled: bool,
     /// Frame of the last atlas recycle, to detect thrashing.
@@ -6519,6 +6558,7 @@ macro_rules! text_arm {
         // the map once, not in and out again to place it.
         let mut fresh = None;
         if stale {
+            $this.begin_phase($item.id, $bounds.y);
             fresh =
                 Some($this.shape_text::<MODE, CURVES>(
                     &$item, text, &rich, color, font_size, wrap, $bounds,
@@ -6533,7 +6573,7 @@ macro_rules! text_arm {
         if let Some(shaped) = fresh.as_mut() {
             smooth_glyphs(shaped, color);
         }
-        let snap = |value: f32| (value * $this.scale).round() / $this.scale;
+        let snap = |value: f32| device_pixel(value, $this.scale);
         // Its box's origin, and its glyphs': right of its box's,
         // its lines balanced and centred or right-aligned. In a
         // layer turned and rasterized finer, on the pixels it
@@ -7617,6 +7657,7 @@ impl GpuRenderer {
             blur_pipelines: None,
             image_cells: FxHashMap::default(),
             shadow_tile_credit: (0, 259 * 259),
+            shadow_tile_retry: None,
             shadows_tiled: false,
             // As if last recycled long ago: the first fill recycles.
             atlas_recycled_at: 0_u64.wrapping_sub(ATLAS_THRASH_FRAMES),
@@ -9736,7 +9777,7 @@ impl GpuRenderer {
         let aligned_scale =
             ((magnifying || shrunk) && !exact && !moving).then_some(self.scale * factor);
         let off_pixels = |cache: &LayerCache| {
-            let Some(grid) =
+            let Some(aligned) =
                 aligned_scale.and_then(|scale| placed.and_then(|placed| placed.aligned(scale)))
             else {
                 return false;
@@ -9745,8 +9786,9 @@ impl GpuRenderer {
                 cache.bounds.x + root.x - cache.root_origin.0,
                 cache.bounds.y + root.y - cache.root_origin.1,
             );
-            let (px, py) = grid.point(corner.0, corner.1);
-            (px - px.round()).abs() > 1e-3 || (py - py.round()).abs() > 1e-3
+            let (px, py) = aligned.grid.point(corner.0, corner.1);
+            (aligned.x && (px - px.round()).abs() > 1e-3)
+                || (aligned.y && (py - py.round()).abs() > 1e-3)
         };
         if let Some(cache) = self.layers.get_mut(&id)
             && cache.revision == revision
@@ -9887,7 +9929,7 @@ impl GpuRenderer {
                 on_grid(bounds.x, root.x, phase.0),
                 on_grid(bounds.y, root.y, phase.1),
             ),
-            (false, Some(grid)) => {
+            (false, Some(Aligned { grid, x, y })) => {
                 // Back from the texel corner to the pixel corner before it.
                 let back = |at: f32, by: f32| {
                     let fraction = match by > 0. {
@@ -9897,7 +9939,22 @@ impl GpuRenderer {
                     fraction / by.abs()
                 };
                 let (px, py) = grid.point(bounds.x, bounds.y);
-                (bounds.x - back(px, grid.a), bounds.y - back(py, grid.d))
+                // An axis it isn't scaled along by as much: as it would be
+                // aligned along neither.
+                let other = |edge: f32, from: f32, phase: f32| match magnifying {
+                    true => on_grid(edge, from, phase),
+                    false => edge,
+                };
+                (
+                    match x {
+                        true => bounds.x - back(px, grid.a),
+                        false => other(bounds.x, root.x, phase.0),
+                    },
+                    match y {
+                        true => bounds.y - back(py, grid.d),
+                        false => other(bounds.y, root.y, phase.1),
+                    },
+                )
             }
             // Else counted from its box's corner too, which pixel snapping
             // puts on a pixel: it composites on whole pixels, as Chrome's
@@ -11963,6 +12020,11 @@ impl GpuRenderer {
         if self.drew_curves != curves {
             self.curves_changed(curves);
         }
+        // Texts with a line part way into a device pixel, moved by a
+        // fraction since their lines were placed: placed again.
+        if TEXT_PHASES_KEPT.get() {
+            self.place_moved_texts(&items);
+        }
         // And a renderer holding no text (an effects scene) with the copy
         // drawing text out of its loop (`text_item`).
         let result =
@@ -11983,6 +12045,78 @@ impl GpuRenderer {
             self.forget_slots(&planned);
         }
         result
+    }
+    /// Where the text `id`, its top at `y`, is about to be shaped: its lines
+    /// are placed with its phase (`text::begin_line_phase`), and kept by it
+    /// once placed (`shape_text`, `keep_phase`). Out of line, called once
+    /// where a text is shaped: the frame's code (`render_flat_taking`) is as
+    /// it was but for this call.
+    // (`extern "C"`: a panic in it aborts rather than unwinding through the
+    // frame's code, which then keeps no cleanup for it.)
+    #[allow(improper_ctypes_definitions)]
+    #[inline(never)]
+    extern "C" fn begin_phase(&mut self, _id: NodeId, y: f32) {
+        text::begin_line_phase(i32::from(y_phase(y, self.scale)));
+    }
+    /// The text `id` whose top is at `y`, its lines just placed
+    /// (`begin_phase`): whether one of them lay part way into a device
+    /// pixel, it then kept by its phase (`TextPhases`). Most texts' lines
+    /// lie on whole pixels while no text is kept: one look each.
+    #[inline]
+    fn keep_phase(&self, id: NodeId, y: f32) -> bool {
+        let moves = text::end_line_phase().is_some();
+        if moves || TEXT_PHASES_KEPT.get() {
+            self.keep_phase_in(id, y, moves);
+        }
+        moves
+    }
+    /// `keep_phase`'s look at the texts kept: `id` kept by its phase, or
+    /// forgotten.
+    #[cold]
+    #[inline(never)]
+    fn keep_phase_in(&self, id: NodeId, y: f32, moves: bool) {
+        let key = (self.renderer_key(), id);
+        TEXT_PHASES.with(|phases| {
+            let mut kept = phases.kept.borrow_mut();
+            match moves {
+                true => kept.insert(key, y_phase(y, self.scale)),
+                false => kept.remove(&key),
+            };
+            TEXT_PHASES_KEPT.set(!kept.is_empty());
+        });
+    }
+    /// Texts of `items` with a line part way into a device pixel whose
+    /// phase changed since their lines were placed (`begin_phase`): their
+    /// shapes dropped, so they are shaped again.
+    #[cold]
+    #[inline(never)]
+    fn place_moved_texts(&mut self, items: &[zgx::scene::PaintItem<'_>]) {
+        let key = self.renderer_key();
+        let moved: Vec<NodeId> = TEXT_PHASES.with(|phases| {
+            let mut kept = phases.kept.borrow_mut();
+            // Those no longer shaped (gone, or trimmed) forgotten.
+            if kept.len() > 2 * self.shapes.len() + 64 {
+                kept.retain(|(at, id), _| *at != key || self.shapes.contains_key(id));
+            }
+            TEXT_PHASES_KEPT.set(!kept.is_empty());
+            items
+                .iter()
+                .filter(|item| {
+                    kept.get(&(key, item.id))
+                        .is_some_and(|phase| *phase != y_phase(item.bounds.y, self.scale))
+                })
+                .map(|item| item.id)
+                .collect()
+        });
+        for id in moved {
+            if let Some(old) = self.shapes.remove(&id) {
+                self.shaped_bytes -= old.bytes();
+            }
+        }
+    }
+    /// This renderer, among a thread's (`TextPhases`).
+    fn renderer_key(&self) -> usize {
+        std::ptr::from_ref(&self.shapes) as usize
     }
     /// A text item's shape made afresh (`render_flat_taking`, its old one
     /// stale or none): out of the frame's loop, which asks it of only the
@@ -12085,6 +12219,7 @@ impl GpuRenderer {
                 self.scale,
                 self.fine,
                 Some(color),
+                item.font,
             );
             let underlines = item.font.underline.map_or_else(Vec::new, |line| {
                 text::plain_underlines(laid.runs(Some(bounds.height)), font_size, line, self.scale)
@@ -12102,6 +12237,7 @@ impl GpuRenderer {
                 self.scale,
                 self.fine,
                 Some(color),
+                item.font,
             );
             let decorations = text::rich_decorations_in(
                 laid.runs(Some(bounds.height)),
@@ -12149,6 +12285,7 @@ impl GpuRenderer {
                     self.scale,
                     self.fine,
                     Some(color),
+                    item.font,
                 ),
                 match (rich, item.font.underline) {
                     (Some(rich), _) => text::rich_decorations(&b, rich, &mut fonts, self.scale),
@@ -12182,7 +12319,11 @@ impl GpuRenderer {
             last_used: self.frame,
             prepared,
         };
-        if let Some(content) = content {
+        // A text with a line part way into a pixel is no other's twin: its
+        // lines are its own phase's.
+        if self.keep_phase(item.id, bounds.y) {
+            self.shaped_like.retain(|_, id| *id != item.id);
+        } else if let Some(content) = content {
             if self.shaped_like.len() >= SHAPED_LIKE {
                 self.shaped_like.clear();
             }
@@ -19057,19 +19198,24 @@ impl GpuRenderer {
                 // atlas room): in frames one after another, new tiles take a
                 // quarter of the atlas at most (or one of the largest, 2 × 128
                 // texels and their gutter), and past it shadows take the
-                // erfc's cover (0) until a frame wants none. The atlas never
+                // erfc's cover (0) until a frame wants none, or one wants it
+                // again the frame after (`retry_shadow_tile`). The atlas never
                 // starts over for them, glyphs and all.
                 let (wanted, credit) = self.shadow_tile_credit;
+                let fresh = (self.atlas_size.max(INITIAL_ATLAS).pow(2) / 4).max(259 * 259);
                 let credit = match self.frame.wrapping_sub(wanted) > 1 {
-                    true => (self.atlas_size.max(INITIAL_ATLAS).pow(2) / 4).max(259 * 259),
+                    true => fresh,
                     false => credit,
                 };
                 let texels = (2 * side + 3).pow(2);
                 if texels > credit {
                     self.shadow_tile_credit = (self.frame, 0);
-                    return (0., [0.; 2]);
+                    if !self.retry_shadow_tile(key, texels, fresh) {
+                        return (0., [0.; 2]);
+                    }
+                } else {
+                    self.shadow_tile_credit = (self.frame, credit - texels);
                 }
-                self.shadow_tile_credit = (self.frame, credit - texels);
                 let tile = match small {
                     None => decoration::shadow_tile(corners, sigma, side, false),
                     Some((width, height)) => {
@@ -19108,6 +19254,42 @@ impl GpuRenderer {
         };
         self.shadows_tiled = true;
         ((side - 1) as f32, [-(x as f32 + 0.5), -(y as f32 + 0.5)])
+    }
+    /// Whether a shadow's tile `key` of `texels`, refused new tiles' credit,
+    /// is made all the same: wanted again the frame after it was refused, it
+    /// is a shadow's holding still, not a blur moving frame by frame (each
+    /// frame's a new tile), and such tiles have a credit of their own, as
+    /// much again each frame. Otherwise it is noted for the frame after,
+    /// and a frame is asked for (drawn whole: the shadow's box changed
+    /// nothing) when this is the first frame refusing any, or the tile was
+    /// refused the frame before too: a still scene with more shadows than a
+    /// frame's credit gets them all over a few frames, while a moving blur's
+    /// frames, drawn anyway, ask for none.
+    #[cold]
+    #[inline(never)]
+    fn retry_shadow_tile(&mut self, key: u64, texels: u32, fresh: u32) -> bool {
+        let frame = self.frame;
+        let retry = self.shadow_tile_retry.get_or_insert_default();
+        if retry.frame != frame {
+            retry.last = match retry.frame.wrapping_add(1) == frame {
+                true => std::mem::take(&mut retry.now),
+                false => Vec::new(),
+            };
+            retry.now.clear();
+            retry.credit = fresh;
+            retry.frame = frame;
+        }
+        let again = retry.last.contains(&key);
+        if again && texels <= retry.credit {
+            retry.credit -= texels;
+            return true;
+        }
+        retry.now.push(key);
+        if again || retry.last.is_empty() {
+            self.images_awaited = true;
+            zgx::image::wake_waiting();
+        }
+        false
     }
     /// A cell of the atlas as `atlas_cell` takes one, its texels from an
     /// even column and row: `fill` pushes the cell's texels, its `rows` of
@@ -24198,22 +24380,21 @@ pub fn shader_modules() -> Vec<(&'static str, String)> {
 /// stage and clip regions they share, polyline.wgsl, and its filled areas
 /// (area.wgsl) where they draw on the GPU (`areas_on_gpu`).
 fn polyline_source(areas: bool) -> String {
-    let strokes = wgsl!("polyline.wgsl");
-    if areas {
-        return format!("{}\n{strokes}\n{}", DRAW_SHARED, wgsl!("area.wgsl"));
-    }
-    // Without the branch to areas, not only their shader: FXC's optimizer
-    // still overflowed on a branch to a stub returning nothing, where the
-    // module without it compiles.
-    assert!(
-        strokes.contains(AREA_BRANCH),
-        "polyline.wgsl's branch to areas"
-    );
-    format!("{}\n{}", DRAW_SHARED, strokes.replace(AREA_BRANCH, ""))
+    wgsl::polyline_of(
+        DRAW_SHARED,
+        wgsl!("polyline.wgsl"),
+        areas.then_some(wgsl!("area.wgsl")),
+        AREA_BRANCH,
+    )
 }
-/// The line of polyline.wgsl's `zgx_polyline` that hands an area to
-/// area.wgsl's `zgx_area`.
-const AREA_BRANCH: &str = wgsl_text!(" if v.shape.x>.5 {return zgx_area(v);}\n");
+/// `wgsl::AREA_BRANCH` as `wgsl!` writes it.
+const AREA_BRANCH: &str = wgsl_text!(wgsl::AREA_BRANCH);
+/// The polyline strokes' modules (`polyline_source`, without areas and
+/// with) parsed when zgx-gpu was built (build.rs).
+const POLYLINE_MODULES: [&[u8]; 2] = [
+    include_bytes!(concat!(env!("OUT_DIR"), "/polyline.naga")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/polyline_areas.naga")),
+];
 /// Whether a canvas's filled areas draw as quads (area.wgsl), for a device
 /// of `backends` compiling shaders with `compiler`. Not where FXC compiles
 /// them (Direct3D 12 without DXC): its optimizer recursed on area.wgsl until
@@ -24360,8 +24541,56 @@ const NEAREST: f32 = -1.;
 fn snap_origin(rect: [f32; 4], scale: f32) -> [f32; 4] {
     // Half a pixel up, as Blink's `LayoutUnit::Round` (-19.5 to -19: a
     // picture half a pixel left of its layer's origin, inside it).
-    let snap = |value: f32| (value * scale + 0.5).floor() / scale;
+    let snap = |value: f32| device_pixel(value, scale);
     [snap(rect[0]), snap(rect[1]), rect[2], rect[3]]
+}
+/// `value` (logical pixels) on the nearest whole device pixel at `scale`,
+/// a half rounding up, as Blink rounds a LayoutUnit (a 64th of a device
+/// pixel): taken to its nearest 64th first, so a place layout's float sums
+/// leave a hair short of a half pixel (394.49997 for Chrome's 394.5, at
+/// 1.75x) rounds as Chrome's does. (Both roundings at once: a 64th's
+/// nearest pixel, a half up, is the floor of it a half and a 128th on;
+/// floored without the libm call x86-64's baseline makes of `floor` or
+/// `round`, for every text's and image's origin each frame.) A call of
+/// its own: inlined into `render_flat`, its few instructions moved that
+/// function's code about and cost a scene drawing neither (fx-layer,
+/// +0.022%).
+#[inline(never)]
+fn device_pixel(value: f32, scale: f32) -> f32 {
+    floor_px(value * scale + (0.5 + 1. / 128.)) / scale
+}
+/// How far past the device pixel a text whose top is `y` is drawn from
+/// (`device_pixel`) its top lies, in 64ths (-32 up to 32): its lines rounded
+/// with it, once, as Chrome rounds a line's place on the page
+/// (`text::begin_line_phase`).
+#[inline]
+fn y_phase(y: f32, scale: f32) -> i8 {
+    // (Its top in whole 64ths: the pixel it rounds to, a half up, is the
+    // 64ths past a half below it, a mask.)
+    let top = y * scale * 64. + 0.5;
+    let whole = top as i32;
+    let top = whole - i32::from(top < whole as f32);
+    (((top + 32) & 63) - 32) as i8
+}
+/// The phases texts' lines were placed at, of those with a line part way
+/// into a device pixel, by renderer and node: kept apart from their shapes
+/// (`Shaped`), whose layout the frame's code is laid out around, and
+/// looked at before a frame only while there are any (`TEXT_PHASES_KEPT`).
+#[derive(Default)]
+struct TextPhases {
+    kept: std::cell::RefCell<FxHashMap<(usize, NodeId), i8>>,
+}
+thread_local! {
+    static TEXT_PHASES: TextPhases = TextPhases::default();
+    /// Whether `TEXT_PHASES` keeps a text: a frame's one look, and each
+    /// shaped text's (`keep_phase`), a load.
+    static TEXT_PHASES_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// `x.floor()` for a pixel coordinate (under 2^23), without a libm call.
+#[inline]
+fn floor_px(x: f32) -> f32 {
+    let whole = x as i32 as f32;
+    if x < whole { whole - 1. } else { whole }
 }
 fn snap_out(r: Rect, scale: f32) -> Rect {
     let x = (r.x * scale).floor() / scale;
@@ -25119,8 +25348,16 @@ pub fn plain_glyph_places(
         return None;
     }
     let laid = cache.layout_plain(fonts, text, font_size, font, Some(wrap));
-    let glyphs = styled_glyphs::<false>(Vec::new(), laid.runs(Some(height)), scale, 1., |_, _| {
-        (0, 0)
+    let runs = laid.runs(Some(height));
+    let glyphs = text::without_line_phase(|| {
+        styled_glyphs::<false>(
+            Vec::new(),
+            runs,
+            scale,
+            1.,
+            text::sets_lines(font),
+            |_, _| (0, 0),
+        )
     });
     let underlines = font.underline.map_or_else(Vec::new, |line| {
         text::plain_underlines(laid.runs(Some(height)), font_size, line, scale)
@@ -25165,32 +25402,40 @@ pub fn rich_glyph_places(
             .map(|g| (g.key, g.x, g.y, g.run))
             .collect()
     };
+    // Unread: rich text's lines are its runs' (`glyphs_of`).
+    let plain = zgx::text_layout::FontStyle::default();
     if prepared::TextCache::handles(rich) {
         let laid = cache.layout(fonts, rich, Some(wrap));
         let starts = laid.line_starts();
-        let glyphs = glyphs_of::<false>(
-            Vec::new(),
-            laid.runs(Some(height)),
-            &starts,
-            Some(rich),
-            scale,
-            1.,
-            None,
-        );
+        let glyphs = text::without_line_phase(|| {
+            glyphs_of::<false>(
+                Vec::new(),
+                laid.runs(Some(height)),
+                &starts,
+                Some(rich),
+                scale,
+                1.,
+                None,
+                &plain,
+            )
+        });
         let decorations =
             text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts, scale);
         return (places(glyphs), decorations, Some(laid.key()));
     }
     let buffer = text::rich_buffer(fonts, rich, Some(wrap), Some(height));
-    let glyphs = glyphs_of::<false>(
-        Vec::new(),
-        buffer.layout_runs(),
-        &text::line_starts(&buffer),
-        Some(rich),
-        scale,
-        1.,
-        None,
-    );
+    let glyphs = text::without_line_phase(|| {
+        glyphs_of::<false>(
+            Vec::new(),
+            buffer.layout_runs(),
+            &text::line_starts(&buffer),
+            Some(rich),
+            scale,
+            1.,
+            None,
+            &plain,
+        )
+    });
     let decorations = text::rich_decorations(&buffer, rich, fonts, scale);
     (places(glyphs), decorations, None)
 }
@@ -25681,6 +25926,8 @@ mod parsed_tests {
         let modules = [
             (super::DRAW_MODULE, wgsl!("draw.wgsl").to_owned()),
             (super::IMAGE_EFFECTS_MODULE, super::image_effect_source()),
+            (super::POLYLINE_MODULES[0], super::polyline_source(false)),
+            (super::POLYLINE_MODULES[1], super::polyline_source(true)),
         ];
         for (bytes, source) in modules {
             let module = naga::front::wgsl::parse_str(&source).expect("its WGSL parses");
