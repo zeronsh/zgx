@@ -347,6 +347,9 @@ impl<T: 'static> EventLoop<T> {
         // (The request buffer is flushed during `init_device`)
         let xconn = &EventProcessor::window_target(&event_processor.target).xconn;
 
+        // zgx patch: GTK's cursor theme, before the first cursor.
+        xconn.apply_cursor_settings();
+
         xconn
             .select_xinput_events(
                 root,

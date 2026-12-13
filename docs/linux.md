@@ -46,6 +46,36 @@ shown two thirds of the cycle and hidden one, solid after the timeout (10 s
 by default) until the next key or click. KDE's `CursorBlinkRate` is half
 each way, with no timeout. `caret_blink_smoke.py` times it from screen
 captures on X11.
+## Desktop settings
+
+zgx takes what a GNOME or KDE user changes in their settings where GTK 4
+takes it: on X11 from the session's XSETTINGS first, then the settings
+portal (`org.freedesktop.portal.Settings`); on Wayland from the portal. It
+follows a change live, with no window activated: the portal's
+`SettingChanged`, and on X11 a watcher of the XSETTINGS manager (its own
+connection and thread, woken by `PropertyNotify` on `_XSETTINGS_SETTINGS`
+and by a new manager), so XFCE's settings daemon, which signals no portal,
+is followed too.
+
+| Setting | X11 (XSETTINGS) | Portal (GNOME) | zgx |
+| --- | --- | --- | --- |
+| Colour scheme | | `color-scheme` | `follow_system` themes (GTK 4 takes it on Wayland only) |
+| Accent | | `accent-color` | the text selection (GTK 4 has none) |
+| Animations | `Gtk/EnableAnimations` | `enable-animations` | off: reduced motion |
+| Reduced motion | | `reduced-motion` | reduced motion, whatever animations say |
+| Double-click time | `Net/DoubleClickTime` | `double-click` | `double_click_time` |
+| Double-click distance | `Net/DoubleClickDistance` | (GTK's 5) | a box twice it wide |
+| Drag threshold | `Net/DndDragThreshold` | `drag-threshold` | `drag_threshold` |
+| Caret blink | `Net/CursorBlink`, `Net/CursorBlinkTime`, `Gtk/CursorBlinkTimeout` | `cursor-blink`, `cursor-blink-time`, `cursor-blink-timeout` | [The text caret](#the-text-caret) |
+| Cursor theme | `Gtk/CursorThemeName` | (the compositor's) | libXcursor's theme |
+
+The cursor's size stays libXcursor's on X11, as GTK 4's does:
+`Gtk/CursorThemeSize` 48 and 32 left GTK 4's at 24 pixels.
+`enable-animations` off turns motion down as GTK 4 does, and no longer
+counts as the accessibility setting `reduced-motion` itself.
+`desktop_settings_smoke.py` sets each one in a stand-in portal and
+xsettingsd, changes them live and compares the desktop_settings example
+with GTK 4 under Xvfb and Openbox and under a headless Weston.
 ## The interface font
 
 Text in the theme's generic family (`sans-serif`, which the default themes

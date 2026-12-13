@@ -45,8 +45,11 @@ pub(crate) struct Appearance {
     pub accent: Option<Color>,
     /// High contrast (`contrast`).
     pub contrast: bool,
-    /// Reduced motion (`reduced-motion`), or GNOME's animations turned off.
+    /// Reduced motion (`reduced-motion`, the accessibility setting).
     pub reduced_motion: bool,
+    /// GNOME's animations on or off (`enable-animations`); off reduces
+    /// motion too (`system_colors::linux_reduced_motion`).
+    pub animations: Option<bool>,
     /// GNOME's text size, as a factor (`text-scaling-factor`).
     pub text_scale: Option<f32>,
     /// The lines a wheel notch scrolls, if the desktop sets them (KDE's
@@ -86,6 +89,7 @@ static CURRENT: Mutex<Appearance> = Mutex::new(Appearance {
     accent: None,
     contrast: false,
     reduced_motion: false,
+    animations: None,
     text_scale: None,
     wheel_lines: None,
     buttons: None,
@@ -246,7 +250,7 @@ fn apply(appearance: &mut Appearance, namespace: &str, key: &str, value: &dyn Re
         (APPEARANCE, "contrast") => appearance.contrast = value.as_u64() == Some(1),
         (APPEARANCE, "reduced-motion") => appearance.reduced_motion = value.as_u64() == Some(1),
         // A bool's RefArg reads as an integer.
-        (GNOME, "enable-animations") => appearance.reduced_motion = value.as_i64() == Some(0),
+        (GNOME, "enable-animations") => appearance.animations = value.as_i64().map(|on| on != 0),
         (GNOME, "overlay-scrolling") => {
             appearance.overlay_scrolling = value.as_i64().map(|on| on != 0)
         }
@@ -427,9 +431,13 @@ mod tests {
         apply(&mut a, APPEARANCE, "reduced-motion", &1u32);
         assert!(a.reduced_motion);
         apply(&mut a, GNOME, "enable-animations", &true);
-        assert!(!a.reduced_motion, "GNOME's animations on");
+        assert!(
+            a.reduced_motion,
+            "GNOME's animations on leave reduced motion"
+        );
+        assert_eq!(a.animations, Some(true));
         apply(&mut a, GNOME, "enable-animations", &false);
-        assert!(a.reduced_motion);
+        assert_eq!(a.animations, Some(false));
         apply(&mut a, GNOME, "overlay-scrolling", &false);
         assert_eq!(a.overlay_scrolling, Some(false), "scrollbars always shown");
         apply(&mut a, GNOME, "overlay-scrolling", &true);

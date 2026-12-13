@@ -18,6 +18,7 @@ const DPI_NAME: &[u8] = b"Xft/DPI";
 const DPI_MULTIPLIER: f64 = 1024.0;
 const WINDOW_SCALE_NAME: &[u8] = b"Gdk/WindowScalingFactor";
 const UNSCALED_DPI_NAME: &[u8] = b"Gdk/UnscaledDPI";
+const CURSOR_THEME_NAME: &[u8] = b"Gtk/CursorThemeName";
 const LITTLE_ENDIAN: u8 = b'l';
 const BIG_ENDIAN: u8 = b'B';
 
@@ -52,22 +53,50 @@ impl XConnection {
             .map(|dpi| dpi as f64 / DPI_MULTIPLIER))
     }
 
+    /// zgx patch: the cursor theme GTK takes from XSettings
+    /// (`Gtk/CursorThemeName`), as GNOME's and XFCE's settings daemons set it.
+    pub(crate) fn xsettings_cursor_theme(
+        &self,
+        xsettings_screen: xproto::Atom,
+    ) -> core::result::Result<Option<Vec<u8>>, super::X11Error> {
+        Ok(find_string(&self.xsettings_data(xsettings_screen)?, CURSOR_THEME_NAME)?)
+    }
+
     /// The integer setting `name` from XSettings.
     fn xsettings_integer(
         &self,
         xsettings_screen: xproto::Atom,
         name: &[u8],
     ) -> core::result::Result<Option<i32>, super::X11Error> {
+        Ok(find_integer(&self.xsettings_data(xsettings_screen)?, name)?)
+    }
+
+    /// The manager's settings, as its `_XSETTINGS_SETTINGS` holds them.
+    fn xsettings_data(
+        &self,
+        xsettings_screen: xproto::Atom,
+    ) -> core::result::Result<Vec<u8>, super::X11Error> {
         let atoms = self.atoms();
 
         // Get the current owner of the screen's settings.
         let owner = self.xcb_connection().get_selection_owner(xsettings_screen)?.reply()?;
 
         // Read the _XSETTINGS_SETTINGS property.
-        let data: Vec<u8> =
-            self.get_property(owner.owner, atoms[_XSETTINGS_SETTINGS], atoms[_XSETTINGS_SETTINGS])?;
+        self.get_property(owner.owner, atoms[_XSETTINGS_SETTINGS], atoms[_XSETTINGS_SETTINGS])
+            .map_err(Into::into)
+    }
+}
 
-        Ok(find_integer(&data, name)?)
+/// zgx patch: the string setting `name` in a block of settings.
+fn find_string(data: &[u8], name: &[u8]) -> Result<Option<Vec<u8>>> {
+    let setting = read_settings(data)?
+        .find(|res| res.as_ref().map_or(true, |s| s.name == name))
+        .transpose()?;
+    match setting.map(|s| s.data) {
+        None => Ok(None),
+        Some(SettingData::String(value)) => Ok(Some(value.to_vec())),
+        Some(SettingData::Integer(_)) => Err(ParserError::BadType(SettingType::Integer)),
+        Some(SettingData::Color(_)) => Err(ParserError::BadType(SettingType::Color)),
     }
 }
 
@@ -109,7 +138,7 @@ struct Setting<'a> {
 /// The data contained in a setting.
 enum SettingData<'a> {
     Integer(i32),
-    String(#[allow(dead_code)] &'a [u8]),
+    String(&'a [u8]),
     Color(#[allow(dead_code)] [i16; 4]),
 }
 
@@ -350,6 +379,8 @@ mod tests {
         assert_eq!(find_integer(&data, WINDOW_SCALE_NAME).unwrap(), Some(1));
         assert_eq!(find_integer(&data, b"Gdk/Missing").unwrap(), None);
         assert!(find_integer(&data, b"Xft/RGBA").is_err());
+        assert_eq!(find_string(&data, b"Xft/RGBA").unwrap().as_deref(), Some(&b"rgb"[..]));
+        assert!(find_string(&data, DPI_NAME).is_err());
     }
 
     fn assert_string(dat: &SettingData<'_>, s: &str) {
