@@ -26,7 +26,7 @@ macro_rules! wgsl {
 /// module, or what it becomes) with its words as `wgsl!` writes them
 /// (`typed`), so it matches and joins what `wgsl!` gives.
 macro_rules! wgsl_text {
-    ($text:literal) => {{
+    ($text:expr) => {{
         const SOURCE: &[u8] = $text.as_bytes();
         const LEN: usize = $crate::wgsl::typed(SOURCE, 0, SOURCE.len(), &mut [], 0);
         const TEXT: [u8; LEN] = {
@@ -187,6 +187,26 @@ pub(crate) const fn shared_len(text: &str) -> usize {
         at += 1;
     }
     text.len()
+}
+
+/// The line of polyline.wgsl's `zgx_polyline` that hands an area to
+/// area.wgsl's `zgx_area`, as the file has it.
+pub(crate) const AREA_BRANCH: &str = " if v.shape.x>.5 {return zgx_area(v);}\n";
+
+/// The polyline strokes' module: draw.wgsl's `shared` part, whose vertex
+/// stage and clip regions they share, `strokes` (polyline.wgsl) and its
+/// filled `area` (area.wgsl) where they draw on the GPU, each as `wgsl!`
+/// gives it, `branch` the `AREA_BRANCH` so. Made at build time too
+/// (build.rs parses both).
+pub(crate) fn polyline_of(shared: &str, strokes: &str, area: Option<&str>, branch: &str) -> String {
+    if let Some(area) = area {
+        return format!("{shared}\n{strokes}\n{area}");
+    }
+    // Without the branch to areas, not only their shader: FXC's optimizer
+    // still overflowed on a branch to a stub returning nothing, where the
+    // module without it compiles.
+    assert!(strokes.contains(branch), "polyline.wgsl's branch to areas");
+    format!("{shared}\n{}", strokes.replace(branch, ""))
 }
 
 #[cfg(test)]

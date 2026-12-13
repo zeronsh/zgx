@@ -18,6 +18,7 @@ mod bands;
 mod compile;
 #[cfg(all(windows, feature = "composition"))]
 mod composition;
+mod device_text;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use zgx_text::{
@@ -1042,6 +1043,17 @@ struct QuadPipelines {
     /// the first is needed.
     warm: warm::Warming<warm::Quads>,
 }
+/// Shadow tiles a frame refused for want of credit (`retry_shadow_tile`).
+#[derive(Default)]
+struct ShadowTileRetry {
+    /// The frame `now` is of.
+    frame: u64,
+    /// Refused the frame before `frame`, and in `frame`.
+    last: Vec<u64>,
+    now: Vec<u64>,
+    /// What `frame`'s retried tiles may still take.
+    credit: u32,
+}
 /// The polyline strokes' module (draw.wgsl and polyline.wgsl), its layout
 /// (the quads' groups, and their points as group 2) and its pipeline into
 /// the retained target: made when a frame first draws one.
@@ -1104,7 +1116,9 @@ impl QuadPipelines {
             let device = &self.device;
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("polylines"),
-                source: wgpu::ShaderSource::Wgsl(polyline_source(self.areas).into()),
+                source: parsed_module(POLYLINE_MODULES[usize::from(self.areas)], || {
+                    polyline_source(self.areas).into()
+                }),
             });
             let points_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("polyline points"),
@@ -2979,6 +2993,11 @@ pub(crate) const SUPERSAMPLED: f32 = 2.;
 /// (`SQRT_2.powi(2)` is a ULP under 2, and a layer magnified 2 times then
 /// read its texels a hair from their centres, which some GPUs' sampling
 /// rounds into the next texel).
+/// A still, shrunk layer's raster scale: its own, no smaller than the
+/// steps go (`RASTER_STEPS`).
+fn shrunk_scale(magnification: f32) -> f32 {
+    magnification.max(step_scale(*RASTER_STEPS.start()))
+}
 fn step_scale(step: i32) -> f32 {
     let twos = 2_f32.powi(step.div_euclid(2));
     match step.rem_euclid(2) {
@@ -3513,10 +3532,12 @@ fn text_glyphs_clip(
     }
 }
 /// The clip of a text's glyphs that its own clip cuts (`cull_glyphs`), its
-/// own being its box over the clip it inherits: where they all lie within
-/// its box, the clip it inherits cuts them alike, and the texts beside it
-/// under that clip draw as one (an editor's lines running past its edge,
-/// each of which its own clip, a row apart from the next, kept apart).
+/// own being its box over the clip it inherits: where what of them that
+/// clip holds lies within its box, the clip it inherits cuts them alike,
+/// and the texts beside it under that clip draw as one (an editor's lines
+/// running past its edge, each of which its own clip, a row apart from the
+/// next, kept apart). Ink past the box and the clip it inherits alike (a
+/// "4" reaching left of its line, at the clip's edge) is cut either way.
 #[cold]
 #[inline(never)]
 fn inherited_clip(
@@ -3531,9 +3552,13 @@ fn inherited_clip(
         _ => return (clip, drawn),
     };
     let limit = snap_out(bounds, scale);
+    let held = |rect: Rect| {
+        rect.intersection(wide)
+            .is_none_or(|held| rect_inside(held, limit))
+    };
     let within = match drawn {
-        Some(glyphs) => rect_inside(glyphs, limit),
-        None => quads.iter().all(|quad| inside(quad, limit)),
+        Some(glyphs) => held(glyphs),
+        None => quads.iter().all(|quad| held(quad_rect(quad))),
     };
     match within {
         true => (wide, drawn),
@@ -4371,14 +4396,32 @@ static DXGI_PRESENT: std::sync::LazyLock<bool> =
 static PRESENT_DRAWABLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
     zgx::env::var_os("ZGX_PRESENT_DRAWABLE").is_some_and(|v| v != "0" && v != "auto")
 });
-/// `ZGX_SCROLL_DRAWABLES=0`: fall back to tiles during a live scroll.
-/// On by default: a live scroll's full-rate frames draw into `CAMetalLayer`
-/// drawables paced by the view's `CADisplayLink`, which Metal presents once
-/// their GPU work completes without blocking the main thread or losing frames
-/// to WindowServer tile races (`LayerPresent::scrolling`).
+/// `ZGX_SCROLL_DRAWABLES=1`: a live scroll's full-rate frames draw into
+/// `CAMetalLayer` drawables, which Metal presents once their GPU work is
+/// done (`LayerPresent::scrolling`). Off by default: on screen
+/// (`scripts/macos_scroll_probe.py`, M5 at 120 Hz, 2026-12-11) they missed
+/// fewer refreshes than tiles (8 against 50 in a 10 s scroll) but showed
+/// each frame 12 ms later (input to present 25.8 ms against 13.5, AppKit's
+/// 13.9): two drawables stand queued in the window server ahead of each.
 #[cfg(target_os = "macos")]
 static SCROLL_DRAWABLES: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| zgx::env::var_os("ZGX_SCROLL_DRAWABLES").is_none_or(|v| v != "0"));
+    std::sync::LazyLock::new(|| scroll_drawables(zgx::env::var_os("ZGX_SCROLL_DRAWABLES")));
+/// Whether live scrolls take drawables, given `ZGX_SCROLL_DRAWABLES`.
+#[cfg(target_os = "macos")]
+fn scroll_drawables(value: Option<std::ffi::OsString>) -> bool {
+    value.is_some_and(|v| v != "0")
+}
+#[cfg(all(test, target_os = "macos"))]
+mod scroll_drawables_tests {
+    /// Live scrolls present through tiles unless asked for drawables: tiles
+    /// show a frame as soon as AppKit does (see `SCROLL_DRAWABLES`).
+    #[test]
+    fn live_scrolls_take_tiles_unless_drawables_are_asked_for() {
+        assert!(!super::scroll_drawables(None));
+        assert!(!super::scroll_drawables(Some("0".into())));
+        assert!(super::scroll_drawables(Some("1".into())));
+    }
+}
 /// `ZGX_PRESENT_DRAWABLE=auto`: full-rate frames take whichever path costs
 /// less on this machine (`TrialRule`), tried once per machine (`verdicts`);
 /// slower frames stay tiles.
@@ -5270,6 +5313,9 @@ impl GpuContext {
             })
             .collect();
         let fallback = fallback_adapter_forced();
+        // Its instance, adapters and device made one context at a time where
+        // the Vulkan loader races (`device_making`).
+        let making = device_making();
         let mut found = Err(GpuError("no graphics backend".into()));
         for (backends, compiler) in attempts {
             let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -5447,6 +5493,7 @@ impl GpuContext {
             }
         };
         drop(warp_slot);
+        drop(making);
         drop(d3d12_slot);
         let SharedDevice {
             instance,
@@ -6213,6 +6260,9 @@ pub struct GpuRenderer {
     /// more texels new tiles may take before a frame wants none: a quarter
     /// of the atlas (`shadow_tile`).
     shadow_tile_credit: (u64, u32),
+    /// Tiles refused for want of that credit, made the frame after if still
+    /// wanted (`retry_shadow_tile`): none until one is refused.
+    shadow_tile_retry: Option<Box<ShadowTileRetry>>,
     /// Whether this frame's shadows read a corner tile (`shadow_tile`).
     shadows_tiled: bool,
     /// Frame of the last atlas recycle, to detect thrashing.
@@ -6258,6 +6308,9 @@ pub struct GpuRenderer {
     turned: bool,
     /// The last frame (`layer_frame`) a layer was turned (`turned`).
     turned_frame: u64,
+    /// Layers whose texts draw in device space, over their composite
+    /// (`device_text`): none in most windows.
+    device_texts: Option<Box<device_text::DeviceTexts>>,
     fill_shaders: FxHashMap<u64, Arc<zgx::decoration::FillShader>>,
     /// Layer shaders' pipelines by shader id (`None`: it failed to compile).
     filter_pipelines: FxHashMap<u64, compile::Compiled<wgpu::RenderPipeline>>,
@@ -7490,6 +7543,7 @@ impl GpuRenderer {
             blur_pipelines: None,
             image_cells: FxHashMap::default(),
             shadow_tile_credit: (0, 259 * 259),
+            shadow_tile_retry: None,
             shadows_tiled: false,
             // As if last recycled long ago: the first fill recycles.
             atlas_recycled_at: 0_u64.wrapping_sub(ATLAS_THRASH_FRAMES),
@@ -7515,6 +7569,7 @@ impl GpuRenderer {
             drew_curves: false,
             turned: false,
             turned_frame: 0,
+            device_texts: None,
             fill_shaders: FxHashMap::default(),
             filter_shaders: FxHashMap::default(),
             plane: None,
@@ -9010,6 +9065,10 @@ impl GpuRenderer {
                 }
             }
         }
+        // Turned layers that held still out of the damage (`device_text`).
+        if self.device_texts.is_some() {
+            self.rest_device_texts(&mut shifted);
+        }
         // The frame again with those damaged too: its layers are current
         // now, drawn from the same corners, so it goes this way once (a
         // layer drawn again there, waiting on a picture, draws from the
@@ -9021,8 +9080,10 @@ impl GpuRenderer {
             let again = self.render_once(scene, &damage);
             self.redrawing_shifted = false;
             let mut stats = again?;
+            // (`add_layer_stats` counts one repaint more, taken back: the
+            // first pass may have drawn none, its layers still out of view.)
             add_layer_stats(&mut stats, &layer_stats);
-            stats.layer_repaints += layer_stats.layer_repaints - 1;
+            stats.layer_repaints = stats.layer_repaints - 1 + layer_stats.layer_repaints;
             stats.layer_partial_repaints += layer_stats.layer_partial_repaints;
             stats.layer_texture_allocations += layer_stats.layer_texture_allocations;
             return Ok(stats);
@@ -9082,6 +9143,9 @@ impl GpuRenderer {
     /// Drop cached shapes, canvases, SVGs and textures of nodes that are gone,
     /// looking over all it keeps.
     fn prune(&mut self, scene: &Scene) {
+        if self.device_texts.is_some() {
+            self.prune_device_texts(scene);
+        }
         self.node_images.retain(|id, _| scene.contains(*id));
         self.node_ramps.retain(|id, _| scene.contains(*id));
         self.shapes.retain(|id, _| {
@@ -9390,7 +9454,11 @@ impl GpuRenderer {
         let zoom = scene.zoom(id);
         let magnification = magnified * local.magnification() * zoom;
         let magnifying = magnification > 1. && magnification.is_finite();
+        // Shown smaller, planned: at its scale exactly and on its target's
+        // pixels while still (`prepare_layer_planned`).
+        let shrinking = magnification < 1. && magnification > 0.;
         if !magnifying
+            && !shrinking
             && let Some(cache) = self.layers.get_mut(&id)
             && !cache.placement().cropped
             && cache.placement().seen.grids.is_none()
@@ -9490,6 +9558,10 @@ impl GpuRenderer {
         // there, rather than a smaller raster stretched soft. Smaller, it
         // keeps to steps: sampled down, a near scale shows as sharp.
         let magnifying = magnification > 1. && magnification.is_finite();
+        // Smaller, as Chrome draws it too while still: at the scale it
+        // shows at, on its target's pixels, rather than a step's raster
+        // sampled down by up to a sixth, soft. Moving, it keeps to steps.
+        let shrinking = magnification < 1. && magnification > 0. && !exact;
         // Moving (scaled, moved or turned since the frame before, or what
         // holds it was), it keeps the raster it has while that is fine
         // enough, and its texels where they were: its content drawn again
@@ -9508,6 +9580,7 @@ impl GpuRenderer {
         // when it was, or placed the frame before. Any other is planned as
         // a layer always was, at no cost of this.
         let placing_read = magnifying
+            || shrinking
             || cropped
             || cached.is_some_and(|cache| cache.placement().seen.grids.is_some());
         let (placed, moving, kept, seen) = match placing_read {
@@ -9515,7 +9588,7 @@ impl GpuRenderer {
                 placing,
                 cached,
                 magnification,
-                magnifying || cropped,
+                magnifying || shrinking || cropped,
                 serial,
             ),
             false => {
@@ -9540,7 +9613,14 @@ impl GpuRenderer {
                 )
             }
         };
+        // Turned or scaled unevenly, a layer of the window's own: its texts
+        // drawn in device space while it holds still (`device_text`).
+        let device_changed = match device_text::askew(&local) && shown.is_some() {
+            true => self.choose_device_texts(scene, placing.item, moving),
+            false => self.device_texts.is_some() && self.set_device_texts(id, None),
+        };
         let mut step = raster_step(magnification, current);
+        let shrunk = shrinking && !moving;
         let mut factor = match (exact || magnifying) && magnification != 1. {
             true if exact || !moving => magnification,
             true => match kept {
@@ -9555,6 +9635,7 @@ impl GpuRenderer {
                 // Else the next √2 step at or above it: room to grow into.
                 _ => step_scale((2. * magnification.log2() - 1e-3).ceil() as i32),
             },
+            false if shrunk => shrunk_scale(magnification),
             false => step_scale(step),
         };
         if magnifying && !exact {
@@ -9579,7 +9660,8 @@ impl GpuRenderer {
         let frame = self.layer_frame;
         // Still and at its scale, its texels on its target's pixels: drawn
         // again if they moved off them (it moved, and stopped).
-        let aligned_scale = (magnifying && !exact && !moving).then_some(self.scale * factor);
+        let aligned_scale =
+            ((magnifying || shrunk) && !exact && !moving).then_some(self.scale * factor);
         let off_pixels = |cache: &LayerCache| {
             let Some(grid) =
                 aligned_scale.and_then(|scale| placed.and_then(|placed| placed.aligned(scale)))
@@ -9596,6 +9678,7 @@ impl GpuRenderer {
         if let Some(cache) = self.layers.get_mut(&id)
             && cache.revision == revision
             && !cache.incomplete
+            && !device_changed
             && cache.step == step
             && cache.factor == drawn_factor(factor, fine)
             && !off_pixels(cache)
@@ -9672,7 +9755,7 @@ impl GpuRenderer {
         }
         let fits = |factor: f32| fits(factor, area);
         // Too large at the scale it shows at: the finest step that fits.
-        let at_scale = (exact || magnifying) && fits(factor);
+        let at_scale = (exact || magnifying || shrunk) && fits(factor);
         let exact = exact && at_scale;
         let mut coarser = false;
         if !at_scale {
@@ -9786,6 +9869,7 @@ impl GpuRenderer {
             .and_then(|shown| {
                 let cache = self.layers.get(&id)?;
                 let kept = !cache.parked
+                    && !device_changed
                     && cache.watched.is_some()
                     && cache.step == step
                     && cache.factor == drawn_factor(factor, fine)
@@ -9816,6 +9900,9 @@ impl GpuRenderer {
         let mut items = scene.layer_items(Some(id));
         let banding = self.band_capable() && scene.take_painted_fades();
         self.plane_filter(&mut items);
+        if self.device_texts.is_some() {
+            self.leave_device_texts(id, &mut items);
+        }
         // A layer nested in it drawn from another corner differs anywhere
         // in it, and so does it.
         let mut shifted = false;
@@ -9867,7 +9954,10 @@ impl GpuRenderer {
             ) != (bounds.x - root.x, bounds.y - root.y)
                 && !(moving && cache.factor != drawn_factor(factor, fine))
         });
-        self.layer_shifted = shifted;
+        // Its texts come out of it or go back in (`device_text`): the window
+        // shows it otherwise wherever it lies, damaged there as when drawn
+        // from another corner.
+        self.layer_shifted = shifted | device_changed;
         self.prepare_effects(scene, &items, (0., 0.))?;
         if let Some(damage) = partial {
             let mut cache = self.layers.remove(&id).expect("kept above");
@@ -12583,6 +12673,17 @@ impl GpuRenderer {
                             ))
                         }),
                     });
+                    // Its texts drawn in device space, over it (`device_text`).
+                    if self.device_texts.is_some() {
+                        self.push_device_texts(
+                            item.id,
+                            item.bounds,
+                            m,
+                            clip,
+                            (&mut quads, &mut draws),
+                            &mut stats,
+                        )?;
+                    }
                     continue;
                 }
                 let bounds = item.bounds;
@@ -16404,13 +16505,15 @@ impl GpuRenderer {
                     };
                     band(area, edges, near, far)
                 };
+                // Past the area too, its pixels mirrored there (`fs_reduce`):
+                // the blur mirrors at the area's edges, not at its slot's.
                 let reach = ((3. * level / factor).ceil() + 1.) * factor;
                 let [x0, y0, x1, y1] = region.map_or([area[0], area[1], area[0], area[1]], |r| {
                     [
-                        (r[0] - reach).max(area[0]).floor(),
-                        (r[1] - reach).max(area[1]).floor(),
-                        (r[2] + reach).min(area[2]).ceil(),
-                        (r[3] + reach).min(area[3]).ceil(),
+                        (r[0] - reach).floor(),
+                        (r[1] - reach).floor(),
+                        (r[2] + reach).ceil(),
+                        (r[3] + reach).ceil(),
                     ]
                 });
                 let size = (
@@ -18819,19 +18922,24 @@ impl GpuRenderer {
                 // atlas room): in frames one after another, new tiles take a
                 // quarter of the atlas at most (or one of the largest, 2 × 128
                 // texels and their gutter), and past it shadows take the
-                // erfc's cover (0) until a frame wants none. The atlas never
+                // erfc's cover (0) until a frame wants none, or one wants it
+                // again the frame after (`retry_shadow_tile`). The atlas never
                 // starts over for them, glyphs and all.
                 let (wanted, credit) = self.shadow_tile_credit;
+                let fresh = (self.atlas_size.max(INITIAL_ATLAS).pow(2) / 4).max(259 * 259);
                 let credit = match self.frame.wrapping_sub(wanted) > 1 {
-                    true => (self.atlas_size.max(INITIAL_ATLAS).pow(2) / 4).max(259 * 259),
+                    true => fresh,
                     false => credit,
                 };
                 let texels = (2 * side + 3).pow(2);
                 if texels > credit {
                     self.shadow_tile_credit = (self.frame, 0);
-                    return (0., [0.; 2]);
+                    if !self.retry_shadow_tile(key, texels, fresh) {
+                        return (0., [0.; 2]);
+                    }
+                } else {
+                    self.shadow_tile_credit = (self.frame, credit - texels);
                 }
-                self.shadow_tile_credit = (self.frame, credit - texels);
                 let tile = match small {
                     None => decoration::shadow_tile(corners, sigma, side, false),
                     Some((width, height)) => {
@@ -18870,6 +18978,42 @@ impl GpuRenderer {
         };
         self.shadows_tiled = true;
         ((side - 1) as f32, [-(x as f32 + 0.5), -(y as f32 + 0.5)])
+    }
+    /// Whether a shadow's tile `key` of `texels`, refused new tiles' credit,
+    /// is made all the same: wanted again the frame after it was refused, it
+    /// is a shadow's holding still, not a blur moving frame by frame (each
+    /// frame's a new tile), and such tiles have a credit of their own, as
+    /// much again each frame. Otherwise it is noted for the frame after,
+    /// and a frame is asked for (drawn whole: the shadow's box changed
+    /// nothing) when this is the first frame refusing any, or the tile was
+    /// refused the frame before too: a still scene with more shadows than a
+    /// frame's credit gets them all over a few frames, while a moving blur's
+    /// frames, drawn anyway, ask for none.
+    #[cold]
+    #[inline(never)]
+    fn retry_shadow_tile(&mut self, key: u64, texels: u32, fresh: u32) -> bool {
+        let frame = self.frame;
+        let retry = self.shadow_tile_retry.get_or_insert_default();
+        if retry.frame != frame {
+            retry.last = match retry.frame.wrapping_add(1) == frame {
+                true => std::mem::take(&mut retry.now),
+                false => Vec::new(),
+            };
+            retry.now.clear();
+            retry.credit = fresh;
+            retry.frame = frame;
+        }
+        let again = retry.last.contains(&key);
+        if again && texels <= retry.credit {
+            retry.credit -= texels;
+            return true;
+        }
+        retry.now.push(key);
+        if again || retry.last.is_empty() {
+            self.images_awaited = true;
+            zgx::image::wake_waiting();
+        }
+        false
     }
     /// A cell of the atlas as `atlas_cell` takes one, its texels from an
     /// even column and row: `fill` pushes the cell's texels, its `rows` of
@@ -23904,22 +24048,21 @@ pub fn shader_modules() -> Vec<(&'static str, String)> {
 /// stage and clip regions they share, polyline.wgsl, and its filled areas
 /// (area.wgsl) where they draw on the GPU (`areas_on_gpu`).
 fn polyline_source(areas: bool) -> String {
-    let strokes = wgsl!("polyline.wgsl");
-    if areas {
-        return format!("{}\n{strokes}\n{}", DRAW_SHARED, wgsl!("area.wgsl"));
-    }
-    // Without the branch to areas, not only their shader: FXC's optimizer
-    // still overflowed on a branch to a stub returning nothing, where the
-    // module without it compiles.
-    assert!(
-        strokes.contains(AREA_BRANCH),
-        "polyline.wgsl's branch to areas"
-    );
-    format!("{}\n{}", DRAW_SHARED, strokes.replace(AREA_BRANCH, ""))
+    wgsl::polyline_of(
+        DRAW_SHARED,
+        wgsl!("polyline.wgsl"),
+        areas.then_some(wgsl!("area.wgsl")),
+        AREA_BRANCH,
+    )
 }
-/// The line of polyline.wgsl's `zgx_polyline` that hands an area to
-/// area.wgsl's `zgx_area`.
-const AREA_BRANCH: &str = wgsl_text!(" if v.shape.x>.5 {return zgx_area(v);}\n");
+/// `wgsl::AREA_BRANCH` as `wgsl!` writes it.
+const AREA_BRANCH: &str = wgsl_text!(wgsl::AREA_BRANCH);
+/// The polyline strokes' modules (`polyline_source`, without areas and
+/// with) parsed when zgx-gpu was built (build.rs).
+const POLYLINE_MODULES: [&[u8]; 2] = [
+    include_bytes!(concat!(env!("OUT_DIR"), "/polyline.naga")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/polyline_areas.naga")),
+];
 /// Whether a canvas's filled areas draw as quads (area.wgsl), for a device
 /// of `backends` compiling shaders with `compiler`. Not where FXC compiles
 /// them (Direct3D 12 without DXC): its optimizer recursed on area.wgsl until
@@ -25382,6 +25525,8 @@ mod parsed_tests {
         let modules = [
             (super::DRAW_MODULE, wgsl!("draw.wgsl").to_owned()),
             (super::IMAGE_EFFECTS_MODULE, super::image_effect_source()),
+            (super::POLYLINE_MODULES[0], super::polyline_source(false)),
+            (super::POLYLINE_MODULES[1], super::polyline_source(true)),
         ];
         for (bytes, source) in modules {
             let module = naga::front::wgsl::parse_str(&source).expect("its WGSL parses");
@@ -26014,6 +26159,31 @@ fn version_races_debug(version: u32) -> bool {
         version & 0xfff,
     );
     (major, minor, patch) < (1, 4, 345)
+}
+/// Held while an instance, its adapters and a device are made, where the
+/// Vulkan loader races across threads (`loader_races_debug`: before
+/// 1.4.345, Vulkan-Loader#1863): a device made while another thread listed
+/// adapters crashed in it (`vkCreateDevice`'s `vkGetDeviceProcAddr`), as
+/// renderers made on test threads at once did with Ubuntu 26.04's 1.4.341.
+/// `None` elsewhere, and in release builds, which never ask the loader (its
+/// `dlopen` cost every app's startup 100 KB of heap): renderers made on
+/// threads at once are tests'. For a device made beside the renderer's too,
+/// with its flags (`device_instance_flags`).
+#[doc(hidden)]
+pub fn device_making() -> Option<std::sync::MutexGuard<'static, ()>> {
+    static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    (cfg!(debug_assertions) && loader_races_debug())
+        .then(|| MAKING.lock().unwrap_or_else(|p| p.into_inner()))
+}
+/// The flags the renderer makes its instance with (`instance_flags`), less
+/// what the Vulkan loader races (`without_racing_debug`): for a device made
+/// beside it, as tests make one on threads at once, which in a debug build
+/// named its command buffers through a racing loader's debug-utils and
+/// crashed in it (Ubuntu 26.04's 1.4.341, `buffer_writes`).
+#[doc(hidden)]
+pub fn device_instance_flags() -> wgpu::InstanceFlags {
+    let flags = wgpu::InstanceDescriptor::new_without_display_handle().flags;
+    without_racing_debug(instance_flags(flags, !cfg!(debug_assertions)))
 }
 fn instance_flags(build: wgpu::InstanceFlags, release: bool) -> wgpu::InstanceFlags {
     let mut flags = build - wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL;

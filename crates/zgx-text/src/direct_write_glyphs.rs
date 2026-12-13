@@ -96,14 +96,40 @@ pub(crate) fn glyph_image(fonts: &mut FontSystem, key: CacheKey) -> Option<Swash
     if face.is_color() {
         return None;
     }
-    CACHE.with_borrow_mut(|cache| draw(cache, fonts, key))
+    CACHE.with_borrow_mut(|cache| draw(cache, fonts, key, None))
+}
+
+/// `key`'s glyph through `matrix` (`[a, b, c, d]`, y down: a point at x, y
+/// lands at a·x + c·y, b·x + d·y) from `offset` pixels (y down), as Chrome
+/// draws turned text on Windows: Skia's DirectWrite scaler takes the
+/// matrix's vertical scale into the em size (`computeMatrices`,
+/// `kVertical`), chooses its rendering as for upright text at that size,
+/// and gives DirectWrite the rest of the matrix (`fXform`). None where
+/// `glyph_image` gives none, or for a matrix that flattens the glyph.
+pub(crate) fn glyph_image_transformed(
+    fonts: &mut FontSystem,
+    key: CacheKey,
+    matrix: [f32; 4],
+    offset: (f32, f32),
+) -> Option<SwashImage> {
+    if key
+        .flags
+        .intersects(CacheKeyFlags::INLINE_BOX | CacheKeyFlags::PIXEL_FONT)
+    {
+        return None;
+    }
+    let face = fonts.get_font(key.font_id, key.font_weight)?;
+    if face.is_color() {
+        return None;
+    }
+    CACHE.with_borrow_mut(|cache| draw(cache, fonts, key, Some((matrix, offset))))
 }
 
 /// `key`'s glyph through DirectWrite whatever its face; for tests to set
 /// against swash's.
 #[doc(hidden)]
 pub fn direct_write_glyph(fonts: &mut FontSystem, key: CacheKey) -> Option<SwashImage> {
-    CACHE.with_borrow_mut(|cache| draw(cache, fonts, key))
+    CACHE.with_borrow_mut(|cache| draw(cache, fonts, key, None))
 }
 
 fn factory() -> Option<Factory> {
@@ -226,7 +252,15 @@ fn mode(read: &Read, size: f32) -> (DWRITE_RENDERING_MODE, f32) {
     }
 }
 
-fn draw(cache: &mut Cache, fonts: &mut FontSystem, key: CacheKey) -> Option<SwashImage> {
+/// A turn for a glyph: its matrix and offset (`glyph_image_transformed`).
+type Turn = ([f32; 4], (f32, f32));
+
+fn draw(
+    cache: &mut Cache,
+    fonts: &mut FontSystem,
+    key: CacheKey,
+    turn: Option<Turn>,
+) -> Option<SwashImage> {
     if cache.factory.is_none() {
         cache.factory = Some(factory());
     }
@@ -276,7 +310,12 @@ fn draw(cache: &mut Cache, fonts: &mut FontSystem, key: CacheKey) -> Option<Swas
             face
         }
     };
-    let size = f32::from_bits(key.font_size_bits);
+    // The matrix's vertical scale goes into the size, as Skia's does.
+    let stretch = turn.map_or(1., |([_, _, c, d], _)| c.hypot(d));
+    if !(stretch.is_finite() && stretch > 0.) {
+        return None;
+    }
+    let size = f32::from_bits(key.font_size_bits) * stretch;
     let (mut rendering, at) = mode(read, size);
     let grid = match key.flags.contains(CacheKeyFlags::DISABLE_HINTING) {
         true => {
@@ -286,17 +325,22 @@ fn draw(cache: &mut Cache, fonts: &mut FontSystem, key: CacheKey) -> Option<Swas
         false => DWRITE_GRID_FIT_MODE_ENABLED,
     };
     // At its subpixel offset (y down here, up in the key), slanted as swash
-    // slants a synthetic italic (14 degrees).
+    // slants a synthetic italic (14 degrees), then turned.
+    let slant = match key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+        true => 14f32.to_radians().tan(),
+        false => 0.,
+    };
+    let ([a, b, c, d], (dx, dy)) = turn.unwrap_or((
+        [1., 0., 0., 1.],
+        (key.x_bin.as_float(), -key.y_bin.as_float()),
+    ));
     let transform = DWRITE_MATRIX {
-        m11: 1.,
-        m12: 0.,
-        m21: match key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
-            true => -14f32.to_radians().tan(),
-            false => 0.,
-        },
-        m22: 1.,
-        dx: key.x_bin.as_float(),
-        dy: -key.y_bin.as_float(),
+        m11: a / stretch,
+        m12: b / stretch,
+        m21: (c - a * slant) / stretch,
+        m22: (d - b * slant) / stretch,
+        dx,
+        dy,
     };
     let glyph = key.glyph_id;
     let advance = 0f32;
