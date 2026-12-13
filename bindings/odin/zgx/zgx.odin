@@ -1572,6 +1572,13 @@ copy_files :: proc(h: Headless, paths: ..string) {
 	for p, i in paths {raw[i] = raw_str(p)}
 	zgx_headless_clipboard_files(Raw_Headless(h), raw_data(raw), uint(len(raw)))
 }
+// Drops the files at `paths` on the text showing exactly `on`, as a file
+// manager's drag does: false if no text shows it.
+drop_files :: proc(h: Headless, on: string, paths: ..string) -> bool {
+	raw := make([]Raw_Str, len(paths), context.temp_allocator)
+	for p, i in paths {raw[i] = raw_str(p)}
+	return zgx_headless_drop_files(Raw_Headless(h), raw_data(on), uint(len(on)), raw_data(raw), uint(len(raw)))
+}
 @(private)
 call_saved :: proc "c" (data: rawptr, _: rawptr, at: [^]u8, len: uint) {
 	context = handler_context

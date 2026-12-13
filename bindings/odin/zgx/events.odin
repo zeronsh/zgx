@@ -505,8 +505,6 @@ Drag :: struct {
 }
 @(private)
 Raw_Drag :: Drag
-@(private)
-Raw_Str_Array :: [^]Raw_Str
 
 @(private)
 drag_prop :: proc(prop: u16, trampoline: rawptr, f: rawptr, data: rawptr = nil) -> Prop {
@@ -562,13 +560,11 @@ call_payload_end :: proc "c" (data, _: rawptr, payload: u64, at: ^Raw_Drag) -> b
 	return true
 }
 @(private)
-call_files :: proc "c" (data, _: rawptr, paths: Raw_Str_Array, count: uint, at: ^Raw_Drag) -> bool {
+call_files :: proc "c" (data, _: rawptr, files: [^]Raw_File, count: uint, at: ^Raw_Drag) -> bool {
 	context = handler_context
-	picked := make([]string, count, context.temp_allocator)
-	for i in 0 ..< int(count) {
-		picked[i] = string(paths[i].at[:paths[i].len])
-	}
-	(cast(proc(_: []string, _: Drag))data)(picked, at^)
+	dropped := make([]File, count, context.temp_allocator)
+	for &f, i in dropped {f = file_of(files[i])}
+	(cast(proc(_: []File, _: Drag))data)(dropped, at^)
 	return true
 }
 
@@ -642,8 +638,9 @@ on_drop_data :: proc(f: proc(payload: u64, at: Drag, data: rawptr), data: rawptr
 // Spring-loading: a drag it takes rested on it (or Space was pressed):
 // open what it stands for; false says it didn't.
 on_drag_spring :: proc(f: proc(payload: u64) -> bool) -> Prop {return drag_prop(in_events(EXTRA_ON_DRAG_SPRING), rawptr(call_payload_bool), rawptr(f))}
-// Files from another app dropped on it: their paths, lent for the call.
-on_file_drop :: proc(f: proc(paths: []string, at: Drag)) -> Prop {return drag_prop(in_events(EXTRA_ON_FILE_DROP), rawptr(call_files), rawptr(f))}
+// Files from another app dropped on it (a file manager's drag): each its
+// path, name, size and media type, lent for the call.
+on_file_drop :: proc(f: proc(files: []File, at: Drag)) -> Prop {return drag_prop(in_events(EXTRA_ON_FILE_DROP), rawptr(call_files), rawptr(f))}
 // Files from another app came over it (`.On` held) or left.
 on_file_hover :: proc {on_file_hover_plain, on_file_hover_data}
 on_file_hover_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(in_events(EXTRA_ON_FILE_HOVER), h)}

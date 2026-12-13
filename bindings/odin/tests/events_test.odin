@@ -277,6 +277,40 @@ an_input_hears_a_paste_before_it_goes_in_and_can_take_it :: proc(t: ^testing.T) 
 	testing.expect_value(t, ui.get(draft), "")
 }
 
+// What a drop heard: this test's alone.
+@(private = "file")
+dropped: [dynamic]ui.File
+
+// Files dropped from a file manager: each as Luau's `File` (path, name,
+// size, media type).
+@(test)
+a_drop_hears_each_files_name_size_and_type :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	dir, _ := os.temp_directory(context.allocator)
+	defer delete(dir)
+	notes, _ := filepath.join({dir, fmt.tprintf("zgx-drop-test-%p.txt", t)})
+	defer delete(notes)
+	testing.expect(t, os.write_entire_file(notes, []u8{'h', 'i', '!'}) == nil)
+	defer os.remove(notes)
+	dropped = {}
+	defer {
+		for f in dropped {delete(f.path); delete(f.name); delete(f.media_type)}
+		delete(dropped)
+	}
+	ui.mount(h, ui.column({ui.w(200), ui.h(100), ui.on_file_drop(proc(files: []ui.File, _: ui.Drag) {
+			for f in files {append(&dropped, ui.File{strings.clone(f.path), strings.clone(f.name), f.size, strings.clone(f.media_type)})}
+		}), ui.text({"Drop here"})}))
+	testing.expect(t, ui.drop_files(h, "Drop here", notes))
+	testing.expect_value(t, len(dropped), 1)
+	if len(dropped) == 1 {
+		testing.expect_value(t, dropped[0].path, notes)
+		testing.expect_value(t, dropped[0].name, filepath.base(notes))
+		testing.expect_value(t, dropped[0].size, 3)
+		testing.expect_value(t, dropped[0].media_type, "text/plain")
+	}
+}
+
 Pasted_Files :: struct {
 	heard:    int,
 	had_text: bool,
