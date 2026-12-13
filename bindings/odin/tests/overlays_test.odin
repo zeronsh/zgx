@@ -132,6 +132,33 @@ a_tooltip_waits_its_delay_and_sits_where_placed :: proc(t: ^testing.T) {
 	testing.expect(t, tip[1] >= button[1] + button[3])
 }
 
+@(thread_local)
+tip_builds: int
+
+// A tooltip of elements, made as it first shows (none while the tree
+// builds), its procs given its data; placed as a text tip is.
+@(test)
+a_tooltip_shows_what_its_proc_builds :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	tip_builds = 0
+	name := "Ada Lovelace"
+	card :: proc() -> ui.Node {
+		tip_builds += 1
+		return ui.row({ui.gap(4), ui.text({(cast(^string)context.user_ptr)^}), ui.text({"online"})})
+	}
+	ui.mount(h, ui.column({ui.p(200), ui.button({ui.tooltip(card, &name), ui.tooltip_placement(.Bottom), "Author"})}))
+	testing.expect_value(t, tip_builds, 0)
+	testing.expect(t, ui.hover_over(h, "Author"))
+	ui.wait(h, 700)
+	testing.expect(t, ui.has_text(h, "Ada Lovelace"))
+	testing.expect(t, ui.has_text(h, "online"))
+	testing.expect_value(t, tip_builds, 1)
+	button, _ := ui.headless_bounds(h, "Author", 1)
+	tip, _ := ui.headless_bounds(h, "Ada Lovelace")
+	testing.expect(t, tip[1] >= button[1] + button[3])
+}
+
 @(test)
 an_interactive_tooltip_stays_under_the_pointer :: proc(t: ^testing.T) {
 	h := ui.headless()
