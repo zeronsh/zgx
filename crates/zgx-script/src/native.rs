@@ -1600,6 +1600,17 @@ impl Followed {
             _ => return None,
         })
     }
+    /// The property it sets, where it says (a proc's says as it runs).
+    fn prop(&self) -> Option<Prop> {
+        match self {
+            Self::Num(prop, _)
+            | Self::F32(prop, _)
+            | Self::Int(prop, _)
+            | Self::Bool(prop, _)
+            | Self::Str(prop, _) => Some(*prop),
+            Self::Given(_) => None,
+        }
+    }
     /// Its property and value now, followed (none: unset).
     fn now(&self) -> Option<(Prop, Lit)> {
         Some(match self {
