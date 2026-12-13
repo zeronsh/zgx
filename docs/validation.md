@@ -59,6 +59,39 @@ A window left alone after a scroll sets no timer, runs no display link and wakes
 
 zgx's extra wakeups over a bare window are those messages; the run loop has no timer of zgx's in it. A richer accessibility tree may draw more queries from a client, and their number depends on the clients running.
 
+### Typing on macOS, against AppKit
+
+`scripts/macos_typing_probe.py` types into a zgx text field (`ui.input`) and editor (`ui.textarea`), and into AppKit's `NSTextField` and `NSTextView`, each alone in a window (`scripts/typing_probe`). zgx runs as an app does, without devtools. The probe posts the keys to the app's process alone (`CGEventPostToPid`), captures its window at the display's rate (ScreenCaptureKit) and counts the glyphs each frame shows. A key's latency is from its post to the first frame showing its glyph. `late` sums the refreshes each key took past the median, and `merged` counts keys first shown in the same frame as the key before though typed a refresh or more after it. CPU and instructions are the process's own (`proc_pid_rusage`), over the typing.
+
+The tapes:
+- `burst`: 200 keys at about 20 a second. Each gap is 50 ms plus up to a refresh more, the same in every run. At 50 ms exactly, every key landed at one phase of a 120 Hz refresh, and a run measured that phase alone: runs of one build differed by 3 ms.
+- `repeat`: a key held 5 s, repeating every 30 ms after 225 ms (System Settings' fastest).
+- The editor's tapes type a Return every 40 keys.
+- Variants: `-words` adds a space before every 6th key, and `-long` types 1,200 keys or holds the key 30 s (as in `field-burst-words`, `editor-burst-long`).
+
+```sh
+python3 scripts/macos_typing_probe.py target/release --rounds 5
+```
+
+It refuses to run unless the input has been idle 20 minutes, since it brings its window to the front. Its own keys reset the system's idle time, and each run passes its last key's time on to the next (`ZGX_PROBE_OWN_INPUT_UNTIL`).
+
+Measured on an M5 Max at 120 Hz, medians of 5 alternated rounds (December 2026, zgx at d62f69c5d). Every key showed and almost none merged.
+
+| | tape | latency p50 / p99 (ms) | late | app CPU | instructions per key |
+| --- | --- | --- | --- | --- | --- |
+| AppKit | field burst | 10.9 / 21.9 | 12 | 6.4% | 10.0 M |
+| AppKit | field repeat | 9.5 / 21.4 | 9 | 9.2% | 9.1 M |
+| AppKit | editor burst | 9.3 / 22.0 | 5 | 4.6% | 8.0 M |
+| AppKit | editor repeat | 9.5 / 22.8 | 6 | 7.6% | 7.4 M |
+| zgx | field burst | 8.5 / 16.4 | 4 | 1.6% | 2.4 M |
+| zgx | field repeat | 9.8 / 20.7 | 6 | 2.7% | 1.6 M |
+| zgx | editor burst | 8.5 / 18.8 | 9 | 2.1% | 2.2 M |
+| zgx | editor repeat | 9.5 / 20.9 | 11 | 3.0% | 1.5 M |
+
+Most of a key's time on the main thread is AppKit's and Core Animation's: event dispatch, the paste telemetry AppKit records for every key event, and the transaction that hands the frame over. zgx's own code is 20–30% of it, and no one piece of it reaches 2% except the text work. One key draws one frame. It renders 0.7 ms after the key, then waits for the refresh grid's point (`Latch`). Handing it over at once instead gained nothing measurable once key phases varied.
+
+A field shapes and measures its whole line on every key, so its cost per key grows with the line: 2.4 M instructions per key over 200 keys and 3.1 M over 1,200 with no spaces, where the word being typed is shaped afresh each time. With spaces it is 2.5 M per keystroke over 1,200, since cosmic-text keeps each finished word shaped. An editor shapes only the line edited: 2.0 M over 1,200 keys in lines of 40.
+
 ### NVIDIA on Windows: devices made and released concurrently
 
 On an RTX 4090 with NVIDIA's driver 32.0.16.1742 (Windows 11), Direct3D 12 devices made and released on many threads at once can hang the process or crash it. This is the driver's, not zgx's:

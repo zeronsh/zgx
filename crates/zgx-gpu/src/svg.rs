@@ -267,6 +267,50 @@ mod tests {
         assert!(Arc::ptr_eq(&third, &fourth));
         assert_eq!(cache.rasterizations(), 1);
     }
+    /// A root `<svg>`'s CSS background is painted over its whole box, as
+    /// Chrome paints it: behind its content, and where its view box,
+    /// fitted, leaves bands. From `background-color` or the `background`
+    /// shorthand (its colour among other words); `none` paints nothing.
+    #[test]
+    fn a_root_svgs_background_fills_its_box_behind_its_content() {
+        let draw = |style: &str| {
+            let doc = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='72' height='48' viewBox='0 0 40 20' \
+                 preserveAspectRatio='xMidYMid meet' style='{style}'>\
+                 <rect width='40' height='20' fill='#dc2626'/></svg>"
+            );
+            let mut scene = Scene::new(100., 100.);
+            let source = Arc::new(SvgData::new(doc.as_bytes()).unwrap());
+            let node = scene.append(
+                scene.root(),
+                NodeKind::Svg(source.clone()),
+                Default::default(),
+            );
+            let image = SvgCache::default()
+                .get(node, &source, 72., 48., 1.)
+                .unwrap();
+            let pixels = image.pixels().to_vec();
+            // Fitted 1.8x: 72 by 36, a band of 6 above and below.
+            move |x: usize, y: usize| -> [u8; 4] {
+                std::array::from_fn(|k| pixels[(y * 72 + x) * 4 + k])
+            }
+        };
+        let gray = [0xf4, 0xf4, 0xf5, 255];
+        let red = [0xdc, 0x26, 0x26, 255];
+        for style in [
+            "background:#f4f4f5",
+            "background-color: rgb(244, 244, 245)",
+            "background: url(none.png) no-repeat rgb(244, 244, 245)",
+        ] {
+            let at = draw(style);
+            for (x, y) in [(0, 0), (36, 2), (71, 47), (70, 44)] {
+                assert_eq!(at(x, y), gray, "{style}: band at ({x}, {y})");
+            }
+            assert_eq!(at(36, 24), red, "{style}: its content on top");
+        }
+        let at = draw("background: none");
+        assert_eq!((at(36, 2)[3], at(36, 24)), (0, red));
+    }
     /// A box snapped to whole pixels (24 points at 1.25x: 30 pixels, in
     /// floats a hair over) is rasterized at those pixels, not one more.
     #[test]
