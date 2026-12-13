@@ -1,6 +1,7 @@
 //! Shared bounded vector raster cache. Rasterization only follows changed content,
 //! allocated size or device scale; GPU upload uses ordinary retained image identity.
 use crate::GpuError;
+use crate::decoration::Attached;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock, Weak},
@@ -37,6 +38,10 @@ struct Entry {
     /// How long it took to make on the frame: a change to a drawing slower
     /// than a frame waits is made off it (`get_panned`).
     took: std::time::Duration,
+    /// For a decoration with a layer laid over the window or its scroll
+    /// content (`BackgroundAttachment::Fixed`, `Local`), their boxes from
+    /// its own, as drawn (`attached_area`).
+    attached: Option<Attached>,
 }
 /// A raster drawn to be panned: a region of the drawing under one zoom, in
 /// the box's device pixels under the view it was first drawn under.
@@ -622,7 +627,7 @@ fn commands_bounds(commands: &[Draw]) -> Option<[f32; 4]> {
                 spread.max(0.) + blur.max(0.) * 3.,
                 (offset.x, offset.y),
             ),
-            Draw::Clip { .. } | Draw::Restore => {}
+            Draw::Clip { .. } | Draw::Group { .. } | Draw::Restore => {}
             _ => {}
         }
     }
@@ -895,6 +900,10 @@ pub struct CanvasCache {
     issues: Vec<String>,
     /// What one that didn't draw is drawn with: a pixel, placed nowhere.
     nothing: Option<Arc<ImageData>>,
+    /// Decorations with a layer laid over the window or their scroll
+    /// content, by node, and those boxes from theirs as drawn: what
+    /// `attached_moved` checks.
+    attached: HashMap<NodeId, Attached>,
 }
 impl CanvasCache {
     /// Draw the text of canvases that draw it into their raster
@@ -1012,55 +1021,83 @@ impl CanvasCache {
         height: f32,
         scale: f32,
     ) -> Result<Raster, GpuError> {
-        self.clock = self.clock.wrapping_add(1);
-        if let Some(entry) = self.entries.get_mut(&node)
-            && entry.decoration.as_ref() == Some(style)
-            && entry.width == width
-            && entry.height == height
-            && entry.scale == scale
-        {
-            entry.used = self.clock;
-            return Ok(entry.raster());
-        }
-        let canvas = Arc::new(crate::decoration::canvas_at(style, width, height, scale)?);
-        let image = self.get(node, &canvas, width, height, scale)?;
-        if let Some(entry) = self.entries.get_mut(&node) {
-            entry.decoration = Some(style.clone());
-        }
-        Ok(image)
+        self.get_decoration_on(node, style, None, width, height, scale, None)
     }
-    /// `get_decoration`, its corners on `curve`: for frames of scenes with
-    /// continuous corners. (`forget_curved` drops what it drew on another
-    /// curve, for `get_decoration` once none are left.)
+    /// `get_decoration`, its corners on `curve` if given (for frames of
+    /// scenes with continuous corners; `forget_curved` drops what it drew on
+    /// another curve, for `get_decoration` once none are left), and a layer
+    /// laid over the window or its scroll content laid over `scene`'s
+    /// (`attached_area`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_decoration_on(
         &mut self,
         node: NodeId,
         style: &zgx::scene::QuadStyle,
-        curve: zgx::decoration::CornerCurve,
+        curve: Option<zgx::decoration::CornerCurve>,
         width: f32,
         height: f32,
         scale: f32,
+        scene: Option<&Scene>,
     ) -> Result<Raster, GpuError> {
         self.clock = self.clock.wrapping_add(1);
         if let Some(entry) = self.entries.get_mut(&node)
             && entry.decoration.as_ref() == Some(style)
-            && entry.curve == curve
+            && curve.is_none_or(|curve| entry.curve == curve)
             && entry.width == width
             && entry.height == height
             && entry.scale == scale
+            && (entry.attached.is_none() || entry.attached == attached_area(scene, node, style))
         {
             entry.used = self.clock;
             return Ok(entry.raster());
         }
+        let attached = attached_area(scene, node, style);
+        let curve = curve.unwrap_or_default();
         let canvas = Arc::new(crate::decoration::canvas_on(
-            style, curve, width, height, scale,
+            style, curve, width, height, scale, attached,
         )?);
         let image = self.get(node, &canvas, width, height, scale)?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
             entry.curve = curve;
+            entry.attached = attached;
         }
+        match attached {
+            Some(area) => self.attached.insert(node, area),
+            None => self.attached.remove(&node),
+        };
         Ok(image)
+    }
+    /// `damage` and the boxes whose decoration lays a layer over the window
+    /// or their scroll content and that have moved against it since drawn
+    /// (scrolled), each where it is now: what a frame draws, as their layer
+    /// stays put while they move, or moves with what they hold. Those gone
+    /// from `scene` are forgotten.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn attached_moved(
+        &mut self,
+        scene: &Scene,
+        damage: &[zgx::scene::Rect],
+    ) -> Vec<zgx::scene::Rect> {
+        let mut moved = damage.to_vec();
+        self.attached.retain(|&node, drawn| {
+            if !scene.contains(node) {
+                return false;
+            }
+            let bounds = scene.bounds(node);
+            if attached_from(scene, node, bounds) != *drawn {
+                moved.push(bounds);
+            }
+            true
+        });
+        moved
+    }
+    /// Whether any decoration lays a layer over the window or its scroll
+    /// content (`attached_moved`).
+    #[inline]
+    pub(crate) fn has_attached(&self) -> bool {
+        !self.attached.is_empty()
     }
     /// `canvas` rasterized for `node` at `width` by `height` logical points and
     /// `scale`, from the cache while unchanged.
@@ -1602,6 +1639,7 @@ impl CanvasCache {
                 used: self.clock,
                 panned,
                 took,
+                attached: None,
             },
         );
         self.rasterizations += 1;
@@ -1610,6 +1648,61 @@ impl CanvasCache {
             pixels: Some(image),
         }
     }
+}
+/// The window's box and `node`'s scroll content's from `node`'s (in its own
+/// points: where its top left corner is the origin), if `style` lays a
+/// layer over either (`BackgroundAttachment::Fixed`, `Local`) and `scene`
+/// says where they are.
+fn attached_area(
+    scene: Option<&Scene>,
+    node: NodeId,
+    style: &zgx::scene::QuadStyle,
+) -> Option<Attached> {
+    let scene = scene?;
+    let Some(zgx::decoration::Background::Layers(layers)) =
+        style.decoration.as_deref()?.background.as_ref()
+    else {
+        return None;
+    };
+    let scrolls = zgx::decoration::BackgroundAttachment::Scroll;
+    if layers
+        .layers
+        .iter()
+        .all(|layer| layer.attachment == scrolls)
+        || !scene.contains(node)
+    {
+        return None;
+    }
+    Some(attached_from(scene, node, scene.bounds(node)))
+}
+/// The window's box (its root's) and `node`'s scroll content's, if it has
+/// one, from `bounds`' (`node`'s, in the window's points, as
+/// `Scene::bounds` gives them).
+fn attached_from(scene: &Scene, node: NodeId, bounds: zgx::scene::Rect) -> Attached {
+    let window = scene.layout_bounds(scene.root());
+    let from = |rect: zgx::scene::Rect| {
+        zgx::scene::Rect::new(
+            rect.x - bounds.x,
+            rect.y - bounds.y,
+            rect.width,
+            rect.height,
+        )
+    };
+    Attached {
+        window: from(window),
+        content: scroll_content(scene, node).map(|content| from(scene.bounds(content))),
+    }
+}
+/// What `node` scrolls, if it's a scroll view: the scroll content
+/// (`Scene::is_scroll_content`) among its children or theirs (a view's
+/// viewport holds it).
+fn scroll_content(scene: &Scene, node: NodeId) -> Option<NodeId> {
+    let children = scene.children(node);
+    children
+        .iter()
+        .chain(children.iter().flat_map(|&child| scene.children(child)))
+        .copied()
+        .find(|&child| scene.is_scroll_content(child))
 }
 /// Whether `node` is in the scene, a canvas or a decorated box.
 fn draws_raster(scene: &Scene, node: NodeId) -> bool {
@@ -1670,6 +1763,92 @@ fn premultiplied_stops(stops: &[zgx::canvas::GradientStop]) -> Vec<sk::GradientS
     out
 }
 /// 2 to 1,024 stops with offsets from 0 to 1, or an error.
+/// Slash stripes (`Brush::Slash`): where x + y, modulo `spacing`, is under
+/// `width`, in `foreground` over `background`, as a gradient repeating along
+/// the diagonal, so they are worked out at each device pixel. Each stripe is
+/// its box along that line seen through one device pixel (`transform` says
+/// how wide that is there): its edges ramp over a pixel, as a drawn edge is
+/// antialiased, and a stripe or gap narrower than a pixel shows as the part
+/// of a pixel it covers. Offset 0 is the middle of a gap, so no ramp wraps.
+fn slash_shader(
+    (background, foreground): (zgx::scene::Color, zgx::scene::Color),
+    (spacing, width): (f32, f32),
+    transform: sk::Transform,
+) -> Result<sk::Shader<'static>, GpuError> {
+    use zgx::canvas::GradientStop;
+    if width <= 0. {
+        return Ok(sk::Shader::SolidColor(color(background)));
+    }
+    if width >= spacing {
+        return Ok(sk::Shader::SolidColor(color(foreground)));
+    }
+    // A device pixel across the stripes, in offsets: how fast x + y, over a
+    // period, changes from one device pixel to the next, the way it changes
+    // most (skewed or scaled unevenly too).
+    let pixel = transform.invert().map_or(0., |to_user| {
+        let (dx, dy) = (to_user.sx + to_user.ky, to_user.kx + to_user.sy);
+        (dx * dx + dy * dy).sqrt() / spacing
+    });
+    // The narrower of stripe and gap is the box, the other the ground.
+    let (ground, shown, box_width) = if width <= spacing - width {
+        (background, foreground, width / spacing)
+    } else {
+        (foreground, background, 1. - width / spacing)
+    };
+    let half = (pixel / 2.).min((1. - box_width) / 2.);
+    let (a, b) = (0.5 - box_width / 2., 0.5 + box_width / 2.);
+    let peak = if half > 0. {
+        (box_width / (2. * half)).min(1.)
+    } else {
+        1.
+    };
+    let stop = |offset: f32, color| GradientStop { offset, color };
+    let top = mix_premultiplied(ground, shown, peak);
+    let stops = [
+        stop(0., ground),
+        stop(a - half, ground),
+        stop((a + half).min(b - half), top),
+        stop((a + half).max(b - half), top),
+        stop(b + half, ground),
+        stop(1., ground),
+    ];
+    // Offset 0 where x + y is the gap's middle: the box's start less half
+    // the gap.
+    let start = (if width <= spacing - width {
+        width / 2. - spacing / 2.
+    } else {
+        width / 2.
+    }) / 2.;
+    sk::LinearGradient::new(
+        sk::Point::from_xy(start, start),
+        sk::Point::from_xy(start + spacing / 2., start + spacing / 2.),
+        premultiplied_stops(&stops),
+        sk::SpreadMode::Repeat,
+        sk::Transform::identity(),
+    )
+    .ok_or_else(|| GpuError("invalid slash pattern".into()))
+}
+
+/// `a` mixed `f` of the way to `b`, premultiplied, as straight colour.
+fn mix_premultiplied(a: zgx::scene::Color, b: zgx::scene::Color, f: f32) -> zgx::scene::Color {
+    let alpha = |c: zgx::scene::Color| f32::from(c.3) / 255.;
+    let (aa, ab) = (alpha(a), alpha(b));
+    let mixed = aa + (ab - aa) * f;
+    let channel = |x: u8, y: u8| {
+        if mixed <= 0. {
+            return 0;
+        }
+        let v = (f32::from(x) * aa + (f32::from(y) * ab - f32::from(x) * aa) * f) / mixed;
+        v.round().clamp(0., 255.) as u8
+    };
+    zgx::scene::Color(
+        channel(a.0, b.0),
+        channel(a.1, b.1),
+        channel(a.2, b.2),
+        (mixed * 255.).round() as u8,
+    )
+}
+
 fn check_stops(stops: &[zgx::canvas::GradientStop]) -> Result<(), GpuError> {
     if stops.len() < 2
         || stops.len() > 1024
@@ -2405,6 +2584,14 @@ fn draw_label(
     // kept its ink's top and bottom rows in Chrome on Linux; twice as fine
     // it lost a row of its top, hinted on the finer grid).
     let t = label.transform;
+    // Turned, skewed or scaled unevenly and uncut: its glyphs' outlines
+    // through the map, on the pixmap's pixels, as a window draws such text
+    // held still (`device_text`). Mirrored, its hinted glyphs flipped, as
+    // Skia draws them (`device_text::askew`).
+    if clip.is_none() && !(t.b == 0. && t.c == 0. && t.a.abs() == t.d.abs()) {
+        draw_label_device(pixmap, label, at, text);
+        return;
+    }
     let square = t.a == 0. || t.b == 0. || t.c == 0. || t.d == 0.;
     let fine = match square {
         true => 1.,
@@ -2571,6 +2758,81 @@ fn draw_label(
         sk::Transform::identity(),
         mask.as_ref(),
     );
+}
+/// `label` (turned, skewed or scaled unevenly) drawn as a window draws such
+/// text in device space (`device_text`): laid out at the pixmap's scale,
+/// each glyph's origin mapped onto the pixmap, on a quarter pixel, its
+/// outline taken through the map.
+#[cold]
+#[inline(never)]
+fn draw_label_device(
+    pixmap: &mut sk::Pixmap,
+    label: &Label,
+    at: &Placed,
+    text: &mut crate::text::CpuTextRaster,
+) {
+    let (x, y, size) = label.at;
+    let zoom = at.scale * at.view.scale;
+    let (t, d) = (label.transform, at.transform);
+    // The drawing's points to the pixmap's pixels: the label's map, then
+    // the pixmap's.
+    let map = [
+        d.sx * t.a + d.kx * t.b,
+        d.ky * t.a + d.sy * t.b,
+        d.sx * t.c + d.kx * t.d,
+        d.ky * t.c + d.sy * t.d,
+    ];
+    let matrix = map.map(|v| v / zoom);
+    // Lines kept level: its rows on whole pixels (`device_text`).
+    let aligned = map[1] == 0.;
+    let point = |px: f32, py: f32| {
+        let (u, v) = t.point(px, py);
+        let mut p = sk::Point::from_xy(u, v);
+        d.map_point(&mut p);
+        (p.x, p.y)
+    };
+    let lines = text.layout(
+        &label.text.text,
+        label.text.size,
+        size.0,
+        size.1,
+        &label.text.font,
+    );
+    let mut places = Vec::new();
+    let mut runs = crate::text::LaidRuns::new(&lines);
+    let mut baselines = crate::text::Baselines::default();
+    while let Some(run) = runs.next() {
+        let baseline = baselines.of(&run, &runs, zoom) / zoom;
+        for glyph in run.glyphs {
+            let gx = x + glyph.x + glyph.font_size * glyph.x_offset;
+            let gy = y + glyph.y - glyph.font_size * glyph.y_offset + baseline;
+            places.push((glyph.physical((0., 0.), zoom).cache_key, point(gx, gy)));
+        }
+    }
+    let smoothing = crate::text::smoothing(label.text.color);
+    let glyphs: Vec<_> = places
+        .into_iter()
+        .filter(|(key, _)| !key.flags.contains(cosmic_text::CacheKeyFlags::INLINE_BOX))
+        .filter_map(|(key, (px, py))| {
+            let (ix, x_bin) = cosmic_text::SubpixelBin::new(px);
+            let (iy, y_bin) = match aligned {
+                true => (py.round() as i32, cosmic_text::SubpixelBin::Zero),
+                false => cosmic_text::SubpixelBin::new(py),
+            };
+            let key = crate::text::smoothed(
+                cosmic_text::CacheKey {
+                    x_bin,
+                    y_bin,
+                    ..key
+                },
+                smoothing,
+            );
+            let offset = (x_bin.as_float(), y_bin.as_float());
+            let image = text.glyph_transformed(key, matrix, offset)?;
+            Some((ix, iy, Arc::new(image)))
+        })
+        .collect();
+    blend_glyphs(pixmap, (0, 0), &glyphs, label.text, zoom, None);
 }
 /// `v` in whole pixels, within half a billion either way: a pan or a place
 /// past that is as far off any raster, and the sums made of it don't
@@ -2895,7 +3157,7 @@ fn paint_range(
     if range.start > 0 {
         for at in shown(0..range.start) {
             match commands[at] {
-                Draw::Clip { .. } => open.push(at),
+                Draw::Clip { .. } | Draw::Group { .. } => open.push(at),
                 Draw::Restore => {
                     open.pop();
                 }
@@ -2908,11 +3170,17 @@ fn paint_range(
     paint_commands(drawn, whole, pixmap, transform)
 }
 /// A clip open while drawing: one leaving nothing to draw, one leaving all
-/// the outer one did (covering the pixmap), or a mask.
+/// the outer one did (covering the pixmap), or a mask; or a group drawn
+/// into a pixmap of its own, unclipped, `under` it the one it goes onto at
+/// its restore, cut by `mask` (none: all of it).
 enum Clipped {
     Nothing,
     Same,
     Mask(sk::Mask),
+    Group {
+        under: sk::Pixmap,
+        mask: Option<sk::Mask>,
+    },
 }
 /// What the clips open leave: `None` for nothing, else their mask (none
 /// for all of the pixmap).
@@ -2922,6 +3190,7 @@ fn clipped(open: &[Clipped]) -> Option<Option<&sk::Mask>> {
             Clipped::Nothing => return None,
             Clipped::Same => {}
             Clipped::Mask(mask) => return Some(Some(mask)),
+            Clipped::Group { .. } => return Some(None),
         }
     }
     Some(None)
@@ -2951,7 +3220,8 @@ fn paint_commands<'a>(
             return Err(GpuError(SUPERSEDED.into()));
         }
         match command {
-            Draw::Clip { path: source, rule } => {
+            Draw::Clip { path: source, rule } | Draw::Group { path: source, rule } => {
+                let group = matches!(command, Draw::Group { .. });
                 let Some(outer) = clipped(&masks) else {
                     masks.push(Clipped::Nothing);
                     continue;
@@ -2990,13 +3260,13 @@ fn paint_commands<'a>(
                     }
                     _ => false,
                 };
-                if covers {
+                if covers && !group {
                     masks.push(Clipped::Same);
                     continue;
                 }
                 let held = masks
                     .iter()
-                    .filter(|m| matches!(m, Clipped::Mask(_)))
+                    .filter(|m| matches!(m, Clipped::Mask(_) | Clipped::Group { .. }))
                     .count();
                 if held >= 16
                     || (u64::from(w) * u64::from(h))
@@ -3010,24 +3280,40 @@ fn paint_commands<'a>(
                     FillRule::EvenOdd => sk::FillRule::EvenOdd,
                 };
                 let mask = match outer {
+                    _ if covers => None,
                     // Its coverage alone: what intersecting all of it gives.
                     None => {
                         let mut mask = sk::Mask::new(w, h).unwrap();
                         mask.fill_path(&path, rule, true, transform);
-                        mask
+                        Some(mask)
                     }
                     Some(outer) => {
                         let mut mask = outer.clone();
                         mask.intersect_path(&path, rule, true, transform);
-                        mask
+                        Some(mask)
                     }
                 };
-                masks.push(Clipped::Mask(mask));
+                let open = match (group, mask) {
+                    (false, Some(mask)) => Clipped::Mask(mask),
+                    (false, None) => Clipped::Same,
+                    (true, mask) => {
+                        let mask = mask.or_else(|| outer.cloned());
+                        let fresh = sk::Pixmap::new(w, h)
+                            .ok_or_else(|| GpuError("invalid canvas group".into()))?;
+                        let under = std::mem::replace(&mut pixmap, fresh);
+                        Clipped::Group { under, mask }
+                    }
+                };
+                masks.push(open);
                 continue;
             }
             Draw::Restore => {
-                if masks.pop().is_none() {
-                    return Err(GpuError("unbalanced canvas restore".into()));
+                match masks.pop() {
+                    None => return Err(GpuError("unbalanced canvas restore".into())),
+                    Some(Clipped::Group { under, mask }) => {
+                        ungroup(&mut pixmap, under, mask.as_ref());
+                    }
+                    Some(_) => {}
                 }
                 continue;
             }
@@ -3169,25 +3455,7 @@ fn paint_commands<'a>(
                 {
                     return Err(GpuError("invalid slash pattern".into()));
                 }
-                let side = spacing.ceil() as u32;
-                let mut pixels = sk::Pixmap::new(side, side).unwrap();
-                for y in 0..side {
-                    for x in 0..side {
-                        let stripe = ((x + y) as f32 % side as f32) < width / spacing * side as f32;
-                        pixels.pixels_mut()[(y * side + x) as usize] =
-                            color(if stripe { *foreground } else { *background })
-                                .premultiply()
-                                .to_color_u8();
-                    }
-                }
-                tile = pixels;
-                sk::Pattern::new(
-                    tile.as_ref(),
-                    sk::SpreadMode::Repeat,
-                    sk::FilterQuality::Bilinear,
-                    1.,
-                    sk::Transform::from_scale(spacing / side as f32, spacing / side as f32),
-                )
+                slash_shader((*background, *foreground), (*spacing, *width), transform)?
             }
         };
         match command {
@@ -3246,7 +3514,25 @@ fn paint_commands<'a>(
     if balanced && !masks.is_empty() {
         return Err(GpuError("unbalanced canvas clip".into()));
     }
+    while let Some(open) = masks.pop() {
+        if let Clipped::Group { under, mask } = open {
+            ungroup(&mut pixmap, under, mask.as_ref());
+        }
+    }
     Ok(pixmap)
+}
+/// A group's picture, drawn in `pixmap`, put back onto the one `under` it
+/// (`pixmap` again after), cut by `mask`.
+fn ungroup(pixmap: &mut sk::Pixmap, under: sk::Pixmap, mask: Option<&sk::Mask>) {
+    let drawn = std::mem::replace(pixmap, under);
+    pixmap.draw_pixmap(
+        0,
+        0,
+        drawn.as_ref(),
+        &sk::PixmapPaint::default(),
+        sk::Transform::identity(),
+        mask,
+    );
 }
 /// Premultiplied pixels as an image's straight ones.
 fn straight(pixmap: sk::Pixmap) -> Result<ImageData, GpuError> {

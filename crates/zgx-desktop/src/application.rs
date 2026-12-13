@@ -370,6 +370,9 @@ enum Event {
     /// A sleep on another thread is now the earliest timer: see `zgx::timer::host`.
     Timers,
     Redraw(u64),
+    /// A window's IBus input context said something (`ibus.rs`).
+    #[cfg(all(target_os = "linux", zgx_winit_patched))]
+    Ibus(u64),
     /// A native display refresh (macOS and Windows; other platforms use timers).
     #[cfg(any(target_os = "macos", windows))]
     Frame(u64, Frame),
@@ -1374,6 +1377,11 @@ impl Application {
                 winit::platform::macos::ActivationPolicy::Accessory,
             );
         }
+        // IBus over D-Bus, where GTK would talk to it: the loop opens no XIM.
+        #[cfg(all(target_os = "linux", zgx_winit_patched))]
+        if crate::ibus::choose() {
+            winit::platform::x11::disable_input_method();
+        }
         let event_loop = event_loop.build()?;
         // zgx reads no device events (raw motion, keys and buttons beside a
         // window's own): asked for, X11 sends each move twice, once raw
@@ -1538,6 +1546,33 @@ fn armed_trim(
 ) -> Option<(std::time::Instant, TrimStage)> {
     (trim_at.is_none() || stage == TrimStage::Rest).then_some((now + TRIM_DELAY, TrimStage::Trim))
 }
+/// What the rest trim of pictures gives back at `now`
+/// (`Host::release_images_at`): nothing while a scroll runs (by input, or a
+/// list's offset animated: rows built ahead ask for their pictures' pixels
+/// again once these go); kept files' decoded copies once it stops, drawing
+/// or not (an animated page); and the textures of pictures far from the
+/// window only once no frame was drawn for `TRIM_DELAY` either (a scroll
+/// view an animation scrolls keeps drawing from them).
+fn images_release(
+    now: std::time::Instant,
+    scrolling: bool,
+    drawn_at: Option<std::time::Instant>,
+) -> ImagesRelease {
+    if scrolling {
+        ImagesRelease::Wait
+    } else if drawn_at.is_some_and(|at| now < at + TRIM_DELAY) {
+        ImagesRelease::Decoded
+    } else {
+        ImagesRelease::All
+    }
+}
+/// What `images_release` gives back.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ImagesRelease {
+    Wait,
+    Decoded,
+    All,
+}
 /// What a window's next trim is for (`Host::trim_at`): the trim of what
 /// animation alone used, or what goes later at rest (`Rest`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1692,11 +1727,16 @@ enum Pace {
     /// A live scroll's or input's: no later cadence, and ready past its
     /// point it hands over at once.
     Live,
+    /// The display link's (an animation at full rate), above 60 Hz: as
+    /// `Steady`'s, its point `Latch::FAST_LEAD` before the refresh.
+    Paced,
 }
-/// The pace of a frame made now: `live` input, `notched` (`hands_over_live`).
+/// The pace of a frame made now: `live` input, `notched` (`hands_over_live`),
+/// `paced` by the display link (`takes_grid`).
 #[cfg(target_os = "macos")]
-fn pace_of(live: bool, notched: bool) -> Pace {
+fn pace_of(live: bool, notched: bool, paced: bool) -> Pace {
     match (live, hands_over_live(live, notched)) {
+        (false, _) if paced => Pace::Paced,
         (false, _) => Pace::Steady,
         (true, true) => Pace::Live,
         (true, false) => Pace::Notch,
@@ -1803,6 +1843,16 @@ fn sync_caret(
 }
 
 /// (see `ALIGN_EARLY`).
+/// Whether a steady frame keeps to the refresh grid (`Latch`). One the
+/// display link paces (an animation at full rate) does above 60 Hz
+/// (`Pace::Paced`): it starts about 4 ms before a refresh, and handed over
+/// as soon as ready, 1.6 ms before it (`align_wait`), each frame landed on
+/// one side of the window server's latch or the other. At 60 Hz it still
+/// goes when ready.
+#[cfg(target_os = "macos")]
+fn takes_grid(link_paced: bool, period: std::time::Duration) -> bool {
+    !link_paced || period < crate::scroll_resample::SLOW_REFRESH
+}
 #[cfg(any(target_os = "macos", test))]
 fn align_wait(
     left: std::time::Duration,
@@ -1932,6 +1982,31 @@ impl Latch {
     /// intervals late, p99 28 ms); at 2 ms none (p99 21 ms), lighter windows
     /// alike or better. Closer than 2 ms gained nothing.
     const LEAD: std::time::Duration = std::time::Duration::from_micros(2000);
+    /// How long before a refresh a live scroll's or an animation's frame
+    /// presents above 60 Hz. At `LEAD` frames of a 120 Hz display (M5,
+    /// macOS 26) handed over on the window server's latch: one composite
+    /// shown 2 ms after, the next 6.5, and each switch between them a
+    /// refresh missed or a frame never shown, 40 in a 10 s scroll (4 rounds,
+    /// `scripts/macos_scroll_probe.py`) against AppKit's 18. At 3.5 and 4 ms
+    /// 3, at 5 ms none, input to present 13.7 → 10.5 ms (AppKit's 14.4), the
+    /// window server's CPU the same. A live frame not ready by then hands
+    /// over at once, as before. An animation's frames (`Pace::Paced`; an
+    /// animated list offset and a moving column, 10 s each, 5 rounds) missed
+    /// 82 and 58 refreshes handed over when ready (`align_wait`), 77 at
+    /// `LEAD`, 13 and 8 at 3.5 ms, 6 and 4 at 5 ms, against AppKit's 1 and
+    /// Core Animation's 11: starting at the link's tick, about 4 ms before a
+    /// refresh, they now always show on the refresh after. Other steady
+    /// frames keep to `LEAD`: started at a refresh, a stream of 3.5 ms
+    /// frames would otherwise show every other refresh.
+    const FAST_LEAD: std::time::Duration = std::time::Duration::from_micros(5000);
+    /// How long before a refresh of `period` a frame at `pace` presents.
+    fn lead(period: std::time::Duration, pace: Pace) -> std::time::Duration {
+        let fast = matches!(pace, Pace::Live | Pace::Paced);
+        match fast && period < crate::scroll_resample::SLOW_REFRESH {
+            true => Self::FAST_LEAD,
+            false => Self::LEAD,
+        }
+    }
     /// How early before its point a frame must be ready, `RETURN` frames in a
     /// row, before a later cadence gives way to the coming point: a stream
     /// ready near a point, some frames just before and some just after, all
@@ -1992,18 +2067,20 @@ impl Latch {
         let ready = now
             .checked_sub(std::mem::take(&mut self.held))
             .unwrap_or(now);
-        let (mut at, early, kept) = self.choose(ready, origin, period, pace != Pace::Steady);
+        let lead = Self::lead(period, pace);
+        let keeps_cadence = matches!(pace, Pace::Steady | Pace::Paced);
+        let (mut at, early, kept) = self.choose(ready, origin, period, !keeps_cadence, lead);
         let chosen = at;
         while at < now {
             at += period;
         }
         // Ready past its own refresh's point, `at` is the next's, nearly a
         // refresh away: a live scroll's hands over now instead, and shows on
-        // the refresh it just missed (the point is `LEAD` ahead of it, more
+        // the refresh it just missed (the point is `lead` ahead of it, more
         // than the window server needs) or the one `at` is for, as it would
         // have; the main thread is free for the next frame meanwhile. `at`
         // stays the cadence frames keep to once the scroll ends.
-        let missed = at.saturating_duration_since(now) > period.saturating_sub(Self::LEAD);
+        let missed = at.saturating_duration_since(now) > period.saturating_sub(lead);
         let hand_over = match live && missed {
             true => now,
             false => at,
@@ -2054,16 +2131,18 @@ impl Latch {
         self.last = Some((ready, at));
         hand_over
     }
-    /// The point a frame ready at `ready` presents at, the count of frames
-    /// comfortably early on a later cadence that it leaves, and whether that
-    /// cadence put it a refresh later than it could have shown. `live` (a
-    /// scroll, or input just now): no later cadence holds it.
+    /// The point a frame ready at `ready` presents at, `lead` before a
+    /// refresh, the count of frames comfortably early on a later cadence that
+    /// it leaves, and whether that cadence put it a refresh later than it
+    /// could have shown. `live` (a scroll, or input just now): no later
+    /// cadence holds it.
     fn choose(
         &self,
         ready: std::time::Instant,
         origin: std::time::Instant,
         period: std::time::Duration,
         live: bool,
+        lead: std::time::Duration,
     ) -> (std::time::Instant, u8, bool) {
         // The phase of `ready` on the grid, either side of `origin`.
         let period_ns = period.as_nanos().max(1);
@@ -2072,7 +2151,7 @@ impl Latch {
             None => (period_ns - origin.duration_since(ready).as_nanos() % period_ns) % period_ns,
         };
         let phase = std::time::Duration::from_nanos(since as u64);
-        let point = ready - phase + period.saturating_sub(Self::LEAD);
+        let point = ready - phase + period.saturating_sub(lead);
         let first = if point >= ready {
             point
         } else {
@@ -2118,9 +2197,10 @@ impl Latch {
         now: std::time::Instant,
         origin: std::time::Instant,
         period: std::time::Duration,
+        pace: Pace,
     ) -> std::time::Instant {
         let ready = now + self.work;
-        let (point, _, _) = self.choose(ready, origin, period, false);
+        let (point, _, _) = self.choose(ready, origin, period, false, Self::lead(period, pace));
         self.room = point
             .saturating_duration_since(ready)
             .saturating_sub(Self::KEEP);
@@ -2270,6 +2350,17 @@ struct Host {
     ime_active: bool,
     ime_restart: crate::native_ime::RestartBarrier,
     ime_cancellation: crate::native_ime::CancellationTracker,
+    /// IBus over D-Bus for this window (`ibus.rs`), where the process chose
+    /// it: made as an editor first takes an input method.
+    #[cfg(all(target_os = "linux", zgx_winit_patched))]
+    ibus: Option<crate::ibus::Context>,
+    /// Keys held for IBus's answer, in the order they came.
+    #[cfg(all(target_os = "linux", zgx_winit_patched))]
+    ibus_keys: VecDeque<HeldKey>,
+    /// The engine reads the text around the caret (`RequireSurroundingText`),
+    /// and what it was last told.
+    #[cfg(all(target_os = "linux", zgx_winit_patched))]
+    ibus_surrounding: Option<Option<(String, u32, u32)>>,
     native_focused: bool,
     x11: bool,
     /// The scale its content draws at: the display's times the window's
@@ -2416,8 +2507,14 @@ struct Host {
     /// before then (see `GpuRenderer::trim`).
     trim_at: Option<std::time::Instant>,
     /// When kept images' decoded pixels go, `TRIM_DELAY` past the last
-    /// upload, whether or not the window keeps presenting (an animated page).
+    /// upload, whether or not the window keeps presenting (an animated page),
+    /// and the textures of pictures far from the window once it rests too
+    /// (`images_release`).
     release_images_at: Option<std::time::Instant>,
+    /// When a frame was last presented, on every platform (`images_release`).
+    drawn_at: Option<std::time::Instant>,
+    /// `Ui::lists_moved` as the images' rest trim last looked.
+    lists_moved_seen: u64,
     /// When lists let go of rows kept out of view, `KEPT_REST` past the
     /// last frame presented.
     release_rows_at: Option<std::time::Instant>,
@@ -2699,13 +2796,22 @@ impl Host {
                         let (count, last) = (entries.len(), entries.last().map(|e| e.after));
                         let as_timed = crate::wheel_tape::notches_as_timed(&text);
                         tape.play(std::time::Instant::now(), entries, at, as_timed);
+                        // When it starts, on the clock a capture's display
+                        // times are on (scripts/macos_scroll_probe.swift).
+                        #[cfg(target_os = "macos")]
+                        let since = format!(
+                            ", from host time {:.6} s",
+                            crate::frame_source::host_seconds()
+                        );
+                        #[cfg(not(target_os = "macos"))]
+                        let since = String::new();
                         // The loop wakes for the first event, and paints what it
                         // changes: `request_redraw` would repaint the whole
                         // window, which a wheel does not (a measured gesture's
                         // first frame read as a whole repaint).
                         handle.wake();
                         Ok(format!(
-                            "playing {count} events over {:.0} ms",
+                            "playing {count} events over {:.0} ms{since}",
                             last.unwrap_or_default().as_secs_f64() * 1e3
                         ))
                     }
@@ -2815,6 +2921,12 @@ impl Host {
             ime_active: false,
             ime_restart: Default::default(),
             ime_cancellation: Default::default(),
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            ibus: None,
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            ibus_keys: VecDeque::new(),
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            ibus_surrounding: None,
             native_focused: false,
             x11: false,
             scale_factor: 1.,
@@ -2890,6 +3002,8 @@ impl Host {
             queue_rested: None,
             lone_wake: None,
             release_images_at: None,
+            drawn_at: None,
+            lists_moved_seen: 0,
             release_rows_at: None,
             frame_save_at: None,
             startup_trim: StartupTrim::Pending,
@@ -3308,6 +3422,9 @@ impl Host {
                     editor.input_mode()
                 }),
         );
+        let spellcheck = editor
+            .as_ref()
+            .is_some_and(zgx::widgets::EditorHandle::spelling_checked);
         // A field with its own keys (`InputMode::None`) shows no touch keyboard.
         #[cfg(windows)]
         let keyboard = target.is_some()
@@ -3339,6 +3456,15 @@ impl Host {
             tsf.after_dispatch();
             return;
         }
+        // IBus over D-Bus: its context focused on the editor.
+        #[cfg(all(target_os = "linux", zgx_winit_patched))]
+        if self.window.is_some() && target != self.ime_target {
+            self.ibus_target(
+                self.ime_target.is_some(),
+                target.is_some(),
+                editor.as_ref().filter(|editor| target == Some(editor.node)),
+            );
+        }
         #[cfg(not(windows))]
         let _ = editor;
         if let Some(window) = &self.window
@@ -3353,6 +3479,7 @@ impl Host {
                 crate::native_ime::discard_native_composition(window);
             }
             if target.is_some() {
+                crate::native_ime::set_ime_spellcheck(window, spellcheck);
                 window.set_ime_purpose(purpose);
                 window.set_ime_allowed(true);
             }
@@ -3374,6 +3501,10 @@ impl Host {
             )
         {
             self.ime_geometry = None;
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            if let Some(ibus) = &self.ibus {
+                ibus.reset();
+            }
             if let Some(window) = &self.window {
                 window.set_ime_allowed(false);
                 crate::native_ime::discard_native_composition(window);
@@ -3692,7 +3823,10 @@ impl Host {
                 if let Some((origin, period)) =
                     self.refresh_grid().filter(|_| !started_late && !live)
                 {
-                    let at = self.latch.hold(std::time::Instant::now(), origin, period);
+                    let pace = pace_of(false, false, self.link_paced);
+                    let at = self
+                        .latch
+                        .hold(std::time::Instant::now(), origin, period, pace);
                     let _wait = zgx::profile::span(zgx::profile::Phase::Wait);
                     sleep_until(at);
                     self.latch.rendering(std::time::Instant::now());
@@ -3865,6 +3999,7 @@ impl Host {
                 let pace = pace_of(
                     self.input_live(std::time::Instant::now()),
                     self.scroll.notched(),
+                    self.link_paced,
                 );
                 // A frame that presents itself (a live scroll's drawable,
                 // `GpuRenderer::set_scrolling`) shows once the GPU is done
@@ -4005,6 +4140,7 @@ impl Host {
                     self.present_ready = false;
                     let now = std::time::Instant::now();
                     self.trim_at = Some(now + TRIM_DELAY);
+                    self.drawn_at = Some(now);
                     self.release_rows_at = Some(now + zgx::spare::KEPT_REST);
                     if renderer.take_images_uploaded() {
                         self.release_images_at = Some(now + TRIM_DELAY);
@@ -4341,6 +4477,19 @@ impl Host {
                 if self.x11 {
                     crate::x11_nudge::nudge(window);
                 }
+                // IBus takes the caret in the root window's pixels.
+                #[cfg(all(target_os = "linux", zgx_winit_patched))]
+                if let Some(ibus) = &self.ibus
+                    && let Ok(origin) = window.inner_position()
+                {
+                    let at = self.logical_to_pointer(r.x, r.y);
+                    ibus.cursor([
+                        origin.x + at.x.round() as i32,
+                        origin.y + at.y.round() as i32,
+                        (f64::from(r.width.max(1.)) * self.pointer_scale.0).round() as i32,
+                        (f64::from(r.height) * self.pointer_scale.1).round() as i32,
+                    ]);
+                }
             }
             self.ime_geometry = caret;
         }
@@ -4468,7 +4617,17 @@ impl Host {
     /// Copy (`c`), cut (`x`) or paste (`v`) in the focused editor, or copy
     /// the selected display text; whether anything took it.
     fn clipboard_command(&mut self, k: &str) -> bool {
-        let Some(editor) = self.context.ui.focused_editor() else {
+        let editor = self.context.ui.focused_editor();
+        self.clipboard_command_in(k, editor)
+    }
+    /// `clipboard_command` in `editor`: the focused one, or the one a
+    /// screen reader asked (AT-SPI's `EditableText`).
+    fn clipboard_command_in(
+        &mut self,
+        k: &str,
+        editor: Option<zgx::widgets::EditorHandle>,
+    ) -> bool {
+        let Some(editor) = editor else {
             // Selected display text (`View::selectable`) copies.
             if !k.eq_ignore_ascii_case("c") || !self.context.ui.has_text_selection() {
                 return false;
@@ -4578,6 +4737,32 @@ impl Host {
                         }
                     }
                 }
+            }
+            // AT-SPI's `EditableText`: an insertion or deletion, on the range
+            // the adapter selected first, as typed over it.
+            accesskit::Action::ReplaceSelectedText => {
+                if let Some(accesskit::ActionData::Value(text)) = request.data {
+                    self.context.ui.input.dispatch_to(
+                        &self.context.ui.scene,
+                        node,
+                        InputEvent::Text(text.into()),
+                    );
+                }
+            }
+            accesskit::Action::CustomAction => {
+                if let Some(accesskit::ActionData::CustomAction(action)) = request.data
+                    && let Some(k) = crate::accessibility::clipboard_action(action)
+                    && let Some(editor) = self.context.ui.editor(node)
+                {
+                    self.clipboard_command_in(k, Some(editor));
+                }
+            }
+            accesskit::Action::Expand | accesskit::Action::Collapse => {
+                crate::accessibility::expand_action(
+                    &self.context.ui,
+                    node,
+                    request.action == accesskit::Action::Expand,
+                );
             }
             accesskit::Action::Increment => {
                 self.context.ui.input.dispatch_to(
@@ -5694,6 +5879,10 @@ impl Host {
         self.ime_active = false;
         self.ime_restart = Default::default();
         self.ime_cancellation = Default::default();
+        #[cfg(all(target_os = "linux", zgx_winit_patched))]
+        if self.ime_target.is_some() {
+            self.ibus_target(true, false, None);
+        }
         if self.ime_target.take().is_some()
             && let Some(window) = &self.window
         {
@@ -6661,6 +6850,9 @@ impl Host {
                     }
                 }
             }
+            // To IBus first, held for its answer (`ibus_signals`).
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            WindowEvent::KeyboardInput { event, .. } if self.ibus_holds(&event) => {}
             WindowEvent::KeyboardInput { event, .. } => {
                 self.key_input(event, true)?;
                 // What it typed is told at once: an input method has its
@@ -6706,15 +6898,29 @@ impl Host {
         }
         #[cfg(not(all(target_os = "linux", feature = "webkitgtk")))]
         let _ = to_page;
+        self.key_to_zgx(
+            key,
+            event.physical_key,
+            event.state == ElementState::Pressed,
+            event.repeat,
+            event.text.map(|text| text.to_string()),
+        )
+    }
+    /// A key's part zgx handles: its key down or up, then what it types.
+    fn key_to_zgx(
+        &mut self,
+        key: Option<Key>,
+        physical_key: PhysicalKey,
+        pressed: bool,
+        repeat: bool,
+        text: Option<String>,
+    ) -> Result<(), Box<dyn Error>> {
         let mut prevented = false;
         if let Some(key) = key
             && !self.ime_active
         {
-            self.context
-                .ui
-                .input
-                .set_key_code(key_code(event.physical_key));
-            if event.state == ElementState::Pressed {
+            self.context.ui.input.set_key_code(key_code(physical_key));
+            if pressed {
                 // Windows' Shift+Delete cuts a selection, before the
                 // editor would only delete it.
                 #[cfg(windows)]
@@ -6729,7 +6935,7 @@ impl Host {
                     || self.dispatch_prevented(InputEvent::KeyDown {
                         key: key.clone(),
                         modifiers: self.modifiers,
-                        repeat: event.repeat,
+                        repeat,
                     })?;
                 if !prevented {
                     prevented = self.clipboard_key(&key);
@@ -6748,15 +6954,15 @@ impl Host {
             }
             self.context.ui.input.set_key_code(None);
         }
-        if event.state == ElementState::Pressed
+        if pressed
             && (!prevented || self.context.ui.input.has_pending_keys())
             && !self.modifiers.control
             && !self.modifiers.meta
             && !self.ime_active
-            && let Some(text) = event.text
+            && let Some(text) = text
             && !text.chars().any(char::is_control)
         {
-            self.dispatch(InputEvent::Text(text.to_string()))?;
+            self.dispatch(InputEvent::Text(text))?;
         }
         Ok(())
     }
@@ -7544,11 +7750,25 @@ impl Host {
         let idle_now = std::time::Instant::now();
         let scrolling_now = self.scroll_live(idle_now);
         if self.release_images_at.is_some_and(|at| idle_now >= at) {
-            if scrolling_now {
-                self.release_images_at = Some(idle_now + TRIM_DELAY);
-            } else {
-                self.release_images_at = None;
+            // A list whose offset an animation moves scrolls too, though
+            // no input does: it moved since the last look.
+            let moved = self.context.ui.lists_moved();
+            let list_moved = std::mem::replace(&mut self.lists_moved_seen, moved) != moved;
+            let release = images_release(idle_now, scrolling_now || list_moved, self.drawn_at);
+            if release != ImagesRelease::Wait {
                 zgx::image::release_decoded();
+            }
+            if release == ImagesRelease::All {
+                self.release_images_at = None;
+                // And their textures, but for those within a screen of
+                // the window: what a scroll resumed comes to first.
+                if let Some(renderer) = &mut self.renderer {
+                    let scene = self.context.ui.scene.borrow();
+                    let screen = scene.bounds(scene.root());
+                    renderer.trim_images(&scene, screen.width.max(screen.height));
+                }
+            } else {
+                self.release_images_at = Some(idle_now + TRIM_DELAY);
             }
         }
         if self.release_rows_at.is_some_and(|at| idle_now >= at) {
@@ -7879,7 +8099,7 @@ impl Host {
     /// or more away from that, runs again miss. Each frame keeps the last one's cadence (whole
     /// refreshes after it) while that stays ahead, so one ready near a point
     /// does not alternate between it and the next. Frames the link paces
-    /// start at a refresh and are left alone.
+    /// keep to it above 60 Hz (`takes_grid`).
     #[cfg(target_os = "macos")]
     fn refresh_grid(&mut self) -> Option<(std::time::Instant, std::time::Duration)> {
         let now = std::time::Instant::now();
@@ -7902,8 +8122,9 @@ impl Host {
         let refresh = self
             .display_link
             .as_ref()
-            .filter(|_| steady && !self.link_paced)
-            .and_then(|link| link.refresh_phase(crate::frame_source::VSYNC_RESYNC * 3));
+            .filter(|_| steady)
+            .and_then(|link| link.refresh_phase(crate::frame_source::VSYNC_RESYNC * 3))
+            .filter(|&(_, period)| takes_grid(self.link_paced, period));
         let Some((phase, period)) = refresh else {
             self.latch = Latch::default();
             return None;
@@ -9511,6 +9732,14 @@ impl WindowManager {
                     host.force = true;
                 }
             }
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            Event::Ibus(token) => {
+                if let Some(host) = self.hosts.get_mut(&token)
+                    && let Err(e) = host.ibus_signals()
+                {
+                    self.fail(event_loop, e);
+                }
+            }
             Event::Open => {}
             Event::Accessibility(event) => {
                 if let Some(token) = self.native.get(&event.window_id).copied()
@@ -10172,6 +10401,241 @@ fn key_code(key: PhysicalKey) -> Option<std::rc::Rc<str>> {
         PhysicalKey::Unidentified(_) => None,
     }
 }
+/// A key held for IBus's answer: given back to zgx untaken, with the
+/// modifiers it went with (`ibus_signals`).
+#[cfg(all(target_os = "linux", zgx_winit_patched))]
+struct HeldKey {
+    id: u64,
+    event: winit::event::KeyEvent,
+    modifiers: Modifiers,
+    taken: Option<bool>,
+}
+
+#[cfg(all(target_os = "linux", zgx_winit_patched))]
+impl Host {
+    /// An editor or a page's editable takes the input method (`new`;
+    /// `editor`, the editor), the last (`old`) gives it up: IBus's context
+    /// resets and loses focus, then has it again, made as the first takes it.
+    fn ibus_target(&mut self, old: bool, new: bool, editor: Option<&zgx::widgets::EditorHandle>) {
+        if old && let Some(ibus) = &self.ibus {
+            ibus.reset();
+            ibus.focus_out();
+        }
+        self.ibus_surrounding = None;
+        if !new {
+            return;
+        }
+        if self.ibus.as_ref().is_none_or(crate::ibus::Context::is_gone) && self.x11 {
+            let (proxy, token) = (self.context.tasks.proxy.clone(), self.context.tasks.token);
+            self.ibus = crate::ibus::chosen_address().and_then(|address| {
+                crate::ibus::Context::new(address, move || {
+                    let _ = proxy.send_event(Event::Ibus(token));
+                })
+            });
+        }
+        let Some(ibus) = &self.ibus else {
+            return;
+        };
+        // Its purpose and hints, as GTK's IBus module sends them: spelling
+        // checked where the editor's is (`View::spellcheck`), as a Wayland
+        // input method hears it (`set_ime_spellcheck`).
+        let (purpose, hints) = editor.map_or((0, 0), |editor| {
+            crate::ibus::content_type(
+                editor.input_mode(),
+                editor.spelling_checked(),
+                editor.is_secure(),
+            )
+        });
+        ibus.content_type(purpose, hints);
+        ibus.focus_in();
+        // The caret's place goes again (`sync_ime_area`).
+        self.ime_geometry = None;
+    }
+
+    /// Whether IBus takes `event` first: an editor has the input method
+    /// and IBus a context for it, or keys before it wait on IBus (they go
+    /// in order). Held, it comes back in `ibus_signals`.
+    fn ibus_holds(&mut self, event: &winit::event::KeyEvent) -> bool {
+        let x11 = winit::platform::x11::key_event();
+        let live = self.ime_target.is_some()
+            && self.native_focused
+            && self.ibus.as_ref().is_some_and(|ibus| !ibus.is_gone());
+        let id = match x11 {
+            Some(key) if live => {
+                self.ibus_tell_surrounding();
+                let released = if event.state.is_pressed() {
+                    0
+                } else {
+                    crate::ibus::RELEASE_MASK
+                };
+                self.ibus
+                    .as_mut()
+                    .and_then(|ibus| ibus.key(key.keysym, key.keycode, key.state | released))
+            }
+            _ => None,
+        };
+        if id.is_none() && self.ibus_keys.is_empty() {
+            return false;
+        }
+        self.ibus_keys.push_back(HeldKey {
+            id: id.unwrap_or(0),
+            event: event.clone(),
+            modifiers: self.modifiers,
+            taken: id.is_none().then_some(false),
+        });
+        true
+    }
+
+    /// What the window's IBus context said: keys it answered go on in
+    /// order, untaken ones to zgx; its preedit and commits to the editor.
+    fn ibus_signals(&mut self) -> Result<(), Box<dyn Error>> {
+        use crate::ibus::Signal;
+        use winit::event::Ime;
+        let Some(ibus) = &mut self.ibus else {
+            return Ok(());
+        };
+        for signal in ibus.signals() {
+            match signal {
+                Signal::Key { id, taken } => {
+                    if let Some(key) = self.ibus_keys.iter_mut().find(|key| key.id == id) {
+                        key.taken = Some(taken);
+                    }
+                    self.ibus_release_keys()?;
+                }
+                Signal::Commit(text) => {
+                    if crate::native_ime::composition_target(&self.context.ui).is_some() {
+                        self.ibus_ime(Ime::Preedit(String::new(), None), None)?;
+                    }
+                    self.ibus_ime(Ime::Commit(text), None)?;
+                    self.ibus_tell_surrounding();
+                }
+                Signal::Preedit {
+                    text,
+                    cursor,
+                    attributes,
+                    visible,
+                } => {
+                    if visible && !text.is_empty() {
+                        let clauses = crate::ibus::clauses(&text, &attributes);
+                        let at = crate::ibus::byte_at(&text, cursor);
+                        self.ibus_ime(Ime::Preedit(text, Some((at, at))), clauses)?;
+                    } else {
+                        self.ibus_ime(Ime::Preedit(String::new(), None), None)?;
+                    }
+                }
+                Signal::ShowPreedit => {}
+                Signal::HidePreedit => self.ibus_ime(Ime::Preedit(String::new(), None), None)?,
+                Signal::Forward {
+                    keysym,
+                    keycode,
+                    state,
+                } => {
+                    if let Some(key) = crate::ibus::forwarded(keysym, keycode, state) {
+                        let held = std::mem::replace(&mut self.modifiers, key.modifiers);
+                        let mapped = map_key(&key.logical)
+                            .map(|mapped| shortcut_key(mapped, key.physical, self.modifiers));
+                        let result =
+                            self.key_to_zgx(mapped, key.physical, key.pressed, false, key.text);
+                        self.modifiers = held;
+                        result?;
+                    }
+                }
+                Signal::DeleteSurrounding { offset, chars } => {
+                    if let Some(editor) =
+                        crate::native_ime::editable_editor(&self.context.ui, self.native_focused)
+                    {
+                        let text = editor.editor.borrow().text().into_owned();
+                        let caret = text[..editor.selection().1.min(text.len())].chars().count();
+                        let start = caret.saturating_add_signed(offset as isize);
+                        let range = crate::ibus::byte_at(&text, start)
+                            ..crate::ibus::byte_at(&text, start + chars as usize);
+                        editor.replace_text(range, "");
+                    }
+                    self.ibus_tell_surrounding();
+                }
+                Signal::RequireSurrounding => {
+                    self.ibus_surrounding.get_or_insert(None);
+                    self.ibus_tell_surrounding();
+                }
+                Signal::Gone => {
+                    for key in &mut self.ibus_keys {
+                        key.taken.get_or_insert(false);
+                    }
+                    self.ibus_release_keys()?;
+                    self.ime_active = false;
+                }
+            }
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+        Ok(())
+    }
+
+    /// The held keys IBus has answered, from the first: those it didn't
+    /// take go to zgx with the modifiers they went with.
+    fn ibus_release_keys(&mut self) -> Result<(), Box<dyn Error>> {
+        while self
+            .ibus_keys
+            .front()
+            .is_some_and(|key| key.taken.is_some())
+        {
+            let key = self.ibus_keys.pop_front().unwrap();
+            if key.taken == Some(false) {
+                let held = std::mem::replace(&mut self.modifiers, key.modifiers);
+                let result = self.key_input(key.event, true);
+                self.modifiers = held;
+                result?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ibus_ime(
+        &mut self,
+        event: winit::event::Ime,
+        clauses: Option<Vec<(std::ops::Range<usize>, zgx::text_edit::ClauseStyle)>>,
+    ) -> Result<(), Box<dyn Error>> {
+        // Composing into a page's editable: the page has it.
+        #[cfg(feature = "webkitgtk")]
+        if crate::native_host::webkitgtk::page_ime(&self.context.ui, self.ime_target, &event) {
+            self.ime_active =
+                matches!(&event, winit::event::Ime::Preedit(text, _) if !text.is_empty());
+            return Ok(());
+        }
+        if let Some(composing) = crate::native_ime::dispatch_marked(
+            &mut self.context.ui,
+            self.native_focused,
+            self.ime_target,
+            event,
+            clauses,
+        )? {
+            self.ime_active = composing;
+        }
+        Ok(())
+    }
+
+    /// Tell the engine that reads it the text around the caret, where it
+    /// changed since it was last told.
+    fn ibus_tell_surrounding(&mut self) {
+        let (Some(told), Some(ibus)) = (&mut self.ibus_surrounding, &self.ibus) else {
+            return;
+        };
+        let Some(editor) =
+            crate::native_ime::editable_editor(&self.context.ui, self.native_focused)
+        else {
+            return;
+        };
+        let text = editor.editor.borrow().text().into_owned();
+        let (anchor, caret) = editor.selection();
+        let now = crate::ibus::surrounding(&text, caret.min(text.len()), anchor.min(text.len()));
+        if told.as_ref() != Some(&now) {
+            ibus.surrounding(now.0.clone(), now.1, now.2);
+            *told = Some(now);
+        }
+    }
+}
+
 fn map_key(key: &WKey) -> Option<Key> {
     Some(match key {
         WKey::Character(k) if k.as_str() == " " => Key::Space,
@@ -11138,6 +11602,26 @@ mod tests {
         );
     }
     #[test]
+    fn pictures_textures_wait_for_the_window_to_stop_drawing() {
+        use super::{ImagesRelease, TRIM_DELAY, images_release};
+        let now = std::time::Instant::now();
+        let ms = std::time::Duration::from_millis;
+        // A scroll, by input or a list's offset animated: nothing yet.
+        assert_eq!(images_release(now, true, None), ImagesRelease::Wait);
+        // An animated page, drawing a frame ago: the decoded copies go,
+        // the textures it draws from stay.
+        assert_eq!(
+            images_release(now + ms(8), false, Some(now)),
+            ImagesRelease::Decoded
+        );
+        // Resting since: textures far from the window go too.
+        assert_eq!(
+            images_release(now + TRIM_DELAY, false, Some(now)),
+            ImagesRelease::All
+        );
+        assert_eq!(images_release(now, false, None), ImagesRelease::All);
+    }
+    #[test]
     fn idle_trim_defers_while_scrolling_or_repeatedly_animating() {
         use super::{ANIMATING_TRIM_INTERVAL, TRIM_DELAY, TrimStage, defer_trim_until};
         let now = std::time::Instant::now();
@@ -11848,9 +12332,12 @@ mod tests {
         let ms = |v: f64| Duration::from_secs_f64(v / 1e3);
         let origin = Instant::now();
         let point = (period - Latch::LEAD).as_secs_f64() * 1e3;
-        assert_eq!(pace_of(false, true), Pace::Steady);
-        assert_eq!(pace_of(true, true), Pace::Notch);
-        assert_eq!(pace_of(true, false), Pace::Live);
+        assert_eq!(pace_of(false, true, false), Pace::Steady);
+        assert_eq!(pace_of(true, true, false), Pace::Notch);
+        assert_eq!(pace_of(true, false, false), Pace::Live);
+        // An animation's frame is the link's; input it answers comes first.
+        assert_eq!(pace_of(false, false, true), Pace::Paced);
+        assert_eq!(pace_of(true, false, true), Pace::Live);
         // A frame ready just after its point sets a later cadence.
         let late = || {
             let mut latch = Latch::default();
@@ -11882,6 +12369,68 @@ mod tests {
         );
         assert!(second > after, "not at once");
     }
+    /// Above 60 Hz a live scroll's frame and an animation's (the display
+    /// link's) hand over `FAST_LEAD` (5 ms) before their refresh, clear of
+    /// the window server's latch; a live one ready later hands over at once.
+    /// A notch's, another steady frame's and any at 60 Hz keep to `LEAD`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn frames_above_60_hz_hand_over_well_before_their_refresh() {
+        use std::time::{Duration, Instant};
+        let ms = |v: f64| Duration::from_secs_f64(v / 1e3);
+        let origin = Instant::now();
+        let near = |a: Instant, b: Instant| (a.max(b) - a.min(b)) < Duration::from_micros(10);
+        let fast = Duration::from_nanos(8_333_333);
+        let refresh = origin + fast * 11;
+        let ready = origin + fast * 10 + ms(1.5);
+        for pace in [Pace::Live, Pace::Paced] {
+            let at = Latch::default().decide_for(ready, origin, fast, pace);
+            assert!(
+                near(at, refresh - Latch::FAST_LEAD),
+                "{pace:?}: {:?}",
+                refresh - at
+            );
+        }
+        for pace in [Pace::Notch, Pace::Steady] {
+            let at = Latch::default().decide_for(ready, origin, fast, pace);
+            assert!(
+                near(at, refresh - Latch::LEAD),
+                "{pace:?}: {:?}",
+                refresh - at
+            );
+        }
+        // Ready past the live point: at once.
+        let late = origin + fast * 10 + ms(4.);
+        assert_eq!(
+            Latch::default().decide_for(late, origin, fast, Pace::Live),
+            late
+        );
+        // An animation's frame ready past its point keeps to the next.
+        let paced = Latch::default().decide_for(late, origin, fast, Pace::Paced);
+        assert!(near(paced, refresh + fast - Latch::FAST_LEAD));
+        // At 60 Hz every point is `LEAD`'s.
+        let slow = Duration::from_micros(16_667);
+        let ready = origin + slow * 10 + ms(2.);
+        for pace in [Pace::Live, Pace::Paced] {
+            let at = Latch::default().decide_for(ready, origin, slow, pace);
+            assert!(near(at, origin + slow * 11 - Latch::LEAD), "{pace:?}");
+        }
+    }
+    /// An animation's frames (the display link's) keep to the refresh grid
+    /// above 60 Hz and at 60 Hz still hand over when ready; the app's own
+    /// frames keep to it at any rate.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn link_paced_frames_keep_to_the_grid_above_60_hz() {
+        use std::time::Duration;
+        let (fast, slow) = (
+            Duration::from_nanos(8_333_333),
+            Duration::from_micros(16_667),
+        );
+        assert!(takes_grid(true, fast));
+        assert!(!takes_grid(true, slow));
+        assert!(takes_grid(false, fast) && takes_grid(false, slow));
+    }
     #[cfg(target_os = "macos")]
     #[test]
     fn a_frame_held_to_a_later_cadence_says_so() {
@@ -11901,14 +12450,14 @@ mod tests {
         // The next, ready just before its point, could show a refresh
         // sooner: the cadence keeps it, and says so (`decide`'s note).
         let ready = origin + period * 12 + ms(point - 0.1);
-        let (_, _, kept) = latch.choose(ready, origin, period, false);
+        let (_, _, kept) = latch.choose(ready, origin, period, false, Latch::LEAD);
         assert!(kept);
         latch.decide(ready, origin, period, false);
         // Comfortably early, frame after frame, it gives way: none kept.
         let mut kept = true;
         for i in 0..=Latch::RETURN as u32 {
             let ready = origin + period * (14 + 2 * i) + ms(point - 3.);
-            kept = latch.choose(ready, origin, period, false).2;
+            kept = latch.choose(ready, origin, period, false, Latch::LEAD).2;
             latch.decide(ready, origin, period, false);
         }
         assert!(!kept);
@@ -11928,7 +12477,7 @@ mod tests {
         // later: about 3 ms to spare before its point, less `KEEP`.
         let mut frame = |i: u32, gpu: f64| {
             let could = origin + period * (10 + 2 * i) + ms(1.);
-            let start = latch.hold(could, origin, period);
+            let start = latch.hold(could, origin, period, Pace::Steady);
             latch.rendering(start);
             let at = latch.decide(start + ms(0.5), origin, period, false);
             latch.ran(ms(gpu));

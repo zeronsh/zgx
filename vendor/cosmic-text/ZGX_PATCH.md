@@ -617,3 +617,28 @@ and zgx's startup bench made 600 (7% of its start). At 32 it makes 121 (64
 make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
 plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
 held 9 KB. `FontSystem::shape_plans_made` counts them for a test.
+
+## A common family at its nearest weight (zgx-cosmic-text 0.19.20)
+
+`Fallback::common_at_any_weight`: a fallback whose common families are a
+priority order (zgx-text's `SystemFallback`, fontconfig's `sans-serif`
+sort on Linux) has each family taken at its nearest weight when it lacks
+the weight asked for, before the next family is looked at. fontconfig, and
+Chrome's fallback on Linux through it, rank family before weight: a regular
+CJK character falls back to WenQuanYi Zen Hei, whose one face is medium,
+ahead of Droid Sans Fallback's regular. By default (`false`) a common
+family is taken only at the weight asked for, as before.
+
+## COLRv1 colour glyphs (`colr-v1`)
+
+With the `colr-v1` feature, a glyph of a colour font with a COLRv1 paint
+graph is painted from it (`colr_v1.rs`): skrifa walks the graph, tiny-skia
+paints it (linear, radial and sweep gradients, transforms, glyph and box
+clips, layers composited by their blend modes), unhinted, in the first
+palette, as Chrome paints it with Skia. swash draws only COLRv0, so Segoe
+UI Emoji (COLRv1 with flat v0 layers beside it for older renderers) came
+out flat where Chrome draws its gradients. A glyph without a v1 graph, or
+whose graph fails, is swash's as before. Both `swash_image` and
+`swash_image_transformed` take it, fake italic slant included. The 0.11
+tiny-skia dev-dependency, unused, is dropped for the 0.12 one zgx-gpu
+already has.

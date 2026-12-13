@@ -23,7 +23,8 @@ use super::{ffi, util, XConnection, XError};
 pub enum ImeEvent {
     Enabled,
     Start,
-    Update(String, usize),
+    // zgx patch: each run of the preedit's XIM feedback, as byte ranges.
+    Update(String, usize, Vec<(std::ops::Range<usize>, u32)>),
     End,
     Disabled,
 }
@@ -54,6 +55,9 @@ pub(crate) struct Ime {
     // The actual meat of this struct is boxed away, since it needs to have a fixed location in
     // memory so we can pass a pointer to it around.
     inner: Box<ImeInner>,
+    // zgx patch: the window whose context has the input focus, for a context
+    // made anew while it has it (`set_ime_allowed`).
+    focused: Option<ffi::Window>,
 }
 
 impl Ime {
@@ -95,7 +99,7 @@ impl Ime {
                 result?;
             }
             inner.im = Some(input_method);
-            Ok(Ime { xconn, inner })
+            Ok(Ime { xconn, inner, focused: None })
         } else {
             Err(ImeCreationError::OpenFailure(Box::new(inner.potential_input_methods)))
         }
@@ -202,6 +206,7 @@ impl Ime {
     }
 
     pub fn focus(&mut self, window: ffi::Window) -> Result<bool, XError> {
+        self.focused = Some(window);
         if self.server_gone() {
             return Ok(false);
         }
@@ -213,6 +218,9 @@ impl Ime {
     }
 
     pub fn unfocus(&mut self, window: ffi::Window) -> Result<bool, XError> {
+        if self.focused == Some(window) {
+            self.focused = None;
+        }
         if self.server_gone() {
             return Ok(false);
         }
@@ -248,6 +256,15 @@ impl Ime {
 
         // Create new context supporting IME input.
         let _ = self.create_context(window, allowed);
+
+        // zgx patch: a context made while its window has the focus has it
+        // too, as it would have had from the window's `FocusIn`. Without
+        // it, Fcitx 5's XIM server takes the keys as for no context it
+        // knows focused: its input method off, `fcitx5-remote` acting on
+        // the context destroyed.
+        if self.focused == Some(window) {
+            let _ = self.focus(window);
+        }
     }
 
     pub fn is_ime_allowed(&self, window: ffi::Window) -> bool {
@@ -269,4 +286,27 @@ impl Drop for Ime {
         // round trips to that server (XDestroyIC waits for its reply), on
         // which the app's exit would wait if it answers nothing (zgx#564).
     }
+}
+
+// zgx patch: the XIM feedback of the preedit being handled (`Ime::Preedit`),
+// as runs over its byte ranges; set while its callback runs.
+thread_local! {
+    static PREEDIT_FEEDBACK: std::cell::RefCell<Vec<(std::ops::Range<usize>, u32)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// zgx patch: `runs` while `f` runs, then what was before.
+pub(crate) fn with_preedit_feedback<R>(
+    runs: Vec<(std::ops::Range<usize>, u32)>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let before = PREEDIT_FEEDBACK.with(|cell| cell.replace(runs));
+    let result = f();
+    PREEDIT_FEEDBACK.with(|cell| *cell.borrow_mut() = before);
+    result
+}
+
+/// zgx patch: the XIM feedback of the preedit being handled.
+pub(crate) fn preedit_feedback() -> Vec<(std::ops::Range<usize>, u32)> {
+    PREEDIT_FEEDBACK.with(|cell| cell.borrow().clone())
 }

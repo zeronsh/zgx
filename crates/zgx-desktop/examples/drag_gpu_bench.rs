@@ -127,6 +127,7 @@ fn pane(name: &'static str, rows: usize, images: Vec<Arc<ImageData>>, ui: &Ui) -
             row()
                 .w_full()
                 .h(44.)
+                .shrink_0()
                 .px(14.)
                 .items_center()
                 .gap(8.)

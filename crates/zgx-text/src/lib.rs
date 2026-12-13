@@ -45,6 +45,8 @@ pub use direct_write_glyphs::direct_write_glyph;
 pub fn rest_direct_write_glyphs() {
     direct_write_glyphs::rest();
 }
+#[doc(hidden)]
+pub use font_cache::generic_families;
 pub use font_cache::set_desktop_sans_serif;
 
 /// Shapes using exactly the same font selection and line metrics as the renderer.

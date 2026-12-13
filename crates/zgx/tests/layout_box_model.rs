@@ -412,14 +412,160 @@ fn an_unsized_scroll_fills_a_stretching_parent_and_its_content_fills_it() {
         "wrapped at the scroll's width: {words:?}"
     );
     assert!(words.height > 30., "on several lines: {words:?}");
-    // Where nothing sizes it, 320 by 240; its own sizes hold.
-    assert_eq!(rect(&ui, &h, "default").width, 320.);
-    assert_eq!(rect(&ui, &h, "default").height, 240.);
+    // Where nothing sizes it, as large as what it holds (a CSS scroll
+    // container's), here stretched by its column to the widest child;
+    // its own sizes hold.
+    assert_eq!(rect(&ui, &h, "default").width, 100.);
+    assert_eq!(rect(&ui, &h, "default").height, 10.);
     assert_eq!(rect(&ui, &h, "explicit").width, 100.);
     assert_eq!(rect(&ui, &h, "explicit").height, 50.);
     // A horizontal one fills a stretching row's height, its content too.
     assert_eq!(rect(&ui, &h, "across").height, 70.);
     assert_eq!(rect(&ui, &h, "chip").height, 70.);
+}
+
+#[test]
+fn an_unsized_scroll_is_as_large_as_what_it_holds_and_shrinks_in_a_line() {
+    // A CSS scroll container: its content's size where nothing sizes it,
+    // and as a flex item its automatic minimum is 0 (it clips), so a line
+    // too small shrinks it with the rest by their bases, and a growing one
+    // takes what is left. Chrome's numbers.
+    let mut ui = Ui::new(600., 900.);
+    let at = |ui: &Ui| ui.signal(0_f32);
+    let h = ui.mount(
+        column()
+            .w(600.)
+            .items_start()
+            .child(scroll(at(&ui)).id("fit").child(div().w(120.).h(30.)))
+            .child(
+                column()
+                    .id("shrinks")
+                    .w(200.)
+                    .h(200.)
+                    .child(div().id("head").h(40.))
+                    .child(scroll(at(&ui)).id("list").child(div().h(400.))),
+            )
+            .child(
+                column()
+                    .id("grows")
+                    .w(200.)
+                    .h(200.)
+                    .child(div().id("top").h(40.))
+                    .child(scroll(at(&ui)).id("short").grow().child(div().h(20.)))
+                    .child(div().id("foot").h(30.)),
+            )
+            .child(
+                row()
+                    .id("beside")
+                    .w(300.)
+                    .h(100.)
+                    .child(div().id("nav").w(80.))
+                    .child(scroll(at(&ui)).id("page").grow().child(div().h(300.))),
+            ),
+    );
+    ui.prepare_frame();
+    let size = |id: &str| {
+        let r = rect(&ui, &h, id);
+        (r.width, r.height)
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    assert_eq!(size("fit"), (120., 30.));
+    let (head, list) = (rect(&ui, &h, "head"), rect(&ui, &h, "list"));
+    assert!(
+        near(head.height, 18.18) && near(list.height, 181.82),
+        "{head:?} {list:?}"
+    );
+    assert_eq!(rect(&ui, &h, "top").height, 40.);
+    assert_eq!(size("short").1, 130.);
+    assert_eq!(rect(&ui, &h, "foot").height, 30.);
+    assert_eq!(size("nav"), (80., 100.));
+    assert_eq!(size("page"), (220., 100.));
+}
+
+#[test]
+fn a_growing_scroll_counts_what_it_holds_in_its_lines_content_size() {
+    // A tab strip (a growing horizontal scroll that may shrink to nothing,
+    // `min-width: 0`) in a content-sized column: the column is as wide as
+    // its tabs, a CSS scroll container's max-content contribution being its
+    // content's, so every tab shows. Chrome: 177 by 20, the strip 152.
+    let mut ui = Ui::new(800., 600.);
+    let offset = ui.signal(0.);
+    let h = ui.mount(
+        column().items_start().child(
+            column()
+                .id("tabs")
+                .child(
+                    row()
+                        .items_center()
+                        .child(
+                            scroll_x(offset).id("strip").grow().min_w(0.).child(
+                                row()
+                                    .gap(2.)
+                                    .shrink_0()
+                                    .child(div().w(75.).h(20.))
+                                    .child(div().w(75.).h(20.)),
+                            ),
+                        )
+                        .child(div().w(25.).h(20.)),
+                )
+                .child(div().w(90.).h(18.)),
+        ),
+    );
+    ui.prepare_frame();
+    ui.prepare_frame();
+    assert_eq!(rect(&ui, &h, "tabs").width, 177.);
+    assert_eq!(rect(&ui, &h, "strip").width, 152.);
+}
+
+#[test]
+fn a_scroll_follows_what_it_holds_as_that_changes() {
+    // Laid out, then its content grows and shrinks: an unsized scroll
+    // follows it, and a growing one's long content shrinks the header
+    // beside it, then gives it back (Chrome's numbers).
+    let mut ui = Ui::new(600., 900.);
+    let (fit, long) = (ui.signal(30_f32), ui.signal(20_f32));
+    let (f, l) = (fit.clone(), long.clone());
+    let h = ui.mount(
+        column()
+            .w(600.)
+            .items_start()
+            .child(
+                scroll(ui.signal(0.)).id("fit").child(
+                    div()
+                        .w(50.)
+                        .reactive_style(move || Styles::new().h(f.get())),
+                ),
+            )
+            .child(
+                column()
+                    .w(200.)
+                    .h(200.)
+                    .child(div().id("head").h(40.))
+                    .child(
+                        scroll(ui.signal(0.))
+                            .id("list")
+                            .grow()
+                            .child(div().reactive_style(move || Styles::new().h(l.get()))),
+                    ),
+            ),
+    );
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    let height = |ui: &mut Ui, id: &str| {
+        ui.prepare_frame();
+        rect(ui, &h, id).height
+    };
+    assert_eq!(height(&mut ui, "fit"), 30.);
+    assert_eq!(height(&mut ui, "head"), 40.);
+    fit.set(80.);
+    long.set(400.);
+    assert_eq!(height(&mut ui, "fit"), 80.);
+    let (head, list) = (height(&mut ui, "head"), height(&mut ui, "list"));
+    assert!(near(head, 18.18) && near(list, 181.82), "{head} {list}");
+    fit.set(10.);
+    long.set(20.);
+    assert_eq!(height(&mut ui, "fit"), 10.);
+    assert_eq!(height(&mut ui, "head"), 40.);
+    assert_eq!(height(&mut ui, "list"), 160.);
 }
 
 #[test]
