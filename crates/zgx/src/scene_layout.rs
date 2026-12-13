@@ -515,24 +515,16 @@ impl Scene {
                     force_width: known.width,
                     force_height: known.height,
                 };
-                let mut size = self.measure(child, constraints);
                 // Taffy's content-size probe (a flex or grid item's automatic
-                // minimum): at min-content with its own size in points, which
-                // taffy left unknown, set aside, as CSS's content size
-                // suggestion. A percentage (`w_full`) is answered with the
-                // size as before: in a grid's sizing it is cyclic, and a
-                // wrapper filling its parent would lay out all it holds again
-                // at min-content on every change.
-                let probed = |known: Option<f32>, space: t::AvailableSpace, set: t::Dimension| {
-                    known.is_none()
-                        && space == t::AvailableSpace::MinContent
-                        && set.tag() == taffy::style::CompactLength::LENGTH_TAG
-                };
-                let across = probed(known.width, space.width, style.size.width);
-                let down = probed(known.height, space.height, style.size.height);
-                if across || down {
-                    size = self.content_minimum(child, constraints, size, across, down);
+                // minimum) is at min-content (`content_minimum`).
+                if (matches!(space.width, t::AvailableSpace::MinContent)
+                    || matches!(space.height, t::AvailableSpace::MinContent))
+                    && (style.size.width.tag() == taffy::style::CompactLength::LENGTH_TAG
+                        || style.size.height.tag() == taffy::style::CompactLength::LENGTH_TAG)
+                {
+                    return self.content_minimum(child, constraints, known, space, style);
                 }
+                let size = self.measure(child, constraints);
                 t::Size {
                     width: size.0,
                     height: size.1,
@@ -540,20 +532,34 @@ impl Scene {
             })
             .expect("retained tree is structurally valid");
     }
-    /// `size`, with `child`'s automatic minimum along each axis taffy probes
-    /// (`across`, `down`) in place of its own size there: the smaller of
-    /// that size and what its content needs, as zgx's own flex lines weigh
-    /// it (`automatic_minimum`).
+    /// `child` measured under `constraints` at min-content, with its
+    /// automatic minimum in place of its own size along each axis taffy
+    /// probes there with that size in points, which taffy left unknown,
+    /// set aside: the smaller of that
+    /// size and what its content needs (CSS's content size suggestion), as
+    /// zgx's own flex lines weigh it (`automatic_minimum`). A percentage
+    /// (`w_full`) is answered with the size as before: in a grid's sizing
+    /// it is cyclic, and a wrapper filling its parent would lay out all it
+    /// holds again at min-content on every change.
     #[cold]
     #[inline(never)]
     fn content_minimum(
         &mut self,
         child: NodeId,
         constraints: Constraints,
-        size: (f32, f32),
-        across: bool,
-        down: bool,
-    ) -> (f32, f32) {
+        known: t::Size<Option<f32>>,
+        space: t::Size<t::AvailableSpace>,
+        style: &t::Style,
+    ) -> t::Size<f32> {
+        let size = self.measure(child, constraints);
+        let set = style.size;
+        let probed = |known: Option<f32>, space: t::AvailableSpace, set: t::Dimension| {
+            known.is_none()
+                && matches!(space, t::AvailableSpace::MinContent)
+                && set.tag() == taffy::style::CompactLength::LENGTH_TAG
+        };
+        let across = probed(known.width, space.width, set.width);
+        let down = probed(known.height, space.height, set.height);
         let width = match across {
             true => self.automatic_minimum::<true>(child, constraints, true, size.0),
             false => size.0,
@@ -562,7 +568,7 @@ impl Scene {
             true => self.automatic_minimum::<true>(child, constraints, false, size.1),
             false => size.1,
         };
-        (width, height)
+        t::Size { width, height }
     }
     /// Where the root's in-flow children end along its main axis (`down`:
     /// a column's), with their margins and its padding: its size when

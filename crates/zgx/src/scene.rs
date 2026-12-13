@@ -24355,11 +24355,9 @@ mod tests {
             let before = scene.measure_calls;
             scene.set_text(said, words.as_str());
             scene.flush();
-            // 11 when the pane was measured at its text's height first; the
-            // tenth is taffy's probe of its automatic minimum, its content
-            // at min-content (CSS's content size suggestion).
+            // 11 when the pane was measured at its text's height first.
             assert!(
-                scene.measure_calls - before <= 10,
+                scene.measure_calls - before <= 9,
                 "grow {more}: {} measures",
                 scene.measure_calls - before
             );
