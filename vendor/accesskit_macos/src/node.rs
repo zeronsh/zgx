@@ -11,11 +11,12 @@
 #![allow(non_upper_case_globals)]
 
 use accesskit::{
-    Action, ActionData, ActionRequest, Orientation, Role, TextAlign, TextSelection, Toggled,
+    Action, ActionData, ActionRequest, Orientation, Point, Role, TextAlign, TextSelection,
+    Toggled,
 };
 use accesskit_consumer::{FilterResult, Node, NodeId, Tree};
 use objc2::{
-    ClassType, DeclaredClass, declare_class, msg_send_id,
+    ClassType, DeclaredClass, declare_class, msg_send, msg_send_id,
     mutability::InteriorMutable,
     rc::Id,
     runtime::{AnyObject, Sel},
@@ -23,7 +24,8 @@ use objc2::{
 };
 use objc2_app_kit::*;
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSCopying, NSInteger, NSMutableAttributedString,
+    NSArray, NSAttributedString, NSAttributedStringKey, NSCopying, NSData, NSDictionary,
+    NSInteger, NSMutableAttributedString, NSValue,
     NSMutableDictionary, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSString,
     NSURL, ns_string,
 };
@@ -293,7 +295,9 @@ pub(crate) fn can_be_focused(node: &Node) -> bool {
 
 #[derive(PartialEq)]
 pub(crate) enum Value {
-    Bool(bool),
+    // zgx patch: a state as AppKit's buttons tell it, an integer: 0 off, 1
+    // on, 2 mixed (NSControlStateValue), not a boolean.
+    State(isize),
     Number(f64),
     String(String),
 }
@@ -311,7 +315,38 @@ impl NodeWrapper<'_> {
             // includes a title, VoiceOver behavior is broken.
             return None;
         }
+        if self.named_by_description() {
+            return None;
+        }
         self.0.label()
+    }
+
+    // zgx patch: the roles AppKit's controls name by `AXDescription` (a
+    // label given from outside, `setAccessibilityLabel`), not `AXTitle` (a
+    // button's own text): a text field, slider, stepper, pop-up or combo
+    // box, progress indicator.
+    pub(crate) fn named_by_description(&self) -> bool {
+        self.0.is_text_input()
+            || matches!(
+                self.0.role(),
+                Role::Slider
+                    | Role::SpinButton
+                    | Role::ComboBox
+                    | Role::EditableComboBox
+                    | Role::ProgressIndicator
+                    | Role::Meter
+            )
+    }
+
+    // zgx patch: `AXDescription`, see `named_by_description`.
+    pub(crate) fn label(&self) -> Option<String> {
+        self.named_by_description().then(|| self.0.label()).flatten()
+    }
+
+    // zgx patch: whether a node tells a text interface: a stepper tells its
+    // number, not text, as an NSStepper does.
+    pub(crate) fn has_text(&self) -> bool {
+        self.0.supports_text_ranges() && self.0.role() != Role::SpinButton
     }
 
     pub(crate) fn description(&self) -> Option<String> {
@@ -336,12 +371,16 @@ impl NodeWrapper<'_> {
 
     pub(crate) fn value(&self) -> Option<Value> {
         if let Some(toggled) = self.0.toggled() {
-            return Some(Value::Bool(toggled != Toggled::False));
+            return Some(Value::State(match toggled {
+                Toggled::False => 0,
+                Toggled::True => 1,
+                Toggled::Mixed => 2,
+            }));
         }
         if self.0.role() == Role::Tab {
             // On Mac, tabs are exposed as radio buttons, and are treated as checkable.
             // Also, `Node::is_selected` is mapped to checked via `accessibilityValue`.
-            return Some(Value::Bool(self.0.is_selected().unwrap_or(false)));
+            return Some(Value::State(self.0.is_selected().unwrap_or(false).into()));
         }
         // zgx patch: a heading's value is its level, as WebKit gives it,
         // which VoiceOver reads ("heading level 2").
@@ -349,6 +388,20 @@ impl NodeWrapper<'_> {
             && let Some(level) = self.0.level()
         {
             return Some(Value::Number(level as f64));
+        }
+        // zgx patch: a secure field's value is AppKit's mask, a U+F79A a
+        // character, as an NSSecureTextField's is.
+        if self.0.role() == Role::PasswordInput
+            && let Some(value) = self.0.value()
+        {
+            return Some(Value::String(value.chars().map(|_| '\u{F79A}').collect()));
+        }
+        // zgx patch: a stepper's value is its number, as an NSStepper's is,
+        // ahead of the text its field shows.
+        if self.0.role() == Role::SpinButton
+            && let Some(value) = self.0.numeric_value()
+        {
+            return Some(Value::Number(value));
         }
         if let Some(value) = self.0.value() {
             return Some(Value::String(value));
@@ -536,6 +589,12 @@ declare_class!(
             .flatten()
         }
 
+        #[method_id(accessibilityLabel)]
+        fn label(&self) -> Option<Id<NSString>> {
+            self.resolve(|node| NodeWrapper(node).label().map(|label| NSString::from_str(&label)))
+                .flatten()
+        }
+
         #[method_id(accessibilityHelp)]
         fn description(&self) -> Option<Id<NSString>> {
             self.resolve(|node| {
@@ -559,8 +618,8 @@ declare_class!(
             self.resolve(|node| {
                 let wrapper = NodeWrapper(node);
                 wrapper.value().map(|value| match value {
-                    Value::Bool(value) => {
-                        Id::into_super(Id::into_super(NSNumber::new_bool(value)))
+                    Value::State(value) => {
+                        Id::into_super(Id::into_super(NSNumber::new_isize(value)))
                     }
                     Value::Number(value) => {
                         Id::into_super(Id::into_super(NSNumber::new_f64(value)))
@@ -767,13 +826,129 @@ declare_class!(
         #[method(accessibilityPerformShowMenu)]
         fn show_menu(&self) -> bool {
             self.resolve_with_context(|node, tree, context| {
+                // A text field's context menu, as an NSTextField's shows.
+                if node.supports_action(Action::ShowContextMenu, &filter) {
+                    request(node, tree, context, Action::ShowContextMenu, None);
+                    return true;
+                }
                 let shows = node.supports_action(Action::Expand, &filter);
                 if shows {
-                    expand_or_collapse(node, tree, context, Action::Expand);
+                    request(node, tree, context, Action::Expand, None);
                 }
                 shows
             })
             .unwrap_or(false)
+        }
+
+        // zgx patch: a one-line text field confirms (Return), as an
+        // NSTextField sends its action; its `Action::Click` is that, not
+        // AXPress (`confirms`).
+        #[method(accessibilityPerformConfirm)]
+        fn confirm(&self) -> bool {
+            self.resolve_with_context(|node, tree, context| {
+                let confirms = confirms(node);
+                if confirms {
+                    request(node, tree, context, Action::Click, None);
+                }
+                confirms
+            })
+            .unwrap_or(false)
+        }
+
+        // zgx patch: the selection replaced, as typed over it.
+        #[method(setAccessibilitySelectedText:)]
+        fn set_selected_text(&self, text: &NSString) {
+            self.resolve_with_context(|node, tree, context| {
+                if node.supports_text_ranges() && !node.is_read_only() {
+                    let data = ActionData::Value(text.to_string().into());
+                    request(node, tree, context, Action::ReplaceSelectedText, Some(data));
+                }
+            });
+        }
+
+        // zgx patch: a text view's selections, its one, as an
+        // NSTextView's are.
+        #[method_id(accessibilitySelectedTextRanges)]
+        fn selected_text_ranges(&self) -> Option<Id<NSArray<NSValue>>> {
+            self.resolve(|node| {
+                let range = node.text_selection().filter(|_| node.supports_text_ranges())?;
+                Some(NSArray::from_vec(vec![NSValue::new(to_ns_range(&range))]))
+            })
+            .flatten()
+        }
+
+        #[method(setAccessibilitySelectedTextRanges:)]
+        fn set_selected_text_ranges(&self, ranges: &NSArray<NSValue>) {
+            if let Some(range) = ranges.first().and_then(|value| value.get_range()) {
+                let _: () = unsafe { msg_send![self, setAccessibilitySelectedTextRange: range] };
+            }
+        }
+
+        // zgx patch: the characters it shows, from its top left to its
+        // bottom right, as an NSTextField's and NSTextView's tell.
+        #[method(accessibilityVisibleCharacterRange)]
+        fn visible_character_range(&self) -> NSRange {
+            self.resolve(|node| {
+                if !node.supports_text_ranges() {
+                    return NSRange::new(0, 0);
+                }
+                let Some(bounds) = node.raw_bounds() else {
+                    return to_ns_range(&node.document_range());
+                };
+                let start = node.text_position_at_point(Point::new(bounds.x0, bounds.y0));
+                let last = node.text_position_at_point(Point::new(bounds.x1 - 1., bounds.y1 - 1.));
+                let mut range = start.to_degenerate_range();
+                range.set_end(if last.is_document_end() {
+                    last
+                } else {
+                    last.forward_to_character_end()
+                });
+                to_ns_range(&range)
+            })
+            .unwrap_or_else(|| NSRange::new(0, 0))
+        }
+
+        // zgx patch: a range as RTF, each run in its font and colour, as
+        // an NSTextField's gives it.
+        #[method_id(accessibilityRTFForRange:)]
+        fn rtf_for_range(&self, range: NSRange) -> Option<Id<NSData>> {
+            self.resolve(|node| {
+                if !node.supports_text_ranges() {
+                    return None;
+                }
+                let range = from_ns_range(node, range)?;
+                let mut result = NSMutableAttributedString::new();
+                range.traverse_text::<_, ()>(|node, text| {
+                    let mut attrs = NSMutableDictionary::<NSAttributedStringKey, AnyObject>::new();
+                    let family = node.font_family().unwrap_or(".AppleSystemUIFont");
+                    if let Some(font) = ns_font(family, node.font_size(), node.font_weight(), node.is_italic()) {
+                        attrs.insert_id(unsafe { NSFontAttributeName }, Id::into_super(Id::into_super(font)));
+                    }
+                    if let Some(color) = node.foreground_color() {
+                        let color = unsafe {
+                            NSColor::colorWithSRGBRed_green_blue_alpha(
+                                f64::from(color.red) / 255.,
+                                f64::from(color.green) / 255.,
+                                f64::from(color.blue) / 255.,
+                                f64::from(color.alpha) / 255.,
+                            )
+                        };
+                        attrs.insert_id(unsafe { NSForegroundColorAttributeName }, Id::into_super(Id::into_super(color)));
+                    }
+                    let piece = unsafe {
+                        NSAttributedString::initWithString_attributes(
+                            NSAttributedString::alloc(),
+                            &NSString::from_str(text),
+                            Some(&attrs),
+                        )
+                    };
+                    unsafe { result.appendAttributedString(&piece) };
+                    None
+                });
+                let whole = NSRange::new(0, result.length());
+                unsafe { result.RTFFromRange_documentAttributes(whole, &NSDictionary::new()) }
+            })
+            .flatten()
         }
 
         #[method(accessibilityPerformCancel)]
@@ -1084,6 +1259,25 @@ declare_class!(
             .unwrap_or_else(|| NSRange::new(0, 0))
         }
 
+        // zgx patch: setting `AXVisibleCharacterRange` scrolls the range
+        // into view, as NSTextView's `scrollRangeToVisible:`; the range goes
+        // as `ScrollIntoView`'s data.
+        #[method(setAccessibilityVisibleCharacterRange:)]
+        fn set_visible_character_range(&self, range: NSRange) {
+            self.resolve_with_context(|node, tree, context| {
+                if let Some(range) = from_ns_range(node, range)
+                    && let Some((target_node, target_tree)) = tree.state().locate_node(node.id())
+                {
+                    context.do_action(ActionRequest {
+                        action: Action::ScrollIntoView,
+                        target_tree,
+                        target_node,
+                        data: Some(ActionData::SetTextSelection(range.to_text_selection())),
+                    });
+                }
+            });
+        }
+
         #[method(setAccessibilitySelectedTextRange:)]
         fn set_selected_text_range(&self, range: NSRange) {
             self.resolve_with_context(|node, tree, context| {
@@ -1303,115 +1497,21 @@ declare_class!(
             });
         }
 
+        // zgx patch: a secure field's text interface is an
+        // NSSecureTextField's: its selection (not set from outside), where a
+        // range shows and AXReplaceRangeWithText. AppKit lists attributes,
+        // parameterized ones and what is settable from the methods an
+        // element responds to, not `isAccessibilitySelectorAllowed:`.
+        #[method(respondsToSelector:)]
+        fn responds_to_selector(&self, selector: Sel) -> bool {
+            let hidden = gated(selector)
+                && self.try_resolve(|node| !allows(node, selector)).unwrap_or(false);
+            !hidden && unsafe { msg_send![super(self), respondsToSelector: selector] }
+        }
+
         #[method(isAccessibilitySelectorAllowed:)]
         fn is_selector_allowed(&self, selector: Sel) -> bool {
-            self.resolve(|node| {
-                if selector == sel!(setAccessibilityFocused:) {
-                    return node.is_focusable(&filter);
-                }
-                if selector == sel!(accessibilityPerformPress) {
-                    return node.is_clickable(&filter);
-                }
-                if selector == sel!(accessibilityPerformIncrement) {
-                    return node.supports_increment(&filter);
-                }
-                if selector == sel!(accessibilityPerformDecrement) {
-                    return node.supports_decrement(&filter);
-                }
-                if selector == sel!(accessibilityNumberOfCharacters)
-                    || selector == sel!(accessibilitySelectedText)
-                    || selector == sel!(accessibilitySelectedTextRange)
-                    || selector == sel!(accessibilityInsertionPointLineNumber)
-                    || selector == sel!(accessibilityRangeForLine:)
-                    || selector == sel!(accessibilityRangeForPosition:)
-                    || selector == sel!(accessibilityStringForRange:)
-                    || selector == sel!(accessibilityAttributedStringForRange:)
-                    || selector == sel!(accessibilityFrameForRange:)
-                    || selector == sel!(accessibilityLineForIndex:)
-                    || selector == sel!(accessibilityRangeForIndex:)
-                    || selector == sel!(accessibilityStyleRangeForIndex:)
-                    || selector == sel!(setAccessibilitySelectedTextRange:)
-                {
-                    return node.supports_text_ranges();
-                }
-                if selector == sel!(setAccessibilityValue:) {
-                    return (node.supports_text_ranges() && !node.is_read_only()) || node.supports_action(Action::SetValue, &filter);
-                }
-                // zgx patch: see `is_expanded`.
-                if selector == sel!(isAccessibilityExpanded) {
-                    return node.data().is_expanded().is_some() && node.role() != Role::Menu;
-                }
-                if selector == sel!(setAccessibilityExpanded:) {
-                    return node.data().is_expanded().is_some()
-                        && (node.supports_action(Action::Expand, &filter)
-                            || node.supports_action(Action::Collapse, &filter));
-                }
-                if selector == sel!(accessibilityPerformShowMenu) {
-                    return node.supports_action(Action::Expand, &filter);
-                }
-                if selector == sel!(accessibilityPerformCancel) {
-                    return node.role() == Role::Menu && node.supports_action(Action::Collapse, &filter);
-                }
-                if selector == sel!(isAccessibilitySelected) {
-                    let wrapper = NodeWrapper(node);
-                    return wrapper.is_item_like();
-                }
-                if selector == sel!(accessibilityRows)
-                    || selector == sel!(accessibilitySelectedRows)
-                {
-                    let wrapper = NodeWrapper(node);
-                    // zgx patch: grids have rows (see `table_rows`).
-                    return wrapper.is_container_with_selectable_children() || is_table(node)
-                }
-                if selector == sel!(setAccessibilitySelected:)
-                    || selector == sel!(accessibilityPerformPick)
-                {
-                    let wrapper = NodeWrapper(node);
-                    return node.is_clickable(&filter)
-                        && wrapper.is_item_like()
-                        && node.is_selectable();
-                }
-                if selector == sel!(accessibilityTabs) {
-                    return node.role() == Role::TabList;
-                }
-                if selector == sel!(isAccessibilityModal) {
-                    return node.is_dialog();
-                }
-                if selector == sel!(accessibilityAttributeValue:) {
-                    return node.has_braille_label() || node.has_braille_role_description()
-                }
-                if selector == sel!(accessibilityURL) {
-                    return node.supports_url();
-                }
-                selector == sel!(accessibilityParent)
-                    || selector == sel!(accessibilityChildren)
-                    || selector == sel!(accessibilityChildrenInNavigationOrder)
-                    || selector == sel!(accessibilitySelectedChildren)
-                    || selector == sel!(accessibilityFrame)
-                    || selector == sel!(accessibilityRole)
-                    || selector == sel!(accessibilitySubrole)
-                    || selector == sel!(isAccessibilityEnabled)
-                    || selector == sel!(accessibilityWindow)
-                    || selector == sel!(accessibilityTopLevelUIElement)
-                    || selector == sel!(accessibilityLinkedUIElements)
-                    || selector == sel!(accessibilityRoleDescription)
-                    || selector == sel!(accessibilityIdentifier)
-                    || selector == sel!(accessibilityTitle)
-                    || selector == sel!(accessibilityHelp)
-                    || selector == sel!(accessibilityPlaceholderValue)
-                    || selector == sel!(accessibilityValue)
-                    || selector == sel!(accessibilityMinValue)
-                    || selector == sel!(accessibilityMaxValue)
-                    || selector == sel!(isAccessibilityRequired)
-                    || selector == sel!(accessibilityOrientation)
-                    || selector == sel!(isAccessibilityElement)
-                    || selector == sel!(isAccessibilityFocused)
-                    || selector == sel!(accessibilityNotifiesWhenDestroyed)
-                    || selector == sel!(isAccessibilitySelectorAllowed:)
-                    || selector == sel!(accessibilityActionNames)
-                    || selector == sel!(accessibilityPerformAction:)
-            })
-            .unwrap_or(false)
+            self.resolve(|node| allows(node, selector)).unwrap_or(false)
         }
     }
 );
@@ -1441,6 +1541,16 @@ impl PlatformNode {
         self.resolve_with_context(|node, _, _| f(node))
     }
 
+    // zgx patch: `resolve`, or none while the tree is being updated (an
+    // element asked then answers as its class does: `respondsToSelector:`).
+    fn try_resolve<T>(&self, f: impl FnOnce(&Node) -> T) -> Option<T> {
+        let context = self.ivars().context.upgrade()?;
+        let tree = context.tree.try_borrow().ok()?;
+        let state = tree.state();
+        let node = state.node_by_id(self.ivars().node_id)?;
+        Some(f(&node))
+    }
+
     fn children_internal(&self) -> Option<Id<NSArray<PlatformNode>>> {
         self.resolve_with_context(|node, _, context| {
             let platform_nodes = node
@@ -1450,6 +1560,229 @@ impl PlatformNode {
             NSArray::from_vec(platform_nodes)
         })
     }
+}
+
+// What `isAccessibilitySelectorAllowed:` answers of `node`, and, for the
+// parameterized attributes and setters AppKit lists without asking it,
+// `respondsToSelector:` (zgx patch, `gated`).
+fn allows(node: &Node, selector: Sel) -> bool {
+    // zgx patch: see `respondsToSelector:`. First: no rule below gives a
+    // secure field what an NSSecureTextField doesn't tell.
+    if node.role() == Role::PasswordInput && is_secure_hidden(selector) {
+        return false;
+    }
+    if selector == sel!(setAccessibilityFocused:) {
+        return node.is_focusable(&filter);
+    }
+    if selector == sel!(accessibilityPerformPress) {
+        return node.is_clickable(&filter) && !confirms(node);
+    }
+    if selector == sel!(accessibilityPerformConfirm) {
+        return confirms(node);
+    }
+    if selector == sel!(setAccessibilitySelectedText:) {
+        return NodeWrapper(node).has_text() && !node.is_read_only();
+    }
+    if selector == sel!(accessibilitySelectedTextRanges)
+        || selector == sel!(setAccessibilitySelectedTextRanges:)
+    {
+        return NodeWrapper(node).has_text() && node.role() == Role::MultilineTextInput;
+    }
+    if selector == sel!(accessibilityVisibleCharacterRange)
+        || selector == sel!(setAccessibilityVisibleCharacterRange:)
+        || selector == sel!(accessibilityRTFForRange:)
+    {
+        return NodeWrapper(node).has_text();
+    }
+    if selector == sel!(accessibilityPerformIncrement) {
+        return node.supports_increment(&filter);
+    }
+    if selector == sel!(accessibilityPerformDecrement) {
+        return node.supports_decrement(&filter);
+    }
+    if selector == sel!(accessibilityNumberOfCharacters)
+        || selector == sel!(accessibilitySelectedText)
+        || selector == sel!(accessibilitySelectedTextRange)
+        || selector == sel!(accessibilityInsertionPointLineNumber)
+        || selector == sel!(accessibilityRangeForLine:)
+        || selector == sel!(accessibilityRangeForPosition:)
+        || selector == sel!(accessibilityStringForRange:)
+        || selector == sel!(accessibilityAttributedStringForRange:)
+        || selector == sel!(accessibilityFrameForRange:)
+        || selector == sel!(accessibilityLineForIndex:)
+        || selector == sel!(accessibilityRangeForIndex:)
+        || selector == sel!(accessibilityStyleRangeForIndex:)
+        || selector == sel!(setAccessibilitySelectedTextRange:)
+    {
+        return NodeWrapper(node).has_text();
+    }
+    if selector == sel!(setAccessibilityValue:) {
+        return (NodeWrapper(node).has_text() && !node.is_read_only()) || node.supports_action(Action::SetValue, &filter);
+    }
+    // zgx patch: see `is_expanded`.
+    if selector == sel!(isAccessibilityExpanded) {
+        return node.data().is_expanded().is_some() && node.role() != Role::Menu;
+    }
+    if selector == sel!(setAccessibilityExpanded:) {
+        return node.data().is_expanded().is_some()
+            && (node.supports_action(Action::Expand, &filter)
+                || node.supports_action(Action::Collapse, &filter));
+    }
+    if selector == sel!(accessibilityPerformShowMenu) {
+        return node.supports_action(Action::Expand, &filter)
+            || node.supports_action(Action::ShowContextMenu, &filter);
+    }
+    if selector == sel!(accessibilityPerformCancel) {
+        return node.role() == Role::Menu && node.supports_action(Action::Collapse, &filter);
+    }
+    // zgx patch: a radio button tells its state by its value, as
+    // NSButton's does, not AXSelected.
+    if selector == sel!(isAccessibilitySelected) {
+        let wrapper = NodeWrapper(node);
+        return wrapper.is_item_like() && node.role() != Role::RadioButton;
+    }
+    if selector == sel!(accessibilityRows)
+        || selector == sel!(accessibilitySelectedRows)
+    {
+        let wrapper = NodeWrapper(node);
+        // zgx patch: grids have rows (see `table_rows`).
+        return wrapper.is_container_with_selectable_children() || is_table(node)
+    }
+    if selector == sel!(setAccessibilitySelected:)
+        || selector == sel!(accessibilityPerformPick)
+    {
+        let wrapper = NodeWrapper(node);
+        return node.is_clickable(&filter)
+            && wrapper.is_item_like()
+            && node.role() != Role::RadioButton
+            && node.is_selectable();
+    }
+    if selector == sel!(accessibilityTabs) {
+        return node.role() == Role::TabList;
+    }
+    if selector == sel!(isAccessibilityModal) {
+        return node.is_dialog();
+    }
+    if selector == sel!(accessibilityAttributeValue:) {
+        return node.has_braille_label() || node.has_braille_role_description()
+    }
+    // zgx patch: see `named_by_description`.
+    if selector == sel!(accessibilityTitle) {
+        return !NodeWrapper(node).named_by_description();
+    }
+    // AppKit asks of `AXDescription` by its private `_accessibilityLabel`,
+    // which calls `accessibilityLabel`.
+    if selector == sel!(accessibilityLabel) || selector == sel!(_accessibilityLabel) {
+        return NodeWrapper(node).named_by_description();
+    }
+    if selector == sel!(accessibilityURL) {
+        return node.supports_url();
+    }
+    // zgx patch: what AppKit's own controls tell and no more: a subrole, an
+    // orientation, bounds, a requirement, selected children, linked
+    // elements, a placeholder and a value where a node has them, not an
+    // empty or unknown one on every element.
+    if selector == sel!(accessibilitySubrole) {
+        return unsafe { !ns_sub_role(node).isEqualToString(NSAccessibilityUnknownSubrole) };
+    }
+    if selector == sel!(accessibilityOrientation) {
+        return node.orientation().is_some();
+    }
+    if selector == sel!(accessibilityMinValue) {
+        return node.min_numeric_value().is_some();
+    }
+    if selector == sel!(accessibilityMaxValue) {
+        return node.max_numeric_value().is_some();
+    }
+    if selector == sel!(isAccessibilityRequired) {
+        return node.is_required();
+    }
+    // A radio group, a pop-up button and a combo box tell their choice by
+    // their value, as NSPopUpButton's and NSComboBox's do, not by selected
+    // children.
+    if selector == sel!(accessibilitySelectedChildren) {
+        return NodeWrapper(node).is_container_with_selectable_children()
+            && !matches!(
+                node.role(),
+                Role::RadioGroup | Role::ComboBox | Role::EditableComboBox
+            );
+    }
+    if selector == sel!(accessibilityLinkedUIElements) {
+        return node.controls().any(|controlled| filter(&controlled) == FilterResult::Include);
+    }
+    if selector == sel!(accessibilityPlaceholderValue) {
+        return node.placeholder().is_some()
+            || (node.is_text_input()
+                && !matches!(node.role(), Role::MultilineTextInput | Role::SpinButton));
+    }
+    if selector == sel!(accessibilityValue) {
+        return NodeWrapper(node).value().is_some() || node.is_text_input();
+    }
+    selector == sel!(accessibilityParent)
+        || selector == sel!(accessibilityChildren)
+        || selector == sel!(accessibilityChildrenInNavigationOrder)
+        || selector == sel!(accessibilitySelectedChildren)
+        || selector == sel!(accessibilityFrame)
+        || selector == sel!(accessibilityRole)
+        || selector == sel!(accessibilitySubrole)
+        || selector == sel!(isAccessibilityEnabled)
+        || selector == sel!(accessibilityWindow)
+        || selector == sel!(accessibilityTopLevelUIElement)
+        || selector == sel!(accessibilityLinkedUIElements)
+        || selector == sel!(accessibilityRoleDescription)
+        || selector == sel!(accessibilityIdentifier)
+        || selector == sel!(accessibilityTitle)
+        || selector == sel!(accessibilityHelp)
+        || selector == sel!(accessibilityPlaceholderValue)
+        || selector == sel!(accessibilityValue)
+        || selector == sel!(accessibilityMinValue)
+        || selector == sel!(accessibilityMaxValue)
+        || selector == sel!(isAccessibilityRequired)
+        || selector == sel!(accessibilityOrientation)
+        || selector == sel!(isAccessibilityElement)
+        || selector == sel!(isAccessibilityFocused)
+        || selector == sel!(accessibilityNotifiesWhenDestroyed)
+        || selector == sel!(isAccessibilitySelectorAllowed:)
+        || selector == sel!(accessibilityActionNames)
+        || selector == sel!(accessibilityPerformAction:)
+}
+
+// zgx patch: the selectors AppKit lists an element's parameterized and
+// settable attributes by, from the methods it responds to, never asking
+// `isAccessibilitySelectorAllowed:`: `respondsToSelector:` asks `allows`.
+// Those taking an argument alone: a plain attribute's getter AppKit asks
+// `respondsToSelector:` of once for the class, of whichever element it
+// meets first (a window, which has no text), and of each element after
+// only `isAccessibilitySelectorAllowed:`; gating a getter here took it
+// from every element.
+fn gated(selector: Sel) -> bool {
+    (is_secure_hidden(selector) && selector.name().ends_with(':'))
+        || selector == sel!(accessibilityFrameForRange:)
+        || selector == sel!(setAccessibilityValue:)
+        || selector == sel!(setAccessibilitySelected:)
+        || selector == sel!(setAccessibilityExpanded:)
+}
+
+// zgx patch: what an NSSecureTextField doesn't tell of its text, which a
+// secure field doesn't (`respondsToSelector:`).
+fn is_secure_hidden(selector: Sel) -> bool {
+    selector == sel!(accessibilityNumberOfCharacters)
+        || selector == sel!(accessibilitySelectedText)
+        || selector == sel!(accessibilityInsertionPointLineNumber)
+        || selector == sel!(accessibilityRangeForLine:)
+        || selector == sel!(accessibilityRangeForPosition:)
+        || selector == sel!(accessibilityStringForRange:)
+        || selector == sel!(accessibilityAttributedStringForRange:)
+        || selector == sel!(accessibilityLineForIndex:)
+        || selector == sel!(accessibilityRangeForIndex:)
+        || selector == sel!(accessibilityStyleRangeForIndex:)
+        || selector == sel!(setAccessibilitySelectedTextRange:)
+        || selector == sel!(setAccessibilitySelectedText:)
+        || selector == sel!(accessibilitySelectedTextRanges)
+        || selector == sel!(setAccessibilitySelectedTextRanges:)
+        || selector == sel!(accessibilityVisibleCharacterRange)
+        || selector == sel!(setAccessibilityVisibleCharacterRange:)
+        || selector == sel!(accessibilityRTFForRange:)
 }
 
 // zgx patch: whether `node` is a grid or table, whose rows VoiceOver
@@ -1471,14 +1804,36 @@ fn table_rows<'a>(node: &Node<'a>) -> impl DoubleEndedIterator<Item = Node<'a>> 
 
 // zgx patch: ask the app to expand or collapse `node` (see `is_expanded`).
 fn expand_or_collapse(node: &Node, tree: &Tree, context: &Rc<Context>, action: Action) {
+    request(node, tree, context, action, None);
+}
+
+// zgx patch: ask the app to do `action` to `node`.
+fn request(node: &Node, tree: &Tree, context: &Rc<Context>, action: Action, data: Option<ActionData>) {
     if let Some((target_node, target_tree)) = tree.state().locate_node(node.id()) {
         context.do_action(ActionRequest {
             action,
             target_tree,
             target_node,
-            data: None,
+            data,
         });
     }
+}
+
+// zgx patch: whether `node` is a one-line text field whose `Action::Click`
+// confirms it (AXConfirm, as Return in it), as an NSTextField's action is
+// sent; it has no AXPress.
+fn confirms(node: &Node) -> bool {
+    matches!(
+        node.role(),
+        Role::TextInput
+            | Role::PasswordInput
+            | Role::SearchInput
+            | Role::EmailInput
+            | Role::NumberInput
+            | Role::PhoneNumberInput
+            | Role::UrlInput
+            | Role::EditableComboBox
+    ) && node.is_clickable(&filter)
 }
 
 /// The font AppKit makes of a run's family, size, weight and slant, whose

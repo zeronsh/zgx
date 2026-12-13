@@ -211,6 +211,9 @@ pub(super) fn align_and_position_item(
     } else {
         grid_area_minus_item_margins_size
     };
+    // zgx: the area its percentages count from, for whoever lays out what
+    // it holds after the grid.
+    tree.set_grid_area(node, grid_area_size);
     let layout_output = tree.perform_child_layout(
         node,
         Size { width, height },

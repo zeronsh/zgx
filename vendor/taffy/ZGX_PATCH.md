@@ -62,7 +62,15 @@ caches as they were.
    holds, so measuring it at its content's size first was a second layout
    of everything in it on every change, which Blink doesn't do: a split's
    fixed pane, a scroll in it.
-8. In `src/compute/grid/mod.rs`, the second sizing of a grid's columns
+8. A grid item's percentages count from its grid area, its margins in it
+   (CSS's containing block for it), which taffy gives it as its
+   `parent_size` when it places it. The grid tells each item its area
+   then (`LayoutGridContainer::set_grid_area`, a no-op unless implemented;
+   `src/compute/grid/alignment.rs`), the tree keeps it and
+   `TaffyTree::layout_in_grid` reads it with its layout (`src/tree/taffy_tree.rs`), so that zgx
+   lays the item out with its area and keeps none of its own. A 10% padding in an 80 track was 10% of
+   the grid's 200; it is 8, as Chrome's, with a margin as without one.
+9. In `src/compute/grid/mod.rs`, the second sizing of a grid's columns
    (and of its rows) refreshes every item's min-content contribution once
    the other axis is sized (`fold` where 0.9.0 had `any`). `any` stopped at
    the first item whose contribution changed, and the tracks were sized
@@ -70,21 +78,21 @@ caches as they were.
    other axis: an item of an aspect ratio stretched to a row another item
    set kept a width of 0 there, so its `fr` column did not grow to the
    width its ratio gives it, as it does in Chrome (CSS Grid §12.1).
-9. In `src/compute/flexbox.rs`, a stretched item of an aspect ratio in a
-   single-line container of a definite cross size takes its flex base size
-   from that cross size through the ratio (flexbox 9.2 step 3, rule B: a
-   stretched item's cross size is definite there, 9.4 step 11); upstream
-   measured it as content, so `aspect-ratio: 2` in a 26-high row was 0
-   wide where Chrome makes it 52. And a flex item's min and max sizes hold
-   their own axes: none passes through the ratio to the other as a limit.
-   `width: 30px; aspect-ratio: 1; max-height: 20px` was 20 wide, where
-   Chrome keeps it 30 (20 high), and `flex-grow: 1; aspect-ratio: 3;
-   max-height: 50px` grown to 240 was held to 150, where Chrome gives
-   240x50. Only an automatic main minimum (none named, no set main size,
-   not a scroll container) is the cross minimum through the ratio, held to
-   the main maximum, as CSS's content size suggestion for a box of a ratio
-   (`automatic_min_through_ratio`).
-10. In `src/compute/flexbox.rs`, an item with an aspect ratio and no set
+10. In `src/compute/flexbox.rs`, a stretched item of an aspect ratio in a
+    single-line container of a definite cross size takes its flex base size
+    from that cross size through the ratio (flexbox 9.2 step 3, rule B: a
+    stretched item's cross size is definite there, 9.4 step 11); upstream
+    measured it as content, so `aspect-ratio: 2` in a 26-high row was 0
+    wide where Chrome makes it 52. And a flex item's min and max sizes hold
+    their own axes: none passes through the ratio to the other as a limit.
+    `width: 30px; aspect-ratio: 1; max-height: 20px` was 20 wide, where
+    Chrome keeps it 30 (20 high), and `flex-grow: 1; aspect-ratio: 3;
+    max-height: 50px` grown to 240 was held to 150, where Chrome gives
+    240x50. Only an automatic main minimum (none named, no set main size,
+    not a scroll container) is the cross minimum through the ratio, held to
+    the main maximum, as CSS's content size suggestion for a box of a ratio
+    (`automatic_min_through_ratio`).
+11. In `src/compute/flexbox.rs`, an item with an aspect ratio and no set
     cross size has its hypothetical cross size from the main size flex gave
     it, through the ratio: exactly that for a replaced element
     (`item_is_replaced`, which zgx sets on an image with a ratio), no less
@@ -92,7 +100,7 @@ caches as they were.
     alone, so a flexed `aspect_ratio(1.)` image came out its pixels' shape,
     and `flex-grow: 1; aspect-ratio: 3` grown to 240 was 0 high where
     Chrome makes it 80.
-11. In `src/compute/flexbox.rs` and `src/compute/grid/alignment.rs`, an
+12. In `src/compute/flexbox.rs` and `src/compute/grid/alignment.rs`, an
     absolute box of no set width lays out in the width its insets and
     margins leave in its containing block (its area in a grid), as CSS's
     shrink-to-fit width is: upstream gave it the whole block, so text
@@ -101,7 +109,7 @@ caches as they were.
     height is its content's, so the room down the block stays the
     block's: a picture moving in a scrolling terminal keeps its cached
     layout.
-12. In `src/compute/leaf.rs` and `src/compute/flexbox.rs`, a box of an
+13. In `src/compute/leaf.rs` and `src/compute/flexbox.rs`, a box of an
     aspect ratio and no height of its own is no shorter than its content
     (CSS's automatic minimum height for a ratio): its content is measured
     and the ratio's height is the floor, so text taller than the ratio
@@ -112,15 +120,17 @@ Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
 layout, measures an automatic minimum only, does not reuse
 constrained-axis cache entries for pinned dimensions, takes a stretched
-item's line size as its hypothetical cross size, refreshes every grid
-item's contribution before sizing its tracks again, sizes a stretched item
-of an aspect ratio from its cross size and passes no limit through a flex
-item's ratio, sizes an item's cross side from its flexed main size
-through its aspect ratio, gives an absolute box the room its insets leave,
-and keeps a ratio's box as tall as its content (the zgx tests are
+item's line size as its hypothetical cross size, tells a grid item's area,
+refreshes every grid item's contribution before sizing its tracks again,
+sizes a stretched item of an aspect ratio from its cross size and passes no
+limit through a flex item's ratio, sizes an item's cross side from its
+flexed main size through its aspect ratio, gives an absolute box the room
+its insets leave, and keeps a ratio's box as tall as its content (the zgx
+tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
 `viewports_within.rs`, `grid_tracks.rs`'s
 `a_min_content_grid_track_sizes_its_row_to_the_wrapped_height`,
+`a_grid_items_percentage_padding_counts_from_its_area_whatever_its_margins`,
 `layout_automatic_minimum.rs`'s
 `taffy_laid_out_rows_size_a_squeezed_wrapping_text_to_its_wrapped_height`,
 `scene.rs`'s

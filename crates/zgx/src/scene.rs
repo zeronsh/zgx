@@ -8551,7 +8551,34 @@ impl Scene {
     /// shows under). `None` for a node with no text, or one masked (a
     /// password). Shapes the text: ask only when a reader does.
     pub fn text_lines(&self, id: NodeId) -> Option<Vec<TextLine>> {
-        let mut lines = self.laid_out_lines(id)?;
+        self.placed_lines(id, false)
+    }
+    /// `text_lines` of masked text node `id` (a password) over the bullets
+    /// a reader is told it as, one a character (`U+2022`), each where it
+    /// shows, as AppKit tells where a secure field's characters are. `None`
+    /// for a node not masked, or whose characters aren't each a grapheme
+    /// (each its own caret).
+    #[doc(hidden)]
+    pub fn masked_text_lines(&self, id: NodeId) -> Option<Vec<TextLine>> {
+        use unicode_segmentation::UnicodeSegmentation;
+        let NodeKind::Text { text, .. } = self.kind(id) else {
+            return None;
+        };
+        if !self.font(id).masked || text.graphemes(true).count() != text.chars().count() {
+            return None;
+        }
+        let bullet = |byte: usize| Some(text.get(..byte)?.chars().count() * '\u{2022}'.len_utf8());
+        self.placed_lines(id, true)?
+            .into_iter()
+            .map(|mut line| {
+                line.range = bullet(line.range.start)?..bullet(line.range.end)?;
+                Some(line)
+            })
+            .collect()
+    }
+    /// `text_lines`, of a masked node too where `masked`.
+    fn placed_lines(&self, id: NodeId, masked: bool) -> Option<Vec<TextLine>> {
+        let mut lines = self.laid_out_lines(id, masked)?;
         // One walk of its ancestors for all of it: every caret of the node
         // maps through the same matrix.
         let placement = (self.transformed > 0 && self.contains(id))
@@ -8572,12 +8599,14 @@ impl Scene {
     }
     /// `text_lines` in the space `id` is laid out in (its bounds,
     /// translated), before any transform or zoom.
-    fn laid_out_lines(&self, id: NodeId) -> Option<Vec<TextLine>> {
+    /// Of a masked node (shaped as bullets, each keeping its character's
+    /// bytes) too where `masked`.
+    fn laid_out_lines(&self, id: NodeId, masked: bool) -> Option<Vec<TextLine>> {
         use crate::text_layout::{TextAffinity, TextPosition};
         use unicode_segmentation::UnicodeSegmentation;
         let bounds = self.bounds(id);
         let text: Arc<str> = match self.kind(id) {
-            NodeKind::Text { text, .. } if !self.font(id).masked => text.clone(),
+            NodeKind::Text { text, .. } if masked || !self.font(id).masked => text.clone(),
             NodeKind::RichText { text } => text.text_arc(),
             _ => return None,
         };
@@ -8683,7 +8712,7 @@ impl Scene {
             }
             _ => return None,
         };
-        let lines = self.laid_out_lines(id)?;
+        let lines = self.laid_out_lines(id, false)?;
         let line = lines
             .iter()
             .find(|line| line.range.start <= at && at <= line.range.end)?;
@@ -13226,6 +13255,9 @@ impl Scene {
             false => rect.map(quantized),
         }
     }
+    /// Out of line: `flush` takes it at a dozen places, each a rare path
+    /// that its loop over dirty nodes would otherwise carry.
+    #[inline(never)]
     fn add_damage(&mut self, rect: Rect) {
         self.add_damage_as::<false>(rect);
     }
@@ -20720,15 +20752,52 @@ fn clip_axes(style: &Style) -> (bool, bool) {
         options.and_then(|o| o.clip_y).unwrap_or(style.clip),
     )
 }
-/// `rect` with its edges out to whole points (see `Scene::add_damage`).
+/// `rect` with its edges out to whole points (see `Scene::add_damage`):
+/// its near edges floored, its far ones ceiled as `-floor(-v)`, the four at
+/// once (`floored`).
 #[inline(always)]
 fn quantized(rect: Rect) -> Rect {
-    Rect::new(
-        rect.x.floor(),
-        rect.y.floor(),
-        (rect.x + rect.width).ceil() - rect.x.floor(),
-        (rect.y + rect.height).ceil() - rect.y.floor(),
-    )
+    let [x, y, right, bottom] = floored([
+        rect.x,
+        rect.y,
+        -(rect.x + rect.width),
+        -(rect.y + rect.height),
+    ]);
+    Rect::new(x, y, -right - x, -bottom - y)
+}
+/// Each of `v` floored, equal to `f32::floor` (if not in a zero's sign:
+/// -0.5 to 0 here, -0 there; an edge either way). On x86-64's baseline,
+/// where `floor` is a call into libm (damage quantizes four edges a
+/// rectangle: a terminal's frame, thousands), the four in SSE2 at once:
+/// truncated, one down where that rose above; from 2^23 on (and NaN and
+/// the infinities) as they are, whole already.
+#[cfg(all(target_arch = "x86_64", not(target_feature = "sse4.1")))]
+#[inline(always)]
+fn floored(v: [f32; 4]) -> [f32; 4] {
+    use core::arch::x86_64::*;
+    // SAFETY: SSE2 is x86-64's baseline: every x86-64 processor has it.
+    // `__m128` is 16 bytes, as four `f32`s are, every bit pattern of each
+    // valid.
+    unsafe {
+        let value = _mm_setr_ps(v[0], v[1], v[2], v[3]);
+        let whole = _mm_cvttps_epi32(value);
+        let above = _mm_cmpgt_ps(_mm_cvtepi32_ps(whole), value);
+        // A mask is -1: the step down.
+        let floor = _mm_cvtepi32_ps(_mm_add_epi32(whole, _mm_castps_si128(above)));
+        // No comparison holds for NaN: it is kept.
+        let small = _mm_cmplt_ps(
+            _mm_andnot_ps(_mm_set1_ps(-0.), value),
+            _mm_set1_ps(8_388_608.),
+        );
+        let out = _mm_or_ps(_mm_and_ps(small, floor), _mm_andnot_ps(small, value));
+        core::mem::transmute::<__m128, [f32; 4]>(out)
+    }
+}
+/// `floored` where `floor` is an instruction.
+#[cfg(not(all(target_arch = "x86_64", not(target_feature = "sse4.1"))))]
+#[inline(always)]
+fn floored(v: [f32; 4]) -> [f32; 4] {
+    v.map(f32::floor)
 }
 /// Whether `node` has never held a child: its list has no room, so the
 /// first one appended grows it (`append_as`), where a translucent parent
@@ -21435,6 +21504,76 @@ impl<'a> Iterator for PaintIter<'a> {
 
 #[cfg(test)]
 mod tests {
+    /// `floored` equals libm's `floor`, and `quantized` rounds a rectangle's
+    /// edges as `floor` and `ceil` do: either side of zero, at and past
+    /// 2^23, at the last fraction below a whole, and at NaN and the
+    /// infinities.
+    #[test]
+    fn quantized_edges_are_libms_floor_and_ceil() {
+        use super::{Rect, floored, quantized};
+        let mut values = vec![
+            0.,
+            -0.,
+            0.5,
+            -0.5,
+            1.,
+            -1.,
+            f32::MIN_POSITIVE,
+            -f32::MIN_POSITIVE,
+            8_388_607.5,
+            -8_388_607.5,
+            8_388_608.,
+            -8_388_608.,
+            16_777_217.,
+            f32::MAX,
+            f32::MIN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+        for i in -2000..2000 {
+            let v = i as f32 / 16.;
+            values.extend([v, v + 0.01, f32::from_bits(v.to_bits() + 1), v - 0.01]);
+        }
+        values.extend([1., 7., 100., 4096., 1e6].map(|v: f32| f32::from_bits(v.to_bits() - 1)));
+        let same = |a: f32, b: f32| a == b || a.is_nan() && b.is_nan();
+        for (i, &v) in values.iter().enumerate() {
+            // Each lane on its own: its neighbours some other value.
+            let others = [values[(i + 1) % values.len()], -v, values[i / 2]];
+            for lane in 0..4 {
+                let mut four = [0.; 4];
+                four[lane] = v;
+                for (at, other) in (0..4).filter(|&at| at != lane).zip(others) {
+                    four[at] = other;
+                }
+                let floor = floored(four);
+                for at in 0..4 {
+                    assert!(
+                        same(floor[at], four[at].floor()),
+                        "floor {:?}: {:?}",
+                        four[at],
+                        floor[at]
+                    );
+                }
+            }
+            let size = values[(i * 7 + 3) % values.len()].abs();
+            let rect = Rect::new(v, -v, size, v.abs());
+            let (x, y) = (rect.x.floor(), rect.y.floor());
+            let libm = [
+                x,
+                y,
+                (rect.x + rect.width).ceil() - x,
+                (rect.y + rect.height).ceil() - y,
+            ];
+            let out = quantized(rect);
+            for (got, want) in [out.x, out.y, out.width, out.height].into_iter().zip(libm) {
+                assert!(
+                    same(got, want),
+                    "quantized {rect:?}: {out:?}, libm {libm:?}"
+                );
+            }
+        }
+    }
     /// `snap_box` rounds each edge as `floor(v * scale + 0.5)` would,
     /// without the call: below zero, at halves (up, as Blink rounds), on
     /// whole pixels, at 1x and 2x.
@@ -31458,6 +31597,38 @@ mod text_lines_tests {
             }
             assert_eq!(line.rect, scene.window_rect(node, was.rect));
         }
+    }
+    /// A password's lines are withheld from `text_lines`, but a reader is
+    /// told where its bullets show (`masked_text_lines`): one a character,
+    /// over the bullets' bytes, each with its place, as an
+    /// NSSecureTextField tells AppKit's bounds.
+    #[test]
+    fn masked_text_lines_are_over_its_bullets() {
+        let mut scene = Scene::new(400., 300.);
+        let node = scene.append(
+            scene.root(),
+            NodeKind::Text {
+                text: "pé ss".into(),
+                color: Color(0, 0, 0, 255),
+                font_size: 10.,
+            },
+            Style::default(),
+        );
+        let mut font = scene.font(node).clone();
+        font.masked = true;
+        scene.set_font(node, font);
+        scene.flush();
+        assert!(scene.text_lines(node).is_none(), "withheld");
+        let lines = scene.masked_text_lines(node).expect("lines");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].range, 0..5 * '\u{2022}'.len_utf8());
+        assert_eq!(lines[0].carets.len(), 6, "five bullets, six edges");
+        assert!(lines[0].carets.windows(2).all(|w| w[1] > w[0]));
+        let mut font = scene.font(node).clone();
+        font.masked = false;
+        scene.set_font(node, font);
+        scene.flush();
+        assert!(scene.masked_text_lines(node).is_none(), "not masked");
     }
     #[test]
     fn text_lines_give_each_visual_lines_bytes_box_and_grapheme_edges() {
