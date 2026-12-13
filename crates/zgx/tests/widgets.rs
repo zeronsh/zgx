@@ -104,6 +104,9 @@ fn text_input_unicode_ime_clipboard_undo_and_semantics() {
     let value = ui.signal("a👩‍💻".to_owned());
     let e = ui.text_input(ui.root(), "Name", value.clone(), 300., false);
     ui.input.focus(&ui.scene, Some(e.node));
+    // Its caret at its end (a program's focus selects all on macOS, Linux).
+    let end = value.get().len();
+    e.set_selection(end, end);
     ui.dispatch(key(Key::Backspace, Modifiers::default()));
     assert_eq!(value.get(), "a");
     ui.dispatch(InputEvent::ImePreedit {

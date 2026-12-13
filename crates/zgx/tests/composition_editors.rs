@@ -147,8 +147,10 @@ fn editor_focus_and_disabled_styles_preserve_editor_semantics_and_input() {
     assert_eq!(value.get(), "a");
     disabled.set(false);
     assert!(ui.input.focus(&ui.scene, Some(root)));
+    // To its end: Right collapses the text a program's focus selects on
+    // macOS and Linux (End there scrolls, leaving the selection).
     ui.dispatch(InputEvent::KeyDown {
-        key: Key::End,
+        key: Key::ArrowRight,
         modifiers: Modifiers::default(),
         repeat: false,
     });

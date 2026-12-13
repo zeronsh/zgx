@@ -27,8 +27,13 @@ fn focus(ui: &mut Ui, mounted: &zgx::compose::ViewHandle, id: &str) -> EditorHan
     ui.prepare_frame();
     let node = mounted.find(id).unwrap();
     ui.input.focus(&ui.scene, Some(node));
+    // Its caret at its end: a program's focus selects its text on macOS
+    // and Linux.
+    let editor = ui.focused_editor().unwrap();
+    let end = editor.editor.borrow().text().len();
+    editor.set_selection(end, end);
     ui.prepare_frame();
-    ui.focused_editor().unwrap()
+    editor
 }
 
 fn field(ui: &mut Ui) -> EditorHandle {
@@ -410,6 +415,9 @@ fn blurred_and_focused_again_between_frames_the_editors_caret_stays_unpainted() 
     ui.input.focus(&ui.scene, None);
     editor.refresh();
     ui.input.focus(&ui.scene, Some(node));
+    // A caret, not the text a program's focus selects on macOS and Linux.
+    let end = editor.editor.borrow().text().len();
+    editor.set_selection(end, end);
     editor.refresh();
     ui.prepare_frame();
     assert!(drawn(&ui).is_some());

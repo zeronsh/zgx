@@ -1,7 +1,9 @@
 //! Retained widgets with reactive values, keyboard input and accessibility semantics.
 use crate::time::Instant;
 use crate::{
-    input::{EventPhase, InputBinding, InputDispatcher, InputEvent, Key, PointerButton},
+    input::{
+        EventPhase, FocusCause, InputBinding, InputDispatcher, InputEvent, Key, PointerButton,
+    },
     reactive::{Effect, Runtime, Signal},
     scene::{Color, Insets, Layout, NodeId, NodeKind, Rect, Scene, Style, Transform},
     semantics::{Role, SemanticNode, Semantics},
@@ -427,6 +429,10 @@ struct EditorHint {
     /// (`EditorHandle::set_caret_style`).
     caret: Cell<(Option<Color>, Option<f32>)>,
     select_on_focus: Cell<bool>,
+    /// Its selection was placed: it was focused, its selection or text set
+    /// (`EditorHandle::set_selection`, an assistive technology, its value
+    /// written), so a program's focus keeps it (`PROGRAM_FOCUS_SELECTS`).
+    placed: Cell<bool>,
     /// A text area: once its text holds a line break, it is laid out a line
     /// at a time at any length (`editor_lines`), so an edit shapes the line
     /// it touched alone (a single line is shaped whole either way).
@@ -809,6 +815,7 @@ impl EditorHint {
             placeholder: RefCell::default(),
             caret: Cell::default(),
             select_on_focus: Cell::default(),
+            placed: Cell::default(),
             lines,
             contain: Cell::default(),
             no_drop_caret: Cell::default(),
@@ -1231,6 +1238,26 @@ fn follow_atom_styles(code: &CodeHint, hint: &EditorHint, e: &TextEditor) {
 }
 /// An editor's blur (`build_text_input_inner`): none, its window going to
 /// the back, or a context menu taking its focus (`context_menu_holds`).
+/// Whether a program's focus selects a single-line field's text, as
+/// AppKit's `makeFirstResponder` and GTK's `grab_focus` do (measured: a
+/// field whose caret was placed at 3 selects all again). On Windows and the
+/// web a field keeps its selection, as Win32's `SetFocus` and Chrome's
+/// `focus()` do (`PROGRAM_FOCUS_STARTS`). A text area keeps its selection
+/// everywhere (`NSTextView`, `GtkTextView`).
+const PROGRAM_FOCUS_SELECTS: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+));
+/// Whether a program's focus puts the caret of a field or text area never
+/// placed (`EditorHint::placed`) at its text's start, as Win32's `SetFocus`
+/// and Chrome's `focus()` do (measured: a Win32 edit and multi-line edit
+/// at [0,0], again at a caret placed at 3), AppKit's and GTK's text views
+/// keeping theirs at the end, where zgx's editor starts.
+const PROGRAM_FOCUS_STARTS: bool = cfg!(any(windows, target_arch = "wasm32"));
 const AWAY_NOT: u8 = 0;
 const AWAY_WINDOW: u8 = 1;
 const AWAY_MENU: u8 = 2;
@@ -1644,6 +1671,7 @@ impl EditorHandle {
         if let Some(gap) = self.hint.gap() {
             gap.go(None);
         }
+        self.hint.placed.set(true);
         let focus = {
             let mut editor = self.editor.borrow_mut();
             editor.set_selection(anchor, focus);
@@ -9641,6 +9669,13 @@ impl Ui {
             // before anything else runs.
             let (changed, writeback) = model.value.apply(&edit, multiline);
             if changed {
+                // Its caret at the new text's end, as a program's value
+                // puts Chrome's: kept by a program's focus. Not on Windows,
+                // where a program's text (`WM_SETTEXT`) leaves a Win32
+                // edit's caret at its start (measured).
+                if !cfg!(windows) {
+                    model.placed.set(true);
+                }
                 model_gesture.cancel();
                 if let Some(storage) = model_storage.upgrade() {
                     let remove = storage
@@ -9971,16 +10006,26 @@ impl Ui {
                     }
                     // Focus coming to it, not its window coming back.
                     let dropped = gesture.dropped.replace(false);
+                    let cause = input_storage
+                        .upgrade()
+                        .map_or(FocusCause::Program, |storage| storage.input.focus_cause());
                     // A single-line field reached by Tab or an assistive
                     // technology selects its text, as AppKit's, GTK's, a
-                    // Win32 dialog's and a browser's fields do; not by a
-                    // press or a program.
-                    let navigated = !multiline
-                        && input_storage
-                            .upgrade()
-                            .is_some_and(|storage| storage.input.focus_by_navigation());
+                    // Win32 dialog's and a browser's fields do; by a
+                    // program, where the platform's do (`PROGRAM_FOCUS_SELECTS`).
+                    // Not by a press: its caret goes where it was pressed.
+                    let selects = !multiline
+                        && match cause {
+                            FocusCause::Navigation => true,
+                            FocusCause::Program => PROGRAM_FOCUS_SELECTS,
+                            FocusCause::Press => false,
+                        };
+                    // Else a program's focus keeps its selection, at its
+                    // text's start if it was never placed, as Chrome's
+                    // focus() and Win32's SetFocus do (a text area's too).
+                    let fresh = !hint.placed.replace(true);
                     // Back from its window or a menu: its selection as it was.
-                    if (hint.select_on_focus.get() || navigated)
+                    if (hint.select_on_focus.get() || selects)
                         && window_blurred.replace(AWAY_NOT) == AWAY_NOT
                         && !dropped
                     {
@@ -9992,6 +10037,16 @@ impl Ui {
                         });
                         // The press that focused it selects no range of its own.
                         gesture.cancel();
+                    } else if fresh
+                        && cause == FocusCause::Program
+                        && PROGRAM_FOCUS_STARTS
+                        && !dropped
+                    {
+                        editor.borrow_mut().set_selection(0, 0);
+                        position.set(TextPosition {
+                            byte_offset: 0,
+                            affinity: TextAffinity::After,
+                        });
                     }
                 }
                 InputEvent::Blur => {
@@ -10095,10 +10150,12 @@ impl Ui {
                 }
                 InputEvent::SetValue(t) => {
                     let t = normalize_text(&t, multiline);
+                    hint.placed.set(true);
                     changed = editor.borrow_mut().set_text_ref(&t);
                     cx.prevent_default();
                 }
                 InputEvent::SetTextSelection { anchor, focus } => {
+                    hint.placed.set(true);
                     let mut edit = editor.borrow_mut();
                     // A password's offsets count the bullets it tells.
                     let (anchor, focus) = match hint.secure.get() {

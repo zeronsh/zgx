@@ -1,0 +1,4 @@
+---
+section: changed
+---
+- **A program's focus does to a text field what the platform's does** (zgx): on macOS and Linux it selects a single-line field's text, as AppKit's `makeFirstResponder` and GTK's `grab_focus` do (measured: even a field whose caret was placed). On Windows and the web it keeps the field's selection, as Win32's `SetFocus` and Chrome's `focus()` do, and a field or text area never focused or placed has its caret at its text's start, not its end (one whose text the program wrote: on the web at its end, as Chrome's; on Windows at its start, as a Win32 edit's after `WM_SETTEXT`). A text area keeps its selection everywhere. A press places the caret where it lands, a context click included, and Tab selects a field's text, as before. An app that focuses a field and then means to type at its caret sets the selection after the focus.
