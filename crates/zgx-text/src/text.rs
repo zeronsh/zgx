@@ -1108,6 +1108,8 @@ pub struct ShapedText {
     /// capacity hold `size` instead (a terminal's run is one a frame).
     line_offsets: Box<[usize]>,
     line_height: f32,
+    /// Its lines' heights were set (`sets_lines`).
+    set_lines: bool,
     /// Whether `buffer` ends with a synthetic `'…'` appended by truncation
     /// (`glyph.metadata == usize::MAX`), which is not part of `self.text`.
     has_ellipsis: bool,
@@ -1186,6 +1188,7 @@ impl ShapedText {
             text,
             line_offsets,
             line_height,
+            set_lines: sets_lines(font),
             has_ellipsis: false,
             size,
         }
@@ -1249,6 +1252,7 @@ impl ShapedText {
             text: rich.text_arc(),
             line_offsets,
             line_height,
+            set_lines: rich_sets_lines(rich),
             has_ellipsis,
             size,
         }
@@ -1393,7 +1397,10 @@ impl ShapedText {
     /// `scale`, where the renderer draws it (`drawn_baseline`).
     #[doc(hidden)]
     pub fn drawn_baselines(&self, scale: f32) -> Vec<f32> {
-        let (mut runs, mut at) = (self.buffer.layout_runs(), Baselines::default());
+        without_line_phase(|| self.baselines_at(scale))
+    }
+    fn baselines_at(&self, scale: f32) -> Vec<f32> {
+        let (mut runs, mut at) = (self.buffer.layout_runs(), Baselines::new(self.set_lines));
         let mut out = Vec::new();
         while let Some(run) = runs.next() {
             out.push(at.of(&run, &runs, scale));
@@ -1832,6 +1839,19 @@ pub trait StrutRuns<'a>: Iterator<Item = cosmic_text::LayoutRun<'a>> {
     /// The strut of the run `next` last gave (zeros: none).
     fn strut(&self) -> [f32; 3];
 }
+/// Whether a text in `font` has its line heights set (`Baselines::new`): a
+/// height in pixels, or normal at a device scale (`LineHeight::normal_at`),
+/// measured where it is drawn. Not `NORMAL`, a normal line measured at 1x.
+#[doc(hidden)]
+pub fn sets_lines(font: &zgx::text_layout::FontStyle) -> bool {
+    font.line_height != zgx::text_layout::LineHeight::NORMAL
+}
+/// `sets_lines` for a rich paragraph: its first run's, whose line height
+/// is the paragraph's (`ShapedText::with_runs`).
+#[doc(hidden)]
+pub fn rich_sets_lines(rich: &zgx::rich_text::RichText) -> bool {
+    rich.runs().first().is_some_and(|run| sets_lines(&run.font))
+}
 impl<'a> StrutRuns<'a> for cosmic_text::LayoutRunIter<'a> {
     #[inline]
     fn strut(&self) -> [f32; 3] {
@@ -1873,10 +1893,12 @@ impl<'a> StrutRuns<'a> for LaidRuns<'a> {
 /// above floored, the baseline that half and the ascent below the line's
 /// top, and as far again below that as layout put it below the strut's own
 /// place (a box reaching above the strut in a CSS line box: none in a line
-/// of text alone). A line as tall as its strut's ascent and descent (CSS's
-/// `normal`, which Chrome works out in device pixels, so a pixel more or
-/// less than this at 2x) has no leading. A run without a strut keeps its
-/// own baseline.
+/// of text alone). A line of normal height measured at 1x, as tall as its
+/// strut's ascent and descent there (CSS's `normal`, which Chrome works
+/// out in device pixels, so a pixel more or less than this at 2x), has no
+/// leading; a line whose height was set (`Baselines::new`) as tall has the
+/// leading Chrome gives it in device pixels. A run without a strut
+/// keeps its own baseline.
 ///
 /// A line's strut is looked up only when its height or its baseline's place
 /// in it differs from the line before (in any text: a terminal's rows, a
@@ -1886,15 +1908,18 @@ impl<'a> StrutRuns<'a> for LaidRuns<'a> {
 #[doc(hidden)]
 pub struct Baselines {
     kept: Placed,
+    /// Its lines' heights were set (`sets_lines`).
+    set: bool,
 }
 /// What `Baselines` last worked out, for lines of `height` with the baseline
-/// `offset` below their top at `scale`: a line's baseline, `less` above its
-/// own, `above` device pixels lower.
+/// `offset` below their top at `scale`, their heights `set` or not: a line's
+/// baseline, `less` above its own, `above` device pixels lower.
 #[derive(Clone, Copy)]
 struct Placed {
     height: f32,
     offset: f32,
     scale: f32,
+    set: bool,
     less: f32,
     above: f32,
 }
@@ -1903,18 +1928,34 @@ const KEPT: usize = 4;
 thread_local! {
     static PLACED: [std::cell::Cell<Placed>; KEPT] = const {
         [const {
-            std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., less: 0., above: 0. })
+            std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., set: false, less: 0., above: 0. })
         }; KEPT]
     };
 }
 impl Default for Baselines {
     fn default() -> Self {
-        Self {
-            kept: PLACED.with(|placed| placed[0].get()),
-        }
+        Self::new(false)
     }
 }
 impl Baselines {
+    /// Baselines of lines whose heights were `set` (`sets_lines`): a line
+    /// as tall as its strut's ascent and descent at 1x has its leading.
+    #[inline]
+    pub fn new(set: bool) -> Self {
+        // The last placement, if for lines like these: all this one places
+        // are (`of` compares the rest).
+        let last = PLACED.with(|placed| placed[0].get());
+        Self {
+            kept: match last.set == set {
+                true => last,
+                false => Placed {
+                    height: f32::NAN,
+                    ..last
+                },
+            },
+            set,
+        }
+    }
     /// `run`'s baseline at `scale`, `runs` the iterator it came from.
     #[inline]
     pub fn of<'a>(
@@ -1928,7 +1969,7 @@ impl Baselines {
         if run.line_height != kept.height || offset != kept.offset || scale != kept.scale {
             self.place(run.line_height, offset, runs.strut(), scale);
         }
-        round_px((run.line_y - self.kept.less) * scale + self.kept.above)
+        baseline(run.line_y - self.kept.less, self.kept.above, scale)
     }
     #[cold]
     #[inline(never)]
@@ -1938,7 +1979,8 @@ impl Baselines {
             // with the last.
             for kept in &placed[1..] {
                 let p = kept.get();
-                if p.height == height && p.offset == offset && p.scale == scale {
+                if p.height == height && p.offset == offset && p.scale == scale && p.set == self.set
+                {
                     kept.set(placed[0].get());
                     placed[0].set(p);
                     self.kept = p;
@@ -1967,7 +2009,8 @@ impl Baselines {
             // alone is exactly there.
             true => {
                 let (a, d) = (round_px(ascent * scale), round_px(descent * scale));
-                let above = match strut_height == round_px(ascent) + round_px(descent) {
+                let above = match !self.set && strut_height == round_px(ascent) + round_px(descent)
+                {
                     true => a,
                     false => floor_px((strut_height * scale - a - d) / 2.) + a,
                 };
@@ -1979,10 +2022,68 @@ impl Baselines {
             height,
             offset,
             scale,
+            set: self.set,
             less,
             above,
         };
     }
+}
+thread_local! {
+    /// The phase lines are placed for (`begin_line_phase`), in 64ths of a
+    /// device pixel, and whether a line placed since lay part way into one.
+    static LINE_PHASE: std::cell::Cell<(i32, bool)> = const { std::cell::Cell::new((0, false)) };
+}
+/// Lines placed from here (`Baselines::of`) are a text's whose top lies
+/// `phase` 64ths of a device pixel past the pixel it is drawn from (-32 up
+/// to 32): Chrome rounds a line's place on the page once, its box's and
+/// the line's own together, so a line a fraction into a pixel goes to
+/// whichever the two make. Until `end_line_phase`; with none, a phase of 0.
+#[doc(hidden)]
+#[inline]
+pub fn begin_line_phase(phase: i32) {
+    LINE_PHASE.set((phase, false));
+}
+/// The phase lines were placed for since `begin_line_phase`, if one of them
+/// lay part way into a device pixel (only such a line's place moves with
+/// it); lines placed after are for none.
+#[doc(hidden)]
+#[inline]
+pub fn end_line_phase() -> Option<i32> {
+    let (phase, moves) = LINE_PHASE.replace((0, false));
+    moves.then_some(phase)
+}
+/// `f`, its lines placed for no text's phase (`begin_line_phase`): text
+/// placed apart from a frame's shaping (a canvas's, a hit test's), the
+/// phase a text being shaped armed kept for it.
+#[doc(hidden)]
+#[inline(never)]
+pub fn without_line_phase<T>(f: impl FnOnce() -> T) -> T {
+    let kept = LINE_PHASE.replace((0, false));
+    let out = f();
+    LINE_PHASE.set(kept);
+    out
+}
+/// A line's baseline in device pixels, `y` (its place less its strut's
+/// centring, in points) at `scale` and `above` on: to a 64th of a device
+/// pixel first, as a LayoutUnit holds it (a line at a half, 54.5 for 18 px
+/// lines at 1.75x, is one, not the float a hair short of it that layout's
+/// sums leave), then with the text's phase (`begin_line_phase`), a half up.
+/// A call of its own: inlined, it moved the frame's code about
+/// (`render_flat_taking`, where lines are placed when a text is shaped).
+#[inline(never)]
+fn baseline(y: f32, above: f32, scale: f32) -> f32 {
+    let exact = floor_i((y * scale + above) * 64. + 0.5);
+    let (phase, moves) = LINE_PHASE.get();
+    if exact & 63 != 0 && !moves {
+        LINE_PHASE.set((phase, true));
+    }
+    ((exact + phase + 32) >> 6) as f32
+}
+/// `floor_px`, as an integer.
+#[inline]
+fn floor_i(x: f32) -> i32 {
+    let whole = x as i32;
+    whole - i32::from(x < whole as f32)
 }
 /// `x.round()` for a pixel coordinate (under 2^23), without the libm call
 /// x86-64's baseline makes of it: exact, halves away from zero.
@@ -5190,6 +5291,14 @@ mod line_pitch_tests {
             (20., Some(26.), 2., 40.),
             (13., None, 1., 13.),
             (18., None, 2., 36.),
+            // A line set as tall as its font's ascent and descent at 1x
+            // (22 and 6) takes the leading Chrome gives it at 2x: 44 and 13
+            // in a line of 56, a pixel less above. A normal one measured at
+            // 1x, as tall, has none.
+            (22., Some(28.), 2., 43.),
+            (22., None, 2., 44.),
+            // 28 and 8 at 1x, 56 and 17 in 72 at 2x.
+            (28., Some(36.), 2., 55.),
         ] {
             let laid = ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(line));
             assert_eq!(
@@ -5201,6 +5310,17 @@ mod line_pitch_tests {
         // A second line one line height below the first.
         let two = ShapedText::with_font(&mut fonts, "Quartz\nQuartz", 15., None, &geist(Some(22.)));
         assert_eq!(two.drawn_baselines(1.), [16., 38.]);
+        // 18 px lines at 1.75x are 31.5 device pixels apart: the second's
+        // baseline at 54.5 below the top, which Chrome (a LayoutUnit holds
+        // the half exactly) rounds to 55.
+        let wrapped = ShapedText::with_font(
+            &mut fonts,
+            "Toggle switch help text that wraps onto a second line",
+            13.,
+            Some(196.),
+            &geist(Some(18.)),
+        );
+        assert_eq!(wrapped.drawn_baselines(1.75), [23., 55.]);
         // Texts of five styles in turn, more than `Baselines` keeps: each
         // its own baseline whichever was placed before it.
         let styles = [(13., 20.), (11., 16.), (15., 22.), (13., 17.), (20., 26.)];
@@ -5379,6 +5499,307 @@ mod hinted_outline_tests {
     }
 }
 
+#[cfg(test)]
+mod skia_glyph_masks {
+    //! Linux glyph masks are Skia's (`cosmic_text::skia_glyph_mask`, its
+    //! analytic anti-aliasing as Chrome fills an A8 glyph mask): each
+    //! outline's bytes as skia-python 144.1 fills it, translated to its
+    //! bounds rounded out, as `SkScalerContext::GenerateImageFromPath` draws.
+    use swash::zeno::{Format, Mask, Origin, Vector, Verb};
+
+    #[derive(Clone, Copy)]
+    enum C {
+        M(f32, f32),
+        L(f32, f32),
+        Q(f32, f32, f32, f32),
+        Z,
+    }
+    use C::*;
+
+    fn outline(cmds: &[C]) -> (Vec<Vector>, Vec<Verb>) {
+        let (mut points, mut verbs) = (Vec::new(), Vec::new());
+        for &c in cmds {
+            match c {
+                M(x, y) => {
+                    points.push(Vector::new(x, y));
+                    verbs.push(Verb::MoveTo);
+                }
+                L(x, y) => {
+                    points.push(Vector::new(x, y));
+                    verbs.push(Verb::LineTo);
+                }
+                Q(x1, y1, x, y) => {
+                    points.extend([Vector::new(x1, y1), Vector::new(x, y)]);
+                    verbs.push(Verb::QuadTo);
+                }
+                Z => verbs.push(Verb::Close),
+            }
+        }
+        (points, verbs)
+    }
+
+    /// The outline (y up) at `offset` gives Skia's mask: where it is (left,
+    /// top up from the baseline, width, height) and its rows in hex.
+    fn check(cmds: &[C], offset: (f32, f32), at: (i32, i32, u32, u32), rows: &[&str]) {
+        let (points, verbs) = outline(cmds);
+        let offset = Vector::new(offset.0, offset.1);
+        let (placement, data) = cosmic_text::skia_glyph_mask(&points, &verbs, offset);
+        let got = (
+            placement.left,
+            placement.top,
+            placement.width,
+            placement.height,
+        );
+        assert_eq!(got, at, "placement");
+        let hex: Vec<String> = data
+            .chunks(placement.width as usize)
+            .map(|row| row.iter().map(|b| format!("{b:02x}")).collect())
+            .collect();
+        assert_eq!(hex, rows);
+    }
+
+    /// A rectangle two pixels wide at fractional edges: too narrow for
+    /// `blitFatAntiRect`, filled by AAA into its mask.
+    #[test]
+    fn fractional_rect() {
+        check(
+            &[M(0.4, 0.3), L(1.7, 0.3), L(1.7, 6.8), L(0.4, 6.8), Z],
+            (0.25, 0.0),
+            (0, 7, 2, 7),
+            &["43b6", "5af2", "5af2", "5af2", "5af2", "5af2", "43b6"],
+        );
+    }
+
+    /// A rectangle under a pixel tall: `blitFatAntiRect`.
+    #[test]
+    fn thin_rect() {
+        check(
+            &[
+                M(0.25, -0.4),
+                L(12.6, -0.4),
+                L(12.6, -1.1),
+                L(0.25, -1.1),
+                Z,
+            ],
+            (0.0, 0.0),
+            (0, 0, 13, 2),
+            &["7299999999999999999999995b", "1319191919191919191919190f"],
+        );
+    }
+
+    /// A triangle (convex: `walk_convex_edges`).
+    #[test]
+    fn triangle() {
+        check(
+            &[M(1.0, 1.0), L(9.5, 2.25), L(4.3, 8.8), Z],
+            (0.5, 0.25),
+            (1, 10, 9, 9),
+            &[
+                "000000000000000000",
+                "000000633c00000000",
+                "000001d5ea15000000",
+                "000048ffffc3050000",
+                "0000b0ffffff980000",
+                "001dfbffffffff6800",
+                "0088fffffffffffa3c",
+                "0aebfffffffee0ba78",
+                "3e9a744f2906000000",
+            ],
+        );
+    }
+
+    /// A contour of quadratic curves and a line.
+    #[test]
+    fn quad_contour() {
+        check(
+            &[
+                M(14.3, 8.0),
+                Q(14.3, 14.3, 8.0, 14.3),
+                Q(1.7, 14.3, 1.7, 8.0),
+                Q(1.7, 1.7, 8.0, 1.7),
+                L(11.2, 1.9),
+                Q(14.3, 3.1, 14.3, 8.0),
+                Z,
+            ],
+            (0.0, 0.0),
+            (1, 15, 14, 14),
+            &[
+                "0000000000022c2c020000000000",
+                "0000045fc6f8fffff8c65d040000",
+                "0007d2ffffffffffffffffd00700",
+                "0078ffffffffffffffffffff7800",
+                "00efffffffffffffffffffffe700",
+                "18ffffffffffffffffffffffff10",
+                "40ffffffffffffffffffffffff38",
+                "40ffffffffffffffffffffffff40",
+                "18ffffffffffffffffffffffff28",
+                "00f0fffffffffffffffffffff106",
+                "0090ffffffffffffffffffffa800",
+                "000cd5fffffffffffffffff52800",
+                "00000786faffffffffffd33f0000",
+                "00000000041e3537230f00000000",
+            ],
+        );
+    }
+
+    /// A square with a square hole wound the other way (`walk_edges`).
+    #[test]
+    fn hole() {
+        check(
+            &[
+                M(0.0, 0.0),
+                L(10.5, 0.0),
+                L(10.5, 10.5),
+                L(0.0, 10.5),
+                Z,
+                M(3.2, 3.2),
+                L(3.2, 7.6),
+                L(7.6, 7.6),
+                L(7.6, 3.2),
+                Z,
+            ],
+            (0.25, 0.0),
+            (0, 11, 11, 11),
+            &[
+                "6080808080808080808060",
+                "c0ffffffffffffffffffc0",
+                "c0ffffffffffffffffffc0",
+                "c0ffffb980808093ffffc0",
+                "c0ffff7300000027ffffc0",
+                "c0ffff7300000027ffffc0",
+                "c0ffff7300000027ffffc0",
+                "c0ffff954040405cffffc0",
+                "c0ffffffffffffffffffc0",
+                "c0ffffffffffffffffffc0",
+                "c0ffffffffffffffffffc0",
+            ],
+        );
+    }
+
+    /// Wider than 32 pixels and not convex: Skia's safe run blitter, a row
+    /// at a time.
+    #[test]
+    fn wide() {
+        check(
+            &[
+                M(0.3, 0.2),
+                L(44.7, 3.1),
+                Q(30.0, 9.0, 44.2, 15.6),
+                L(1.1, 12.4),
+                Q(15.0, 6.5, 0.3, 0.2),
+                Z,
+            ],
+            (0.75, 0.5),
+            (1, 17, 45, 17),
+            &[
+                "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+                "0000000000000000000000000000000000000000000000000000000000011022344557697b8d9eb0c2d4ba3300",
+                "0000000000000000000000000000000017293b4d5f718294a6b8cadbedffffffffffffffffffffffe95f000000",
+                "000b1d2f41536476889aacbdcfe1f3ffffffffffffffffffffffffffffffffffffffffffffffffb11200000000",
+                "0053d3ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff75000000000000",
+                "00000054e2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff9a00000000000000",
+                "000000000ea5ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3000000000000000",
+                "00000000000095ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0800000000000000",
+                "00000000000000d2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffff4e00000000000000",
+                "0000000000000085ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffdd16000000000000",
+                "0000000000000095ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd5220000000000",
+                "00000000000015edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7900000000",
+                "000000000012d6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffdb660600",
+                "0000000033e0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefdfcfbfaf9f7b0a",
+                "0000006fffffffffffffffffffffffffffffffffffecdccdbcad9d8d7d6e5e4e3d2e1e0e000000000000000000",
+                "096de0fff9e9d9c9b9aa9a8a7a6a5a4a3b2b1b0b00000000000000000000000000000000000000000000000000",
+                "26291a0a0000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            ],
+        );
+    }
+
+    /// Where coverage lies (its centre, y up from the baseline).
+    fn centre(left: i32, top: i32, width: u32, data: &[u8]) -> (f32, f32) {
+        let (mut x, mut y, mut sum) = (0., 0., 0.);
+        for (i, &a) in data.iter().enumerate() {
+            let (col, row) = ((i % width as usize) as f32, (i / width as usize) as f32);
+            x += a as f32 * (left as f32 + col + 0.5);
+            y += a as f32 * (top as f32 - row - 0.5);
+            sum += a as f32;
+        }
+        (x / sum, y / sum)
+    }
+
+    /// A subpixel offset moves Skia's mask as it moves zeno's: right for x,
+    /// up for y, both up from the baseline. (Their edges differ by a level
+    /// here and there, Skia snapping edges to quarter pixels in y, so their
+    /// centres differ by a few hundredths; a flipped offset would move one
+    /// the other way by twice the offset.)
+    #[test]
+    fn an_offset_moves_the_mask_as_zenos() {
+        let (points, verbs) = outline(&[
+            M(14.3, 8.0),
+            Q(14.3, 14.3, 8.0, 14.3),
+            Q(1.7, 14.3, 1.7, 8.0),
+            Q(1.7, 1.7, 8.0, 1.7),
+            L(11.2, 1.9),
+            Q(14.3, 3.1, 14.3, 8.0),
+            Z,
+        ]);
+        let centres = |x: f32, y: f32| {
+            let offset = Vector::new(x, y);
+            let (p, data) = cosmic_text::skia_glyph_mask(&points, &verbs, offset);
+            let skia = centre(p.left, p.top, p.width, &data);
+            // As cosmic-text draws a glyph with zeno.
+            let mut data = Vec::new();
+            let p = Mask::new((&points[..], &verbs[..]))
+                .format(Format::Alpha)
+                .origin(Origin::BottomLeft)
+                .offset(offset)
+                .render_offset(offset)
+                .inspect(|fmt, w, h| data.resize(fmt.buffer_size(w, h), 0))
+                .render_into(&mut data[..], None);
+            (skia, centre(p.left, p.top, p.width, &data))
+        };
+        let (skia_0, zeno_0) = centres(0., 0.);
+        for (x, y) in [
+            (0.25, 0.),
+            (0., 0.25),
+            (0.5, 0.5),
+            (0.75, 0.75),
+            (0., -0.4),
+            (0.3, 1.6),
+        ] {
+            let (skia, zeno) = centres(x, y);
+            let moved = (skia.0 - skia_0.0, skia.1 - skia_0.1);
+            let zeno_moved = (zeno.0 - zeno_0.0, zeno.1 - zeno_0.1);
+            assert!(
+                (moved.0 - zeno_moved.0).abs() < 0.06 && (moved.1 - zeno_moved.1).abs() < 0.06,
+                "at ({x}, {y}): Skia's moved {moved:?}, zeno's {zeno_moved:?}"
+            );
+            assert!(
+                (skia.0 - zeno.0).abs() < 0.1 && (skia.1 - zeno.1).abs() < 0.1,
+                "at ({x}, {y}): Skia's {skia:?}, zeno's {zeno:?}"
+            );
+        }
+    }
+
+    /// A contour after a close with no move of its own starts where the
+    /// last one did (`SkPathBuilder`'s implicit move), and verbs past the
+    /// points are dropped: masks as of the paths spelled out.
+    #[test]
+    fn an_implicit_move_and_points_run_short() {
+        let mask = |points: &[Vector], verbs: &[Verb]| {
+            let (p, data) = cosmic_text::skia_glyph_mask(points, verbs, Vector::new(0.25, 0.));
+            ((p.left, p.top, p.width, p.height), data)
+        };
+        let square = [M(0.3, 0.2), L(6.1, 0.2), L(6.1, 6.4), L(0.3, 6.4), Z];
+        let (points, mut verbs) = outline(&[&square[..], &[L(9.6, 0.2), L(9.6, 3.7), Z]].concat());
+        let spelled = outline(&[&square[..], &[M(0.3, 0.2), L(9.6, 0.2), L(9.6, 3.7), Z]].concat());
+        assert_eq!(mask(&points, &verbs), mask(&spelled.0, &spelled.1));
+        verbs.extend([Verb::MoveTo, Verb::QuadTo]);
+        assert_eq!(mask(&points, &verbs), mask(&spelled.0, &spelled.1));
+        // A line with no point left: the path up to it.
+        let short = &points[..points.len() - 1];
+        let spelled = outline(&[&square[..], &[M(0.3, 0.2), L(9.6, 0.2)]].concat());
+        assert_eq!(mask(short, &verbs[..7]), mask(&spelled.0, &spelled.1));
+    }
+}
 /// A text's width as Blink lays it out (`zgx::text_layout::layout_width`).
 pub(crate) use zgx::text_layout::layout_width;
 

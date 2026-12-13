@@ -67,6 +67,7 @@ fn at_2x_glyphs_are_unhinted_and_match_core_text() {
                 10_000.,
                 100.,
                 2.,
+                0.,
             )
             .expect("plain text");
             for (key, ..) in places {
@@ -118,6 +119,7 @@ fn at_1x_glyphs_keep_their_hinting() {
         10_000.,
         100.,
         1.,
+        0.,
     )
     .expect("plain text");
     assert!(!places.is_empty());

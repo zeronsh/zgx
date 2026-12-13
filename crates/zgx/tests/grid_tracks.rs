@@ -363,3 +363,66 @@ fn a_min_content_grid_track_sizes_its_row_to_the_wrapped_height() {
     near(minw_cell.height, minw_text.height + 16.);
     near(minw_next.y, minw_cell.y + minw_cell.height);
 }
+
+/// A grid item's percentages count from its grid area, its containing
+/// block, as in CSS: `padding: 0 10%` in an 80-wide track is 8 a side
+/// (Chrome's), not 10% of the 200-wide grid; in the second track too.
+#[test]
+fn a_grid_items_percentage_padding_counts_from_its_area() {
+    let mut ui = Ui::new(800., 400.);
+    let padded = |id: &str| {
+        div()
+            .h(12.)
+            .px_percent(10.)
+            .child(div().id(id.to_string()).h(12.))
+    };
+    let view = ui.mount(
+        div()
+            .grid()
+            .w(200.)
+            .gap(6.)
+            .grid_template_columns(tracks("80 80"))
+            .child(padded("first"))
+            .child(padded("second"))
+            .child(padded("third")),
+    );
+    ui.prepare_frame();
+    for (id, x, y) in [("first", 8., 0.), ("second", 94., 0.), ("third", 8., 18.)] {
+        let inside = bounds(&ui, &view, id);
+        near(inside.x, x);
+        near(inside.y, y);
+        near(inside.width, 64.);
+    }
+}
+
+#[test]
+fn a_grid_items_percentage_padding_counts_from_its_area_whatever_its_margins() {
+    // CSS: a grid item's containing block is its whole area, its margins in
+    // it, so 10% of an 80 track is 8 with a margin as without one.
+    let mut ui = Ui::new(800., 400.);
+    let view = ui.mount(
+        div()
+            .grid()
+            .w(200.)
+            .gap(6.)
+            .grid_template_columns(tracks("80 80"))
+            .child(
+                div()
+                    .id("item")
+                    .h(12.)
+                    .ml(10.)
+                    .px_percent(10.)
+                    .child(div().id("margined").h(12.)),
+            )
+            .child(div().h(12.).px_percent(10.).child(div().id("plain").h(12.))),
+    );
+    ui.prepare_frame();
+    let item = bounds(&ui, &view, "item");
+    near(item.x, 10.);
+    near(item.width, 70.);
+    for (id, x) in [("margined", 18.), ("plain", 94.)] {
+        let inside = bounds(&ui, &view, id);
+        near(inside.x, x);
+        near(inside.width, if id == "plain" { 64. } else { 54. });
+    }
+}
