@@ -85,6 +85,17 @@ pub(crate) struct Persist {
     warnings: crate::SharedWarnings,
     me: Weak<Persist>,
 }
+/// A save waiting for its moment: made as it drops, so a view that goes
+/// first, and its timers with it, saves what changed instead of leaving it,
+/// and every change after, waiting for a timer that never comes.
+struct Due(Weak<Persist>);
+impl Drop for Due {
+    fn drop(&mut self) {
+        if let Some(persist) = self.0.upgrade() {
+            persist.flush();
+        }
+    }
+}
 impl Persist {
     pub fn new(runtime: &Runtime, warnings: crate::SharedWarnings) -> Rc<Self> {
         Rc::new_cyclic(|me| Self {
@@ -249,12 +260,10 @@ impl Persist {
         let tasks = self.tasks.borrow().clone();
         match tasks {
             Some(tasks) => {
-                let me = self.me.clone();
+                let due = Due(self.me.clone());
                 tasks.spawn(async move {
                     zgx::timer::sleep(DEBOUNCE).await;
-                    if let Some(persist) = me.upgrade() {
-                        persist.flush();
-                    }
+                    drop(due);
                 });
             }
             // No view mounted (and so no timer): save at once.
