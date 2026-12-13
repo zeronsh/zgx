@@ -1944,19 +1944,37 @@ fn glyphs_of<'a, const FINE: bool>(
                 _ => 0,
             };
             let (mut current, mut level) = (0, level_of(0));
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, phase, set, |line, glyph| {
-                let byte = starts[line] + glyph.start;
-                if !rich.runs()[current].range.contains(&byte) {
+            // The line the glyph before lay on, and how far its runs had
+            // moved that line's glyphs on (`run_start`).
+            let (mut on, mut shift) = (usize::MAX, 0.);
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, phase, set, |run, glyph| {
+                let byte = starts[run.line_i] + glyph.start;
+                if run.line_i != on {
+                    // A line's first glyph: its run found, nothing moved.
+                    (on, shift) = (run.line_i, 0.);
+                    if !rich.runs()[current].range.contains(&byte) {
+                        current = text::run_at(rich, byte);
+                        level = level_of(current);
+                    }
+                } else if !rich.runs()[current].range.contains(&byte) {
                     current = text::run_at(rich, byte);
                     level = level_of(current);
+                    #[cfg(not(windows))]
+                    if !run.rtl {
+                        shift = run_start(glyph.x * scale, shift);
+                    }
                 }
-                (current, level)
+                (current, level, shift)
             })
         }
         // Every plain buffer here uses text::attrs, without colour spans.
+        // One run, its glyphs moved by none (-0.: adding it adds nothing,
+        // so it is no instruction).
         None => {
             let level = color.map_or(0, text::smoothing);
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, phase, set, |_, _| (0, level))
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, phase, set, |_, _| {
+                (0, level, -0.)
+            })
         }
     }
 }
@@ -1993,7 +2011,8 @@ fn glyph_texture(color: bool, scale: f32) -> f32 {
         1.
     }
 }
-/// `glyphs_of`, each glyph's run and smoothing level from `style` (given
+/// `glyphs_of`, each glyph's run, smoothing level and how far its line's
+/// runs have moved it (`run_start`; in device pixels) from `style` (given
 /// its line), placed `phase` of a pixel past their origin's whole pixel
 /// (`glyph_phase`; on Windows none); `set`, the lines' heights set
 /// (`text::sets_lines`).
@@ -2004,7 +2023,7 @@ fn styled_glyphs<'a, const FINE: bool>(
     fine: f32,
     phase: f32,
     set: bool,
-    mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> (usize, u8),
+    mut style: impl FnMut(&cosmic_text::LayoutRun<'a>, &cosmic_text::LayoutGlyph) -> (usize, u8, f32),
 ) -> Vec<Glyph> {
     #[cfg(windows)]
     let _ = phase;
@@ -2045,7 +2064,9 @@ fn styled_glyphs<'a, const FINE: bool>(
                 },
                 ((glyph.y - glyph.font_size * glyph.y_offset) * scale) as i32,
             );
-            let (run_index, level) = style(run.line_i, glyph);
+            let (run_index, level, shift) = style(&run, glyph);
+            #[cfg(windows)]
+            let _ = shift;
             // (Shaping sets no level: `text::smoothed` without clearing one.)
             key.flags |= cosmic_text::CacheKeyFlags::from_bits_retain(u32::from(level) << 6);
             // macOS: hinted at 1x only, as Core Text draws (`hinted_at`).
@@ -2056,7 +2077,7 @@ fn styled_glyphs<'a, const FINE: bool>(
             // (on Windows, `WHOLE_PIXEL_GLYPHS` instead).
             #[cfg(not(windows))]
             let (key, x, local) = {
-                let at = (glyph.x + glyph.font_size * glyph.x_offset) * scale;
+                let at = (glyph.x + glyph.font_size * glyph.x_offset) * scale + shift;
                 let whole = floor(at);
                 let local = at - whole;
                 let (carry, bin) = quarter_of(local, phase);
@@ -2565,6 +2586,19 @@ fn glyph_phase(at: f32) -> (f32, f32) {
     } else {
         (at, 0.)
     }
+}
+/// How far a line's glyphs lie past their laid-out places from a run of
+/// it that starts at `pen` device pixels, after runs that moved them
+/// `shift`: where Blink's layout starts an inline item, the line before it
+/// as wide as it is up to the next 64th of a pixel
+/// (`ShapeResult::SnappedWidth`, a `LayoutUnit`). "Before " 52.368 pixels
+/// wide starts the next run at 52.375, its "j" in the quarter after the one
+/// its own place is in. Not for right-to-left lines, laid out from their
+/// end.
+#[cfg(not(windows))]
+#[inline]
+fn run_start(pen: f32, shift: f32) -> f32 {
+    zgx::text_layout::layout_width(pen + shift, None) - pen
 }
 /// `x.floor()` in two conversions and a compare, not a call into libm
 /// (x86-64's baseline has no rounding instruction): each glyph's pixel as
@@ -25896,7 +25930,7 @@ pub fn plain_glyph_places(
             1.,
             phase,
             text::sets_lines(font),
-            |_, _| (0, 0),
+            |_, _| (0, 0, -0.),
         )
     });
     let underlines = font.underline.map_or_else(Vec::new, |line| {
