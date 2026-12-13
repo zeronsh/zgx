@@ -2620,6 +2620,17 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     }
     if let Some(options) = &s.layout_options {
         layout_css(options, css);
+        // A basis of `content` (`Styled::flex_basis_content`), over `auto`.
+        if options.basis == Some(crate::layout::Length::Auto)
+            && let Some(rare) = &s.rare
+            && let Some(cold) = &rare.cold
+            && cold
+                .size_calcs
+                .as_ref()
+                .is_some_and(|sizes| sizes.basis_content)
+        {
+            css.push_str("flex-basis:content;");
+        }
     }
     if let Some(rare) = &s.rare {
         rare_css(rare, text, css);

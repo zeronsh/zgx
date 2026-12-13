@@ -8477,6 +8477,10 @@ fn refused(value: &Value, ty: Ty, vm: &Vm, from: Option<&mlua::Function>) -> Opt
     if ty == Ty::Len
         && let Value::Str(text) = value
     {
+        // `basis` takes it; any other length ignores it.
+        if &**text == "content" {
+            return Some(Lit::Str(text.clone()));
+        }
         return match text.parse::<zgx::size_calc::SizeCalc>() {
             Ok(_) => crate::node::size_math(value),
             Err(why) => {
@@ -10863,6 +10867,13 @@ fn track_list<S: Styled>(s: S, prop: Prop, list: &str) -> S {
         Err(_) => s,
     }
 }
+/// A basis of its content (`"content"`), checked as it came in
+/// (`node::lit`).
+#[cold]
+#[inline(never)]
+fn basis_content<S: Styled>(s: S) -> S {
+    s.flex_basis_content()
+}
 /// A size worked out from the containing block, checked as it came in
 /// (`node::lit`): a string in a `Lit`, as a track list is, so that dropping
 /// one has no other heap kind to tell apart.
@@ -11028,6 +11039,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             Lit::Str(text),
         ) => grid_text(s, prop, text),
         (W | H | MinW | MaxW | MinH | MaxH, Lit::Str(size)) => size_math(s, prop, size),
+        (Basis, Lit::Str(_)) => basis_content(s),
         (Z, Lit::Num(v)) => s.z(*v as i32),
         (StickyTop, Lit::Num(v)) => s.sticky_top(*v),
         (ColStart, Lit::Num(v)) => s.col_start(*v as i16),
