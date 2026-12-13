@@ -336,3 +336,60 @@ a_selects_live_options_follow_what_they_read :: proc(t: ^testing.T) {
 	testing.expect(t, ui.click(h, "Pomme"))
 	testing.expect(t, ui.has_text(h, "Poire"))
 }
+
+Torn :: struct {
+	words: [4]u64,
+	at:    ui.Drag,
+	n:     int,
+	take:  bool,
+}
+torn: Torn
+
+// A tab released outside every window is torn off: `on_tear_off` hears its
+// word and where it was let go, with the grab point (to open it in a window
+// under the pointer, `Window.under_pointer`); taken, it leaves the strip.
+@(test)
+a_tab_released_outside_the_window_is_torn_off :: proc(t: ^testing.T) {
+	h := ui.headless(800, 600)
+	defer ui.destroy(h)
+	files := ui.items_of(1, 2, 3)
+	defer ui.release_items(files)
+	chosen := ui.state(1)
+	torn = {take = true}
+	ui.mount(h, ui.column({
+		ui.tabs({
+			items = files,
+			chosen = chosen,
+			reorderable = true,
+			tab = proc(w: u64, _: rawptr) -> ui.Tab {return {tab_names[w], false}},
+			panel = proc(r: ui.Row) -> ui.Node {return ui.text({"panel"})},
+			on_tear_off = proc(word: u64, at: ui.Drag, _: rawptr) -> bool {
+				if torn.n < len(torn.words) {torn.words[torn.n] = word}
+				torn.n += 1
+				torn.at = at
+				return torn.take
+			},
+		}, {ui.label("Files")}),
+	}))
+	// Let go over the strip: moved, not torn off.
+	testing.expect(t, ui.drag_out(h, "Two", 10, 10))
+	testing.expect_value(t, torn.n, 0)
+	testing.expect_value(t, ui.count_items(files), 3)
+	// Let go below the window.
+	tab, _ := ui.headless_bounds(h, "Two")
+	testing.expect(t, ui.drag_out(h, "Two", 300, 700))
+	testing.expect_value(t, torn.n, 1)
+	testing.expect_value(t, torn.words[0], 2)
+	testing.expect(t, torn.at.x == 300 && torn.at.y == 700)
+	testing.expectf(t, torn.at.grab_x > 0 && torn.at.grab_y > 0 && torn.at.grab_x <= tab[2] + 32, "the grab point within the tab: %v", torn.at)
+	testing.expect_value(t, ui.count_items(files), 2)
+	testing.expect_value(t, ui.index_of(files, 2), -1)
+	testing.expect(t, !ui.has_text(h, "Two"))
+	// Not taken: it stays.
+	torn.take = false
+	testing.expect(t, ui.drag_out(h, "Three", 900, 300))
+	testing.expect_value(t, torn.n, 2)
+	testing.expect_value(t, torn.words[1], 3)
+	testing.expect_value(t, ui.count_items(files), 2)
+	testing.expect(t, ui.has_text(h, "Three"))
+}
