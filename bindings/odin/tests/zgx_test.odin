@@ -142,6 +142,66 @@ a_recipe_styles_an_element_by_its_options :: proc(t: ^testing.T) {
 	testing.expect_value(t, hovered[2] - label[2], 40)
 }
 
+Shape :: enum {
+	Square,
+	Round,
+}
+
+@(test)
+a_recipe_of_three_axes_mixes_fixed_and_followed_options :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	style := ui.variants3(Tone, Size, Shape,
+		base = {ui.px(4)},
+		a = {.Primary = {}, .Ghost = {}},
+		b = {.Small = {ui.h(20)}, .Large = {ui.h(40)}},
+		c = {.Square = {}, .Round = {ui.px(10)}},
+		// Any tone (an empty set), large and round.
+		compound = {ui.when3(bit_set[Tone]{}, bit_set[Size]{.Large}, bit_set[Shape]{.Round}, {ui.px(30)})},
+	)
+	defer ui.release_recipe(style)
+	size := ui.state(int(Size.Small))
+	ui.mount(h, ui.column({
+		ui.items(.Start),
+		ui.button({ui.variant(style, Tone.Ghost, size, Shape.Round), "followed"}),
+		ui.button({ui.variant(style, Tone.Primary, Size.Large, Shape.Square), "fixed"}),
+	}))
+	label, _ := ui.bounds(h, "followed")
+	before, _ := ui.bounds(h, "followed", 1)
+	fixed, _ := ui.bounds(h, "fixed", 1)
+	fixed_label, _ := ui.bounds(h, "fixed")
+	testing.expect_value(t, before[3], 20)
+	testing.expect_value(t, before[2] - label[2], 20)
+	testing.expect_value(t, fixed[3], 40)
+	testing.expect_value(t, fixed[2] - fixed_label[2], 8)
+	ui.set(size, int(Size.Large))
+	after, _ := ui.bounds(h, "followed", 1)
+	testing.expect_value(t, after[3], 40)
+	// The compound rule now matches: its padding over the shape's.
+	testing.expect_value(t, after[2] - label[2], 60)
+}
+
+@(test)
+a_recipe_of_four_axes_picks_each :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	style := ui.variants4(Tone, Size, Shape, Shape,
+		base = {},
+		a = {.Primary = {}, .Ghost = {}},
+		b = {.Small = {ui.h(20)}, .Large = {ui.h(40)}},
+		c = {.Square = {}, .Round = {ui.px(10)}},
+		d = {.Square = {}, .Round = {ui.h(70)}},
+	)
+	defer ui.release_recipe(style)
+	last := ui.state(int(Shape.Square))
+	ui.mount(h, ui.column({ui.items(.Start), ui.button({ui.variant(style, Tone.Primary, Size.Large, Shape.Square, last), "four"})}))
+	before, _ := ui.bounds(h, "four", 1)
+	testing.expect_value(t, before[3], 40)
+	ui.set(last, int(Shape.Round))
+	after, _ := ui.bounds(h, "four", 1)
+	testing.expect_value(t, after[3], 70)
+}
+
 @(test)
 a_state_picks_an_option_and_the_element_follows :: proc(t: ^testing.T) {
 	h := ui.headless()
