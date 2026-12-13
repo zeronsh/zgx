@@ -1912,6 +1912,8 @@ fn spans_cover(clip: Rect, rects: impl Iterator<Item = Rect>, scale: f32) -> boo
 /// (`GpuRenderer::fine`); the copy for every other text has no such code.
 /// Placed `phase` of a pixel past their origin's whole pixel
 /// (`glyph_phase`).
+/// `font` is plain text's, whose line height says whether its lines' heights
+/// were set (`text::sets_lines`); rich text's runs say it.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn glyphs_of<'a, const FINE: bool>(
@@ -1923,7 +1925,14 @@ fn glyphs_of<'a, const FINE: bool>(
     fine: f32,
     phase: f32,
     color: Option<zgx::scene::Color>,
+    font: &zgx::text_layout::FontStyle,
 ) -> Vec<Glyph> {
+    // Lines whose heights were set (`text::sets_lines`): a rich paragraph's
+    // first run's, else the text's font's.
+    let set = match rich {
+        Some(rich) => text::rich_sets_lines(rich),
+        None => text::sets_lines(font),
+    };
     match rich {
         // Glyphs come mostly in their run's order: the run of the last one
         // is tried first, and searched for (`run_at`) only when it isn't
@@ -1935,7 +1944,7 @@ fn glyphs_of<'a, const FINE: bool>(
                 _ => 0,
             };
             let (mut current, mut level) = (0, level_of(0));
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, phase, |line, glyph| {
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, phase, set, |line, glyph| {
                 let byte = starts[line] + glyph.start;
                 if !rich.runs()[current].range.contains(&byte) {
                     current = text::run_at(rich, byte);
@@ -1947,7 +1956,7 @@ fn glyphs_of<'a, const FINE: bool>(
         // Every plain buffer here uses text::attrs, without colour spans.
         None => {
             let level = color.map_or(0, text::smoothing);
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, phase, |_, _| (0, level))
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, phase, set, |_, _| (0, level))
         }
     }
 }
@@ -1986,18 +1995,20 @@ fn glyph_texture(color: bool, scale: f32) -> f32 {
 }
 /// `glyphs_of`, each glyph's run and smoothing level from `style` (given
 /// its line), placed `phase` of a pixel past their origin's whole pixel
-/// (`glyph_phase`; on Windows none).
+/// (`glyph_phase`; on Windows none); `set`, the lines' heights set
+/// (`text::sets_lines`).
 fn styled_glyphs<'a, const FINE: bool>(
     mut glyphs: Vec<Glyph>,
     mut runs: impl text::StrutRuns<'a>,
     scale: f32,
     fine: f32,
     phase: f32,
+    set: bool,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> (usize, u8),
 ) -> Vec<Glyph> {
     #[cfg(windows)]
     let _ = phase;
-    let mut baselines = text::Baselines::default();
+    let mut baselines = text::Baselines::new(set);
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
@@ -2012,9 +2023,29 @@ fn styled_glyphs<'a, const FINE: bool>(
             // Each glyph in its subpixel place at every scale, as Chrome's
             // text is on macOS (by quarters), Linux (as fontconfig hints by
             // default) and Windows (DirectWrite's, by sixths).
+            // On Windows, cosmic-text's place and key (`WHOLE_PIXEL_GLYPHS`).
+            #[cfg(windows)]
             let p = glyph.physical_at(scale);
+            #[cfg(windows)]
+            let (mut key, y) = (p.cache_key, p.y);
+            // Elsewhere its key made here, its quarter below: the place
+            // across `physical` works out would be thrown away. Its row as
+            // `physical_at`'s, truncated.
+            #[cfg(not(windows))]
+            let (mut key, y) = (
+                cosmic_text::CacheKey {
+                    font_id: glyph.font_id,
+                    glyph_id: glyph.glyph_id,
+                    font_size_bits: (glyph.font_size * scale).to_bits(),
+                    x_bin: cosmic_text::SubpixelBin::Zero,
+                    y_bin: cosmic_text::SubpixelBin::Zero,
+                    font_weight: glyph.font_weight,
+                    font_optical: glyph.font_optical,
+                    flags: glyph.cache_key_flags,
+                },
+                ((glyph.y - glyph.font_size * glyph.y_offset) * scale) as i32,
+            );
             let (run_index, level) = style(run.line_i, glyph);
-            let mut key = p.cache_key;
             // (Shaping sets no level: `text::smoothed` without clearing one.)
             key.flags |= cosmic_text::CacheKeyFlags::from_bits_retain(u32::from(level) << 6);
             // macOS: hinted at 1x only, as Core Text draws (`hinted_at`).
@@ -2039,7 +2070,7 @@ fn styled_glyphs<'a, const FINE: bool>(
                 key,
                 run: run_index,
                 x,
-                y: p.y as f32 + baseline,
+                y: y as f32 + baseline,
                 #[cfg(not(windows))]
                 local,
             });
@@ -3017,13 +3048,25 @@ struct Placed {
 }
 impl Placed {
     /// `grid`, where it lands each texel of a raster at `scale` on a pixel
-    /// of its own: scaled alike both ways by as much, not turned or skewed.
-    fn aligned(&self, scale: f32) -> Option<zgx::affine::Affine> {
+    /// of its own along the axes it is scaled by as much (`Aligned`): not
+    /// turned or skewed, and one way at least. Scaled more one way than the
+    /// other (`scale(1.3, 0.7)`), it rasterizes at the larger, which puts
+    /// its texels on pixels along that axis alone.
+    fn aligned(&self, scale: f32) -> Option<Aligned> {
         let grid = self.grid;
         let near = |v: f32| (v.abs() - scale).abs() <= scale * 1e-4;
         let level = |v: f32| v.abs() <= scale * 1e-6;
-        (near(grid.a) && near(grid.d) && level(grid.b) && level(grid.c)).then_some(grid)
+        let (x, y) = (near(grid.a), near(grid.d));
+        (level(grid.b) && level(grid.c) && (x || y)).then_some(Aligned { grid, x, y })
     }
+}
+/// A layer's grid (`Placed::aligned`), and the axes along which its texels
+/// land on pixels of their own.
+#[derive(Clone, Copy)]
+struct Aligned {
+    grid: zgx::affine::Affine,
+    x: bool,
+    y: bool,
 }
 /// Whether `inner` lies within `outer`.
 fn within(outer: Rect, inner: Rect) -> bool {
@@ -3909,6 +3952,40 @@ struct SlotRecord {
     atlas: [f32; 4],
     region: [f32; 4],
     owner: [u32; 4],
+}
+/// The window's last backdrop blur, left in the blur atlas by its passes
+/// (`GpuRenderer::blur_kept`): what it was worked out from, to tell a later
+/// frame whose would be the same.
+#[derive(Default)]
+struct KeptBlur {
+    /// The atlas's writes once its passes ran (`GpuRenderer::blur_writes`).
+    writes: u64,
+    /// How many quads lay beneath it, and where the first, middle and last
+    /// lay: a glance, before `quads` are compared (their places alone, not
+    /// whole quads copied each frame a scroll moves them).
+    glance: Glance,
+    /// Whether what follows is the frame's that wrote the atlas.
+    whole: bool,
+    /// The quads beneath it, and the draws they and the fade's bands made
+    /// (shading, source, clip, quads).
+    quads: Vec<Quad>,
+    draws: Vec<(Shading, TextureSource, [u32; 4], u32, u32)>,
+    /// The fade's bands' quads (bands.rs), drawn into their textures.
+    faded: Vec<Vec<Quad>>,
+    /// Its plan's records and slots, as the passes read them.
+    plan: Vec<u8>,
+}
+/// How many quads lie beneath a blur, and the places of the first, middle
+/// and last (`KeptBlur::glance`).
+type Glance = Option<(usize, [[f32; 4]; 3])>;
+/// `plan`'s records and slots, and each slot's texels, as bytes.
+fn plan_bytes(plan: &BlurPlan) -> Vec<u8> {
+    let mut bytes = bytemuck::cast_slice::<BlurRecord, u8>(&plan.blurs).to_vec();
+    for (record, (w, h), blurred) in &plan.slots {
+        bytes.extend_from_slice(bytemuck::bytes_of(record));
+        bytes.extend_from_slice(&[*w, *h, u32::from(*blurred)].map(u32::to_le_bytes).concat());
+    }
+    bytes
 }
 /// A batch of backdrop filters planned for the atlas (`GpuRenderer::plan_blur`).
 struct BlurPlan {
@@ -6420,6 +6497,12 @@ pub struct GpuRenderer {
     blur_pipelines: Option<BlurPipelines>,
     /// Backdrop blur scratch, shared by the window and every isolated layer.
     blur_scratch: Option<BlurScratch>,
+    /// Writes to the blur atlas: each batch's passes, and each time it is
+    /// made anew. `kept_blur` holds only while none follows its own.
+    blur_writes: u64,
+    /// The window's last backdrop blur, left in the atlas, and what it was
+    /// worked out from (`blur_kept`).
+    kept_blur: Box<KeptBlur>,
     /// Twice the blur atlas's extent, where a batch has a factor-8 slot: its
     /// reduce's first half (`plan_halves`, `halves_pass`).
     blur_halves: Option<wgpu::Texture>,
@@ -6626,6 +6709,7 @@ macro_rules! text_arm {
         // the map once, not in and out again to place it.
         let mut fresh = None;
         if stale {
+            $this.begin_phase($item.id, $bounds.y);
             fresh = Some($this.shape_text::<MODE, CURVES>(
                 &$item, text, &rich, color, font_size, wrap, $bounds, phase,
             ));
@@ -6639,7 +6723,7 @@ macro_rules! text_arm {
         if let Some(shaped) = fresh.as_mut() {
             smooth_glyphs(shaped, color);
         }
-        let snap = |value: f32| (value * $this.scale).round() / $this.scale;
+        let snap = |value: f32| device_pixel(value, $this.scale);
         // Shaped now, its glyphs are laid out at `phase`; a twin's or a
         // kept shape's are placed so where it is taken (`phase_glyphs`), not
         // looked up again here.
@@ -7733,6 +7817,8 @@ impl GpuRenderer {
             // As if last recycled long ago: the first fill recycles.
             atlas_recycled_at: 0_u64.wrapping_sub(ATLAS_THRASH_FRAMES),
             blur_scratch: None,
+            blur_writes: 0,
+            kept_blur: Box::default(),
             blur_halves: None,
             effects: None,
             effect_pipelines: None,
@@ -9889,7 +9975,7 @@ impl GpuRenderer {
         let aligned_scale =
             ((magnifying || shrunk) && !exact && !moving).then_some(self.scale * factor);
         let off_pixels = |cache: &LayerCache| {
-            let Some(grid) =
+            let Some(aligned) =
                 aligned_scale.and_then(|scale| placed.and_then(|placed| placed.aligned(scale)))
             else {
                 return false;
@@ -9898,8 +9984,9 @@ impl GpuRenderer {
                 cache.bounds.x + root.x - cache.root_origin.0,
                 cache.bounds.y + root.y - cache.root_origin.1,
             );
-            let (px, py) = grid.point(corner.0, corner.1);
-            (px - px.round()).abs() > 1e-3 || (py - py.round()).abs() > 1e-3
+            let (px, py) = aligned.grid.point(corner.0, corner.1);
+            (aligned.x && (px - px.round()).abs() > 1e-3)
+                || (aligned.y && (py - py.round()).abs() > 1e-3)
         };
         if let Some(cache) = self.layers.get_mut(&id)
             && cache.revision == revision
@@ -10043,7 +10130,7 @@ impl GpuRenderer {
                 on_grid(bounds.x, root.x, phase.0),
                 on_grid(bounds.y, root.y, phase.1),
             ),
-            (false, Some(grid)) => {
+            (false, Some(Aligned { grid, x, y })) => {
                 // Back from the texel corner to the pixel corner before it.
                 let back = |at: f32, by: f32| {
                     let fraction = match by > 0. {
@@ -10053,7 +10140,22 @@ impl GpuRenderer {
                     fraction / by.abs()
                 };
                 let (px, py) = grid.point(bounds.x, bounds.y);
-                (bounds.x - back(px, grid.a), bounds.y - back(py, grid.d))
+                // An axis it isn't scaled along by as much: as it would be
+                // aligned along neither.
+                let other = |edge: f32, from: f32, phase: f32| match magnifying {
+                    true => on_grid(edge, from, phase),
+                    false => edge,
+                };
+                (
+                    match x {
+                        true => bounds.x - back(px, grid.a),
+                        false => other(bounds.x, root.x, phase.0),
+                    },
+                    match y {
+                        true => bounds.y - back(py, grid.d),
+                        false => other(bounds.y, root.y, phase.1),
+                    },
+                )
             }
             // Else counted from its box's corner too, which pixel snapping
             // puts on a pixel: it composites on whole pixels, as Chrome's
@@ -12208,6 +12310,11 @@ impl GpuRenderer {
         if self.drew_curves != curves {
             self.curves_changed(curves);
         }
+        // Texts with a line part way into a device pixel, moved by a
+        // fraction since their lines were placed: placed again.
+        if TEXT_PHASES_KEPT.get() {
+            self.place_moved_texts(&items);
+        }
         // And a renderer holding no text (an effects scene) with the copy
         // drawing text out of its loop (`text_item`).
         let result =
@@ -12228,6 +12335,78 @@ impl GpuRenderer {
             self.forget_slots(&planned);
         }
         result
+    }
+    /// Where the text `id`, its top at `y`, is about to be shaped: its lines
+    /// are placed with its phase (`text::begin_line_phase`), and kept by it
+    /// once placed (`shape_text`, `keep_phase`). Out of line, called once
+    /// where a text is shaped: the frame's code (`render_flat_taking`) is as
+    /// it was but for this call.
+    // (`extern "C"`: a panic in it aborts rather than unwinding through the
+    // frame's code, which then keeps no cleanup for it.)
+    #[allow(improper_ctypes_definitions)]
+    #[inline(never)]
+    extern "C" fn begin_phase(&mut self, _id: NodeId, y: f32) {
+        text::begin_line_phase(i32::from(y_phase(y, self.scale)));
+    }
+    /// The text `id` whose top is at `y`, its lines just placed
+    /// (`begin_phase`): whether one of them lay part way into a device
+    /// pixel, it then kept by its phase (`TextPhases`). Most texts' lines
+    /// lie on whole pixels while no text is kept: one look each.
+    #[inline]
+    fn keep_phase(&self, id: NodeId, y: f32) -> bool {
+        let moves = text::end_line_phase().is_some();
+        if moves || TEXT_PHASES_KEPT.get() {
+            self.keep_phase_in(id, y, moves);
+        }
+        moves
+    }
+    /// `keep_phase`'s look at the texts kept: `id` kept by its phase, or
+    /// forgotten.
+    #[cold]
+    #[inline(never)]
+    fn keep_phase_in(&self, id: NodeId, y: f32, moves: bool) {
+        let key = (self.renderer_key(), id);
+        TEXT_PHASES.with(|phases| {
+            let mut kept = phases.kept.borrow_mut();
+            match moves {
+                true => kept.insert(key, y_phase(y, self.scale)),
+                false => kept.remove(&key),
+            };
+            TEXT_PHASES_KEPT.set(!kept.is_empty());
+        });
+    }
+    /// Texts of `items` with a line part way into a device pixel whose
+    /// phase changed since their lines were placed (`begin_phase`): their
+    /// shapes dropped, so they are shaped again.
+    #[cold]
+    #[inline(never)]
+    fn place_moved_texts(&mut self, items: &[zgx::scene::PaintItem<'_>]) {
+        let key = self.renderer_key();
+        let moved: Vec<NodeId> = TEXT_PHASES.with(|phases| {
+            let mut kept = phases.kept.borrow_mut();
+            // Those no longer shaped (gone, or trimmed) forgotten.
+            if kept.len() > 2 * self.shapes.len() + 64 {
+                kept.retain(|(at, id), _| *at != key || self.shapes.contains_key(id));
+            }
+            TEXT_PHASES_KEPT.set(!kept.is_empty());
+            items
+                .iter()
+                .filter(|item| {
+                    kept.get(&(key, item.id))
+                        .is_some_and(|phase| *phase != y_phase(item.bounds.y, self.scale))
+                })
+                .map(|item| item.id)
+                .collect()
+        });
+        for id in moved {
+            if let Some(old) = self.shapes.remove(&id) {
+                self.shaped_bytes -= old.bytes();
+            }
+        }
+    }
+    /// This renderer, among a thread's (`TextPhases`).
+    fn renderer_key(&self) -> usize {
+        std::ptr::from_ref(&self.shapes) as usize
     }
     /// A text item's shape made afresh (`render_flat_taking`, its old one
     /// stale or none): out of the frame's loop, which asks it of only the
@@ -12334,6 +12513,7 @@ impl GpuRenderer {
                 self.fine,
                 phase,
                 Some(color),
+                item.font,
             );
             let mut underlines = item.font.underline.map_or_else(Vec::new, |line| {
                 text::plain_underlines(laid.runs(Some(bounds.height)), font_size, line, self.scale)
@@ -12361,6 +12541,7 @@ impl GpuRenderer {
                 self.fine,
                 phase,
                 Some(color),
+                item.font,
             );
             let mut decorations = text::rich_decorations_in(
                 laid.runs(Some(bounds.height)),
@@ -12435,6 +12616,7 @@ impl GpuRenderer {
                         self.fine,
                         phase,
                         Some(color),
+                        item.font,
                     ),
                     decorations,
                     None,
@@ -12467,7 +12649,11 @@ impl GpuRenderer {
             last_used: self.frame,
             prepared,
         };
-        if let Some(content) = content {
+        // A text with a line part way into a pixel is no other's twin: its
+        // lines are its own phase's.
+        if self.keep_phase(item.id, bounds.y) {
+            self.shaped_like.retain(|_, id| *id != item.id);
+        } else if let Some(content) = content {
             if self.shaped_like.len() >= SHAPED_LIKE {
                 self.shaped_like.clear();
             }
@@ -14392,6 +14578,23 @@ impl GpuRenderer {
             .iter()
             .map(|(_, members)| self.plan_blur(&batch_filters(&draws, &regions, members)))
             .collect();
+        // Nothing drawn back from the shown surface (only a window's own
+        // surfaces have one to draw back from).
+        #[cfg(own_surfaces)]
+        let caught_up = catch_up.is_none();
+        #[cfg(not(own_surfaces))]
+        let caught_up = true;
+        // Its blur as the last frame left it in the atlas: drawn back alone.
+        let kept_blur = batches.len() == 1
+            && self.blur_kept(
+                &quads,
+                &draws,
+                &bands,
+                &batches,
+                plans[0].as_ref(),
+                &stats,
+                caught_up && effect_jobs.is_empty() && reads.is_empty(),
+            );
         let bytes: &[u8] = bytemuck::cast_slice(&quads);
         let align = self.storage_align;
         // Each part at an aligned offset in the buffer.
@@ -14725,7 +14928,8 @@ impl GpuRenderer {
                             .as_ref()
                             .zip(ranges[batch])
                             .and_then(|(plan, ranges)| {
-                                self.blur(&mut encoder, plan, &vertices, ranges, &mut stats)
+                                let kept = kept_blur;
+                                self.blur(&mut encoder, plan, &vertices, ranges, kept, &mut stats)
                             });
                 }
                 (at, None) => {
@@ -14836,6 +15040,18 @@ impl GpuRenderer {
                 Some((plan, slots, rects, halved))
             })
             .collect();
+        // Its blur as the last frame left it in the atlas: drawn back alone.
+        let kept_blur = batches.len() == 1
+            && self.blur_kept(
+                &quads,
+                &draws,
+                bands,
+                batches,
+                plans[0].as_ref().map(|plan| &plan.0),
+                &stats,
+                catch_up.is_none() && effect_jobs.is_empty(),
+            );
+        let mut blurs_written = 0;
         let committed = {
             let frame = self
                 .metal_frame
@@ -15009,25 +15225,28 @@ impl GpuRenderer {
                     blurs: bytemuck::cast_slice(&plan.blurs),
                     slots: bytemuck::cast_slice(slots),
                 };
-                let blur = blur_atlas.as_ref().expect("planned");
-                let halves = (blur_halves.as_ref())
-                    .filter(|_| halved.iter().any(Option::is_some))
-                    .map(|halves| (&**halves, &halved[..]));
-                pass.blur(
-                    frame,
-                    &target,
-                    [&blur[0], &blur[1]],
-                    halves,
-                    &records,
-                    rects,
-                );
-                pass.resume(&target);
-                pass.texture(&atlas);
-                sampled = TextureSource::Atlas;
-                stats.draw_calls += 3 * rects.iter().filter(|r| r.2 > 0 && r.3 > 0).count();
-                stats.render_passes += 4 + usize::from(halves.is_some());
-                stats.draw_calls += halved.iter().flatten().count();
-                stats.blur_passes += 3;
+                if !kept_blur {
+                    let blur = blur_atlas.as_ref().expect("planned");
+                    let halves = (blur_halves.as_ref())
+                        .filter(|_| halved.iter().any(Option::is_some))
+                        .map(|halves| (&**halves, &halved[..]));
+                    pass.blur(
+                        frame,
+                        &target,
+                        [&blur[0], &blur[1]],
+                        halves,
+                        &records,
+                        rects,
+                    );
+                    pass.resume(&target);
+                    pass.texture(&atlas);
+                    sampled = TextureSource::Atlas;
+                    stats.draw_calls += 3 * rects.iter().filter(|r| r.2 > 0 && r.3 > 0).count();
+                    stats.render_passes += 4 + usize::from(halves.is_some());
+                    stats.draw_calls += halved.iter().flatten().count();
+                    stats.blur_passes += 3;
+                    blurs_written += 1;
+                }
                 blurred = Some((plan, slots, rects, halved));
                 from = end;
             }
@@ -15069,6 +15288,7 @@ impl GpuRenderer {
             )
         };
         *self.metal_inflight.get_mut() = Some(committed);
+        self.blur_writes += blurs_written;
         self.metal_frames += 1;
         stats.render_passes += 1;
         self.fresh = false;
@@ -15432,6 +15652,21 @@ impl GpuRenderer {
             .iter()
             .map(|(_, members)| self.plan_blur(&batch_filters(&draws, regions, members)))
             .collect();
+        // Its blur as the last frame left it in the atlas: drawn back alone,
+        // as `render_flat` and `render_direct` draw it.
+        let mut kept_blur = batches.len() == 1
+            && self.blur_kept(
+                &quads,
+                &draws,
+                bands,
+                batches,
+                plans[0].as_ref(),
+                &stats,
+                catch_up.is_none()
+                    && effect_jobs.is_empty()
+                    && reads.is_empty()
+                    && copies.is_empty(),
+            );
         let atlas_size = self.blur_scratch.as_ref().map(|scratch| {
             let texture = &scratch.atlas[0];
             (texture.width(), texture.height())
@@ -15526,6 +15761,7 @@ impl GpuRenderer {
                 .is_none_or(|a| (a[0].width, a[0].height) != (atlas_width, atlas_height))
         {
             state.blur_atlas = Some(device.blur_atlas(atlas_width, atlas_height)?);
+            kept_blur = false;
         }
         // The halves where a batch reduces a slot by 8, of Direct3D 12's size.
         if let Some((halves_width, halves_height)) = halves_size.filter(|_| {
@@ -15619,6 +15855,8 @@ impl GpuRenderer {
         // at the first draw (a popup's glass) leaves `from` at 0, and its blur
         // drawn back must not be cleared again.
         let mut cleared = false;
+        // Blurs written into the atlas this frame (`blur_kept`).
+        let mut blurs_written = 0;
         for &(at, batch) in cuts.iter().chain(std::iter::once(&(draws.len(), None))) {
             for (index, (region, region_scissor)) in regions.iter().enumerate() {
                 frame.scissor(*region_scissor);
@@ -15652,9 +15890,14 @@ impl GpuRenderer {
                 let records = [&records[0], &records[1]];
                 let backdrop = state.popup_backdrop.as_ref();
                 let halves = state.blur_halves.as_ref();
-                let drawn = frame.blur(target, backdrop, atlas, halves, records, &slots, copies)
-                    && frame.blur_back(target, &atlas[0], records, &plan.draws, plan.mixed);
-                if drawn {
+                let blurred = kept_blur
+                    || frame.blur(target, backdrop, atlas, halves, records, &slots, copies);
+                let drawn =
+                    blurred && frame.blur_back(target, &atlas[0], records, &plan.draws, plan.mixed);
+                blurs_written += u64::from(blurred && !kept_blur);
+                if drawn && kept_blur {
+                    stats.draw_calls += plan.draws.len();
+                } else if drawn {
                     // With the halves pass where a slot reduces by 8.
                     let halved = (slots.iter()).filter(|slot| slot.halves.is_some()).count()
                         * usize::from(halves.is_some());
@@ -15741,6 +15984,7 @@ impl GpuRenderer {
             frame.end();
         }
         drop(views);
+        self.blur_writes += blurs_written;
         let state = self.d3d11.as_mut().expect("checked by the caller");
         state.ring.submitted(&device.context);
         // Layers dropped, or made again at another size, leave their
@@ -16808,6 +17052,111 @@ impl GpuRenderer {
         }
         true
     }
+    /// Whether this frame's one batch of backdrop filters (`batches`,
+    /// `plan`) would blur what the last frame's did into the atlas, still
+    /// there: the same plan over the same quads and draws beneath it (`fade`
+    /// the bands' too), with nothing they sample drawn anew this frame
+    /// (`quiet`, and `stats`' uploads, repaints and copies) and nothing
+    /// written to the atlas since. Then its passes can go: what it mixes
+    /// over the target is in the atlas. A window's frame only, glanced at
+    /// first (how many quads lie beneath, and three of them) so a frame
+    /// that scrolls what lies beneath pays next to nothing for asking.
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn blur_kept(
+        &mut self,
+        quads: &[Quad],
+        draws: &[Draw],
+        fade: &[bands::BandPhase<'_>],
+        batches: &[(usize, Vec<usize>)],
+        plan: Option<&BlurPlan>,
+        stats: &GpuStats,
+        quiet: bool,
+    ) -> bool {
+        let kept = &mut *self.kept_blur;
+        let (Some(plan), [(at, _)]) = (plan, batches) else {
+            kept.whole = false;
+            return false;
+        };
+        let end = draws
+            .get(*at)
+            .map_or(quads.len(), |draw| draw.start as usize);
+        let glance = (end > 0).then(|| {
+            (
+                end,
+                [quads[0].rect, quads[end / 2].rect, quads[end - 1].rect],
+            )
+        });
+        let quiet = quiet
+            && !self.in_layer
+            && self.backdrop.is_none()
+            && stats.image_uploads == 0
+            && stats.native_surface_imports == 0
+            && stats.native_surface_conversions == 0
+            && stats.canvas_rasterizations == 0
+            && stats.svg_rasterizations == 0
+            && stats.layer_repaints == 0
+            && stats.layer_partial_repaints == 0
+            && stats.scroll_copies == 0
+            && stats.effect_passes == 0
+            && !self.views.as_deref().is_some_and(viewport::Views::drew);
+        let seen = |a: &Glance, b: &Glance| match (a, b) {
+            (Some((n, a)), Some((m, b))) => {
+                n == m && bytemuck::bytes_of(a) == bytemuck::bytes_of(b)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !quiet || !seen(&kept.glance, &glance) {
+            kept.glance = glance;
+            kept.whole = false;
+            return false;
+        }
+        let meta = |draw: &Draw| {
+            (
+                draw.shading,
+                draw.source,
+                [draw.clip.x, draw.clip.y, draw.clip.width, draw.clip.height].map(f32::to_bits),
+                draw.start,
+                draw.end,
+            )
+        };
+        let faded = fade.iter().flat_map(|band| &band.draws);
+        let same = kept.whole
+            && kept.writes == self.blur_writes
+            && bytemuck::cast_slice::<Quad, u8>(&kept.quads)
+                == bytemuck::cast_slice::<Quad, u8>(&quads[..end])
+            && kept
+                .draws
+                .iter()
+                .copied()
+                .eq(draws[..*at].iter().chain(faded.clone()).map(meta))
+            && kept.faded.len() == fade.iter().map(|band| band.draws.len()).sum::<usize>()
+            && kept.faded.iter().zip(faded.clone()).all(|(kept, draw)| {
+                bytemuck::cast_slice::<Quad, u8>(kept)
+                    == bytemuck::cast_slice::<Quad, u8>(
+                        &quads[draw.start as usize..draw.end as usize],
+                    )
+            })
+            && kept.plan[..] == plan_bytes(plan)[..];
+        if same {
+            return true;
+        }
+        // Noted as its passes are about to leave it in the atlas.
+        kept.quads.clear();
+        kept.quads.extend_from_slice(&quads[..end]);
+        kept.draws.clear();
+        kept.draws
+            .extend(draws[..*at].iter().chain(faded.clone()).map(meta));
+        kept.faded = faded
+            .map(|draw| quads[draw.start as usize..draw.end as usize].to_vec())
+            .collect();
+        kept.plan = plan_bytes(plan);
+        kept.writes = self.blur_writes + 1;
+        kept.whole = true;
+        false
+    }
     /// Plan a batch of backdrop filters (see blur.wgsl): each one's levels
     /// as slots of the atlas, packed, the atlas grown to hold them.
     fn plan_blur(&mut self, filters: &[Filter]) -> Option<BlurPlan> {
@@ -17000,7 +17349,10 @@ impl GpuRenderer {
         // Its views and groups kept while its atlas is.
         self.blur_scratch = Some(match kept {
             Some(kept) if kept.atlas == atlas => kept,
-            _ => BlurScratch::new(atlas),
+            _ => {
+                self.blur_writes += 1;
+                BlurScratch::new(atlas)
+            }
         });
         Some(BlurPlan {
             blurs,
@@ -17073,6 +17425,7 @@ impl GpuRenderer {
         plan: &BlurPlan,
         buffer: &wgpu::Buffer,
         ranges: [(u64, u64); 2],
+        kept: bool,
         stats: &mut GpuStats,
     ) -> Option<VerticalBlur> {
         let BlurPlan {
@@ -17106,7 +17459,12 @@ impl GpuRenderer {
                 "blur reduce",
                 &pipelines.reduce,
                 // After a factor-8 batch's halves pass, reading them.
-                halves_pass(encoder, pipelines, halves, slots, groups, &offsets, stats),
+                match kept {
+                    true => &groups.from_source,
+                    false => {
+                        halves_pass(encoder, pipelines, halves, slots, groups, &offsets, stats)
+                    }
+                },
                 &views[0],
                 backdrop.is_some(),
                 false,
@@ -17128,7 +17486,13 @@ impl GpuRenderer {
                 copies,
             ),
         ];
-        for (label, pipeline, group, target, blurred_only, keep) in &passes {
+        // Kept from the last frame (`blur_kept`): what they would draw is
+        // in the atlas.
+        let passes = match kept {
+            true => &passes[..0],
+            false => &passes[..],
+        };
+        for (label, pipeline, group, target, blurred_only, keep) in passes {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -17159,7 +17523,8 @@ impl GpuRenderer {
         }
         stats.render_passes += passes.len();
         stats.blur_passes += passes.len();
-        if backdrop.is_some() && copies {
+        self.blur_writes += u64::from(!kept);
+        if backdrop.is_some() && copies && !kept {
             let group = groups.from_frame.as_ref().expect("made with a backdrop");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("blur originals"),
@@ -24987,8 +25352,56 @@ fn blit_group(
 /// `ToPixelSnappedRect` takes it (an icon on a line whose top is a quarter
 /// point off at 2x is drawn whole, not straddling two rows).
 fn snap_origin(rect: [f32; 4], scale: f32) -> [f32; 4] {
-    let snap = |value: f32| (value * scale).round() / scale;
+    let snap = |value: f32| device_pixel(value, scale);
     [snap(rect[0]), snap(rect[1]), rect[2], rect[3]]
+}
+/// `value` (logical pixels) on the nearest whole device pixel at `scale`,
+/// a half rounding up, as Blink rounds a LayoutUnit (a 64th of a device
+/// pixel): taken to its nearest 64th first, so a place layout's float sums
+/// leave a hair short of a half pixel (394.49997 for Chrome's 394.5, at
+/// 1.75x) rounds as Chrome's does. (Both roundings at once: a 64th's
+/// nearest pixel, a half up, is the floor of it a half and a 128th on;
+/// floored without the libm call x86-64's baseline makes of `floor` or
+/// `round`, for every text's and image's origin each frame.) A call of
+/// its own: inlined into `render_flat`, its few instructions moved that
+/// function's code about and cost a scene drawing neither (fx-layer,
+/// +0.022%).
+#[inline(never)]
+fn device_pixel(value: f32, scale: f32) -> f32 {
+    floor_px(value * scale + (0.5 + 1. / 128.)) / scale
+}
+/// How far past the device pixel a text whose top is `y` is drawn from
+/// (`device_pixel`) its top lies, in 64ths (-32 up to 32): its lines rounded
+/// with it, once, as Chrome rounds a line's place on the page
+/// (`text::begin_line_phase`).
+#[inline]
+fn y_phase(y: f32, scale: f32) -> i8 {
+    // (Its top in whole 64ths: the pixel it rounds to, a half up, is the
+    // 64ths past a half below it, a mask.)
+    let top = y * scale * 64. + 0.5;
+    let whole = top as i32;
+    let top = whole - i32::from(top < whole as f32);
+    (((top + 32) & 63) - 32) as i8
+}
+/// The phases texts' lines were placed at, of those with a line part way
+/// into a device pixel, by renderer and node: kept apart from their shapes
+/// (`Shaped`), whose layout the frame's code is laid out around, and
+/// looked at before a frame only while there are any (`TEXT_PHASES_KEPT`).
+#[derive(Default)]
+struct TextPhases {
+    kept: std::cell::RefCell<FxHashMap<(usize, NodeId), i8>>,
+}
+thread_local! {
+    static TEXT_PHASES: TextPhases = TextPhases::default();
+    /// Whether `TEXT_PHASES` keeps a text: a frame's one look, and each
+    /// shaped text's (`keep_phase`), a load.
+    static TEXT_PHASES_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// `x.floor()` for a pixel coordinate (under 2^23), without a libm call.
+#[inline]
+fn floor_px(x: f32) -> f32 {
+    let whole = x as i32 as f32;
+    if x < whole { whole - 1. } else { whole }
 }
 fn snap_out(r: Rect, scale: f32) -> Rect {
     let x = (r.x * scale).floor() / scale;
@@ -25748,14 +26161,18 @@ pub fn plain_glyph_places(
         return None;
     }
     let laid = cache.layout_plain(fonts, text, font_size, font, Some(wrap));
-    let glyphs = styled_glyphs::<false>(
-        Vec::new(),
-        laid.runs(Some(height)),
-        scale,
-        1.,
-        phase,
-        |_, _| (0, 0),
-    );
+    let runs = laid.runs(Some(height));
+    let glyphs = text::without_line_phase(|| {
+        styled_glyphs::<false>(
+            Vec::new(),
+            runs,
+            scale,
+            1.,
+            phase,
+            text::sets_lines(font),
+            |_, _| (0, 0),
+        )
+    });
     let underlines = font.underline.map_or_else(Vec::new, |line| {
         let mut lines = text::plain_underlines(laid.runs(Some(height)), font_size, line, scale);
         // Cut where the GPU cuts them (`text::skip_ink`).
@@ -25807,19 +26224,24 @@ pub fn rich_glyph_places(
             .map(|g| (g.key, g.x, g.y, g.run))
             .collect()
     };
+    // Unread: rich text's lines are its runs' (`glyphs_of`).
+    let plain = zgx::text_layout::FontStyle::default();
     if prepared::TextCache::handles(rich) {
         let laid = cache.layout(fonts, rich, Some(wrap));
         let starts = laid.line_starts();
-        let glyphs = glyphs_of::<false>(
-            Vec::new(),
-            laid.runs(Some(height)),
-            &starts,
-            Some(rich),
-            scale,
-            1.,
-            phase,
-            None,
-        );
+        let glyphs = text::without_line_phase(|| {
+            glyphs_of::<false>(
+                Vec::new(),
+                laid.runs(Some(height)),
+                &starts,
+                Some(rich),
+                scale,
+                1.,
+                phase,
+                None,
+                &plain,
+            )
+        });
         let mut decorations =
             text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts, scale);
         if !decorations.is_empty() {
@@ -25830,16 +26252,19 @@ pub fn rich_glyph_places(
         return (places(glyphs), decorations, Some(laid.key()));
     }
     let buffer = text::rich_buffer(fonts, rich, Some(wrap), Some(height));
-    let glyphs = glyphs_of::<false>(
-        Vec::new(),
-        buffer.layout_runs(),
-        &text::line_starts(&buffer),
-        Some(rich),
-        scale,
-        1.,
-        phase,
-        None,
-    );
+    let glyphs = text::without_line_phase(|| {
+        glyphs_of::<false>(
+            Vec::new(),
+            buffer.layout_runs(),
+            &text::line_starts(&buffer),
+            Some(rich),
+            scale,
+            1.,
+            phase,
+            None,
+            &plain,
+        )
+    });
     let mut decorations = text::rich_decorations(&buffer, rich, fonts, scale);
     if !decorations.is_empty() {
         let swash = &mut SwashCache::new();
