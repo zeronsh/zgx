@@ -561,6 +561,65 @@ fn an_image_drawn_smaller_too_samples_a_mip_level() {
     }
 }
 
+/// An image drawn at its size and smaller in one frame samples its levels
+/// as Chrome's GPU does: cc's level, its largest halving still covering the
+/// draw, sampled half a level down, so a draw past 1/sqrt(2) of that level
+/// blends part of the next. One-pixel columns 64 wide drawn 38 wide (1.68
+/// texels a pixel) take a quarter of the next level's even grey: no pixel
+/// black or white, as Chrome draws them (one level alone, 0 and 255). Drawn
+/// 30 wide (2.13) they take level 1 alone, an even grey, not part of the
+/// columns above it.
+#[test]
+fn an_image_drawn_smaller_blends_its_mip_levels_as_chromes_gpu_does() {
+    let _decoded = decoded_kept();
+    let columns = Arc::new(
+        ImageData::new(
+            64,
+            64,
+            (0..64 * 64)
+                .flat_map(|at| match at % 2 {
+                    0 => [0, 0, 0, 255],
+                    _ => [255, 255, 255, 255],
+                })
+                .collect::<Vec<u8>>(),
+        )
+        .unwrap(),
+    );
+    let mut scene = Scene::new(132., 64.);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Row));
+    for side in [64., 38., 30.] {
+        scene.append(
+            scene.root(),
+            NodeKind::Image(columns.clone()),
+            Style {
+                width: Some(side),
+                height: Some(side),
+                ..Default::default()
+            },
+        );
+    }
+    let mut gpu = GpuRenderer::new(132, 64).unwrap();
+    let damage = scene.flush().damage;
+    gpu.render(&scene, &damage).unwrap();
+    let pixels = gpu.readback().unwrap();
+    let row = |from: usize, to: usize| {
+        (from + 2..to - 2)
+            .map(|x| pixels[(10 * 132 + x) * 4])
+            .collect::<Vec<u8>>()
+    };
+    let blended = row(64, 102);
+    assert!(
+        blended.iter().all(|v| (20..=235).contains(v))
+            && blended.iter().max().unwrap() - blended.iter().min().unwrap() > 100,
+        "38 wide: a quarter of the next level's grey ({blended:?})"
+    );
+    let level = row(102, 132);
+    assert!(
+        level.iter().all(|v| (112..=144).contains(v)),
+        "30 wide: level 1 alone, an even grey ({level:?})"
+    );
+}
+
 /// An image drawn pixelated and smaller, then smooth at the same size beside
 /// it, in that order: the pixelated draw takes the nearest of its own
 /// pixels and the smooth one an even grey, not the nearest texels the first
