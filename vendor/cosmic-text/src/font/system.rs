@@ -87,6 +87,49 @@ impl FontMatchKey {
     }
 }
 
+/// zgx patch: `id`, the face CSS matches to `weight`, or the face of its
+/// family DirectWrite matches (`FontSystem::nearest_weight`), as Chrome
+/// draws an installed family on Windows: the nearest weight, the heavier of
+/// two as near. Segoe UI draws 500 in its Semibold (CSS: its Regular) and
+/// 800 in its Black. A face the app gave from memory keeps CSS's match, as a
+/// web font does in Chrome, and so does a face variable in weight that holds
+/// it.
+#[cold]
+#[inline(never)]
+fn nearest_weight(
+    db: &fontdb::Database,
+    weight_axes: &mut HashMap<fontdb::ID, Option<(f32, f32)>>,
+    id: fontdb::ID,
+    weight: fontdb::Weight,
+) -> fontdb::ID {
+    let installed = |face: &FaceInfo| !matches!(face.source, fontdb::Source::Binary(_));
+    let Some(face) = db.face(id) else {
+        return id;
+    };
+    if face.weight == weight || !installed(face) {
+        return id;
+    }
+    let family = face.families.first().map(|(name, _)| name);
+    let near = db
+        .faces()
+        .filter(|other| {
+            other.style == face.style
+                && other.stretch == face.stretch
+                && installed(other)
+                && other.families.first().map(|(name, _)| name) == family
+        })
+        .min_by_key(|other| (other.weight.0.abs_diff(weight.0), core::cmp::Reverse(other.weight.0)))
+        .map_or(id, |other| other.id);
+    // A face variable in weight draws the weight itself.
+    let w = f32::from(weight.0);
+    let axis = *weight_axes.entry(id).or_insert_with(|| read_weight_axis(db, id));
+    if axis.is_some_and(|(min, max)| w >= min && w <= max) {
+        id
+    } else {
+        near
+    }
+}
+
 /// zgx patch: a face's `wght` axis range, from its file.
 fn read_weight_axis(db: &fontdb::Database, id: fontdb::ID) -> Option<(f32, f32)> {
     db.with_face_data(id, |font_data, face_index| {
@@ -258,6 +301,14 @@ pub struct FontSystem {
     /// zgx patch: the faces `query_face` found, by family, weight and style.
     face_queries: Vec<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<fontdb::ID>)>,
 
+    /// zgx patch: each common fallback family's faces (`common_faces`), found
+    /// once, not by comparing every face's names with it on each fallback
+    /// word: its span of `common_ids` by its place in the list (`u32::MAX`
+    /// not yet found), all in two allocations. Forgotten when the database
+    /// or the lists can change (`db_mut`, `set_language`).
+    common_spans: Vec<(u32, u32)>,
+    common_ids: Vec<fontdb::ID>,
+
     /// zgx patch: the faces spans in fallback families take their ascent
     /// and descent from (`strut_index`), never forgotten: spans keep their
     /// indices.
@@ -277,6 +328,11 @@ pub struct FontSystem {
     /// zgx patch: each face's `wght` axis range (`None`: not variable in
     /// weight), read from its file the first time a match needs it.
     weight_axes: HashMap<fontdb::ID, Option<(f32, f32)>>,
+
+    /// zgx patch: an installed family's face is matched to a weight as
+    /// DirectWrite matches it (`nearest_weight`), not as CSS does. On
+    /// Windows, where Chrome matches installed families with DirectWrite.
+    nearest_weight: bool,
 
     /// zgx patch: what a fallback search's last stage, every face in turn,
     /// found for each character it was asked for: the first face holding
@@ -310,6 +366,10 @@ pub struct FontSystem {
 
     /// List of fallbacks
     pub(crate) fallbacks: Fallbacks,
+
+    /// zgx: the family of the system's face (`is_system_family`), once found;
+    /// forgotten when the database can change (`db_mut`).
+    system_family: Option<Option<Box<str>>>,
 }
 
 /// zgx patch: a platform's fallback, what it gave each character at a
@@ -325,7 +385,12 @@ pub(crate) struct Platform {
     /// How many of its faces for a word's characters the search under way
     /// has given (`FontFallbackIter::next_platform`).
     pub(crate) next: usize,
-    faces: HashMap<(char, u16, u16, Option<fontdb::ID>), Option<(fontdb::ID, u16)>>,
+    /// Device pixels a pixel of the text is drawn at (`set_device_scale`),
+    /// at which `fallback` is asked.
+    scale: f32,
+    /// Keyed by the size `fallback` was asked at, in device pixels, and the
+    /// language the text said (`platform_face`).
+    faces: HashMap<(char, u16, u16, Option<fontdb::ID>, u32), Option<(fontdb::ID, u16)>>,
 }
 
 /// zgx patch: a face the platform's fallback picked (`set_platform_fallback`).
@@ -459,6 +524,17 @@ impl FontSystem {
         self.weight_axes.insert(id, axis);
     }
 
+    /// zgx patch: whether installed families' faces are matched to a
+    /// weight as DirectWrite matches them (`nearest_weight`); on Windows
+    /// from the start. Forgets the matches made.
+    #[doc(hidden)]
+    pub fn set_nearest_weight(&mut self, on: bool) {
+        self.nearest_weight = on;
+        let _ = self.db_mut();
+        #[cfg(feature = "shape-run-cache")]
+        self.shape_run_cache.clear();
+    }
+
     /// Create a new [`FontSystem`] with a pre-specified locale, font database and font fallback list.
     pub fn new_with_locale_and_db_and_fallback(
         locale: String,
@@ -520,6 +596,8 @@ impl FontSystem {
             first_font: Vec::new(),
             first_fallback: Vec::new(),
             face_queries: Vec::new(),
+            common_spans: Vec::new(),
+            common_ids: Vec::new(),
             struts: Vec::new(),
             line_faces: Vec::new(),
             line_pitches: Vec::new(),
@@ -531,6 +609,7 @@ impl FontSystem {
             platform: None,
             hyphenator: None,
             weight_axes: HashMap::default(),
+            nearest_weight: cfg!(windows),
             font_codepoint_support_info_cache: HashMap::default(),
             monospace_fallbacks_buffer: BTreeSet::default(),
             #[cfg(feature = "shape-run-cache")]
@@ -538,6 +617,7 @@ impl FontSystem {
             shape_buffer: ShapeBuffer::default(),
             dyn_fallback: Box::new(impl_fallback),
             fallbacks,
+            system_family: None,
         }
     }
 
@@ -569,6 +649,8 @@ impl FontSystem {
             && ["zh", "ja", "ko"].iter().any(|l| is_language(&self.locale, l));
         self.fallbacks = Fallbacks::new(&*self.dyn_fallback, &[], han_locale(&self.locale));
         // zgx patch: what a search found went by the lists it replaces.
+        self.common_spans.clear();
+        self.common_ids.clear();
         self.first_font.clear();
         self.first_fallback.clear();
         #[cfg(feature = "shape-run-cache")]
@@ -662,6 +744,34 @@ impl FontSystem {
     }
 
     /// Get the database.
+    /// zgx: whether face `id` is of the system's sans-serif family, which a family
+    /// falls back to first, as Chrome's family list ends in `system-ui,
+    /// sans-serif` (`shape::is_system_face`). With sans-serif's family not
+    /// installed (cosmic-text's Open Sans, on most Linux systems), the
+    /// family text in it falls back to: the first common fallback installed
+    /// (DejaVu Sans, which fontconfig's sans-serif, and so Chrome's, is there
+    /// too). Found once, with every face looked at.
+    pub(crate) fn is_system_family(&mut self, id: fontdb::ID) -> bool {
+        if self.system_family.is_none() {
+            let db = &self.db;
+            let installed = |name: &str| {
+                db.faces()
+                    .any(|face| face.families.iter().any(|(family, _)| family == name))
+            };
+            let sans = db.family_name(&fontdb::Family::SansSerif);
+            let family = if installed(sans) {
+                Some(sans)
+            } else {
+                self.fallbacks.common_fallback().iter().copied().find(|name| installed(name))
+            };
+            self.system_family = Some(family.map(Into::into));
+        }
+        let (Some(Some(name)), Some(face)) = (&self.system_family, self.db.face(id)) else {
+            return false;
+        };
+        face.families.iter().any(|(family, _)| family == &**name)
+    }
+
     pub const fn db(&self) -> &fontdb::Database {
         &self.db
     }
@@ -669,9 +779,12 @@ impl FontSystem {
     /// Get a mutable reference to the database.
     pub fn db_mut(&mut self) -> &mut fontdb::Database {
         self.font_matches_cache.clear();
+        self.system_family = None;
         self.first_font.clear();
         self.first_fallback.clear();
         self.face_queries.clear();
+        self.common_spans.clear();
+        self.common_ids.clear();
         self.line_faces.clear();
         self.line_pitches.clear();
         self.line_pitch_keys.clear();
@@ -696,19 +809,51 @@ impl FontSystem {
         fallback: Option<Box<PlatformFallbackFn>>,
         standard: fn(&str) -> &'static [&'static str],
     ) {
+        let scale = self.platform.as_ref().map_or(1., |platform| platform.scale);
         self.platform = fallback.map(|fallback| {
             Box::new(Platform {
                 fallback,
                 standard,
                 next: 0,
+                scale,
                 faces: HashMap::default(),
             })
         });
     }
 
+    /// zgx patch: the device pixels a pixel of the text it shapes is drawn
+    /// at (a window's scale), at which the platform's fallback is asked for
+    /// a face: Chrome lays text out at the zoom a device scale is, and Core
+    /// Text's substitute for Han at 16 px is `.PingFang UI SC`'s Text face
+    /// at 1x but its Display face (narrower) from 20 device pixels, 1.25x
+    /// and 2x. Shaping, optical size and tracking stay at the text's own
+    /// size, as Chrome's do. Whether that can change the faces text shapes
+    /// in (a platform fallback is installed and the scale moved): runs shaped
+    /// before are forgotten, and text laid out before is to be laid out
+    /// again. Nothing without a platform fallback (all but macOS).
+    #[cfg(feature = "std")]
+    pub fn set_device_scale(&mut self, scale: f32) -> bool {
+        let Some(platform) = &mut self.platform else {
+            return false;
+        };
+        if platform.scale == scale || !(scale.is_finite() && scale > 0.) {
+            return false;
+        }
+        platform.scale = scale;
+        // What a search found may have been the platform's face at the old
+        // scale.
+        self.first_font.clear();
+        self.first_fallback.clear();
+        #[cfg(feature = "shape-run-cache")]
+        self.shape_run_cache.clear();
+        true
+    }
+
     /// zgx patch: the face the platform's fallback gives `c` at `weight` and
-    /// `size` (pixels), from the run's face `base`, loaded into the database
-    /// if it isn't, and the weight to instance it at; asked once each.
+    /// `size` (pixels), from the run's face `base`, in a text saying it is in
+    /// language `said` (`FontFeatures::said_language`, 0 for none), loaded
+    /// into the database if it isn't, and the weight to instance it at;
+    /// asked once each.
     #[cfg(feature = "std")]
     pub(crate) fn platform_face(
         &mut self,
@@ -716,25 +861,36 @@ impl FontSystem {
         weight: u16,
         size: u16,
         base: Option<fontdb::ID>,
+        said: u32,
     ) -> Option<(fontdb::ID, u16)> {
-        if let Some(known) = self.platform.as_ref()?.faces.get(&(c, weight, size, base)) {
+        let platform = self.platform.as_ref()?;
+        // Asked at the size it is drawn at (`set_device_scale`); 0 is no
+        // size, the fallback's default.
+        let size = match platform.scale == 1. {
+            true => size,
+            false => (f32::from(size) * platform.scale).round().min(f32::from(u16::MAX)) as u16,
+        };
+        let key = (c, weight, size, base, said);
+        if let Some(known) = platform.faces.get(&key) {
             return *known;
         }
         // (Out while the database may load a file, then back.)
         let mut platform = self.platform.take()?;
-        // The locale's standard font first, as Chrome tries its per-script
-        // standard font (`webkit.webprefs.fonts.standard.<script>`, by the
-        // content's language) before the platform's; matched by family at
-        // the weight as CSS matches it. The locale is the font system's own,
-        // made with it, so what is kept stands for it.
-        let standard = ((platform.standard)(&self.locale).iter()).find_map(|family| {
+        // The language's standard font first, as Chrome tries its
+        // per-script standard font (`webkit.webprefs.fonts.standard.<script>`,
+        // by the content's language) before the platform's; matched by family
+        // at the weight as CSS matches it. The language is the text's own
+        // where it says one (`lang`), else the font system's, made with it,
+        // so what is kept stands for it.
+        let locale = said_locale(said).unwrap_or(&self.locale);
+        let standard = ((platform.standard)(locale).iter()).find_map(|family| {
             let id = self.query_face(Family::Name(family), fontdb::Weight(weight), Style::Normal)?;
             let mut one = [0; 4];
             let holds = self.family_face_covers_in_word(id, fontdb::Weight(weight), c.encode_utf8(&mut one));
             (holds == Some(1)).then_some((id, weight))
         });
         if standard.is_some() {
-            platform.faces.insert((c, weight, size, base), standard);
+            platform.faces.insert(key, standard);
             self.platform = Some(platform);
             return standard;
         }
@@ -767,7 +923,7 @@ impl FontSystem {
             })?;
             Some((id, face.weight))
         });
-        platform.faces.insert((c, weight, size, base), found);
+        platform.faces.insert(key, found);
         self.platform = Some(platform);
         found
     }
@@ -803,6 +959,10 @@ impl FontSystem {
             style,
             ..Default::default()
         });
+        let id = match id {
+            Some(id) if self.nearest_weight => Some(nearest_weight(&self.db, &mut self.weight_axes, id, weight)),
+            id => id,
+        };
         // An app's few text styles; more are asked for again.
         if self.face_queries.len() == 64 {
             self.face_queries.clear();
@@ -829,6 +989,44 @@ impl FontSystem {
     /// zgx patch: the face `strut_index` gave `index`.
     pub(crate) fn strut_face(&self, index: u16) -> Option<fontdb::ID> {
         self.struts.get(usize::from(index).checked_sub(1)?).copied()
+    }
+
+    /// zgx patch: the faces of `family`, the `at`th common fallback family:
+    /// found by name once (`common_spans`), then by its place.
+    pub(crate) fn common_faces(&mut self, at: usize, family: &str) -> &[fontdb::ID] {
+        if self.common_spans.len() <= at {
+            let count = self.fallbacks.common_fallback().len().max(at + 1);
+            self.common_spans.resize(count, (u32::MAX, 0));
+        }
+        let (mut start, mut end) = self.common_spans[at];
+        if start == u32::MAX {
+            if self.common_ids.capacity() == 0 {
+                self.common_ids.reserve(16);
+            }
+            start = self.common_ids.len() as u32;
+            let faces = self.db.faces();
+            self.common_ids.extend(
+                faces
+                    .filter(|face| face.families.iter().any(|(name, _)| name == family))
+                    .map(|face| face.id),
+            );
+            end = self.common_ids.len() as u32;
+            self.common_spans[at] = (start, end);
+        }
+        &self.common_ids[start as usize..end as usize]
+    }
+
+    /// zgx patch: `new_with_db`, falling back through `fallback`'s lists: a
+    /// system made once with them, not made again to change them.
+    #[doc(hidden)]
+    pub fn new_with_db_and_fallback(
+        mut db: fontdb::Database,
+        fallback: impl Fallback + 'static,
+    ) -> Self {
+        db.set_monospace_family("Noto Sans Mono");
+        db.set_sans_serif_family("Open Sans");
+        db.set_serif_family("DejaVu Serif");
+        Self::new_with_locale_and_db_and_fallback(Self::get_locale(), db, fallback)
     }
 
     /// Consume this [`FontSystem`] and return the locale and database.
@@ -1230,7 +1428,14 @@ impl FontSystem {
                     style: attrs.style,
                 };
 
-                if let Some(id) = self.db.query(&query) {
+                let id = self.db.query(&query);
+                let id = match id {
+                    Some(id) if self.nearest_weight => {
+                        Some(nearest_weight(&self.db, &mut self.weight_axes, id, attrs.weight))
+                    }
+                    id => id,
+                };
+                if let Some(id) = id {
                     if let Some(i) = font_match_keys
                         .iter()
                         .enumerate()
@@ -1430,4 +1635,19 @@ fn space_kerned(db: &fontdb::Database, id: fontdb::ID) -> Arc<[u16]> {
         }
     }
     scan()
+}
+
+/// zgx: the locale a text saying it is in language `said` stands for
+/// (`FontFeatures::HAN`: 1 Japanese, 2 Korean, 4 simplified, 5 traditional
+/// and 6 Hong Kong Chinese), for its script's standard font; none for
+/// another language or none said.
+fn said_locale(said: u32) -> Option<&'static str> {
+    match said {
+        1 => Some("ja"),
+        2 => Some("ko"),
+        4 => Some("zh-Hans"),
+        5 => Some("zh-Hant"),
+        6 => Some("zh-HK"),
+        _ => None,
+    }
 }

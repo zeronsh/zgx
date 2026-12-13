@@ -224,6 +224,52 @@ fn background_tiles_read_css_syntax_and_are_laid_as_layers() {
         repeat(Repeat::Repeat, Repeat::NoRepeat).unwrap()
     );
 }
+/// `background-attachment` read by CSS's names (and written back, as the
+/// DOM backend does), and a gradient laid over the window laid as a layer
+/// that says so.
+#[test]
+fn background_attachment_reads_css_names_and_is_laid_as_layers() {
+    use zgx::decoration::{Background, BackgroundAttachment as Attachment};
+    for (name, attachment) in [
+        ("scroll", Attachment::Scroll),
+        ("fixed", Attachment::Fixed),
+        ("local", Attachment::Local),
+    ] {
+        assert_eq!(Attachment::parse(name), Some(attachment));
+        assert_eq!(attachment.css(), name);
+    }
+    for bad in ["", "pinned", "fixed local"] {
+        assert_eq!(Attachment::parse(bad), None, "{bad}");
+    }
+    assert_eq!(Attachment::default(), Attachment::Scroll, "CSS's");
+
+    let mut ui = Ui::new(180., 140.);
+    let stops = [0., 1.].map(|offset| GradientStop {
+        offset,
+        color: rgb(0xff0000),
+    });
+    let view = ui.mount(
+        div().child(
+            div()
+                .id("fixed")
+                .size(100., 40.)
+                .bg_gradient(0., stops)
+                .bg_attachment(Attachment::Fixed),
+        ),
+    );
+    ui.prepare_frame();
+    ui.scene.borrow_mut().flush();
+    let node = view.find("fixed").unwrap();
+    let (NodeKind::Panel { quad, .. } | NodeKind::Quad(quad)) =
+        ui.scene.borrow().kind(node).clone()
+    else {
+        panic!("a quad")
+    };
+    let Some(Background::Layers(laid)) = quad.decoration.unwrap().background.clone() else {
+        panic!("laid as layers")
+    };
+    assert_eq!(laid.layers[0].attachment, Attachment::Fixed);
+}
 /// `border-image-slice`, `-width` and `-repeat` read in CSS's syntax (and
 /// write it back, as the DOM backend does), and `border_image` lays a box
 /// as layers with its border image, CSS's defaults where unset.

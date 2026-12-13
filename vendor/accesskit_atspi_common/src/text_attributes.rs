@@ -16,7 +16,11 @@ fn family_name(node: &Node) -> Option<String> {
 }
 
 fn size(node: &Node) -> Option<String> {
-    node.font_size().map(|value| value.to_string())
+    // zgx patch: in points, as ATK's `size` is (GTK's "10" for a 10 pt
+    // font), from AccessKit's pixels at CSS's 96 to the inch
+    // (ZGX_PATCH.md), to a hundredth.
+    node.font_size()
+        .map(|pixels| ((pixels * 0.75 * 100.).round() / 100.).to_string())
 }
 
 fn weight(node: &Node) -> Option<String> {

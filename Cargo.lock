@@ -36,6 +36,7 @@ dependencies = [
  "atspi-common",
  "phf",
  "serde",
+ "unicode-segmentation",
  "zvariant",
 ]
 
@@ -5554,7 +5555,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-cosmic-text"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb",
@@ -5565,6 +5566,7 @@ dependencies = [
  "self_cell",
  "smol_str 0.3.6",
  "sys-locale",
+ "tiny-skia 0.12.0",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-script",
@@ -5653,6 +5655,7 @@ dependencies = [
 name = "zgx-dom"
 version = "0.3.0"
 dependencies = [
+ "image",
  "js-sys",
  "rustc-hash 2.1.3",
  "wasm-bindgen",
@@ -5661,6 +5664,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "zgx",
+ "zgx-components",
  "zgx-script",
 ]
 
@@ -5721,6 +5725,7 @@ dependencies = [
  "winit",
  "x11rb",
  "zgx",
+ "zgx-components",
  "zgx-cosmic-text",
  "zgx-fx",
  "zgx-harfrust",
@@ -5801,7 +5806,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-resvg"
-version = "0.51.0"
+version = "0.51.1"
 dependencies = [
  "filtra",
  "log",
@@ -5809,6 +5814,7 @@ dependencies = [
  "rgb",
  "svgtypes",
  "tiny-skia 0.12.0",
+ "wide",
  "zgx-usvg",
 ]
 
@@ -5876,7 +5882,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-swash"
-version = "0.2.12"
+version = "0.2.13"
 dependencies = [
  "yazi",
  "zeno",
@@ -5885,7 +5891,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-taffy"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "arrayvec",
  "grid",
@@ -5921,6 +5927,7 @@ dependencies = [
  "hypher",
  "rustc-hash 2.1.3",
  "smallvec",
+ "unicode-script",
  "unicode-segmentation",
  "windows",
  "zgx",
@@ -5930,7 +5937,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-usvg"
-version = "0.51.0"
+version = "0.51.1"
 dependencies = [
  "data-url",
  "filtra_types",
