@@ -1,6 +1,6 @@
-//! The word cache (cosmic-text's shape run cache) keeps the words shown
-//! and a few frames' worth of the rest: a value changing every frame does
-//! not grow it.
+//! The word caches: the text cache's for plain text's words, the only
+//! copy of each (cosmic-text's shape run cache, for the rest, keeps none of
+//! them too), and at rest only the words shown.
 use zgx::scene::*;
 use zgx::text_layout::{FontFamily, FontStyle};
 use zgx_gpu::GpuRenderer;
@@ -9,7 +9,7 @@ use zgx_gpu::text::FontData;
 const GEIST: &[u8] = include_bytes!("fonts/GeistVariable-subset.ttf");
 
 #[test]
-fn a_changing_value_keeps_the_word_cache_the_size_of_what_is_shown() {
+fn a_changing_values_words_are_kept_once_and_at_rest_those_shown() {
     let mut gpu = GpuRenderer::new(400, 60).unwrap();
     FontData::new(GEIST.to_vec())
         .unwrap()
@@ -39,9 +39,17 @@ fn a_changing_value_keeps_the_word_cache_the_size_of_what_is_shown() {
         gpu.render(&scene, &damage).unwrap();
         most = most.max(gpu.text_system().borrow().shape_run_cache.len());
     }
-    // "Requests", "per", "second", spaces and the last few values.
-    assert!(most < 40, "{most} words cached for one changing label");
-    assert!(gpu.text_system().borrow().shape_run_cache.len() >= 4);
+    assert_eq!(most, 0, "a plain label's words in the run cache too");
+    let active = gpu.text_cache().borrow().words_held().0;
+    gpu.trim();
+    // "Requests", "per", "second", a blank and the last values: those of
+    // the texts the text cache keeps at rest (what is shown, and a few
+    // undrawn).
+    let rest = gpu.text_cache().borrow().words_held().0;
+    assert!(
+        (5..40).contains(&rest) && rest < active,
+        "{active} words, {rest} at rest"
+    );
 }
 
 /// A word is shaped for its direction: one kept from a left-to-right line
