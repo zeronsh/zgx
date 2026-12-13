@@ -267,6 +267,9 @@ odin run bindings/odin/examples/counter \
   -collection:lib=bindings/odin -collection:foreign=bindings/odin/zgx/foreign
 odin test bindings/odin/tests \
   -collection:lib=bindings/odin -collection:foreign=bindings/odin/zgx/foreign
+# windows and embeds in a running app, offscreen
+bindings/odin/tests/app/run.sh target/odin-app-test \
+  -collection:lib=bindings/odin -collection:foreign=bindings/odin/zgx/foreign
 ```
 
 On Linux, linking needs libdbus-1's and ALSA's development packages
