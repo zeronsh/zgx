@@ -173,8 +173,8 @@ float4 along(Vertex v_7, int2 step_)
         if (all(loop_bound == uint2(0u, 0u))) { break; }
         loop_bound -= uint2(loop_bound.y == 0u, 1u);
         if (!loop_init) {
-            int _e156 = i_1;
-            i_1 = asint(asuint(_e156) + asuint(int(2)));
+            int _e149 = i_1;
+            i_1 = asint(asuint(_e149) + asuint(int(2)));
         }
         loop_init = false;
         int _e44 = i_1;
@@ -207,12 +207,12 @@ float4 along(Vertex v_7, int2 step_)
             bool _e78 = local_2;
             if (_e78) {
                 int _e79 = i_1;
-                float2 offset = (axis * (float(_e79) + ((floor(((wb / (wa + wb)) * 256.0)) + 0.25) / 256.0)));
+                float2 offset = (axis * (float(_e79) + (wb / (wa + wb))));
                 float2 center_ = (float2(asint(asuint(o) + asuint(l))) + (0.5).xx);
-                float4 _e97 = sum_2;
-                float4 _e103 = source.SampleLevel(linear_, ((center_ - offset) / size_1), 0.0);
-                float4 _e109 = source.SampleLevel(linear_, ((center_ + offset) / size_1), 0.0);
-                sum_2 = (_e97 + ((_e103 + _e109) * (wa + wb)));
+                float4 _e90 = sum_2;
+                float4 _e96 = source.SampleLevel(linear_, ((center_ - offset) / size_1), 0.0);
+                float4 _e102 = source.SampleLevel(linear_, ((center_ + offset) / size_1), 0.0);
+                sum_2 = (_e90 + ((_e96 + _e102) * (wa + wb)));
             } else {
                 k = int(0);
                 uint2 loop_bound_1 = uint2(4294967295u, 4294967295u);
@@ -221,37 +221,37 @@ float4 along(Vertex v_7, int2 step_)
                     if (all(loop_bound_1 == uint2(0u, 0u))) { break; }
                     loop_bound_1 -= uint2(loop_bound_1.y == 0u, 1u);
                     if (!loop_init_1) {
-                        int _e149 = k;
-                        k = asint(asuint(_e149) + asuint(int(1)));
+                        int _e142 = k;
+                        k = asint(asuint(_e142) + asuint(int(1)));
                     }
                     loop_init_1 = false;
-                    int _e116 = k;
-                    if ((_e116 < int(2))) {
+                    int _e109 = k;
+                    if ((_e109 < int(2))) {
                     } else {
                         break;
                     }
                     {
-                        int _e119 = i_1;
-                        int _e120 = k;
-                        int j = asint(asuint(_e119) + asuint(_e120));
-                        const int _e123 = mirror(asint(asuint(at) - asuint(j)), extent);
-                        const int _e125 = mirror(asint(asuint(at) + asuint(j)), extent);
+                        int _e112 = i_1;
+                        int _e113 = k;
+                        int j = asint(asuint(_e112) + asuint(_e113));
+                        const int _e116 = mirror(asint(asuint(at) - asuint(j)), extent);
+                        const int _e118 = mirror(asint(asuint(at) + asuint(j)), extent);
                         int2 across = asint(asuint(l) - asuint(asint(asuint(step_) * asuint(at))));
-                        float4 _e128 = sum_2;
-                        float4 _e134 = source.Load(int3(asint(asuint(asint(asuint(o) + asuint(across))) + asuint(asint(asuint(step_) * asuint(_e123)))), int(0)));
-                        float4 _e140 = source.Load(int3(asint(asuint(asint(asuint(o) + asuint(across))) + asuint(asint(asuint(step_) * asuint(_e125)))), int(0)));
-                        int _e142 = k;
-                        sum_2 = (_e128 + ((_e134 + _e140) * ((_e142 == int(1)) ? wb : wa)));
+                        float4 _e121 = sum_2;
+                        float4 _e127 = source.Load(int3(asint(asuint(asint(asuint(o) + asuint(across))) + asuint(asint(asuint(step_) * asuint(_e116)))), int(0)));
+                        float4 _e133 = source.Load(int3(asint(asuint(asint(asuint(o) + asuint(across))) + asuint(asint(asuint(step_) * asuint(_e118)))), int(0)));
+                        int _e135 = k;
+                        sum_2 = (_e121 + ((_e127 + _e133) * ((_e135 == int(1)) ? wb : wa)));
                     }
                 }
             }
-            float _e151 = total;
-            total = (_e151 + (2.0 * (wa + wb)));
+            float _e144 = total;
+            total = (_e144 + (2.0 * (wa + wb)));
         }
     }
-    float4 _e159 = sum_2;
-    float _e160 = total;
-    return (_e159 / (_e160).xxxx);
+    float4 _e152 = sum_2;
+    float _e153 = total;
+    return (_e152 / (_e153).xxxx);
 }
 
 float coverage(Blur b_1, float2 p_1)
