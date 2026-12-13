@@ -1252,9 +1252,32 @@ impl Effects {
     /// filters a group: applied to each primitive before they blend (as a
     /// filter keeping colours in range is, exactly), a translucent one over
     /// another would clamp apart from it and its overlap show.
+    /// The four compared at once on x86-64 (SSE2, its baseline): every
+    /// effects write asks (`Scene::filter_changing`), an animation's every
+    /// frame.
     #[inline]
     pub fn paints_layer(&self) -> bool {
-        self.filter_blur > 0. || self.brightness > 1. || self.contrast > 1. || self.saturate > 1.
+        #[cfg(target_arch = "x86_64")]
+        {
+            use core::arch::x86_64::*;
+            // SAFETY: SSE2 is x86-64's baseline: every x86-64 processor has it.
+            unsafe {
+                let filters = _mm_setr_ps(
+                    self.filter_blur,
+                    self.brightness,
+                    self.contrast,
+                    self.saturate,
+                );
+                _mm_movemask_ps(_mm_cmpgt_ps(filters, _mm_setr_ps(0., 1., 1., 1.))) != 0
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            self.filter_blur > 0.
+                || self.brightness > 1.
+                || self.contrast > 1.
+                || self.saturate > 1.
+        }
     }
 }
 impl Default for Effects {
@@ -11995,10 +12018,9 @@ impl Scene {
     #[inline(always)]
     fn filter_changing(&mut self, id: NodeId, effects: &Effects) {
         let filter = effects.paints_layer();
-        let node = self.node_mut(id);
-        let old_filter = node.filtered();
-        node.layers = (node.layers & !Node::FILTERED) | (u8::from(filter) * Node::FILTERED);
+        let old_filter = self.node(id).filtered();
         if old_filter != filter {
+            self.node_mut(id).layers ^= Node::FILTERED;
             if old_filter {
                 self.filtered.set(self.filtered.get() - 1);
             } else {
@@ -21997,6 +22019,42 @@ mod tests {
         }
     }
 
+    /// `Effects::paints_layer` (four compared at once on x86-64) says what
+    /// its rule does: a content blur, or brightness, contrast or saturation
+    /// past 1, each alone or with the others, at and around their ends.
+    #[test]
+    fn paints_layer_is_its_rule() {
+        let values = [
+            -1.,
+            -0.,
+            0.,
+            f32::MIN_POSITIVE,
+            0.5,
+            1.,
+            f32::from_bits(1f32.to_bits() + 1),
+            2.,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+        for blur in values {
+            for b in values {
+                for c in values {
+                    for s in values {
+                        let effects = Effects {
+                            filter_blur: blur,
+                            brightness: b,
+                            contrast: c,
+                            saturate: s,
+                            ..Effects::default()
+                        };
+                        let rule = blur > 0. || b > 1. || c > 1. || s > 1.;
+                        assert_eq!(effects.paints_layer(), rule, "{effects:?}");
+                    }
+                }
+            }
+        }
+    }
     /// A node's size: every walk of the scene reads nodes, so one grown (a
     /// field past the padding) costs everywhere. A field added changes this
     /// only where it must: say so, measured.
