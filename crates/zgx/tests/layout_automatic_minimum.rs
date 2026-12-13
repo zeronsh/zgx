@@ -213,11 +213,33 @@ fn a_paragraph_truncated_and_untruncated_again_gives_way_and_holds() {
             // Untruncated, it holds its longest word, wider than the room.
             let held = set(&mut ui, TextOverflow::Clip);
             assert!(held > 60., "{leaf} {at}: {held}");
+            // Its share of the room by its whole width (33.05 beside the
+            // 180 px box), well short of its word.
             let width = set(&mut ui, TextOverflow::Ellipsis);
-            assert!(width < 31., "{leaf} {at}: {width}");
+            assert!(width < 34., "{leaf} {at}: {width}");
             assert_eq!(set(&mut ui, TextOverflow::Clip), held, "{leaf} {at}");
         }
     }
+}
+
+#[test]
+fn truncated_texts_shrink_in_proportion_to_their_whole_widths() {
+    // CSS's flex base size is an item's max-content width, not its width at
+    // the room: in a 50 px row two truncated labels (no automatic minimum)
+    // give way in proportion to their whole widths, not to what each showed
+    // capped at 50.
+    let long = "Hello wide words";
+    let whole = children(row().child(text(long)).child(text("Hi")));
+    let (a, b) = (whole[0].width, whole[1].width);
+    let rects = children(
+        row()
+            .w(50.)
+            .child(text(long).truncate())
+            .child(text("Hi").truncate()),
+    );
+    let share = 50. * a / (a + b);
+    assert!((rects[0].width - share).abs() < 0.01, "{rects:?}");
+    assert!((rects[1].width - (50. - share)).abs() < 0.01, "{rects:?}");
 }
 
 #[test]
