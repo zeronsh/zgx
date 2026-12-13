@@ -4100,7 +4100,10 @@ impl Ui {
     }
     /// [`Ui::label`] of text as a node holds it.
     #[doc(hidden)]
-    pub fn label_text(&mut self, parent: NodeId, text: crate::TextStr, style: Style) -> NodeId {
+    pub fn label_text(&mut self, parent: NodeId, mut text: crate::TextStr, style: Style) -> NodeId {
+        // Shared: its scene entry, its name and the text cache's key are
+        // one allocation.
+        text.share();
         let theme = self.theme_scope();
         let n = self.scene.borrow_mut().append(
             parent,

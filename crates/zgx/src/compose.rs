@@ -9959,8 +9959,10 @@ fn close_element(ui: &mut Ui, opened: Opened) -> NodeId {
             if !ui.scene.borrow().contains(root) {
                 return;
             }
-            // One text for its scene entry and its name.
-            let value = crate::TextStr::from(value);
+            // One text for its scene entry and its name (shared: the text
+            // cache's key is a clone of it too).
+            let mut value = crate::TextStr::from(value);
+            value.share();
             ui.scene.borrow_mut().set_text_str(root, value.clone());
             // Only assistive technology reads it: while none does, later.
             if !ui.defer_label(root) {

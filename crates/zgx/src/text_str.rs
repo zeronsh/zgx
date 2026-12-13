@@ -144,6 +144,15 @@ impl TextStr {
         }
     }
 
+    /// A long `String`'s text moved into a shared allocation, where it is
+    /// to be cloned again and again: each clone a count, not a copy.
+    #[inline]
+    pub(crate) fn share(&mut self) {
+        if let Repr::Owned { text, .. } = &self.0 {
+            *self = Self::shared(Arc::from(&**text));
+        }
+    }
+
     /// Its allocation, taken out of a text that is then not dropped.
     fn into_owned(self) -> Result<Box<str>, Self> {
         if !matches!(self.0, Repr::Owned { .. }) {
@@ -399,6 +408,9 @@ mod tests {
         let at = long.as_ptr();
         let moved = TextStr::from(long);
         assert_eq!(moved.as_ptr(), at, "moved in, not copied");
+        let mut again = TextStr::from(String::from(&*moved));
+        again.share();
+        assert!(again.clone().ptr_eq(&again), "shared: cloned as a count");
         let shared = moved.clone();
         assert!(shared.clone().ptr_eq(&shared));
         assert_eq!(shared, moved);
