@@ -170,7 +170,7 @@ pub struct SemanticNode {
     /// What it is.
     pub role: Role,
     /// Its accessible name.
-    pub label: String,
+    pub label: crate::TextStr,
     /// Its value as text (a text field's contents, a paragraph's text):
     /// kept with the node, as every paragraph has one.
     pub value: Option<String>,
@@ -317,9 +317,14 @@ impl std::ops::DerefMut for SemanticNode {
 impl SemanticNode {
     /// A node of `role` named `label`, everything else unset.
     pub fn new(role: Role, label: impl Into<String>) -> Self {
+        Self::of_text(role, Into::<String>::into(label).into())
+    }
+    /// [`SemanticNode::new`] named by text as a node holds it.
+    #[inline]
+    pub(crate) fn of_text(role: Role, label: crate::TextStr) -> Self {
         Self {
             role,
-            label: label.into(),
+            label,
             value: None,
             named: false,
             checked: None,
@@ -422,7 +427,7 @@ impl Semantics {
     #[cold]
     pub fn memory(&self, report: &mut crate::memory::Report) {
         use crate::memory::{map_bytes, vec_bytes};
-        let text = |s: &String| s.capacity();
+        let text = |s: &crate::TextStr| s.heap_bytes();
         let some = |s: &Option<String>| s.as_ref().map_or(0, String::capacity);
         let strings: usize = self
             .nodes
@@ -442,7 +447,7 @@ impl Semantics {
             + vec_bytes(&self.buried)
             + map_bytes(&self.long)
             + map_bytes(&self.errors)
-            + self.errors.values().map(text).sum::<usize>()
+            + self.errors.values().map(String::capacity).sum::<usize>()
             + map_bytes(&self.text_nodes)
             + map_bytes(&self.text_lines)
             + self.text_lines.values().map(vec_bytes).sum::<usize>()
@@ -717,7 +722,24 @@ impl Semantics {
         if entry.node.label == label {
             return;
         }
-        label.clone_into(&mut entry.node.label);
+        entry.node.label = label.into();
+        self.revision = self.revision.wrapping_add(1);
+        entry.revision = self.revision;
+    }
+    /// [`Semantics::set_label`] of text as a node holds it: a text node's
+    /// own, shared with its scene entry.
+    #[doc(hidden)]
+    pub fn set_label_text(&mut self, id: NodeId, label: crate::TextStr) {
+        if self.buried(id) {
+            return;
+        }
+        let Some(entry) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        if entry.node.label == label {
+            return;
+        }
+        entry.node.label = label;
         self.revision = self.revision.wrapping_add(1);
         entry.revision = self.revision;
     }
@@ -735,7 +757,7 @@ impl Semantics {
         if node.label == text && node.value.as_deref() == Some(text.as_str()) {
             return;
         }
-        node.label = text.clone();
+        node.label = text.as_str().into();
         node.value = Some(text);
         self.revision = self.revision.wrapping_add(1);
         entry.revision = self.revision;

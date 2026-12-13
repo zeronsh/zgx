@@ -2,7 +2,6 @@
 //! but the last widened at its spaces to the full width, the last at the
 //! start. The renderer laid plain text out from its words, which have no
 //! justification, and drew every line at the left.
-use std::sync::Arc;
 use zgx::text_layout::{FontFamily, FontStyle, LineHeight, TextAlign};
 use zgx_gpu::{GpuRenderer, text::FontData};
 
@@ -23,7 +22,7 @@ fn justified_lines_fill_the_width_but_the_last() {
         align: TextAlign::Justify,
         ..Default::default()
     };
-    let text: Arc<str> = PARAGRAPH.into();
+    let text: zgx::TextStr = PARAGRAPH.into();
     let (places, ..) =
         zgx_gpu::plain_glyph_places(&mut fonts, &mut cache, &text, 13., &font, 190., 100., 1.)
             .expect("plain text");

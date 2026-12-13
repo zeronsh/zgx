@@ -30,7 +30,7 @@ fn plain_underlines_sit_where_chrome_draws_them() {
         .install(&mut gpu.text_system().borrow_mut());
     let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
     let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
-    let text: Arc<str> = "Retained".into();
+    let text: zgx::TextStr = "Retained".into();
     // Size, line height (`None`: normal), scale, offset, and the line's top
     // row and rows below the text's top, as Chrome draws
     // `text-decoration: underline` (`text-underline-offset`).
