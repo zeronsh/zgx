@@ -41,8 +41,10 @@ typedef bool (*zgx_payload_fn)(void *data, void *user, uint64_t payload, const z
 /* A paste's handler (ZGX_EXTRA_ON_PASTE): the clipboard's text, lent for
  * the call (`has_text` false where it holds none); true takes it. */
 typedef bool (*zgx_paste_fn)(void *data, void *user, const uint8_t *text, size_t len, bool has_text);
-/* Files dropped from another app: `count` paths, lent for the call. */
-typedef bool (*zgx_files_fn)(void *data, void *user, const zgx_str *paths, size_t count, const zgx_drag *at);
+/* Files dropped from another app: `count` of them (each its path, name,
+ * size and media type: a zgx_file, zgx_platform.h's), lent for the call. */
+struct zgx_file;
+typedef bool (*zgx_files_fn)(void *data, void *user, const struct zgx_file *files, size_t count, const zgx_drag *at);
 /* What a drag carries to other apps as it leaves the window
  * (ZGX_EXTRA_DRAG_EXPORT), listed by zgx_drag_export_item into `out`. */
 typedef struct zgx_drag_export zgx_drag_export;

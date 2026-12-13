@@ -11,6 +11,17 @@ typedef void (*zgx_text_fn)(void *data, void *user, const uint8_t *at, size_t le
 /* The clipboard's text, lent to `f`; false (and `f` not called) when none. */
 bool zgx_clipboard_read(zgx_text_fn f, void *data, void *user);
 bool zgx_clipboard_write(const uint8_t *at, size_t len);
+/* A file as a script's `File` is: its path, name, size in bytes (0 for a
+ * folder) and media type by extension ("" when not known), lent. */
+typedef struct zgx_file {
+    zgx_str path, name;
+    uint64_t size;
+    zgx_str media_type;
+} zgx_file;
+typedef void (*zgx_file_list_fn)(void *data, void *user, const zgx_file *files, size_t count);
+/* The files on the clipboard (a file manager's copy), lent to `f`, as a
+ * script's `on_paste` hears them; false (and `f` not called) when none. */
+bool zgx_clipboard_files(zgx_file_list_fn f, void *data, void *user);
 /* The clipboard's HTML, or its text of an app's own MIME type, lent to
  * `f`; false (and `f` not called) when none. */
 bool zgx_clipboard_read_html(zgx_text_fn f, void *data, void *user);
@@ -180,6 +191,12 @@ void zgx_socket_release(zgx_socket *socket);
  * one, for zgx_web_download_save or _cancel: `f` hears where it was saved,
  * or "" if cancelled. */
 void zgx_headless_save_into(zgx_headless *headless, zgx_str dir);
+/* The clipboard holds `count` files at `paths`, as a file manager's copy. */
+void zgx_headless_clipboard_files(zgx_headless *headless, const zgx_str *paths, size_t count);
+/* Headless tests: drops the files at `paths` on the middle of the text
+ * showing exactly `text`, as a file manager's drag does; false if no text
+ * shows it. */
+bool zgx_headless_drop_files(zgx_headless *headless, const uint8_t *text, size_t len, const zgx_str *paths, size_t count);
 void *zgx_headless_download(zgx_text_fn f, void *data, void *user);
 /* Sockets opened from now on reach a peer echoing each message (the text
  * "end" ends the connection, "fail" fails it), not the network; false: the
