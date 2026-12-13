@@ -3882,6 +3882,10 @@ pub struct Scene {
     /// (none: 0) and what was found. Asked again of their children as each
     /// is laid out alone, frame after frame, while that layout stands.
     shrinks_of: Vec<(u32, u64, bool)>,
+    /// Whether a node was given an `order` (`set_order`): only then does a
+    /// container look through its children for one (`any_ordered`). Set,
+    /// never cleared.
+    ordered: bool,
     slots: Vec<Slot>,
     free: Vec<u32>,
     /// Slots of nodes removed and not yet freed (`kill`).
@@ -4294,6 +4298,7 @@ impl Scene {
             pending_children: std::cell::Cell::new(u32::MAX),
             shrank: Default::default(),
             shrinks_of: Vec::new(),
+            ordered: false,
             identity: NEXT_SCENE_ID
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .expect("scene identity exhausted"),
@@ -10186,6 +10191,12 @@ impl Scene {
             .as_ref()
             .is_some_and(|cold| !cold.orders.is_empty())
     }
+    /// Whether a node was ever given an `order` (`ordered`): one byte, for
+    /// the paths that ask it of every container.
+    #[inline(always)]
+    pub(super) fn ever_ordered(&self) -> bool {
+        self.ordered
+    }
     /// `id`'s `order` among its siblings (`set_order`), 0 unset.
     pub(crate) fn order_of(&self, id: NodeId) -> i32 {
         let order = self.cold.as_ref().and_then(|cold| cold.orders.get(&id));
@@ -10207,6 +10218,7 @@ impl Scene {
         let maps = self.cold.get_or_insert_default();
         match order {
             Some(order) => {
+                self.ordered = true;
                 maps.orders.insert(id, order);
             }
             None => {
@@ -16661,7 +16673,7 @@ impl Scene {
             let end = &self.children_raw(node)[keep..];
             if end.iter().any(|child| {
                 self.tree_node(*child).style.absolute || self.child_takes_advanced_layout(*child)
-            }) || (self.any_order() && self.any_ordered(end.iter().copied()))
+            }) || (self.ever_ordered() && self.any_ordered(end.iter().copied()))
             {
                 continue;
             }
@@ -16830,7 +16842,7 @@ impl Scene {
         // it keeps were laid out as a column, unchanged).
         if ids[keep..].iter().any(|child| {
             self.tree_node(*child).style.absolute || self.child_takes_advanced_layout(*child)
-        }) || (self.any_order() && self.any_ordered(ids[keep..].iter().copied()))
+        }) || (self.ever_ordered() && self.any_ordered(ids[keep..].iter().copied()))
         {
             return None;
         }
@@ -16896,7 +16908,7 @@ impl Scene {
                 let kept = last.children[..keep].iter().map(|&(child, ..)| child);
                 self.any_ordered(kept)
             };
-            if !plain || (self.any_order() && ordered()) {
+            if !plain || (self.ever_ordered() && ordered()) {
                 return None;
             }
         }
