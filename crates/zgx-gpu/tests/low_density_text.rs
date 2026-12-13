@@ -124,10 +124,13 @@ fn a_glyph_keeps_its_quarter_pixel_place_at_1x() {
 
 /// A text keeps the place within its pixel of the box it lies in at 1.25x,
 /// as Chrome's does on macOS and Windows: a box moved along a quarter of a
-/// device pixel at a time moves its ink a quarter at a time (on Windows by
-/// DirectWrite's sixths: 0, 1/6, 1/2, 2/3). A box 12.4 CSS pixels in lies
-/// 15.5 device pixels in at 1.25x; rounded to 16, every glyph in it drew
-/// half a pixel right of Chrome's. On Linux text starts on a whole pixel.
+/// device pixel at a time moves its ink a quarter at a time. On Windows
+/// every quarter moves it, by between a tenth and a half: DirectWrite draws
+/// the glyph anew at each place (at sixths of a pixel), so its ink's centre
+/// moves unevenly (0.35, 0.20, 0.31 and 0.14 on CI's WARP). A box 12.4 CSS
+/// pixels in lies 15.5 device pixels in at 1.25x; rounded to 16, every glyph
+/// in it drew half a pixel right of Chrome's, and the ink moved 0, 1, 0, 0.
+/// On Linux text starts on a whole pixel.
 #[test]
 fn a_text_keeps_its_boxs_place_within_a_pixel_at_1_25x() {
     use zgx::text_layout::FontStyle;
@@ -201,18 +204,24 @@ fn a_text_keeps_its_boxs_place_within_a_pixel_at_1_25x() {
         }
         return;
     }
-    let place = |step: usize| {
-        let quarter = step as f32 * 0.25;
-        match cfg!(windows) {
-            true => (quarter * 6.).floor() / 6.,
-            false => quarter,
+    if cfg!(windows) {
+        let moved = centres[4] - centres[0];
+        assert!((moved - 1.).abs() < 0.06, "{centres:?}");
+        for (step, pair) in centres.windows(2).enumerate() {
+            let moved = pair[1] - pair[0];
+            assert!(
+                (0.1..0.5).contains(&moved),
+                "step {step} to {}: ink moved {moved} ({centres:?})",
+                step + 1
+            );
         }
-    };
+        return;
+    }
     for (step, pair) in centres.windows(2).enumerate() {
-        let (moved, want) = (pair[1] - pair[0], place(step + 1) - place(step));
+        let moved = pair[1] - pair[0];
         assert!(
-            (moved - want).abs() < 0.06,
-            "step {step} to {}: ink moved {moved}, not {want} ({centres:?})",
+            (moved - 0.25).abs() < 0.06,
+            "step {step} to {}: ink moved {moved}, not a quarter ({centres:?})",
             step + 1
         );
     }
