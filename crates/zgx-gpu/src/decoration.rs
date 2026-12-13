@@ -477,7 +477,11 @@ fn border_imaged(
             let mut drawn = Canvas::new();
             let whole = Rect::new(0., 0., width, height);
             drawn.fill(Path::rectangle(whole), spanning(whole, *angle, stops)?);
-            let raster = crate::canvas::rasterize(&drawn, width, height, unit)?;
+            // An image of its own, dithered from its top left (as Chrome
+            // rasterizes it), whatever the box's raster is placed at.
+            let raster = crate::canvas::placed_at((0, 0), || {
+                crate::canvas::rasterize(&drawn, width, height, unit)
+            })?;
             (Arc::new(raster), unit)
         }
     };
@@ -650,19 +654,19 @@ fn border_imaged(
 /// box, then each layer from the last up (the first lies on top), each laid
 /// over its origin box in tiles repeated out to its clip box, cut to that
 /// box with the outer corners less the inset (as a border's inner edge); a
-/// tile laid once on a whole device pixel at `scale`, if known. Where the
-/// scale is known its boxes are Blink's: from the box as laid out (`from`,
-/// where it was snapped onto device pixels), each edge then on the nearest
-/// pixel, as is the far end of a tile laid once. A layer laid over the
-/// window or the box's scroll content (`BackgroundAttachment`'s `Fixed`,
-/// `Local`) is laid over `attached`'s, if known (CSS's: its origin box is
-/// the viewport, or what scrolls), and cut to its clip box as any.
+/// tile laid once on a whole device pixel at `scale`, if known. A layer laid
+/// over the window or the box's scroll content (`BackgroundAttachment`'s
+/// `Fixed`, `Local`) is laid over `attached`'s, if known (CSS's: its origin
+/// box is the viewport, or what scrolls), and cut to its clip box as any.
+/// Where the scale is known its boxes are Blink's: from the box as laid
+/// out (`from`, where it was snapped onto device pixels), each edge then on
+/// the nearest pixel, as is the far end of a tile laid once.
 fn laid(
     canvas: &mut Canvas,
     layers: &BackgroundLayers,
     style: &QuadStyle,
     (width, height): (f32, f32),
-    (scale, from, attached): (Option<f32>, Option<Rect>, Option<Attached>),
+    (scale, attached, from): (Option<f32>, Option<Attached>, Option<Rect>),
     radius: [(f32, f32); 4],
     shape: &dyn Fn(Rect, [(f32, f32); 4]) -> Path,
 ) -> Result<(), GpuError> {
@@ -731,12 +735,12 @@ fn laid(
                 }),
                 _,
             ) => {
-                let (origin, inner) = (origin(layer.origin), origin(BackgroundBox::Content));
+                let (outer, inner) = (origin(layer.origin), origin(BackgroundBox::Content));
                 Rect::new(
-                    content.x - (inner.x - origin.x),
-                    content.y - (inner.y - origin.y),
-                    content.width + origin.width - inner.width,
-                    content.height + origin.height - inner.height,
+                    content.x - (inner.x - outer.x),
+                    content.y - (inner.y - outer.y),
+                    content.width + outer.width - inner.width,
+                    content.height + outer.height - inner.height,
                 )
             }
             _ => origin(layer.origin),
@@ -892,6 +896,64 @@ fn laid(
     }
     Ok(())
 }
+/// Where Chrome's gradient dither (`canvas::dither`) starts over `style`'s
+/// box `width` by `height`, in points from its top left, where it isn't the
+/// page's: the pattern is the device's pixels in the surface Chrome
+/// rasterizes into. A gradient laid in repeated tiles is rasterized a tile
+/// alone (Blink's pattern of a recorded tile), from the top left of its
+/// first; a rounded box whose border lets its background show at the edge
+/// paints its background in a layer cut to the box (Blink's
+/// `kBackgroundBleedClipLayer`), from the box's.
+pub(crate) fn dither_origin(style: &QuadStyle, width: f32, height: f32) -> Option<(f32, f32)> {
+    let detail = style.decoration.as_ref()?;
+    let background = detail.background.as_ref()?;
+    if let Background::Layers(layers) = background {
+        let whole = Rect::new(0., 0., width, height);
+        let padding_box = inset(whole, style.layout_border());
+        let boxed = |which: BackgroundBox| match which {
+            BackgroundBox::Border => whole,
+            BackgroundBox::Padding => padding_box,
+            BackgroundBox::Content => inset(padding_box, layers.padding),
+        };
+        for layer in &layers.layers {
+            if !matches!(layer.paint, LayerPaint::Linear { .. }) {
+                continue;
+            }
+            let (clip, area) = (boxed(layer.clip), boxed(layer.origin));
+            let Some((w, h)) = tile_size(layer, None, area) else {
+                continue;
+            };
+            let x = tile_placed(w, (area.x, area.width), layer.position.x);
+            let y = tile_placed(h, (area.y, area.height), layer.position.y);
+            let covers = |repeat: Repeat, at: f32, size: f32, (from, to): (f32, f32)| {
+                repeat == Repeat::NoRepeat || (at <= from && at + size >= to)
+            };
+            if !covers(layer.repeat.x, x, w, (clip.x, clip.x + clip.width))
+                || !covers(layer.repeat.y, y, h, (clip.y, clip.y + clip.height))
+            {
+                return Some((x, y));
+            }
+        }
+    }
+    let corners = detail.corners.unwrap_or(Corners::all(style.radius));
+    let rounded = [
+        corners.top_left,
+        corners.top_right,
+        corners.bottom_right,
+        corners.bottom_left,
+    ]
+    .iter()
+    .any(|r| *r > 0.);
+    let border = detail
+        .border_widths
+        .unwrap_or(Insets::all(style.border_width));
+    let bordered = [border.left, border.top, border.right, border.bottom]
+        .iter()
+        .any(|w| *w > 0.)
+        && style.border_color.3 > 0;
+    let hides_edge = style.border_color.3 == 255 && detail.border_style == BorderStyle::Solid;
+    (rounded && bordered && !hides_edge).then_some((0., 0.))
+}
 /// A box's detailed decoration (`style.decoration`) as canvas commands, at
 /// `width` by `height`: what rasterizes when it can't draw analytically.
 /// CSS's dashes and dots fall as on a 1x screen (`canvas_at`).
@@ -927,19 +989,19 @@ pub(crate) struct Attached {
     pub window: Rect,
     pub content: Option<Rect>,
 }
-/// `canvas_at`, its corners on `curve`, its backgrounds' boxes from the box
-/// as laid out (`laid`, in its own points, where it was snapped onto device
-/// pixels: `Scene::background_laid_out`), and a layer laid over the window
-/// or the box's scroll content over `attached`'s (without it, over its
-/// origin box, as if it scrolled with the box).
+/// `canvas_at`, its corners on `curve`, a layer laid over the window or the
+/// box's scroll content over `attached`'s (without it, over its origin box,
+/// as if it scrolled with the box), and its backgrounds' boxes from the box
+/// as laid out (`laid_out`, in its own points, where it was snapped onto
+/// device pixels: `Scene::background_laid_out`).
 pub(crate) fn canvas_on(
     style: &QuadStyle,
     curve: CornerCurve,
     width: f32,
     height: f32,
     scale: f32,
-    laid_out: Option<Rect>,
     attached: Option<Attached>,
+    laid_out: Option<Rect>,
 ) -> Result<Canvas, GpuError> {
     let Some(detail) = &style.decoration else {
         return Err(GpuError("missing detailed decoration".into()));
@@ -964,7 +1026,65 @@ pub(crate) fn canvas_on(
         CornerCurve::Circular => rounded,
     };
     let outer = shape(Rect::new(0., 0., width, height), radius);
+    let borders = detail
+        .border_widths
+        .unwrap_or(Insets::all(style.border_width));
+    if ![borders.left, borders.top, borders.right, borders.bottom]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err(GpuError("nonfinite border width".into()));
+    }
+    let left = borders.left.clamp(0., width);
+    let right = borders.right.clamp(0., width - left);
+    let top = borders.top.clamp(0., height);
+    let bottom = borders.bottom.clamp(0., height - top);
+    let maximum = left.max(right).max(top).max(bottom);
+    let border_image = match &detail.background {
+        Some(Background::Layers(layers)) => layers.border_image.as_ref(),
+        _ => None,
+    };
+    let whole = Rect::new(0., 0., width, height);
+    let frame = (whole, radius);
+    let widths = [top, right, bottom, left];
+    let border_style = detail.border_style;
+    // A rounded box's background and border, their edge cut once, as Blink
+    // paints them (`ComputeBleedAvoidance`): under an opaque border all
+    // round, the background shrunk by half the border (a sixth of a
+    // double's), so none of it shows past the border's edge; under any
+    // other, the two drawn as one group cut by the box's edge, the
+    // background over all the box and the border out past it.
+    let rounded = radius.iter().any(|&(x, y)| x > 0. || y > 0.);
+    let bordered = border_image.is_none() && maximum > 0. && style.border_color.3 > 0;
+    let obscures = style.border_color.3 == 255
+        && widths.iter().all(|&w| w > 0.)
+        && !matches!(border_style, BorderStyle::Dashed { .. });
+    let shrunk = (rounded && bordered && obscures)
+        .then(|| {
+            let part = match border_style {
+                BorderStyle::Double => 1. / 6.,
+                _ => 0.5,
+            };
+            inset_shape(shape, frame, widths.map(|w| w * part))
+        })
+        .flatten();
+    let grouped = rounded && bordered && !obscures;
+    let past = Path::rectangle(Rect::new(-2., -2., width + 4., height + 4.));
+    // The background's border box: past the box in a group, else shrunk
+    // or the box's own.
+    let border_box = match (grouped, &shrunk) {
+        (true, _) => &past,
+        (false, Some(shrunk)) => shrunk,
+        (false, None) => &outer,
+    };
+    let cut = |rect: Rect, radii: [(f32, f32); 4]| match rect == whole {
+        true => border_box.clone(),
+        false => shape(rect, radii),
+    };
     let mut canvas = Canvas::new();
+    if grouped {
+        canvas.group(outer.clone(), FillRule::Winding);
+    }
     let background = match &detail.background {
         None => Brush::Solid(style.fill),
         Some(Background::Brush(brush)) => brush.clone(),
@@ -989,34 +1109,16 @@ pub(crate) fn canvas_on(
                 layers,
                 style,
                 (width, height),
-                (Some(scale), laid_out, attached),
+                (Some(scale), attached, laid_out),
                 radius,
-                &shape,
+                &cut,
             )?;
             Brush::Solid(Color(0, 0, 0, 0))
         }
     };
     if !matches!(detail.background, Some(Background::Layers(_))) {
-        canvas.fill(outer.clone(), background);
+        canvas.fill(border_box.clone(), background);
     }
-    let borders = detail
-        .border_widths
-        .unwrap_or(Insets::all(style.border_width));
-    if ![borders.left, borders.top, borders.right, borders.bottom]
-        .iter()
-        .all(|v| v.is_finite())
-    {
-        return Err(GpuError("nonfinite border width".into()));
-    }
-    let left = borders.left.clamp(0., width);
-    let right = borders.right.clamp(0., width - left);
-    let top = borders.top.clamp(0., height);
-    let bottom = borders.bottom.clamp(0., height - top);
-    let maximum = left.max(right).max(top).max(bottom);
-    let border_image = match &detail.background {
-        Some(Background::Layers(layers)) => layers.border_image.as_ref(),
-        _ => None,
-    };
     if let Some(image) = border_image {
         border_imaged(
             &mut canvas,
@@ -1025,32 +1127,13 @@ pub(crate) fn canvas_on(
             (width, height),
             Some(scale),
         )?;
-    } else if maximum > 0. && style.border_color.3 > 0 {
+    } else if bordered {
         let mut ring = Path::builder();
-        ring.append(&outer);
-        let inner = Rect::new(
-            left,
-            top,
-            (width - left - right).max(0.),
-            (height - top - bottom).max(0.),
-        );
-        if inner.width > 0. && inner.height > 0. {
-            ring.append(&shape(
-                inner,
-                [
-                    ((radius[0].0 - left).max(0.), (radius[0].1 - top).max(0.)),
-                    ((radius[1].0 - right).max(0.), (radius[1].1 - top).max(0.)),
-                    (
-                        (radius[2].0 - right).max(0.),
-                        (radius[2].1 - bottom).max(0.),
-                    ),
-                    ((radius[3].0 - left).max(0.), (radius[3].1 - bottom).max(0.)),
-                ],
-            ));
+        ring.append(if grouped { &past } else { &outer });
+        if let Some(inner) = inset_shape(shape, frame, widths) {
+            ring.append(&inner);
         }
         let ring = ring.build().unwrap();
-        let frame = (Rect::new(0., 0., width, height), radius);
-        let border_style = detail.border_style;
         // CSS's dashes, or its dots, as Blink lays a border's out (as an
         // outline's, `css_line`), in device pixels.
         let css = match border_style {
@@ -1080,6 +1163,9 @@ pub(crate) fn canvas_on(
             )?,
         }
     }
+    if grouped {
+        canvas.restore();
+    }
     Ok(canvas)
 }
 /// Whether `style` is one of CSS's `double`, `groove`, `ridge`, `inset` and
@@ -1097,6 +1183,32 @@ fn relief(style: BorderStyle) -> bool {
 /// A box's outline at a rect with its corners' radii (`rounded`,
 /// `rounded_continuous`).
 type Shape = fn(Rect, [(f32, f32); 4]) -> Path;
+/// The box `outer` (its corners `radius`), drawn by `shape`, `by` (top,
+/// right, bottom, left) in from its edges, its corners as much less round:
+/// none where nothing is left.
+fn inset_shape(
+    shape: Shape,
+    (outer, radius): (Rect, [(f32, f32); 4]),
+    [t, r, b, l]: [f32; 4],
+) -> Option<Path> {
+    let rect = Rect::new(
+        outer.x + l,
+        outer.y + t,
+        (outer.width - l - r).max(0.),
+        (outer.height - t - b).max(0.),
+    );
+    (rect.width > 0. && rect.height > 0.).then(|| {
+        shape(
+            rect,
+            [
+                ((radius[0].0 - l).max(0.), (radius[0].1 - t).max(0.)),
+                ((radius[1].0 - r).max(0.), (radius[1].1 - t).max(0.)),
+                ((radius[2].0 - r).max(0.), (radius[2].1 - b).max(0.)),
+                ((radius[3].0 - l).max(0.), (radius[3].1 - b).max(0.)),
+            ],
+        )
+    })
+}
 /// A border of CSS's `double`, `groove`, `ridge`, `inset` or `outset` style
 /// (`relief`) in shades of `color`, round `outer` (its corners `radius`,
 /// on the curve `shape` draws), `widths` (top, right, bottom, left) wide, as
@@ -2489,5 +2601,78 @@ mod spaced_tests {
         );
         let tall = spaced(&piece, (6., 6.), (6.25, 6.), 2.).unwrap().unwrap();
         assert_eq!((tall.width(), tall.height()), (13, 12), "13 pixels at 2x");
+    }
+}
+#[cfg(test)]
+mod bleed_tests {
+    use super::canvas_on;
+    use std::sync::Arc;
+    use zgx::{
+        canvas::GradientStop,
+        decoration::{Background, CornerCurve, Decoration},
+        scene::{Color, QuadStyle},
+    };
+    /// A 160 by 45 box rounded 22 with a border of `border` 12 wide over a
+    /// gradient from green at the top to near black, at 1x: per row of its
+    /// top left corner, the colour (straight) of its partly covered pixels
+    /// on the box's edge against the border's own in the middle of the row.
+    fn corner_edge(border: Color) -> Vec<(i32, i32)> {
+        let stops = vec![
+            GradientStop {
+                offset: 0.,
+                color: Color(34, 197, 94, 255),
+            },
+            GradientStop {
+                offset: 1.,
+                color: Color(17, 24, 39, 255),
+            },
+        ];
+        let style = QuadStyle {
+            radius: 22.,
+            border_width: 12.,
+            border_color: border,
+            decoration: Some(Arc::new(Decoration {
+                background: Some(Background::Linear {
+                    angle: std::f32::consts::FRAC_PI_2,
+                    stops: stops.into(),
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let canvas = canvas_on(&style, CornerCurve::Circular, 160., 45., 1., None, None).unwrap();
+        let image = crate::canvas::rasterize(&canvas, 160., 45., 1.).unwrap();
+        let at = |x: usize, y: usize| {
+            let i = (y * 160 + x) * 4;
+            let p = &image.pixels()[i..i + 4];
+            (i32::from(p[1]), i32::from(p[3]))
+        };
+        let mut seen = Vec::new();
+        for y in 0..12 {
+            let (ring, _) = at(40, y);
+            for x in 0..22 {
+                let (green, alpha) = at(x, y);
+                if (40..215).contains(&alpha) && (x + y) < 22 {
+                    seen.push((green, ring));
+                }
+            }
+        }
+        seen
+    }
+    /// A border round a rounded box cuts the background at the box's edge
+    /// once, as Chrome's does: none of the gradient shows past the border's
+    /// edge, which is the border's colour, only partly covering, there.
+    #[test]
+    fn a_rounded_border_cuts_its_background_once() {
+        for border in [Color(255, 255, 255, 120), Color(37, 99, 235, 255)] {
+            let seen = corner_edge(border);
+            assert!(seen.len() > 6, "{border:?}: {seen:?}");
+            for (green, ring) in seen {
+                assert!(
+                    (green - ring).abs() <= 3,
+                    "{border:?}: the edge {green} not the border's {ring}"
+                );
+            }
+        }
     }
 }

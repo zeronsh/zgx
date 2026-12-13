@@ -110,10 +110,11 @@ def per_chunk(binary, sections, scratch):
     return tuple((y - x) // (many - few) for x, y in zip(a, b))
 
 
-def measure_all(binary, scratch, jobs=1):
+def measure_all(binary, scratch, jobs=1, runs=None):
     """Run all `(sections, chunks)` pairs, up to `jobs` in parallel (largest
     first so the slowest callgrind run starts immediately), returning
-    `(whole, own)` per-chunk tuples in `SIZES` order."""
+    `(whole, own)` per-chunk tuples in `SIZES` order. `runs`, a dict, gets
+    each run's `(whole, own)` by `(sections, chunks)`."""
     few, many = CHUNKS
     tasks = [(s, c) for s in reversed(SIZES) for c in (many, few)]
     jobs = max(1, min(jobs, len(tasks)))
@@ -123,7 +124,20 @@ def measure_all(binary, scratch, jobs=1):
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
             futures = {task: pool.submit(total, binary, task[0], task[1], scratch) for task in tasks}
             raw = {task: fut.result() for task, fut in futures.items()}
+    if runs is not None:
+        runs.update(raw)
     return [tuple((y - x) // (many - few) for x, y in zip(raw[(s, few)], raw[(s, many)])) for s in SIZES]
+
+
+def uncounted(own, runs):
+    """What `main` says when a chunk counted nothing of zgx's own (or less):
+    each size's per-chunk cost and the runs it came from."""
+    lines = ["A streamed Markdown chunk wasn't counted: zgx's own instructions per chunk "
+             + ', '.join(f'{c:,} at {s}' for s, c in zip(SIZES, own)) + '.', '',
+             '| sections | chunks | whole | own |', '|---|---|---|---|']
+    for (sections, chunks), (whole, mine) in sorted(runs.items()):
+        lines.append(f'| {sections} | {chunks} | {whole:,} | {mine:,} |')
+    return '\n'.join(lines)
 
 
 def main():
@@ -139,9 +153,19 @@ def main():
     args = parser.parse_args()
     target = pathlib.Path(os.environ.get('ZGX_GATE_TARGET', ROOT / 'target' / 'flat-chunks'))
     binary = build(target)
+    runs = {}
     with tempfile.TemporaryDirectory() as scratch:
-        chunks = measure_all(binary, pathlib.Path(scratch), jobs=args.jobs)
+        chunks = measure_all(binary, pathlib.Path(scratch), jobs=args.jobs, runs=runs)
     whole, own = [c[0] for c in chunks], [c[1] for c in chunks]
+    if min(own) <= 0:
+        # A chunk that costs nothing of zgx's own wasn't counted: say which
+        # runs, rather than divide by it.
+        text = uncounted(own, runs)
+        print(text)
+        if args.markdown:
+            with args.markdown.open('a') as summary:
+                summary.write('### Streamed Markdown, per chunk\n\n' + text + '\n')
+        sys.exit(0 if args.report else 1)
     growth = own[-1] / own[0]
     lines = ['| sections | ' + ' | '.join(str(s) for s in SIZES) + ' |',
              '|---|' + '---|' * len(SIZES),

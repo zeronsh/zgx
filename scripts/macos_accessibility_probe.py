@@ -39,7 +39,11 @@ def walk(node):
 
 
 def named(tree, role, prefix):
-    return [n for n in walk(tree) if n.get('role') == role and n.get('title', '').startswith(prefix)]
+    """The `role` elements whose name starts with `prefix`: AXTitle, or
+    AXDescription where AppKit names a control of the kind by its label (a
+    slider, stepper or pop-up), as VoiceOver reads either."""
+    return [n for n in walk(tree) if n.get('role') == role
+            and (n.get('title') or n.get('description') or '').startswith(prefix)]
 
 
 def read_tree(reader, app, ready, timeout=30):

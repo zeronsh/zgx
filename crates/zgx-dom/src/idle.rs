@@ -117,8 +117,10 @@ fn fire() {
         zgx::idle::trim(runtime);
     }
     TRIMS.with(|trims| trims.set(trims.get() + 1));
-    // What it freed (nodes a collection let go of) leaves the DOM now.
+    // What it freed (nodes a collection let go of) leaves the DOM now, and
+    // the images nothing left shows with it.
     crate::mount::flush();
+    crate::ops::release_css_images();
     TRIM.with(|trim| trim.trimming.set(false));
 }
 
