@@ -24,9 +24,10 @@ fn a_word_wider_than_its_line_runs_out_of_it_whole() {
             features: FontFeatures::default().with_keep_words(keep_words),
             ..Default::default()
         };
-        let (places, ..) =
-            zgx_gpu::plain_glyph_places(&mut fonts, &mut cache, &text, 13., &font, 120., 100., 1.)
-                .expect("plain text");
+        let (places, ..) = zgx_gpu::plain_glyph_places(
+            &mut fonts, &mut cache, &text, 13., &font, 120., 100., 1., 0.,
+        )
+        .expect("plain text");
         let (first, last) = (places[0].2, places[word - 1].2);
         let after = places[word].2;
         if keep_words {
