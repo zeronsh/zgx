@@ -229,6 +229,22 @@ fn grid_template(output: &mut t::Style, template: &crate::grid_tracks::GridTempl
             })
             .collect();
     }
+    // Their sizes alone: CSS takes no repeat or names there.
+    let sizes = |tracks: &crate::grid_tracks::GridTracks| {
+        let mut sizes = Vec::new();
+        for track in self::tracks(tracks) {
+            if let t::GridTemplateComponent::Single(size) = track {
+                sizes.push(size);
+            }
+        }
+        sizes
+    };
+    if let Some(columns) = &template.auto_columns {
+        output.grid_auto_columns = sizes(columns);
+    }
+    if let Some(rows) = &template.auto_rows {
+        output.grid_auto_rows = sizes(rows);
+    }
     if let Some(flow) = template.flow {
         output.grid_auto_flow = match flow {
             GridFlow::Row => t::GridAutoFlow::Row,
