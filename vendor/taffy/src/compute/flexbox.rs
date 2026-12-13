@@ -238,6 +238,7 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
     // zgx: whether any item has an aspect ratio (`cross_through_ratio`).
     let mut any_aspect_ratio = false;
     let mut flex_items = generate_anonymous_flex_items(tree, node, &constants, &mut any_aspect_ratio);
+    let in_flow = flex_items.len();
 
     // 9.2. Line Length Determination
 
@@ -375,7 +376,12 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
 
     // Before returning we perform absolute layout on all absolutely positioned children
     debug_log!("perform_absolute_layout_on_absolute_children");
-    let absolute_content_size = perform_absolute_layout_on_absolute_children(tree, node, &constants);
+    // zgx: only a container with children out of its lines (absolute, or
+    // hidden) has any to place there; the rest skip the call.
+    let absolute_content_size = match in_flow < tree.child_count(node) {
+        true => perform_absolute_layout_on_absolute_children(tree, node, &constants),
+        false => Size::ZERO,
+    };
 
     debug_log!("hidden_layout");
     let len = tree.child_count(node);
@@ -2195,8 +2201,8 @@ fn final_layout_pass(
 
 /// Perform absolute layout on all absolutely positioned children.
 // zgx: out of line (upstream inlined it into `compute_preliminary`, its one
-// caller): it runs once a layout, and its absolute boxes' rules weighed on
-// every flex container's layout, absolute children or not.
+// caller), and called only for a container with absolute or hidden children:
+// its absolute boxes' rules weighed on every flex container's layout.
 #[inline(never)]
 fn perform_absolute_layout_on_absolute_children(
     tree: &mut impl LayoutFlexboxContainer,
