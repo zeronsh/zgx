@@ -101,6 +101,8 @@ selection_props_mount :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
 	rows := Rows{{"one", "two"}}
+	wash := ui.state(int(-1))
+	defer ui.release_state(wash)
 	ui.mount(h, ui.column({
 		ui.selectable(),
 		ui.selection_color(ui.rgba(0x3b82f640)),
@@ -109,10 +111,15 @@ selection_props_mount :: proc(t: ^testing.T) {
 		ui.row_text(row_name, &rows),
 		ui.text({"pick me"}),
 		ui.column({ui.selectable(false), ui.selection_color(.Accent), ui.text({"not me"})}),
+		// Followed: 0xRRGGBBAA, below 0 the theme's.
+		ui.column({ui.selection_color(wash), ui.selected_text_color(wash), ui.text({"followed"})}),
 		ui.list({count = 2, height = 20, offset = ui.scroll(0), row = named_row, data = &rows}, {ui.h(100), ui.row_text(row_name, &rows)}),
 	}))
 	testing.expect(t, ui.has_text(h, "pick me") && ui.has_text(h, "not me"))
 	testing.expect(t, ui.has_text(h, "two"))
+	ui.set(wash, 0x3b82f640)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "followed"))
 }
 
 @(test)
