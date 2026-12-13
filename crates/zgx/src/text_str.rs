@@ -19,14 +19,12 @@ const INLINE: usize = 3 * size_of::<usize>() - 2;
 /// (`From`). Two of one allocation or of one short text are equal by their
 /// words, without reading the text.
 #[doc(hidden)]
-#[derive(Clone)]
 pub struct TextStr(Repr);
 
 /// Every byte is set (`_pad` is zeros, a short text's unused bytes too), so
 /// a text's three words are read as they are (`words`): equal words, equal
 /// texts. A shared text is an `Arc<str>` as it is: cloned and dropped as
 /// one, in place.
-#[derive(Clone)]
 #[repr(u8)]
 enum Repr {
     Inline { len: u8, bytes: [u8; INLINE] },
@@ -95,6 +93,19 @@ impl TextStr {
     #[inline]
     pub fn ptr_eq(&self, other: &Self) -> bool {
         self.words() == other.words()
+    }
+}
+
+impl Clone for TextStr {
+    /// A shared text's count, and its three words.
+    #[inline]
+    fn clone(&self) -> Self {
+        if let Repr::Shared { text, .. } = &self.0 {
+            std::mem::forget(Arc::clone(text));
+        }
+        // SAFETY: a short text's words are it; a shared text's are its
+        // `Arc`, counted above.
+        unsafe { std::ptr::read(self) }
     }
 }
 
