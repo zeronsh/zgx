@@ -563,9 +563,6 @@ impl Semantics {
             return;
         }
         if let Some(entry) = self.nodes.get_mut(&id) {
-            // Kept to compare: a label moved in is shared once, not copied
-            // at every update.
-            entry.node.label.share();
             let before = entry.node.clone();
             let update = SemanticUpdate {
                 entry,

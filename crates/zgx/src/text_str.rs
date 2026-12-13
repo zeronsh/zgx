@@ -10,10 +10,9 @@ const PAD: usize = size_of::<usize>() - 1;
 const INLINE: usize = 3 * size_of::<usize>() - 2;
 
 /// Text as a node holds it: in itself when short (a label, a time, a
-/// count), a program's literal as it is, or a long `String` as it was made
-/// (shared once cloned). As large as a `String`, and cloned without
-/// allocating but for that first clone: a text node's scene entry and its
-/// accessible name are one text, where each was a copy of its own.
+/// count), a program's literal as it is, or shared when long. As large as
+/// a `String`, and cloned without allocating: a text node's scene entry and
+/// its accessible name are one text, where each was a copy of its own.
 ///
 /// It reads as a `str` (`Deref`), and is made from what a `String` is
 /// (`From`). Two of one allocation, literal or short text are equal by
@@ -33,12 +32,8 @@ enum Repr {
     },
     Static {
         _pad: [u8; PAD],
+        #[expect(dead_code, reason = "read as a pointer (`as_str`)")]
         text: &'static str,
-    },
-    /// A long `String`'s allocation, moved in: never copied until cloned.
-    Owned {
-        _pad: [u8; PAD],
-        text: Box<str>,
     },
     /// An `Arc<str>`'s text (`Arc::into_raw`), one count of it held.
     Shared {
@@ -93,18 +88,23 @@ impl TextStr {
         })
     }
 
-    /// The text.
+    /// The text: a short text's bytes, or a pointer's (one branch).
     #[inline]
     pub fn as_str(&self) -> &str {
-        match &self.0 {
+        if let Repr::Inline { len, bytes } = &self.0 {
             // SAFETY: made from a `str`'s first `len` bytes.
-            Repr::Inline { len, bytes } => unsafe {
+            return unsafe {
                 std::str::from_utf8_unchecked(bytes.get_unchecked(..usize::from(*len)))
-            },
-            Repr::Static { text, .. } => text,
-            Repr::Owned { text, .. } => text,
-            // SAFETY: a count of the `Arc` is held.
-            Repr::Shared { text, .. } => unsafe { text.as_ref() },
+            };
+        }
+        // SAFETY: a literal's or a shared text's pointer (a count of it
+        // held), a word in for both (`repr(u8)`: the kind, `_pad`, then it).
+        unsafe {
+            &*std::ptr::read(
+                (self as *const Self)
+                    .byte_add(size_of::<usize>())
+                    .cast::<*const str>(),
+            )
         }
     }
 
@@ -121,7 +121,6 @@ impl TextStr {
     pub fn heap_bytes(&self) -> usize {
         match &self.0 {
             Repr::Shared { .. } => self.len() + 2 * size_of::<usize>(),
-            Repr::Owned { text, .. } => text.len(),
             _ => 0,
         }
     }
@@ -143,40 +142,14 @@ impl TextStr {
             _ => self.as_str() == other.as_str(),
         }
     }
-
-    /// A long `String`'s text moved into a shared allocation, where it is
-    /// to be cloned again and again: each clone a count, not a copy.
-    #[inline]
-    pub(crate) fn share(&mut self) {
-        if let Repr::Owned { text, .. } = &self.0 {
-            *self = Self::shared(Arc::from(&**text));
-        }
-    }
-
-    /// Its allocation, taken out of a text that is then not dropped.
-    fn into_owned(self) -> Result<Box<str>, Self> {
-        if !matches!(self.0, Repr::Owned { .. }) {
-            return Err(self);
-        }
-        let this = ManuallyDrop::new(self);
-        let Repr::Owned { text, .. } = &this.0 else {
-            unreachable!()
-        };
-        // SAFETY: moved out of what is never dropped.
-        Ok(unsafe { std::ptr::read(text) })
-    }
 }
 
 impl Clone for TextStr {
     #[inline]
     fn clone(&self) -> Self {
-        match &self.0 {
+        if let Repr::Shared { text, .. } = self.0 {
             // SAFETY: a count held is one more to hold.
-            Repr::Shared { text, .. } => unsafe {
-                Arc::increment_strong_count(text.as_ptr().cast_const());
-            },
-            Repr::Owned { text, .. } => return Self::shared(Arc::from(&**text)),
-            _ => {}
+            unsafe { Arc::increment_strong_count(text.as_ptr().cast_const()) };
         }
         // SAFETY: a short text, a literal, or a shared text counted above:
         // their words are the copy.
@@ -304,13 +277,13 @@ impl From<&String> for TextStr {
     }
 }
 impl From<String> for TextStr {
-    /// Short text copied in (the `String` freed), long text's allocation
-    /// moved in.
+    /// Short text copied in, long text into a shared allocation (as
+    /// `Arc<str>` is made from a `String`).
     #[inline]
     fn from(text: String) -> Self {
         match Self::inline(&text) {
             Some(inline) => inline,
-            None => text.into_boxed_str().into(),
+            None => Self::shared(Arc::from(text)),
         }
     }
 }
@@ -318,10 +291,7 @@ impl From<Box<str>> for TextStr {
     fn from(text: Box<str>) -> Self {
         match Self::inline(&text) {
             Some(inline) => inline,
-            None => Self(Repr::Owned {
-                _pad: [0; PAD],
-                text,
-            }),
+            None => Self::shared(Arc::from(text)),
         }
     }
 }
@@ -355,15 +325,12 @@ impl From<&TextStr> for TextStr {
 }
 impl From<TextStr> for Box<str> {
     fn from(text: TextStr) -> Self {
-        match text.into_owned() {
-            Ok(owned) => owned,
-            Err(text) => Box::from(text.as_str()),
-        }
+        Box::from(text.as_str())
     }
 }
 impl From<TextStr> for String {
     fn from(text: TextStr) -> Self {
-        Box::<str>::from(text).into()
+        text.as_str().to_owned()
     }
 }
 impl From<&TextStr> for String {
@@ -373,10 +340,7 @@ impl From<&TextStr> for String {
 }
 impl From<TextStr> for Arc<str> {
     fn from(text: TextStr) -> Self {
-        let text = match text.into_owned() {
-            Ok(owned) => return Arc::from(owned),
-            Err(text) => ManuallyDrop::new(text),
-        };
+        let text = ManuallyDrop::new(text);
         match &text.0 {
             // SAFETY: its count, moved out of what is never dropped.
             Repr::Shared { text, .. } => unsafe { Arc::from_raw(text.as_ptr().cast_const()) },
@@ -404,18 +368,8 @@ mod tests {
                 "{len}"
             );
         }
-        let long = "a String's text, too long to be held in itself".to_string();
-        let at = long.as_ptr();
-        let moved = TextStr::from(long);
-        assert_eq!(moved.as_ptr(), at, "moved in, not copied");
-        let mut again = TextStr::from(String::from(&*moved));
-        again.share();
-        assert!(again.clone().ptr_eq(&again), "shared: cloned as a count");
-        let shared = moved.clone();
-        assert!(shared.clone().ptr_eq(&shared));
-        assert_eq!(shared, moved);
-        let back = String::from(moved);
-        assert_eq!(back.as_ptr(), at, "moved back out");
+        let shared = TextStr::from("a String's text, too long to be held in itself".to_string());
+        assert!(shared.clone().ptr_eq(&shared), "cloned as a count");
         let literal = "a literal, kept as it is: never copied";
         assert!(TextStr::from_static(literal).ptr_eq(&TextStr::from_static(literal)));
     }
