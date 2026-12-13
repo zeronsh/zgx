@@ -229,9 +229,10 @@ impl Key {
         Self::hash_span(&mut hasher, &(0..text.len()), font, font_size, (0., 0.));
         hasher.finish()
     }
-    /// Whether this is plain text's key (`plain_hash`).
-    fn is_plain(&self, text: &str, font_size: f32, font: &FontStyle) -> bool {
-        self.caret_row && *self.text == *text && self.plain_at(text.len(), font_size, font)
+    /// Whether this is plain text's key (`plain_hash`): its text one
+    /// allocation or short text with `text`'s, without reading either.
+    fn is_plain(&self, text: &zgx::TextStr, font_size: f32, font: &FontStyle) -> bool {
+        self.caret_row && self.text == *text && self.plain_at(text.len(), font_size, font)
     }
     /// Whether this is a plain key for a text `len` bytes long at this size
     /// and font, whatever its text.
