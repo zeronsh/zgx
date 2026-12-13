@@ -11715,9 +11715,10 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
                 if !assistive.get() {
                     return;
                 }
+                // The label alone, compared in place: not the node copied
+                // to compare (`update`), as a row's changes every scroll.
                 let label = label();
-                tree.borrow_mut()
-                    .update(root, |node| node.label = label.into());
+                tree.borrow_mut().set_label(root, &label);
             });
         }
     }
