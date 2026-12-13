@@ -353,11 +353,12 @@ underlines :: proc(f: proc(ranges: ^[dynamic]Underline, data: rawptr), data: raw
 // A search's matches in a text area's text marked as `query` changes: its
 // case matched unless `match_case` (or its state) says not, at most `limit`
 // (below 0, all), the `current`th (from 1; 0 none) in `current_color` (the
-// theme's warning colour), the rest in `color` (its selection colour).
+// theme's warning colour), the rest in `color` (its selection colour). A
+// colour's `Int` state (`0xRRGGBBAA`, below 0 the theme's) is followed.
 find_matches :: proc(query: Str, match_case: union {
 		bool,
 		Bool,
-	} = true, current: Int = nil, limit := -1, color: Text_Color = nil, current_color: Text_Color = nil) -> Group {
+	} = true, current: Int = nil, limit := -1, color: Find_Color = nil, current_color: Find_Color = nil) -> Group {
 	b := builder()
 	start := u32(len(b.staged))
 	append(&b.staged, Raw_Prop{prop = in_editing(EXTRA_FIND_QUERY), tag = TAG_STATE_STR, a = u64(uintptr(query))})
@@ -366,12 +367,27 @@ find_matches :: proc(query: Str, match_case: union {
 		append(&b.staged, Raw_Prop{prop = in_editing(EXTRA_FIND_CURRENT), tag = TAG_STATE_INT, a = u64(uintptr(current))})
 	}
 	append(&b.staged, Raw_Prop{prop = in_editing(EXTRA_FIND_LIMIT), tag = TAG_NUM, a = transmute(u64)f64(limit)})
-	for c, i in ([2]Text_Color{color, current_color}) {
-		if c == nil {continue}
-		tag, word := text_color_raw(c)
-		append(&b.staged, Raw_Prop{prop = i == 0 ? in_editing(EXTRA_FIND_COLOR) : in_editing(EXTRA_FIND_CURRENT_COLOR), tag = tag, word = word})
+	for c, i in ([2]Find_Color{color, current_color}) {
+		prop := i == 0 ? in_editing(EXTRA_FIND_COLOR) : in_editing(EXTRA_FIND_CURRENT_COLOR)
+		switch v in c {
+		case Rgba:
+			append(&b.staged, Raw_Prop(editing_color(prop, v)))
+		case Color_Token:
+			append(&b.staged, Raw_Prop(editing_color(prop, v)))
+		case Token:
+			append(&b.staged, Raw_Prop(editing_color(prop, v)))
+		case Int:
+			append(&b.staged, Raw_Prop(editing_color(prop, v)))
+		}
 	}
 	return {start, u32(len(b.staged)) - start}
+}
+// A find match's colour: fixed, the theme's, or an `Int` state's followed.
+Find_Color :: union {
+	Rgba,
+	Color_Token,
+	Token,
+	Int,
 }
 
 // Room around a line of a text area: points before, above and below it;
