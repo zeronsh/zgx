@@ -10802,8 +10802,6 @@ fn align(v: &str) -> Align {
     }
 }
 
-/// A grid's tracks, areas or flow, an item's area or lines, or `display`,
-/// checked as they came in (`node::lit`).
 /// Every auto track `size` points. Out of line, as an arm of `apply` that
 /// holds `s` across a call of its own (the text made here) made every prop's
 /// apply keep `s` in a saved register.
@@ -10812,6 +10810,19 @@ fn align(v: &str) -> Align {
 fn auto_tracks<S: Styled>(s: S, prop: Prop, size: f32) -> S {
     track_list(s, prop, &size.max(0.).to_string())
 }
+/// Out of line, as an arm of `apply` that holds `s` across a call of its own
+/// (the text's comparison) made every prop's apply keep `s` in a saved
+/// register.
+#[cold]
+#[inline(never)]
+fn box_sizing<S: Styled>(s: S, value: &str) -> S {
+    s.box_sizing(match value {
+        "content-box" => zgx::layout::BoxSizing::ContentBox,
+        _ => zgx::layout::BoxSizing::BorderBox,
+    })
+}
+/// A grid's tracks, areas or flow, an item's area or lines, or `display`,
+/// checked as they came in (`node::lit`).
 #[cold]
 #[inline(never)]
 fn grid_text<S: Styled>(s: S, prop: Prop, text: &str) -> S {
@@ -10963,6 +10974,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (WFull, Lit::Bool(true)) => s.w_full(),
         (HFull, Lit::Bool(true)) => s.h_full(),
         (Aspect, Lit::Num(v)) => s.aspect_ratio(*v),
+        (BoxSizing, Lit::Str(v)) => box_sizing(s, v),
         (Absolute, Lit::Bool(true)) => s.absolute(),
         (Relative, Lit::Bool(true)) => s.relative(),
         (Gap, Lit::Num(v)) => s.gap(*v),

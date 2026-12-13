@@ -836,6 +836,9 @@ pub(crate) struct ColdStyles {
     pub(crate) border_image_css: crate::decoration::CssBorderImage,
     /// `Styled::display_contents`.
     pub(crate) display_contents: bool,
+    /// `Styled::box_sizing`: here, where a byte of the last word was free;
+    /// in `RareStyles` it took a word more of every one.
+    pub(crate) box_sizing: Option<crate::layout::BoxSizing>,
     /// `Styled::sticky_top`.
     pub(crate) sticky_top: Option<f32>,
     /// `Styled::object_position`.
@@ -1155,6 +1158,9 @@ impl RareStyles {
             image.width = theirs_image.width.or(image.width);
             image.repeat = theirs_image.repeat.or(image.repeat);
             mine.display_contents |= theirs.display_contents;
+            if theirs.box_sizing.is_some() {
+                mine.box_sizing = theirs.box_sizing;
+            }
             if let Some(template) = &theirs.grid_template {
                 match &mut mine.grid_template {
                     Some(mine) => {
@@ -1738,6 +1744,19 @@ pub trait Styled: Sized {
     /// `aspect-ratio`).
     fn aspect_ratio(mut self, value: f32) -> Self {
         self.styles_mut().layout_options_mut().aspect_ratio = Some(value);
+        self
+    }
+    /// What its width and height measure: the whole box (zgx's), or its
+    /// content alone, its padding and border outside them (CSS
+    /// `box-sizing`). Sizes in points: percentages measure the whole box
+    /// either way.
+    #[doc(hidden)]
+    fn box_sizing(mut self, value: crate::layout::BoxSizing) -> Self {
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .box_sizing = Some(value);
         self
     }
     /// Paint and hit it by `z` among its siblings, higher over lower (`0`, as
