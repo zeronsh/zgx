@@ -33,7 +33,7 @@ fn a_tab_skips_a_stop_nearer_than_half_a_space() {
     ] {
         let text: Arc<str> = text.into();
         let (places, ..) = zgx_gpu::plain_glyph_places(
-            &mut fonts, &mut cache, &text, 13., &font, 1_000., 100., 1.,
+            &mut fonts, &mut cache, &text, 13., &font, 1_000., 100., 1., 0.,
         )
         .expect("plain text");
         let last = text.rsplit('\t').next().unwrap().chars().count();
@@ -56,9 +56,10 @@ fn a_tracked_fonts_stops_take_its_untracked_space() {
     let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
     let font = FontStyle::default();
     let text: Arc<str> = "\tIndented\tby tabs".into();
-    let (places, ..) =
-        zgx_gpu::plain_glyph_places(&mut fonts, &mut cache, &text, 13., &font, 1_000., 100., 2.)
-            .expect("plain text");
+    let (places, ..) = zgx_gpu::plain_glyph_places(
+        &mut fonts, &mut cache, &text, 13., &font, 1_000., 100., 2., 0.,
+    )
+    .expect("plain text");
     // The pen's x at "Indented" and at "by" in device pixels, as Chrome
     // draws them at 2x (pens snap to whole ones).
     for (index, x) in [(1, 58.5), (10, 175.5)] {
