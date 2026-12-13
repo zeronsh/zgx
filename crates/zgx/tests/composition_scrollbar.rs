@@ -46,11 +46,12 @@ fn scrollbar_track_paging_thumb_capture_resize_and_cancel() {
     let bounds = ui.scene.borrow().bounds(bar);
     // At its padding box's right edge, as CSS puts a scroll container's,
     // its padding scrolling with its content, in the platform's track:
-    // zgx's 8, and Windows' and GNOME's 12.
+    // zgx's 11 (its thumb 2 in from the edge, as Chrome's on macOS), and
+    // Windows' and GNOME's 12.
     let track = if cfg!(any(windows, target_os = "linux")) {
         12.
     } else {
-        8.
+        11.
     };
     assert_eq!(
         (bounds.x, bounds.y, bounds.width, bounds.height),
