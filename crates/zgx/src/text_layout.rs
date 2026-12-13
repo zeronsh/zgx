@@ -293,6 +293,34 @@ impl FontFeatures {
         let others = others.filter(|(tag, _)| *tag != Self::HYPHENS);
         Self::settled(others.chain(hyphens.then_some((Self::HYPHENS, 1))))
     }
+    /// zgx's own tag for a text whose paragraphs run right to left
+    /// (`_rtl`, never given to a font, as `HYPHENS`): its node's direction
+    /// (`Scene::set_direction`), which the shaper takes as each paragraph's
+    /// own, where it would take its first strong letter's: English in a
+    /// right-to-left box ends in its full stop on the left, as CSS's
+    /// `direction: rtl` draws it. The scene sets it (`Scene::set_font`).
+    #[doc(hidden)]
+    pub const RTL: [u8; 4] = *b"_rtl";
+    /// Whether these say the text's paragraphs run right to left (`RTL`).
+    #[doc(hidden)]
+    pub fn rtl(&self) -> bool {
+        self.settings()
+            .iter()
+            .any(|(tag, value)| *tag == Self::RTL && *value != 0)
+    }
+    /// These features, saying the text's paragraphs run right to left or
+    /// not (`RTL`).
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn with_rtl(&self, rtl: bool) -> Self {
+        if self.rtl() == rtl {
+            return self.clone();
+        }
+        let others = self.settings().iter().copied();
+        let others = others.filter(|(tag, _)| *tag != Self::RTL);
+        Self::settled(others.chain(rtl.then_some((Self::RTL, 1))))
+    }
     /// zgx's own tag for the language a text's Han characters are in
     /// (`_han`, never given to a font, as `HYPHENS`): its `lang`'s
     /// (`Styled::lang`), which the shaper takes their fallback fonts by.

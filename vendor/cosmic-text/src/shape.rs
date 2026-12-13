@@ -494,6 +494,15 @@ fn line_kind(attrs_list: &AttrsList, line: &str) -> LineKind {
     }
 }
 
+/// zgx: whether `attrs_list` says its paragraphs run right to left
+/// (`FontFeatures::RTL`): a look at whether its features hold any, for most
+/// text, which holds none.
+#[inline(always)]
+fn paragraph_rtl(attrs_list: &AttrsList) -> bool {
+    let features = &attrs_list.defaults_owned().font_features;
+    !features.features.is_empty() && features.rtl()
+}
+
 /// zgx: `classify` found what may need the bidi analysis.
 const MAY_RTL: u8 = 1;
 /// zgx: `classify` found what may be kana or hangul (`han_hint`).
@@ -2796,10 +2805,12 @@ impl ShapeLine {
         // paragraph at one level, as the bidi analysis would find: one span.
         // Any other line goes apart (`build_mixed`), so ASCII's path has
         // none of the analysis or what else a line beyond it may need.
+        // A paragraph said to run right to left (`FontFeatures::RTL`) is
+        // the analysis's too, ASCII or not.
         let simple = line
             .bytes()
             .all(|b| b.is_ascii() && !matches!(b, b'\n' | b'\r' | 0x1C..=0x1E));
-        if simple {
+        if simple && !paragraph_rtl(attrs_list) {
             self.build_spans(font_system, line, attrs_list, shaping, tab_width, None);
         } else {
             self.build_mixed(font_system, line, attrs_list, shaping, tab_width);
@@ -2818,13 +2829,17 @@ impl ShapeLine {
         shaping: Shaping,
         tab_width: u16,
     ) {
+        // Its paragraphs' level where the text says it (`FontFeatures::RTL`),
+        // else each one's first strong letter's.
+        let rtl = paragraph_rtl(attrs_list);
         match line_kind(attrs_list, line) {
             LineKind::Hinted => self.build_hinted(font_system, line, attrs_list, shaping, tab_width),
-            LineKind::LeftToRight => {
+            LineKind::LeftToRight if !rtl => {
                 self.build_spans(font_system, line, attrs_list, shaping, tab_width, None);
             }
-            LineKind::Bidi => {
-                let bidi = unicode_bidi::BidiInfo::new(line, None);
+            _ => {
+                let level = rtl.then(unicode_bidi::Level::rtl);
+                let bidi = unicode_bidi::BidiInfo::new(line, level);
                 self.build_spans(font_system, line, attrs_list, shaping, tab_width, Some(bidi));
             }
         }

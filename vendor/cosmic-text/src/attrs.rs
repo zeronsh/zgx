@@ -195,6 +195,13 @@ impl FontFeatures {
     /// (`said_language`). As `HAN`, no font has it.
     pub const HAN_HINTED: FeatureTag = FeatureTag::new(b"_hhn");
 
+    /// zgx: the text's paragraphs run right to left, whatever their letters
+    /// (CSS's `direction: rtl`): the bidi analysis takes that as each
+    /// paragraph's level (`ShapeLine::build`), where it would take its first
+    /// strong letter's, so English in a right-to-left box ends in its full
+    /// stop on the left, as a browser draws it. As `HYPHENS`, no font has it.
+    pub const RTL: FeatureTag = FeatureTag::new(b"_rtl");
+
     pub const fn new() -> Self {
         Self {
             features: Vec::new(),
@@ -218,6 +225,11 @@ impl FontFeatures {
             true => 0,
             false => self.han(),
         }
+    }
+
+    /// zgx: whether these say their paragraphs run right to left (`RTL`).
+    pub fn rtl(&self) -> bool {
+        (self.features.iter()).any(|feature| feature.tag == Self::RTL && feature.value != 0)
     }
 
     /// zgx: whether these ask for hyphenation (`HYPHENS`).

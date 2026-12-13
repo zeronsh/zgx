@@ -7103,9 +7103,13 @@ impl Scene {
             let given = self.style(id);
             self.restyle(id, given, true);
         }
-        if turned && let Some(logical) = self.node(id).align_logical {
+        // Its alignment and its paragraphs' direction follow (`set_font`).
+        if turned {
             let mut font = self.node(id).font.clone();
-            font.align = logical;
+            if let Some(logical) = self.node(id).align_logical {
+                font.align = logical;
+            }
+            font.features = font.features.with_rtl(rtl);
             self.set_font(id, font);
         }
         self.damage_subtree(id);
@@ -8191,12 +8195,8 @@ impl Scene {
     pub(crate) fn set_font_from(&mut self, id: NodeId, font: &crate::text_layout::FontStyle) {
         use crate::text_layout::TextAlign;
         let node = self.node(id);
-        let kept = (1..=1000).contains(&font.weight)
-            && match font.align {
-                TextAlign::Start => !node.rtl,
-                TextAlign::End => false,
-                _ => true,
-            };
+        // (A right-to-left node's font takes its direction: `set_font`.)
+        let kept = !node.rtl && (1..=1000).contains(&font.weight) && font.align != TextAlign::End;
         if !kept {
             return self.set_font(id, font.clone());
         }
@@ -8217,13 +8217,12 @@ impl Scene {
         // natural alignment); `End` is the right then.
         use crate::text_layout::TextAlign;
         let logical = matches!(font.align, TextAlign::Start | TextAlign::End).then_some(font.align);
-        let rtl = self.node(id).rtl;
-        font.align = match font.align {
-            TextAlign::Start if rtl => TextAlign::Right,
-            TextAlign::End if rtl => TextAlign::Left,
-            TextAlign::End => TextAlign::Right,
-            other => other,
-        };
+        if self.node(id).rtl {
+            return self.set_font_rtl(id, font, logical);
+        }
+        if font.align == TextAlign::End {
+            font.align = TextAlign::Right;
+        }
         if self.node(id).font == font && self.node(id).align_logical == logical {
             return;
         }
@@ -8232,6 +8231,33 @@ impl Scene {
         // (`LineHeight::normal_at`): looked at only for a font that changed
         // (a text that took one compares unequal until it has taken it
         // again). Most text is in a scene that says no language, at 1x.
+        if self.adjusts_fonts {
+            return self.set_font_adjusted(id, font, logical);
+        }
+        self.store_font(id, font, logical);
+    }
+    /// `set_font` on a node that runs right to left: `Start` is the right,
+    /// `End` the left, and its paragraphs run right to left
+    /// (`FontFeatures::RTL`; a node turned back takes it off,
+    /// `refresh_direction`). Out of line, as most text runs left to right.
+    #[cold]
+    #[inline(never)]
+    fn set_font_rtl(
+        &mut self,
+        id: NodeId,
+        mut font: crate::text_layout::FontStyle,
+        logical: Option<crate::text_layout::TextAlign>,
+    ) {
+        use crate::text_layout::TextAlign;
+        font.align = match font.align {
+            TextAlign::Start => TextAlign::Right,
+            TextAlign::End => TextAlign::Left,
+            other => other,
+        };
+        font.features = font.features.with_rtl(true);
+        if self.node(id).font == font && self.node(id).align_logical == logical {
+            return;
+        }
         if self.adjusts_fonts {
             return self.set_font_adjusted(id, font, logical);
         }
