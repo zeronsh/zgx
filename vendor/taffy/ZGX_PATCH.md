@@ -75,10 +75,15 @@ caches as they were.
    from that cross size through the ratio (flexbox 9.2 step 3, rule B: a
    stretched item's cross size is definite there, 9.4 step 11); upstream
    measured it as content, so `aspect-ratio: 2` in a 26-high row was 0
-   wide where Chrome makes it 52. And a min or max size passes through the
-   ratio only to an axis whose preferred size is auto (CSS Sizing 4 §5.2):
+   wide where Chrome makes it 52. And a flex item's min and max sizes hold
+   their own axes: none passes through the ratio to the other as a limit.
    `width: 30px; aspect-ratio: 1; max-height: 20px` was 20 wide, where
-   Chrome keeps it 30 (20 high).
+   Chrome keeps it 30 (20 high), and `flex-grow: 1; aspect-ratio: 3;
+   max-height: 50px` grown to 240 was held to 150, where Chrome gives
+   240x50. Only an automatic main minimum (none named, no set main size,
+   not a scroll container) is the cross minimum through the ratio, held to
+   the main maximum, as CSS's content size suggestion for a box of a ratio
+   (`automatic_min_through_ratio`).
 10. In `src/compute/flexbox.rs`, an item with an aspect ratio and no set
     cross size has its hypothetical cross size from the main size flex gave
     it, through the ratio: exactly that for a replaced element
@@ -94,8 +99,8 @@ layout, measures an automatic minimum only, does not reuse
 constrained-axis cache entries for pinned dimensions, takes a stretched
 item's line size as its hypothetical cross size, refreshes every grid
 item's contribution before sizing its tracks again, sizes a stretched item
-of an aspect ratio from its cross size and keeps a set size from a
-transferred limit, and sizes an item's cross side from its flexed main
+of an aspect ratio from its cross size and passes no limit through a flex
+item's ratio, and sizes an item's cross side from its flexed main
 size through its aspect ratio (the zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
 `viewports_within.rs`, `grid_tracks.rs`'s
