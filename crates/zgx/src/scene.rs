@@ -10179,6 +10179,13 @@ impl Scene {
         }
         self.invalidate(id, COMPOSITE);
     }
+    /// Whether any node is held at its insets from the window (`set_fixed`).
+    #[inline]
+    pub(crate) fn any_fixed(&self) -> bool {
+        self.cold
+            .as_ref()
+            .is_some_and(|cold| !cold.fixed.is_empty())
+    }
     /// Hold `id`, laid out as `absolute`, at its insets from the window
     /// wherever its ancestors are or scroll to (CSS's `position: fixed`;
     /// `place_fixed`), or as laid out with `false`. It paints over its
@@ -10575,15 +10582,26 @@ impl Scene {
     /// over its style's. Such a node has layout options, which a parent lays
     /// it out with taffy for: the parent works these out for taffy from its
     /// children's percentage bases (`rebase`), and measures it at the result.
+    #[inline]
     pub(crate) fn set_size_calcs(
         &mut self,
         id: NodeId,
         sizes: Option<&std::sync::Arc<crate::size_calc::SizeCalcs>>,
     ) {
         let held = self.cold.as_ref().and_then(|cold| cold.size_calcs.get(&id));
-        if held == sizes {
-            return;
+        if held != sizes {
+            self.change_size_calcs(id, sizes);
         }
+    }
+    /// `set_size_calcs` for sizes other than `id` has: out of line, as
+    /// every styled node with rare properties asks and few change them.
+    #[cold]
+    #[inline(never)]
+    fn change_size_calcs(
+        &mut self,
+        id: NodeId,
+        sizes: Option<&std::sync::Arc<crate::size_calc::SizeCalcs>>,
+    ) {
         let maps = self.cold.get_or_insert_default();
         match sizes {
             Some(sizes) => {
