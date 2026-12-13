@@ -691,7 +691,8 @@ fn fluent_parts(
     (length, cross): (f32, f32),
     (shown, total, at): (f32, f32, f32),
 ) -> [f32; 5] {
-    let scale = scale.max(0.01);
+    // Unset (no host gave the window's scale): whole points, as at 1x.
+    let scale = if scale > 0. { scale } else { 1. };
     let px = |points: f32| (points * scale).round();
     let thickness = px(look.track).min(px(cross)).max(0.);
     let thumb = px(look.thumb).min(thickness);
@@ -1518,7 +1519,9 @@ pub(crate) fn mount(
                 scene.set_style(node, fixed(size.0, size.1));
                 let kind = match fluent {
                     Some(_) => {
-                        let scale = scene.pixel_scale().max(0.01);
+                        // Unset: whole points, as `fluent_parts` takes it.
+                        let scale = scene.pixel_scale();
+                        let scale = if scale > 0. { scale } else { 1. };
                         let device = ((size.0 * scale).round(), (size.1 * scale).round());
                         fluent_caret(caret_color, device, toward, scale)
                     }
@@ -1573,6 +1576,15 @@ pub(crate) fn mount(
 #[cfg(test)]
 mod tests {
     use super::{FLUENT, fluent_parts};
+
+    /// No window scale given (a scene no host has set): its parts in whole
+    /// points, as at 1x, not none.
+    #[test]
+    fn fluent_parts_with_no_scale_are_in_points() {
+        let parts = |scale| fluent_parts(&FLUENT, scale, (64., 112.), (64., 400., 0.5));
+        assert_eq!(parts(0.), parts(1.));
+        assert_eq!(parts(0.), [15., 9., 18., 23., 17.]);
+    }
 
     /// Chrome's classic Fluent scrollbar's parts as its Windows screenshots
     /// show them (Chrome 157, `scrollbars_classic`), in device pixels: a
