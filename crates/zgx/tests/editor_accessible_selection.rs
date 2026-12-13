@@ -140,3 +140,50 @@ fn a_password_tells_assistive_technology_bullets_never_its_text() {
         Some("hunter3")
     );
 }
+
+/// While an input method composes, a macOS text field tells the composition
+/// in its text, and the input method's selection in it, as NSTextField's
+/// and NSTextView's value and selected range do (VoiceOver reads the marked
+/// text there); elsewhere the committed text alone, as a Win32 edit and a
+/// GtkEntry tell. A reader's selection in that text lands in the committed
+/// text, and the commit is told on every platform.
+#[test]
+fn a_composition_is_in_the_text_told_on_macos() {
+    fn told(ui: &Ui, node: zgx::scene::NodeId) -> (String, (usize, usize)) {
+        let semantics = ui.semantics.borrow();
+        let node = semantics.get(node).unwrap();
+        (node.value.clone().unwrap(), node.text_selection.unwrap())
+    }
+    let mut ui = Ui::new(300., 200.);
+    let value = ui.signal("Hello world".to_owned());
+    let editor = ui.text_input(ui.root(), "Editor", value.clone(), 180., true);
+    ui.prepare_frame();
+    ui.input.focus(&ui.scene, Some(editor.node));
+    assert!(ui.set_accessible_text_selection(editor.node, 6, 6));
+    let compose = |ui: &mut Ui| {
+        ui.dispatch(InputEvent::ImePreedit {
+            text: "日本".into(),
+            cursor: Some((3, 3)),
+        });
+        ui.prepare_frame();
+    };
+    compose(&mut ui);
+    if cfg!(target_os = "macos") {
+        assert_eq!(told(&ui, editor.node), ("Hello 日本world".into(), (9, 9)));
+    } else {
+        assert_eq!(told(&ui, editor.node), ("Hello world".into(), (6, 6)));
+    }
+    ui.dispatch(InputEvent::ImeCommit("日本".into()));
+    ui.prepare_frame();
+    assert_eq!(value.get(), "Hello 日本world");
+    assert_eq!(told(&ui, editor.node), ("Hello 日本world".into(), (12, 12)));
+    // A reader's caret after the composition: "Hello 日本日本w|orld" is
+    // "Hello 日本w|orld" committed.
+    compose(&mut ui);
+    let after = if cfg!(target_os = "macos") { 19 } else { 13 };
+    assert!(ui.set_accessible_text_selection(editor.node, after, after));
+    ui.prepare_frame();
+    assert!(editor.editor.borrow().preedit().is_none());
+    assert_eq!(editor.editor.borrow().selection().focus, 13);
+    assert_eq!(told(&ui, editor.node), ("Hello 日本world".into(), (13, 13)));
+}

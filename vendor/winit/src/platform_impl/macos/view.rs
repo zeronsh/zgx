@@ -144,6 +144,13 @@ pub struct ViewState {
     swipe: Cell<Swipe>,
 }
 
+/// zgx patch: whether `firstRectForCharacterRange:` writes each place it is
+/// asked for to stderr (`ZGX_PRESENT_LOG`, zgx's presentation log).
+fn asked_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("ZGX_PRESENT_LOG").is_some_and(|v| v != "0"))
+}
+
 // zgx patch: the app's answers to the Services menu
 // (`platform::macos::set_selection_services`).
 thread_local! {
@@ -377,6 +384,16 @@ declare_class!(
                 Some((lowerbound_utf8, upperbound_utf8))
             };
 
+            if asked_log() {
+                eprintln!(
+                    "IMECALL marked {:?} selected {} {} replacing {} {}",
+                    string.to_string(),
+                    selected_range.location,
+                    selected_range.length,
+                    _replacement_range.location,
+                    _replacement_range.length
+                );
+            }
             // Send WindowEvent for updating marked text
             self.queue_event(WindowEvent::Ime(Ime::Preedit(string.to_string(), cursor_range)));
         }
@@ -384,6 +401,9 @@ declare_class!(
         #[method(unmarkText)]
         fn unmark_text(&self) {
             trace_scope!("unmarkText");
+            if asked_log() {
+                eprintln!("IMECALL unmark");
+            }
             *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
 
             let input_context = self.inputContext().expect("input context");
@@ -427,13 +447,46 @@ declare_class!(
             _actual_range: *mut NSRange,
         ) -> NSRect {
             trace_scope!("firstRectForCharacterRange:actualRange:");
-            let rect = NSRect::new(
-                self.ivars().ime_position.get(),
-                self.ivars().ime_size.get()
-            );
+            // zgx patch: the range asked, where the app's composition shows
+            // it (its range is the marked text's: `markedRange` starts at
+            // 0), as NSTextView answers; the IME cursor area otherwise.
+            let window = crate::window::WindowId(self.window().id());
+            let asked = (_range.location != NSNotFound as NSUInteger)
+                .then(|| _range.location.._range.location.saturating_add(_range.length));
+            let area = asked.clone().and_then(|range| {
+                selection_services().and_then(|s| s.marked_text_area(window, range))
+            });
+            let rect = match area {
+                Some((x, y, width, height)) => {
+                    if !_actual_range.is_null() {
+                        unsafe { *_actual_range = _range };
+                    }
+                    NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+                }
+                None => NSRect::new(
+                    self.ivars().ime_position.get(),
+                    self.ivars().ime_size.get()
+                ),
+            };
             // Return value is expected to be in screen coordinates, so we need a conversion here
-            self.window()
-                .convertRectToScreen(self.convertRect_toView(rect, None))
+            let rect = self.window()
+                .convertRectToScreen(self.convertRect_toView(rect, None));
+            // zgx patch: each place an input method asks for, as the IME
+            // survey's AppKit reference writes NSTextView's
+            // (`scripts/macos_ime_survey.py`), under `ZGX_PRESENT_LOG`.
+            if asked_log() {
+                eprintln!(
+                    "FIRSTRECT asked {} {} actual {} rect {} {} {} {}",
+                    _range.location,
+                    _range.length,
+                    if area.is_some() { format!("{} {}", _range.location, _range.length) } else { "- -".into() },
+                    rect.origin.x,
+                    rect.origin.y,
+                    rect.size.width,
+                    rect.size.height
+                );
+            }
+            rect
         }
 
         #[method(insertText:replacementRange:)]
@@ -454,6 +507,16 @@ declare_class!(
 
             let is_control = string.chars().next().is_some_and(|c| c.is_control());
 
+            if asked_log() {
+                eprintln!(
+                    "IMECALL insert {:?} marked {} enabled {} replacing {} {}",
+                    string,
+                    unsafe { self.hasMarkedText() },
+                    self.is_ime_enabled(),
+                    _replacement_range.location,
+                    _replacement_range.length
+                );
+            }
             // Commit only if we have marked text.
             if unsafe { self.hasMarkedText() } && self.is_ime_enabled() && !is_control {
                 self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
