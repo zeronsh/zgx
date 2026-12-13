@@ -20374,7 +20374,14 @@ macro_rules! layer_items_walk_impl {
             let bounds = <Acc as TransformAcc>::translate(transform, node.bounds);
             let transformed = node.transformed();
             let effect = node.effect_layer();
-            let isolated = (node.isolated || transformed || effect) && !is_root;
+            // The same answer either way; each walk takes the form its
+            // registers settle best around (measured): a recording walk
+            // (`layer_items_recorded`, out of line) all four at once, the
+            // walks inlined into `layer_items_within` in turn.
+            let isolated = match $record {
+                true => (node.isolated | transformed | effect) & !is_root,
+                false => (node.isolated || transformed || effect) && !is_root,
+            };
             let mut effects = if is_root {
                 Effects::default()
             } else {
