@@ -601,19 +601,21 @@ impl<'a> FontFallbackIter<'a> {
             }
 
             match (is_mono, default_font_match_key.as_ref()) {
+                // zgx: the next family of the list, if any (Windows' CSS
+                // sans-serif after a named family: `shape_run`).
                 (false, None) => {
                     missing_warn!(
                         "No default font match for {:?} at weight {}",
                         self.default_families[self.default_i - 1],
                         self.ideal_weight.0,
                     );
-                    break 'DEF_FAM;
+                    continue 'DEF_FAM;
                 }
                 (false, Some(m_key)) => {
                     if let Some(font) = self.font_system.get_font_at(m_key.id, self.ideal_weight, self.optical) {
                         return Some(font);
                     }
-                    break 'DEF_FAM;
+                    continue 'DEF_FAM;
                 }
                 (true, None) => (),
                 (true, Some(m_key)) => {
