@@ -2251,10 +2251,39 @@ impl View {
     /// ids (`View::id`), as a tab controls its panel. Assistive technology
     /// can go from it to them, and from them back. An id with no view
     /// mounted, or none shown, is left out until there is.
+    ///
+    /// Set as the view's children close, with the regions of `child_when`:
+    /// an element's mount, which every view runs, keeps nothing of it.
     #[doc(hidden)]
     pub fn controls<I: Into<String>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
         let ids: Box<[String]> = ids.into_iter().map(Into::into).collect();
-        self.accessibility_mut().controls = (!ids.is_empty()).then_some(ids);
+        if ids.is_empty() {
+            return self;
+        }
+        #[cfg(feature = "dom")]
+        {
+            self.accessibility_mut().controls = Some(ids.clone());
+            if __dom::DOM_ONLY {
+                return self;
+            }
+        }
+        self.rare_mut()
+            .conditional
+            .push(Box::new(move |ui: &mut Ui, parent, environment| {
+                // A scroll view's children go in its content, under its
+                // viewport: what controls is the view itself.
+                let scene = ui.scene.borrow();
+                let root = if scene.is_scroll_content(parent) {
+                    scene
+                        .parent(parent)
+                        .and_then(|viewport| scene.parent(viewport))
+                } else {
+                    Some(parent)
+                };
+                if let Some(root) = root {
+                    (ui.semantics.borrow_mut()).set_controls(root, ids, environment.registry);
+                }
+            }));
         self
     }
     /// Read after the name, as a hint (`aria-description`).
@@ -9941,11 +9970,6 @@ fn close_element(ui: &mut Ui, opened: Opened) -> NodeId {
         focusable,
         pictured,
     } = opened;
-    let mut accessibility = accessibility;
-    if let Some(controls) = accessibility.as_mut().and_then(|a| a.controls.take()) {
-        let registry = environment.registry.clone();
-        (ui.semantics.borrow_mut()).set_controls(root, controls, registry);
-    }
     for conditional in conditional {
         conditional(ui, child_parent, environment.clone());
     }
@@ -11542,8 +11566,10 @@ pub(crate) struct Accessibility {
     /// `View::adjustable`: what moves a custom slider (boxed: few views
     /// have one).
     adjust: Option<Box<Adjust>>,
-    /// `View::controls`: the ids (`View::id`) of the views it controls.
-    controls: Option<Box<[String]>>,
+    /// `View::controls`'s ids, for the DOM's `aria-controls` (a native
+    /// mount sets them with the view's regions).
+    #[cfg(feature = "dom")]
+    pub(crate) controls: Option<Box<[String]>>,
 }
 impl Accessibility {
     /// `Rare::merge_into`'s part for assistive technology: what the outer
@@ -11600,6 +11626,7 @@ impl Accessibility {
         if outer.adjust.is_some() {
             inner.adjust = outer.adjust;
         }
+        #[cfg(feature = "dom")]
         if outer.controls.is_some() {
             inner.controls = outer.controls;
         }
@@ -11657,7 +11684,8 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
         label,
         label_optional,
         adjust,
-        controls: _,
+        #[cfg(feature = "dom")]
+            controls: _,
     } = accessibility;
     // Composite widgets keep one Tab stop, as a browser's do.
     let focus_group = focus_group.or(match role {
