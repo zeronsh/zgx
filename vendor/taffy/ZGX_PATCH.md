@@ -70,14 +70,23 @@ caches as they were.
    `TaffyTree::layout_in_grid` reads it with its layout (`src/tree/taffy_tree.rs`), so that zgx
    lays the item out with its area and keeps none of its own. A 10% padding in an 80 track was 10% of
    the grid's 200; it is 8, as Chrome's, with a margin as without one.
+9. In `src/geometry.rs` (`across_ratio`, which `maybe_apply_aspect_ratio`
+   and `src/compute/leaf.rs` call), a size an aspect ratio gives is in
+   64ths, truncated, as Blink's: the ratio as two layout units
+   (`LayoutRatioFromSizeF`: exact where it is a whole number of 64ths,
+   otherwise its continued fraction), the size multiplied and divided in
+   them (`LayoutUnit::MulDiv`). 110 across at 3:1 was 36.67 tall where
+   Chrome's is 36.65625, so a column of such boxes ended at a half pixel
+   and painted a row more than Chrome's.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
 layout, measures an automatic minimum only, does not reuse
 constrained-axis cache entries for pinned dimensions, and takes a stretched
-item's line size as its hypothetical cross size, and tells a grid item's
-area (the zgx tests are
+item's line size as its hypothetical cross size, tells a grid item's
+area, and sizes from aspect ratios in layout units (the zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
+`advanced_layout.rs`'s `an_aspect_ratio_gives_its_size_in_sixty_fourths_as_chrome`,
 `viewports_within.rs`, `grid_tracks.rs`'s
 `a_min_content_grid_track_sizes_its_row_to_the_wrapped_height` and
 `a_grid_items_percentage_padding_counts_from_its_area_whatever_its_margins`,

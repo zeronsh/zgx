@@ -580,13 +580,65 @@ impl Size<Option<f32>> {
     pub fn maybe_apply_aspect_ratio(self, aspect_ratio: Option<f32>) -> Size<Option<f32>> {
         match aspect_ratio {
             Some(ratio) => match (self.width, self.height) {
-                (Some(width), None) => Size { width: Some(width), height: Some(width / ratio) },
-                (None, Some(height)) => Size { width: Some(height * ratio), height: Some(height) },
+                (Some(width), None) => Size { width: Some(width), height: Some(across_ratio(width, ratio, false)) },
+                (None, Some(height)) => Size { width: Some(across_ratio(height, ratio, true)), height: Some(height) },
                 _ => self,
             },
             None => self,
         }
     }
+}
+
+/// zgx: the size `ratio` (width over height) gives along one axis from
+/// `size` along the other (the width from a height where `to_width`), as
+/// Blink takes it: the ratio as two layout units (`LayoutRatioFromSizeF`),
+/// the size in 64ths, and their product truncated to a 64th
+/// (`LayoutUnit::MulDiv`). A box 110 wide at 3:1 is 36.65625 tall in Chrome,
+/// not 36.67: a column of such boxes ends a 64th short of the half pixel
+/// it would round up from.
+#[inline(never)]
+pub(crate) fn across_ratio(size: f32, ratio: f32, to_width: bool) -> f32 {
+    let raw = size * 64.;
+    if !raw.is_finite() || raw.abs() >= i32::MAX as f32 {
+        return if to_width { size * ratio } else { size / ratio };
+    }
+    let (width, height) = layout_ratio(ratio);
+    let (m, d) = if to_width { (width, height) } else { (height, width) };
+    let q = (raw as i64) * m / d;
+    q.clamp(i32::MIN as i64, i32::MAX as i64) as f32 / 64.
+}
+
+/// Blink's `LayoutRatioFromSizeF` for `ratio`:1 in 64ths: exact where
+/// `ratio` is a whole number of 64ths, otherwise its continued fraction's
+/// first convergent within a millionth (in `f32`, as Blink's), as raw
+/// layout units.
+fn layout_ratio(ratio: f32) -> (i64, i64) {
+    let exact = (ratio * 64.) as i32;
+    if exact as f32 / 64. == ratio {
+        return (exact as i64, 64);
+    }
+    let (mut h0, mut h1, mut k0, mut k1) = (0i64, 1i64, 1i64, 0i64);
+    let mut x = ratio;
+    for _ in 0..16 {
+        if !x.is_finite() {
+            break;
+        }
+        let estimate = h1 as f32 / k1 as f32;
+        if (ratio - estimate).abs() < 0.000001 {
+            break;
+        }
+        let a = x as i32 as i64;
+        let (h2, k2) = (h1 * a + h0, k1 * a + k0);
+        if h2 >= i32::MAX as i64 || k2 >= i32::MAX as i64 {
+            break;
+        }
+        (h0, k0, h1, k1) = (h1, k1, h2, k2);
+        x = 1. / (x - a as f32);
+    }
+    if h1 == 0 || k1 == 0 {
+        return (exact as i64, 64);
+    }
+    (h1, k1)
 }
 
 impl<T> Size<Option<T>> {
