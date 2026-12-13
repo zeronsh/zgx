@@ -1730,10 +1730,17 @@ pub trait Styled: Sized {
     /// Start from the size of its content along its parent's main axis,
     /// not its own width or height (CSS `flex-basis: content`).
     #[doc(hidden)]
-    fn flex_basis_content(mut self) -> Self {
+    fn flex_basis_content(self) -> Self {
+        self.flex_basis_sized(crate::layout::BasisContent::Content)
+    }
+    /// Start from one of its content's sizes along its parent's main axis,
+    /// not its own width or height (CSS `flex-basis: max-content`,
+    /// `min-content`, `fit-content`, `content`).
+    #[doc(hidden)]
+    fn flex_basis_sized(mut self, content: crate::layout::BasisContent) -> Self {
         let styles = self.styles_mut();
         styles.layout_options_mut().basis = Some(crate::layout::Length::Auto);
-        size_calcs(styles).basis_content = true;
+        size_calcs(styles).basis_content = Some(content);
         self
     }
     /// Align this child across its parent's axis, overriding the parent's

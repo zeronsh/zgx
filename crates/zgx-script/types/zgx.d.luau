@@ -2405,7 +2405,8 @@ export type Styles = {
 	-- `order`); it paints and takes focus in document order.
 	order: number?,
 	-- Its size along the parent's axis before growing or shrinking (CSS
-	-- `flex-basis`); "content" starts from its content's size, not `w`/`h`.
+	-- `flex-basis`); "content", "max-content", "min-content" and
+	-- "fit-content" start from that size of its content, not `w`/`h`.
 	basis: Length?,
 	flex_wrap: boolean?,
 	wrap_reverse: boolean?,

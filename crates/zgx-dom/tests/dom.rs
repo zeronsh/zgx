@@ -1338,9 +1338,11 @@ fn fixed_reaches_css() {
     assert_eq!(position, "fixed");
 }
 
-/// A basis of `content` is CSS's `flex-basis: content`.
+/// A basis of `content` is CSS's `flex-basis: content`, and the sizing
+/// keywords theirs.
 #[wasm_bindgen_test]
 fn a_content_basis_reaches_css() {
+    use zgx::layout::BasisContent::{FitContent, MinContent};
     let runtime = Runtime::new();
     let host = host();
     let _mounted = zgx_dom::mount(
@@ -1348,7 +1350,9 @@ fn a_content_basis_reaches_css() {
         &host,
         row()
             .child(column().w(200.).flex_basis_content())
-            .child(column().w(200.).flex_basis(30.)),
+            .child(column().w(200.).flex_basis(30.))
+            .child(column().w(200.).flex_basis_sized(MinContent))
+            .child(column().w(200.).flex_basis_sized(FitContent)),
     );
     let view = first(&host);
     let basis = |at: u32| {
@@ -1361,4 +1365,6 @@ fn a_content_basis_reaches_css() {
     };
     assert_eq!(basis(0), "content");
     assert_eq!(basis(1), "30px");
+    assert_eq!(basis(2), "min-content");
+    assert_eq!(basis(3), "fit-content");
 }
