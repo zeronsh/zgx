@@ -1489,6 +1489,12 @@ echo_sockets :: proc(h: Headless, on := true) {zgx_headless_sockets(Raw_Headless
 // Save dialogs answer as if the person took the suggested name in folder
 // `dir` ("": none again, each saying there are no dialogs).
 answer_saves_in :: proc(h: Headless, dir: string) {zgx_headless_save_into(Raw_Headless(h), raw_str(dir))}
+// The clipboard holds `paths`, as a file manager's copy leaves it.
+copy_files :: proc(h: Headless, paths: ..string) {
+	raw := make([]Raw_Str, len(paths), context.temp_allocator)
+	for p, i in paths {raw[i] = raw_str(p)}
+	zgx_headless_clipboard_files(Raw_Headless(h), raw_data(raw), uint(len(raw)))
+}
 @(private)
 call_saved :: proc "c" (data: rawptr, _: rawptr, at: [^]u8, len: uint) {
 	context = handler_context

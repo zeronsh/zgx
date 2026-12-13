@@ -1,6 +1,10 @@
 // The events area: handlers given an `Event`, and input flags.
 package zgx_test
 
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -271,6 +275,51 @@ an_input_hears_a_paste_before_it_goes_in_and_can_take_it :: proc(t: ^testing.T) 
 	testing.expect(t, ui.paste(h))
 	testing.expect_value(t, p.heard, 2)
 	testing.expect_value(t, ui.get(draft), "")
+}
+
+Pasted_Files :: struct {
+	heard:    int,
+	had_text: bool,
+	files:    [dynamic]ui.File,
+}
+
+// A file manager's copy pasted: no text, its files as Luau's `File`s
+// (path, name, size, media type); a handler taking only text hears none.
+@(test)
+a_paste_hears_the_files_on_the_clipboard :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	dir, _ := os.temp_directory(context.allocator)
+	defer delete(dir)
+	photo, _ := filepath.join({dir, fmt.tprintf("zgx-paste-test-%p.png", t)})
+	defer delete(photo)
+	testing.expect(t, os.write_entire_file(photo, []u8{1, 2, 3, 4, 5}) == nil)
+	defer os.remove(photo)
+	p: Pasted_Files
+	defer delete(p.files)
+	ui.mount(h, ui.column({ui.input({ui.value(ui.state("")), ui.on_paste(proc(e: ui.Paste, p: ^Pasted_Files) -> bool {
+			p.heard += 1
+			p.had_text = e.has_text
+			for f in e.files {append(&p.files, ui.File{path = strings.clone(f.path, context.allocator), name = strings.clone(f.name, context.allocator), size = f.size, media_type = strings.clone(f.media_type, context.allocator)})}
+			return true
+		}, &p)})}))
+	ui.copy_files(h, photo, dir)
+	testing.expect(t, ui.paste(h))
+	testing.expect_value(t, p.heard, 1)
+	testing.expect(t, !p.had_text)
+	testing.expect_value(t, len(p.files), 2)
+	if len(p.files) == 2 {
+		testing.expect_value(t, p.files[0].path, photo)
+		testing.expect_value(t, p.files[0].name, filepath.base(photo))
+		testing.expect_value(t, p.files[0].size, 5)
+		testing.expect_value(t, p.files[0].media_type, "image/png")
+		// A folder: no size, no type.
+		testing.expect_value(t, p.files[1].size, 0)
+		testing.expect_value(t, p.files[1].media_type, "")
+	}
+	for f in p.files {delete(f.path); delete(f.name); delete(f.media_type)}
+	// Read anywhere, as the clipboard's text is.
+	testing.expect_value(t, len(ui.clipboard_files(context.temp_allocator)), 2)
 }
 
 Locks :: struct {

@@ -42,6 +42,48 @@ clipboard_read :: proc(allocator := context.allocator) -> (text: string, ok: boo
 	ok = zgx_clipboard_read(read_into, &into, nil)
 	return into.text, ok
 }
+// A file as Luau's `File` is: its path, its name, its size in bytes (0
+// for a folder) and its media type by extension ("" when not known).
+File :: struct {
+	path, name: string,
+	size:       i64,
+	media_type: string,
+}
+@(private)
+Raw_File :: struct {
+	path, name: Raw_Str,
+	size:       u64,
+	media_type: Raw_Str,
+}
+@(private)
+Raw_Files_Fn :: #type proc "c" (data: rawptr, user: rawptr, files: [^]Raw_File, count: uint)
+@(private)
+Files_Into :: struct {
+	files:     []File,
+	allocator: runtime.Allocator,
+}
+@(private)
+files_into :: proc "c" (data: rawptr, _: rawptr, files: [^]Raw_File, count: uint) {
+	context = handler_context
+	into := cast(^Files_Into)data
+	into.files = make([]File, count, into.allocator)
+	for &f, i in into.files {
+		r := files[i]
+		f = {
+			path       = strings.clone(string(r.path.at[:r.path.len]), into.allocator),
+			name       = strings.clone(string(r.name.at[:r.name.len]), into.allocator),
+			size       = i64(r.size),
+			media_type = strings.clone(string(r.media_type.at[:r.media_type.len]), into.allocator),
+		}
+	}
+}
+// The files on the clipboard (a file manager's copy), made with
+// `allocator`; none when it holds none.
+clipboard_files :: proc(allocator := context.allocator) -> []File {
+	into := Files_Into{allocator = allocator}
+	zgx_clipboard_files(files_into, &into, nil)
+	return into.files
+}
 // Puts `text` on the clipboard; whether it took it.
 clipboard_write :: proc(text: string) -> bool {return zgx_clipboard_write(raw_data(text), uint(len(text)))}
 // The clipboard's HTML, its rich form (a browser's or a word processor's
