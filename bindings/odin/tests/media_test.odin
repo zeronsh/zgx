@@ -359,3 +359,60 @@ a_layer_shader_reads_passes_pictures_and_tagged_boxes :: proc(t: ^testing.T) {
 	ui.wait(h, 50)
 	testing.expect(t, ui.has_text(h, "trailed"))
 }
+
+@(private = "file")
+Tinted :: struct {
+	tint:  ui.Int,
+	round: ui.Num,
+}
+@(private = "file", thread_local)
+tinted: Tinted
+@(private = "file")
+tinted_view :: proc(_: ^ui.Video_Clock, _: rawptr) -> ui.Node {
+	tinted.tint = ui.state(int(0xff0000ff))
+	tinted.round = ui.state(f64(0))
+	corners :: proc(_: rawptr) -> ui.Prop {
+		r := f32(ui.get(tinted.round))
+		return ui.glass_corners(r, r, r, r)
+	}
+	return ui.row({
+		ui.w(200),
+		ui.h(100),
+		ui.bg(ui.rgb(0x000000)),
+		ui.glass({ui.w(100), ui.h(100), ui.tint(tinted.tint), ui.glass_corners(corners)}),
+	})
+}
+@(private = "file")
+pixel_at :: proc(pixels: []u8, w, x, y: int) -> [4]u8 {
+	i := (y * w + x) * 4
+	return {pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]}
+}
+
+// A glass's tint followed from a state, and its corners from a proc
+// reading one (the drawn glass: none of the system's in a stage).
+@(test)
+a_glass_follows_its_tint_and_corners :: proc(t: ^testing.T) {
+	tinted = {}
+	s, err := ui.video_stage({width = 200, height = 100, fps = 30, scale = 1, background = 0x000000ff}, tinted_view)
+	testing.expect_value(t, err, "")
+	if s == nil {return}
+	defer ui.release_stage(s)
+	w, h := ui.stage_pixel_size(s)
+	pixels := make([]u8, w * h * 4)
+	defer delete(pixels)
+	red :: proc(p: [4]u8) -> bool {return p.r > 150 && p.g < 80 && p.b < 80}
+	blue :: proc(p: [4]u8) -> bool {return p.b > 150 && p.r < 80 && p.g < 80}
+	draw :: proc(t: ^testing.T, s: ^ui.Video_Stage, pixels: []u8) {
+		ui.stage_settle(s)
+		testing.expect_value(t, ui.stage_draw(s, pixels), "")
+	}
+	draw(t, s, pixels)
+	testing.expectf(t, red(pixel_at(pixels, w, 50, 50)), "the glass red: %v", pixel_at(pixels, w, 50, 50))
+	testing.expectf(t, red(pixel_at(pixels, w, 1, 1)), "square: %v", pixel_at(pixels, w, 1, 1))
+	ui.set(tinted.tint, int(0x0000ffff))
+	ui.set(tinted.round, 40)
+	draw(t, s, pixels)
+	testing.expectf(t, blue(pixel_at(pixels, w, 50, 50)), "the glass blue: %v", pixel_at(pixels, w, 50, 50))
+	// Rounded: its corner shows what is behind.
+	testing.expectf(t, !blue(pixel_at(pixels, w, 1, 1)), "rounded: %v", pixel_at(pixels, w, 1, 1))
+}

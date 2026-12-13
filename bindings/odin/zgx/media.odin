@@ -250,11 +250,14 @@ svg_code :: proc(markup: string) -> Prop {return Prop(string_prop(EXTRA_CODE, ma
 tint_rgba :: proc(c: Rgba) -> Prop {return {prop = EXTRA_TINT, tag = TAG_COLOR, word = c.rgba}}
 tint_color :: proc(t: Color_Token) -> Prop {return {prop = EXTRA_TINT, tag = TAG_TOKEN, word = u32(t)}}
 tint_token :: proc(t: Token) -> Prop {return {prop = EXTRA_TINT, tag = TAG_TOKEN, word = t.id}}
-// An SVG painted in one colour (or a glass taking one on).
+tint_state :: proc(s: Int) -> Prop {return {prop = EXTRA_TINT, tag = TAG_STATE_INT, a = u64(uintptr(s))}}
+// An SVG painted in one colour (or a glass taking one on): an `Int`
+// state's (`0xRRGGBBAA`, below 0 none) is followed.
 tint :: proc {
 	tint_rgba,
 	tint_color,
 	tint_token,
+	tint_state,
 }
 // An SVG painted in its text's colour (CSS's `currentColor`).
 tint_current :: proc() -> Prop {return {prop = EXTRA_TINT, tag = TAG_BOOL, word = 1}}
@@ -637,9 +640,17 @@ glass_radius :: proc {
 	glass_radius_state,
 }
 // Each corner's own radius, over `glass_radius` (the drawn glass; macOS's
-// system glass takes one).
-glass_corners :: proc(top_left, top_right, bottom_right, bottom_left: f32) -> Prop {
+// system glass takes one), or as `f` gives them (`ui.glass_corners(…)`),
+// asked again as the states it reads change.
+glass_corners :: proc {
+	glass_corners_fixed,
+	glass_corners_followed,
+}
+glass_corners_fixed :: proc(top_left, top_right, bottom_right, bottom_left: f32) -> Prop {
 	return {prop = EXTRA_CORNERS, a = pack(top_left, top_right), b = pack(bottom_right, bottom_left)}
+}
+glass_corners_followed :: proc(f: Style_Fn, data: rawptr = nil) -> Prop {
+	return {prop = EXTRA_CORNERS, tag = TAG_FN, a = u64(uintptr(rawptr(call_follow))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
 }
 
 // Shaders: any element.
