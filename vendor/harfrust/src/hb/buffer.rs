@@ -152,6 +152,23 @@ impl GlyphPosition {
         let v: &mut [u8; 4] = bytemuck::cast_mut(&mut self.var);
         v[2] = n;
     }
+
+    /// zgx: whether the tracking table's (`trak`) adjustment was added to
+    /// this glyph's advance (the first glyph of each grapheme, horizontal
+    /// text): its fraction of a unit (`Shaper::zgx_tracking_fraction`)
+    /// belongs to it too.
+    #[doc(hidden)]
+    #[inline]
+    pub fn zgx_tracked(&self) -> bool {
+        let v: &[u8; 4] = bytemuck::cast_ref(&self.var);
+        v[3] != 0
+    }
+
+    #[inline]
+    pub(crate) fn zgx_set_tracked(&mut self) {
+        let v: &mut [u8; 4] = bytemuck::cast_mut(&mut self.var);
+        v[3] = 1;
+    }
 }
 
 /// A glyph info.
