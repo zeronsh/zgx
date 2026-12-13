@@ -9,7 +9,9 @@ cursor, Return commits it, Escape drops it. F8 reads the text around the
 client's caret, logs it, deletes the character before the caret and
 commits "Z" in its place, as a reconverting engine (Hangul's, Thai's)
 edits what was typed. F5 turns it direct: it takes no key but F6, which
-turns it back. What it hears (focus, the content type, the caret's place, the
+turns it back. F7 shows its composition in commit mode from then on
+(`IBUS_ENGINE_PREEDIT_COMMIT`, Pinyin's and Anthy's): a context losing focus
+commits it. What it hears (focus, the content type, the caret's place, the
 surrounding text)
 goes to the log, a JSON object a line.
 """
@@ -37,6 +39,7 @@ class ProbeEngine(IBus.Engine):
         self.preedit = ''
         self.cursor = 0
         self.direct = False
+        self.commit_mode = False
 
     def do_set_capabilities(self, caps):
         log(event='capabilities', caps=caps)
@@ -51,7 +54,8 @@ class ProbeEngine(IBus.Engine):
         self.get_surrounding_text()
 
     def do_focus_out(self):
-        log(event='focus-out')
+        log(event='focus-out', composing=self.preedit)
+        self.preedit, self.cursor = '', 0
 
     def do_set_cursor_location(self, x, y, w, h):
         log(event='cursor', x=x, y=y, w=w, h=h)
@@ -60,7 +64,7 @@ class ProbeEngine(IBus.Engine):
         self.get_surrounding_text()
 
     def do_reset(self):
-        log(event='reset')
+        log(event='reset', composing=self.preedit)
         self.preedit, self.cursor = '', 0
         self.hide_preedit_text()
 
@@ -73,7 +77,8 @@ class ProbeEngine(IBus.Engine):
             attributes.append(IBus.Attribute.new(IBus.AttrType.UNDERLINE, IBus.AttrUnderline.SINGLE,
                                                  self.cursor, len(self.preedit)))
         text.set_attributes(attributes)
-        self.update_preedit_text(text, self.cursor, bool(self.preedit))
+        mode = IBus.PreeditFocusMode.COMMIT if self.commit_mode else IBus.PreeditFocusMode.CLEAR
+        self.update_preedit_text_with_mode(text, self.cursor, bool(self.preedit), mode)
 
     def do_process_key_event(self, keyval, keycode, state):
         if state & IBus.ModifierType.RELEASE_MASK:
@@ -87,6 +92,10 @@ class ProbeEngine(IBus.Engine):
         if keyval == IBus.KEY_F5:
             self.direct = True
             log(event='mode', direct=True)
+            return True
+        if keyval == IBus.KEY_F7:
+            self.commit_mode = True
+            log(event='mode', commit=True)
             return True
         if keyval == IBus.KEY_F8:
             text, cursor, anchor = self.get_surrounding_text()

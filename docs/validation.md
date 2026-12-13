@@ -159,10 +159,11 @@ Further native Linux probes, each on a private Xvfb/Openbox desktop or a nested 
 - A text area's atoms (chips) through the clipboard, on X11 (Xvfb/Openbox, xdotool keys, xclip): in clipboard_atoms, Ctrl+A and Ctrl+C in a text area with a mention puts its text on the clipboard and, in the web custom data beside it, `application/x-zgx-atoms` with the atom's range and name; Ctrl+V into another text area of the same window makes the atom again (the app's own copy), and into one of a second process's window makes it from the clipboard alone (its `AtomCodec`); a plain-text offer from another client makes none (`clipboard_atoms_smoke.py`, `clipboard-atoms`). The type crosses the clipboard as any app type does, so on Wayland, macOS and Windows it is the `clipboard-types` probe's and CI's `types_round_trip_through_the_system_clipboard`; the copy, paste, cut and undo of atoms themselves are unit-tested in zgx (`editor_atom_units`), zgx-script (`atom_clipboard`, a script's names, data and looks) and on the DOM in headless Chrome (`a_paste_of_a_copy_makes_its_atoms_chips_and_a_cut_takes_them`).
 - IBus over D-Bus on X11, as GTK's IBus module talks to it (Xvfb/Openbox, ibus-daemon, the probe's own engine `ibus_probe_engine.py`; `x11_ibus_smoke.py`, `x11-ibus`). With native_ime's first field focused:
   - The field's content type goes to IBus before its focus, as GTK's IBus module sends it (`SetContentType`): an email address whose spelling is checked (`--input-modes --content-hints`) is GtkInputPurpose's email (6) with GtkInputHints' spellcheck hint, as a Wayland input method hears it (`ime-content-hints`). Without the editor's spelling passed on, IBus heard no-spellcheck (2).
-  - The window's context takes the focus at the click, and tells IBus the caret's place in the root window's pixels (`SetCursorLocation`), inside the field.
+  - The window's context takes the focus at the click, and tells IBus the caret's place in the root window's pixels (`SetCursorLocation`), inside the field: within a composition its caret, a converted clause's too, none wide, as GTK's IBus module tells it (before, the clause's box, a pixel wide).
   - The engine's background over "abc" draws one thick underline. Left draws thick then thin, the thin after. Return commits "abc".
   - F8 has the engine read "abc" with the caret at 3, delete the character before the caret and commit "Z": the field is "abZ".
   - The engine is then direct, and a burst of 49 keys (letters, Backspace, Ctrl+K) goes through IBus's answers. The field is what they type, and the shortcut fires once, after the text before it.
+  - F7 has the engine compose "ka" in commit mode (`UpdatePreeditTextWithMode`, IBus's COMMIT), then a click on the second field: "ka" goes into the first field, which had it, and the second stays empty after 1.5 s, as in GtkEntry and GtkTextView. zgx sets the context's `ClientCommitPreedit`, as GTK4 does, and commits the composition itself (before, it reset the context and took its focus away, and IBus committed "ka" into the field focus went to).
   - With ibus-daemon stopped (SIGSTOP), "xyz" typed stays held for 22 s while the window keeps answering, then is typed by D-Bus's 25 s timeout.
   - The context's thread (`zgx-ibus`) wakes at most once in 3 idle seconds.
   - Before, zgx composed through XIM only, which carries no surrounding text and tells the caret as a spot with no height. Forced through ibus-x11 (`ZGX_IME=xim`), the probe fails at the caret check: IBus is told (226, 316, 0 × 0), the baseline's spot. On main it fails earlier, at the thick underline, because #3132's XIM marks aren't there. The client's mapping from attributes to clauses, its parsing of `IBusText`, the address file it finds and the keys IBus forwards (keysym and state to zgx keys, modifiers and the release bit) are unit-tested (`ibus::tests`).
@@ -1062,13 +1063,36 @@ macOS runners draw no backdrops at all, so all four backdrop checks report
 none there (the composer's in-window one too), whatever zgx does. Run it
 locally: `cargo run -p zgx-desktop --example web_view -- --fixture`.
 
+## Linux input methods beside GTK4
+
+`scripts/linux_ime_survey.py` (CI's manual `ime-survey-linux.yml`) types the
+same keys into zgx's entry and text view (the `atspi_text` example) and into
+GTK4's GtkEntry and GtkTextView, each placed at the same caret through
+AT-SPI, and records per key both fields' text and caret and what went
+between the app and the input method: on X11 under IBus, through an engine
+of the survey's own that composes alike for every app and logs each call an
+input context makes (`linux_ime_survey/survey_engine.py`: the caret, the
+surrounding text, focus, reset; it deletes around the caret too); on
+Wayland under Sway and Fcitx5's Pinyin, each app's text-input-v3 traffic.
+It checks the caret told, the surrounding text and its deletion, the
+composition's look (screenshots) and commit on focus loss, and prints the
+comparison; nothing fails on a difference. Where both GTK widgets agreed
+and zgx differed (run 49056323526), zgx now does as GTK does, each in a
+smoke: the IBus caret within a composition and none wide (`x11-ibus`), a
+Wayland caret none wide (`wayland-ime`), and a commit-mode composition
+committed into the field losing focus (`x11-ibus`). Run 49079391200 shows
+them alike; Wayland's surrounding text, which zgx did not send, is the
+next change.
+
 ## Real Wayland input-method composition
 
 An isolated Sway/Fcitx5/Pinyin session exercises actual text-input-v3 preedit and
 Unicode commits. The basic two-editor test verifies Escape cancellation,
 focus-switch cancellation and independent models. The client runs with DISPLAY
 unset; protocol logs show native enable, cursor rectangle requests, preedit and
-commits. Candidate popup placement is not asserted. Private D-Bus disables
+commits; every cursor rectangle is none wide, as GTK's GtkEntry and
+GtkTextView send it (`scripts/linux_ime_survey.py`). Candidate popup
+placement is not asserted. Private D-Bus disables
 service activation to avoid unrelated portal processes and mounts. CI installs
 the explicit input-method dependencies.
 
