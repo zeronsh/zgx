@@ -282,7 +282,13 @@ frames through GDI (softbuffer). DXGI's adapter list tells, without
 opening a device (`zgx_gpu::software_only`). A frame then costs 0.2 to 0.5
 ms of CPU where WARP took 7.6 to 9.6, at half the memory. A window that
 comes to show a GPU view or a layer shader moves to WARP. `ZGX_RENDERER`
-chooses: `gpu`, `raster`, or `auto` (the default).
+chooses: `gpu`, `raster`, or `auto` (the default). Such a window is made
+with the surface GDI draws in; every other is made without
+(`WS_EX_NOREDIRECTIONBITMAP`, its frames on a DirectComposition visual),
+and never moves to the raster, whose frames would show nothing there.
+`windows_capture_probe.py` checks that a window shows on screen and in each
+capture (`BitBlt`, `PrintWindow`, Windows.Graphics.Capture, DXGI
+duplication), on the raster and on the GPU.
 
 GPUs that old (Intel before Skylake, AMD before GCN, NVIDIA before
 Kepler) have no Windows Vulkan driver either, so Vulkan is a feature
