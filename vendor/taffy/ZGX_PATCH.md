@@ -62,7 +62,15 @@ caches as they were.
    holds, so measuring it at its content's size first was a second layout
    of everything in it on every change, which Blink doesn't do: a split's
    fixed pane, a scroll in it.
-8. In `src/tree/taffy_tree.rs`, `TaffyTree::set_children` is
+8. A grid item's percentages count from its grid area, its margins in it
+   (CSS's containing block for it), which taffy gives it as its
+   `parent_size` when it places it. The grid tells each item its area
+   then (`LayoutGridContainer::set_grid_area`, a no-op unless implemented;
+   `src/compute/grid/alignment.rs`), the tree keeps it and
+   `TaffyTree::layout_in_grid` reads it with its layout (`src/tree/taffy_tree.rs`), so that zgx
+   lays the item out with its area and keeps none of its own. A 10% padding in an 80 track was 10% of
+   the grid's 200; it is 8, as Chrome's, with a margin as without one.
+9. In `src/tree/taffy_tree.rs`, `TaffyTree::set_children` is
    `#[inline(always)]`. zgx sets a tree's children where it maps them and,
    for CSS `order`, where it sorts them: at two calls the compiler kept it
    out of line, which cost every container mapping its children a call.
@@ -71,10 +79,12 @@ Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
 layout, measures an automatic minimum only, does not reuse
 constrained-axis cache entries for pinned dimensions, and takes a stretched
-item's line size as its hypothetical cross size (the zgx tests are
+item's line size as its hypothetical cross size, and tells a grid item's
+area (the zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
 `viewports_within.rs`, `grid_tracks.rs`'s
-`a_min_content_grid_track_sizes_its_row_to_the_wrapped_height`,
+`a_min_content_grid_track_sizes_its_row_to_the_wrapped_height` and
+`a_grid_items_percentage_padding_counts_from_its_area_whatever_its_margins`,
 `layout_automatic_minimum.rs`'s
 `taffy_laid_out_rows_size_a_squeezed_wrapping_text_to_its_wrapped_height`,
 and `scene.rs`'s
