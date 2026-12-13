@@ -6828,14 +6828,15 @@ fn text_lands_on_whole_device_pixels() {
     };
     let on = draw(10., 10.);
     assert!(on.chunks(4).any(|p| p[3] == 255), "drawn");
-    // On macOS a text keeps its place along the line within the pixel, by
-    // quarters, as Chrome's there does: only its line snaps.
-    #[cfg(not(target_os = "macos"))]
+    // On macOS and Windows a text keeps its place along the line within the
+    // pixel, by quarters (on Windows DirectWrite's sixths of them), as
+    // Chrome's there does: only its line snaps.
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         assert!(on == draw(10.3, 10.3), "0.3 off draws as on the pixel");
         assert!(draw(11., 11.) == draw(10.7, 10.7), "0.7 off as on the next");
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         assert!(on == draw(10., 10.3), "0.3 down draws as on the pixel");
         assert!(draw(10., 11.) == draw(10., 10.7), "0.7 down as on the next");
