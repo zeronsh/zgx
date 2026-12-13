@@ -68,6 +68,7 @@ The tapes:
 - `repeat`: a key held 5 s, repeating every 30 ms after 225 ms (System Settings' fastest).
 - The editor's tapes type a Return every 40 keys.
 - Variants: `-words` adds a space before every 6th key, and `-long` types 1,200 keys or holds the key 30 s (as in `field-burst-words`, `editor-burst-long`).
+- `-mid` types into the middle of text already there, as many characters of words as the tape's number says (`editor-burst-words-mid-8000`: one paragraph of 8,000). Its glyphs are counted, not timed: latency is not measured, CPU and instructions are.
 
 ```sh
 python3 scripts/macos_typing_probe.py target/release --rounds 5
@@ -91,6 +92,17 @@ Measured on an M5 Max at 120 Hz, medians of 5 alternated rounds (December 2026, 
 Most of a key's time on the main thread is AppKit's and Core Animation's: event dispatch, the paste telemetry AppKit records for every key event, and the transaction that hands the frame over. zgx's own code is 20–30% of it, and no one piece of it reaches 2% except the text work. One key draws one frame. It renders 0.7 ms after the key, then waits for the refresh grid's point (`Latch`). Handing it over at once instead gained nothing measurable once key phases varied.
 
 A field shapes and measures its whole line on every key, so its cost per key grows with the line: 2.4 M instructions per key over 200 keys and 3.1 M over 1,200 with no spaces, where the word being typed is shaped afresh each time. With spaces it is 2.5 M per keystroke over 1,200, since cosmic-text keeps each finished word shaped. An editor shapes only the line edited: 2.0 M over 1,200 keys in lines of 40.
+
+Inside one long wrapped paragraph (`-mid`), an editor shaped and broke the whole paragraph on every key: 2.8 M instructions per key at 200 characters, 5.2 M at 2,000 and 17.5 M at 8,000, about 1,900 per character. AppKit grows too (22 M, 43 M and 92 M). Now an editor lays its text out from the prepared words the renderer draws it from, and a key reads and shapes the words around it and breaks lines from the one before it to the first that starts where one did before. Medians of 5 alternated rounds (zgx at d62f69c5d with the caret change, against this):
+
+| tape | instructions per key, before | after | app CPU, before | after |
+| --- | --- | --- | --- | --- |
+| editor, 200 characters | 2.8 M | 2.6 M | 2.7% | 2.4% |
+| editor, 2,000 | 5.2 M | 3.4 M | 3.2% | 2.6% |
+| editor, 8,000 | 17.5 M | 4.8 M | 5.7% | 2.6% |
+| field, 1,200 | 3.9 M | 3.0 M | 2.7% | 2.6% |
+
+About 280 instructions per character remain: the edited text hashed and compared with the last, its lines copied into the editor's layout, and its size measured again from the checkpoint before the edit. The editor's 8,000 shows 2,087 glyphs in its last frame where it showed 1,939: it lays its lines out at the pitch it draws them at now (`editor_font`), so it scrolls to the caret on the line drawn.
 
 ### NVIDIA on Windows: devices made and released concurrently
 

@@ -100,10 +100,30 @@ struct Stream {
     /// lines laid out at this width, its words before this one the same
     /// (`WordCache::words`). `lay_out` keeps the lines those words decide.
     grown: Option<(Option<f32>, usize)>,
+    /// Edited from the paragraph these were in one place, its lines laid
+    /// out at a width (`WordCache::edited`): `lay_out` keeps the lines on
+    /// both sides of those the edit changes.
+    edited: Option<Edited>,
     /// Its last measures (`measure`), one a width (a layout asks a text at
     /// more than one: its own, and its least or most): `MEASURED` at most.
     measured: Vec<Measured>,
 }
+
+/// A paragraph's words edited in one place since they were laid out at
+/// `width` (`Stream::edited`): those before `at` as they were, and from
+/// `from` the old ones from `was` on, `by` bytes along.
+#[derive(Clone, Copy)]
+struct Edited {
+    width: Option<f32>,
+    at: usize,
+    from: usize,
+    was: usize,
+    by: isize,
+}
+
+/// Words read again around an edit at most (`WordCache::edited`), each
+/// side, for a word a line break before is certain at.
+const EDIT_REACH: usize = 16;
 
 /// Widths a long paragraph keeps its measure at (`Stream::measured`).
 const MEASURED: usize = 4;
@@ -427,6 +447,7 @@ impl WordCache {
         }
         let align = crate::text::alignment(base);
         if let Some(stream) = &mut kept.stream {
+            stream.edited = None;
             let same = resumed && kept.font_size == size;
             // Its lines kept only where laid out as it would lay them out,
             // and its measures where they were in this size: from the
@@ -457,6 +478,140 @@ impl WordCache {
         kept.laid = None;
         Some((kept, taken))
     }
+    /// The words of `text`, `old` (whose words `kept` are) edited in one
+    /// place: its first `prefix` bytes and last `suffix` bytes `old`'s, in
+    /// one run of `font` at `font_size` (an editor's paragraph). Read and
+    /// shaped from the last word before the edit that a line breaks before
+    /// whatever follows (`resume_at`'s rule) to the first such after it,
+    /// the words around kept, those after moved with the text: a key in a
+    /// long paragraph reads a few words. With how many before were kept.
+    #[allow(clippy::vec_box, clippy::too_many_arguments)]
+    #[inline(never)]
+    pub fn edited(
+        &mut self,
+        fonts: &mut FontSystem,
+        text: &str,
+        old: &str,
+        font: &FontStyle,
+        font_size: f32,
+        spare: &mut Vec<Box<Words>>,
+        mut kept: Box<Words>,
+        (prefix, suffix): (usize, usize),
+    ) -> Option<(Box<Words>, usize)> {
+        let size = font_size.max(1.);
+        if !qualifies(font) || kept.font_size != size || kept.align != crate::text::alignment(font)
+        {
+            give_back(spare, kept);
+            return None;
+        }
+        let id = self.font(&Run {
+            end: text.len(),
+            font,
+            size: font_size,
+            span: None,
+        });
+        // A word a line breaks before whatever follows, its spaces and the
+        // letter or digit before them at or after `floor`.
+        let old_bytes = old.as_bytes();
+        let certain = |words: &[(usize, Arc<Shape>)], at: usize, floor: usize| {
+            let (start, shape) = &words[at];
+            let mut space = *start;
+            while space > floor && old_bytes[space - 1] == b' ' {
+                space -= 1;
+            }
+            !shape.blank
+                && space < *start
+                && space > floor
+                && old_bytes[space - 1].is_ascii_alphanumeric()
+        };
+        let words = &kept.words;
+        let before = words.partition_point(|(start, _)| *start < prefix);
+        let at = (1..before)
+            .rev()
+            .take(EDIT_REACH)
+            .find(|&at| certain(words, at, 0))
+            .unwrap_or(0);
+        let edge = old.len() - suffix;
+        let after = words.partition_point(|(start, _)| *start <= edge);
+        let was = (after..words.len())
+            .take(EDIT_REACH)
+            .find(|&at| certain(words, at, edge))
+            .unwrap_or(words.len());
+        let by = text.len() as isize - old.len() as isize;
+        let from = words.get(at).map_or(0, |(start, _)| *start);
+        let to = words
+            .get(was)
+            .map_or(text.len(), |(start, _)| start.wrapping_add_signed(by));
+        let read = &text[from..to];
+        let mut ranges = Ranges::new();
+        if !cosmic_text::plain_line(read)
+            || !cosmic_text::line_words(read, |range, blank| {
+                ranges.push((from + range.start, from + range.end, blank));
+            })
+        {
+            give_back(spare, kept);
+            return None;
+        }
+        // Each word as `words` finds or shapes it.
+        let mut read = Vec::with_capacity(ranges.len());
+        for (start, end, blank) in ranges {
+            let word = &text[start..end];
+            let mut hasher = FxHasher::default();
+            id.hash(&mut hasher);
+            blank.hash(&mut hasher);
+            word.hash(&mut hasher);
+            let hash = hasher.finish();
+            let shape = match self.shapes.get(&hash) {
+                Some((font, text, shape)) if *font == id && **text == *word => shape.clone(),
+                _ => {
+                    let shaped = ShapeWord::plain(fonts, word, &self.fonts[id as usize].1, blank);
+                    let height = |glyph: &ShapeGlyph| glyph.metrics_opt.map(|m| m.line_height);
+                    let first = shaped.glyphs.first().and_then(height);
+                    if shaped.glyphs.iter().any(|glyph| height(glyph) != first) {
+                        give_back(spare, kept);
+                        return None;
+                    }
+                    let shape = Arc::new(Shape {
+                        width: shaped.width(size),
+                        blank: shaped.blank,
+                        glyphs: shaped.glyphs.into_boxed_slice(),
+                    });
+                    let bytes = bytes(&shape, word);
+                    if self.bytes + bytes > self.held + BUDGET {
+                        self.keep_held();
+                    }
+                    self.bytes += bytes;
+                    self.shapes.insert(hash, (id, word.into(), shape.clone()));
+                    shape
+                }
+            };
+            read.push((start, shape));
+        }
+        let glyphs = |words: &[(usize, Arc<Shape>)]| -> usize {
+            words.iter().map(|(_, word)| word.glyphs.len()).sum()
+        };
+        kept.glyphs = kept.glyphs - glyphs(&kept.words[at..was]) + glyphs(&read);
+        let moved = at + read.len();
+        kept.words.splice(at..was, read);
+        for (start, _) in &mut kept.words[moved..] {
+            *start = start.wrapping_add_signed(by);
+        }
+        if let Some(stream) = &mut kept.stream {
+            stream.grown = None;
+            stream.edited = kept.laid.map(|width| Edited {
+                width,
+                at,
+                from: moved,
+                was,
+                by,
+            });
+            for measured in &mut stream.measured {
+                measured.grown = Some(measured.grown.map_or(at, |grown| grown.min(at)));
+            }
+        }
+        kept.laid = None;
+        Some((kept, at))
+    }
 }
 
 /// A word list not used after all (a text that doesn't qualify), kept for
@@ -468,8 +623,39 @@ fn give_back(spare: &mut Vec<Box<Words>>, words: Box<Words>) {
     spare.extend(words.recycle());
 }
 
+/// Lines kept from before an edit (`Words::lay_out_edited`) after `lines`:
+/// their glyphs `bytes` along the text, and their bounds `words` along.
+#[cold]
+#[inline(never)]
+fn moved_lines(
+    lines: &mut Vec<LayoutLine>,
+    old: &mut Vec<LayoutLine>,
+    bounds: Option<(&mut Bounds, Bounds)>,
+    words: isize,
+    bytes: isize,
+) {
+    for line in old.iter_mut() {
+        for glyph in &mut line.glyphs {
+            glyph.start = glyph.start.wrapping_add_signed(bytes);
+            glyph.end = glyph.end.wrapping_add_signed(bytes);
+        }
+    }
+    lines.append(old);
+    if let Some((bounds, old)) = bounds {
+        let moved = |(word, glyph): At| (word.wrapping_add_signed(words), glyph);
+        bounds.extend(
+            old.into_iter()
+                .map(|(start, end)| (moved(start), moved(end))),
+        );
+    }
+}
+
 /// Where a visual line starts or ends: a word, and a glyph in it.
 type At = (usize, usize);
+/// Visual lines (`Words::visual_lines`): each one's start, end and width.
+type Visual = smallvec::SmallVec<[(At, At, f32); 2]>;
+/// Where each of a paragraph's lines starts and ends (`Stream::bounds`).
+type Bounds = Vec<(At, At)>;
 
 /// A visual line being measured (`Words::measure`), as `Compact`'s
 /// `Visual`: its width, the height its words set, and whether it holds any.
@@ -545,12 +731,17 @@ impl Words {
     /// Its visual lines at wrap width `width`, as `layout_to_buffer` breaks
     /// a line of one span (word, else glyph), from word `from` (one a line
     /// starts at: the lines before are as they were): each one's start and
-    /// end and width. The steps `Compact::size` takes.
+    /// end and width. The steps `Compact::size` takes. Up to the first
+    /// word `stop` says lines are known from, where one starts (a line
+    /// starting at a word is laid out from there by the words from it
+    /// alone): then that word too.
+    #[inline(always)]
     fn visual_lines(
         &self,
         width: Option<f32>,
         from: usize,
-    ) -> smallvec::SmallVec<[(At, At, f32); 2]> {
+        stop: impl Fn(usize) -> bool,
+    ) -> (Visual, Option<usize>) {
         let limit = width.unwrap_or(f32::INFINITY);
         let mut lines = smallvec::SmallVec::new();
         // The line being filled: its width, and the one range it takes.
@@ -563,9 +754,7 @@ impl Words {
                     *line = Some((start, end, *line_w));
                 }
             };
-        let push = |line: &mut Option<(At, At, f32)>,
-                    line_w: &mut f32,
-                    lines: &mut smallvec::SmallVec<[(At, At, f32); 2]>| {
+        let push = |line: &mut Option<(At, At, f32)>, line_w: &mut f32, lines: &mut Visual| {
             if let Some(done) = line.take() {
                 lines.push(done);
             }
@@ -626,6 +815,15 @@ impl Words {
                     fitting = (i, 0);
                 }
             }
+            // A line starts at this word, holding it alone so far.
+            if line.is_none()
+                && line_w == 0.
+                && fitting == (i, 0)
+                && range_width == word.width
+                && stop(i)
+            {
+                return (lines, Some(i));
+            }
         }
         add(
             &mut line,
@@ -635,7 +833,7 @@ impl Words {
             range_width,
         );
         push(&mut line, &mut line_w, &mut lines);
-        lines
+        (lines, None)
     }
     /// Its size wrapped at `width` (an empty paragraph `line_height` high)
     /// and the width up to which its lines break as they do there, as
@@ -846,6 +1044,13 @@ impl Words {
             return;
         }
         self.laid = Some(width);
+        if self
+            .stream
+            .as_ref()
+            .is_some_and(|stream| stream.edited.is_some())
+        {
+            return self.lay_out_edited(width);
+        }
         let grown = self.stream.as_mut().and_then(|stream| stream.grown.take());
         let (kept, from) = match grown {
             Some((laid, at)) if laid == width => self.resume_line(at, width),
@@ -853,7 +1058,66 @@ impl Words {
         };
         #[cfg(test)]
         worked(|w| w.resumed += usize::from(kept > 0));
-        let visual = self.visual_lines(width, from);
+        let (visual, _) = self.visual_lines(width, from, |_| false);
+        self.place(width, kept, visual, None);
+    }
+    /// `lay_out` of words edited since they were laid out (`Stream::edited`):
+    /// at the width they were, from the first line the edit can change
+    /// (`resume_line`) to the first after it that starts at a word as one
+    /// did before, from where the old lines are kept, moved with the text.
+    #[cold]
+    #[inline(never)]
+    fn lay_out_edited(&mut self, width: Option<f32>) {
+        let stream = self.stream.as_mut().expect("edited");
+        let Edited {
+            width: laid,
+            at,
+            from: moved,
+            was,
+            by,
+        } = stream.edited.take().expect("edited");
+        stream.grown = None;
+        let left = matches!(
+            self.align.unwrap_or(Align::Left),
+            Align::Left | Align::Justified
+        );
+        let kept_lines =
+            laid == width && (width.is_some() || left) && stream.bounds.len() == self.lines.len();
+        let (kept, from) = match kept_lines {
+            true => self.resume_line(at, width),
+            false => (0, 0),
+        };
+        #[cfg(test)]
+        worked(|w| w.resumed += usize::from(kept > 0));
+        // The old line starting at a moved word, the word moved to `i`.
+        let bounds = &self.stream.as_ref().expect("edited").bounds;
+        let old_line = |i: usize| {
+            let start = (i - moved + was, 0);
+            let k = bounds.partition_point(|(line, _)| *line < start);
+            (bounds.get(k).map(|(line, _)| *line) == Some(start)).then_some(k)
+        };
+        let (visual, stop) = self.visual_lines(width, from, |i| {
+            kept_lines && i >= moved && old_line(i).is_some()
+        });
+        let tail = stop.map(|i| {
+            (
+                old_line(i).expect("stopped at a line"),
+                moved as isize - was as isize,
+                by,
+            )
+        });
+        self.place(width, kept, visual, tail);
+    }
+    /// Its lines from line `kept` on placed from `visual`; with `tail`, old
+    /// lines from one on kept after them, their words and bytes moved.
+    #[inline(always)]
+    fn place(
+        &mut self,
+        width: Option<f32>,
+        kept: usize,
+        visual: Visual,
+        tail: Option<(usize, isize, isize)>,
+    ) {
         let font_size = self.font_size;
         // (Only lines placed from the left are kept: `resume_line`.)
         let line_width =
@@ -861,6 +1125,7 @@ impl Words {
         // Its lines from before are filled again, their lists kept; those
         // its words still decide stay as they are.
         let mut lines = std::mem::take(&mut self.lines);
+        let mut old_lines = tail.map(|(line, ..)| lines.split_off(line));
         // Room for as many lines as it lays out (an empty text one), at
         // once: a first push would make room for four, and most texts are
         // a line, kept laid out as long as they show.
@@ -869,12 +1134,17 @@ impl Words {
             lines.reserve_exact(wanted - lines.len());
         }
         // Where its lines start and end, kept for a long paragraph only.
-        let mut bounds = (self.words.len() >= STREAM_WORDS).then(|| {
+        let bounds = (self.words.len() >= STREAM_WORDS).then(|| {
             let stream = self.stream.get_or_insert_with(Default::default);
             let mut bounds = std::mem::take(&mut stream.bounds);
+            let old = tail.map(|(line, ..)| bounds.split_off(line));
             bounds.truncate(kept);
-            bounds
+            (bounds, old)
         });
+        let (mut bounds, old_bounds) = match bounds {
+            Some((bounds, old)) => (Some(bounds), old),
+            None => (None, None),
+        };
         let mut made = kept;
         for (start, end, w) in visual {
             if let Some(bounds) = &mut bounds {
@@ -974,6 +1244,15 @@ impl Words {
             }
         }
         lines.truncate(made);
+        if let (Some((_, words, bytes)), Some(old)) = (tail, &mut old_lines) {
+            moved_lines(
+                &mut lines,
+                old,
+                bounds.as_mut().zip(old_bounds),
+                words,
+                bytes,
+            );
+        }
         self.lines = lines;
         if let Some(stream) = &mut self.stream {
             stream.bounds = bounds.unwrap_or_default();
@@ -987,6 +1266,7 @@ impl Words {
         if let Some(stream) = &mut self.stream {
             stream.bounds.clear();
             stream.grown = None;
+            stream.edited = None;
             stream.measured.clear();
         }
         self.lines.truncate(4);

@@ -373,6 +373,16 @@ impl BufferLine {
         self.layout_opt.get().expect("layout not found")
     }
 
+    /// zgx patch: its layout, laid out elsewhere (zgx-text's prepared
+    /// words, placed as `layout_to_buffer` places them) left to right, its
+    /// shape left empty: what reads its layout runs reads these. A change
+    /// of its width or text lays it out again from nothing, so its owner
+    /// sets neither after.
+    pub fn set_layout(&mut self, layout: Vec<LayoutLine>) {
+        self.shape_opt.set_used(ShapeLine::empty());
+        self.layout_opt.set_used(layout);
+    }
+
     /// Get line layout cache
     pub const fn layout_opt(&self) -> Option<&Vec<LayoutLine>> {
         self.layout_opt.get()
