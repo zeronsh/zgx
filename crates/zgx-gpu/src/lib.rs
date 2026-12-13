@@ -14025,6 +14025,12 @@ impl GpuRenderer {
             .iter()
             .map(|(_, members)| self.plan_blur(&batch_filters(&draws, &regions, members)))
             .collect();
+        // Nothing drawn back from the shown surface (only a window's own
+        // surfaces have one to draw back from).
+        #[cfg(own_surfaces)]
+        let caught_up = catch_up.is_none();
+        #[cfg(not(own_surfaces))]
+        let caught_up = true;
         // Its blur as the last frame left it in the atlas: drawn back alone.
         let kept_blur = batches.len() == 1
             && self.blur_kept(
@@ -14034,7 +14040,7 @@ impl GpuRenderer {
                 &batches,
                 plans[0].as_ref(),
                 &stats,
-                catch_up.is_none() && effect_jobs.is_empty() && reads.is_empty(),
+                caught_up && effect_jobs.is_empty() && reads.is_empty(),
             );
         let bytes: &[u8] = bytemuck::cast_slice(&quads);
         let align = self.storage_align;
