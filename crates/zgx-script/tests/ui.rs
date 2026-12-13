@@ -3328,6 +3328,32 @@ fn a_parents_handlers_run_once_for_events_on_its_children() {
     assert_eq!(h.text("log"), "prk");
 }
 
+/// A press that ends with no release (`PointerCancel`) ends in the script
+/// too, once, where the pointer was last, and says so.
+#[test]
+fn on_release_hears_a_press_cancelled() {
+    let mut h = Harness::inline(
+        r##"local log = ui.state("log", "")
+        return ui.column {
+            ui.div { w = 100, h = 50,
+                on_press = function() log:set(log:peek() .. "p") end,
+                on_release = function(e) log:set(log:peek() .. `r{e.x}{e.cancelled and "!" or ""}`) end },
+            ui.text { "{log}", id = "log" },
+        }"##,
+    );
+    h.ui.prepare_frame();
+    let button = zgx::input::PointerButton::Primary;
+    let (x, y) = (20., 20.);
+    h.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    h.ui.dispatch(InputEvent::PointerMove { x: 25., y });
+    h.ui.dispatch(InputEvent::PointerCancel);
+    h.ui.dispatch(InputEvent::PointerCancel);
+    assert_eq!(h.text("log"), "pr25!");
+    h.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    h.ui.dispatch(InputEvent::PointerUp { x, y, button });
+    assert_eq!(h.text("log"), "pr25!pr20");
+}
+
 #[test]
 fn keyed_rows_keep_their_state_when_the_list_reorders() {
     let mut h = Harness::inline(

@@ -2364,6 +2364,8 @@ export type Handler = () -> ...unknown
 -- `dx`, `dy` (on_pointer_move): how far it moved since the last move, in
 -- the window's points; while the pointer is locked (`locked`), the
 -- mouse's own motion, `x` and `y` staying where it locked.
+-- `cancelled` (on_release): the press ended with no release (its release
+-- went to another window, a drag took it), at the pointer's last place.
 -- `shift`, `ctrl`, `alt`, `meta`: the keys held; `cmd`: the platform's
 -- command key (Command on macOS, Ctrl elsewhere), as `cmd` in keys.
 export type PointerEvent = {
@@ -2372,6 +2374,7 @@ export type PointerEvent = {
 	local_x: number,
 	local_y: number,
 	clicks: number?,
+	cancelled: boolean?,
 	dx: number?,
 	dy: number?,
 	locked: boolean?,
@@ -2409,6 +2412,7 @@ export type WheelEvent = {
 	local_x: number,
 	local_y: number,
 	clicks: number?,
+	cancelled: boolean?,
 	locked: boolean?,
 	shift: boolean,
 	ctrl: boolean,
@@ -2426,6 +2430,7 @@ export type AuxClickEvent = {
 	local_x: number,
 	local_y: number,
 	clicks: number?,
+	cancelled: boolean?,
 	dx: number?,
 	dy: number?,
 	locked: boolean?,
@@ -2444,6 +2449,7 @@ export type PinchEvent = {
 	local_x: number,
 	local_y: number,
 	clicks: number?,
+	cancelled: boolean?,
 	dx: number?,
 	dy: number?,
 	locked: boolean?,
