@@ -374,7 +374,7 @@ impl RawStr {
         }
         // SAFETY: the caller's.
         let bytes = unsafe { std::slice::from_raw_parts(self.at, self.len) };
-        std::str::from_utf8(bytes).unwrap_or("")
+        utf8(bytes)
     }
 }
 /// An input's submit: its text, UTF-8, `len` long, live for the call.
@@ -1921,7 +1921,46 @@ unsafe fn str_of<'a>(p: &RawProp) -> &'a str {
     }
     // SAFETY: the caller's.
     let bytes = unsafe { std::slice::from_raw_parts(p.a as usize as *const u8, p.b as usize) };
-    std::str::from_utf8(bytes).unwrap_or("")
+    utf8(bytes)
+}
+
+/// `bytes` as text, empty if they are not UTF-8. Checked: a tree's strings
+/// are the caller's bytes (Odin's `string` promises none). ASCII, as most
+/// are, is told by its words' high bits, eight bytes at a time and a
+/// vector's worth when longer: core's check, a byte's work per byte on
+/// these lengths, costs a list's row of texts ~2.5 times as much.
+#[inline]
+pub(crate) fn utf8(bytes: &[u8]) -> &str {
+    if ascii(bytes) {
+        // SAFETY: ASCII is UTF-8.
+        unsafe { std::str::from_utf8_unchecked(bytes) }
+    } else {
+        std::str::from_utf8(bytes).unwrap_or("")
+    }
+}
+
+/// Whether every byte is ASCII: the high bits of all its words, the last
+/// read from its end (overlapping the one before), together.
+#[inline]
+fn ascii(bytes: &[u8]) -> bool {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let n = bytes.len();
+    if n < 8 {
+        let word = |at: usize| {
+            u32::from_ne_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+        };
+        return match n {
+            4.. => (word(0) | word(n - 4)) & HIGH as u32 == 0,
+            _ => bytes.iter().fold(0, |all, b| all | b) < 0x80,
+        };
+    }
+    let (words, _) = bytes.as_chunks::<8>();
+    let last = u64::from_ne_bytes(bytes[n - 8..].try_into().expect("eight bytes"));
+    words
+        .iter()
+        .fold(last, |all, w| all | u64::from_ne_bytes(*w))
+        & HIGH
+        == 0
 }
 
 /// An input's view, from its `INPUT_VALUE`, `PLACEHOLDER`, `MULTILINE`,
@@ -2241,5 +2280,31 @@ impl Rows {
             // Nothing better than `height` for the rows not yet mounted.
             measured_rows(offset, rows, overscan, keys, |_: &[u64], _| f32::NAN, made)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utf8;
+
+    /// Every length a word read handles apart (under four, under eight,
+    /// a vector's worth and its remainder), with a non-ASCII byte at each
+    /// place: valid UTF-8 kept, anything else empty, as core's check says.
+    #[test]
+    fn text_is_checked_as_cores_check_at_every_length_and_place() {
+        for n in 0..70 {
+            let ascii: Vec<u8> = (0..n).map(|i| b'a' + (i % 26) as u8).collect();
+            assert_eq!(utf8(&ascii).as_bytes(), &ascii[..]);
+            for at in 0..n {
+                let mut bad = ascii.clone();
+                bad[at] = 0xff;
+                assert_eq!(utf8(&bad), "", "0xff at {at} of {n}");
+                if at + 1 < n {
+                    let mut good = ascii.clone();
+                    good[at..at + 2].copy_from_slice("é".as_bytes());
+                    assert_eq!(utf8(&good), std::str::from_utf8(&good).unwrap());
+                }
+            }
+        }
     }
 }
