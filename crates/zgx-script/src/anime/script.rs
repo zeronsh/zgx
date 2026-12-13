@@ -281,6 +281,7 @@ impl Ops for Lua {
                 .map(mlua::Value::UserData)
                 .unwrap_or(mlua::Value::Nil),
             Target::Table(t) => mlua::Value::Table(t.lua().clone()),
+            Target::Nums(_) => mlua::Value::Nil,
         };
         vm.call::<mlua::Value>(f, (target, i + 1, n))
             .map(P::from_lua)

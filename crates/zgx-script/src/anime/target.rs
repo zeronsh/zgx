@@ -195,6 +195,17 @@ pub(crate) enum Target {
     Element(Rc<Element>),
     State(Signal<Value>),
     Table(super::script::ScriptTable),
+    /// An app's number states (zgx-c's `zgx_animate_states`), never empty:
+    /// each animated as the property of its name, as a Luau table's fields;
+    /// one named "" is animated whatever the property, as a Luau state.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    Nums(Rc<[(Rc<str>, Signal<f64>)]>),
+}
+/// The state of `nums` that `key` animates.
+fn num_of<'a>(nums: &'a [(Rc<str>, Signal<f64>)], key: &Key) -> Option<&'a Signal<f64>> {
+    nums.iter()
+        .find(|(name, _)| name.is_empty() || matches!(key, Key::Field(k) if k == name))
+        .map(|(_, state)| state)
 }
 impl Target {
     /// Identifies the target while it lives.
@@ -203,6 +214,7 @@ impl Target {
             Target::Element(e) => Rc::as_ptr(e) as usize,
             Target::State(s) => s.addr(),
             Target::Table(t) => t.addr(),
+            Target::Nums(nums) => nums[0].1.addr(),
         }
     }
     pub fn same(&self, other: &Target) -> bool {
@@ -213,7 +225,7 @@ impl Target {
             Target::Element(_) => Key::for_element(name)
                 .ok_or_else(|| format!("`{name}` is not an animatable property")),
             Target::State(_) => Ok(Key::Field(name.into())),
-            Target::Table(_) => Ok(Key::Field(name.into())),
+            Target::Table(_) | Target::Nums(_) => Ok(Key::Field(name.into())),
         }
     }
     /// What 100% of `basis` is for this target, in points.
@@ -248,6 +260,9 @@ impl Target {
                 Key::Field(name) => value_to_v(&t.read(name)),
                 _ => V::Num(0.),
             },
+            Target::Nums(nums) => {
+                V::Num(num_of(nums, key).map_or(0., |s| s.with_untracked(|n| *n)))
+            }
         }
     }
 
@@ -266,6 +281,12 @@ impl Target {
             Target::Table(t) => {
                 if let Key::Field(name) = key {
                     t.write(name, v_to_value(v, unit));
+                }
+                false
+            }
+            Target::Nums(nums) => {
+                if let (Some(state), V::Num(n)) = (num_of(nums, key), v) {
+                    state.set(*n);
                 }
                 false
             }

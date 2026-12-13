@@ -80,6 +80,16 @@ bool zgx_anime_ready(void);
 const zgx_animation *zgx_animate(const uint8_t *targets, size_t len, zgx_anime_table *params, zgx_text_fn why, void *data, void *user);
 /* Sets `props` (taken) now (anime.utils.set). */
 bool zgx_anime_set(const uint8_t *targets, size_t len, zgx_anime_table *props, zgx_text_fn why, void *data, void *user);
+/* Number states animated as a Luau state or table is: each state a target
+ * of its own, its number animated whatever the property is named (`fields`
+ * false), or one target whose properties are the states, each by `name`
+ * (`fields` true). */
+typedef struct zgx_anime_state {
+    zgx_str name;
+    const void *state;
+} zgx_anime_state;
+const zgx_animation *zgx_animate_states(const zgx_anime_state *states, size_t count, bool fields, zgx_anime_table *params, zgx_text_fn why, void *data, void *user);
+bool zgx_anime_set_states(const zgx_anime_state *states, size_t count, bool fields, zgx_anime_table *props, zgx_text_fn why, void *data, void *user);
 enum {
 	ZGX_ANIME_PLAY = 0, ZGX_ANIME_PAUSE = 1, ZGX_ANIME_RESUME = 2, ZGX_ANIME_RESTART = 3,
 	ZGX_ANIME_REVERSE = 4, ZGX_ANIME_ALTERNATE = 5, ZGX_ANIME_COMPLETE = 6, ZGX_ANIME_CANCEL = 7,
@@ -139,6 +149,8 @@ void zgx_anime_spring(double bounce, double duration, double out[4]);
 const zgx_animation *zgx_anime_timeline(zgx_anime_table *params, zgx_text_fn why, void *data, void *user);
 const zgx_animation *zgx_anime_timer(zgx_anime_table *params, zgx_text_fn why, void *data, void *user);
 bool zgx_timeline_add(const zgx_animation *timeline, const uint8_t *targets, size_t len, zgx_anime_table *params, const zgx_anime_value *at, bool set, zgx_text_fn why, void *data, void *user);
+/* zgx_timeline_add of number states, as zgx_animate_states takes them. */
+bool zgx_timeline_add_states(const zgx_animation *timeline, const zgx_anime_state *states, size_t count, bool fields, zgx_anime_table *params, const zgx_anime_value *at, bool set, zgx_text_fn why, void *data, void *user);
 bool zgx_timeline_call(const zgx_animation *timeline, zgx_anime_clip_fn f, void *data, void *user, const zgx_anime_value *at);
 bool zgx_timeline_label(const zgx_animation *timeline, const uint8_t *name, size_t len, const zgx_anime_value *at);
 bool zgx_timeline_sync(const zgx_animation *timeline, const zgx_animation *animation, const zgx_anime_value *at);

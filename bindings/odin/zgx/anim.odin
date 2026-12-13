@@ -458,18 +458,81 @@ anime_keyframes :: proc(frames: []Keyframe) -> rawptr {
 	return t
 }
 
-// Animates the elements `targets` names (`"#card"`, `".row"`, several
-// comma-separated) by `props`: the animation, the app's until
+// Animates by `props`: the elements `targets` names (`"#card"`, `".row"`,
+// several comma-separated), number states (each a target of its own, as a
+// Luau state: its number animated whatever the property is named), or
+// `Anime_Fields` (one target whose properties are the states, each by its
+// name, as a Luau table's fields). The animation, the app's until
 // `ui.release_animation` (it plays on without it). Nil, and why said,
 // before an interface shows or for a value that isn't one.
+//
+//	ui.animate(count, {{"value", 100}}, {duration = 600})
+//	ui.animate(ui.Anime_Fields{{"x", x}, {"y", y}}, {{"x", 240}, {"y", 80}})
+animate :: proc {
+	animate_elements,
+	animate_state,
+	animate_states,
+	animate_fields,
+}
 @(require_results)
-animate :: proc(targets: string, props: []Anime_Prop, opts := Animate{}) -> Animation {
+animate_elements :: proc(targets: string, props: []Anime_Prop, opts := Animate{}) -> Animation {
 	return Animation(zgx_animate(raw_data(targets), uint(len(targets)), anime_params(props, opts), say_why, nil, nil))
 }
-// Sets `props` on the elements `targets` names now, taking each from any
-// animation holding it (anime's `utils.set`).
-set_now :: proc(targets: string, props: []Anime_Prop) -> bool {
+@(require_results)
+animate_state :: proc(state: Num, props: []Anime_Prop, opts := Animate{}) -> Animation {
+	return animate_states({state}, props, opts)
+}
+@(require_results)
+animate_states :: proc(states: []Num, props: []Anime_Prop, opts := Animate{}) -> Animation {
+	raw := anime_states(states)
+	return Animation(zgx_animate_states(raw_data(raw), uint(len(raw)), false, anime_params(props, opts), say_why, nil, nil))
+}
+@(require_results)
+animate_fields :: proc(fields: Anime_Fields, props: []Anime_Prop, opts := Animate{}) -> Animation {
+	raw := anime_fields(fields)
+	return Animation(zgx_animate_states(raw_data(raw), uint(len(raw)), true, anime_params(props, opts), say_why, nil, nil))
+}
+// Number states animated as one target's properties, each by its name.
+Anime_Fields :: distinct []Anime_Field
+Anime_Field :: struct {
+	name:  string,
+	state: Num,
+}
+@(private)
+Raw_Anime_State :: struct {
+	name:  Raw_Str,
+	state: rawptr,
+}
+@(private)
+anime_states :: proc(states: []Num) -> []Raw_Anime_State {
+	raw := make([]Raw_Anime_State, len(states), context.temp_allocator)
+	for s, i in states {raw[i] = {{}, rawptr(s)}}
+	return raw
+}
+@(private)
+anime_fields :: proc(fields: Anime_Fields) -> []Raw_Anime_State {
+	raw := make([]Raw_Anime_State, len(fields), context.temp_allocator)
+	for f, i in fields {raw[i] = {raw_str(f.name), rawptr(f.state)}}
+	return raw
+}
+// Sets `props` now on the elements `targets` names, or on number states
+// (as `animate` takes them), taking each from any animation holding it
+// (anime's `utils.set`).
+set_now :: proc {
+	set_now_elements,
+	set_now_state,
+	set_now_fields,
+}
+set_now_elements :: proc(targets: string, props: []Anime_Prop) -> bool {
 	return zgx_anime_set(raw_data(targets), uint(len(targets)), anime_params(props, {}), say_why, nil, nil)
+}
+set_now_state :: proc(state: Num, props: []Anime_Prop) -> bool {
+	raw := anime_states({state})
+	return zgx_anime_set_states(raw_data(raw), 1, false, anime_params(props, {}), say_why, nil, nil)
+}
+set_now_fields :: proc(fields: Anime_Fields, props: []Anime_Prop) -> bool {
+	raw := anime_fields(fields)
+	return zgx_anime_set_states(raw_data(raw), uint(len(raw)), true, anime_params(props, {}), say_why, nil, nil)
 }
 // Lets go of an animation's handle: it plays on while the interface shows.
 release_animation :: proc(a: Animation) {zgx_animation_release(rawptr(a))}
@@ -764,11 +827,27 @@ anime_at :: proc(at: Anime_Scalar, raw: ^Raw_Anime_Value) -> ^Raw_Anime_Value {
 	raw^ = anime_scalar(at)
 	return raw
 }
-// Adds an animation of what `targets` names to `tl`: false for no timeline.
-timeline_add :: proc(tl: Animation, targets: string, props: []Anime_Prop, opts := Animate{}, at: Anime_Scalar = nil) -> bool {
+// Adds an animation to `tl` of what `targets` names, or of number states
+// (as `animate` takes them): false for no timeline.
+timeline_add :: proc {
+	timeline_add_elements,
+	timeline_add_state,
+	timeline_add_fields,
+}
+timeline_add_elements :: proc(tl: Animation, targets: string, props: []Anime_Prop, opts := Animate{}, at: Anime_Scalar = nil) -> bool {
 	raw: Raw_Anime_Value
 	params := anime_params(props, opts)
 	return zgx_timeline_add(rawptr(tl), raw_data(targets), uint(len(targets)), params, anime_at(at, &raw), false, say_why, nil, nil)
+}
+timeline_add_state :: proc(tl: Animation, state: Num, props: []Anime_Prop, opts := Animate{}, at: Anime_Scalar = nil) -> bool {
+	raw: Raw_Anime_Value
+	states := anime_states({state})
+	return zgx_timeline_add_states(rawptr(tl), raw_data(states), 1, false, anime_params(props, opts), anime_at(at, &raw), false, say_why, nil, nil)
+}
+timeline_add_fields :: proc(tl: Animation, fields: Anime_Fields, props: []Anime_Prop, opts := Animate{}, at: Anime_Scalar = nil) -> bool {
+	raw: Raw_Anime_Value
+	states := anime_fields(fields)
+	return zgx_timeline_add_states(rawptr(tl), raw_data(states), uint(len(states)), true, anime_params(props, opts), anime_at(at, &raw), false, say_why, nil, nil)
 }
 // Adds a timer of `opts` to `tl`.
 timeline_add_timer :: proc(tl: Animation, opts: Animate, at: Anime_Scalar = nil) -> bool {

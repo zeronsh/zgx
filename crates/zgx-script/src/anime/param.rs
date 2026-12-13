@@ -305,4 +305,7 @@ pub(crate) enum Targets {
     /// An app's selectors (`#id`, `.class`, kinds, comma-separated).
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
     Selectors(Rc<str>),
+    /// An app's, found when it called (number states).
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    Given(Rc<[Target]>),
 }

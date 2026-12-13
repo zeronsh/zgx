@@ -899,6 +899,7 @@ pub(crate) fn targets(ctx: &Ctx, targets: &Targets) -> Result<Vec<Target>, Strin
             .into_iter()
             .map(Target::Element)
             .collect()),
+        Targets::Given(found) => Ok(found.to_vec()),
     }
 }
 

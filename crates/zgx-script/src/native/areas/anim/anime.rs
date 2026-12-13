@@ -21,7 +21,7 @@ use crate::anime::{
 use crate::element::{Element, Elements};
 use crate::native::{RawNode, RawProp, extra, kind, str_of, tag};
 use std::{cell::RefCell, ffi::c_void, rc::Rc};
-use zgx::compose::View;
+use zgx::{compose::View, reactive::Signal};
 
 /// The engine of the interface shown, and the token its animations live by.
 struct Shown {
@@ -174,6 +174,11 @@ unsafe fn scrolls(element: &Element, raw: &RawNode, own: &[RawProp]) {
 /// `animate(targets, params)` for an app: what it animates found by
 /// `selectors` as it first plays (elements mount after the call).
 pub(crate) fn animate(selectors: &str, params: Tbl) -> Result<Rc<Clip>, String> {
+    animate_targets(Targets::Selectors(Rc::from(selectors)), params)
+}
+/// `animate(targets, params)` for an app, `targets` found as it first
+/// plays.
+fn animate_targets(targets: Targets, params: Tbl) -> Result<Rc<Clip>, String> {
     let (engine, owner) = engine()?;
     let (params, scope) = scoped(&engine, params);
     let ctx = Ctx {
@@ -189,7 +194,6 @@ pub(crate) fn animate(selectors: &str, params: Tbl) -> Result<Rc<Clip>, String> 
         )
     };
     let autoplay = timing.autoplay;
-    let targets = Targets::Selectors(Rc::from(selectors));
     let snaps = ["x", "y", "translateX", "translateY"]
         .iter()
         .any(|key| params.has(key));
@@ -359,13 +363,33 @@ pub(crate) fn scope_revert(scope: &Scope) {
 
 /// `utils.set(targets, props)` for an app: `props` applied now.
 pub(crate) fn set(selectors: &str, props: Tbl) -> Result<(), String> {
+    set_targets(&Targets::Selectors(Rc::from(selectors)), props)
+}
+fn set_targets(targets: &Targets, props: Tbl) -> Result<(), String> {
     let (engine, _) = engine()?;
     let ctx = Ctx {
         script: None,
         engine,
     };
-    let found: Vec<Target> = build::targets(&ctx, &Targets::Selectors(Rc::from(selectors)))?;
+    let found: Vec<Target> = build::targets(&ctx, targets)?;
     crate::anime::api::set(&ctx, &found, &props)
+}
+
+/// Number states as anime's targets: each a target of its own animated
+/// whatever the property (as a Luau state), or with `fields` one target,
+/// each state the property of its name (as a Luau table's fields).
+fn nums(states: Vec<(Rc<str>, Signal<f64>)>, fields: bool) -> Result<Targets, String> {
+    if states.is_empty() {
+        return Err("no states to animate".into());
+    }
+    Ok(Targets::Given(if fields {
+        Rc::from([Target::Nums(Rc::from(states))])
+    } else {
+        states
+            .into_iter()
+            .map(|(_, state)| Target::Nums(Rc::from([(Rc::from(""), state)])))
+            .collect()
+    }))
 }
 
 // The C ABI's (`zgx-c`'s `zgx_animate` and the rest).
@@ -596,6 +620,37 @@ pub unsafe fn animate_raw(targets: &str, params: *mut c_void) -> Result<*const c
     let table = unsafe { Box::from_raw(params.cast::<AppTable>()) };
     let clip = animate(targets, Tbl::App(Rc::from(table)))?;
     Ok(Rc::into_raw(clip).cast())
+}
+/// `animate(states, params)`: [`animate_raw`] of number states, each a
+/// target of its own, or with `fields` one target whose properties they
+/// are, by name.
+///
+/// # Safety
+/// `params` came from [`table_new`] (taken).
+#[doc(hidden)]
+pub unsafe fn animate_states_raw(
+    states: Vec<(Rc<str>, Signal<f64>)>,
+    fields: bool,
+    params: *mut c_void,
+) -> Result<*const c_void, String> {
+    // SAFETY: the caller's.
+    let table = unsafe { Box::from_raw(params.cast::<AppTable>()) };
+    let clip = animate_targets(nums(states, fields)?, Tbl::App(Rc::from(table)))?;
+    Ok(Rc::into_raw(clip).cast())
+}
+/// `utils.set(states, props)`, the states as [`animate_states_raw`]'s.
+///
+/// # Safety
+/// `props` came from [`table_new`] (taken).
+#[doc(hidden)]
+pub unsafe fn set_states_raw(
+    states: Vec<(Rc<str>, Signal<f64>)>,
+    fields: bool,
+    props: *mut c_void,
+) -> Result<(), String> {
+    // SAFETY: the caller's.
+    let table = unsafe { Box::from_raw(props.cast::<AppTable>()) };
+    set_targets(&nums(states, fields)?, Tbl::App(Rc::from(table)))
 }
 /// `utils.set(targets, props)`.
 ///
@@ -1159,6 +1214,33 @@ pub unsafe fn timeline_add_raw(
     // SAFETY: the caller's.
     let (clip, params, position) = unsafe { (lent(timeline), taken(params), position(at)) };
     let targets = targets.map(|t| Targets::Selectors(Rc::from(t)));
+    timeline_add(&clip, targets, params, position, set)
+}
+/// [`timeline_add_raw`] of number states, as [`animate_states_raw`] takes
+/// them.
+///
+/// # Safety
+/// As [`timeline_add_raw`]'s.
+#[doc(hidden)]
+pub unsafe fn timeline_add_states_raw(
+    timeline: *const c_void,
+    states: Vec<(Rc<str>, Signal<f64>)>,
+    fields: bool,
+    params: *mut c_void,
+    at: *const RawValue,
+    set: bool,
+) -> Result<(), String> {
+    // SAFETY: the caller's.
+    let (clip, params, position) = unsafe { (lent(timeline), taken(params), position(at)) };
+    timeline_add(&clip, Some(nums(states, fields)?), params, position, set)
+}
+fn timeline_add(
+    clip: &Rc<Clip>,
+    targets: Option<Targets>,
+    params: Tbl,
+    position: P,
+    set: bool,
+) -> Result<(), String> {
     let op = match (targets, set) {
         (Some(targets), false) => build::TlOp::Add {
             targets,
@@ -1173,7 +1255,7 @@ pub unsafe fn timeline_add_raw(
         (None, false) => build::TlOp::Timer { params, position },
         (None, true) => return Err("set names its targets".into()),
     };
-    timeline_op(&clip, op)
+    timeline_op(clip, op)
 }
 /// A timeline's `call(f, at)`.
 ///
