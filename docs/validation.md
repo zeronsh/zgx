@@ -1684,6 +1684,49 @@ stream of 3.5 ms frames would show every other refresh at 5 ms. The 60 Hz
 point stays as it was; this Mac's displays (two Studio Display XDRs) run
 at 120 Hz, so it wasn't rechecked.
 
+## Scroll feel against native
+
+How a scroll moves over time, a gesture's whole curve, against the platform's
+own scroll view at the same input.
+
+### macOS, against NSScrollView
+
+The on-screen probe above (`scripts/macos_scroll_probe.py`) plays five more
+tapes (`--tapes coast-slow,coast-fast,rubber,bounce,wheel`), and
+`scripts/macos_scroll_feel.py <out>` compares the frames it read:
+
+- `coast-slow`, `coast-fast`: a 100 ms flick of 12 phased events, lifted
+  moving: how far the momentum carries and when it stops;
+- `rubber`: pulled 10 points an event past the top for 300 ms, then lifted:
+  how far the rubber band stretches and how long it springs back;
+- `bounce`: down slowly, then flung back up into the top;
+- `wheel`: five notches 600 ms apart, then ten 40 ms apart, as line events
+  without phases (`lines` in a tape): a notch's step, a burst's, and how long
+  a notch takes to settle.
+
+AppKit's reference (`StripesRef.swift`) gets the same events posted to its
+own process with their phases; its rows are 40 points tall like zgx's (the
+table's default 24 had made its notch 24 points). The system's acceleration
+of a real wheel is applied before an event exists, so a posted notch has
+none: acceleration is not compared.
+
+zgx measures a flick's speed by its events' times (`coast::event_time`). A
+replayed tape stamped its events when the window took them: a window that
+stalled 80 ms took a slow flick's 12 events together and coasted 1,770
+points. Each replayed event now carries its time on the tape
+(`Tape::played_at`), as the system stamps a hand's.
+
+Run on macOS 26 (M5, 120 Hz) on 2026-12-13, medians of 3 alternated rounds:
+
+| | AppKit | zgx |
+| --- | --- | --- |
+| coast-slow, distance | 245 pt | 257.5 pt |
+| coast-fast, distance | 2,385 pt | 2,317 pt |
+| rubber, past the top / back in | 20 pt / 755 ms | 20 pt / 762 ms |
+| bounce, past the top | 35 pt | 35.5 pt |
+| wheel, a notch / a burst of ten | 40 / 400 pt | 40 / 400 pt |
+| wheel, a notch settles in | 14 ms | 20 ms |
+
 ## A resting pointer over moving content
 
 A pointer resting over content that moves under it (a transcript following its

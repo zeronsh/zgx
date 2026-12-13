@@ -202,6 +202,8 @@ pub(crate) struct Tape {
     as_timed: bool,
     /// The display's refreshes: one's start and the period (`set_refresh`).
     refresh: Option<(Instant, Duration)>,
+    /// When the event `due` last gave was due (`played_at`).
+    played: Option<Instant>,
 }
 
 impl Tape {
@@ -275,6 +277,14 @@ impl Tape {
             _ => at,
         }
     }
+    /// When the event `due` last gave was due: a played event's time, as
+    /// the system stamps a received one's, however late the window took it
+    /// (a trackpad's speed is measured by these: events a busy window takes
+    /// late come together, and their arrival would read as a far faster
+    /// push).
+    pub fn played_at(&self) -> Option<Instant> {
+        self.played
+    }
     /// When the next event is due.
     pub fn deadline(&self) -> Option<Instant> {
         self.playing.front().map(|(at, e)| self.plays_at(*at, e))
@@ -288,7 +298,8 @@ impl Tape {
         {
             return None;
         }
-        let (_, mut e) = self.playing.pop_front()?;
+        let (at, mut e) = self.playing.pop_front()?;
+        self.played = Some(self.plays_at(at, &e));
         // The pointer's moves due by now come as one, the last: a platform
         // hands an app one move a turn, and each move handled lays out a
         // window it resizes. A window slower than the tape would otherwise
@@ -320,6 +331,28 @@ impl Tape {
 mod tests {
     use super::*;
     use winit::dpi::PhysicalPosition;
+
+    #[test]
+    fn events_taken_late_keep_the_tapes_times() {
+        // A window busy 80 ms takes a flick's events together; each is still
+        // stamped when the tape has it, as the system stamps a hand's, so
+        // the flick's speed is the tape's, not 12 events' in no time.
+        let start = Instant::now();
+        let mut tape = Tape::default();
+        let text =
+            "# zgx wheel tape 1\n0 pixel 0 -8 started\n8 pixel 0 -8 moved\n16 pixel 0 -8 moved\n";
+        tape.play(start, parse(text).unwrap(), (0., 0.), false);
+        let late = start + Duration::from_millis(80);
+        let mut stamps = Vec::new();
+        while tape.due(late, 1.).is_some() {
+            stamps.push(tape.played_at().unwrap().duration_since(start));
+        }
+        assert_eq!(
+            stamps,
+            [0, 8, 16].map(Duration::from_millis),
+            "each event at its own time"
+        );
+    }
 
     #[test]
     fn a_recording_plays_back_as_received() {
