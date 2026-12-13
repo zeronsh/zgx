@@ -8394,7 +8394,14 @@ impl Host {
         if !wanted {
             return;
         }
-        if self.frame_paced {
+        // A frame the compositor granted and that went unused (nothing new
+        // to show, so nothing committed: `present_ready`) leaves no frame
+        // callback pending, and a redraw asked for comes at once: an
+        // animation moving under a device pixel a frame drew nothing, asked
+        // again and spun (a touchpad coast's last second: a frame every
+        // 12 µs, until a step too small for the offset ended it). Its next
+        // frame waits for the refresh on the timer instead.
+        if self.frame_paced && !self.present_ready {
             if !self.frame_redraw_requested
                 && let Some(window) = &self.window
             {
@@ -10953,12 +10960,19 @@ impl Trackpad {
     }
 }
 /// A wheel's motion in logical pixels: its lines (Windows' notches) at
-/// `step`'s pixels each across and down (`scrollers::wheel_step`).
+/// `step`'s pixels each across and down (`scrollers::wheel_step`). A
+/// Wayland touchpad's pixels count as GTK 4 counts them
+/// (`touch::TOUCHPAD_FACTOR`).
 fn wheel_delta(delta: MouseScrollDelta, scale: f64, step: (f32, f32)) -> (f32, f32) {
     match delta {
         MouseScrollDelta::LineDelta(x, y) => (-x * step.0, -y * step.1),
         MouseScrollDelta::PixelDelta(p) => {
             let p = p.to_logical::<f32>(scale);
+            #[cfg(target_os = "linux")]
+            let p = winit::dpi::LogicalPosition::new(
+                p.x * crate::touch::TOUCHPAD_FACTOR,
+                p.y * crate::touch::TOUCHPAD_FACTOR,
+            );
             (-p.x, -p.y)
         }
     }
@@ -13020,7 +13034,12 @@ mod tests {
                 2.,
                 (30., 40.)
             ),
-            (-10., 20.)
+            // A Wayland touchpad's pixels count 2.5 times, as in GTK 4.
+            if cfg!(target_os = "linux") {
+                (-25., 50.)
+            } else {
+                (-10., 20.)
+            }
         );
     }
     #[test]
