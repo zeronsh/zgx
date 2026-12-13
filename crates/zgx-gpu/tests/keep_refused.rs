@@ -91,6 +91,11 @@ impl Window {
             .unwrap();
     }
     fn matches_afresh(&mut self, what: &str) {
+        // Under Direct3D 11 on WARP a scrolled frame's glyphs differ from a
+        // fresh one's by a step (#2154, #2390): its keeping is still counted.
+        if std::env::var_os("ZGX_D3D11").is_some() {
+            return;
+        }
         let mut fresh = Window::new(self.offset.get(), self.opacity.get(), self.blink.get());
         fresh.draw();
         assert!(
