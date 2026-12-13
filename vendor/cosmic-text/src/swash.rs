@@ -191,6 +191,24 @@ fn swash_image(
         Vector::new(cache_key.x_bin.as_float(), cache_key.y_bin.as_float())
     };
 
+    // zgx: a COLRv1 glyph from its paint graph, gradients and all (swash
+    // draws a colour font's COLRv0 layers alone).
+    #[cfg(feature = "colr-v1")]
+    if scaler.has_color_outlines() {
+        let image = crate::colr_v1::image(
+            font.data(),
+            font.index(),
+            cache_key.glyph_id,
+            f32::from_bits(cache_key.font_size_bits),
+            fake_italic_skew(cache_key),
+            [1., 0., 0., 1.],
+            (offset.x, -offset.y),
+        );
+        if image.is_some() {
+            return image;
+        }
+    }
+
     // zgx: an outline glyph not kept (slanted, of a pixel font, or with
     // outlines not kept) is filled as Skia fills it too, as `Render` would
     // draw it: slanted after scaling.
@@ -303,6 +321,21 @@ fn swash_image_transformed(
         )]));
     }
     let mut scaler = scaler.build();
+    #[cfg(feature = "colr-v1")]
+    if scaler.has_color_outlines() {
+        let image = crate::colr_v1::image(
+            font.data(),
+            font.index(),
+            cache_key.glyph_id,
+            f32::from_bits(cache_key.font_size_bits),
+            fake_italic_skew(cache_key),
+            [a, b, c, d],
+            offset,
+        );
+        if image.is_some() {
+            return image;
+        }
+    }
     // Outlines are y up: the matrix as it maps them.
     let mut transform = Transform {
         xx: a,
@@ -327,6 +360,17 @@ fn swash_image_transformed(
     // Thickened in device space, as macOS's smoothing thickens it there.
     .dilate_box(smoothing_dilation(cache_key))
     .render(&mut scaler, cache_key.glyph_id)
+}
+
+/// zgx: the slant a fake italic draws `cache_key` at (x per y, y up), as
+/// the 14 degree skew swash is given for it.
+#[cfg(feature = "colr-v1")]
+fn fake_italic_skew(cache_key: CacheKey) -> f32 {
+    if cache_key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+        14f32.to_radians().tan()
+    } else {
+        0.
+    }
 }
 
 /// zgx: the dilation `cache_key`'s `SMOOTHING` level asks for, in pixels:

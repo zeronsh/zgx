@@ -5566,6 +5566,7 @@ dependencies = [
  "self_cell",
  "smol_str 0.3.6",
  "sys-locale",
+ "tiny-skia 0.12.0",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-script",

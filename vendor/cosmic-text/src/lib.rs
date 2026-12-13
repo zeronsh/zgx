@@ -150,6 +150,8 @@ mod aaa;
 #[cfg(feature = "swash")]
 #[doc(hidden)]
 pub use self::aaa::skia_glyph_mask;
+#[cfg(feature = "colr-v1")]
+mod colr_v1;
 
 mod math;
 
