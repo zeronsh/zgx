@@ -1902,9 +1902,7 @@ fn spans_cover(clip: Rect, rects: impl Iterator<Item = Rect>, scale: f32) -> boo
 /// `FINE`: in a layer rasterized finer than it shows, `fine` times
 /// (`GpuRenderer::fine`); the copy for every other text has no such code.
 /// `font` is plain text's, whose line height says whether its lines' heights
-/// were set (`text::sets_lines`); rich text's runs say it. A canvas's lines
-/// (`FontStyle::canvas`) are placed as a canvas places them
-/// (`text::Baselines::canvas`).
+/// were set (`text::sets_lines`); rich text's runs say it.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn glyphs_of<'a, const FINE: bool>(
@@ -1923,7 +1921,6 @@ fn glyphs_of<'a, const FINE: bool>(
         Some(rich) => text::rich_sets_lines(rich),
         None => text::sets_lines(font),
     };
-    let canvas = font.canvas;
     match rich {
         // Glyphs come mostly in their run's order: the run of the last one
         // is tried first, and searched for (`run_at`) only when it isn't
@@ -1935,7 +1932,7 @@ fn glyphs_of<'a, const FINE: bool>(
                 _ => 0,
             };
             let (mut current, mut level) = (0, level_of(0));
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, set, canvas, |line, glyph| {
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, set, |line, glyph| {
                 let byte = starts[line] + glyph.start;
                 if !rich.runs()[current].range.contains(&byte) {
                     current = text::run_at(rich, byte);
@@ -1947,7 +1944,7 @@ fn glyphs_of<'a, const FINE: bool>(
         // Every plain buffer here uses text::attrs, without colour spans.
         None => {
             let level = color.map_or(0, text::smoothing);
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, set, canvas, |_, _| (0, level))
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, set, |_, _| (0, level))
         }
     }
 }
@@ -1992,10 +1989,9 @@ fn styled_glyphs<'a, const FINE: bool>(
     scale: f32,
     fine: f32,
     set: bool,
-    canvas: bool,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> (usize, u8),
 ) -> Vec<Glyph> {
-    let mut baselines = text::Baselines::new(set).canvas(canvas);
+    let mut baselines = text::Baselines::new(set);
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
@@ -6473,7 +6469,7 @@ macro_rules! text_arm {
         // the map once, not in and out again to place it.
         let mut fresh = None;
         if stale {
-            $this.begin_phase($item.id, $bounds.y);
+            $this.begin_phase($scene, $item.id, $bounds.y);
             fresh =
                 Some($this.shape_text::<MODE, CURVES>(
                     &$item, text, &rich, color, font_size, wrap, $bounds,
@@ -11961,16 +11957,18 @@ impl GpuRenderer {
         result
     }
     /// Where the text `id`, its top at `y`, is about to be shaped: its lines
-    /// are placed with its phase (`text::begin_line_phase`), and kept by it
-    /// once placed (`shape_text`, `keep_phase`). Out of line, called once
+    /// are placed with its phase (`text::begin_line_phase`), as a canvas's
+    /// if they are one (`Scene::is_canvas_line`), and kept by it once placed
+    /// (`shape_text`, `keep_phase`). Out of line, called once
     /// where a text is shaped: the frame's code (`render_flat_taking`) is as
     /// it was but for this call.
     // (`extern "C"`: a panic in it aborts rather than unwinding through the
     // frame's code, which then keeps no cleanup for it.)
     #[allow(improper_ctypes_definitions)]
     #[inline(never)]
-    extern "C" fn begin_phase(&mut self, _id: NodeId, y: f32) {
+    extern "C" fn begin_phase(&mut self, scene: &zgx::scene::Scene, id: NodeId, y: f32) {
         text::begin_line_phase(i32::from(y_phase(y, self.scale)));
+        text::begin_canvas_lines(scene.is_canvas_line(id));
     }
     /// The text `id` whose top is at `y`, its lines just placed
     /// (`begin_phase`): whether one of them lay part way into a device
@@ -12136,8 +12134,7 @@ impl GpuRenderer {
                 item.font,
             );
             let underlines = item.font.underline.map_or_else(Vec::new, |line| {
-                let runs = laid.runs(Some(bounds.height));
-                text::plain_underlines(runs, font_size, line, self.scale, item.font.canvas)
+                text::plain_underlines(laid.runs(Some(bounds.height)), font_size, line, self.scale)
             });
             Err((glyphs, underlines, Some(laid.key()), None))
         } else if let Some(rich) = prepared {
@@ -12205,8 +12202,7 @@ impl GpuRenderer {
                 match (rich, item.font.underline) {
                     (Some(rich), _) => text::rich_decorations(&b, rich, &mut fonts, self.scale),
                     (None, Some(line)) => {
-                        let runs = b.layout_runs();
-                        text::plain_underlines(runs, font_size, line, self.scale, item.font.canvas)
+                        text::plain_underlines(b.layout_runs(), font_size, line, self.scale)
                     }
                     (None, None) => Vec::new(),
                 },
@@ -25149,12 +25145,11 @@ pub fn plain_glyph_places(
             scale,
             1.,
             text::sets_lines(font),
-            font.canvas,
             |_, _| (0, 0),
         )
     });
     let underlines = font.underline.map_or_else(Vec::new, |line| {
-        text::plain_underlines(laid.runs(Some(height)), font_size, line, scale, font.canvas)
+        text::plain_underlines(laid.runs(Some(height)), font_size, line, scale)
             .into_iter()
             .map(|d| d.bounds)
             .collect()

@@ -542,11 +542,6 @@ pub struct FontStyle {
     pub masked: bool,
     /// Underlined (CSS `text-decoration: underline`): inherited.
     pub underline: Option<TextUnderline>,
-    /// A canvas's line (`Canvas::text` sets it; never inherited): placed on
-    /// the font's own metrics, as Chrome's canvas places `fillText`, never
-    /// with the pixel a page's line on Linux lends its ascent.
-    #[doc(hidden)]
-    pub canvas: bool,
 }
 /// An underline under text, `offset` logical pixels below the baseline
 /// (CSS `text-underline-offset`; unset, as CSS's `auto`: a device pixel, or
@@ -582,7 +577,6 @@ impl Default for FontStyle {
             },
             masked: false,
             underline: None,
-            canvas: false,
         }
     }
 }

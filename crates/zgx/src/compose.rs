@@ -3354,6 +3354,7 @@ impl CanvasLabels {
                             ..Default::default()
                         },
                     );
+                    scene.mark_canvas_line(node);
                     self.nodes.push(node);
                     node
                 }
@@ -3567,8 +3568,9 @@ impl CanvasLabels {
             },
         );
     }
-    /// A line's text node, in `group` or, cut by `clip`, in a box of its
-    /// own there: the node, and its box.
+    /// A line's text node (a canvas's line: `Scene::mark_canvas_line`), in
+    /// `group` or, cut by `clip`, in a box of its own there: the node, and
+    /// its box.
     fn make(
         scene: &mut crate::scene::Scene,
         group: NodeId,
@@ -3576,16 +3578,21 @@ impl CanvasLabels {
         style: crate::scene::Style,
         clip: Option<crate::canvas::TextClip>,
     ) -> (NodeId, Option<NodeId>) {
-        let Some(clip) = clip else {
-            return (scene.append_held_aside(group, kind, style), None);
+        let (parent, cut) = match clip {
+            None => (group, None),
+            Some(clip) => {
+                let cut = scene.append_held_aside(
+                    group,
+                    NodeKind::Container(Layout::Overlay),
+                    Default::default(),
+                );
+                Self::place_clip(scene, cut, clip);
+                (cut, Some(cut))
+            }
         };
-        let cut = scene.append_held_aside(
-            group,
-            NodeKind::Container(Layout::Overlay),
-            Default::default(),
-        );
-        Self::place_clip(scene, cut, clip);
-        (scene.append_held_aside(cut, kind, style), Some(cut))
+        let node = scene.append_held_aside(parent, kind, style);
+        scene.mark_canvas_line(node);
+        (node, cut)
     }
     /// A clip's box: where it is, its size and corners, cutting what it holds.
     fn place_clip(scene: &mut crate::scene::Scene, cut: NodeId, clip: crate::canvas::TextClip) {

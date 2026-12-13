@@ -1860,9 +1860,10 @@ impl<'a> StrutRuns<'a> for LaidRuns<'a> {
 /// rows alternate a title and its detail); two struts of one height putting
 /// a baseline at exactly one place share a pixel.
 ///
-/// A canvas's lines (`Baselines::canvas`) round as a page's but lend no
-/// pixel: Chrome's canvas places `fillText` on the font's own metrics
-/// (`TextMetrics::GetFontBaseline`), not on a line's rounded ones.
+/// A canvas's lines (`begin_canvas_lines`, `Baselines::canvas`) round as a
+/// page's but lend no pixel: Chrome's canvas places `fillText` on the font's
+/// own metrics (`TextMetrics::GetFontBaseline`), not on a line's rounded
+/// ones.
 #[doc(hidden)]
 pub struct Baselines {
     kept: Placed,
@@ -1916,11 +1917,12 @@ impl Baselines {
                 },
             },
             set,
-            canvas: false,
+            canvas: LINES_OF_CANVAS.get(),
         }
     }
-    /// These for a canvas's lines (`canvas`): rounded as a page's, lending no
-    /// pixel (Chrome's canvas places `fillText` on the font's own metrics).
+    /// These for a canvas's lines (`canvas`), whatever `begin_line_phase`
+    /// said: rounded as a page's, lending no pixel (Chrome's canvas places
+    /// `fillText` on the font's own metrics).
     #[inline]
     pub fn canvas(self, canvas: bool) -> Self {
         Self { canvas, ..self }
@@ -2039,6 +2041,8 @@ thread_local! {
     /// The phase lines are placed for (`begin_line_phase`), in 64ths of a
     /// device pixel, and whether a line placed since lay part way into one.
     static LINE_PHASE: std::cell::Cell<(i32, bool)> = const { std::cell::Cell::new((0, false)) };
+    /// The lines placed from here are a canvas's (`begin_canvas_lines`).
+    static LINES_OF_CANVAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 /// Lines placed from here (`Baselines::of`) are a text's whose top lies
 /// `phase` 64ths of a device pixel past the pixel it is drawn from (-32 up
@@ -2056,6 +2060,7 @@ pub fn begin_line_phase(phase: i32) {
 #[doc(hidden)]
 #[inline]
 pub fn end_line_phase() -> Option<i32> {
+    LINES_OF_CANVAS.set(false);
     let (phase, moves) = LINE_PHASE.replace((0, false));
     moves.then_some(phase)
 }
@@ -2065,10 +2070,20 @@ pub fn end_line_phase() -> Option<i32> {
 #[doc(hidden)]
 #[inline(never)]
 pub fn without_line_phase<T>(f: impl FnOnce() -> T) -> T {
-    let kept = LINE_PHASE.replace((0, false));
+    let phase = LINE_PHASE.replace((0, false));
+    let canvas = LINES_OF_CANVAS.replace(false);
     let out = f();
-    LINE_PHASE.set(kept);
+    LINE_PHASE.set(phase);
+    LINES_OF_CANVAS.set(canvas);
     out
+}
+/// The lines placed from here to `end_line_phase` (after
+/// `begin_line_phase`) are a canvas's if `canvas`: placed as Chrome's
+/// canvas places `fillText`, lending no pixel (`Baselines`).
+#[doc(hidden)]
+#[inline]
+pub fn begin_canvas_lines(canvas: bool) {
+    LINES_OF_CANVAS.set(canvas);
 }
 /// A line's baseline in device pixels, `y` (its place less its strut's
 /// centring, in points) at `scale` and `above` on: to a 64th of a device
@@ -2880,12 +2895,21 @@ mod line_height_tests {
             ..Default::default()
         };
         let shaped = ShapedText::with_font(&mut fonts, "Thirteen", 13., None, &font);
-        let [page, canvas] = [false, true].map(|canvas| {
+        // A canvas's line, as the renderer says one is (`begin_canvas_lines`
+        // until `end_line_phase`), and a page's after it.
+        let placed = |canvas: bool| {
+            begin_line_phase(0);
+            begin_canvas_lines(canvas);
             let mut runs = shaped.buffer.layout_runs();
             let run = runs.next().expect("a line");
-            Baselines::default().canvas(canvas).of(&run, &runs, 2.)
-        });
-        assert_eq!((page, canvas), (lent, 24.));
+            let baseline = Baselines::new(false).of(&run, &runs, 2.);
+            end_line_phase();
+            baseline
+        };
+        assert_eq!([placed(true), placed(false)], [24., lent]);
+        let mut runs = shaped.buffer.layout_runs();
+        let run = runs.next().expect("a line");
+        assert_eq!(Baselines::default().canvas(true).of(&run, &runs, 2.), 24.);
     }
 
     #[test]
@@ -4673,17 +4697,16 @@ fn line_rows(left: f32, width: f32, top: f32, thick: f32, scale: f32) -> Rect {
 /// each laid-out line's glyphs, drawn in the text's colour, where CSS's
 /// `text-decoration: underline` draws it at `scale`: as thick as `auto`
 /// and below each line's baseline as glyphs are drawn on it
-/// (`Baselines`, a canvas's lines' if `canvas`).
+/// (`Baselines`).
 pub fn plain_underlines<'a>(
     mut runs: impl StrutRuns<'a>,
     font_size: f32,
     underline: zgx::text_layout::TextUnderline,
     scale: f32,
-    canvas: bool,
 ) -> Vec<RichDecoration> {
     let thick = line_thickness(None, font_size, scale);
     let below = underline_below(underline.offset(), thick, scale);
-    let mut baselines = Baselines::default().canvas(canvas);
+    let mut baselines = Baselines::default();
     let mut out = Vec::new();
     while let Some(line) = runs.next() {
         let baseline = baselines.of(&line, &runs, scale);

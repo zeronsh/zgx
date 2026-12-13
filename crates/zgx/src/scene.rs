@@ -3927,6 +3927,10 @@ pub struct Scene {
     overflow_fades: Vec<(NodeId, [f32; 4])>,
     /// Nodes the platform paints (native views): their box is their ink.
     platform_nodes: Vec<NodeId>,
+    /// A canvas's lines (`mark_canvas_line`), and how many there may be
+    /// before the removed are dropped.
+    canvas_lines: std::collections::HashSet<NodeId, std::hash::BuildHasherDefault<NodeHasher>>,
+    canvas_lines_room: usize,
     /// Nodes isolated (`Isolation::Isolated`): layers, with any of which
     /// the invalidation walks mark their ancestors. Groups have their list.
     isolation_count: usize,
@@ -4362,6 +4366,8 @@ impl Scene {
             plain_walks_run: std::cell::Cell::new(0),
             overflow_fades: Vec::new(),
             platform_nodes: Vec::new(),
+            canvas_lines: Default::default(),
+            canvas_lines_room: 0,
             pending_moves: Vec::new(),
             scroll_exact: Vec::new(),
             moved_between: [(
@@ -4711,6 +4717,30 @@ impl Scene {
     pub fn is_platform_painted(&self, id: NodeId) -> bool {
         self.platform_nodes.contains(&id)
     }
+    /// Mark `id`, a text node, a canvas's line (`Canvas::text`): drawn as
+    /// Chrome's canvas places `fillText`, on its font's own metrics, not as
+    /// a line of a page (`is_canvas_line`). The lines of removed nodes are
+    /// dropped as the set doubles.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn mark_canvas_line(&mut self, id: NodeId) {
+        if self.canvas_lines.len() >= self.canvas_lines_room {
+            let slots = &self.slots;
+            self.canvas_lines.retain(|node| {
+                slots
+                    .get(node.index as usize)
+                    .is_some_and(|s| s.generation == node.generation && s.node.is_some())
+            });
+            self.canvas_lines_room = (self.canvas_lines.len() * 2).max(64);
+        }
+        self.canvas_lines.insert(id);
+    }
+    /// Whether `id` is a canvas's line (`mark_canvas_line`).
+    #[doc(hidden)]
+    #[inline]
+    pub fn is_canvas_line(&self, id: NodeId) -> bool {
+        !self.canvas_lines.is_empty() && self.canvas_lines.contains(&id)
+    }
     /// Whether `id` is still in the scene.
     pub fn contains(&self, id: NodeId) -> bool {
         self.slots
@@ -4728,7 +4758,7 @@ impl Scene {
     /// a report asks.
     #[cold]
     pub fn memory(&self, report: &mut crate::memory::Report) {
-        use crate::memory::{map_bytes, vec_bytes};
+        use crate::memory::{map_bytes, set_bytes, vec_bytes};
         report.add("scene", "nodes mounted", Some(self.len()), None);
         report.add("scene", "nodes dying", Some(self.dead), None);
         let slots = self.slots.capacity() * size_of::<Slot>();
@@ -4804,6 +4834,7 @@ impl Scene {
             + vec_bytes(&self.blur_nodes)
             + vec_bytes(&self.overflow_fades)
             + vec_bytes(&self.platform_nodes)
+            + set_bytes(&self.canvas_lines)
             + vec_bytes(&self.scratch)
             + vec_bytes(&self.layout_roots)
             + vec_bytes(&self.held_alone)

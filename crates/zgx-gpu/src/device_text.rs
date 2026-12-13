@@ -34,6 +34,8 @@ pub(crate) struct DeviceText {
     wrap: f32,
     height: f32,
     at: (f32, f32),
+    /// A canvas's line (`Scene::is_canvas_line`).
+    canvas: bool,
 }
 /// The most matrices kept at once; past it the glyphs drawn through them go.
 const MATRICES: usize = 1024;
@@ -141,6 +143,7 @@ impl GpuRenderer {
                 wrap,
                 height: bounds.height,
                 at: (bounds.x + inset - origin.0, bounds.y - origin.1),
+                canvas: scene.is_canvas_line(item.id),
             });
         }
         (!texts.is_empty()).then(|| texts.into_boxed_slice())
@@ -304,7 +307,7 @@ impl GpuRenderer {
                     Some(text.wrap),
                 );
                 let mut runs = laid.runs(Some(text.height));
-                let mut baselines = text::Baselines::default().canvas(text.font.canvas);
+                let mut baselines = text::Baselines::default().canvas(text.canvas);
                 while let Some(run) = runs.next() {
                     // Laid out at the window's scale, as Blink lays it out,
                     // then taken through the map.

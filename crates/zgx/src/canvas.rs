@@ -1116,14 +1116,12 @@ impl Canvas {
     /// drawn after, cut by the clips open now (see [`Canvas::layers`] and
     /// [`Canvas::text_clips`]).
     #[inline]
-    pub fn text(&mut self, mut text: CanvasText) -> &mut Self {
+    pub fn text(&mut self, text: CanvasText) -> &mut Self {
         // (Out of line: a text after every command, a terminal's row's,
         // keeps no order, and is a push as it was.)
         if self.order.is_some() {
             self.order_text();
         }
-        // Placed as a canvas's, not a page's (`FontStyle::canvas`).
-        text.font.canvas = true;
         self.text.push(text);
         self
     }
