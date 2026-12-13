@@ -309,6 +309,16 @@ SCENES = [
     # while they scroll: what it is over found again as rows move under it.
     ('scroll-glass-pointer', 'zgx-3d', 'scroll_glass_bench',
      {'ZGX_GPU_NOOP': '1', 'FRAMES': '120', 'POINTER': '1'}),
+    # Real text through zgx-text and the renderer (`text_window_bench`), in the
+    # bundled font's scripts (Latin, Greek, Cyrillic, Hebrew, Arabic): a long
+    # article of mixed-script paragraphs, its window dragged from 1000 points
+    # to 480 and back, every paragraph's lines broken again a frame and those
+    # shown laid out. What re-wrapping text costs; every other cell measures
+    # text by zgx's estimate or only through the text cache. Its pass over
+    # other words runs uncounted first (`gate_marks`): 0.0087% apart across
+    # placements, all of it in libc. (Its chat scene waits for the text path
+    # to allocate less: 0.055% apart.)
+    ('text-rewrap', 'zgx-3d', 'text_window_bench', {'ZGX_GPU_NOOP': '1', 'SCENE': 'rewrap'}),
     # A video's frames (zgx-video's `examples/bench`): its script, animations,
     # timers and shader clock stepped on a virtual clock (`zgx::clock`), each
     # frame drawn whole by wgpu's no-op backend. What making video costs;
