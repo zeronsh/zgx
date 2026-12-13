@@ -1997,7 +1997,9 @@ function onContextMenu(event) {
     const href = span && span.getAttribute ? span.getAttribute("href") || "" : "";
     const text = span ? span.textContent : "";
     prevented = false;
-    dispatch(n.$$m, 8, 0, [event.clientX, event.clientY, event.clientX - r.left, event.clientY - r.top, index, href, text].join("\n"));
+    // The keys held, as bits: Shift 1, Control 2, Alt 4, Meta 8.
+    const keys = (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0);
+    dispatch(n.$$m, 8, keys, [event.clientX, event.clientY, event.clientX - r.left, event.clientY - r.top, index, href, text].join("\n"));
     if (prevented) {
       prevented = false;
       event.preventDefault();

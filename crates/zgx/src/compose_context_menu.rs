@@ -14,7 +14,8 @@ use crate::{
 use std::{cell::Cell, rc::Rc};
 
 /// Where a context menu was asked for: in window points, and from the top
-/// left of the view that has it.
+/// left of the view that has it; and the modifier keys held (a menu with
+/// more in it while Option is held, as macOS's).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContextMenuEvent {
     /// Across the window, in points.
@@ -25,6 +26,8 @@ pub struct ContextMenuEvent {
     pub local_x: f32,
     /// Down the view, from its top edge.
     pub local_y: f32,
+    /// The modifier keys held as it was asked for.
+    pub modifiers: Modifiers,
 }
 
 /// The run of a paragraph (a [`rich_text`](crate::compose::rich_text)
@@ -217,11 +220,16 @@ pub(crate) fn mount(
         // Hung in the window, where the box shows.
         let origin = ui.scene.borrow().transformed_bounds(node);
         let (local_x, local_y) = ui.scene.borrow().local_point(node, x, y);
+        let modifiers = match &cx.event {
+            InputEvent::KeyDown { modifiers, .. } => *modifiers,
+            _ => cx.pointer_modifiers(),
+        };
         let event = ContextMenuEvent {
             x,
             y,
             local_x,
             local_y,
+            modifiers,
         };
         let at = MenuAt {
             target: cx.target,
