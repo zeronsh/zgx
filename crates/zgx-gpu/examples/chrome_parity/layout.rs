@@ -88,8 +88,15 @@ impl El {
     fn build(self, prefix: &str, ids: &mut Vec<String>) -> (View, String) {
         let id = format!("{prefix}{}", ids.len());
         ids.push(id.clone());
+        // A scroll view here has no scrollbar (`scrollbar(true)` gives one),
+        // so neither has Chrome's: where its scrollbars always show (Linux,
+        // Windows) one would take 15 from the content's width.
+        let bar = match self.scroll {
+            Some(_) => "scrollbar-width:none;",
+            None => "",
+        };
         let mut html = format!(
-            "<div id=\"{id}\" style=\"box-sizing:border-box;{}\">{}",
+            "<div id=\"{id}\" style=\"box-sizing:border-box;{bar}{}\">{}",
             self.style, self.content
         );
         let mut kids = Vec::new();
