@@ -5560,6 +5560,7 @@ dependencies = [
  "self_cell",
  "smol_str 0.3.6",
  "sys-locale",
+ "tiny-skia 0.12.0",
  "unicode-bidi",
  "unicode-script",
  "unicode-segmentation",
@@ -5798,7 +5799,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-resvg"
-version = "0.51.0"
+version = "0.51.1"
 dependencies = [
  "filtra",
  "log",
@@ -5918,6 +5919,7 @@ dependencies = [
  "hypher",
  "rustc-hash 2.1.3",
  "smallvec",
+ "unicode-script",
  "unicode-segmentation",
  "windows",
  "zgx",
@@ -5931,7 +5933,7 @@ version = "0.1.5"
 
 [[package]]
 name = "zgx-usvg"
-version = "0.51.0"
+version = "0.51.1"
 dependencies = [
  "data-url",
  "filtra_types",

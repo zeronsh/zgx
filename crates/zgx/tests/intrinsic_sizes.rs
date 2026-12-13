@@ -135,3 +135,28 @@ fn a_content_size_given_later_or_to_a_new_child_takes_hold() {
     ui.prepare_frame();
     assert_eq!(ui.scene.borrow().bounds(a).width, 300.);
 }
+
+/// An absolute box fits in the room its insets and margins leave in its
+/// containing block, as CSS's shrink-to-fit width: 300 wide, `left: 220px`
+/// leaves 80 of the 120 it would take on one line.
+#[test]
+fn fit_content_fits_an_absolute_box_in_the_room_its_insets_leave() {
+    let placed = |place: fn(View) -> View| {
+        let mut ui = Ui::new(600., 400.);
+        let view = ui.mount(
+            column()
+                .w(300.)
+                .h(200.)
+                .child(place(boxes(3).absolute().w_calc(size("fit-content")))),
+        );
+        ui.prepare_frame();
+        let a = view.find("a").unwrap();
+        ui.scene.borrow().bounds(a).width
+    };
+    assert_eq!(placed(|view| view.left(220.)), 80.);
+    assert_eq!(placed(|view| view.left(200.).right(30.)), 70.);
+    assert_eq!(placed(|view| view.left(200.).ml(10.)), 90.);
+    // No narrower than its narrowest, as in the flow.
+    assert_eq!(placed(|view| view.left(280.)), 40.);
+    assert_eq!(placed(|view| view.left(10.)), 120.);
+}

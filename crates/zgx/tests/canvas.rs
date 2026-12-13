@@ -129,29 +129,31 @@ fn a_canvas_moved_after_its_lines_changed_places_the_lines_it_has() {
 #[test]
 fn a_canvas_line_is_placed_as_a_canvas_places_it_and_a_page_line_is_not() {
     let mut ui = Ui::new(400., 100.);
-    let view = ui.mount(row().w(400.).h(100.).children([
-        text("page").id("page"),
-        canvas(|_| {
-            let mut canvas = Canvas::new();
-            canvas.text(CanvasText {
-                text: "canvas".into(),
-                x: 0.,
-                y: 0.,
-                size: 12.,
-                color: rgb(0x000000),
-                font: Default::default(),
-                anchor: TextAnchor::Start,
-                baseline: TextBaseline::Top,
-                known_size: KnownSize::NONE,
-                width: f32::INFINITY,
-            });
-            assert!(canvas.texts()[0].font.canvas, "marked as it is added");
-            canvas
-        })
-        .id("canvas")
-        .w(200.)
-        .h(80.),
-    ]));
+    let view = ui.mount(
+        row().w(400.).h(100.).children([
+            text("page").id("page"),
+            canvas(|_| {
+                let mut canvas = Canvas::new();
+                canvas.text(CanvasText {
+                    text: "canvas".into(),
+                    x: 0.,
+                    y: 0.,
+                    size: 12.,
+                    color: rgb(0x000000),
+                    font: Default::default(),
+                    anchor: TextAnchor::Start,
+                    baseline: TextBaseline::Top,
+                    known_size: KnownSize::NONE,
+                    width: f32::INFINITY,
+                });
+                assert!(canvas.texts()[0].font.canvas, "marked as it is added");
+                canvas
+            })
+            .id("canvas")
+            .w(200.)
+            .h(80.),
+        ]),
+    );
     frame(&mut ui);
     let scene = ui.scene.borrow();
     let mut stack = vec![view.find("canvas").unwrap()];
