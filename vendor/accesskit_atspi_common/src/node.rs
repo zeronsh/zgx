@@ -241,7 +241,10 @@ impl NodeWrapper<'_> {
             Role::Meter => AtspiRole::LevelBar,
             Role::Navigation => AtspiRole::Landmark,
             Role::Note => AtspiRole::Comment,
-            Role::Pane | Role::ScrollView => AtspiRole::Panel,
+            Role::Pane => AtspiRole::Panel,
+            // zgx patch: a scroll view is a scroll pane, as a
+            // GtkScrolledWindow is (GTK3's and GTK4's alike).
+            Role::ScrollView => AtspiRole::ScrollPane,
             Role::Paragraph => AtspiRole::Paragraph,
             Role::PdfActionableHighlight => AtspiRole::Button,
             Role::PdfRoot => AtspiRole::DocumentFrame,
