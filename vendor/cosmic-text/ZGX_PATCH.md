@@ -628,3 +628,12 @@ Chrome's fallback on Linux through it, rank family before weight: a regular
 CJK character falls back to WenQuanYi Zen Hei, whose one face is medium,
 ahead of Droid Sans Fallback's regular. By default (`false`) a common
 family is taken only at the weight asked for, as before.
+
+## Black-and-white glyphs
+
+`CacheKeyFlags::MONOCHROME` (bit 9): `swash_image` draws the glyph as
+without the flag, then sets each pixel of a mask's coverage to all or
+nothing at half (128). zgx-text sets it where fontconfig turns antialiasing
+off for a face on Linux, as Chrome there draws it black and white
+(`fontconfig_rendering`, `text::drawn_as`). A colour glyph keeps its
+colours. Without the flag nothing changes.

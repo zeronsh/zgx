@@ -93,6 +93,19 @@ fn swash_image(
     hinted: Option<&mut Option<Box<Hinted>>>,
     cache_key: CacheKey,
 ) -> Option<SwashImage> {
+    // zgx: without antialiasing (`MONOCHROME`), each pixel the outline
+    // covers at least half of is covered, none of the rest: the glyph as it
+    // is drawn antialiased (its hinted outline kept once for both), cut.
+    if cache_key.flags.contains(CacheKeyFlags::MONOCHROME) {
+        let flags = cache_key.flags - CacheKeyFlags::MONOCHROME;
+        let mut image = swash_image(font_system, context, hinted, CacheKey { flags, ..cache_key })?;
+        if image.content == Content::Mask {
+            for coverage in &mut image.data {
+                *coverage = if *coverage >= 128 { 255 } else { 0 };
+            }
+        }
+        return Some(image);
+    }
     let offset = Vector::new(cache_key.x_bin.as_float(), cache_key.y_bin.as_float());
     // The map, made by the first glyph kept, and the key it's kept by.
     let mut kept = (hinted.zip(Hinted::key(cache_key)))

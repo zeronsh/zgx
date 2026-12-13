@@ -588,10 +588,36 @@ pub(crate) fn sync(ui: &zgx::widgets::Ui) {
     #[cfg(windows)]
     ui.theme().set_system_text_scale(windows_text_scale());
     #[cfg(target_os = "linux")]
-    ui.theme().set_system_text_scale(linux_text_scale(
-        crate::linux_appearance::current().text_scale,
-        crate::x11_settings::current().font_dpi,
-    ));
+    {
+        let x11 = crate::x11_settings::current();
+        let portal = crate::linux_appearance::current();
+        ui.theme()
+            .set_system_text_scale(linux_text_scale(portal.text_scale, x11.font_dpi));
+    }
+}
+
+/// Give text the desktop's antialiasing, hinting and subpixel order
+/// (`linux_text_rendering`). Whether they changed: text drawn before is
+/// then drawn again (`Event::FontsReplaced`).
+#[cfg(target_os = "linux")]
+pub(crate) fn sync_text_rendering() -> bool {
+    let x11 = crate::x11_settings::current();
+    let portal = crate::linux_appearance::current();
+    zgx_gpu::fontconfig_rendering::set_desktop(linux_text_rendering(x11.text, portal.text()))
+}
+
+/// How GTK draws text, as Chrome starts from it: XSETTINGS' `Xft/*` on X11
+/// (as GTK reads them there), each else the settings portal's GNOME keys.
+#[cfg(target_os = "linux")]
+fn linux_text_rendering(
+    x11: zgx_gpu::fontconfig_rendering::Desktop,
+    portal: zgx_gpu::fontconfig_rendering::Desktop,
+) -> zgx_gpu::fontconfig_rendering::Desktop {
+    zgx_gpu::fontconfig_rendering::Desktop {
+        antialias: x11.antialias.or(portal.antialias),
+        hinting: x11.hinting.or(portal.hinting),
+        subpixel: x11.subpixel.or(portal.subpixel),
+    }
 }
 
 /// Whether motion is reduced on Linux: the accessibility setting

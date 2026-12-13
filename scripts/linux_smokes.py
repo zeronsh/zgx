@@ -176,6 +176,7 @@ SMOKES = [
     ("fractional-scale", "python3 scripts/fractional_scale_smoke.py {bin}/fractional_scale --output {out}", False),
     ("large-text-x11", "python3 scripts/large_text_smoke.py {bin}/fractional_scale --output {out}", False),
     ("desktop-settings", "python3 scripts/desktop_settings_smoke.py {bin}/desktop_settings --output {out}", False),
+    ("font-rendering", "python3 scripts/font_rendering_smoke.py {bin}/font_rendering --output {out}", False),
     ("line-height", "python3 scripts/line_height_smoke.py {bin}/line_height --output {out}", False),
     ("percent-sizes", "python3 scripts/percent_sizes_smoke.py {bin}/percent_sizes --output {out}", False),
     ("letter-spacing", "python3 scripts/letter_spacing_smoke.py {bin}/letter_spacing --output {out}", False),

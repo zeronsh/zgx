@@ -125,6 +125,9 @@ pub use surface::{
 /// drawing one uses it, not a wgpu of its own, whose types would not be
 /// these. A new major version of wgpu is a new major version of zgx-gpu.
 pub use wgpu;
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+#[doc(hidden)]
+pub use zgx_text::fontconfig_rendering;
 #[doc(hidden)]
 pub use zgx_text::generic_families;
 pub use zgx_text::set_desktop_sans_serif;
@@ -1888,12 +1891,16 @@ fn spans_cover(clip: Rect, rects: impl Iterator<Item = Rect>, scale: f32) -> boo
 /// not at all.
 /// `FINE`: in a layer rasterized finer than it shows, `fine` times
 /// (`GpuRenderer::fine`); the copy for every other text has no such code.
+/// `drawn`: how each run's face is drawn here (`drawn_runs`), none where
+/// as zgx draws text anyway.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn glyphs_of<'a, const FINE: bool>(
     glyphs: Vec<Glyph>,
     runs: impl text::StrutRuns<'a>,
     starts: &[usize],
     rich: Option<&zgx::rich_text::RichText>,
+    drawn: &[text::Drawn],
     scale: f32,
     fine: f32,
     color: Option<zgx::scene::Color>,
@@ -1909,7 +1916,7 @@ fn glyphs_of<'a, const FINE: bool>(
                 _ => 0,
             };
             let (mut current, mut level) = (0, level_of(0));
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, |line, glyph| {
+            styled_glyphs::<FINE>(glyphs, runs, drawn, scale, fine, |line, glyph| {
                 let byte = starts[line] + glyph.start;
                 if !rich.runs()[current].range.contains(&byte) {
                     current = text::run_at(rich, byte);
@@ -1921,7 +1928,7 @@ fn glyphs_of<'a, const FINE: bool>(
         // Every plain buffer here uses text::attrs, without colour spans.
         None => {
             let level = color.map_or(0, text::smoothing);
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, |_, _| (0, level))
+            styled_glyphs::<FINE>(glyphs, runs, drawn, scale, fine, |_, _| (0, level))
         }
     }
 }
@@ -1958,15 +1965,42 @@ fn glyph_texture(color: bool, scale: f32) -> f32 {
         1.
     }
 }
+/// How Chrome here draws the face of each of a text's runs (`text::drawn_face`):
+/// on Linux, as fontconfig and the desktop say; none where every run is
+/// drawn as zgx draws text anyway, nor anywhere else.
+#[inline(always)]
+fn drawn_runs(
+    fonts: &FontSystem,
+    rich: Option<&zgx::rich_text::RichText>,
+    font: &zgx::text_layout::FontStyle,
+    size: f32,
+    scale: f32,
+) -> Vec<text::Drawn> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(rich) = rich {
+            return text::drawn_faces(fonts, rich, scale);
+        }
+        let drawn = text::drawn_face(fonts, font, size, scale);
+        if drawn != text::Drawn::default() {
+            return vec![drawn];
+        }
+    }
+    let _ = (fonts, rich, font, size, scale);
+    Vec::new()
+}
 /// `glyphs_of`, each glyph's run and smoothing level from `style` (given
 /// its line).
 fn styled_glyphs<'a, const FINE: bool>(
     mut glyphs: Vec<Glyph>,
     mut runs: impl text::StrutRuns<'a>,
+    drawn: &[text::Drawn],
     scale: f32,
     fine: f32,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> (usize, u8),
 ) -> Vec<Glyph> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = drawn;
     let mut baselines = text::Baselines::default();
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
@@ -1990,10 +2024,23 @@ fn styled_glyphs<'a, const FINE: bool>(
             // macOS: hinted at 1x only, as Core Text draws (`hinted_at`).
             #[cfg(target_os = "macos")]
             let key = text::hinted_at(key, scale);
+            #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+            let mut x = p.x as f32;
+            // Linux: hinted, unhinted or black and white as fontconfig says
+            // Chrome draws the face, and on whole pixels where it does
+            // (`text::drawn_face`).
+            #[cfg(target_os = "linux")]
+            if let Some(drawn) = drawn.get(run_index) {
+                key.flags |= drawn.flags;
+                if drawn.whole_pixels {
+                    key.x_bin = cosmic_text::SubpixelBin::Zero;
+                    x = (glyph.font_size.mul_add(glyph.x_offset, glyph.x) * scale).round();
+                }
+            }
             glyphs.push(Glyph {
                 key,
                 run: run_index,
-                x: p.x as f32,
+                x,
                 y: p.y as f32 + baseline,
             });
         }
@@ -11985,6 +12032,7 @@ impl GpuRenderer {
             Err((std::mem::take(&mut spare_glyphs), decorations, None, epoch))
         } else if plain {
             let mut cache = self.text_cache.borrow_mut();
+            let drawn = drawn_runs(&fonts, None, item.font, font_size, self.scale);
             let laid = cache.layout_plain(&mut fonts, text, font_size, item.font, Some(wrap));
             // Plain text has one run: no line starts to find it by.
             let glyphs = glyphs_of::<CURVES>(
@@ -11992,6 +12040,7 @@ impl GpuRenderer {
                 laid.runs(Some(bounds.height)),
                 &[],
                 None,
+                &drawn,
                 self.scale,
                 self.fine,
                 Some(color),
@@ -12002,6 +12051,7 @@ impl GpuRenderer {
             Err((glyphs, underlines, Some(laid.key()), None))
         } else if let Some(rich) = prepared {
             let mut cache = self.text_cache.borrow_mut();
+            let drawn = drawn_runs(&fonts, Some(rich), item.font, font_size, self.scale);
             let laid = cache.layout(&mut fonts, rich, Some(wrap));
             let starts = laid.line_starts();
             let glyphs = glyphs_of::<CURVES>(
@@ -12009,6 +12059,7 @@ impl GpuRenderer {
                 laid.runs(Some(bounds.height)),
                 &starts,
                 Some(rich),
+                &drawn,
                 self.scale,
                 self.fine,
                 Some(color),
@@ -12056,6 +12107,7 @@ impl GpuRenderer {
                     b.layout_runs(),
                     &text::line_starts(&b),
                     rich.as_deref(),
+                    &drawn_runs(&fonts, rich.as_deref(), item.font, font_size, self.scale),
                     self.scale,
                     self.fine,
                     Some(color),
@@ -24905,10 +24957,10 @@ pub fn plain_glyph_places(
     if !prepared::TextCache::handles_plain(text, font_size) {
         return None;
     }
+    let drawn = drawn_runs(fonts, None, font, font_size, scale);
     let laid = cache.layout_plain(fonts, text, font_size, font, Some(wrap));
-    let glyphs = styled_glyphs::<false>(Vec::new(), laid.runs(Some(height)), scale, 1., |_, _| {
-        (0, 0)
-    });
+    let runs = laid.runs(Some(height));
+    let glyphs = styled_glyphs::<false>(Vec::new(), runs, &drawn, scale, 1., |_, _| (0, 0));
     let underlines = font.underline.map_or_else(Vec::new, |line| {
         text::plain_underlines(laid.runs(Some(height)), font_size, line, scale)
             .into_iter()
@@ -24953,6 +25005,7 @@ pub fn rich_glyph_places(
             .collect()
     };
     if prepared::TextCache::handles(rich) {
+        let drawn = drawn_runs(fonts, Some(rich), &Default::default(), 0., scale);
         let laid = cache.layout(fonts, rich, Some(wrap));
         let starts = laid.line_starts();
         let glyphs = glyphs_of::<false>(
@@ -24960,6 +25013,7 @@ pub fn rich_glyph_places(
             laid.runs(Some(height)),
             &starts,
             Some(rich),
+            &drawn,
             scale,
             1.,
             None,
@@ -24974,6 +25028,7 @@ pub fn rich_glyph_places(
         buffer.layout_runs(),
         &text::line_starts(&buffer),
         Some(rich),
+        &drawn_runs(fonts, Some(rich), &Default::default(), 0., scale),
         scale,
         1.,
         None,
@@ -30218,5 +30273,49 @@ mod geometry_budget_and_surface_tests {
             false,
             false
         ));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod drawn_face_tests {
+    use super::{styled_glyphs, text};
+    use cosmic_text::{
+        Attrs, Buffer, CacheKeyFlags, Family, FontSystem, Metrics, Shaping, SubpixelBin,
+    };
+    /// A face fontconfig has drawn on whole pixels (`text::drawn_face`) has
+    /// each glyph's place rounded and its key at no fraction, with the
+    /// face's flags; without, the same run sits at quarters.
+    #[test]
+    fn a_face_drawn_on_whole_pixels_puts_each_glyph_on_one() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec());
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut buffer = Buffer::new_empty(Metrics::new(15., 30.));
+        let attrs = Attrs::new().family(Family::Name("DejaVu Sans"));
+        buffer.set_text(
+            "Hamburgefonstiv iiiiiiiiiiii",
+            &attrs,
+            Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(&mut fonts, false);
+        let whole = text::Drawn {
+            flags: CacheKeyFlags::MONOCHROME,
+            whole_pixels: true,
+        };
+        let style = |_: usize, _: &cosmic_text::LayoutGlyph| (0, 0);
+        let free = styled_glyphs::<false>(Vec::new(), buffer.layout_runs(), &[], 1., 1., style);
+        let placed =
+            styled_glyphs::<false>(Vec::new(), buffer.layout_runs(), &[whole], 1., 1., style);
+        assert!(free.iter().any(|g| g.key.x_bin != SubpixelBin::Zero));
+        assert_eq!(free.len(), placed.len());
+        for (free, placed) in free.iter().zip(&placed) {
+            assert_eq!(placed.key.x_bin, SubpixelBin::Zero);
+            assert!(placed.key.flags.contains(CacheKeyFlags::MONOCHROME));
+            assert!(!free.key.flags.contains(CacheKeyFlags::MONOCHROME));
+            assert_eq!(placed.x, placed.x.round());
+            assert!((placed.x - free.x).abs() <= 1., "{} {}", placed.x, free.x);
+            assert_eq!(placed.y, free.y);
+        }
     }
 }

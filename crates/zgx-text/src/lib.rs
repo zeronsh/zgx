@@ -23,6 +23,9 @@ mod core_text_glyphs;
 mod direct_write_glyphs;
 #[doc(hidden)]
 pub mod font_cache;
+#[cfg(any(test, all(unix, not(any(target_os = "macos", target_os = "android")))))]
+#[doc(hidden)]
+pub mod fontconfig_rendering;
 pub mod prepared;
 pub mod text;
 #[cfg(target_os = "macos")]

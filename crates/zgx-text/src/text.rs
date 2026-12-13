@@ -651,6 +651,107 @@ pub fn hinted_at(key: cosmic_text::CacheKey, scale: f32) -> cosmic_text::CacheKe
     }
     key
 }
+/// What a run's glyphs take from how the system draws its face (Linux:
+/// fontconfig's rules, then the desktop's settings,
+/// `fontconfig_rendering`): flags for their keys, and whether they sit on
+/// whole pixels. Nothing elsewhere, nor where text is drawn as zgx draws it
+/// anyway (slight hinting, antialiased: Ubuntu's, Fedora's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct Drawn {
+    pub flags: cosmic_text::CacheKeyFlags,
+    pub whole_pixels: bool,
+}
+impl Default for Drawn {
+    fn default() -> Self {
+        Self {
+            flags: cosmic_text::CacheKeyFlags::empty(),
+            whole_pixels: false,
+        }
+    }
+}
+
+/// How Chrome draws a face rendered as `rendering` at `scale` device pixels
+/// a point. Antialiasing off: black and white, fully hinted, on whole pixels
+/// at every scale (`GetFontRenderParams`: no subpixel positioning without
+/// antialiasing). Hinting none: unhinted. Medium or full at 1x: hinted, on
+/// whole pixels, as Blink positions glyphs at fractions only under none or
+/// slight hinting or above 1x (`WebFontRenderStyle::ApplyToSkFont`); above
+/// 1x Chrome positions them at fractions whatever the style.
+#[cfg(any(test, all(unix, not(any(target_os = "macos", target_os = "android")))))]
+pub(crate) fn drawn_as(rendering: crate::fontconfig_rendering::Rendering, scale: f32) -> Drawn {
+    use crate::fontconfig_rendering::Hinting;
+    use cosmic_text::CacheKeyFlags;
+    if !rendering.antialias {
+        return Drawn {
+            flags: CacheKeyFlags::MONOCHROME,
+            whole_pixels: true,
+        };
+    }
+    match rendering.hinting {
+        Hinting::None => Drawn {
+            flags: CacheKeyFlags::DISABLE_HINTING,
+            whole_pixels: false,
+        },
+        Hinting::Medium | Hinting::Full if scale <= 1. => Drawn {
+            flags: CacheKeyFlags::empty(),
+            whole_pixels: true,
+        },
+        _ => Drawn::default(),
+    }
+}
+
+/// How `font` at `size` logical pixels is drawn here at `scale`
+/// (`drawn_as`), its family as fontconfig resolves a generic one.
+#[doc(hidden)]
+pub fn drawn_face(
+    fonts: &FontSystem,
+    font: &zgx::text_layout::FontStyle,
+    size: f32,
+    scale: f32,
+) -> Drawn {
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    {
+        use zgx::text_layout::FontFamily;
+        let generic = match &font.family {
+            FontFamily::Named(name) => return drawn_family(name, size, scale),
+            FontFamily::SansSerif => cosmic_text::fontdb::Family::SansSerif,
+            FontFamily::Serif => cosmic_text::fontdb::Family::Serif,
+            FontFamily::Monospace => cosmic_text::fontdb::Family::Monospace,
+        };
+        drawn_family(fonts.db().family_name(&generic), size, scale)
+    }
+    #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "android")))))]
+    {
+        let _ = (fonts, font, size, scale);
+        Drawn::default()
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+fn drawn_family(family: &str, size: f32, scale: f32) -> Drawn {
+    drawn_as(crate::fontconfig_rendering::system(family, size), scale)
+}
+
+/// `drawn_face` for each of `rich`'s runs, or none where every run is drawn as
+/// zgx draws text anyway (always off Linux): nothing allocated then.
+#[doc(hidden)]
+pub fn drawn_faces(fonts: &FontSystem, rich: &zgx::rich_text::RichText, scale: f32) -> Vec<Drawn> {
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    {
+        let runs = rich.runs();
+        let of = |run: &zgx::rich_text::TextRun| drawn_face(fonts, &run.font, run.font_size, scale);
+        if runs.iter().all(|run| of(run) == Drawn::default()) {
+            return Vec::new();
+        }
+        runs.iter().map(of).collect()
+    }
+    #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "android")))))]
+    {
+        let _ = (fonts, rich, scale);
+        Vec::new()
+    }
+}
 /// The largest glyph `glyph_image` draws, in pixels: the GPU renderer's
 /// atlas side, past which it draws none either.
 #[doc(hidden)]

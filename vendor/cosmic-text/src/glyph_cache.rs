@@ -26,6 +26,9 @@ bitflags::bitflags! {
         /// its outline as much); on Windows the contrast zgx-text gives the
         /// mask for the text's colour, 1 to 4, the outline as it is.
         const SMOOTHING = 0b111 << 6;
+        /// zgx: drawn without antialiasing, as fontconfig's `antialias`
+        /// false has Chrome draw it on Linux: each pixel covered or not.
+        const MONOCHROME = 1 << 9;
         /// zgx: a span drawn in a fallback family (CSS's `font-family`
         /// list past its first): the index (`FontSystem::strut_index`) of
         /// its primary font, whose ascent and descent its glyphs take, as

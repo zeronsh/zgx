@@ -188,6 +188,10 @@ pub(crate) struct Settings {
     /// `Net/DoubleClickDistance`: how far, in pixels, a second press may land
     /// from the first and still double-click.
     pub double_click_distance: Option<u32>,
+    /// `Xft/Antialias`, `Xft/Hinting` with `Xft/HintStyle`, and `Xft/RGBA`:
+    /// how GTK draws text, which Chrome starts from before fontconfig's say
+    /// (`zgx_gpu::fontconfig_rendering`).
+    pub text: zgx_gpu::fontconfig_rendering::Desktop,
 }
 
 /// The settings the session's manager publishes now: none off X11, or with
@@ -273,6 +277,7 @@ fn read(connection: &impl Connection, selection: u32, property: u32) -> Option<S
 /// string or a colour), named and padded to four bytes. What zgx doesn't use
 /// is skipped, and a value cut short ends the reading.
 fn parse(data: &[u8]) -> Settings {
+    use zgx_gpu::fontconfig_rendering::Hinting;
     let mut settings = Settings::default();
     // `MSBFirst` is 1, `LSBFirst` 0.
     let big = data.first() == Some(&1);
@@ -297,6 +302,7 @@ fn parse(data: &[u8]) -> Settings {
         return settings;
     };
     let mut at = 12;
+    let (mut hinting, mut hint_style) = (None, None);
     for _ in 0..count {
         let (Some(&kind), Some(length)) = (data.get(at), u16_at(at + 2)) else {
             break;
@@ -324,6 +330,8 @@ fn parse(data: &[u8]) -> Settings {
                     b"Xft/DPI" => settings.font_dpi = positive,
                     b"Gtk/EnableAnimations" => settings.animations = Some(value != 0),
                     b"Net/DoubleClickDistance" => settings.double_click_distance = positive,
+                    b"Xft/Antialias" => settings.text.antialias = Some(value != 0),
+                    b"Xft/Hinting" => hinting = Some(value != 0),
                     _ => {}
                 }
             }
@@ -348,6 +356,12 @@ fn parse(data: &[u8]) -> Settings {
                             .ok()
                             .and_then(crate::linux_appearance::pango_family)
                     }
+                    b"Xft/HintStyle" => hint_style = Some(text.to_vec()),
+                    b"Xft/RGBA" => {
+                        settings.text.subpixel = std::str::from_utf8(text)
+                            .ok()
+                            .and_then(crate::linux_appearance::subpixel_order)
+                    }
                     _ => {}
                 }
                 at += 4 + padded(length as usize);
@@ -356,6 +370,15 @@ fn parse(data: &[u8]) -> Settings {
             _ => break,
         }
     }
+    // GTK's: hinting off, or on with no style, is none
+    // (`GetGtkFontRenderParams`).
+    settings.text.hinting = match (hinting, hint_style.as_deref()) {
+        (None, None) => None,
+        (Some(false), _) | (_, None) => Some(Hinting::None),
+        (_, Some(style)) => std::str::from_utf8(style)
+            .ok()
+            .and_then(crate::linux_appearance::hint_style),
+    };
     settings
 }
 
@@ -450,6 +473,7 @@ mod tests {
                     font_dpi: Some(98_304),
                     animations: Some(false),
                     double_click_distance: Some(9),
+                    text: Default::default(),
                 },
                 "big endian: {big}"
             );
@@ -465,5 +489,37 @@ mod tests {
         assert_eq!(parse(&[]), Settings::default());
         let data = encode(true, &[("Net/ThemeName", Value::Str("Adwaita"))]);
         assert_eq!(parse(&data).dark_theme, Some(false), "a light theme");
+    }
+
+    #[test]
+    fn gtks_text_settings_are_read_as_gtk_takes_them() {
+        use zgx_gpu::fontconfig_rendering::{Desktop, Hinting, Subpixel};
+        let data = encode(
+            true,
+            &[
+                ("Xft/Antialias", Value::Int(1)),
+                ("Xft/Hinting", Value::Int(1)),
+                ("Xft/HintStyle", Value::Str("hintmedium")),
+                ("Xft/RGBA", Value::Str("bgr")),
+            ],
+        );
+        let text = Desktop {
+            antialias: Some(true),
+            hinting: Some(Hinting::Medium),
+            subpixel: Some(Subpixel::Bgr),
+        };
+        assert_eq!(parse(&data).text, text);
+        // Hinting off is none whatever the style; a style alone counts.
+        let data = encode(
+            false,
+            &[
+                ("Xft/Hinting", Value::Int(0)),
+                ("Xft/HintStyle", Value::Str("hintfull")),
+            ],
+        );
+        assert_eq!(parse(&data).text.hinting, Some(Hinting::None));
+        let data = encode(false, &[("Xft/HintStyle", Value::Str("hintslight"))]);
+        assert_eq!(parse(&data).text.hinting, Some(Hinting::Slight));
+        assert_eq!(parse(&encode(false, &[])).text, Desktop::default());
     }
 }

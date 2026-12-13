@@ -5347,6 +5347,8 @@ impl Host {
             themes.set_system_appearance(appearance_of(appearance));
         }
         crate::system_colors::sync(&self.context.ui);
+        #[cfg(target_os = "linux")]
+        crate::system_colors::sync_text_rendering();
         crate::scrollers::sync(&self.context.ui);
         // A trackpad pushed past an edge stretches it, as AppKit's views do.
         self.context
@@ -9539,6 +9541,11 @@ impl WindowManager {
             }
             #[cfg(target_os = "linux")]
             Event::AppearanceChanged => {
+                // Text antialiased, hinted or ordered otherwise: every
+                // window's drawn again, as after a font is replaced.
+                if crate::system_colors::sync_text_rendering() {
+                    let _ = self.factory.proxy.send_event(Event::FontsReplaced);
+                }
                 for host in self.hosts.values_mut() {
                     crate::system_colors::sync(&host.context.ui);
                     crate::scrollers::sync(&host.context.ui);
